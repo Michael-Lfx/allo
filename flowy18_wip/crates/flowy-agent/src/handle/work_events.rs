@@ -715,18 +715,49 @@ fn sanitize_prose_segment(segment: &str) -> String {
 }
 
 /// Remove leaked internal execution identifiers, role jargon, and control
-/// tokens from user-facing assistant text while leaving fenced code blocks intact.
+/// tokens from user-facing assistant text while leaving fenced code blocks
+/// and surrounding fence-separating newlines intact.
 #[must_use]
 pub fn sanitize_user_facing_text(text: &str) -> String {
     let mut out = String::new();
-    for (idx, chunk) in text.split("```").enumerate() {
+    let chunks: Vec<&str> = text.split("```").collect();
+    let last_idx = chunks.len().saturating_sub(1);
+    for (idx, chunk) in chunks.into_iter().enumerate() {
         if idx > 0 {
             out.push_str("```");
         }
         if idx % 2 == 1 {
             out.push_str(chunk);
         } else {
-            out.push_str(&sanitize_prose_segment(chunk));
+            let leading_nl_count = if idx > 0 {
+                chunk
+                    .chars()
+                    .take_while(|c| matches!(*c, '\r' | '\n'))
+                    .filter(|c| *c == '\n')
+                    .count()
+            } else {
+                0
+            };
+            let trailing_nl_count = if idx < last_idx {
+                chunk
+                    .chars()
+                    .rev()
+                    .take_while(|c| matches!(*c, '\r' | '\n'))
+                    .filter(|c| *c == '\n')
+                    .count()
+            } else {
+                0
+            };
+            let cleaned = sanitize_prose_segment(chunk);
+            if !cleaned.is_empty() {
+                for _ in 0..leading_nl_count {
+                    out.push('\n');
+                }
+                out.push_str(&cleaned);
+            }
+            for _ in 0..trailing_nl_count {
+                out.push('\n');
+            }
         }
     }
     out.trim().to_owned()

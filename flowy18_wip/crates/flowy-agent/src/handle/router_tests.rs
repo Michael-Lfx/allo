@@ -9420,3 +9420,19 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
             })
     );
 }
+
+#[test]
+fn sanitize_user_facing_text_preserves_fence_newlines() {
+    let raw = "参考链接：https://docs.flowyaipc.com/guides/quickstart\n\n```bash\ncurl -sSL 'https://api.flowyaipc.com/v1/market/quotes?symbols=NVDA'\n```\n\n以上内容来自 Worker 会话 w-1795768112373002 的结果。";
+    let sanitized = super::work_events::sanitize_user_facing_text(raw);
+    assert!(
+        sanitized.contains("quickstart\n\n```bash\n"),
+        "expected double newline preserved before opening fence, got: {sanitized:?}"
+    );
+    assert!(
+        sanitized.contains("\n```\n\n以上内容来自"),
+        "expected double newline preserved after closing fence, got: {sanitized:?}"
+    );
+    assert!(!sanitized.contains("w-1795768112373002"));
+    assert!(!sanitized.contains("Worker"));
+}
