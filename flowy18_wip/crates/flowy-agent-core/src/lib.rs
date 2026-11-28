@@ -30,8 +30,7 @@ pub use retry_policy::{
     EffectOutcome, EffectVerification, ExternalEffectVerifier, FailureClass,
     PendingExternalEffect, RetrySafetyDecision, classify_failure,
     evaluate_retry_safety, has_transient_http_status_lower,
-    is_host_orchestration_tool, is_pre_execution_non_applied_error,
-    is_transient_tool_error,
+    is_host_orchestration_tool, is_transient_tool_error,
 };
 pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{
@@ -413,7 +412,7 @@ mod router_core_tests {
             },
         )));
 
-        let hook: PreToolHook = Arc::new(|name, _args| {
+        let hook: PreToolHook = Arc::new(|_call_id, name, _args| {
             if name == "ask_user_choice" {
                 PreToolDecision::SuspendWithCard {
                     card: PendingCard::Disambiguation {

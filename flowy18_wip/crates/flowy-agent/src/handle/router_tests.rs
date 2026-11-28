@@ -7624,6 +7624,60 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
             past,
         )
         .unwrap();
+    // Protect an already-completed Worker while the result ledger cannot be saved.
+    let recovery = AgentHandle::new(root.to_path_buf());
+    let new_receipt = queue
+        .accept_strict_with_origin(
+            &weather_wid,
+            "history write failure",
+            None,
+            flowy_agent_core::DispatchOrigin {
+                router_session_id: Some(router_id.clone()),
+                origin_message_id: core_idx
+                    .get(&weather_wid)
+                    .and_then(|r| r.submission_attributions.get(&weather_sub))
+                    .and_then(|a| a.origin_message_id.clone()),
+                ..Default::default()
+            },
+            past + 100,
+        )
+        .unwrap();
+    queue
+        .take(&new_receipt.id, "att-storage-fail", past + 100, 10)
+        .unwrap()
+        .unwrap();
+    queue
+        .bind(
+            &new_receipt.id,
+            "att-storage-fail",
+            &weather_wid,
+            &weather_sub,
+            past + 100,
+        )
+        .unwrap();
+    let history_path = flowy_agent_core::SessionIndex::path(&root);
+    let backup = history_path.with_extension("saved");
+    std::fs::rename(&history_path, &backup).unwrap();
+    std::fs::create_dir(&history_path).unwrap();
+    let engine = lock(&recovery.inner.engine).clone().unwrap();
+    let mut blocked = std::collections::BTreeSet::new();
+    super::queue::reconcile_committed_acceptances(
+        &recovery.inner.state,
+        &engine,
+        &[],
+        &mut blocked,
+    );
+    assert!(blocked.contains(&new_receipt.id));
+    let retained = queue.get(&new_receipt.id).unwrap().unwrap();
+    assert!(retained.completed_at_ms.is_none());
+    assert_eq!(
+        retained.submission_id.as_deref(),
+        Some(weather_sub.as_str())
+    );
+    std::fs::remove_dir(&history_path).unwrap();
+    std::fs::rename(backup, history_path).unwrap();
+    drop(recovery);
+
     // Delete UI index to simulate "index not written before crash".
     let _ = std::fs::remove_file(crate::index::SessionIndex::path(&root));
 
@@ -7870,6 +7924,24 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
         Arc::clone(&gate),
         Arc::new(move |req, g| {
             if is_router_req(req) {
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    ab_c.lock().unwrap().push(req.last_user.clone());
+                    g.record_arrival("stage5-announce");
+                    let evidence = req
+                        .last_user
+                        .lines()
+                        .find_map(|line| line.strip_prefix("result_evidence="))
+                        .and_then(|line| {
+                            serde_json::from_str::<serde_json::Value>(line).ok()
+                        });
+                    return MockReply::Text(
+                        evidence
+                            .as_ref()
+                            .and_then(|data| data["body"].as_str())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                }
                 if req.last_user.contains("17 乘以 23") {
                     g.record_arrival("simple-math-answered");
                     return MockReply::Text("17 乘以 23 等于 391。".into());
@@ -7904,14 +7976,6 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
                                 "request_id": "req-stage5-cancel"
                             }),
                         )],
-                    );
-                }
-                if req.last_user.starts_with("[WorkEventBatch]") {
-                    ab_c.lock().unwrap().push(req.last_user.clone());
-                    g.record_arrival("stage5-announce");
-                    return MockReply::Text(
-                        "今日A股报告已整理完成（截至：2026-11-28 15:00，来源：https://finance.example.com/a-share ，缺项：北向资金盘中实时明细），报告文件已保存到资料库。"
-                            .into(),
                     );
                 }
                 // After `dispatch_work` returns receipt, Router yields quietly
@@ -8065,6 +8129,14 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
             .any(|b| b.contains("[SynthesisMode complex=true]")),
         "deliverable + missing items batch must flag complex=true for stage synthesis: {batches:?}"
     );
+    assert!(
+        batches
+            .iter()
+            .any(|batch| batch.contains("result_evidence=")
+                && batch.contains("https://finance.example.com/a-share")
+                && batch.contains("北向资金盘中实时明细")),
+        "Router never received Worker evidence"
+    );
     let router_lines = handle.session_lines(&router_id);
     let ashare_user_pos = router_lines
         .iter()
@@ -8124,4 +8196,114 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
         prior_batches,
         "explicit cancellation should update state in-place without triggering extra LLM WorkEventBatch chatter"
     );
+}
+
+#[test]
+fn stage3_tool_admission_denies_when_effect_journal_cannot_be_written() {
+    let root = temp_dir("effect-admission-failure");
+    let handle = AgentHandle::new(root.to_path_buf());
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let receipt = queue.accept(Some("worker"), "write", 1_000).unwrap();
+    queue
+        .take(&receipt.id, "attempt-guard", 1_001, 30_000)
+        .unwrap()
+        .unwrap();
+    let hook =
+        super::guards::build_pre_tool_hook(super::guards::PreToolHookSpec {
+            session_id: "worker".into(),
+            claim: Some((receipt.id.clone(), "attempt-guard".into())),
+            cwd: root.to_path_buf(),
+            origin: flowy_agent_core::SessionOrigin::Home,
+            state: Arc::clone(&handle.inner.state),
+            registry: flowy_agent_core::ToolRegistry::new(),
+            providers: Vec::new(),
+            mounted_provenance: std::collections::HashMap::new(),
+            process_nonce: "test-nonce".into(),
+            force_reconfirm_tools: std::collections::BTreeSet::new(),
+        });
+    let journal = AcceptanceQueue::path(&root);
+    let backup = journal.with_extension("saved");
+    std::fs::rename(&journal, &backup).unwrap();
+    std::fs::create_dir(&journal).unwrap();
+    let args = json!({"path": "a.txt", "content": "hello"});
+    assert!(matches!(hook("call", "write_file", &args),
+        flowy_agent_core::PreToolDecision::Deny { reason }
+            if reason.starts_with("EFFECT_NOT_RECORDED:")));
+    std::fs::remove_dir(&journal).unwrap();
+    std::fs::rename(backup, journal).unwrap();
+    let no_effects: [flowy_agent_core::PendingExternalEffect; 0] = [];
+    assert_eq!(
+        queue.get(&receipt.id).unwrap().unwrap().pending_effects,
+        no_effects
+    );
+    assert_eq!(
+        hook("call", "write_file", &args),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+    assert_eq!(
+        queue.get(&receipt.id).unwrap().unwrap().pending_effects[0].call_id,
+        "call"
+    );
+}
+
+#[test]
+fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
+    let root = temp_dir("empty-announcement");
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(|req, gate| {
+            if !is_router_req(req) {
+                return MockReply::Text(
+                    "唯一核对结论 N-3721。来源：https://example.test/evidence"
+                        .into(),
+                );
+            }
+            if req.last_user.starts_with("[WorkEventBatch]") {
+                gate.record_arrival("empty-announcement");
+                return MockReply::Text(String::new());
+            }
+            if req.last_tool_result.is_none() {
+                return MockReply::TextThenToolCalls(
+                    "收到，我查一下。".into(),
+                    vec![(
+                        "one-dispatch".into(),
+                        "dispatch_work".into(),
+                        json!({"brief": "定位证据", "mode": "read_only"}),
+                    )],
+                );
+            }
+            MockReply::Text(String::new())
+        }),
+    );
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router, 31901, "查一条结果")
+        .unwrap();
+    gate.wait_for_key("empty-announcement", Duration::from_secs(5));
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle.session_lines(&router).iter().any(|line| {
+            matches!(line, ChatLine::Assistant { text } if text.contains("N-3721"))
+        })
+        },
+        "empty announcement falls back to saved Worker result",
+    );
+    let lines = handle.session_lines(&router);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| matches!(line,
+        ChatLine::Assistant { text } if text.contains("N-3721")))
+            .count(),
+        1
+    );
+    let history = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let records = &history.get(&router).unwrap().question_results;
+    assert_eq!(records.len(), 1);
+    assert!(records[0].delivered_to_chat);
+    assert!(!records[0].delivered_via_router_message);
 }

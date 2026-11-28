@@ -720,6 +720,9 @@ impl Harness {
             run_config.pre_tool_hook =
                 Some(build_pre_tool_hook(PreToolHookSpec {
                     session_id: id.clone(),
+                    claim: pending_claim.as_ref().map(|claim| {
+                        (claim.receipt_id.clone(), claim.attempt_id.clone())
+                    }),
                     cwd: cwd.clone(),
                     origin: core_session.origin.clone(),
                     state: Arc::clone(state),
@@ -1007,6 +1010,38 @@ impl Harness {
             }
             let expected_sub =
                 completed_submission.map(|s| format!("submission-{s:032x}"));
+            let saved_result = if session_role == SessionRole::Worker
+                && matches!(outcome, Ok(LoopOutcome::Completed))
+                && let Some(root_id) = session_root_id.as_deref()
+                && root_id != id
+            {
+                work_events::commit_worker_question_result(
+                    &engine,
+                    &state,
+                    work_events::CommitResultInput {
+                        router_id: root_id,
+                        worker_id: &id,
+                        receipt_id: None,
+                        attempt_id: None,
+                        submission_id: expected_sub.as_deref(),
+                        is_error: false,
+                        error_body: None,
+                    },
+                )
+            } else {
+                Ok(None)
+            };
+            let result_storage_failed = saved_result.is_err();
+            if result_storage_failed {
+                state.report_storage_error();
+                // Leave the durable claim bound to the finished submission. Drain
+                // recovery will post that result before it can claim this work again.
+                lock(&state.active_claims).retain(|_, claim| {
+                    claim.session_id != id
+                        || Some(claim.submission_id.as_str())
+                            != expected_sub.as_deref()
+                });
+            }
             if matches!(outcome, Ok(LoopOutcome::WaitingForUser)) {
                 // PendingCard::ToolApproval is durably persisted in
                 // `history.json`. Complete the AcceptanceQueue receipt (matching
@@ -1057,26 +1092,6 @@ impl Harness {
                             || live_delivery_failed
                             || (matches!(outcome, Err(RunError::Storage(_)))
                                 && has_durable_commit);
-                    if !live_delivery_failed
-                        && matches!(outcome, Ok(LoopOutcome::Completed))
-                        && session_role == SessionRole::Worker
-                        && let Some(ref root_id) = session_root_id
-                        && root_id != &id
-                    {
-                        let _ = work_events::commit_worker_question_result(
-                            &engine,
-                            &state,
-                            work_events::CommitResultInput {
-                                router_id: root_id,
-                                worker_id: &id,
-                                receipt_id: None,
-                                attempt_id: None,
-                                submission_id: expected_sub.as_deref(),
-                                is_error: false,
-                                error_body: None,
-                            },
-                        );
-                    }
                     let error_hint = match &outcome {
                         Err(err) => Some(format!("{err}")),
                         _ => None,
@@ -1115,32 +1130,7 @@ impl Harness {
                         work_events::WorkEventKind::Failed
                     }
                 };
-                let committed = if kind == work_events::WorkEventKind::Completed
-                {
-                    let live_delivery_failed =
-                        lock(&state.live).get(&id).is_some_and(|session| {
-                            matches!(session.status, TurnStatus::DeliveryFailed)
-                        });
-                    if live_delivery_failed {
-                        None
-                    } else {
-                        work_events::commit_worker_question_result(
-                            &engine,
-                            &state,
-                            work_events::CommitResultInput {
-                                router_id: &root_id,
-                                worker_id: &id,
-                                receipt_id: None,
-                                attempt_id: None,
-                                submission_id: expected_sub.as_deref(),
-                                is_error: false,
-                                error_body: None,
-                            },
-                        )
-                    }
-                } else {
-                    None
-                };
+                let committed = saved_result.ok().flatten();
                 let contract_revision = engine
                     .with_session(&id, |rec| {
                         expected_sub
@@ -1156,15 +1146,16 @@ impl Harness {
                 // Card pauses (`WaitingForUser`) and explicit stops (`Cancelled`)
                 // surface immediately via UI pending cards and stop status
                 // pills without waking the Router LLM for noisy chatter.
-                let skip_router_inbox = matches!(
-                    kind,
-                    work_events::WorkEventKind::WaitingForUser
-                        | work_events::WorkEventKind::Cancelled
-                ) || (kind
-                    == work_events::WorkEventKind::Completed
-                    && committed
-                        .as_ref()
-                        .is_some_and(|res| res.has_later_user));
+                let skip_router_inbox = result_storage_failed
+                    || matches!(
+                        kind,
+                        work_events::WorkEventKind::WaitingForUser
+                            | work_events::WorkEventKind::Cancelled
+                    )
+                    || (kind == work_events::WorkEventKind::Completed
+                        && committed
+                            .as_ref()
+                            .is_some_and(|res| res.record.delivered_to_chat));
                 if !skip_router_inbox {
                     let (origin_message_id, result_key) =
                         committed.as_ref().map_or((None, None), |res| {
@@ -1198,10 +1189,13 @@ impl Harness {
                     // A failed announcement keeps its batch for a retry, so a
                     // finished Worker's result is never dropped silently.
                     let failed =
-                        matches!(&outcome, Ok(LoopOutcome::Failed) | Err(_));
+                        !matches!(&outcome, Ok(LoopOutcome::Completed));
                     match harness.as_ref() {
                         Some(harness) => work_events::settle_announcement(
-                            harness, &id, failed,
+                            harness,
+                            &id,
+                            failed,
+                            expected_sub.as_deref(),
                         ),
                         None => work_events::clear_announcement_in_flight(
                             &state, &id,

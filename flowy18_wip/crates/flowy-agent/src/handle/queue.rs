@@ -5,10 +5,9 @@ use super::AcceptedSubmitHook;
 use super::{
     ACCEPTED_MAX_ATTEMPTS, ACCEPTED_RELEASE_BASE_MS, ACCEPTED_RELEASE_MAX_MS,
     AcceptanceQueue, AcceptedClaim, AcceptedMessage, AcceptedRun, AgentHandle,
-    AgentUpdate, AgentWorkspace, Arc, ArtifactStore, CancelToken, Engine,
-    Harness, HashMap, Live, Ordering, Path, RECEIPT_SUPERSEDED_ERR,
-    ReceiptState, TurnStatus, UiState, lock, now_ms,
-    submission_committed_in_session,
+    AgentUpdate, AgentWorkspace, Arc, CancelToken, Engine, Harness, HashMap,
+    Live, Ordering, RECEIPT_SUPERSEDED_ERR, ReceiptState, TurnStatus, UiState,
+    lock, now_ms, submission_committed_in_session,
 };
 use flowy_agent_core::{
     DraftTarget, SessionOrigin, SessionRole, SessionWorkspace,
@@ -424,6 +423,7 @@ impl Harness {
             return Ok(None);
         }
         let engine = lock(&self.engine).clone();
+        let mut awaiting_result = std::collections::BTreeSet::new();
         if let Some(engine) = engine {
             // Skip claims actively finishing in this process so we never write
             // `Completed` to the journal before `finish_accepted_if_owned` clears
@@ -436,10 +436,10 @@ impl Harness {
             push_reconciled_receipt_updates(
                 &self.state,
                 reconcile_committed_acceptances(
-                    &self.state.root,
+                    &self.state,
                     &engine,
-                    self.state.artifact_store.get(),
                     &live_attempts,
+                    &mut awaiting_result,
                 ),
             );
         }
@@ -452,7 +452,9 @@ impl Harness {
             .map_err(|_| "notice.session_storage_failed")?;
         let mut selected: Option<AcceptedMessage> = None;
         for receipt in pending {
-            if active_claim_ids.contains(&receipt.id) {
+            if active_claim_ids.contains(&receipt.id)
+                || awaiting_result.contains(&receipt.id)
+            {
                 continue;
             }
             if self.strict_target_missing(&receipt) {
@@ -806,12 +808,12 @@ impl Harness {
         };
         let queue = AcceptanceQueue::new(self.state.root.clone());
         let now = now_ms();
-        let receipt_on_disk = queue.get(&claim.receipt_id).ok().flatten();
-        let pending_effect = receipt_on_disk.as_ref().and_then(|r| {
-            r.pending_effect
-                .clone()
-                .filter(|effect| effect.attempt_id == claim.attempt_id)
-        });
+        let receipt_on_disk = queue
+            .get(&claim.receipt_id)
+            .map_err(|_| "notice.session_storage_failed")?;
+        let pending_effects = receipt_on_disk
+            .as_ref()
+            .map_or(&[][..], |r| r.pending_effects.as_slice());
         let engine = lock(&self.engine).clone();
         let (engine_error, delivery_target) = engine
             .as_ref()
@@ -847,7 +849,9 @@ impl Harness {
             .map(str::to_owned)
             .or(engine_error)
             .or(live_error)
-            .or_else(|| receipt_on_disk.and_then(|r| r.last_error));
+            .or_else(|| {
+                receipt_on_disk.as_ref().and_then(|r| r.last_error.clone())
+            });
         let verifier = lock(&self.state.external_effect_verifier).clone();
         let decision = if completed {
             flowy_agent_core::RetrySafetyDecision::SafeRetry
@@ -855,7 +859,7 @@ impl Harness {
             flowy_agent_core::evaluate_retry_safety(
                 effective_error.as_deref(),
                 delivery_target,
-                pending_effect.as_ref(),
+                pending_effects,
                 verifier.as_ref(),
             )
         };
@@ -997,7 +1001,7 @@ impl Harness {
                     id: claim.receipt_id,
                     state: next_state,
                 });
-                if gave_up && pending_effect.is_some() {
+                if gave_up && !pending_effects.is_empty() {
                     self.state.push_update(AgentUpdate::Session {
                         id: claim.session_id,
                     });
@@ -1185,7 +1189,20 @@ impl Harness {
             .map(|r| {
                 let avail = r.available_at_ms.unwrap_or(0);
                 let lease_exp = r.lease.as_ref().map_or(0, |l| l.expires_at_ms);
-                avail.max(lease_exp)
+                let ready_at = avail.max(lease_exp);
+                if ready_at <= now
+                    && let Some(engine) = &engine
+                    && let Some(sid) = r.target_session_id.as_deref()
+                    && let Some(submission) = r.submission_id.as_deref()
+                    && engine
+                        .with_session(sid, |record| {
+                            submission_committed_in_session(record, submission)
+                        })
+                        .unwrap_or(false)
+                {
+                    return now.saturating_add(1_000);
+                }
+                ready_at
             })
             .min()?;
         if any_reaping_target || next_ready <= now {
@@ -1320,13 +1337,13 @@ pub(super) fn push_reconciled_receipt_updates(
 /// on disk before the process could append `Completed` to the journal, and
 /// surface quarantined receipts detected during journal replay.
 pub(super) fn reconcile_committed_acceptances(
-    root: &Path,
+    state: &UiState,
     engine: &Engine,
-    _store: Option<&ArtifactStore>,
     live_attempts: &[(String, String)],
+    awaiting_result: &mut std::collections::BTreeSet<String>,
 ) -> Vec<(String, ReceiptState)> {
     let mut reconciled = Vec::new();
-    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let queue = AcceptanceQueue::new(state.root.clone());
     let Ok(receipts) = queue.replay() else {
         return reconciled;
     };
@@ -1358,24 +1375,67 @@ pub(super) fn reconcile_committed_acceptances(
                 let submission_id = receipt.submission_id.as_deref()?;
                 let record = engine.session(session_id)?;
                 submission_committed_in_session(&record, submission_id)
-                    .then_some((attempt_id, session_id, submission_id))
+                    .then_some((attempt_id, session_id, submission_id, record))
             })();
-        if let Some((attempt_id, session_id, submission_id)) = committed_on_disk
-            && queue
-                .complete_reconciled(&receipt.id, attempt_id, now)
-                .unwrap_or(false)
+        if let Some((attempt_id, session_id, submission_id, record)) =
+            committed_on_disk
         {
-            reconciled.push((receipt.id.clone(), ReceiptState::Completed));
-            tracing::info!(
-                target: "flowy.acceptance",
-                event = "reconciled_completed",
-                receipt_id = %receipt.id,
-                attempt_id,
-                session_id,
-                submission_id,
-                "reconciled committed engine turn to prevent duplicate rerun"
-            );
-            continue;
+            if record.role == SessionRole::Worker
+                && let Some(router_id) = record.root_session_id.as_deref()
+            {
+                let saved = super::work_events::commit_worker_question_result(
+                    engine,
+                    state,
+                    super::work_events::CommitResultInput {
+                        router_id,
+                        worker_id: session_id,
+                        receipt_id: Some(&receipt.id),
+                        attempt_id: Some(attempt_id),
+                        submission_id: Some(submission_id),
+                        is_error: false,
+                        error_body: None,
+                    },
+                )
+                .and_then(|result| {
+                    if let Some(result) = result {
+                        engine.mark_question_results_delivered(
+                            router_id,
+                            &[result.record.result_key],
+                            false,
+                            None,
+                        )?;
+                        state.stream_changed(router_id);
+                    }
+                    Ok(())
+                });
+                if saved.is_err() {
+                    awaiting_result.insert(receipt.id);
+                    state.report_storage_error();
+                    continue;
+                }
+            }
+            match queue.complete_reconciled(&receipt.id, attempt_id, now) {
+                Ok(true) => {
+                    reconciled
+                        .push((receipt.id.clone(), ReceiptState::Completed));
+                    tracing::info!(
+                        target: "flowy.acceptance",
+                        event = "reconciled_completed",
+                        receipt_id = %receipt.id,
+                        attempt_id,
+                        session_id,
+                        submission_id,
+                        "reconciled committed engine turn to prevent duplicate rerun"
+                    );
+                    continue;
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    awaiting_result.insert(receipt.id);
+                    state.report_storage_error();
+                    continue;
+                }
+            }
         }
         if receipt.quarantined {
             reconciled.push((receipt.id, ReceiptState::Quarantined));

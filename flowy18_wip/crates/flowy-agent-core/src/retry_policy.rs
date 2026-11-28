@@ -223,32 +223,12 @@ pub fn is_host_orchestration_tool(tool_name: &str) -> bool {
     )
 }
 
-/// Whether a tool error rejected invocation strictly before performing external IO.
-#[must_use]
-pub fn is_pre_execution_non_applied_error(raw_error: &str) -> bool {
-    let lower = raw_error.to_ascii_lowercase();
-    [
-        "invalid_args",
-        "permission_denied",
-        "user_choice_required",
-        "tool_approval_required",
-        "object_ownership_denied",
-        "idempotency_conflict",
-        "tool call denied",
-        "access denied",
-        "path_guard",
-        "blocked by",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
 /// Shared replay-safety evaluator consulted by auto-retry and manual retry paths.
 #[must_use]
 pub fn evaluate_retry_safety(
     error_text: Option<&str>,
     delivery_target: Option<(String, Option<String>)>,
-    unverified_effect: Option<&PendingExternalEffect>,
+    effects: &[PendingExternalEffect],
     verifier: Option<&ExternalEffectVerifier>,
 ) -> RetrySafetyDecision {
     if let Some((session_id, submission_id)) = delivery_target {
@@ -257,31 +237,41 @@ pub fn evaluate_retry_safety(
             submission_id,
         };
     }
-    if let Some(effect) = unverified_effect
-        && effect.outcome != EffectOutcome::ConfirmedNotApplied
-    {
-        match verifier.map(|check| check(effect)) {
-            Some(EffectVerification::ConfirmedApplied { summary }) => {
+    // Older snapshots inferred "not applied" from tool error text.
+    for effect in effects.iter().filter(|effect| {
+        effect.call_id.is_empty()
+            || effect.outcome != EffectOutcome::ConfirmedNotApplied
+    }) {
+        let reason = match verifier.map(|check| check(effect)) {
+            Some(EffectVerification::ConfirmedApplied { summary })
+                if effects.len() == 1 =>
+            {
                 return RetrySafetyDecision::AlreadyAppliedSettled { summary };
             }
-            Some(EffectVerification::NotApplied) => {}
-            Some(EffectVerification::Unknown { reason }) => {
-                return RetrySafetyDecision::NeedsVerification {
-                    effect: effect.clone(),
-                    reason,
-                };
+            Some(EffectVerification::ConfirmedApplied { .. }) => {
+                "an action already took effect in a multi-action attempt"
+                    .to_owned()
             }
-            None => {
-                return RetrySafetyDecision::NeedsVerification {
-                    effect: effect.clone(),
-                    reason: error_text
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("mutating external effect outcome unknown")
-                        .to_owned(),
-                };
+            Some(EffectVerification::NotApplied)
+                if effect.outcome != EffectOutcome::Applied =>
+            {
+                continue;
             }
-        }
+            Some(EffectVerification::NotApplied) => {
+                "verification conflicts with an observed successful action"
+                    .to_owned()
+            }
+            Some(EffectVerification::Unknown { reason }) => reason,
+            None => error_text
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("mutating external effect outcome unknown")
+                .to_owned(),
+        };
+        return RetrySafetyDecision::NeedsVerification {
+            effect: effect.clone(),
+            reason,
+        };
     }
     if let Some(err) = error_text
         && classify_failure(err) == FailureClass::Deterministic

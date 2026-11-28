@@ -276,19 +276,16 @@ impl TurnObserver for UiObserver {
                     (claim.receipt_id.clone(), claim.attempt_id.clone())
                 });
             if let Some((receipt_id, attempt_id)) = claim {
-                let outcome = if !is_error {
-                    flowy_agent_core::EffectOutcome::Applied
-                } else if flowy_agent_core::is_pre_execution_non_applied_error(
-                    text,
-                ) {
-                    flowy_agent_core::EffectOutcome::ConfirmedNotApplied
-                } else {
+                let outcome = if is_error {
                     flowy_agent_core::EffectOutcome::Unknown
+                } else {
+                    flowy_agent_core::EffectOutcome::Applied
                 };
                 let _ = AcceptanceQueue::new(self.state.root.clone())
                     .record_effect_settled(
                         &receipt_id,
                         &attempt_id,
+                        call_id,
                         name,
                         outcome,
                         now_ms(),
@@ -336,7 +333,7 @@ impl TurnObserver for UiObserver {
             // file untouched, so only settled calls get a change row.
             let change =
                 take_file_change(&self.state.tool_args, session, call_id, &cwd);
-            if !effective_is_error && let Some(change) = change {
+            if !is_error && let Some(change) = change {
                 live.projection.push_file_change(
                     change.path,
                     change.kind,

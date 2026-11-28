@@ -786,7 +786,7 @@ impl AgentHandle {
                 let decision = flowy_agent_core::evaluate_retry_safety(
                     effective_error.as_deref(),
                     delivery_target,
-                    receipt.pending_effect.as_ref(),
+                    &receipt.pending_effects,
                     verifier.as_ref(),
                 );
                 match decision {

@@ -2005,6 +2005,7 @@ mod guard_tests {
         lock(&state.denied_tool_turns)
             .insert(sid.clone(), "user rejected delete".into());
         let hook = super::build_pre_tool_hook(super::PreToolHookSpec {
+            claim: None,
             session_id: sid,
             cwd: root.clone(),
             origin: flowy_agent_core::SessionOrigin::Home,
@@ -2026,7 +2027,7 @@ mod guard_tests {
         ] {
             assert!(
                 matches!(
-                    hook(blocked_tool, &serde_json::json!({})),
+                    hook("test-call", blocked_tool, &serde_json::json!({})),
                     flowy_agent_core::PreToolDecision::Deny { ref reason }
                         if reason.contains("USER_DENIED")
                 ),
@@ -2044,7 +2045,7 @@ mod guard_tests {
             "verify_artifact",
         ] {
             assert_eq!(
-                hook(allowed_tool, &serde_json::json!({})),
+                hook("test-call", allowed_tool, &serde_json::json!({})),
                 flowy_agent_core::PreToolDecision::Allow,
                 "UserDenied must keep read-only tool {allowed_tool} allowed"
             );

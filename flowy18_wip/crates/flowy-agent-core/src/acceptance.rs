@@ -163,9 +163,9 @@ pub struct AcceptedMessage {
     /// Latest failure diagnostic recorded for this receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    /// Latest dispatched non-readonly external action tracked on the receipt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_effect: Option<PendingExternalEffect>,
+    /// Non-readonly actions tracked for the latest execution attempt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_effects: Vec<PendingExternalEffect>,
 }
 
 /// Reason metadata persisted atomically alongside terminal dead settlement.
@@ -326,6 +326,8 @@ enum JournalEntry {
     EffectSettled {
         id: String,
         attempt_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        call_id: String,
         tool_name: String,
         outcome: EffectOutcome,
         at_ms: u64,
@@ -774,7 +776,7 @@ impl AcceptanceQueue {
             failure_class: None,
             needs_verification: false,
             last_error: None,
-            pending_effect: None,
+            pending_effects: Vec::new(),
         })
     }
 
@@ -899,7 +901,7 @@ impl AcceptanceQueue {
             failure_class: None,
             needs_verification: false,
             last_error: None,
-            pending_effect: None,
+            pending_effects: Vec::new(),
         }))
     }
 
@@ -1217,6 +1219,11 @@ impl AcceptanceQueue {
                 .as_ref()
                 .map(|lease| lease.attempt_id.as_str())
                 != Some(attempt_id)
+            || effect.call_id.is_empty()
+            || receipt
+                .pending_effects
+                .iter()
+                .any(|item| item.call_id == effect.call_id)
         {
             return Ok(false);
         }
@@ -1229,11 +1236,12 @@ impl AcceptanceQueue {
         Ok(true)
     }
 
-    /// Update the settled outcome of the latest dispatched mutating effect in `attempt_id`.
+    /// Settle only the mutating invocation recorded before this call ran.
     pub fn record_effect_settled(
         &self,
         id: &str,
         attempt_id: &str,
+        call_id: &str,
         tool_name: &str,
         outcome: EffectOutcome,
         now_ms: u64,
@@ -1248,8 +1256,12 @@ impl AcceptanceQueue {
         if receipt.completed_at_ms.is_some()
             || receipt.cancelled
             || receipt.last_attempt_id.as_deref() != Some(attempt_id)
-            || receipt.pending_effect.as_ref().is_none_or(|e| {
-                e.attempt_id != attempt_id || e.tool_name != tool_name
+            || !receipt.pending_effects.iter().any(|e| {
+                e.attempt_id == attempt_id
+                    && e.call_id == call_id
+                    && e.tool_name == tool_name
+                    && e.outcome != EffectOutcome::Applied
+                    && e.outcome != outcome
             })
         {
             return Ok(false);
@@ -1257,6 +1269,7 @@ impl AcceptanceQueue {
         self.append_locked(&JournalEntry::EffectSettled {
             id: id.to_owned(),
             attempt_id: attempt_id.to_owned(),
+            call_id: call_id.to_owned(),
             tool_name: tool_name.to_owned(),
             outcome,
             at_ms: now_ms,
@@ -1750,7 +1763,7 @@ impl AcceptanceQueue {
                         at_ms: rel_at,
                     });
                 }
-                if let Some(effect) = &r.pending_effect {
+                for effect in &r.pending_effects {
                     compacted_entries.push(JournalEntry::EffectDispatched {
                         id: r.id.clone(),
                         attempt_id: effect.attempt_id.clone(),
@@ -2154,7 +2167,7 @@ fn apply_journal_entry(
                 failure_class: None,
                 needs_verification: false,
                 last_error: None,
-                pending_effect: None,
+                pending_effects: Vec::new(),
             });
         }
         JournalEntry::Taken {
@@ -2169,6 +2182,7 @@ fn apply_journal_entry(
                 receipt.available_at_ms = None;
                 receipt.attempts = receipt.attempts.saturating_add(1);
                 receipt.last_attempt_id = Some(attempt_id.clone());
+                receipt.pending_effects.clear();
                 receipt.lease = Some(Box::new(Lease {
                     attempt_id,
                     expires_at_ms: lease_until_ms,
@@ -2279,13 +2293,14 @@ fn apply_journal_entry(
                 if receipt.last_attempt_id.as_deref()
                     == Some(attempt_id.as_str())
                 {
-                    receipt.pending_effect = Some(effect);
+                    receipt.pending_effects.push(effect);
                 }
             }
         }
         JournalEntry::EffectSettled {
             id,
             attempt_id,
+            call_id,
             tool_name,
             outcome,
             ..
@@ -2294,9 +2309,15 @@ fn apply_journal_entry(
                 let receipt = &mut receipts[pos];
                 if receipt.last_attempt_id.as_deref()
                     == Some(attempt_id.as_str())
-                    && let Some(effect) = &mut receipt.pending_effect
-                    && effect.attempt_id == attempt_id
-                    && effect.tool_name == tool_name
+                    && let Some(effect) =
+                        receipt.pending_effects.iter_mut().rev().find(
+                            |effect| {
+                                effect.attempt_id == attempt_id
+                                    && effect.call_id == call_id
+                                    && effect.tool_name == tool_name
+                            },
+                        )
+                    && effect.outcome != EffectOutcome::Applied
                 {
                     effect.outcome = outcome;
                 }

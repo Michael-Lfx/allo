@@ -87,9 +87,10 @@ pub enum PreToolDecision {
     },
 }
 
-/// Host pre-execution hook invoked before each tool call inside `rpi_agent`.
-pub type PreToolHook =
-    Arc<dyn Fn(&str, &serde_json::Value) -> PreToolDecision + Send + Sync>;
+/// Host pre-execution hook receiving the tool call ID, name, and arguments.
+pub type PreToolHook = Arc<
+    dyn Fn(&str, &str, &serde_json::Value) -> PreToolDecision + Send + Sync,
+>;
 
 /// Deterministic canonical JSON representation of `(tool_name, args)`.
 ///
@@ -310,7 +311,7 @@ pub async fn run_turn(
                             })
                         });
                     }
-                    let decision = hook(&ctx.tool_call.name, ctx.args);
+                    let decision = hook(&ctx.tool_call.id, &ctx.tool_call.name, ctx.args);
                     let result = match decision {
                         PreToolDecision::Allow => None,
                         PreToolDecision::Deny { reason } => {

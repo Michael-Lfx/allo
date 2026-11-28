@@ -148,6 +148,7 @@ pub(super) fn settle_announcement(
     harness: &Arc<Harness>,
     router_id: &str,
     failed: bool,
+    reply_submission: Option<&str>,
 ) {
     let settled = {
         let mut inboxes = lock(&harness.state.router_inboxes);
@@ -163,7 +164,11 @@ pub(super) fn settle_announcement(
                 && let Some(engine) = lock(&harness.engine).clone()
             {
                 reconcile_successful_announcement(
-                    harness, &engine, router_id, &batch,
+                    harness,
+                    &engine,
+                    router_id,
+                    &batch,
+                    reply_submission,
                 );
             }
             None
@@ -321,17 +326,21 @@ impl Harness {
                     is_error,
                     error_body: error_hint,
                 },
-            ) {
+            )
+            .map_err(|_| "notice.session_storage_failed")?
+            {
                 keys_to_mark.push(outcome.record.result_key);
             }
         }
         if !keys_to_mark.is_empty() {
-            let _ = engine.mark_question_results_delivered(
-                router_id,
-                &keys_to_mark,
-                false,
-                None,
-            );
+            engine
+                .mark_question_results_delivered(
+                    router_id,
+                    &keys_to_mark,
+                    false,
+                    None,
+                )
+                .map_err(|_| "notice.session_storage_failed")?;
             let _ = persist_index(&self.state);
             self.state.stream_changed(router_id);
         }
@@ -351,7 +360,6 @@ pub(super) struct CommitResultInput<'a> {
 
 pub(super) struct CommitResultOutcome {
     pub(super) record: QuestionResultRecord,
-    pub(super) has_later_user: bool,
 }
 
 /// Whether `message` projects as a visible `ChatLine::User` row on disk/UI.
@@ -735,16 +743,23 @@ pub(super) fn commit_worker_question_result(
     engine: &Engine,
     state: &UiState,
     input: CommitResultInput<'_>,
-) -> Option<CommitResultOutcome> {
-    let worker_rec = engine.session(input.worker_id)?;
-    let router_rec = engine.session(input.router_id)?;
+) -> std::io::Result<Option<CommitResultOutcome>> {
+    let (Some(worker_rec), Some(router_rec)) = (
+        engine.session(input.worker_id),
+        engine.session(input.router_id),
+    ) else {
+        return Ok(None);
+    };
+    if worker_rec.root_session_id.as_deref() != Some(input.router_id) {
+        return Ok(None);
+    }
     if worker_rec.status == TurnState::WaitingForUser
         || !worker_rec.pending_cards.is_empty()
         || lock(&state.live).get(input.worker_id).is_some_and(|s| {
             matches!(s.status, super::TurnStatus::DeliveryFailed)
         })
     {
-        return None;
+        return Ok(None);
     }
 
     let live_lines = lock(&state.live)
@@ -758,14 +773,17 @@ pub(super) fn commit_worker_question_result(
             .unwrap_or("chat.status_error");
         (msg.to_owned(), Vec::new())
     } else {
-        extract_worker_submission_output(
+        let Some(output) = extract_worker_submission_output(
             &worker_rec,
             live_lines.as_deref(),
             input.submission_id,
-        )?
+        ) else {
+            return Ok(None);
+        };
+        output
     };
     if extracted_body.trim().is_empty() && artifact_ids.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let effective_receipt_id = input
@@ -866,17 +884,28 @@ pub(super) fn commit_worker_question_result(
         delivered_via_router_message: false,
         delivered_router_message_id: None,
     };
-    if matches!(
-        engine.record_question_result(input.router_id, record.clone()),
-        Ok(true)
-    ) && has_later
-    {
-        state.stream_changed(input.router_id);
+    if engine.record_question_result(input.router_id, record.clone())? {
+        if record.delivered_to_chat {
+            state.stream_changed(input.router_id);
+        }
+        return Ok(Some(CommitResultOutcome { record }));
     }
-    Some(CommitResultOutcome {
-        record,
-        has_later_user: has_later,
-    })
+    // A rejected stale revision is distinct from re-delivering the same saved result.
+    let saved = engine
+        .with_session(input.router_id, |session| {
+            session
+                .question_results
+                .iter()
+                .find(|saved| {
+                    saved.result_key == record.result_key
+                        && saved.worker_id == record.worker_id
+                        && saved.submission_id == record.submission_id
+                        && saved.contract_revision == record.contract_revision
+                })
+                .cloned()
+        })
+        .flatten();
+    Ok(saved.map(|record| CommitResultOutcome { record }))
 }
 
 fn engine_last_error_is_deterministic(
@@ -902,16 +931,23 @@ fn reconcile_successful_announcement(
     engine: &Engine,
     router_id: &str,
     batch: &[WorkEvent],
+    reply_submission: Option<&str>,
 ) {
     let Some(router_rec) = engine.session(router_id) else {
         return;
     };
-    let reply_msg = router_rec
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == Role::Assistant && !m.text().trim().is_empty())
-        .map(|m| m.id.clone());
+    let reply = reply_submission
+        .and_then(|submission| router_rec.messages.iter().position(|message| {
+            message.id == submission
+                && matches!(&message.source, MessageSource::SystemEvent { event_kind }
+                    if event_kind == "work_event_batch")
+        }))
+        .and_then(|start| {
+            router_rec.messages[start + 1..].iter()
+                .take_while(|message| message.role != Role::User)
+                .filter(|message| message.role == Role::Assistant)
+                .last()
+        });
     let mut keys_via_router = Vec::new();
     let mut keys_for_slot = Vec::new();
     for ev in batch {
@@ -919,12 +955,7 @@ fn reconcile_successful_announcement(
         {
             continue;
         }
-        let matching = router_rec.question_results.iter().find(|r| {
-            ev.result_key.as_deref().is_some_and(|k| r.result_key == k)
-                || (r.worker_id == ev.worker_id
-                    && (ev.submission_id.is_none()
-                        || r.submission_id == ev.submission_id))
-        });
+        let matching = result_for_event(&router_rec, ev);
         let Some(rec) = matching else {
             continue;
         };
@@ -932,7 +963,14 @@ fn reconcile_successful_announcement(
             &router_rec,
             rec.origin_message_id.as_deref(),
         );
-        if is_earlier || reply_msg.is_none() {
+        let reply_carries_result = reply.is_some_and(|message| {
+            let text = message.text();
+            let body = sanitize_user_facing_text(rec.body.trim());
+            !body.trim().is_empty()
+                && sanitize_user_facing_text(&text).contains(body.trim())
+                && rec.sources.iter().all(|source| text.contains(source))
+        });
+        if is_earlier || !reply_carries_result {
             keys_for_slot.push(rec.result_key.clone());
         } else {
             keys_via_router.push(rec.result_key.clone());
@@ -943,7 +981,7 @@ fn reconcile_successful_announcement(
             router_id,
             &keys_via_router,
             true,
-            reply_msg.as_deref(),
+            reply.map(|message| message.id.as_str()),
         );
     }
     if !keys_for_slot.is_empty() {
@@ -982,6 +1020,22 @@ pub(super) fn sibling_work_counts(
 
 /// Returns `true` when settled `[WorkEventBatch]` events warrant invoking
 /// structured stage-synthesis guidance rather than a single clean relay.
+fn result_for_event<'a>(
+    router: &'a SessionRecord,
+    event: &WorkEvent,
+) -> Option<&'a QuestionResultRecord> {
+    router.question_results.iter().find(|saved| {
+        saved.worker_id == event.worker_id
+            && event
+                .contract_revision
+                .is_none_or(|revision| saved.contract_revision == revision)
+            && event.result_key.as_ref().map_or_else(
+                || saved.submission_id == event.submission_id,
+                |key| saved.result_key == *key,
+            )
+    })
+}
+
 pub(super) fn batch_needs_stage_synthesis(
     works: &[super::router::ChildWorkSummary],
     router_rec: Option<&SessionRecord>,
@@ -1004,19 +1058,11 @@ pub(super) fn batch_needs_stage_synthesis(
         {
             return true;
         }
-        if let Some(rec) = router_rec.and_then(|r| {
-            r.question_results.iter().find(|qr| {
-                event
-                    .result_key
-                    .as_deref()
-                    .is_some_and(|k| qr.result_key == k)
-                    || (qr.worker_id == event.worker_id
-                        && (event.submission_id.is_none()
-                            || qr.submission_id == event.submission_id))
-            })
-        }) && (!rec.artifact_ids.is_empty()
-            || !rec.missing_items.is_empty()
-            || rec.body.trim().is_empty())
+        if let Some(rec) =
+            router_rec.and_then(|router| result_for_event(router, event))
+            && (!rec.artifact_ids.is_empty()
+                || !rec.missing_items.is_empty()
+                || rec.body.trim().is_empty())
         {
             return true;
         }
@@ -1041,17 +1087,9 @@ fn format_work_event_batch(
     let mut out = String::from("[WorkEventBatch]\n");
     for event in events {
         let current = works.iter().find(|w| w.work_id == event.worker_id);
-        let committed_rec = router_rec.as_ref().and_then(|r| {
-            r.question_results.iter().find(|qr| {
-                event
-                    .result_key
-                    .as_deref()
-                    .is_some_and(|k| qr.result_key == k)
-                    || (qr.worker_id == event.worker_id
-                        && (event.submission_id.is_none()
-                            || qr.submission_id == event.submission_id))
-            })
-        });
+        let committed_rec = router_rec
+            .as_ref()
+            .and_then(|router| result_for_event(router, event));
         let sources_count = committed_rec.map_or(0, |qr| qr.sources.len());
         let timestamp_hint = committed_rec
             .and_then(|qr| qr.data_timestamp.as_deref())
@@ -1105,6 +1143,34 @@ fn format_work_event_batch(
                     timestamp_hint,
                 );
             }
+        }
+    }
+    // Only the evidence for this batch enters the Router prompt.
+    let per_result_chars = (12_000 / events.len().max(1)).min(4_000);
+    for event in events {
+        let stale = works
+            .iter()
+            .find(|work| work.work_id == event.worker_id)
+            .is_some_and(|work| {
+                matches!(
+                    (event.contract_revision, work.contract_revision),
+                    (Some(event_rev), Some(work_rev)) if event_rev < work_rev
+                )
+            });
+        if !stale
+            && let Some(rec) = router_rec
+                .as_ref()
+                .and_then(|router| result_for_event(router, event))
+        {
+            let evidence = serde_json::json!({
+                "work_id": rec.worker_id,
+                "body": rec.body.chars().take(per_result_chars).collect::<String>(),
+                "sources": rec.sources,
+                "data_timestamp": rec.data_timestamp,
+                "missing_items": rec.missing_items,
+                "artifact_ids": rec.artifact_ids,
+            });
+            let _ = writeln!(out, "result_evidence={evidence}");
         }
     }
     let (active_running, waiting_user) = sibling_work_counts(&works);
@@ -1264,7 +1330,7 @@ pub(super) fn schedule_router_inbox_flush(
                 .get(&router_id)
                 .is_some_and(|s| s.role == SessionRole::Router);
             if still_live && err != "notice.agent_busy" {
-                settle_announcement(&harness, &router_id, true);
+                settle_announcement(&harness, &router_id, true, None);
             } else {
                 let mut inboxes = lock(&harness.state.router_inboxes);
                 if still_live {

@@ -393,11 +393,12 @@ impl AgentHandle {
         }
         hydrate_engine(&engine, &state, &config);
         sync_engine_titles(&engine, &state);
+        let mut awaiting_result = BTreeSet::new();
         let mut receipt_updates = reconcile_committed_acceptances(
-            &state.root,
+            &state,
             &engine,
-            state.artifact_store.get(),
             &[],
+            &mut awaiting_result,
         );
         // Desktop is single-instance: any remaining unexpired lease belongs to
         // a crashed predecessor process and must transition immediately to
@@ -427,62 +428,19 @@ impl AgentHandle {
                 {
                     continue;
                 }
-                if let Some(att_id) =
-                    receipt.lease.as_ref().map(|l| l.attempt_id.as_str())
-                    && receipt.pending_effect.as_ref().is_none_or(|e| {
-                        e.outcome == flowy_agent_core::EffectOutcome::ConfirmedNotApplied
-                    })
-                    && let Some(rid) = receipt.router_session_id.as_deref()
-                    && let Some(wid) = receipt.target_session_id.as_deref()
-                    && let Some(sub_id) = receipt.submission_id.as_deref()
-                    && let Some(worker) = engine.session(wid)
-                    && worker.role == SessionRole::Worker
-                    && worker.status == TurnState::Completed
-                    && !matches!(
-                        worker.submission_outcomes.get(sub_id),
-                        Some(
-                            flowy_agent_core::SubmissionOutcome::Failed { .. }
-                                | flowy_agent_core::SubmissionOutcome::Aborted
-                        )
-                    )
-                    && !lock(&state.live).get(wid).is_some_and(|s| {
-                        matches!(s.status, super::TurnStatus::DeliveryFailed)
-                    })
-                    && worker.pending_cards.is_empty()
-                    && super::work_events::extract_worker_submission_output(
-                        &worker,
-                        None,
-                        Some(sub_id),
-                    )
-                    .is_some()
-                {
-                    let _ = super::work_events::commit_worker_question_result(
-                        &engine,
-                        &state,
-                        super::work_events::CommitResultInput {
-                            router_id: rid,
-                            worker_id: wid,
-                            receipt_id: Some(&receipt.id),
-                            attempt_id: Some(att_id),
-                            submission_id: Some(sub_id),
-                            is_error: false,
-                            error_body: None,
-                        },
-                    );
-                    if boot_queue.complete(&receipt.id, att_id, now).unwrap_or(false) {
-                        receipt_updates.push((receipt.id, ReceiptState::Completed));
-                        continue;
+                if awaiting_result.contains(&receipt.id) {
+                    if let Some(sid) = receipt.target_session_id {
+                        waiting_sessions.insert(sid);
                     }
-                }
-                let Some(effect) = receipt.pending_effect.as_ref().filter(|e| {
-                    e.outcome != flowy_agent_core::EffectOutcome::ConfirmedNotApplied
-                }) else {
                     continue;
-                };
+                }
+                if receipt.pending_effects.is_empty() {
+                    continue;
+                }
                 match flowy_agent_core::evaluate_retry_safety(
                     receipt.last_error.as_deref(),
                     None,
-                    Some(effect),
+                    &receipt.pending_effects,
                     boot_verifier.as_ref(),
                 ) {
                     flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
