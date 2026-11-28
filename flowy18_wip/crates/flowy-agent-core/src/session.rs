@@ -5,7 +5,7 @@
 //! [`Message`] values, including raw tool-call argument strings and tool-result
 //! pairing, so a restored session can be sent to a model unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -204,6 +204,34 @@ impl PendingCard {
     }
 }
 
+/// Verified regular workspace file candidate discovered during read-only recon
+/// or pre-dispatch scanning.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTargetCandidate {
+    pub candidate_id: String,
+    pub rel_path: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub byte_len: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+}
+
+/// Host-enforced single-file edit target binding attached after user
+/// confirmation (or unique workspace target resolution).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopedFileEditLock {
+    pub rel_path: String,
+    pub expected_sha256: String,
+    pub workspace_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+}
+
 /// Staged card resolution saved atomically when removing a pending card
 /// before its [`crate::types::MessageSource::CardResume`] turn commits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +243,8 @@ pub struct PendingCardResolution {
     pub selected_object_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_target_lock: Option<ScopedFileEditLock>,
     #[serde(default)]
     pub created_at_ms: u64,
 }
@@ -623,6 +653,18 @@ pub struct SessionRecord {
     /// and UI index rebuilds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub question_results: Vec<QuestionResultRecord>,
+    /// Verified regular workspace candidate files (`candidate_id` -> metadata).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_candidates: BTreeMap<String, WorkspaceTargetCandidate>,
+    /// Single-file edit lock enforced by host tool guards on constrained Workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_target_lock: Option<ScopedFileEditLock>,
+    /// Resolved target locks retained by `card_id` or `origin_message_id` on Router.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_target_locks: BTreeMap<String, ScopedFileEditLock>,
+    /// Durable ledger of already-resolved disambiguation card IDs (prevents duplicate dispatch).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub consumed_card_resolutions: BTreeSet<String>,
 }
 
 /// Durable committed conclusion for one dispatched/revised Worker turn, anchored

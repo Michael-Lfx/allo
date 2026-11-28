@@ -19,10 +19,11 @@ use crate::loop_runner::{
 use crate::run_fence::{PublishToken, RunFence, RunTicket};
 use crate::session::{
     DeliveryCommit, DeliveryCommitter, DispatchRecord, ObjectVerifyState,
-    PendingCard, PendingCardResolution, PendingRouterFollowup, SessionIndex,
-    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
-    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
-    TrackedObject, TurnState, WorkAccessMode, WorkContract,
+    PendingCard, PendingCardResolution, PendingRouterFollowup,
+    ScopedFileEditLock, SessionIndex, SessionOrigin, SessionRecord,
+    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, TrackedObject, TurnState, WorkAccessMode, WorkContract,
+    WorkspaceTargetCandidate,
 };
 use crate::tools::{
     ActivatedToolSet, RegistryTool, TOOL_SEARCH_NAME, ToolExposure,
@@ -1054,6 +1055,28 @@ impl Engine {
         updated_contract: Option<WorkContract>,
         selected_object_ids: Vec<String>,
     ) -> std::io::Result<Option<PendingCard>> {
+        self.begin_card_resolution_with_lock(
+            id,
+            card_id,
+            next_status,
+            updated_contract,
+            selected_object_ids,
+            None,
+        )
+    }
+
+    /// Atomically remove a pending card from `pending_cards`, record `card_id`
+    /// in the durable `consumed_card_resolutions` ledger, and stage
+    /// [`PendingCardResolution`] (including any [`ScopedFileEditLock`]).
+    pub fn begin_card_resolution_with_lock(
+        &self,
+        id: &str,
+        card_id: &str,
+        next_status: TurnState,
+        updated_contract: Option<WorkContract>,
+        selected_object_ids: Vec<String>,
+        scoped_target_lock: Option<ScopedFileEditLock>,
+    ) -> std::io::Result<Option<PendingCard>> {
         let mut inner = self.lock_inner();
         let record = inner.index.get_mut(id).ok_or_else(|| {
             std::io::Error::new(
@@ -1061,6 +1084,9 @@ impl Engine {
                 format!("session {id} not found"),
             )
         })?;
+        if record.consumed_card_resolutions.contains(card_id) {
+            return Ok(None);
+        }
         let Some(pos) = record
             .pending_cards
             .iter()
@@ -1072,15 +1098,29 @@ impl Engine {
         let prev_status = record.status.clone();
         let prev_updated = record.updated_at;
         let prev_resolution = record.pending_card_resolution.clone();
+        let prev_consumed = record.consumed_card_resolutions.clone();
+        let prev_locks = record.resolved_target_locks.clone();
         let removed = record.pending_cards.remove(pos);
         let origin_message_id = record.card_origins.get(card_id).cloned();
         let now = now_ms();
+        record.consumed_card_resolutions.insert(card_id.to_owned());
+        if let Some(ref lock) = scoped_target_lock {
+            record
+                .resolved_target_locks
+                .insert(card_id.to_owned(), lock.clone());
+            if let Some(origin) = origin_message_id.as_ref() {
+                record
+                    .resolved_target_locks
+                    .insert(origin.clone(), lock.clone());
+            }
+        }
         if record.pending_cards.is_empty() {
             record.pending_card_resolution = Some(PendingCardResolution {
                 card: removed.clone(),
                 previous_contract: prev_contract.clone(),
                 selected_object_ids,
                 origin_message_id,
+                scoped_target_lock,
                 created_at_ms: now,
             });
             record.status = next_status;
@@ -1096,6 +1136,8 @@ impl Engine {
                 record.status = prev_status;
                 record.updated_at = prev_updated;
                 record.pending_card_resolution = prev_resolution;
+                record.consumed_card_resolutions = prev_consumed;
+                record.resolved_target_locks = prev_locks;
             }
             return Err(error);
         }
@@ -1124,13 +1166,16 @@ impl Engine {
         let prev_status = record.status.clone();
         let prev_updated = record.updated_at;
         let prev_resolution = record.pending_card_resolution.clone();
+        let prev_consumed = record.consumed_card_resolutions.clone();
+        let prev_locks = record.resolved_target_locks.clone();
+        let cid = card.card_id().to_owned();
+        record.consumed_card_resolutions.remove(&cid);
+        record.resolved_target_locks.remove(&cid);
         if let Some(staged) = record.pending_card_resolution.take()
             && let Some(origin) = staged.origin_message_id
         {
-            record
-                .card_origins
-                .entry(card.card_id().to_owned())
-                .or_insert(origin);
+            record.resolved_target_locks.remove(&origin);
+            record.card_origins.entry(cid).or_insert(origin);
         }
         record
             .pending_cards
@@ -1149,6 +1194,8 @@ impl Engine {
                 record.status = prev_status;
                 record.updated_at = prev_updated;
                 record.pending_card_resolution = prev_resolution;
+                record.consumed_card_resolutions = prev_consumed;
+                record.resolved_target_locks = prev_locks;
             }
             return Err(error);
         }
@@ -1177,11 +1224,17 @@ impl Engine {
         let prev_contract = record.work_contract.clone();
         let prev_status = record.status.clone();
         let prev_updated = record.updated_at;
+        let prev_consumed = record.consumed_card_resolutions.clone();
+        let prev_locks = record.resolved_target_locks.clone();
         record.pending_card_resolution = None;
+        let cid = staged.card.card_id().to_owned();
+        record.consumed_card_resolutions.remove(&cid);
+        record.resolved_target_locks.remove(&cid);
         if let Some(origin) = &staged.origin_message_id {
+            record.resolved_target_locks.remove(origin);
             record
                 .card_origins
-                .entry(staged.card.card_id().to_owned())
+                .entry(cid)
                 .or_insert_with(|| origin.clone());
         }
         record
@@ -1201,11 +1254,97 @@ impl Engine {
                 record.status = prev_status;
                 record.updated_at = prev_updated;
                 record.pending_card_resolution = Some(staged);
+                record.consumed_card_resolutions = prev_consumed;
+                record.resolved_target_locks = prev_locks;
             }
             return Err(error);
         }
         drop(inner);
         Ok(Some(staged))
+    }
+
+    /// Persist verified workspace regular-file candidates (`candidate_id` -> entry)
+    /// onto `id` (Worker or Router) atomically.
+    pub fn record_target_candidates(
+        &self,
+        id: &str,
+        candidates: Vec<WorkspaceTargetCandidate>,
+    ) -> std::io::Result<()> {
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        let prev = record.target_candidates.clone();
+        for cand in candidates {
+            record
+                .target_candidates
+                .insert(cand.candidate_id.clone(), cand);
+        }
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.target_candidates = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Persist a host single-file edit target lock on a constrained Worker session.
+    pub fn set_scoped_target_lock(
+        &self,
+        id: &str,
+        target_lock: Option<ScopedFileEditLock>,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        let prev = record.scoped_target_lock.clone();
+        record.scoped_target_lock = target_lock;
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.scoped_target_lock = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Record a resolved target lock on a Router session (`card_id` / `origin_message_id`).
+    pub fn record_resolved_target_lock(
+        &self,
+        id: &str,
+        key: String,
+        target_lock: ScopedFileEditLock,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        let prev = record.resolved_target_locks.clone();
+        record.resolved_target_locks.insert(key, target_lock);
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.resolved_target_locks = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
     }
 
     /// Insert or replace one durable session record.

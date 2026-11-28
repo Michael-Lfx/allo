@@ -20,8 +20,9 @@ use serde_json::{Value, json};
 
 use super::{
     AgentUpdate, ChatLine, ChatProjection, ContentBlock, Harness, Live,
-    MessageSource, Ordering, TurnStatus, lock, log_storage_io_error,
-    next_stamp, now_ms, persist_index,
+    MessageSource, Ordering, ScopedFileEditLock, TurnStatus,
+    WorkspaceTargetCandidate, lock, log_storage_io_error, next_stamp, now_ms,
+    persist_index,
 };
 use crate::artifact_store::PublicationState;
 
@@ -278,16 +279,57 @@ pub(super) fn build_router_pre_tool_hook(
                     ),
                 };
             }
-            if let Some(eng) = &engine
-                && let Some((_, owner_root)) =
+            if let Some(eng) = &engine {
+                if super::target_scope::is_candidate_id(object_id) {
+                    let valid_cand = eng.session(&router_id).and_then(|rec| {
+                        let cand = rec.target_candidates.get(object_id)?;
+                        let ws_root = rec
+                            .workspace
+                            .as_ref()
+                            .map(|w| w.root.clone())
+                            .or_else(|| {
+                                eng.child_sessions(&router_id)
+                                    .into_iter()
+                                    .find_map(|c| {
+                                        c.target_candidates
+                                            .contains_key(object_id)
+                                            .then(|| {
+                                                c.workspace
+                                                    .as_ref()
+                                                    .map(|w| w.root.clone())
+                                            })
+                                            .flatten()
+                                    })
+                            })?;
+                        let current =
+                            super::target_scope::verify_workspace_regular_file(
+                                &ws_root,
+                                &cand.rel_path,
+                                None,
+                            )
+                            .ok()?;
+                        current
+                            .sha256
+                            .eq_ignore_ascii_case(&cand.sha256)
+                            .then_some(cand.clone())
+                    });
+                    if valid_cand.is_none() {
+                        return PreToolDecision::Deny {
+                            reason: format!(
+                                "INVALID_TARGET_CANDIDATE: candidate `{object_id}` is missing, changed, or outside the current workspace"
+                            ),
+                        };
+                    }
+                } else if let Some((_, owner_root)) =
                     find_object_owner_globally(eng, object_id)
-                && owner_root != router_id
-            {
-                return PreToolDecision::Deny {
-                    reason: format!(
-                        "OBJECT_OWNERSHIP_DENIED: option `{object_id}` belongs to another conversation"
-                    ),
-                };
+                    && owner_root != router_id
+                {
+                    return PreToolDecision::Deny {
+                        reason: format!(
+                            "OBJECT_OWNERSHIP_DENIED: option `{object_id}` belongs to another conversation"
+                        ),
+                    };
+                }
             }
             let anchor_summary = raw
                 .get("anchor_summary")
@@ -299,9 +341,19 @@ pub(super) fn build_router_pre_tool_hook(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            let verified_label = engine
+                .as_ref()
+                .filter(|_| super::target_scope::is_candidate_id(object_id))
+                .and_then(|eng| eng.session(&router_id))
+                .and_then(|rec| {
+                    rec.target_candidates
+                        .get(object_id)
+                        .map(|c| c.rel_path.clone())
+                })
+                .unwrap_or_else(|| label.to_owned());
             options.push(DisambiguationOption {
                 object_id: object_id.to_owned(),
-                label: label.to_owned(),
+                label: verified_label,
                 anchor_summary,
                 extension,
             });
@@ -424,8 +476,12 @@ pub(super) fn dispatch_work_tool(
                     call_id,
                     caller_submission_id: ctx.submission_id,
                 };
+                let caller_sub_for_err = req.caller_submission_id.clone();
+                let brief_for_err = req.brief.clone();
                 let h = Arc::clone(&harness);
                 let rid = router_id.clone();
+                let h_err = Arc::clone(&harness);
+                let rid_err = router_id.clone();
                 match tokio::task::spawn_blocking(move || {
                     h.dispatch_work_from_router(&rid, req)
                 })
@@ -435,6 +491,107 @@ pub(super) fn dispatch_work_tool(
                         serde_json::to_value(result)
                             .unwrap_or_else(|_| json!({})),
                     ),
+                    Ok(Err(code))
+                        if code == "AMBIGUOUS_TARGET_REQUIRES_CHOICE" =>
+                    {
+                        let cands: Vec<Value> = lock(&h_err.engine)
+                            .as_ref()
+                            .and_then(|eng| {
+                                let rec = eng.session(&rid_err)?;
+                                let origin_id = caller_sub_for_err
+                                    .as_deref()
+                                    .and_then(|sub| {
+                                        eng.origin_message_id_for_submission(
+                                            &rid_err, sub,
+                                        )
+                                    });
+                                let origin_prompt = origin_id
+                                    .as_deref()
+                                    .and_then(|oid| {
+                                        rec.messages.iter().find(|m| m.id == oid)
+                                    })
+                                    .map_or_default(
+                                        flowy_agent_core::Message::text,
+                                    );
+                                let ws_root = rec
+                                    .workspace
+                                    .as_ref()
+                                    .map(|w| w.root.clone())
+                                    .or_else(|| {
+                                        eng.child_sessions(&rid_err)
+                                            .into_iter()
+                                            .find_map(|child| {
+                                                child
+                                                    .workspace
+                                                    .as_ref()
+                                                    .map(|w| w.root.clone())
+                                            })
+                                    });
+                                let fresh: Vec<WorkspaceTargetCandidate> = rec
+                                    .target_candidates
+                                    .values()
+                                    .filter(|c| {
+                                        origin_id.is_none()
+                                            || c.origin_message_id.as_deref()
+                                                == origin_id.as_deref()
+                                    })
+                                    .filter(|c| {
+                                        ws_root.as_ref().is_none_or(|ws| {
+                                            super::target_scope::verify_workspace_regular_file(
+                                                ws,
+                                                &c.rel_path,
+                                                None,
+                                            )
+                                            .is_ok_and(|cur| {
+                                                cur.sha256.eq_ignore_ascii_case(
+                                                    &c.sha256,
+                                                )
+                                            })
+                                        })
+                                    })
+                                    .cloned()
+                                    .collect();
+                                let check_text =
+                                    format!("{origin_prompt}\n{brief_for_err}");
+                                let group =
+                                    super::target_scope::find_ambiguous_candidate_group(
+                                        &fresh,
+                                        Some(&check_text),
+                                    )
+                                    .map_or(fresh, |(_, g)| g);
+                                Some(
+                                    group
+                                        .into_iter()
+                                        .map(|c| {
+                                            let ext = std::path::Path::new(
+                                                &c.rel_path,
+                                            )
+                                            .extension()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("")
+                                            .to_owned();
+                                            json!({
+                                                "object_id": c.candidate_id,
+                                                "label": c.rel_path,
+                                                "anchor_summary": c.rel_path,
+                                                "extension": ext,
+                                            })
+                                        })
+                                        .collect(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        let payload = json!({
+                            "error": code,
+                            "candidates": cands,
+                        });
+                        ToolExecutionResult::error(
+                            code,
+                            format!(
+                                "dispatch_work blocked: multiple same-name files exist in workspace; call ask_user_choice with these verified relative-path options before writing: {payload}"
+                            ),
+                        )
+                    }
                     Ok(Err(code)) => ToolExecutionResult::error(
                         code,
                         format!("dispatch_work rejected: {code}"),
@@ -507,7 +664,19 @@ fn query_work_status_tool(
                                     .as_deref()
                                     .is_none_or(|id| w.work_id == id)
                             })
-                            .map(child_work_to_json)
+                            .map(|w| {
+                                let cands: Vec<WorkspaceTargetCandidate> =
+                                    lock(&h.engine)
+                                        .as_ref()
+                                        .and_then(|eng| eng.session(&w.work_id))
+                                        .map_or_default(|rec| {
+                                            rec.target_candidates
+                                                .values()
+                                                .cloned()
+                                                .collect()
+                                        });
+                                child_work_to_json(w, &cands)
+                            })
                             .collect::<Vec<_>>())
                         .map(|works| (works, h.conversation_automations(&rid)))
                     },
@@ -680,7 +849,10 @@ fn ask_user_choice_tool() -> Arc<ToolDefinition> {
     ))
 }
 
-fn child_work_to_json(summary: ChildWorkSummary) -> Value {
+fn child_work_to_json(
+    summary: ChildWorkSummary,
+    target_candidates: &[WorkspaceTargetCandidate],
+) -> Value {
     let objects: Vec<Value> = summary
         .objects
         .iter()
@@ -756,6 +928,16 @@ fn child_work_to_json(summary: ChildWorkSummary) -> Value {
             }),
         })
         .collect();
+    let cand_json: Vec<Value> = target_candidates
+        .iter()
+        .map(|c| {
+            json!({
+                "object_id": c.candidate_id,
+                "rel_path": c.rel_path,
+                "sha256_prefix": &c.sha256[..c.sha256.len().min(12)],
+            })
+        })
+        .collect();
     json!({
         "work_id": summary.work_id,
         "title": summary.title,
@@ -767,6 +949,7 @@ fn child_work_to_json(summary: ChildWorkSummary) -> Value {
         "missing_items": summary.missing_items,
         "pending_cards": pending_cards,
         "objects": objects,
+        "target_candidates": cand_json,
         "last_stop_handoff": summary.last_stop_handoff,
     })
 }
@@ -779,7 +962,7 @@ pub(super) fn build_router_system_prompt(
     is_announcement: bool,
 ) -> String {
     let mut out = format!(
-        "{} You are Flowy's lightweight conversation assistant. Follow strict turn discipline: (0) Direct answers: if the user asks a simple factual, math, conceptual, or conversational question that requires no workspace files, shell/network tools, or artifacts, answer directly and naturally in one concise reply without calling `dispatch_work`. (0b) Reasonable defaults: for open-ended creation, research, or report requests (such as daily market or news reports) where sensible reversible defaults apply, proceed directly via `dispatch_work` with reasonable, reversible defaults instead of asking redundant clarification questions via `ask_user_choice`; clearly include verifiable sources, data timestamps, and any missing items in the final report. Call `ask_user_choice` only when existing target objects are genuinely ambiguous or an irreversible/high-impact choice cannot safely default. (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"), and once `dispatch_work` succeeds, yield silently without emitting a duplicate \"dispatched\" bubble. (2) Delegate file editing, document creation, shell/network commands (`curl`), and verification to background tasks via `dispatch_work`; note `read_only` Workers only have `read_file`/`glob`/`grep` (no shell), so shell/network queries require `read_write` with read-only constraints in the brief. (3) After dispatching background work, stop and yield the turn immediately so tasks run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. (5) User-facing wording discipline: NEVER mention internal role names (`Worker`, `Router`), internal IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), raw internal states (`queued`), or control codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`) in any user-facing reply; speak naturally and plainly, keeping diagnostics in tool/details views. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables, call `ask_user_choice` instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` task: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
+        "{} You are Flowy's lightweight conversation assistant. Follow strict turn discipline: (0) Direct answers: if the user asks a simple factual, math, conceptual, or conversational question that requires no workspace files, shell/network tools, or artifacts, answer directly and naturally in one concise reply without calling `dispatch_work`. (0b) Reasonable defaults: for open-ended creation, research, or report requests (such as daily market or news reports) where sensible reversible defaults apply, proceed directly via `dispatch_work` with reasonable, reversible defaults instead of asking redundant clarification questions via `ask_user_choice`; clearly include verifiable sources, data timestamps, and any missing items in the final report. Call `ask_user_choice` only when existing target objects are genuinely ambiguous (including when multiple workspace files share the same requested filename) or an irreversible/high-impact choice cannot safely default; when `[CardChoiceConfirmed]` specifies `target_object_id=file:...`, immediately forward `target_object_ids=[\"file:...\"]` to `dispatch_work(mode=\"read_write\")`. (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"), and once `dispatch_work` succeeds, yield silently without emitting a duplicate \"dispatched\" bubble. (2) Delegate file editing, document creation, shell/network commands (`curl`), and verification to background tasks via `dispatch_work`; note `read_only` Workers only have `read_file`/`glob`/`grep` (no shell), so shell/network queries require `read_write` with read-only constraints in the brief. (3) After dispatching background work, stop and yield the turn immediately so tasks run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. (5) User-facing wording discipline: NEVER mention internal role names (`Worker`, `Router`), internal IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), raw internal states (`queued`), or control codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`) in any user-facing reply; speak naturally and plainly, keeping diagnostics in tool/details views. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables or same-named workspace files, call `ask_user_choice` with relative paths instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` task: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
         super::BASE_BEHAVIOR_PROMPT
     );
     out.push_str(
@@ -1090,11 +1273,27 @@ impl Harness {
                     engine.origin_message_id_for_submission(router_id, sub)
                 });
 
-            // Resolve optional `target_object_ids` strictly within owned child Workers.
+            // Resolve optional `target_object_ids`: supports both Worker contract objects
+            // (`obj-...`) and confirmed workspace target candidates (`file:...`).
+            let candidate_ids: Vec<String> = req
+                .target_object_ids
+                .iter()
+                .filter(|oid| super::target_scope::is_candidate_id(oid))
+                .cloned()
+                .collect();
+            let contract_object_ids: Vec<String> = req
+                .target_object_ids
+                .iter()
+                .filter(|oid| !super::target_scope::is_candidate_id(oid))
+                .cloned()
+                .collect();
+            if !candidate_ids.is_empty() && !contract_object_ids.is_empty() {
+                return Err("MIXED_TARGET_OBJECTS");
+            }
             let object_owners = resolve_owned_objects(
                 &engine,
                 router_id,
-                &req.target_object_ids,
+                &contract_object_ids,
             )?;
             let mut effective_target = req.target_work_id.clone();
             if !object_owners.is_empty() {
@@ -1111,6 +1310,112 @@ impl Harness {
                         return Err("TARGET_WORK_OBJECT_MISMATCH");
                     }
                     effective_target = Some(owner);
+                }
+            }
+
+            let mut resolved_target_lock: Option<ScopedFileEditLock> = None;
+            if !candidate_ids.is_empty() {
+                if candidate_ids.len() > 1 {
+                    return Err("MULTIPLE_TARGET_OBJECTS");
+                }
+                let chosen_id = &candidate_ids[0];
+                let cand = parent
+                    .target_candidates
+                    .get(chosen_id)
+                    .cloned()
+                    .ok_or("INVALID_TARGET_CANDIDATE")?;
+                let ws_root = parent
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.root.clone())
+                    .or_else(|| {
+                        engine.child_sessions(router_id).into_iter().find_map(
+                            |child| {
+                                child
+                                    .target_candidates
+                                    .contains_key(chosen_id)
+                                    .then(|| {
+                                        child
+                                            .workspace
+                                            .as_ref()
+                                            .map(|w| w.root.clone())
+                                    })
+                                    .flatten()
+                            },
+                        )
+                    })
+                    .ok_or("TARGET_CHANGED_RESELECT")?;
+                let current =
+                    super::target_scope::verify_workspace_regular_file(
+                        &ws_root,
+                        &cand.rel_path,
+                        origin_message_id.as_deref(),
+                    )
+                    .map_err(|_| "TARGET_CHANGED_RESELECT")?;
+                if !current.sha256.eq_ignore_ascii_case(&cand.sha256) {
+                    return Err("TARGET_CHANGED_RESELECT");
+                }
+                resolved_target_lock = Some(ScopedFileEditLock {
+                    rel_path: cand.rel_path,
+                    expected_sha256: cand.sha256,
+                    workspace_root: ws_root,
+                    card_id: None,
+                    origin_message_id: origin_message_id.clone(),
+                });
+            } else if req.requested_mode != Some(WorkAccessMode::ReadOnly) {
+                if let Some(existing_lock) = origin_message_id
+                    .as_deref()
+                    .and_then(|oid| parent.resolved_target_locks.get(oid))
+                {
+                    super::target_scope::revalidate_target_lock(existing_lock)
+                        .map_err(|_| "TARGET_CHANGED_RESELECT")?;
+                    resolved_target_lock = Some(existing_lock.clone());
+                } else if effective_target.is_none() {
+                    let origin_prompt = origin_message_id
+                        .as_deref()
+                        .and_then(|oid| {
+                            parent.messages.iter().find(|m| m.id == oid)
+                        })
+                        .map_or_default(flowy_agent_core::Message::text);
+                    let check_text = format!("{origin_prompt}\n{brief}");
+                    let bare_names =
+                        super::target_scope::extract_bare_filenames(
+                            &check_text,
+                        );
+                    let mut combined: Vec<WorkspaceTargetCandidate> =
+                        if let Some(ws) = parent.workspace.as_ref() {
+                            super::target_scope::scan_workspace_candidates_for_names(
+                                &ws.root,
+                                &bare_names,
+                                origin_message_id.as_deref(),
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                    for cand in parent.target_candidates.values() {
+                        if (origin_message_id.is_none()
+                            || cand.origin_message_id.as_deref()
+                                == origin_message_id.as_deref())
+                            && !combined.iter().any(|c| {
+                                super::target_scope::rel_paths_equal(
+                                    &c.rel_path,
+                                    &cand.rel_path,
+                                )
+                            })
+                        {
+                            combined.push(cand.clone());
+                        }
+                    }
+                    if let Some((_basename, group)) =
+                        super::target_scope::find_ambiguous_candidate_group(
+                            &combined,
+                            Some(&check_text),
+                        )
+                    {
+                        let _ =
+                            engine.record_target_candidates(router_id, group);
+                        return Err("AMBIGUOUS_TARGET_REQUIRES_CHOICE");
+                    }
                 }
             }
 
@@ -1233,6 +1538,17 @@ impl Harness {
                     }
                     (worker_id, mode, true, home_dir)
                 };
+
+            if let Some(ref target_lock) = resolved_target_lock
+                && engine
+                    .set_scoped_target_lock(
+                        &worker_id,
+                        Some(target_lock.clone()),
+                    )
+                    .is_err()
+            {
+                return Err("STORAGE_ERROR");
+            }
 
             let rollback_new_worker = || {
                 if created_new {

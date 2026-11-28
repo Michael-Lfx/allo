@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flowy_agent_core::{
-    AcceptanceQueue, Engine, Message, MessageSource, PendingRouterFollowup,
-    QuestionResultRecord, Role, SessionRecord, SessionRole, TurnState,
+    AcceptanceQueue, Engine, Message, MessageSource, PendingCard,
+    PendingRouterFollowup, QuestionResultRecord, Role, SessionRecord,
+    SessionRole, TurnState, WorkAccessMode,
 };
 
 use super::observer::persist_index;
@@ -1162,6 +1163,20 @@ fn format_work_event_batch(
                 .as_ref()
                 .and_then(|router| result_for_event(router, event))
         {
+            let cand_json: Vec<serde_json::Value> = lock(&harness.engine)
+                .as_ref()
+                .and_then(|eng| eng.session(&event.worker_id))
+                .map_or_default(|w| {
+                    w.target_candidates
+                        .values()
+                        .map(|c| {
+                            serde_json::json!({
+                                "object_id": c.candidate_id,
+                                "rel_path": c.rel_path,
+                            })
+                        })
+                        .collect()
+                });
             let evidence = serde_json::json!({
                 "work_id": rec.worker_id,
                 "body": rec.body.chars().take(per_result_chars).collect::<String>(),
@@ -1169,6 +1184,7 @@ fn format_work_event_batch(
                 "data_timestamp": rec.data_timestamp,
                 "missing_items": rec.missing_items,
                 "artifact_ids": rec.artifact_ids,
+                "target_candidates": cand_json,
             });
             let _ = writeln!(out, "result_evidence={evidence}");
         }
@@ -1299,6 +1315,10 @@ pub(super) fn schedule_router_inbox_flush(
         let Some(drained) = maybe_drained else {
             return;
         };
+        if try_park_readonly_file_disambiguation(&harness, &router_id, &drained)
+        {
+            return;
+        }
         let batch_text =
             format_work_event_batch(&harness, &router_id, &drained);
         let mut bytes = [0_u8; 16];
@@ -1344,4 +1364,158 @@ pub(super) fn schedule_router_inbox_flush(
             }
         }
     });
+}
+
+/// If a settled `ReadOnly` Worker discovered `>= 2` same-basename regular
+/// workspace files for an originating user prompt expressing modification
+/// intent, park a [`PendingCard::Disambiguation`] directly on the Router
+/// anchored to `origin_message_id` (0 premature writes, skips unnecessary
+/// `[WorkEventBatch]` LLM turn).
+fn try_park_readonly_file_disambiguation(
+    harness: &Arc<Harness>,
+    router_id: &str,
+    drained: &[WorkEvent],
+) -> bool {
+    let Some(engine) = lock(&harness.engine).clone() else {
+        return false;
+    };
+    let Some(router) = engine.session(router_id) else {
+        return false;
+    };
+    if !router.pending_cards.is_empty() {
+        return false;
+    }
+
+    for event in drained {
+        if event.kind != WorkEventKind::Completed {
+            continue;
+        }
+        let Some(worker) = engine.session(&event.worker_id) else {
+            continue;
+        };
+        if worker.access_mode != WorkAccessMode::ReadOnly
+            || worker.target_candidates.is_empty()
+        {
+            continue;
+        }
+        let origin_id = worker
+            .target_candidates
+            .values()
+            .find_map(|c| c.origin_message_id.clone())
+            .or_else(|| {
+                event
+                    .submission_id
+                    .as_deref()
+                    .and_then(|sub| worker.submission_attributions.get(sub))
+                    .and_then(|a| a.origin_message_id.clone())
+            });
+        if let Some(ref oid) = origin_id
+            && router.resolved_target_locks.contains_key(oid)
+        {
+            continue;
+        }
+        let prompt_text = origin_id
+            .as_deref()
+            .and_then(|oid| router.messages.iter().find(|m| m.id == oid))
+            .map(Message::text)
+            .or_else(|| {
+                router
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| {
+                        m.role == Role::User
+                            && matches!(m.source, MessageSource::User)
+                    })
+                    .map(Message::text)
+            })
+            .unwrap_or_default();
+        if prompt_text.trim().is_empty()
+            || !super::target_scope::prompt_has_edit_intent(&prompt_text)
+        {
+            continue;
+        }
+        let cands: Vec<_> =
+            worker.target_candidates.values().cloned().collect();
+        let Some((_basename, group)) =
+            super::target_scope::find_ambiguous_candidate_group(
+                &cands,
+                Some(&prompt_text),
+            )
+        else {
+            continue;
+        };
+        let _ = engine.record_target_candidates(router_id, group.clone());
+        let now = now_ms();
+        let card_id = format!("choice-{now}-{}", super::next_stamp());
+        let options = group
+            .iter()
+            .map(|c| flowy_agent_core::DisambiguationOption {
+                object_id: c.candidate_id.clone(),
+                label: c.rel_path.clone(),
+                anchor_summary: c.rel_path.clone(),
+                extension: std::path::Path::new(&c.rel_path)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            })
+            .collect();
+        let card = PendingCard::Disambiguation {
+            card_id,
+            created_at_ms: now,
+            prompt: prompt_text,
+            impact_boundary: "仅修改你选中的这 1 个文件，其他同名文件保持原样"
+                .to_owned(),
+            options,
+            allow_multi: false,
+            dispatch_receipt_id: None,
+        };
+        if engine
+            .park_pending_card_with_origin(router_id, card, None, origin_id)
+            .is_err()
+        {
+            return false;
+        }
+        let keys_to_mark: Vec<String> = drained
+            .iter()
+            .filter_map(|ev| ev.result_key.clone())
+            .collect();
+        if !keys_to_mark.is_empty() {
+            let _ = engine.mark_question_results_delivered(
+                router_id,
+                &keys_to_mark,
+                false,
+                None,
+            );
+        }
+        if let Some(live) = lock(&harness.state.live).get_mut(router_id) {
+            live.status = super::TurnStatus::WaitingForUser;
+            live.updated_at = now;
+            let already_waiting = matches!(
+                live.projection.lines.last(),
+                Some(ChatLine::Status { text })
+                    if text == super::TurnStatus::WaitingForUser.key()
+            );
+            if !already_waiting {
+                live.projection.lines.push(ChatLine::Status {
+                    text: super::TurnStatus::WaitingForUser.key().into(),
+                });
+            }
+        }
+        let _ = persist_index(&harness.state);
+        {
+            let mut inboxes = lock(&harness.state.router_inboxes);
+            if let Some(inbox) = inboxes.get_mut(router_id) {
+                inbox.announcement_in_flight = false;
+                inbox.in_flight.clear();
+            }
+        }
+        harness.state.push_update(super::AgentUpdate::Session {
+            id: router_id.to_owned(),
+        });
+        harness.state.push_update(super::AgentUpdate::Sessions);
+        return true;
+    }
+    false
 }

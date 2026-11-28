@@ -510,9 +510,19 @@ impl Harness {
                 &skills,
             );
         } else {
+            let scoped_target_lock = core_session.scoped_target_lock.clone();
+            if let Some(ref target_lock) = scoped_target_lock {
+                super::target_scope::revalidate_target_lock(target_lock)?;
+            }
             run_config.registry =
                 tool_registry(&cwd, &state.root, &skills, active_skills);
-            if core_session.origin == SessionOrigin::Home
+            if scoped_target_lock.is_some() {
+                run_config.registry.unregister("powershell");
+                run_config.registry.unregister("bash");
+                run_config.registry.unregister("create_deck");
+            }
+            if scoped_target_lock.is_none()
+                && core_session.origin == SessionOrigin::Home
                 && let Some(submission) = submission
                 && let Some(session_workspace) = core_session.workspace.as_ref()
                 && let Some(store) = state.artifact_store.get().cloned()
@@ -656,8 +666,14 @@ impl Harness {
             }
             run_config.system =
                 append_skill_listing(&run_config.system, &skills);
-            let providers = self.tool_providers();
-            let mounted = if let Some(pre) = pre_staged.as_ref().filter(|pre| {
+            let providers = if scoped_target_lock.is_some() {
+                Vec::new()
+            } else {
+                self.tool_providers()
+            };
+            let mounted = if scoped_target_lock.is_some() {
+                super::guards::MountedProviders::default()
+            } else if let Some(pre) = pre_staged.as_ref().filter(|pre| {
                 pre.matches(
                     &id,
                     &cwd_key,
@@ -717,6 +733,20 @@ impl Harness {
                     }
                 }
             }
+            if let Some(ref target_lock) = scoped_target_lock {
+                run_config.registry.add_guard(
+                    super::target_scope::build_scoped_target_guard(
+                        target_lock.clone(),
+                    ),
+                );
+                run_config.system = format!(
+                    "{}\n\n[ConfirmedSingleFileTarget]\nStrictly locked workspace target: `{}` inside `{}`. Only read/edit tools (`read_file`, `glob`, `grep`, `edit_file`, `write_file`) targeting `{}` are permitted; shell commands and edits to any sibling or other files are blocked by the host. If the request requires shell execution or editing additional files, stop immediately without modifying anything else and state `notice.target_scope_too_broad`.",
+                    run_config.system,
+                    target_lock.rel_path,
+                    target_lock.workspace_root.display(),
+                    target_lock.rel_path,
+                );
+            }
             run_config.pre_tool_hook =
                 Some(build_pre_tool_hook(PreToolHookSpec {
                     session_id: id.clone(),
@@ -733,8 +763,9 @@ impl Harness {
                     force_reconfirm_tools,
                 }));
         }
-        if let Some((service, conversation)) =
-            self.automation_tools_for(&core_session)
+        if core_session.scoped_target_lock.is_none()
+            && let Some((service, conversation)) =
+                self.automation_tools_for(&core_session)
         {
             crate::automation_tools::register(
                 &run_config.registry,
@@ -907,6 +938,9 @@ impl Harness {
         let receipt = id.clone();
         let completed_submission = submission;
         let session_role = core_session.role;
+        let core_access_mode = core_session.access_mode;
+        let origin_message_id_for_post =
+            turn_attribution.origin_message_id.clone();
         let session_root_id = core_session.root_session_id;
         self.runtime.spawn(async move {
             let outcome = turn.await;
@@ -953,6 +987,34 @@ impl Harness {
                     &id,
                     completed_submission,
                 );
+                if session_role == SessionRole::Worker
+                    && core_access_mode == WorkAccessMode::ReadOnly
+                {
+                    let sub_id = completed_submission
+                        .map(|s| format!("submission-{s:032x}"));
+                    if let Some(worker_rec) = engine.session(&id) {
+                        let cands =
+                            super::target_scope::extract_candidates_from_readonly_messages(
+                                &cwd,
+                                &worker_rec.messages,
+                                sub_id.as_deref(),
+                                origin_message_id_for_post.as_deref(),
+                            );
+                        if !cands.is_empty() {
+                            let _ = engine.record_target_candidates(
+                                &id,
+                                cands.clone(),
+                            );
+                            if let Some(root_id) =
+                                session_root_id.as_deref()
+                            {
+                                let _ = engine.record_target_candidates(
+                                    root_id, cands,
+                                );
+                            }
+                        }
+                    }
+                }
             } else if matches!(
                 outcome,
                 Ok(LoopOutcome::Aborted | LoopOutcome::WaitingForUser)

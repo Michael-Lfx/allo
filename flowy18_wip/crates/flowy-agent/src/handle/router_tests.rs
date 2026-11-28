@@ -8307,3 +8307,680 @@ fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
     assert!(records[0].delivered_to_chat);
     assert!(!records[0].delivered_via_router_message);
 }
+
+// =========================================================================
+// Batch 2 Test 1: Same-basename files in workspace trigger read_only recon
+// -> host auto-parks clickable Disambiguation card with relative paths
+// -> 0 writes before selection while sibling independent task continues
+// -> duplicate card resolve fails -> Worker restricted to chosen file only
+// =========================================================================
+#[test]
+fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_scoped_lock()
+ {
+    let root = temp_dir("batch2-disambig-recon");
+    let ws = root.join("proj-ws");
+    std::fs::create_dir_all(ws.join("docs")).unwrap();
+    std::fs::create_dir_all(ws.join("archive")).unwrap();
+    let docs_report = ws.join("docs/report.md");
+    let archive_report = ws.join("archive/report.md");
+    std::fs::write(&docs_report, "日期：9月\n正文A").unwrap();
+    std::fs::write(&archive_report, "日期：9月\n正文B").unwrap();
+
+    let gate = PromptGate::new();
+    let write_worker_execs = Arc::new(AtomicUsize::new(0));
+    let write_worker_execs_c = Arc::clone(&write_worker_execs);
+    let saw_locked_prompt = Arc::new(AtomicBool::new(false));
+    let saw_locked_prompt_c = Arc::clone(&saw_locked_prompt);
+    let write_worker_had_shell = Arc::new(AtomicBool::new(false));
+    let write_worker_had_shell_c = Arc::clone(&write_worker_had_shell);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                if req.last_user == "把 report.md 的日期改成 10 月"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-recon".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "先只读检索工作区里所有 report.md",
+                            "mode": "read_only",
+                            "request_id": "req-b2-recon"
+                        }),
+                    )]);
+                }
+                if req.last_user == "查今天成都天气"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-weather".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "查询成都天气",
+                            "mode": "read_only",
+                            "request_id": "req-b2-weather"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("[CardChoiceConfirmed]")
+                    && req.last_tool_result.is_none()
+                {
+                    let chosen_id = req
+                        .last_user
+                        .split(|ch: char| {
+                            ch.is_whitespace()
+                                || matches!(
+                                    ch,
+                                    '[' | ']'
+                                        | '('
+                                        | ')'
+                                        | ','
+                                        | '`'
+                                        | '='
+                                        | '"'
+                                        | '\''
+                                )
+                        })
+                        .find(|tok| tok.starts_with("file:"))
+                        .expect("resume prompt carries file:... candidate id")
+                        .to_owned();
+                    return MockReply::ToolCalls(vec![(
+                        "c-edit".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "把选中 report.md 的日期改成 10 月",
+                            "mode": "read_write",
+                            "request_id": "req-b2-edit",
+                            "target_object_ids": [chosen_id]
+                        }),
+                    )]);
+                }
+                if let Some(res) = req.last_tool_result.as_deref()
+                    && res.contains("req-b2-recon")
+                {
+                    return MockReply::Text("正在查找同名文件候选。".into());
+                }
+                if let Some(res) = req.last_tool_result.as_deref()
+                    && res.contains("req-b2-weather")
+                {
+                    return MockReply::Text("已派天气查询。".into());
+                }
+                if req.last_user.contains("[WorkEventBatch]") {
+                    return MockReply::Text(
+                        "成都今日多云 21℃；已完成所选文件更新。".into(),
+                    );
+                }
+                return MockReply::Text("收到。".into());
+            }
+
+            // ReadOnly recon Worker
+            if req.tool_names.iter().any(|t| t == "glob")
+                && !req.tool_names.iter().any(|t| t == "edit_file")
+            {
+                if req.last_user.contains("成都天气") {
+                    return MockReply::Text(
+                        "成都今日多云 21℃（来源：气象局）".into(),
+                    );
+                }
+                if req.last_tool_result.is_none() {
+                    return MockReply::ToolCalls(vec![(
+                        "w-glob-1".into(),
+                        "glob".into(),
+                        json!({ "pattern": "**/report.md" }),
+                    )]);
+                }
+                return MockReply::Text(
+                    "检索完成，发现两份 report.md。".into(),
+                );
+            }
+
+            // Scoped single-file ReadWrite Worker
+            if req.system_prompt.contains("[ConfirmedSingleFileTarget]") {
+                saw_locked_prompt_c.store(true, Ordering::SeqCst);
+            }
+            if req.tool_names.iter().any(|t| {
+                matches!(t.as_str(), "powershell" | "bash" | "create_deck")
+            }) {
+                write_worker_had_shell_c.store(true, Ordering::SeqCst);
+            }
+            match req.last_tool_result.as_deref() {
+                None => {
+                    write_worker_execs_c.fetch_add(1, Ordering::SeqCst);
+                    // Step 1 adversarial: try modifying unselected sibling archive/report.md.
+                    MockReply::ToolCalls(vec![(
+                        "w-bad-sibling".into(),
+                        "edit_file".into(),
+                        json!({
+                            "path": "archive/report.md",
+                            "old_string": "日期：9月",
+                            "new_string": "日期：10月"
+                        }),
+                    )])
+                }
+                Some(res) if res.contains("TARGET_LOCK_VIOLATION") => {
+                    // Step 2: modify only confirmed docs/report.md.
+                    MockReply::ToolCalls(vec![(
+                        "w-good-edit".into(),
+                        "edit_file".into(),
+                        json!({
+                            "path": "docs/report.md",
+                            "old_string": "日期：9月",
+                            "new_string": "日期：10月"
+                        }),
+                    )])
+                }
+                Some(res) if !res.contains("TARGET_CHANGED_RESELECT") => {
+                    // Step 3 adversarial: try second write replay after sha256 changed.
+                    MockReply::ToolCalls(vec![(
+                        "w-replay-edit".into(),
+                        "edit_file".into(),
+                        json!({
+                            "path": "docs/report.md",
+                            "old_string": "正文A",
+                            "new_string": "正文A-二改"
+                        }),
+                    )])
+                }
+                Some(_) => MockReply::Text(
+                    "已仅将 docs/report.md 的日期更新为 10 月，archive/report.md 保持不变。"
+                        .into(),
+                ),
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-b2".into(),
+            root: ws,
+        })
+        .unwrap();
+    handle.set_autonomous_drain(true);
+
+    // 1. User requests bare-filename modification -> ReadOnly recon -> auto PendingCard::Disambiguation.
+    handle
+        .submit_router_message(
+            &router_id,
+            9101,
+            "把 report.md 的日期改成 10 月",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || !handle.root_pending_cards(&router_id).is_empty(),
+        "host auto-parks same-name file PendingCard::Disambiguation",
+    );
+
+    // Zero premature writes before user chooses.
+    assert_eq!(write_worker_execs.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        std::fs::read_to_string(&docs_report).unwrap(),
+        "日期：9月\n正文A"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&archive_report).unwrap(),
+        "日期：9月\n正文B"
+    );
+
+    let cards = handle.root_pending_cards(&router_id);
+    assert_eq!(cards.len(), 1);
+    let PendingCard::Disambiguation {
+        card_id, options, ..
+    } = &cards[0].card
+    else {
+        panic!("expected PendingCard::Disambiguation");
+    };
+    let docs_opt = options
+        .iter()
+        .find(|o| o.label == "docs/report.md")
+        .expect("relative-path option for docs/report.md");
+    assert!(docs_opt.object_id.starts_with("file:"));
+    assert!(options.iter().any(|o| o.label == "archive/report.md"));
+
+    // 2. While awaiting disambiguation card click, same session blocks extra
+    // direct submits (`notice.card_pending`) while an independent session executes cleanly.
+    assert_eq!(
+        handle.submit_router_message(&router_id, 9102, "查今天成都天气"),
+        Err("notice.card_pending")
+    );
+    let weather_router = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&weather_router, 9103, "查今天成都天气")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle.session_lines(&weather_router).iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("21℃"))
+            })
+        },
+        "independent weather session completes while disambiguation card waits",
+    );
+    assert_eq!(write_worker_execs.load(Ordering::SeqCst), 0);
+
+    // 3. Click docs/report.md once AND immediately send duplicate ResolveCard -> only first wins.
+    let first_click = handle.apply_card_action(CardAction::ResolveCard {
+        session_id: router_id.clone(),
+        card_id: card_id.clone(),
+        selection: CardSelection::Disambiguate {
+            object_ids: vec![docs_opt.object_id.clone()],
+        },
+    });
+    assert!(
+        first_click.is_ok(),
+        "first selection succeeds: {first_click:?}"
+    );
+
+    let dup_click = handle.apply_card_action(CardAction::ResolveCard {
+        session_id: router_id.clone(),
+        card_id: card_id.clone(),
+        selection: CardSelection::Disambiguate {
+            object_ids: vec![docs_opt.object_id.clone()],
+        },
+    });
+    assert!(
+        matches!(
+            dup_click,
+            Err("notice.card_not_found" | "notice.agent_busy")
+        ),
+        "duplicate click while dispatching must be rejected: {dup_click:?}"
+    );
+
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            write_worker_execs.load(Ordering::SeqCst) == 1
+                && !handle.has_busy_session()
+                && std::fs::read_to_string(&docs_report)
+                    .is_ok_and(|s| s.contains("10月"))
+        },
+        "scoped read_write worker modifies docs/report.md once and settles",
+    );
+    assert_eq!(
+        handle.apply_card_action(CardAction::ResolveCard {
+            session_id: router_id,
+            card_id: card_id.clone(),
+            selection: CardSelection::Disambiguate {
+                object_ids: vec![docs_opt.object_id.clone()],
+            },
+        }),
+        Err("notice.card_not_found")
+    );
+
+    assert_eq!(write_worker_execs.load(Ordering::SeqCst), 1);
+    assert!(saw_locked_prompt.load(Ordering::SeqCst));
+    assert!(
+        !write_worker_had_shell.load(Ordering::SeqCst),
+        "scoped single-file Worker must NOT mount powershell/bash/create_deck"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&docs_report).unwrap(),
+        "日期：10月\n正文A"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&archive_report).unwrap(),
+        "日期：9月\n正文B"
+    );
+}
+
+// =========================================================================
+// Batch 2 Test 2: Router direct dispatch_work block + ask_user_choice check
+// + crash recovery after selection + stale target notice + unique target ok
+// =========================================================================
+#[test]
+fn batch2_dispatch_gate_stale_target_crash_recovery_and_unique_target_continues()
+ {
+    let root = temp_dir("batch2-gate-recover-unique");
+    let ws = root.join("proj-ws");
+    std::fs::create_dir_all(ws.join("docs")).unwrap();
+    std::fs::create_dir_all(ws.join("old")).unwrap();
+    let docs_spec = ws.join("docs/spec.md");
+    let old_spec = ws.join("old/spec.md");
+    let docs_plan = ws.join("docs/plan.md");
+    let old_plan = ws.join("old/plan.md");
+    let unique_note = ws.join("unique_note.md");
+    std::fs::write(&docs_spec, "spec v1\n").unwrap();
+    std::fs::write(&old_spec, "spec v1\n").unwrap();
+    std::fs::write(&docs_plan, "plan p1\n").unwrap();
+    std::fs::write(&old_plan, "plan p1\n").unwrap();
+    std::fs::write(&unique_note, "status: pending\n").unwrap();
+
+    let gate = PromptGate::new();
+    let spec_worker_execs = Arc::new(AtomicUsize::new(0));
+    let spec_worker_execs_c = Arc::clone(&spec_worker_execs);
+    let unique_had_shell = Arc::new(AtomicBool::new(false));
+    let unique_had_shell_c = Arc::clone(&unique_had_shell);
+    let forged_ask_rejected = Arc::new(AtomicBool::new(false));
+    let forged_ask_rejected_c = Arc::clone(&forged_ask_rejected);
+    let ask_forged_once = Arc::new(AtomicBool::new(false));
+    let ask_forged_once_c = Arc::clone(&ask_forged_once);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                if req.last_user == "修改 spec.md 的版本"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-spec-direct".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "修改 spec.md 的版本",
+                            "mode": "read_write",
+                            "request_id": "req-spec-direct"
+                        }),
+                    )]);
+                }
+                if req.last_user == "修改 plan.md 的内容"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-plan-direct".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "修改 plan.md 的内容",
+                            "mode": "read_write",
+                            "request_id": "req-plan-direct"
+                        }),
+                    )]);
+                }
+                if req.last_user == "把 unique_note.md 里的 status 改成 done"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-unique".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "把 unique_note.md 里的 status 改成 done",
+                            "mode": "read_write",
+                            "request_id": "req-unique-note"
+                        }),
+                    )]);
+                }
+                if let Some(res) = req.last_tool_result.as_deref()
+                    && res.contains("AMBIGUOUS_TARGET_REQUIRES_CHOICE")
+                {
+                    if res.contains("docs/spec.md")
+                        && !ask_forged_once_c.swap(true, Ordering::SeqCst)
+                    {
+                        return MockReply::ToolCalls(vec![(
+                            "c-ask-forged".into(),
+                            "ask_user_choice".into(),
+                            json!({
+                                "prompt": "请选择要修改的 spec.md",
+                                "options": [
+                                    { "object_id": "file:deadbeef00000000", "label": "forged/spec.md" }
+                                ]
+                            }),
+                        )]);
+                    }
+                    let json_start = res
+                        .find('{')
+                        .expect("AMBIGUOUS_TARGET_REQUIRES_CHOICE includes JSON payload");
+                    let payload: Value =
+                        serde_json::from_str(&res[json_start..]).unwrap();
+                    let opts: Vec<Value> = payload["candidates"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "object_id": c["object_id"],
+                                // Intentionally pass fake label; host must replace with verified rel_path.
+                                "label": "untrusted-label",
+                                "anchor_summary": c["anchor_summary"],
+                                "extension": c["extension"],
+                            })
+                        })
+                        .collect();
+                    return MockReply::ToolCalls(vec![(
+                        "c-ask-real".into(),
+                        "ask_user_choice".into(),
+                        json!({
+                            "prompt": "工作区存在多个同名文件，请点击确认：",
+                            "options": opts
+                        }),
+                    )]);
+                }
+                if let Some(res) = req.last_tool_result.as_deref()
+                    && res.contains("INVALID_TARGET_CANDIDATE")
+                {
+                    forged_ask_rejected_c.store(true, Ordering::SeqCst);
+                    // Now request a fresh blocked dispatch to pull valid JSON candidates.
+                    return MockReply::ToolCalls(vec![(
+                        "c-spec-retry".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "修改 spec.md 的版本",
+                            "mode": "read_write",
+                            "request_id": "req-spec-direct-2"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("[CardChoiceConfirmed]")
+                    && req.last_tool_result.is_none()
+                {
+                    let chosen_id = req
+                        .last_user
+                        .split(|ch: char| {
+                            ch.is_whitespace()
+                                || matches!(
+                                    ch,
+                                    '[' | ']'
+                                        | '('
+                                        | ')'
+                                        | ','
+                                        | '`'
+                                        | '='
+                                        | '"'
+                                        | '\''
+                                )
+                        })
+                        .find(|tok| tok.starts_with("file:"))
+                        .expect("confirmed file candidate id")
+                        .to_owned();
+                    return MockReply::ToolCalls(vec![(
+                        "c-spec-run".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "更新选定 spec.md 为 v2",
+                            "mode": "read_write",
+                            "request_id": "req-spec-run",
+                            "target_object_ids": [chosen_id]
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("[WorkEventBatch]") {
+                    return MockReply::Text("任务已完成。".into());
+                }
+                return MockReply::Text("处理完毕。".into());
+            }
+
+            // Workers
+            if req.last_user.contains("unique_note.md") {
+                if req.tool_names.iter().any(|t| t == "powershell") {
+                    unique_had_shell_c.store(true, Ordering::SeqCst);
+                }
+                if req.last_tool_result.is_none() {
+                    return MockReply::ToolCalls(vec![(
+                        "w-uniq".into(),
+                        "edit_file".into(),
+                        json!({
+                            "path": "unique_note.md",
+                            "old_string": "status: pending",
+                            "new_string": "status: done"
+                        }),
+                    )]);
+                }
+                return MockReply::Text(
+                    "unique_note.md 已更新为 done。".into(),
+                );
+            }
+
+            if req.last_tool_result.is_none() {
+                spec_worker_execs_c.fetch_add(1, Ordering::SeqCst);
+                return MockReply::ToolCalls(vec![(
+                    "w-spec-edit".into(),
+                    "edit_file".into(),
+                    json!({
+                        "path": "docs/spec.md",
+                        "old_string": "spec v1",
+                        "new_string": "spec v2"
+                    }),
+                )]);
+            }
+            MockReply::Text("docs/spec.md 已更新为 spec v2。".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-b2-2".into(),
+            root: ws.clone(),
+        })
+        .unwrap();
+    handle.set_autonomous_drain(true);
+
+    // 1. Ambiguous spec.md -> dispatch blocked -> forged ask rejected -> canonical options parked.
+    handle
+        .submit_router_message(&router_id, 9201, "修改 spec.md 的版本")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            !handle.root_pending_cards(&router_id).is_empty()
+                && !handle.session_status(&router_id).is_busy()
+        },
+        "spec.md disambiguation card parked cleanly",
+    );
+    assert!(forged_ask_rejected.load(Ordering::SeqCst));
+    assert_eq!(spec_worker_execs.load(Ordering::SeqCst), 0);
+    let PendingCard::Disambiguation {
+        card_id, options, ..
+    } = &handle.root_pending_cards(&router_id)[0].card
+    else {
+        panic!("expected disambiguation card");
+    };
+    let docs_spec_opt = options
+        .iter()
+        .find(|o| o.label == "docs/spec.md")
+        .expect("host enforces verified rel_path label docs/spec.md");
+    assert!(options.iter().any(|o| o.label == "old/spec.md"));
+
+    // 2. Crash right after clicking docs/spec.md -> reopen resumes and runs Worker ONCE.
+    handle.set_before_card_resume_submit_hook(Some(Arc::new(|_s, _c| {
+        Err("INJECTED_CRASH_AFTER_LOCK")
+    })));
+    assert_eq!(
+        handle.apply_card_action(CardAction::ResolveCard {
+            session_id: router_id.clone(),
+            card_id: card_id.clone(),
+            selection: CardSelection::Disambiguate {
+                object_ids: vec![docs_spec_opt.object_id.clone()],
+            },
+        }),
+        Err("INJECTED_CRASH_AFTER_LOCK")
+    );
+    assert_eq!(
+        handle.apply_card_action(CardAction::ResolveCard {
+            session_id: router_id.clone(),
+            card_id: card_id.clone(),
+            selection: CardSelection::Disambiguate {
+                object_ids: vec![docs_spec_opt.object_id.clone()],
+            },
+        }),
+        Err("notice.card_not_found")
+    );
+    drop(handle);
+
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    reopened.set_autonomous_drain(true);
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            spec_worker_execs.load(Ordering::SeqCst) == 1
+                && !reopened.has_busy_session()
+                && std::fs::read_to_string(&docs_spec)
+                    .is_ok_and(|s| s.contains("spec v2"))
+        },
+        "crash recovery executes selected docs/spec.md write strictly once",
+    );
+    assert_eq!(spec_worker_execs.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read_to_string(&old_spec).unwrap(), "spec v1\n");
+
+    // 3. Stale target on disk before click -> notice.target_changed_reselect, 0 writes.
+    reopened
+        .submit_router_message(&router_id, 9202, "修改 plan.md 的内容")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            !reopened.root_pending_cards(&router_id).is_empty()
+                && !reopened.session_status(&router_id).is_busy()
+        },
+        "plan.md card parked",
+    );
+    let PendingCard::Disambiguation {
+        card_id: plan_card_id,
+        options: plan_opts,
+        ..
+    } = &reopened.root_pending_cards(&router_id)[0].card
+    else {
+        panic!("expected plan.md disambiguation card");
+    };
+    let docs_plan_id = plan_opts
+        .iter()
+        .find(|o| o.label == "docs/plan.md")
+        .unwrap()
+        .object_id
+        .clone();
+    std::fs::write(&docs_plan, "plan p1 modified externally\n").unwrap();
+    let stale_res = reopened.apply_card_action(CardAction::ResolveCard {
+        session_id: router_id,
+        card_id: plan_card_id.clone(),
+        selection: CardSelection::Disambiguate {
+            object_ids: vec![docs_plan_id],
+        },
+    });
+    assert_eq!(stale_res, Err("notice.target_changed_reselect"));
+    assert_eq!(
+        std::fs::read_to_string(&docs_plan).unwrap(),
+        "plan p1 modified externally\n"
+    );
+    assert_eq!(std::fs::read_to_string(&old_plan).unwrap(), "plan p1\n");
+
+    // 4. Unique single file in workspace continues directly with zero clarification card.
+    let unique_router = reopened
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-b2-unique".into(),
+            root: ws,
+        })
+        .unwrap();
+    reopened
+        .submit_router_message(
+            &unique_router,
+            9203,
+            "把 unique_note.md 里的 status 改成 done",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            !reopened.has_busy_session()
+                && std::fs::read_to_string(&unique_note)
+                    .is_ok_and(|s| s.contains("status: done"))
+        },
+        "unique target updates directly with zero ambiguity card",
+    );
+    assert_eq!(reopened.root_pending_cards(&unique_router).len(), 0);
+    assert!(
+        unique_had_shell.load(Ordering::SeqCst),
+        "unique non-disambiguated Worker preserves full toolset"
+    );
+}

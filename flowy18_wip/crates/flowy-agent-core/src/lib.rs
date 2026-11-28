@@ -37,10 +37,10 @@ pub use session::{
     BranchHeartbeat, DeliveryCommit, DeliveryCommitter, DisambiguationOption,
     DispatchRecord, FactEntry, FactStatus, ObjectVerifyState, PendingCard,
     PendingCardResolution, PendingRouterFollowup, QuestionResultRecord,
-    RequiredDeliverable, SessionIndex, SessionOrigin, SessionRecord,
-    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
-    WorkAccessMode, WorkContract,
+    RequiredDeliverable, ScopedFileEditLock, SessionIndex, SessionOrigin,
+    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
+    SubmissionAttribution, SubmissionOutcome, TrackedObject, TrackedObjectKind,
+    TurnState, WorkAccessMode, WorkContract, WorkspaceTargetCandidate,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,

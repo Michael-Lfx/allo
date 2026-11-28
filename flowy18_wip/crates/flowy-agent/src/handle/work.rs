@@ -21,9 +21,10 @@ use super::{
     ApprovedToolGrant, ArtifactStore, BTreeSet, CancelOutcome, CardAction,
     CardActionOutcome, CardSelection, ChatLine, Engine, Harness, MessageSource,
     Ordering, PendingCard, ProviderApprovalBinding, ReceiptState,
-    ResumedSubmission, Role, SessionRecord, SubmissionOutcome, TaskTarget,
-    TurnState, TurnStatus, WorkStatus, clear_live_heartbeat, lock,
-    log_storage_io_error, now_ms, persist_index,
+    ResumedSubmission, Role, ScopedFileEditLock, SessionRecord,
+    SubmissionOutcome, TaskTarget, TurnState, TurnStatus, WorkStatus,
+    WorkspaceTargetCandidate, clear_live_heartbeat, lock, log_storage_io_error,
+    now_ms, persist_index,
 };
 use crate::artifact_store::PublicationState;
 
@@ -50,8 +51,33 @@ struct CardResumeSpec<'a> {
 struct DisambigResumePlan {
     updated_contract: Option<WorkContract>,
     previous_contract: Option<WorkContract>,
+    scoped_target_lock: Option<ScopedFileEditLock>,
     visible_prompt: String,
     resumed: ResumedSubmission,
+}
+
+fn find_workspace_candidate_root(
+    engine: &Engine,
+    record: &SessionRecord,
+    candidate_id: &str,
+    rel_path: &str,
+) -> Option<std::path::PathBuf> {
+    if let Some(ws) = record.workspace.as_ref()
+        && super::target_scope::verify_workspace_regular_file(
+            &ws.root, rel_path, None,
+        )
+        .is_ok()
+    {
+        return Some(ws.root.clone());
+    }
+    for child in engine.child_sessions(&record.id) {
+        if child.target_candidates.contains_key(candidate_id)
+            && let Some(ws) = child.workspace.as_ref()
+        {
+            return Some(ws.root.clone());
+        }
+    }
+    record.workspace.as_ref().map(|ws| ws.root.clone())
 }
 
 fn build_disambig_resume_plan(
@@ -88,6 +114,64 @@ fn build_disambig_resume_plan(
     }
     let resume_identity = Some(format!("resume:{card_id}"));
     if record.role == SessionRole::Router {
+        let candidate_ids: Vec<&String> = object_ids
+            .iter()
+            .filter(|oid| super::target_scope::is_candidate_id(oid))
+            .collect();
+        if !candidate_ids.is_empty() {
+            if candidate_ids.len() != 1 || object_ids.len() != 1 {
+                return Err("notice.card_selection_invalid");
+            }
+            let chosen_id = candidate_ids[0];
+            let cand: WorkspaceTargetCandidate = record
+                .target_candidates
+                .get(chosen_id)
+                .cloned()
+                .ok_or("notice.target_changed_reselect")?;
+            let ws_root = find_workspace_candidate_root(
+                engine,
+                record,
+                chosen_id,
+                &cand.rel_path,
+            )
+            .ok_or("notice.target_changed_reselect")?;
+            let current = super::target_scope::verify_workspace_regular_file(
+                &ws_root,
+                &cand.rel_path,
+                origin_message_id.as_deref(),
+            )?;
+            if !current.sha256.eq_ignore_ascii_case(&cand.sha256) {
+                return Err("notice.target_changed_reselect");
+            }
+            let scoped_lock = ScopedFileEditLock {
+                rel_path: cand.rel_path.clone(),
+                expected_sha256: cand.sha256.clone(),
+                workspace_root: ws_root,
+                card_id: Some(card_id.clone()),
+                origin_message_id: origin_message_id.clone(),
+            };
+            let resume_prompt = format!(
+                "[CardChoiceConfirmed] 原问题：{prompt}\n用户已唯一确认工作区目标文件：`{}` (target_object_id={chosen_id})\n影响边界：{impact_boundary}\n请立即调用 `dispatch_work(mode=\"read_write\", target_object_ids=[\"{chosen_id}\"], brief=...)` 仅修改该选定文件，严禁修改同名或其它未选文件；若任务超出单文件文本修改范围，请停下来说明原因并提示用户重新确认。",
+                cand.rel_path
+            );
+            return Ok(DisambigResumePlan {
+                updated_contract: None,
+                previous_contract: None,
+                scoped_target_lock: Some(scoped_lock),
+                visible_prompt: resume_prompt.clone(),
+                resumed: ResumedSubmission {
+                    skip_contract_evolve: true,
+                    model_prompt_override: Some(resume_prompt),
+                    display_text_override: Some(String::new()),
+                    skip_push_user_line: true,
+                    prompt_source: MessageSource::CardResume,
+                    bypass_busy_queue: true,
+                    origin_message_id,
+                    dispatch_identity: resume_identity,
+                    ..ResumedSubmission::default()
+                },
+            });
+        }
         let mut details = Vec::with_capacity(object_ids.len());
         for oid in object_ids {
             let label = options
@@ -124,6 +208,7 @@ fn build_disambig_resume_plan(
         return Ok(DisambigResumePlan {
             updated_contract: None,
             previous_contract: None,
+            scoped_target_lock: None,
             visible_prompt: resume_prompt.clone(),
             resumed: ResumedSubmission {
                 skip_contract_evolve: true,
@@ -160,6 +245,7 @@ fn build_disambig_resume_plan(
     Ok(DisambigResumePlan {
         updated_contract: Some(updated_wc),
         previous_contract: Some(prev_contract.clone()),
+        scoped_target_lock: None,
         visible_prompt: prompt.clone(),
         resumed: ResumedSubmission {
             contract: Some(updated_brief),
@@ -965,12 +1051,13 @@ impl AgentHandle {
                     None,
                 )?;
                 let removed_card = engine
-                    .begin_card_resolution(
+                    .begin_card_resolution_with_lock(
                         session_id,
                         card_id,
                         TurnState::Idle,
                         plan.updated_contract,
                         object_ids,
+                        plan.scoped_target_lock.clone(),
                     )
                     .map_err(|_| {
                         self.inner.state.report_storage_error();
@@ -1371,6 +1458,12 @@ impl Harness {
                 .push_update(AgentUpdate::Session { id: sid.to_owned() });
             harness.state.push_update(AgentUpdate::Sessions);
         };
+        if let Some(ref target_lock) = staged.scoped_target_lock
+            && super::target_scope::revalidate_target_lock(target_lock).is_err()
+        {
+            restore_fallback(self, &engine, session_id);
+            return;
+        }
         let Ok(plan) = build_disambig_resume_plan(
             &engine,
             &record,

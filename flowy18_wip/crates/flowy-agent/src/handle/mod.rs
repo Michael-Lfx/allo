@@ -13,10 +13,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, BranchHeartbeat, DeliveryCommit, Engine,
     EngineConfig, LoopOutcome, ModelRoute, PendingCard, PendingRouterFollowup,
-    PromptTurn, ReceiptState, RequiredDeliverable, SessionOrigin,
-    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionAttribution, SubmissionOutcome, ToolProvider, TurnObserver,
-    TurnState, WorkAccessMode, complete_text,
+    PromptTurn, ReceiptState, RequiredDeliverable, ScopedFileEditLock,
+    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    ToolProvider, TurnObserver, TurnState, WorkAccessMode,
+    WorkspaceTargetCandidate, complete_text,
     tools::{
         ToolGuard, ToolRegistry, pi_shell_definition_for_host,
         register_builtin_tools,
@@ -69,6 +70,7 @@ mod router;
 mod router_tests;
 mod sessions;
 mod submit;
+mod target_scope;
 #[cfg(test)]
 mod tests;
 mod work;
