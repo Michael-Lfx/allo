@@ -37,10 +37,11 @@ pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{
     BranchHeartbeat, DeliveryCommit, DeliveryCommitter, DisambiguationOption,
     DispatchRecord, FactEntry, FactStatus, ObjectVerifyState, PendingCard,
-    PendingCardResolution, PendingRouterFollowup, RequiredDeliverable,
-    SessionIndex, SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
-    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
-    TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode, WorkContract,
+    PendingCardResolution, PendingRouterFollowup, QuestionResultRecord,
+    RequiredDeliverable, SessionIndex, SessionOrigin, SessionRecord,
+    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
+    WorkAccessMode, WorkContract,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,

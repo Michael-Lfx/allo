@@ -1397,7 +1397,7 @@ fn bind_override_artifact_receipts(
     }
 }
 
-fn is_internal_resume_message(message: &Message) -> bool {
+pub(super) fn is_internal_resume_message(message: &Message) -> bool {
     message.role == Role::User
         && (matches!(
             message.source,

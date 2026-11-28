@@ -533,6 +533,111 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Persist a Worker's settled conclusion (`body`, sources, timestamp,
+    /// missing items, artifact references, and `origin_message_id`) onto the
+    /// parent Router's durable session record.
+    ///
+    /// Returns `Ok(true)` if inserted or updated, or `Ok(false)` when ignored
+    /// as a duplicate replay or stale lower `contract_revision`.
+    pub fn record_question_result(
+        &self,
+        router_id: &str,
+        incoming: crate::session::QuestionResultRecord,
+    ) -> std::io::Result<bool> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(router_id) else {
+            return Ok(false);
+        };
+        let slot = record.question_results.iter().position(|existing| {
+            match (&incoming.origin_message_id, &existing.origin_message_id) {
+                (Some(in_o), Some(ex_o)) => {
+                    in_o == ex_o && existing.worker_id == incoming.worker_id
+                }
+                (None, None) => existing.result_key == incoming.result_key,
+                _ => false,
+            }
+        });
+        let previous = record.question_results.clone();
+        let prev_updated = record.updated_at;
+        let updated_at = incoming.updated_at_ms;
+        if let Some(pos) = slot {
+            let existing = &mut record.question_results[pos];
+            if incoming.contract_revision < existing.contract_revision {
+                return Ok(false);
+            }
+            if incoming.contract_revision == existing.contract_revision
+                && incoming.submission_id == existing.submission_id
+                && incoming.receipt_id == existing.receipt_id
+                && incoming.body == existing.body
+                && incoming.is_error == existing.is_error
+                && incoming.artifact_ids == existing.artifact_ids
+            {
+                return Ok(false);
+            }
+            *existing = incoming;
+        } else {
+            record.question_results.push(incoming);
+        }
+        record.updated_at = std::cmp::max(record.updated_at, updated_at);
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(router_id) {
+                record.question_results = previous;
+                record.updated_at = prev_updated;
+            }
+            drop(inner);
+            return Err(error);
+        }
+        drop(inner);
+        Ok(true)
+    }
+
+    /// Record chat delivery outcome on `router_id` for specific `result_keys`.
+    pub fn mark_question_results_delivered(
+        &self,
+        router_id: &str,
+        result_keys: &[String],
+        via_router_message: bool,
+        router_reply_message_id: Option<&str>,
+    ) -> std::io::Result<()> {
+        if result_keys.is_empty() {
+            return Ok(());
+        }
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(router_id) else {
+            return Ok(());
+        };
+        let previous = record.question_results.clone();
+        let mut changed = false;
+        for entry in &mut record.question_results {
+            if result_keys.iter().any(|k| k == &entry.result_key) {
+                if !entry.delivered_to_chat {
+                    entry.delivered_to_chat = true;
+                    changed = true;
+                }
+                if via_router_message && !entry.delivered_via_router_message {
+                    entry.delivered_via_router_message = true;
+                    if let Some(mid) = router_reply_message_id {
+                        entry.delivered_router_message_id =
+                            Some(mid.to_owned());
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(router_id) {
+                record.question_results = previous;
+            }
+            drop(inner);
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
     /// Atomically persist an idempotency record for a Router dispatch request,
     /// evicting oldest entries once [`MAX_DISPATCH_REQUESTS`] is exceeded.
     pub fn record_dispatch_request(

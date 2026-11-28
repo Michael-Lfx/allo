@@ -975,9 +975,16 @@ impl AgentHandle {
     /// agent layer.
     #[must_use]
     pub fn session_lines(&self, session_id: &str) -> Vec<ChatLine> {
-        lock(&self.inner.state.live)
+        let Some((mut rows, role)) = lock(&self.inner.state.live)
             .get(session_id)
-            .map_or_default(|session| session.projection.lines.clone())
+            .map(|session| (session.projection.lines.clone(), session.role))
+        else {
+            return Vec::new();
+        };
+        if role == SessionRole::Router {
+            self.append_projected_question_results(session_id, &mut rows);
+        }
+        rows
     }
 
     /// Returns persisted interactive cards awaiting user resolution on
@@ -1292,6 +1299,8 @@ impl AgentHandle {
                 worker_id: worker_id.to_owned(),
                 submission_id,
                 contract_revision,
+                origin_message_id: None,
+                result_key: None,
                 kind: work_events::WorkEventKind::Completed,
                 observed_at_ms: now_ms(),
             },
@@ -1342,6 +1351,7 @@ impl AgentHandle {
             return ChatHistory::default();
         };
         if role == SessionRole::Router {
+            self.append_projected_question_results(&active_id, &mut rows);
             self.append_projected_child_cards(&active_id, &mut rows);
         }
         ChatHistory {
@@ -1349,6 +1359,114 @@ impl AgentHandle {
             streaming,
             status,
         }
+    }
+
+    /// Deterministically project host-saved per-question Worker conclusions
+    /// under their originating Router user prompt (strictly before any later prompt).
+    fn append_projected_question_results(
+        &self,
+        router_id: &str,
+        rows: &mut Vec<ChatLine>,
+    ) {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return;
+        };
+        let Some(router_rec) = engine.session(router_id) else {
+            return;
+        };
+        if router_rec.question_results.is_empty() {
+            return;
+        }
+        let user_positions: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| {
+                matches!(line, ChatLine::User { .. }).then_some(idx)
+            })
+            .collect();
+        let mut origin_to_turn: HashMap<String, usize> = HashMap::new();
+        for (turn_idx, msg) in router_rec
+            .messages
+            .iter()
+            .filter(|m| work_events::is_visible_user_prompt(m))
+            .enumerate()
+        {
+            if turn_idx >= user_positions.len() {
+                break;
+            }
+            origin_to_turn.entry(msg.id.clone()).or_insert(turn_idx);
+            if let Some(origin) = router_rec
+                .submission_attributions
+                .get(&msg.id)
+                .and_then(|a| a.origin_message_id.as_ref())
+            {
+                origin_to_turn.entry(origin.clone()).or_insert(turn_idx);
+            }
+        }
+        let mut turn_inserts: Vec<Vec<ChatLine>> =
+            vec![Vec::new(); user_positions.len()];
+        let mut tail_inserts: Vec<ChatLine> = Vec::new();
+        for result in &router_rec.question_results {
+            if result.delivered_via_router_message || !result.delivered_to_chat
+            {
+                continue;
+            }
+            let target_turn = if result.legacy_fallback {
+                None
+            } else {
+                result
+                    .origin_message_id
+                    .as_deref()
+                    .and_then(|o| origin_to_turn.get(o).copied())
+            };
+            let (seg_start, seg_end) = match target_turn {
+                Some(t) => (
+                    user_positions[t],
+                    user_positions.get(t + 1).copied().unwrap_or(rows.len()),
+                ),
+                None => {
+                    (user_positions.last().copied().unwrap_or(0), rows.len())
+                }
+            };
+            if result.is_error {
+                let already = rows[seg_start..seg_end].iter().any(|l| {
+                    matches!(l, ChatLine::Status { text } if text == "chat.status_error")
+                });
+                if !already {
+                    let line = ChatLine::Status {
+                        text: "chat.status_error".into(),
+                    };
+                    if let Some(t) = target_turn {
+                        turn_inserts[t].push(line);
+                    } else {
+                        tail_inserts.push(line);
+                    }
+                }
+                continue;
+            }
+            let rendered = work_events::render_question_result_text(result);
+            let needle = result.body.trim();
+            let already = rows[seg_start..seg_end].iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text == &rendered || (!needle.is_empty() && text.contains(needle)))
+            });
+            let dup_pending = match target_turn {
+                Some(t) => turn_inserts[t].iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                }),
+                None => tail_inserts.iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                }),
+            };
+            if !already && !dup_pending {
+                let line = ChatLine::Assistant { text: rendered };
+                if let Some(t) = target_turn {
+                    turn_inserts[t].push(line);
+                } else {
+                    tail_inserts.push(line);
+                }
+            }
+        }
+        splice_turn_inserts(rows, &user_positions, turn_inserts, tail_inserts);
     }
 
     /// Deterministically project owned child Workers' `Verification` (tagged
@@ -1504,33 +1622,7 @@ impl AgentHandle {
             }
         }
         drop(live);
-        if turn_inserts.iter().any(|bucket| !bucket.is_empty()) {
-            let extra: usize = turn_inserts.iter().map(Vec::len).sum::<usize>()
-                + tail_inserts.len();
-            let existing = std::mem::take(rows);
-            let mut out = Vec::with_capacity(existing.len() + extra);
-            let mut iter = existing.into_iter();
-            let mut emitted = 0_usize;
-            for (turn_idx, _) in user_positions.iter().enumerate() {
-                let end = user_positions
-                    .get(turn_idx + 1)
-                    .copied()
-                    .unwrap_or(usize::MAX);
-                while emitted < end {
-                    let Some(row) = iter.next() else {
-                        break;
-                    };
-                    out.push(row);
-                    emitted += 1;
-                }
-                out.append(&mut turn_inserts[turn_idx]);
-            }
-            out.extend(iter);
-            out.extend(tail_inserts);
-            *rows = out;
-        } else {
-            rows.extend(tail_inserts);
-        }
+        splice_turn_inserts(rows, &user_positions, turn_inserts, tail_inserts);
     }
 
     pub fn turn_status(&self) -> TurnStatus {
@@ -2231,6 +2323,45 @@ impl Harness {
         }
         self.state.push_update(AgentUpdate::Sessions);
         Ok(id)
+    }
+}
+
+fn splice_turn_inserts(
+    rows: &mut Vec<ChatLine>,
+    user_positions: &[usize],
+    mut turn_inserts: Vec<Vec<ChatLine>>,
+    tail_inserts: Vec<ChatLine>,
+) {
+    if turn_inserts.iter().any(|bucket| !bucket.is_empty()) {
+        let extra: usize = turn_inserts.iter().map(Vec::len).sum::<usize>()
+            + tail_inserts.len();
+        let existing = std::mem::take(rows);
+        let mut out = Vec::with_capacity(existing.len() + extra);
+        let mut iter = existing.into_iter();
+        let mut emitted = 0_usize;
+        for (turn_idx, bucket) in turn_inserts
+            .iter_mut()
+            .enumerate()
+            .take(user_positions.len())
+        {
+            let end = user_positions
+                .get(turn_idx + 1)
+                .copied()
+                .unwrap_or(usize::MAX);
+            while emitted < end {
+                let Some(row) = iter.next() else {
+                    break;
+                };
+                out.push(row);
+                emitted += 1;
+            }
+            out.append(bucket);
+        }
+        out.extend(iter);
+        out.extend(tail_inserts);
+        *rows = out;
+    } else {
+        rows.extend(tail_inserts);
     }
 }
 

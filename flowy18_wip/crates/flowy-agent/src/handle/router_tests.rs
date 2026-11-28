@@ -7208,3 +7208,653 @@ fn stage3_external_write_verified_applied_completes_without_duplicate_write() {
     assert_eq!(verifier_checks.load(Ordering::SeqCst), 1);
     assert_eq!(ext_writes.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
+    let root = temp_dir("stage4-ooo-revise");
+    let gate = PromptGate::new();
+    let weather_rev = Arc::new(AtomicUsize::new(0));
+    let wr_c = Arc::clone(&weather_rev);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, gate| {
+            if is_router_req(req) {
+                if req.last_user.contains("查深圳天气")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-s4-weather".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "weather-query-v1",
+                            "request_id": "req-s4-weather-v1",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("看今日科技新闻")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-s4-news".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "news-query-v1",
+                            "request_id": "req-s4-news-v1",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                if req.last_tool_result.is_some()
+                    && req.last_user.contains("查深圳天气")
+                {
+                    return MockReply::Text("我已派工查询深圳天气。".into());
+                }
+                if req.last_tool_result.is_some()
+                    && req.last_user.contains("看今日科技新闻")
+                {
+                    return MockReply::Text(
+                        "我已派工整理今日科技新闻。".into(),
+                    );
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    if req.last_user.contains("26℃")
+                        || req.last_user.contains("weather-query-v1")
+                    {
+                        return MockReply::Text(
+                            "天气总结：深圳今日晴 26℃（来源：https://weather.example.com）"
+                                .into(),
+                        );
+                    }
+                    if req.last_user.contains("24℃")
+                        || req.last_user.contains("weather-query-v2")
+                    {
+                        return MockReply::Text(
+                            "修订天气总结：阵雨 24℃（来源：https://weather-v2.example.com）"
+                                .into(),
+                        );
+                    }
+                    return MockReply::Text(
+                        "新闻结论：今日科技三条快讯。来源：https://news.example.com"
+                            .into(),
+                    );
+                }
+                return MockReply::Text("ok".into());
+            }
+
+            // Worker requests
+            if req.last_user.contains("news-query-v1") {
+                return MockReply::Text(
+                    "新闻结论：今日科技三条快讯。来源：https://news.example.com"
+                        .into(),
+                );
+            }
+            if req.last_user.contains("weather-query-v2") {
+                wr_c.fetch_add(1, Ordering::SeqCst);
+                return MockReply::Text(
+                    "修订后深圳天气：阵雨 24℃（来源：https://weather-v2.example.com 截至：19:15 缺项：风速）"
+                        .into(),
+                );
+            }
+            if req.last_user.contains("weather-query-v1") {
+                wr_c.fetch_add(1, Ordering::SeqCst);
+                gate.enter_and_wait("stage4-weather-v1-hold");
+                return MockReply::Text(
+                    "深圳今日晴 26℃（来源：https://weather.example.com 截至：19:00 缺项：无）"
+                        .into(),
+                );
+            }
+            MockReply::Text("worker-ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+
+    // Q1: Shenzhen weather (zero files) held on gate
+    handle
+        .submit_router_message(&router_id, 4001, "查深圳天气")
+        .unwrap();
+    gate.wait_for_key("stage4-weather-v1-hold", Duration::from_secs(5));
+    wait_idle(&handle, &router_id, "Q1 router ack settled");
+
+    // Q2: Today's tech news finishes FIRST while Q1 is still running!
+    handle
+        .submit_router_message(&router_id, 4002, "看今日科技新闻")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle.session_lines(&router_id).iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("新闻结论：今日科技三条快讯"))
+            }) && !handle.session_status(&router_id).is_busy()
+        },
+        "Q2 news completed first",
+    );
+
+    // Release Q1 weather -> completes OUT OF ORDER AFTER Q2!
+    gate.release("stage4-weather-v1-hold");
+    wait_until(
+        Duration::from_secs(8),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("26℃"))
+                })
+        },
+        "Q1 zero-file weather arrived in router chat",
+    );
+
+    let weather_wid = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| {
+            let lines = handle.session_lines(&w.work_id);
+            lines.iter().any(|l| {
+                matches!(l, ChatLine::User { text } | ChatLine::Assistant { text } if text.contains("26℃") || text.contains("weather-query-v1"))
+            })
+        })
+        .map(|w| w.work_id)
+        .expect("weather worker id");
+
+    let assert_weather_under_q1 =
+        |lines: &[ChatLine], needle: &str, ctx: &str| {
+            let q1 = lines
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "查深圳天气"))
+            .expect("Q1 user line");
+            let q2 = lines
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "看今日科技新闻"))
+            .expect("Q2 user line");
+            let weather_hits: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, l)| {
+                matches!(l, ChatLine::Assistant { text } if text.contains(needle))
+                    .then_some(idx)
+            })
+            .collect();
+            assert_eq!(
+                weather_hits.len(),
+                1,
+                "{ctx}: expected '{needle}' strictly ONCE, got {weather_hits:?} in {lines:?}"
+            );
+            assert!(
+                q1 < weather_hits[0] && weather_hits[0] < q2,
+                "{ctx}: weather result ({}) must anchor under Q1 ({q1}) BEFORE Q2 ({q2}): {lines:?}",
+                weather_hits[0]
+            );
+        };
+
+    assert_weather_under_q1(
+        &handle.session_lines(&router_id),
+        "26℃",
+        "out-of-order session_lines",
+    );
+    assert_weather_under_q1(
+        &handle.lines(),
+        "26℃",
+        "out-of-order active lines",
+    );
+
+    // Revise the SAME Worker (`rev=2`) anchored to Q1 -> updates IN-PLACE (24℃ replaces 26℃).
+    let v1_sub = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.work_id == weather_wid)
+        .and_then(|_| {
+            flowy_agent_core::SessionIndex::load(&root)
+                .ok()
+                .and_then(|idx| idx.get(&weather_wid).cloned())
+                .and_then(|rec| {
+                    rec.submission_attributions.keys().next().cloned()
+                })
+        });
+    handle
+        .revise_work(
+            &router_id,
+            &weather_wid,
+            "weather-query-v2",
+            "req-s4-weather-v2",
+        )
+        .expect("revise same weather worker");
+    wait_until(
+        Duration::from_secs(8),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("24℃"))
+                })
+        },
+        "revised weather v2 settled",
+    );
+
+    let after_rev = handle.session_lines(&router_id);
+    assert_weather_under_q1(&after_rev, "24℃", "revised v2 session_lines");
+    assert!(
+        !after_rev
+            .iter()
+            .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("26℃"))),
+        "revised v2 must replace stale 26℃ in-place under Q1: {after_rev:?}"
+    );
+
+    // Duplicate and stale rev=1 events must never resurrect 26℃ or add duplicates.
+    handle.inject_work_event_for_test(
+        &router_id,
+        &weather_wid,
+        v1_sub,
+        Some(1),
+    );
+    std::thread::sleep(Duration::from_millis(120));
+    let after_stale = handle.session_lines(&router_id);
+    assert_weather_under_q1(&after_stale, "24℃", "after stale rev=1 replay");
+    assert!(
+        !after_stale
+            .iter()
+            .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("26℃"))),
+        "stale rev=1 event must not overwrite v2: {after_stale:?}"
+    );
+    // Duplicate rev=2 replay must not duplicate the updated Q1 result either.
+    handle.inject_work_event_for_test(&router_id, &weather_wid, None, Some(2));
+    std::thread::sleep(Duration::from_millis(80));
+    assert_weather_under_q1(
+        &handle.lines(),
+        "24℃",
+        "duplicate rev=2 replay active lines",
+    );
+
+    // Durable SessionRecord preserves committed body, origin_message_id, sources,
+    // timestamp, and missing items even when artifact_ids is empty.
+    let saved_idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let router_rec = saved_idx.get(&router_id).unwrap();
+    let weather_saved = router_rec
+        .question_results
+        .iter()
+        .find(|r| r.worker_id == weather_wid)
+        .expect("saved weather QuestionResultRecord");
+    assert_eq!(weather_saved.contract_revision, 2);
+    assert!(weather_saved.body.contains("24℃"));
+    assert!(
+        weather_saved
+            .sources
+            .iter()
+            .any(|s| s == "https://weather-v2.example.com")
+    );
+    assert_eq!(weather_saved.data_timestamp.as_deref(), Some("19:15"));
+    assert_eq!(weather_saved.missing_items, vec!["风速".to_owned()]);
+    assert!(weather_saved.origin_message_id.is_some());
+    assert_eq!(weather_saved.artifact_ids, Vec::<String>::new());
+}
+
+#[test]
+fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery()
+ {
+    let root = temp_dir("stage4-crash-recover");
+    let gate = PromptGate::new();
+    let worker_execs = Arc::new(AtomicUsize::new(0));
+    let we_c = Arc::clone(&worker_execs);
+
+    // Phase 1: run Q1 weather (zero-file) + Q2 news with failing Router announcement
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                if req.last_user.contains("查深圳天气")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-c-weather".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "crash-weather-brief",
+                            "request_id": "req-crash-weather",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("看今日新闻")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-c-news".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "crash-news-brief",
+                            "request_id": "req-crash-news",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    return MockReply::HttpStatus(
+                        500,
+                        "router offline during announce".into(),
+                    );
+                }
+                return MockReply::Text("收到，已安排后台处理。".into());
+            }
+            if req.last_user.contains("crash-weather-brief") {
+                we_c.fetch_add(1, Ordering::SeqCst);
+                return MockReply::Text(
+                    "深圳离线恢复结论：多云 25℃（来源：https://offline.weather.example）"
+                        .into(),
+                );
+            }
+            MockReply::Text("新闻简报：两条重要公告。".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router_id, 4101, "查深圳天气")
+        .unwrap();
+    wait_idle(&handle, &router_id, "Q1 queued");
+    handle
+        .submit_router_message(&router_id, 4102, "看今日新闻")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(8),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 2
+                && handle
+                    .child_works(&router_id)
+                    .iter()
+                    .all(|w| w.state == "completed")
+        },
+        "both workers finished initially",
+    );
+    let works = handle.child_works(&router_id);
+    let weather_wid = works
+        .iter()
+        .find(|w| {
+            handle.session_lines(&w.work_id).iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("25℃"))
+            })
+        })
+        .expect("weather worker")
+        .work_id
+        .clone();
+    drop(handle);
+    drop(server);
+
+    // Simulate Boundary 1 ("conclusion saved, queue not updated"): seed an uncommitted
+    // Running lease with expired deadline for the same weather worker & submission.
+    let core_idx =
+        flowy_agent_core::SessionIndex::load(&root).expect("load history");
+    let weather_sub = core_idx
+        .get(&weather_wid)
+        .and_then(|r| r.submission_attributions.keys().next().cloned())
+        .expect("weather submission id");
+    let weather_origin = core_idx
+        .get(&weather_wid)
+        .and_then(|r| r.submission_attributions.get(&weather_sub))
+        .and_then(|a| a.origin_message_id.clone())
+        .expect("weather origin_message_id");
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let past = now_ms().saturating_sub(120_000);
+    let crash_rcpt = queue
+        .accept_strict_with_origin(
+            &weather_wid,
+            "crash-weather-brief",
+            Some("req-crash-boundary-1"),
+            flowy_agent_core::DispatchOrigin {
+                router_session_id: Some(router_id.clone()),
+                origin_message_id: Some(weather_origin),
+                ..Default::default()
+            },
+            past,
+        )
+        .unwrap();
+    queue
+        .take(&crash_rcpt.id, "att-crash-1", past, 10)
+        .unwrap()
+        .unwrap();
+    queue
+        .bind(
+            &crash_rcpt.id,
+            "att-crash-1",
+            &weather_wid,
+            &weather_sub,
+            past,
+        )
+        .unwrap();
+    // Delete UI index to simulate "index not written before crash".
+    let _ = std::fs::remove_file(crate::index::SessionIndex::path(&root));
+
+    // Reopen with Router LLM permanently 500 AND worker counter reset to 0!
+    worker_execs.store(0, Ordering::SeqCst);
+    let offline_gate = PromptGate::new();
+    let we_c2 = Arc::clone(&worker_execs);
+    let offline_server = RouterMockServer::start(
+        Arc::clone(&offline_gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                return MockReply::HttpStatus(500, "router unavailable".into());
+            }
+            we_c2.fetch_add(1, Ordering::SeqCst);
+            MockReply::HttpStatus(
+                500,
+                "should not rerun saved conclusion".into(),
+            )
+        }),
+    );
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), offline_server.config());
+    reopened.set_autonomous_drain(true);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        worker_execs.load(Ordering::SeqCst),
+        0,
+        "Boundary 1: worker with saved conclusion must NOT rerun on crash recovery"
+    );
+    assert_eq!(
+        reopened.receipt_state(&crash_rcpt.id),
+        Some(ReceiptState::Completed),
+        "Boundary 1: saved conclusion must reconcile uncommitted lease to Completed"
+    );
+
+    // Compact AcceptanceQueue past retention limit AND delete index.json, then reopen
+    // completely disconnected (`LlmConfig::default()` — Router 100% unavailable).
+    for ix in 0..205_u64 {
+        let r = queue
+            .accept(Some("filler-compact"), "filler", past + ix + 1)
+            .unwrap();
+        let att = format!("att-fill-{ix}");
+        queue.take(&r.id, &att, past + ix + 1, 5_000).unwrap();
+        queue.complete(&r.id, &att, past + ix + 2).unwrap();
+    }
+    let _ = queue.compact_with_thresholds(1, 0);
+    drop(reopened);
+    drop(offline_server);
+    let _ = std::fs::remove_file(crate::index::SessionIndex::path(&root));
+
+    let offline_handle = AgentHandle::new(root.to_path_buf());
+    let lines = offline_handle.session_lines(&router_id);
+    let q1 = lines
+        .iter()
+        .position(
+            |l| matches!(l, ChatLine::User { text } if text == "查深圳天气"),
+        )
+        .expect("Q1 survives index rebuild");
+    let q2 = lines
+        .iter()
+        .position(
+            |l| matches!(l, ChatLine::User { text } if text == "看今日新闻"),
+        )
+        .expect("Q2 survives index rebuild");
+    let weather_hits: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, l)| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("25℃"))
+                .then_some(idx)
+        })
+        .collect();
+    assert_eq!(
+        weather_hits.len(),
+        1,
+        "offline/compacted recovery must show Q1 zero-file weather result strictly ONCE: {lines:?}"
+    );
+    assert!(
+        q1 < weather_hits[0] && weather_hits[0] < q2,
+        "rebuilt weather answer ({}) must sit under Q1 ({q1}) before Q2 ({q2}): {lines:?}",
+        weather_hits[0]
+    );
+    let _ = core_idx;
+}
+
+#[test]
+fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
+    let root = temp_dir("stage4-legacy-waiting");
+    let now = now_ms();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+
+    let card = flowy_agent_core::PendingCard::Disambiguation {
+        card_id: "card-wait-1".into(),
+        created_at_ms: now,
+        prompt: "请选择版本".into(),
+        impact_boundary: "只更新所选版本".into(),
+        options: vec![flowy_agent_core::DisambiguationOption {
+            object_id: "obj-1".into(),
+            label: "版本 A".into(),
+            anchor_summary: "v1 summary".into(),
+            extension: "md".into(),
+        }],
+        allow_multi: false,
+        dispatch_receipt_id: None,
+    };
+
+    let router_rec = flowy_agent_core::SessionRecord {
+        id: "r-leg".into(),
+        title: "Legacy Session".into(),
+        titled: true,
+        updated_at: now,
+        role: flowy_agent_core::SessionRole::Router,
+        messages: vec![
+            flowy_agent_core::Message {
+                id: "submission-00000000000000000000000000000001".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text("问题一")],
+                source: flowy_agent_core::MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "submission-00000000000000000000000000000002".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text("问题二")],
+                source: flowy_agent_core::MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        question_results: vec![flowy_agent_core::QuestionResultRecord {
+            result_key: "legacy:w-old".into(),
+            origin_message_id: None,
+            worker_id: "w-old".into(),
+            worker_title: "旧任务结果".into(),
+            body: "旧归属历史结论：仍可在所属会话查看".into(),
+            updated_at_ms: now,
+            legacy_fallback: true,
+            delivered_to_chat: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let wait_worker = flowy_agent_core::SessionRecord {
+        id: "w-wait".into(),
+        title: "等待选卡任务".into(),
+        titled: true,
+        updated_at: now,
+        role: flowy_agent_core::SessionRole::Worker,
+        root_session_id: Some("r-leg".into()),
+        status: flowy_agent_core::TurnState::WaitingForUser,
+        pending_cards: vec![card],
+        ..Default::default()
+    };
+
+    let deliv_worker = flowy_agent_core::SessionRecord {
+        id: "w-deliv-fail".into(),
+        title: "交付失败任务".into(),
+        titled: true,
+        updated_at: now,
+        role: flowy_agent_core::SessionRole::Worker,
+        root_session_id: Some("r-leg".into()),
+        status: flowy_agent_core::TurnState::Completed,
+        delivery_commits: vec![flowy_agent_core::DeliveryCommit {
+            session_id: "w-deliv-fail".into(),
+            submission_id: "submission-00000000000000000000000000000099".into(),
+            artifact_ids: vec!["missing-art-id".into()],
+            completed_successfully: true,
+            committed_at_ms: now,
+            origin: flowy_agent_core::SessionOrigin::Home,
+            origin_title_snapshot: "Home".into(),
+        }],
+        ..Default::default()
+    };
+
+    let core_idx = flowy_agent_core::SessionIndex {
+        active: Some("r-leg".into()),
+        sessions: vec![router_rec, wait_worker, deliv_worker],
+    };
+    core_idx.save(&root).unwrap();
+
+    // Queue entries for waiting/delivery-failed settle as Completed BEFORE compaction.
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    for (sid, txt) in
+        [("w-wait", "wait-brief"), ("w-deliv-fail", "deliv-brief")]
+    {
+        let r = queue.accept(Some(sid), txt, now).unwrap();
+        queue.take(&r.id, "att-1", now, 5_000).unwrap();
+        queue.complete(&r.id, "att-1", now + 1).unwrap();
+    }
+    let _ = queue.compact_with_thresholds(1, 0);
+
+    let handle = AgentHandle::new(root.to_path_buf());
+    let lines = handle.session_lines("r-leg");
+    let q1 = lines
+        .iter()
+        .position(|l| matches!(l, ChatLine::User { text } if text == "问题一"))
+        .expect("Q1 line");
+    let q2 = lines
+        .iter()
+        .position(|l| matches!(l, ChatLine::User { text } if text == "问题二"))
+        .expect("Q2 line");
+    let leg_hits: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, l)| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("旧归属历史结论"))
+                .then_some(idx)
+        })
+        .collect();
+    assert_eq!(
+        leg_hits.len(),
+        1,
+        "legacy unattributed result must remain visible once in owning session: {lines:?}"
+    );
+    assert!(
+        leg_hits[0] > q2 && !(q1 < leg_hits[0] && leg_hits[0] < q2),
+        "legacy result without trustworthy origin must stay at session level instead of guessing between Q1 ({q1}) and Q2 ({q2}): {lines:?}"
+    );
+    assert_eq!(
+        handle.root_pending_cards("r-leg").len(),
+        1,
+        "WaitingForUser task settled in queue must keep actionable PendingCard"
+    );
+    assert!(
+        matches!(
+            handle.session_status("w-deliv-fail"),
+            TurnStatus::DeliveryFailed
+        ),
+        "DeliveryFailed task settled in queue must preserve DeliveryFailed recovery state, got {:?}",
+        handle.session_status("w-deliv-fail")
+    );
+}

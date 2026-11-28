@@ -761,6 +761,25 @@ impl Harness {
             base_url = %config.base_url,
             "→ Engine::start_with_config"
         );
+        let worker_fallback_revision = (core_session.role
+            == SessionRole::Worker
+            && run_config.work_contract.is_none())
+        .then(|| {
+            let base_max = core_session
+                .submission_revisions
+                .values()
+                .copied()
+                .max()
+                .or_else(|| {
+                    core_session.work_contract.as_ref().map(|c| c.revision)
+                })
+                .unwrap_or(0);
+            if is_card_resume || skip_contract_evolve {
+                base_max.max(1)
+            } else {
+                base_max + 1
+            }
+        });
         let turn = engine
             .start_with_config(
                 id.clone(),
@@ -783,6 +802,12 @@ impl Harness {
                     _ => "notice.agent_failed",
                 }
             })?;
+        if let Some(rev) = worker_fallback_revision
+            && let Some(sub_val) = submission
+        {
+            let sub_id = format!("submission-{sub_val:032x}");
+            let _ = engine.record_submission_revision(&id, &sub_id, rev);
+        }
         let (fallback_title, title_signal) = {
             let mut live = lock(&state.live);
             let session = live.get_mut(&id).expect("active session exists");
@@ -1032,6 +1057,26 @@ impl Harness {
                             || live_delivery_failed
                             || (matches!(outcome, Err(RunError::Storage(_)))
                                 && has_durable_commit);
+                    if !live_delivery_failed
+                        && matches!(outcome, Ok(LoopOutcome::Completed))
+                        && session_role == SessionRole::Worker
+                        && let Some(ref root_id) = session_root_id
+                        && root_id != &id
+                    {
+                        let _ = work_events::commit_worker_question_result(
+                            &engine,
+                            &state,
+                            work_events::CommitResultInput {
+                                router_id: root_id,
+                                worker_id: &id,
+                                receipt_id: None,
+                                attempt_id: None,
+                                submission_id: expected_sub.as_deref(),
+                                is_error: false,
+                                error_body: None,
+                            },
+                        );
+                    }
                     let error_hint = match &outcome {
                         Err(err) => Some(format!("{err}")),
                         _ => None,
@@ -1070,6 +1115,32 @@ impl Harness {
                         work_events::WorkEventKind::Failed
                     }
                 };
+                let committed = if kind == work_events::WorkEventKind::Completed
+                {
+                    let live_delivery_failed =
+                        lock(&state.live).get(&id).is_some_and(|session| {
+                            matches!(session.status, TurnStatus::DeliveryFailed)
+                        });
+                    if live_delivery_failed {
+                        None
+                    } else {
+                        work_events::commit_worker_question_result(
+                            &engine,
+                            &state,
+                            work_events::CommitResultInput {
+                                router_id: &root_id,
+                                worker_id: &id,
+                                receipt_id: None,
+                                attempt_id: None,
+                                submission_id: expected_sub.as_deref(),
+                                is_error: false,
+                                error_body: None,
+                            },
+                        )
+                    }
+                } else {
+                    None
+                };
                 let contract_revision = engine
                     .with_session(&id, |rec| {
                         expected_sub
@@ -1082,21 +1153,35 @@ impl Harness {
                             })
                     })
                     .flatten();
-                work_events::push_work_event(
-                    &state,
-                    &root_id,
-                    work_events::WorkEvent {
-                        worker_id: id.clone(),
-                        submission_id: expected_sub,
-                        contract_revision,
-                        kind,
-                        observed_at_ms: now_ms(),
-                    },
-                );
-                if let Some(harness) = weak_harness.upgrade() {
-                    work_events::schedule_router_inbox_flush(
-                        &harness, &root_id,
+                let skip_router_inbox = kind
+                    == work_events::WorkEventKind::Completed
+                    && committed.as_ref().is_some_and(|res| res.has_later_user);
+                if !skip_router_inbox {
+                    let (origin_message_id, result_key) =
+                        committed.as_ref().map_or((None, None), |res| {
+                            (
+                                res.record.origin_message_id.clone(),
+                                Some(res.record.result_key.clone()),
+                            )
+                        });
+                    work_events::push_work_event(
+                        &state,
+                        &root_id,
+                        work_events::WorkEvent {
+                            worker_id: id.clone(),
+                            submission_id: expected_sub,
+                            contract_revision,
+                            origin_message_id,
+                            result_key,
+                            kind,
+                            observed_at_ms: now_ms(),
+                        },
                     );
+                    if let Some(harness) = weak_harness.upgrade() {
+                        work_events::schedule_router_inbox_flush(
+                            &harness, &root_id,
+                        );
+                    }
                 }
             } else if session_role == SessionRole::Router {
                 let harness = weak_harness.upgrade();

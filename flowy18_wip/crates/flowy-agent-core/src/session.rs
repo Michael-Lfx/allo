@@ -619,6 +619,55 @@ pub struct SessionRecord {
     /// Card resolution staged atomically before `CardResume` commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_card_resolution: Option<PendingCardResolution>,
+    /// Question-anchored Worker conclusions retained independently of queue compaction
+    /// and UI index rebuilds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub question_results: Vec<QuestionResultRecord>,
+}
+
+/// Durable committed conclusion for one dispatched/revised Worker turn, anchored
+/// to the originating user prompt `Message.id` on the parent Router session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionResultRecord {
+    /// Deterministic idempotency/slot identity (`receipt:<id>`, `sub:<id>`, or legacy key).
+    pub result_key: String,
+    /// Originating Router user `Message.id` (`submission-<hex>`). `None` only when
+    /// legacy records lack trustworthy attribution (`legacy_fallback = true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default)]
+    pub worker_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worker_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+    #[serde(default)]
+    pub contract_revision: u32,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_error: bool,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legacy_fallback: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delivered_to_chat: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delivered_via_router_message: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_router_message_id: Option<String>,
 }
 
 #[expect(

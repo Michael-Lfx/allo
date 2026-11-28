@@ -427,6 +427,53 @@ impl AgentHandle {
                 {
                     continue;
                 }
+                if let Some(att_id) =
+                    receipt.lease.as_ref().map(|l| l.attempt_id.as_str())
+                    && receipt.pending_effect.as_ref().is_none_or(|e| {
+                        e.outcome == flowy_agent_core::EffectOutcome::ConfirmedNotApplied
+                    })
+                    && let Some(rid) = receipt.router_session_id.as_deref()
+                    && let Some(wid) = receipt.target_session_id.as_deref()
+                    && let Some(sub_id) = receipt.submission_id.as_deref()
+                    && let Some(worker) = engine.session(wid)
+                    && worker.role == SessionRole::Worker
+                    && worker.status == TurnState::Completed
+                    && !matches!(
+                        worker.submission_outcomes.get(sub_id),
+                        Some(
+                            flowy_agent_core::SubmissionOutcome::Failed { .. }
+                                | flowy_agent_core::SubmissionOutcome::Aborted
+                        )
+                    )
+                    && !lock(&state.live).get(wid).is_some_and(|s| {
+                        matches!(s.status, super::TurnStatus::DeliveryFailed)
+                    })
+                    && worker.pending_cards.is_empty()
+                    && super::work_events::extract_worker_submission_output(
+                        &worker,
+                        None,
+                        Some(sub_id),
+                    )
+                    .is_some()
+                {
+                    let _ = super::work_events::commit_worker_question_result(
+                        &engine,
+                        &state,
+                        super::work_events::CommitResultInput {
+                            router_id: rid,
+                            worker_id: wid,
+                            receipt_id: Some(&receipt.id),
+                            attempt_id: Some(att_id),
+                            submission_id: Some(sub_id),
+                            is_error: false,
+                            error_body: None,
+                        },
+                    );
+                    if boot_queue.complete(&receipt.id, att_id, now).unwrap_or(false) {
+                        receipt_updates.push((receipt.id, ReceiptState::Completed));
+                        continue;
+                    }
+                }
                 let Some(effect) = receipt.pending_effect.as_ref().filter(|e| {
                     e.outcome != flowy_agent_core::EffectOutcome::ConfirmedNotApplied
                 }) else {
@@ -477,6 +524,47 @@ impl AgentHandle {
         {
             for id in released_ids {
                 receipt_updates.push((id, ReceiptState::Retrying));
+            }
+        }
+        // Crash/offline Router recovery: project any committed Worker conclusions
+        // whose queue work settled before announcement/UI index write.
+        {
+            let active_receipt_ids: BTreeSet<String> = boot_queue
+                .all()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| {
+                    r.completed_at_ms.is_none() && !r.cancelled && !r.dead
+                })
+                .map(|r| r.id)
+                .collect();
+            for rec in engine.sessions() {
+                if rec.role != SessionRole::Router
+                    || rec.question_results.is_empty()
+                {
+                    continue;
+                }
+                let keys: Vec<String> = rec
+                    .question_results
+                    .iter()
+                    .filter(|item| {
+                        !item.delivered_via_router_message
+                            && !item.delivered_to_chat
+                            && item.receipt_id.as_deref().is_none_or(|rid| {
+                                !active_receipt_ids.contains(rid)
+                            })
+                    })
+                    .map(|item| item.result_key.clone())
+                    .collect();
+                if !keys.is_empty()
+                    && engine
+                        .mark_question_results_delivered(
+                            &rec.id, &keys, false, None,
+                        )
+                        .is_ok()
+                {
+                    state.stream_changed(&rec.id);
+                }
             }
         }
         // Deterministically clean up any empty Worker left behind by a crash

@@ -12,7 +12,10 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flowy_agent_core::{MessageSource, PendingRouterFollowup, SessionRole};
+use flowy_agent_core::{
+    AcceptanceQueue, Engine, Message, MessageSource, PendingRouterFollowup,
+    QuestionResultRecord, Role, SessionRecord, SessionRole, TurnState,
+};
 
 use super::observer::persist_index;
 use super::{
@@ -60,6 +63,8 @@ pub(super) struct WorkEvent {
     pub(super) worker_id: String,
     pub(super) submission_id: Option<String>,
     pub(super) contract_revision: Option<u32>,
+    pub(super) origin_message_id: Option<String>,
+    pub(super) result_key: Option<String>,
     pub(super) kind: WorkEventKind,
     pub(super) observed_at_ms: u64,
 }
@@ -153,24 +158,42 @@ pub(super) fn settle_announcement(
         let batch = std::mem::take(&mut inbox.in_flight);
         let settled = if !failed || batch.is_empty() {
             inbox.failed_attempts = 0;
+            drop(inboxes);
+            if !batch.is_empty()
+                && let Some(engine) = lock(&harness.engine).clone()
+            {
+                reconcile_successful_announcement(
+                    harness, &engine, router_id, &batch,
+                );
+            }
             None
-        } else if let Some(delay) = ANNOUNCEMENT_RETRY_DELAYS
-            .get(inbox.failed_attempts)
-            .copied()
-        {
-            inbox.failed_attempts += 1;
-            inbox.requeue(batch);
-            let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
-            inbox.retry_not_before_ms = now_ms().saturating_add(delay_ms);
-            Some(Settled::Retry(delay))
         } else {
-            inbox.failed_attempts = 0;
-            Some(Settled::GiveUp(batch))
+            let deterministic_offline =
+                engine_last_error_is_deterministic(harness, router_id);
+            if !deterministic_offline
+                && let Some(delay) = ANNOUNCEMENT_RETRY_DELAYS
+                    .get(inbox.failed_attempts)
+                    .copied()
+            {
+                inbox.failed_attempts += 1;
+                inbox.requeue(batch);
+                let delay_ms =
+                    u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+                inbox.retry_not_before_ms = now_ms().saturating_add(delay_ms);
+                drop(inboxes);
+                Some(Settled::Retry(delay))
+            } else {
+                inbox.failed_attempts = 0;
+                drop(inboxes);
+                Some(Settled::GiveUp(batch))
+            }
         };
         if !matches!(settled, Some(Settled::Retry(_))) {
-            inbox.retry_not_before_ms = 0;
+            let mut inboxes = lock(&harness.state.router_inboxes);
+            if let Some(inbox) = inboxes.get_mut(router_id) {
+                inbox.retry_not_before_ms = 0;
+            }
         }
-        drop(inboxes);
         settled
     };
     match settled {
@@ -243,76 +266,551 @@ fn last_assistant_text(lines: &[ChatLine]) -> Option<String> {
 }
 
 impl Harness {
-    /// Writes the batch's results into the Router conversation without a
-    /// model turn: each completed Worker's final reply under its title, and
-    /// one error status if any Worker failed.
+    /// Commits settled Worker conclusions into durable Router question history
+    /// (never blindly extending chat tail) and emits UI refresh for anchored
+    /// projection without requiring a Router LLM turn.
     fn post_work_results(
         &self,
         router_id: &str,
         batch: &[WorkEvent],
     ) -> Result<(), &'static str> {
+        let Some(engine) = lock(&self.engine).clone() else {
+            return Err("ENGINE_UNAVAILABLE");
+        };
         let works = self.child_works(router_id);
-        let lines = work_result_lines(&lock(&self.state.live), &works, batch);
-        if lines.is_empty() {
-            return Ok(());
+        let mut keys_to_mark = Vec::new();
+        for event in batch {
+            if !matches!(
+                event.kind,
+                WorkEventKind::Completed | WorkEventKind::Failed
+            ) {
+                continue;
+            }
+            let current = works.iter().find(|w| w.work_id == event.worker_id);
+            if let Some(work) = current
+                && matches!(
+                    (event.contract_revision, work.contract_revision),
+                    (Some(ev_rev), Some(cur_rev)) if ev_rev < cur_rev
+                )
+            {
+                continue;
+            }
+            if let Some(existing_key) = event.result_key.as_ref()
+                && engine
+                    .with_session(router_id, |r| {
+                        r.question_results
+                            .iter()
+                            .any(|item| &item.result_key == existing_key)
+                    })
+                    .unwrap_or(false)
+            {
+                keys_to_mark.push(existing_key.clone());
+                continue;
+            }
+            let is_error = event.kind == WorkEventKind::Failed;
+            let error_hint = is_error.then_some("chat.status_error");
+            if let Some(outcome) = commit_worker_question_result(
+                &engine,
+                &self.state,
+                CommitResultInput {
+                    router_id,
+                    worker_id: &event.worker_id,
+                    receipt_id: None,
+                    attempt_id: None,
+                    submission_id: event.submission_id.as_deref(),
+                    is_error,
+                    error_body: error_hint,
+                },
+            ) {
+                keys_to_mark.push(outcome.record.result_key);
+            }
         }
-        lock(&self.state.live)
-            .get_mut(router_id)
-            .filter(|session| session.role == SessionRole::Router)
-            .ok_or("ROUTER_NOT_FOUND")?
-            .projection
-            .lines
-            .extend(lines);
-        persist_index(&self.state)?;
-        self.state.stream_changed(router_id);
+        if !keys_to_mark.is_empty() {
+            let _ = engine.mark_question_results_delivered(
+                router_id,
+                &keys_to_mark,
+                false,
+                None,
+            );
+            let _ = persist_index(&self.state);
+            self.state.stream_changed(router_id);
+        }
         Ok(())
     }
 }
 
-/// The lines `post_work_results` writes for a batch: each completed Worker's
-/// final reply under its title, and one error status if any Worker failed.
-fn work_result_lines(
-    live: &std::collections::HashMap<String, super::Live>,
-    works: &[super::router::ChildWorkSummary],
-    batch: &[WorkEvent],
-) -> Vec<ChatLine> {
-    let mut lines = Vec::new();
-    let mut any_failed = false;
-    for event in batch {
-        match event.kind {
-            WorkEventKind::Completed => {}
-            WorkEventKind::Failed => {
-                any_failed = true;
-                continue;
-            }
-            WorkEventKind::WaitingForUser | WorkEventKind::Cancelled => {
-                continue;
+pub(super) struct CommitResultInput<'a> {
+    pub(super) router_id: &'a str,
+    pub(super) worker_id: &'a str,
+    pub(super) receipt_id: Option<&'a str>,
+    pub(super) attempt_id: Option<&'a str>,
+    pub(super) submission_id: Option<&'a str>,
+    pub(super) is_error: bool,
+    pub(super) error_body: Option<&'a str>,
+}
+
+pub(super) struct CommitResultOutcome {
+    pub(super) record: QuestionResultRecord,
+    pub(super) has_later_user: bool,
+}
+
+/// Whether `message` projects as a visible `ChatLine::User` row on disk/UI.
+#[must_use]
+pub(super) fn is_visible_user_prompt(message: &Message) -> bool {
+    if message.role != Role::User
+        || matches!(
+            message.source,
+            MessageSource::CardResume
+                | MessageSource::SystemEvent { .. }
+                | MessageSource::Tool { .. }
+        )
+    {
+        return false;
+    }
+    match message.display_text.as_deref() {
+        Some(display) => !display.is_empty(),
+        None => !message.text().is_empty(),
+    }
+}
+
+/// Canonical list of user-question origins in display order on a Router session.
+pub(super) fn visible_user_message_origins(
+    record: &SessionRecord,
+) -> Vec<String> {
+    record
+        .messages
+        .iter()
+        .filter(|m| is_visible_user_prompt(m))
+        .map(|m| {
+            record
+                .submission_attributions
+                .get(&m.id)
+                .and_then(|a| a.origin_message_id.clone())
+                .unwrap_or_else(|| m.id.clone())
+        })
+        .collect()
+}
+
+pub(super) fn has_later_visible_user(
+    router_rec: &SessionRecord,
+    origin: Option<&str>,
+) -> bool {
+    let Some(origin) = origin else {
+        return false;
+    };
+    let origins = visible_user_message_origins(router_rec);
+    origins
+        .iter()
+        .position(|id| id == origin)
+        .is_some_and(|idx| idx + 1 < origins.len())
+}
+
+fn is_control_signal_text(trimmed: &str) -> bool {
+    trimmed.starts_with("USER_CHOICE_REQUIRED:")
+        || trimmed.starts_with("TOOL_APPROVAL_REQUIRED:")
+}
+
+/// Extract the settled Worker's output strictly scoped to `submission_id` so
+/// earlier or later revisions on the same Worker never cross-contaminate.
+pub(super) fn extract_worker_submission_output(
+    worker_rec: &SessionRecord,
+    live_lines: Option<&[ChatLine]>,
+    submission_id: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let messages = &worker_rec.messages;
+    let slice = match submission_id {
+        Some(sub) => {
+            if let Some(start) = messages
+                .iter()
+                .rposition(|m| m.role == Role::User && m.id == sub)
+            {
+                let end = messages[start + 1..]
+                    .iter()
+                    .position(|m| {
+                        m.role == Role::User
+                            && m.id.starts_with("submission-")
+                            && m.id != sub
+                    })
+                    .map_or(messages.len(), |rel| start + 1 + rel);
+                &messages[start..end]
+            } else {
+                &[][..]
             }
         }
-        let Some(reply) = live
-            .get(&event.worker_id)
-            .and_then(|session| last_assistant_text(&session.projection.lines))
-        else {
+        None => messages.as_slice(),
+    };
+    let mut body = slice
+        .iter()
+        .rev()
+        .filter(|m| m.role == Role::Assistant)
+        .map(flowy_agent_core::Message::text)
+        .map(|t| t.trim().to_owned())
+        .find(|t| !t.is_empty() && !is_control_signal_text(t));
+
+    if body.is_none() && submission_id.is_none() {
+        body = live_lines
+            .and_then(last_assistant_text)
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty() && !is_control_signal_text(t));
+    }
+
+    let mut artifact_ids = Vec::new();
+    for commit in &worker_rec.delivery_commits {
+        let matches_sub =
+            submission_id.is_none_or(|sub| commit.submission_id == sub);
+        if matches_sub && commit.completed_successfully {
+            for aid in &commit.artifact_ids {
+                if !artifact_ids.contains(aid) {
+                    artifact_ids.push(aid.clone());
+                }
+            }
+        }
+    }
+
+    let text = body.unwrap_or_default();
+    if text.is_empty() && artifact_ids.is_empty() {
+        None
+    } else {
+        Some((text, artifact_ids))
+    }
+}
+
+/// Extract verifiable source URLs, timestamps, and explicit missing items.
+pub(super) fn extract_result_evidence(
+    body: &str,
+) -> (Vec<String>, Option<String>, Vec<String>) {
+    let mut sources = Vec::new();
+    for raw in body.split_whitespace() {
+        let mut candidate = raw.trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '(' | ')'
+                    | '（'
+                    | '）'
+                    | '['
+                    | ']'
+                    | '。'
+                    | '，'
+                    | ','
+                    | ';'
+                    | '；'
+                    | '"'
+                    | '\''
+            )
+        });
+        if let Some(pos) = candidate
+            .find("http://")
+            .or_else(|| candidate.find("https://"))
+        {
+            candidate = &candidate[pos..];
+            let trimmed = candidate.trim_end_matches(|ch: char| {
+                matches!(ch, ')' | '）' | '。' | '，' | ',' | '；' | ';')
+            });
+            if !trimmed.is_empty() && !sources.iter().any(|s| s == trimmed) {
+                sources.push(trimmed.to_owned());
+            }
+        }
+    }
+    let data_timestamp = extract_tagged_value(
+        body,
+        &[
+            "截至：",
+            "截至:",
+            "数据时点：",
+            "数据时点:",
+            "As of:",
+            "Timestamp:",
+        ],
+    );
+    let missing_raw = extract_tagged_value(
+        body,
+        &[
+            "缺项：",
+            "缺项:",
+            "未获取到：",
+            "未获取到:",
+            "Missing:",
+            "missing:",
+        ],
+    );
+    let missing_items = missing_raw.map_or_default(|val| {
+        val.split([',', '，', '、', ';', '；'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    });
+    (sources, data_timestamp, missing_items)
+}
+
+fn extract_tagged_value(text: &str, tags: &[&str]) -> Option<String> {
+    for tag in tags {
+        if let Some(pos) = text.find(tag) {
+            let after = text[pos + tag.len()..].trim_start();
+            let value: String = after
+                .chars()
+                .take_while(|&ch| {
+                    !matches!(ch, '\n' | '\r' | '）' | ')' | '；' | ';')
+                })
+                .collect();
+            let stop_tags =
+                ["来源：", "来源:", "截至：", "截至:", "缺项：", "缺项:"];
+            let mut clipped = value.trim().to_owned();
+            for st in stop_tags {
+                if let Some(idx) = clipped.find(st) {
+                    clipped = clipped[..idx].trim().to_owned();
+                }
+            }
+            if !clipped.is_empty() {
+                return Some(clipped);
+            }
+        }
+    }
+    None
+}
+
+#[must_use]
+pub(super) fn render_question_result_text(
+    rec: &QuestionResultRecord,
+) -> String {
+    let body = rec.body.trim();
+    let title = rec.worker_title.trim();
+    if title.is_empty()
+        || title.starts_with("w-")
+        || body.starts_with(&format!("**{title}**"))
+    {
+        body.to_owned()
+    } else if body.is_empty() {
+        format!("**{title}**")
+    } else {
+        format!("**{title}**\n\n{body}")
+    }
+}
+
+pub(super) fn commit_worker_question_result(
+    engine: &Engine,
+    state: &UiState,
+    input: CommitResultInput<'_>,
+) -> Option<CommitResultOutcome> {
+    let worker_rec = engine.session(input.worker_id)?;
+    let router_rec = engine.session(input.router_id)?;
+    if worker_rec.status == TurnState::WaitingForUser
+        || !worker_rec.pending_cards.is_empty()
+        || lock(&state.live).get(input.worker_id).is_some_and(|s| {
+            matches!(s.status, super::TurnStatus::DeliveryFailed)
+        })
+    {
+        return None;
+    }
+
+    let live_lines = lock(&state.live)
+        .get(input.worker_id)
+        .map(|s| s.projection.lines.clone());
+    let (extracted_body, artifact_ids) = if input.is_error {
+        let msg = input
+            .error_body
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("chat.status_error");
+        (msg.to_owned(), Vec::new())
+    } else {
+        extract_worker_submission_output(
+            &worker_rec,
+            live_lines.as_deref(),
+            input.submission_id,
+        )?
+    };
+    if extracted_body.trim().is_empty() && artifact_ids.is_empty() {
+        return None;
+    }
+
+    let effective_receipt_id = input
+        .receipt_id
+        .map(str::to_owned)
+        .or_else(|| {
+            input.submission_id.and_then(|sub| {
+                worker_rec
+                    .submission_attributions
+                    .get(sub)
+                    .and_then(|a| a.receipt_id.clone())
+            })
+        })
+        .or_else(|| {
+            lock(&state.live)
+                .get(input.worker_id)
+                .and_then(|s| s.active_dispatch_receipt_id.clone())
+        });
+
+    let contract_revision = input
+        .submission_id
+        .and_then(|sub| worker_rec.submission_revisions.get(sub).copied())
+        .or_else(|| worker_rec.work_contract.as_ref().map(|c| c.revision))
+        .unwrap_or(0);
+
+    let queue = AcceptanceQueue::new(state.root.clone());
+    let receipt_record = effective_receipt_id
+        .as_deref()
+        .and_then(|rid| queue.get(rid).ok().flatten());
+
+    let origin_message_id = input
+        .submission_id
+        .and_then(|sub| {
+            worker_rec
+                .submission_attributions
+                .get(sub)
+                .and_then(|a| a.origin_message_id.clone())
+        })
+        .or_else(|| {
+            effective_receipt_id.as_deref().and_then(|rid| {
+                worker_rec
+                    .receipt_attributions
+                    .get(rid)
+                    .and_then(|a| a.origin_message_id.clone())
+            })
+        })
+        .or_else(|| {
+            receipt_record
+                .as_ref()
+                .and_then(|r| r.origin_message_id.clone())
+        })
+        .or_else(|| {
+            router_rec
+                .dispatch_requests
+                .values()
+                .find(|d| {
+                    d.worker_id == input.worker_id
+                        && effective_receipt_id
+                            .as_deref()
+                            .is_none_or(|rid| d.receipt_id == rid)
+                })
+                .and_then(|d| d.origin_message_id.clone())
+        });
+    let legacy_fallback = origin_message_id.is_none();
+    let result_key = effective_receipt_id
+        .as_ref()
+        .map(|rid| format!("receipt:{rid}"))
+        .or_else(|| input.submission_id.map(|sub| format!("sub:{sub}")))
+        .unwrap_or_else(|| format!("worker:{}", input.worker_id));
+    let has_later =
+        has_later_visible_user(&router_rec, origin_message_id.as_deref());
+    let (sources, data_timestamp, missing_items) = if input.is_error {
+        (Vec::new(), None, Vec::new())
+    } else {
+        extract_result_evidence(&extracted_body)
+    };
+    let worker_title = worker_rec.title.trim().to_owned();
+    let record = QuestionResultRecord {
+        result_key,
+        origin_message_id,
+        worker_id: input.worker_id.to_owned(),
+        worker_title,
+        receipt_id: effective_receipt_id,
+        attempt_id: input.attempt_id.map(str::to_owned).or_else(|| {
+            receipt_record.and_then(|r| r.lease.map(|l| l.attempt_id))
+        }),
+        submission_id: input.submission_id.map(str::to_owned),
+        contract_revision,
+        body: extracted_body,
+        sources,
+        data_timestamp,
+        missing_items,
+        artifact_ids,
+        is_error: input.is_error,
+        updated_at_ms: now_ms(),
+        legacy_fallback,
+        delivered_to_chat: has_later,
+        delivered_via_router_message: false,
+        delivered_router_message_id: None,
+    };
+    if matches!(
+        engine.record_question_result(input.router_id, record.clone()),
+        Ok(true)
+    ) && has_later
+    {
+        state.stream_changed(input.router_id);
+    }
+    Some(CommitResultOutcome {
+        record,
+        has_later_user: has_later,
+    })
+}
+
+fn engine_last_error_is_deterministic(
+    harness: &Harness,
+    router_id: &str,
+) -> bool {
+    let Some(engine) = lock(&harness.engine).clone() else {
+        return false;
+    };
+    engine
+        .session(router_id)
+        .is_some_and(|rec| match &rec.status {
+            TurnState::Error { message } => {
+                flowy_agent_core::classify_failure(message)
+                    == flowy_agent_core::FailureClass::Deterministic
+            }
+            _ => false,
+        })
+}
+
+fn reconcile_successful_announcement(
+    harness: &Harness,
+    engine: &Engine,
+    router_id: &str,
+    batch: &[WorkEvent],
+) {
+    let Some(router_rec) = engine.session(router_id) else {
+        return;
+    };
+    let reply_msg = router_rec
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant && !m.text().trim().is_empty())
+        .map(|m| m.id.clone());
+    let mut keys_via_router = Vec::new();
+    let mut keys_for_slot = Vec::new();
+    for ev in batch {
+        if !matches!(ev.kind, WorkEventKind::Completed | WorkEventKind::Failed)
+        {
+            continue;
+        }
+        let matching = router_rec.question_results.iter().find(|r| {
+            ev.result_key.as_deref().is_some_and(|k| r.result_key == k)
+                || (r.worker_id == ev.worker_id
+                    && (ev.submission_id.is_none()
+                        || r.submission_id == ev.submission_id))
+        });
+        let Some(rec) = matching else {
             continue;
         };
-        let title = works
-            .iter()
-            .find(|work| work.work_id == event.worker_id)
-            .map(|work| work.title.trim())
-            .filter(|title| !title.is_empty());
-        lines.push(ChatLine::Assistant {
-            text: match title {
-                Some(title) => format!("**{title}**\n\n{reply}"),
-                None => reply,
-            },
-        });
+        let is_earlier = has_later_visible_user(
+            &router_rec,
+            rec.origin_message_id.as_deref(),
+        );
+        if is_earlier || reply_msg.is_none() {
+            keys_for_slot.push(rec.result_key.clone());
+        } else {
+            keys_via_router.push(rec.result_key.clone());
+        }
     }
-    if any_failed {
-        lines.push(ChatLine::Status {
-            text: "chat.status_error".into(),
-        });
+    if !keys_via_router.is_empty() {
+        let _ = engine.mark_question_results_delivered(
+            router_id,
+            &keys_via_router,
+            true,
+            reply_msg.as_deref(),
+        );
     }
-    lines
+    if !keys_for_slot.is_empty() {
+        let _ = engine.mark_question_results_delivered(
+            router_id,
+            &keys_for_slot,
+            false,
+            None,
+        );
+        harness.state.stream_changed(router_id);
+    }
 }
 
 fn parse_submission_u128(submission_id: &str) -> Option<u128> {
@@ -543,20 +1041,23 @@ pub(super) fn schedule_router_inbox_flush(
                 ..ResumedSubmission::default()
             }),
         );
-        if res.is_err() {
+        if let Err(err) = res {
             let still_live = lock(&harness.state.live)
                 .get(&router_id)
                 .is_some_and(|s| s.role == SessionRole::Router);
-            let mut inboxes = lock(&harness.state.router_inboxes);
-            if still_live {
-                let inbox = inboxes.entry(router_id).or_default();
-                inbox.announcement_in_flight = false;
-                inbox.in_flight.clear();
-                inbox.requeue(drained);
+            if still_live && err != "notice.agent_busy" {
+                settle_announcement(&harness, &router_id, true);
             } else {
-                inboxes.remove(&router_id);
+                let mut inboxes = lock(&harness.state.router_inboxes);
+                if still_live {
+                    let inbox = inboxes.entry(router_id).or_default();
+                    inbox.announcement_in_flight = false;
+                    inbox.in_flight.clear();
+                    inbox.requeue(drained);
+                } else {
+                    inboxes.remove(&router_id);
+                }
             }
-            drop(inboxes);
         }
     });
 }
