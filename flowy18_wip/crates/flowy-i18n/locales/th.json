@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "รอการตรวจสอบ",
   "notice.retry_deterministic_blocked": "ข้อผิดพลาดนี้ไม่สามารถกู้คืนได้ จึงไม่สามารถสั่งทำซ้ำได้โดยตรง",
   "notice.retry_needs_verification": "ไม่ทราบผลของการดำเนินการภายนอก โปรดตรวจสอบก่อนลองใหม่",
-  "a11y.scroll_stop_tasks": "พื้นที่เลื่อนรายการงานที่ต้องการหยุด"
+  "a11y.scroll_stop_tasks": "พื้นที่เลื่อนรายการงานที่ต้องการหยุด",
+  "chat.bg_task_fallback": "งานเบื้องหลัง"
 }

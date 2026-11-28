@@ -1661,3 +1661,173 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         assert!(feed.has_trace_attention());
     });
 }
+
+#[gpui::test]
+fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
+    cx: &mut TestAppContext,
+) {
+    let zh = I18n::embedded("Flowy");
+    let mut en = I18n::embedded("Flowy");
+    en.set_locale(flowy_i18n::Locale::En);
+
+    // Default user-facing tool results & locale strings in both zh-CN and en
+    // must never leak control codes, internal `Worker` role names, or raw keys.
+    for (loc, i18n) in [("zh-CN", &zh), ("en", &en)] {
+        let choice_label = crate::feed::tool_result_display_label(
+            "USER_CHOICE_REQUIRED: awaiting explicit user selection",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !choice_label.contains("USER_CHOICE_REQUIRED")
+                && !choice_label.starts_with("chat."),
+            "[{loc}] USER_CHOICE_REQUIRED must render localized wait text, got {choice_label:?}"
+        );
+        let approval_label = crate::feed::tool_result_display_label(
+            "TOOL_APPROVAL_REQUIRED: awaiting confirmation",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !approval_label.contains("TOOL_APPROVAL_REQUIRED")
+                && !approval_label.starts_with("board."),
+            "[{loc}] TOOL_APPROVAL_REQUIRED must render localized approval text, got {approval_label:?}"
+        );
+        let fallback = i18n.t("chat.bg_task_fallback");
+        assert!(
+            !fallback.is_empty() && !fallback.starts_with("chat."),
+            "[{loc}] chat.bg_task_fallback must be localized, got {fallback:?}"
+        );
+        assert!(
+            !i18n
+                .tf("board.section_delegated_workers", &[("count", "2")])
+                .to_ascii_lowercase()
+                .contains("worker"),
+            "[{loc}] board.section_delegated_workers must not expose Worker"
+        );
+        assert!(
+            !i18n
+                .tf("card.from_work", &[("title", "Weather")])
+                .to_ascii_lowercase()
+                .contains("work:"),
+            "[{loc}] card.from_work must use user-friendly task wording"
+        );
+        let cleaned_bubble = crate::feed::sanitize_user_facing_bubble(
+            "能，我派个后台 Worker (work_id w-1795768112373002) 去抓实时数据。\n```rust\nlet worker = \"w-1795768112373002\";\n```",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !cleaned_bubble.contains("Worker")
+                && !cleaned_bubble.contains("work_id")
+                && cleaned_bubble
+                    .contains("let worker = \"w-1795768112373002\";"),
+            "[{loc}] default bubble must clean prose jargon while keeping fenced code blocks intact: {cleaned_bubble}"
+        );
+        let localized_err_bubble = crate::feed::sanitize_user_facing_bubble(
+            "chat.status_error",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !localized_err_bubble.starts_with("chat."),
+            "[{loc}] raw chat.status_error bubble key must localize: {localized_err_bubble}"
+        );
+    }
+
+    for dark in [false, true] {
+        let options = theme::ThemeOptions {
+            mode: if dark {
+                theme::ThemeMode::Dark
+            } else {
+                theme::ThemeMode::Light
+            },
+            ..Default::default()
+        };
+        let (feed, cx) = cx.add_window_view(|_, cx| {
+            let ui = UiContext::new(options, dark, cx);
+            ChatFeed::new(ui, zh.clone(), Some("stage5-mono".into()), cx)
+        });
+
+        let frame1 = vec![
+            ChatLine::User {
+                text: "帮我汇总深圳天气".into(),
+            },
+            ChatLine::Assistant {
+                text: "好的，我来为你查一下深圳天气。".into(),
+            },
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "weather".into(),
+                call_id: "c1".into(),
+                running: true,
+            },
+        ];
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("stage5-mono".into()),
+                ChatHistory {
+                    rows: frame1.clone(),
+                    streaming: None,
+                    status: TurnStatus::Running,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("chat-ack-bubble").is_some());
+        assert!(cx.debug_bounds("chat-final-bubble").is_none());
+
+        // Frame 2: tool result + temporary intermediate assistant narration while busy.
+        let mut frame2 = frame1.clone();
+        frame2[2] = ChatLine::ToolCall {
+            name: "dispatch_work".into(),
+            target: "weather".into(),
+            call_id: "c1".into(),
+            running: false,
+        };
+        frame2.push(ChatLine::ToolResult {
+            text: "ok".into(),
+            is_error: false,
+        });
+        frame2.push(ChatLine::Assistant {
+            text: "中间思考：继续核对实时气象台站点".into(),
+        });
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("stage5-mono".into()),
+                ChatHistory {
+                    rows: frame2.clone(),
+                    streaming: Some(4),
+                    status: TurnStatus::Running,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("chat-ack-bubble").is_some(),
+            "ack bubble must stay mounted on Frame 2 (dark={dark})"
+        );
+        assert!(
+            cx.debug_bounds("chat-final-bubble").is_none(),
+            "mid-turn temporary prose must NOT flash as chat-final-bubble (dark={dark})"
+        );
+
+        // Frame 3: turn settles with verified final reply -> renders final bubble once.
+        let mut frame3 = frame2;
+        frame3.push(ChatLine::Assistant {
+            text: "## 深圳天气\n晴转多云，25°C。".into(),
+        });
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("stage5-mono".into()),
+                ChatHistory {
+                    rows: frame3,
+                    streaming: None,
+                    status: TurnStatus::Completed,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("chat-ack-bubble").is_some());
+        assert!(cx.debug_bounds("chat-final-bubble").is_some());
+    }
+}

@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "يتطلب التحقق",
   "notice.retry_deterministic_blocked": "هذا الفشل دائم ولا يمكن إعادة تشغيله مباشرة",
   "notice.retry_needs_verification": "نتيجة الإجراء الخارجي غير معروفة؛ يرجى التحقق قبل إعادة المحاولة",
-  "a11y.scroll_stop_tasks": "منطقة تمرير قائمة إيقاف المهام"
+  "a11y.scroll_stop_tasks": "منطقة تمرير قائمة إيقاف المهام",
+  "chat.bg_task_fallback": "مهمة في الخلفية"
 }

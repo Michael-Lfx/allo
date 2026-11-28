@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "要確認",
   "notice.retry_deterministic_blocked": "この失敗は回復不能なため直接再実行できません",
   "notice.retry_needs_verification": "外部操作の結果が不明なため、再実行前に確認してください",
-  "a11y.scroll_stop_tasks": "停止タスク一覧スクロール領域"
+  "a11y.scroll_stop_tasks": "停止タスク一覧スクロール領域",
+  "chat.bg_task_fallback": "バックグラウンドタスク"
 }

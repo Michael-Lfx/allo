@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Perlu verifikasi",
   "notice.retry_deterministic_blocked": "Kegagalan ini permanen dan tidak dapat langsung dicoba ulang",
   "notice.retry_needs_verification": "Hasil tindakan eksternal tidak diketahui; verifikasi sebelum mencoba lagi",
-  "a11y.scroll_stop_tasks": "Area gulir daftar hentikan tugas"
+  "a11y.scroll_stop_tasks": "Area gulir daftar hentikan tugas",
+  "chat.bg_task_fallback": "Tugas latar belakang"
 }

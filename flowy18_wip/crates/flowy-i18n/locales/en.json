@@ -910,7 +910,7 @@
   "chat.bg_tasks_failed": "{count} needs attention",
   "chat.bg_work_queued": "Queued",
   "chat.bg_work_stop": "Stop",
-  "card.from_work": "From work: {title}",
+  "card.from_work": "From task: {title}",
   "shell.notify_task_done_title": "Task complete",
   "shell.notify_task_done_body": "Your task finished. Open {product} to view the result.",
   "shell.notify_task_done_named_body": "\"{title}\" finished. Open {product} to view the result.",
@@ -967,7 +967,7 @@
   "board.inspector_tab_trace": "Trace",
   "board.preview_file": "Preview",
   "board.section_answer_summary": "Response summary",
-  "board.section_delegated_workers": "Delegated workers ({count})",
+  "board.section_delegated_workers": "Delegated tasks ({count})",
   "board.section_formal_deliverables": "Deliverables ({count})",
   "board.section_workspace_changes": "Workspace changes ({count})",
   "board.status_blockers": "Review ({count})",
@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Needs verification",
   "notice.retry_deterministic_blocked": "This failure is permanent and cannot be retried directly",
   "notice.retry_needs_verification": "External action outcome is unknown; verify it before retrying",
-  "a11y.scroll_stop_tasks": "Running tasks stop menu scroll area"
+  "a11y.scroll_stop_tasks": "Running tasks stop menu scroll area",
+  "chat.bg_task_fallback": "Background task"
 }

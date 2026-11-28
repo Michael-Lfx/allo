@@ -465,14 +465,38 @@ impl ChatFeed {
                 let is_streaming = self.projection.streaming == Some(index);
                 let is_ack = self.projection.ack_rows.contains(&index);
                 let is_process = self.projection.process_rows.contains(&index);
+                let turn_is_live = self.history.status.is_busy()
+                    && self.lines[index + 1..]
+                        .iter()
+                        .all(|l| !matches!(l, ChatLine::User { .. }));
+                let cleaned;
+                let display_text = if is_process {
+                    text.as_str()
+                } else {
+                    cleaned = sanitize_user_facing_bubble(text, &|k| self.t(k));
+                    cleaned.as_str()
+                };
+                if !is_process
+                    && display_text.trim().is_empty()
+                    && !is_streaming
+                {
+                    return div()
+                        .id(("chat-assistant", row_id))
+                        .w_full()
+                        .into_any_element();
+                }
                 let markdown_body = div()
                     .min_w_0()
                     .text_sm()
                     .whitespace_normal()
                     .child(if is_streaming {
-                        markdown::render_streaming(text, self.theme, &self.i18n)
+                        markdown::render_streaming(
+                            display_text,
+                            self.theme,
+                            &self.i18n,
+                        )
                     } else {
-                        markdown::render(text, self.theme, &self.i18n)
+                        markdown::render(display_text, self.theme, &self.i18n)
                     });
                 if is_process {
                     return div()
@@ -500,7 +524,7 @@ impl ChatFeed {
                         ))
                         .into_any_element();
                 }
-                if is_streaming && text.trim().is_empty() {
+                if is_streaming && display_text.trim().is_empty() {
                     return div()
                         .id(("chat-assistant", row_id))
                         .w_full()
@@ -508,7 +532,9 @@ impl ChatFeed {
                 }
                 let hover_group =
                     SharedString::from(format!("msg-hover-{row_id}"));
-                let show_actions = !is_streaming && !text.trim().is_empty();
+                let show_actions = !is_streaming
+                    && !turn_is_live
+                    && !display_text.trim().is_empty();
                 div()
                     .id(("chat-assistant", row_id))
                     .when(show_actions, |row| row.group(hover_group.clone()))
@@ -529,7 +555,7 @@ impl ChatFeed {
                             row_id,
                             hover_group,
                             crate::composer::QuoteRole::Assistant,
-                            text.clone(),
+                            display_text.to_owned(),
                             false,
                             cx,
                         ))
@@ -646,9 +672,38 @@ pub fn tool_result_display_label(
     t: &dyn Fn(&str) -> String,
 ) -> String {
     let trimmed = text.trim();
-    if trimmed.starts_with("chat.") || trimmed.starts_with("notice.") {
+    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
+        t("chat.status_waiting_for_user")
+    } else if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
+        t("board.state_needs_approval")
+    } else if trimmed.starts_with("chat.")
+        || trimmed.starts_with("notice.")
+        || trimmed.starts_with("board.")
+    {
         t(trimmed)
     } else {
         text.to_owned()
     }
+}
+
+/// Sanitize default user-facing assistant bubbles by localizing leaked i18n keys
+/// or suspension control tokens and stripping internal runtime jargon/IDs.
+pub fn sanitize_user_facing_bubble(
+    text: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
+        return t("chat.status_waiting_for_user");
+    }
+    if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
+        return t("board.state_needs_approval");
+    }
+    if trimmed.starts_with("chat.")
+        || trimmed.starts_with("notice.")
+        || trimmed.starts_with("board.")
+    {
+        return t(trimmed);
+    }
+    flowy_agent::sanitize_user_facing_text(text)
 }

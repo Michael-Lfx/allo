@@ -88,6 +88,7 @@ use self::work::{
     latest_session_submission_id, reconcile_partial_work_after_override,
     submission_committed_in_session,
 };
+pub use self::work_events::sanitize_user_facing_text;
 use self::workspace_lock::{WorkspaceAccessMode, WorkspaceLockTable};
 
 #[derive(Clone, Debug)]

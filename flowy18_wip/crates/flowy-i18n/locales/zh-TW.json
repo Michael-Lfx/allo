@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "待核實",
   "notice.retry_deterministic_blocked": "該錯誤屬於不可恢復失敗，無法直接重跑",
   "notice.retry_needs_verification": "外部操作結果未知，請先核實狀態後再決定是否繼續",
-  "a11y.scroll_stop_tasks": "可停止任務清單捲動區"
+  "a11y.scroll_stop_tasks": "可停止任務清單捲動區",
+  "chat.bg_task_fallback": "後台任務"
 }

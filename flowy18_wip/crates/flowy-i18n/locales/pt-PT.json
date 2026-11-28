@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Requer verificação",
   "notice.retry_deterministic_blocked": "Esta falha é permanente e não pode ser repetida diretamente",
   "notice.retry_needs_verification": "Resultado da ação externa desconhecido; verifique antes de repetir",
-  "a11y.scroll_stop_tasks": "Área de deslocamento da lista de tarefas a parar"
+  "a11y.scroll_stop_tasks": "Área de deslocamento da lista de tarefas a parar",
+  "chat.bg_task_fallback": "Tarefa em segundo plano"
 }

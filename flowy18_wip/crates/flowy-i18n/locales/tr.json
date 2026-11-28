@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Doğrulama gerekli",
   "notice.retry_deterministic_blocked": "Bu hata kalıcıdır ve doğrudan yeniden çalıştırılamaz",
   "notice.retry_needs_verification": "Dış işlemin sonucu bilinmiyor; yeniden denemeden önce doğrulayın",
-  "a11y.scroll_stop_tasks": "Durdurulacak görevler menüsü kaydırma alanı"
+  "a11y.scroll_stop_tasks": "Durdurulacak görevler menüsü kaydırma alanı",
+  "chat.bg_task_fallback": "Arka plan görevi"
 }

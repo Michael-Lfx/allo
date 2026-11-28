@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Überprüfung erforderlich",
   "notice.retry_deterministic_blocked": "Dieser Fehler ist dauerhaft und kann nicht direkt wiederholt werden",
   "notice.retry_needs_verification": "Ergebnis der externen Aktion unbekannt; vor erneutem Versuch prüfen",
-  "a11y.scroll_stop_tasks": "Scrollbereich für die Aufgaben-Stopp-Liste"
+  "a11y.scroll_stop_tasks": "Scrollbereich für die Aufgaben-Stopp-Liste",
+  "chat.bg_task_fallback": "Hintergrundaufgabe"
 }

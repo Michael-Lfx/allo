@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Da verificare",
   "notice.retry_deterministic_blocked": "Questo errore è permanente e non può essere rieseguito direttamente",
   "notice.retry_needs_verification": "Esito dell’azione esterna sconosciuto; verifica prima di riprovare",
-  "a11y.scroll_stop_tasks": "Area di scorrimento elenco attività da fermare"
+  "a11y.scroll_stop_tasks": "Area di scorrimento elenco attività da fermare",
+  "chat.bg_task_fallback": "Attività in background"
 }

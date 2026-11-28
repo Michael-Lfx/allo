@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "À vérifier",
   "notice.retry_deterministic_blocked": "Cette erreur est définitive et ne peut pas être relancée directement",
   "notice.retry_needs_verification": "Résultat de l’action externe inconnu ; vérifiez avant de réessayer",
-  "a11y.scroll_stop_tasks": "Zone de défilement de la liste d’arrêt des tâches"
+  "a11y.scroll_stop_tasks": "Zone de défilement de la liste d’arrêt des tâches",
+  "chat.bg_task_fallback": "Tâche en arrière-plan"
 }

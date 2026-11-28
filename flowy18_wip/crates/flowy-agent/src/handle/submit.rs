@@ -1153,9 +1153,18 @@ impl Harness {
                             })
                     })
                     .flatten();
-                let skip_router_inbox = kind
+                // Card pauses (`WaitingForUser`) and explicit stops (`Cancelled`)
+                // surface immediately via UI pending cards and stop status
+                // pills without waking the Router LLM for noisy chatter.
+                let skip_router_inbox = matches!(
+                    kind,
+                    work_events::WorkEventKind::WaitingForUser
+                        | work_events::WorkEventKind::Cancelled
+                ) || (kind
                     == work_events::WorkEventKind::Completed
-                    && committed.as_ref().is_some_and(|res| res.has_later_user);
+                    && committed
+                        .as_ref()
+                        .is_some_and(|res| res.has_later_user));
                 if !skip_router_inbox {
                     let (origin_message_id, result_key) =
                         committed.as_ref().map_or((None, None), |res| {

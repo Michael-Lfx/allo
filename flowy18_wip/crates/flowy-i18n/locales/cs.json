@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Vyžaduje ověření",
   "notice.retry_deterministic_blocked": "Toto selhání je trvalé a nelze jej přímo spustit znovu",
   "notice.retry_needs_verification": "Výsledek externí akce je neznámý; před opakováním jej ověřte",
-  "a11y.scroll_stop_tasks": "Posuvná oblast seznamu úloh k zastavení"
+  "a11y.scroll_stop_tasks": "Posuvná oblast seznamu úloh k zastavení",
+  "chat.bg_task_fallback": "Úloha na pozadí"
 }

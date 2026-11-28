@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "सत्यापन आवश्यक",
   "notice.retry_deterministic_blocked": "यह त्रुटि स्थायी है और इसे सीधे फिर से नहीं चलाया जा सकता",
   "notice.retry_needs_verification": "बाहरी क्रिया का परिणाम अज्ञात है; पुनः प्रयास से पहले सत्यापित करें",
-  "a11y.scroll_stop_tasks": "रोके जाने वाले कार्यों की स्क्रॉल सूची"
+  "a11y.scroll_stop_tasks": "रोके जाने वाले कार्यों की स्क्रॉल सूची",
+  "chat.bg_task_fallback": "पृष्ठभूमि कार्य"
 }

@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Verificatie vereist",
   "notice.retry_deterministic_blocked": "Deze fout is permanent en kan niet direct opnieuw worden geprobeerd",
   "notice.retry_needs_verification": "Uitkomst van externe actie onbekend; controleer voor opnieuw proberen",
-  "a11y.scroll_stop_tasks": "Scrolgebied voor taken-stopmenu"
+  "a11y.scroll_stop_tasks": "Scrolgebied voor taken-stopmenu",
+  "chat.bg_task_fallback": "Achtergrondtaak"
 }

@@ -3758,3 +3758,42 @@ fn stage3_composer_stop_control_stays_reachable_when_bg_workers_active_or_retryi
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn stage5_default_ui_copy_has_no_internal_roles_or_raw_keys_in_zh_and_en(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "stage5-copy-hygiene");
+    panel.update(cx, |panel, _| {
+        for locale in [flowy_i18n::Locale::ZhCn, flowy_i18n::Locale::En] {
+            let mut i18n = I18n::embedded("Flowy");
+            i18n.set_locale(locale);
+            assert!(
+                !i18n
+                    .tf("board.section_delegated_workers", &[("count", "2")])
+                    .to_ascii_lowercase()
+                    .contains("worker"),
+                "[{locale:?}] board.section_delegated_workers leaked worker",
+            );
+            assert!(
+                !i18n
+                    .tf("card.from_work", &[("title", "Task A")])
+                    .to_ascii_lowercase()
+                    .contains("work:"),
+                "[{locale:?}] card.from_work leaked internal work wording",
+            );
+            let bg_fallback = i18n.t("chat.bg_task_fallback");
+            assert!(
+                !bg_fallback.starts_with("chat.") && !bg_fallback.is_empty(),
+                "[{locale:?}] missing localized chat.bg_task_fallback: {bg_fallback}",
+            );
+        }
+        let localized =
+            StudioPanel::localize_step_text_with("chat.status_error", &|k| {
+                panel.t(k)
+            });
+        assert!(!localized.starts_with("chat."));
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

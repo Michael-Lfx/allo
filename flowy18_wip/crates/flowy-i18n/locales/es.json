@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Requiere verificación",
   "notice.retry_deterministic_blocked": "Este fallo es permanente y no se puede reintentar directamente",
   "notice.retry_needs_verification": "Resultado de la acción externa desconocido; verifícalo antes de reintentar",
-  "a11y.scroll_stop_tasks": "Área de desplazamiento del menú para detener tareas"
+  "a11y.scroll_stop_tasks": "Área de desplazamiento del menú para detener tareas",
+  "chat.bg_task_fallback": "Tarea en segundo plano"
 }

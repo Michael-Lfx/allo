@@ -569,17 +569,161 @@ fn extract_tagged_value(text: &str, tags: &[&str]) -> Option<String> {
     None
 }
 
+fn is_generated_work_id(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix("w-") else {
+        return false;
+    };
+    rest.len() >= 10 && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn trim_matched_empty_parens(
+    out: &mut String,
+    text: &str,
+    mut idx: usize,
+) -> usize {
+    if out.ends_with('(') && text[idx..].starts_with(')') {
+        out.pop();
+        idx += 1;
+    } else if out.ends_with('（') && text[idx..].starts_with('）') {
+        out.pop();
+        idx += '）'.len_utf8();
+    }
+    idx
+}
+
+fn strip_generated_work_ids(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if text[i..].starts_with("work_id") {
+            let after_kw = i + "work_id".len();
+            let mut cursor = after_kw;
+            while cursor < bytes.len()
+                && matches!(bytes[cursor], b' ' | b':' | b'=')
+            {
+                cursor += 1;
+            }
+            if cursor < bytes.len() && text[cursor..].starts_with("w-") {
+                let mut end = cursor + 2;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                if end.saturating_sub(cursor + 2) >= 10
+                    && !bytes.get(end).is_some_and(|b| {
+                        b.is_ascii_alphanumeric() || *b == b'_'
+                    })
+                {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    i = trim_matched_empty_parens(&mut out, text, end);
+                    continue;
+                }
+            }
+        }
+        if text[i..].starts_with("w-")
+            && !out
+                .as_bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            let mut end = i + 2;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end.saturating_sub(i + 2) >= 10
+                && !bytes
+                    .get(end)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                i = trim_matched_empty_parens(&mut out, text, end);
+                continue;
+            }
+        }
+        if let Some(ch) = text[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn sanitize_prose_segment(segment: &str) -> String {
+    let mut kept_lines = Vec::new();
+    for raw_line in segment.lines() {
+        let trimmed = raw_line.trim();
+        if is_control_signal_text(trimmed) {
+            continue;
+        }
+        let replaced = raw_line
+            .replace("[WorkEventBatch]", "")
+            .replace("[ChildWorksReadOnlySnapshot]", "")
+            .replace("[WorkerCapabilities]", "")
+            .replace("派个后台 Worker", "安排后台任务")
+            .replace("派个后台Worker", "安排后台任务")
+            .replace("派个 Worker", "安排任务")
+            .replace("派个Worker", "安排任务")
+            .replace("再派 Worker", "再安排")
+            .replace("再派Worker", "再安排")
+            .replace("后台 Worker", "后台任务")
+            .replace("后台Worker", "后台任务")
+            .replace("background Worker", "background task")
+            .replace("background worker", "background task")
+            .replace("Worker session", "background task");
+        let stripped = strip_generated_work_ids(&replaced);
+        let stripped = if stripped.contains("Worker")
+            && !stripped.contains("Service Worker")
+            && !stripped.contains("Web Worker")
+        {
+            stripped.replace("Worker", "后台任务")
+        } else {
+            stripped
+        };
+        let cleaned = stripped.replace("  ", " ").trim_end().to_owned();
+        if !raw_line.trim().is_empty() && cleaned.trim().is_empty() {
+            continue;
+        }
+        kept_lines.push(cleaned);
+    }
+    kept_lines.join("\n").trim().to_owned()
+}
+
+/// Remove leaked internal execution identifiers, role jargon, and control
+/// tokens from user-facing assistant text while leaving fenced code blocks intact.
+#[must_use]
+pub fn sanitize_user_facing_text(text: &str) -> String {
+    let mut out = String::new();
+    for (idx, chunk) in text.split("```").enumerate() {
+        if idx > 0 {
+            out.push_str("```");
+        }
+        if idx % 2 == 1 {
+            out.push_str(chunk);
+        } else {
+            out.push_str(&sanitize_prose_segment(chunk));
+        }
+    }
+    out.trim().to_owned()
+}
+
 #[must_use]
 pub(super) fn render_question_result_text(
     rec: &QuestionResultRecord,
 ) -> String {
-    let body = rec.body.trim();
-    let title = rec.worker_title.trim();
+    let body = sanitize_user_facing_text(rec.body.trim());
+    let clean_title = sanitize_user_facing_text(rec.worker_title.trim());
+    let title = clean_title.trim();
     if title.is_empty()
-        || title.starts_with("w-")
+        || is_generated_work_id(title)
         || body.starts_with(&format!("**{title}**"))
     {
-        body.to_owned()
+        body
     } else if body.is_empty() {
         format!("**{title}**")
     } else {
@@ -836,6 +980,50 @@ pub(super) fn sibling_work_counts(
     (active_running, waiting_user)
 }
 
+/// Returns `true` when settled `[WorkEventBatch]` events warrant invoking
+/// structured stage-synthesis guidance rather than a single clean relay.
+pub(super) fn batch_needs_stage_synthesis(
+    works: &[super::router::ChildWorkSummary],
+    router_rec: Option<&SessionRecord>,
+    events: &[WorkEvent],
+) -> bool {
+    let (active_running, waiting_user) = sibling_work_counts(works);
+    if events.len() > 1
+        || active_running > 0
+        || waiting_user > 0
+        || events
+            .iter()
+            .any(|event| event.kind == WorkEventKind::Failed)
+    {
+        return true;
+    }
+    for event in events {
+        if let Some(work) = works.iter().find(|w| w.work_id == event.worker_id)
+            && (!work.delivered_artifact_ids.is_empty()
+                || !work.missing_items.is_empty())
+        {
+            return true;
+        }
+        if let Some(rec) = router_rec.and_then(|r| {
+            r.question_results.iter().find(|qr| {
+                event
+                    .result_key
+                    .as_deref()
+                    .is_some_and(|k| qr.result_key == k)
+                    || (qr.worker_id == event.worker_id
+                        && (event.submission_id.is_none()
+                            || qr.submission_id == event.submission_id))
+            })
+        }) && (!rec.artifact_ids.is_empty()
+            || !rec.missing_items.is_empty()
+            || rec.body.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Format `[WorkEventBatch]` ONLY after re-reading each Worker's authoritative
 /// current state and `contract_revision`, ensuring delayed older-revision
 /// events can never overwrite or misrepresent a newer revision.
@@ -845,9 +1033,32 @@ fn format_work_event_batch(
     events: &[WorkEvent],
 ) -> String {
     let works = harness.child_works(router_id);
+    let router_rec = lock(&harness.engine)
+        .clone()
+        .and_then(|engine| engine.session(router_id));
+    let complex =
+        batch_needs_stage_synthesis(&works, router_rec.as_ref(), events);
     let mut out = String::from("[WorkEventBatch]\n");
     for event in events {
         let current = works.iter().find(|w| w.work_id == event.worker_id);
+        let committed_rec = router_rec.as_ref().and_then(|r| {
+            r.question_results.iter().find(|qr| {
+                event
+                    .result_key
+                    .as_deref()
+                    .is_some_and(|k| qr.result_key == k)
+                    || (qr.worker_id == event.worker_id
+                        && (event.submission_id.is_none()
+                            || qr.submission_id == event.submission_id))
+            })
+        });
+        let sources_count = committed_rec.map_or(0, |qr| qr.sources.len());
+        let timestamp_hint = committed_rec
+            .and_then(|qr| qr.data_timestamp.as_deref())
+            .unwrap_or("-");
+        let has_result = committed_rec.is_some_and(|qr| {
+            !qr.body.trim().is_empty() || !qr.artifact_ids.is_empty()
+        });
         match current {
             Some(work) => {
                 let stale = matches!(
@@ -869,7 +1080,7 @@ fn format_work_event_batch(
                 };
                 let _ = writeln!(
                     out,
-                    "- work_id={} event={} authoritative_state={} {} delivered={} missing=[{}] pending_cards={} stale={}",
+                    "- work_id={} event={} authoritative_state={} {} delivered={} missing=[{}] pending_cards={} stale={} result_committed={} sources={} timestamp={}",
                     work.work_id,
                     event.kind.as_str(),
                     work.state,
@@ -878,14 +1089,20 @@ fn format_work_event_batch(
                     work.missing_items.join(","),
                     work.pending_cards.len(),
                     stale,
+                    has_result,
+                    sources_count,
+                    timestamp_hint,
                 );
             }
             None => {
                 let _ = writeln!(
                     out,
-                    "- work_id={} event={} authoritative_state=removed",
+                    "- work_id={} event={} authoritative_state=removed result_committed={} sources={} timestamp={}",
                     event.worker_id,
                     event.kind.as_str(),
+                    has_result,
+                    sources_count,
+                    timestamp_hint,
                 );
             }
         }
@@ -895,6 +1112,7 @@ fn format_work_event_batch(
         out,
         "[SiblingWorks active_running={active_running} waiting_user={waiting_user}]"
     );
+    let _ = writeln!(out, "[SynthesisMode complex={complex}]");
     out
 }
 

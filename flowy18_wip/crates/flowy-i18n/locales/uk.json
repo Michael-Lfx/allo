@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Потребує перевірки",
   "notice.retry_deterministic_blocked": "Ця помилка є постійною і її не можна запустити знову напряму",
   "notice.retry_needs_verification": "Результат зовнішньої дії невідомий; перевірте перед повтором",
-  "a11y.scroll_stop_tasks": "Область прокрутки списку зупинки завдань"
+  "a11y.scroll_stop_tasks": "Область прокрутки списку зупинки завдань",
+  "chat.bg_task_fallback": "Фонове завдання"
 }

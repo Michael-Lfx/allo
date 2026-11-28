@@ -77,7 +77,14 @@ impl StudioPanel {
         t: &dyn Fn(&str) -> String,
     ) -> String {
         let trimmed = raw.trim();
-        if trimmed.starts_with("chat.") || trimmed.starts_with("notice.") {
+        if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
+            t("chat.status_waiting_for_user")
+        } else if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
+            t("board.state_needs_approval")
+        } else if trimmed.starts_with("chat.")
+            || trimmed.starts_with("notice.")
+            || trimmed.starts_with("board.")
+        {
             t(trimmed)
         } else {
             crate::ports::redact_trace_text(raw)
@@ -656,8 +663,10 @@ impl StudioPanel {
                 let fix_summary = is_error.then(|| {
                     let msg =
                         result.as_ref().map_or("", |(_, out)| out.as_str());
+                    let localized_msg =
+                        Self::localize_step_text_with(msg, &|key| self.t(key));
                     bounded_redacted_text(
-                        &format!("{redacted_name}: {msg}"),
+                        &format!("{redacted_name}: {localized_msg}"),
                         240,
                     )
                 });
@@ -689,8 +698,8 @@ impl StudioPanel {
                 let detail = (!localized.trim().is_empty()).then(|| {
                     bounded_redacted_text(&localized, STEP_DETAIL_MAX_CHARS)
                 });
-                let fix =
-                    is_error.then(|| (bounded_redacted_text(&text, 240), None));
+                let fix = is_error
+                    .then(|| (bounded_redacted_text(&localized, 240), None));
                 self.render_expandable_step_shell(
                     &item_id,
                     if is_error {

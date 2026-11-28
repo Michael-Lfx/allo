@@ -7858,3 +7858,270 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
         handle.session_status("w-deliv-fail")
     );
 }
+
+#[test]
+fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
+    let root = temp_dir("stage5-tc01-tc06");
+    let gate = PromptGate::new();
+    let announce_batches = Arc::new(Mutex::new(Vec::<String>::new()));
+    let ab_c = Arc::clone(&announce_batches);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("17 乘以 23") {
+                    g.record_arrival("simple-math-answered");
+                    return MockReply::Text("17 乘以 23 等于 391。".into());
+                }
+                if req.last_user.contains("今日A股报告")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::TextThenToolCalls(
+                        "好的，我来为你整理今天的A股市场速览。".into(),
+                        vec![(
+                            "c-ashare-1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "整理今日A股报告（使用默认今日收盘或最新盘中口径、主要指数/成交额/板块资金与缺项标注），保存并交付 Markdown 报告。",
+                                "mode": "read_write",
+                                "request_id": "req-stage5-ashare"
+                            }),
+                        )],
+                    );
+                }
+                if req.last_user.contains("可取消任务")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::TextThenToolCalls(
+                        "好，我开始准备这项分析。".into(),
+                        vec![(
+                            "c-cancel-target".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "hold-to-cancel-stage5",
+                                "mode": "read_only",
+                                "request_id": "req-stage5-cancel"
+                            }),
+                        )],
+                    );
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    ab_c.lock().unwrap().push(req.last_user.clone());
+                    g.record_arrival("stage5-announce");
+                    return MockReply::Text(
+                        "今日A股报告已整理完成（截至：2026-11-28 15:00，来源：https://finance.example.com/a-share ，缺项：北向资金盘中实时明细），报告文件已保存到资料库。"
+                            .into(),
+                    );
+                }
+                // After `dispatch_work` returns receipt, Router yields quietly
+                // instead of emitting a duplicate `dispatched (work_id w-...)` bubble!
+                return MockReply::Text(String::new());
+            }
+
+            if req.last_user.contains("hold-to-cancel-stage5") {
+                g.enter_and_wait("stage5-cancel-worker");
+                return MockReply::Text("never".into());
+            }
+
+            // A-share deliverable Worker writes into the turn output directory + publishes markdown report.
+            match req.last_tool_result.as_deref() {
+                None => {
+                    let out_dir = req
+                        .system_prompt
+                        .split("current turn output directory: ")
+                        .nth(1)
+                        .and_then(|s| s.split(". Use write_file").next())
+                        .expect(
+                            "Worker must receive current turn output directory",
+                        );
+                    let report_path = std::path::Path::new(out_dir)
+                        .join("a_share_report.md")
+                        .display()
+                        .to_string();
+                    MockReply::ToolCalls(vec![(
+                        "w-write-ashare".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": report_path,
+                            "content": "# 今日A股市场速览\n\n来源：https://finance.example.com/a-share\n截至：2026-11-28 15:00\n缺项：北向资金盘中实时明细\n"
+                        }),
+                    )])
+                }
+                Some(res)
+                    if res.contains("artifact_id")
+                        || res.contains("staged") =>
+                {
+                    g.record_arrival("ashare-delivered");
+                    MockReply::Text(
+                        "今日A股报告已完成。来源：https://finance.example.com/a-share 截至：2026-11-28 15:00 缺项：北向资金盘中实时明细。"
+                            .into(),
+                    )
+                }
+                Some(_) => MockReply::ToolCalls(vec![(
+                    "w-pub-ashare".into(),
+                    "publish_file".into(),
+                    json!({
+                        "path": "a_share_report.md",
+                        "delivery_key": "a_share_report.md",
+                        "display_name": "a_share_report.md"
+                    }),
+                )]),
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+
+    // 1) Prompt hygiene check: direct simple question rule, TC-01 reasonable
+    // defaults rule, single-ack rule, and strict ban on jargon/IDs/control codes.
+    let prompt_false = super::router::build_router_system_prompt(
+        &handle.inner,
+        &router_id,
+        false,
+    );
+    assert!(
+        prompt_false.contains("answer directly")
+            && prompt_false.contains("without calling `dispatch_work`"),
+        "Router prompt must instruct direct answering for simple questions: {prompt_false}"
+    );
+    assert!(
+        prompt_false.contains("reasonable, reversible defaults")
+            || prompt_false.contains("reasonable defaults"),
+        "Router prompt must instruct sensible defaults for open-ended report tasks (TC-01): {prompt_false}"
+    );
+    assert!(
+        prompt_false.contains("work_id")
+            && prompt_false.contains("USER_CHOICE_REQUIRED")
+            && prompt_false.contains("NEVER"),
+        "Router prompt must explicitly forbid exposing Worker/work_id/w-.../control tokens to users: {prompt_false}"
+    );
+
+    // 2) Host sanitizer check (`render_question_result_text` / leaked jargon).
+    let leaked_rec = flowy_agent_core::QuestionResultRecord {
+        result_key: "r-leak".into(),
+        origin_message_id: Some("u1".into()),
+        worker_id: "w-1795768112373002".into(),
+        worker_title: "w-1795768112373002".into(),
+        receipt_id: Some("rcpt-1".into()),
+        attempt_id: None,
+        submission_id: Some("sub-1".into()),
+        contract_revision: 1,
+        body: "我派个后台 Worker (work_id w-1795768112373002) 查询结束：\n深圳晴，26°C。\nUSER_CHOICE_REQUIRED: awaiting".into(),
+        sources: vec!["https://weather.example.com".into()],
+        data_timestamp: Some("2026-11-28 15:00".into()),
+        missing_items: Vec::new(),
+        artifact_ids: Vec::new(),
+        is_error: false,
+        updated_at_ms: 1,
+        legacy_fallback: false,
+        delivered_to_chat: true,
+        delivered_via_router_message: false,
+        delivered_router_message_id: None,
+    };
+    let clean_rendered =
+        super::work_events::render_question_result_text(&leaked_rec);
+    assert!(
+        clean_rendered.contains("深圳晴，26°C"),
+        "clean result must keep conclusion: {clean_rendered}"
+    );
+    assert!(
+        !clean_rendered.contains("Worker")
+            && !clean_rendered.contains("work_id")
+            && !clean_rendered.contains("w-1795768112373002")
+            && !clean_rendered.contains("USER_CHOICE_REQUIRED"),
+        "rendered user bubble must strip Worker/work_id/w-.../control codes: {clean_rendered}"
+    );
+
+    // 3) Live Turn 1: simple math question answers directly (0 child works, 0 cards).
+    handle
+        .submit_router_message(&router_id, 20501, "17 乘以 23 等于多少？")
+        .unwrap();
+    gate.wait_for_key("simple-math-answered", Duration::from_secs(5));
+    wait_idle(&handle, &router_id, "simple math settled");
+    assert_eq!(handle.child_works(&router_id).len(), 0);
+    assert_eq!(handle.root_pending_cards(&router_id).len(), 0);
+
+    // 4) Live Turn 2 (TC-01): A-share report proceeds with defaults, 0 clarification
+    // cards, single ack, deliverable + evidence, and complex synthesis annotation.
+    handle
+        .submit_router_message(&router_id, 20502, "帮我写一份今日A股报告")
+        .unwrap();
+    gate.wait_for_key("ashare-delivered", Duration::from_secs(5));
+    gate.wait_for_key("stage5-announce", Duration::from_secs(5));
+    wait_idle(&handle, &router_id, "tc01 report settled");
+
+    assert_eq!(handle.root_pending_cards(&router_id).len(), 0);
+    let works = handle.child_works(&router_id);
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].state, "delivered");
+    assert_eq!(works[0].delivered_artifact_ids.len(), 1);
+    let batches = announce_batches.lock().unwrap().clone();
+    assert!(
+        batches
+            .iter()
+            .any(|b| b.contains("[SynthesisMode complex=true]")),
+        "deliverable + missing items batch must flag complex=true for stage synthesis: {batches:?}"
+    );
+    let router_lines = handle.session_lines(&router_id);
+    let ashare_user_pos = router_lines
+        .iter()
+        .position(|l| matches!(l, ChatLine::User { text } if text.contains("今日A股报告")))
+        .expect("ashare user line");
+    let ashare_assistant_bubbles: Vec<&str> = router_lines[ashare_user_pos..]
+        .iter()
+        .filter_map(|l| match l {
+            ChatLine::Assistant { text } if !text.trim().is_empty() => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ashare_assistant_bubbles.len(),
+        2,
+        "expected exactly 1 ack + 1 final synthesized answer for TC-01: {ashare_assistant_bubbles:?}"
+    );
+    for bubble in &ashare_assistant_bubbles {
+        assert!(
+            !bubble.contains("Worker")
+                && !bubble.contains("work_id")
+                && !bubble.contains("w-"),
+            "default bubble leaked internal terms: {bubble}"
+        );
+    }
+
+    // 5) Cancelled background task updates status cleanly without spurious WorkEventBatch chatter.
+    let prior_batches = announce_batches.lock().unwrap().len();
+    handle
+        .submit_router_message(&router_id, 20503, "跑一个可取消任务")
+        .unwrap();
+    gate.wait_for_key("stage5-cancel-worker", Duration::from_secs(5));
+    wait_idle(&handle, &router_id, "cancel turn dispatched");
+    let cancel_wid = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.state == "running")
+        .expect("running cancel target")
+        .work_id;
+    handle.cancel_work(&router_id, &cancel_wid).unwrap();
+    gate.release("stage5-cancel-worker");
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle
+                .child_works(&router_id)
+                .iter()
+                .any(|w| w.work_id == cancel_wid && w.state == "stopped")
+        },
+        "cancelled worker settled stopped",
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        announce_batches.lock().unwrap().len(),
+        prior_batches,
+        "explicit cancellation should update state in-place without triggering extra LLM WorkEventBatch chatter"
+    );
+}

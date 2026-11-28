@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Wymaga weryfikacji",
   "notice.retry_deterministic_blocked": "Ten błąd jest trwały i nie można go bezpośrednio ponowić",
   "notice.retry_needs_verification": "Wynik operacji zewnętrznej jest nieznany; zweryfikuj przed ponowieniem",
-  "a11y.scroll_stop_tasks": "Obszar przewijania listy zadań do zatrzymania"
+  "a11y.scroll_stop_tasks": "Obszar przewijania listy zadań do zatrzymania",
+  "chat.bg_task_fallback": "Zadanie w tle"
 }

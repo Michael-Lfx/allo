@@ -98,7 +98,8 @@ impl Projection {
                         | ChatLine::Verification { .. }
                 )
             });
-            let complete = (!is_latest_turn || latest_completed)
+            let turn_settled = !is_latest_turn || latest_completed;
+            let complete = turn_settled
                 && matches!(last_turn_row, Some(ChatLine::Assistant { .. }));
             let should_fold = live_collapse || complete;
             let first_tool = if live_collapse {
@@ -116,11 +117,15 @@ impl Projection {
             });
             let last_process = (start + 1..end)
                 .rfind(|&row| is_process_row(&lines[row], live_collapse));
-            let final_reply = last_process.and_then(|lp| {
-                (lp + 1..end).rfind(|&row| {
-                    matches!(lines[row], ChatLine::Assistant { .. })
+            let final_reply = if !live_collapse || turn_settled {
+                last_process.and_then(|lp| {
+                    (lp + 1..end).rfind(|&row| {
+                        matches!(lines[row], ChatLine::Assistant { .. })
+                    })
                 })
-            });
+            } else {
+                None
+            };
             let marker = if should_fold {
                 if opening_ack.is_some() {
                     first_tool
@@ -650,5 +655,108 @@ mod tests {
         assert_eq!(folded.fold_meta[&2].step_count, 1);
         assert_eq!(folded.ack_rows, HashSet::from([1]));
         assert!(folded.process_rows.is_empty());
+    }
+
+    #[test]
+    fn stage5_dot_bubbles_never_flash_or_withdraw_across_progressive_frames() {
+        // Progressive frames of one busy turn (`latest_completed = false`)
+        // must never expose temporary post-tool prose as a public bubble and
+        // then yank it back into the fold when the next tool call starts.
+        let frame0 = [
+            ChatLine::User {
+                text: "帮我查一下深圳天气".into(),
+            },
+            ChatLine::Assistant {
+                text: "好的，我来为你查一下深圳天气。".into(),
+            },
+        ];
+        let f0 = Projection::build_live(&frame0, Some(1), false, None);
+        assert_eq!(f0.source_rows, [0, 1]);
+
+        let frame1 = [
+            frame0[0].clone(),
+            frame0[1].clone(),
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "weather".into(),
+                call_id: "c1".into(),
+                running: true,
+            },
+        ];
+        let f1 = Projection::build_live(&frame1, None, false, None);
+        assert_eq!(f1.source_rows, [0, 1, 2]);
+        assert_eq!(f1.ack_rows, HashSet::from([1]));
+
+        let frame2 = [
+            frame1[0].clone(),
+            frame1[1].clone(),
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "weather".into(),
+                call_id: "c1".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "ok".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "临时过程文字：正在整理数据源，马上就好".into(),
+            },
+        ];
+        let f2 = Projection::build_live(&frame2, Some(4), false, None);
+        // Opening ack stays visible, temporary post-tool prose stays folded
+        // into the live fold pill rather than flashing in public chat.
+        assert_eq!(
+            f2.source_rows,
+            [0, 1, 2],
+            "busy intermediate assistant prose must not flash publicly before turn settles: {f2:?}"
+        );
+        assert_eq!(f2.hidden.get(&4), Some(&2));
+        assert!(f2.fold_meta[&2].live);
+
+        let frame3 = [
+            frame2[0].clone(),
+            frame2[1].clone(),
+            frame2[2].clone(),
+            frame2[3].clone(),
+            frame2[4].clone(),
+            ChatLine::ToolCall {
+                name: "query_work_status".into(),
+                target: "weather".into(),
+                call_id: "c2".into(),
+                running: true,
+            },
+        ];
+        let f3 = Projection::build_live(&frame3, None, false, None);
+        // Public rows remain strictly monotonic across Frame 1 -> Frame 2 -> Frame 3.
+        assert_eq!(f3.source_rows, [0, 1, 2]);
+        assert_eq!(f3.ack_rows, HashSet::from([1]));
+
+        let frame4 = [
+            frame3[0].clone(),
+            frame3[1].clone(),
+            frame3[2].clone(),
+            frame3[3].clone(),
+            frame3[4].clone(),
+            ChatLine::ToolCall {
+                name: "query_work_status".into(),
+                target: "weather".into(),
+                call_id: "c2".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "ok".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "深圳今天多云转晴，22°C–27°C。".into(),
+            },
+        ];
+        let f4 = Projection::build_live(&frame4, None, true, None);
+        assert_eq!(f4.source_rows, [0, 1, 2, 7]);
+        assert_eq!(f4.ack_rows, HashSet::from([1]));
+        assert!(!f4.process_rows.contains(&7));
+        assert!(!f4.fold_meta[&2].live);
     }
 }

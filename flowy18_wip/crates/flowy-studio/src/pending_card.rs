@@ -256,9 +256,11 @@ impl StudioPanel {
                 .then(|| {
                     let raw_title = child_titles
                         .get(owner_id)
-                        .filter(|t| !t.trim().is_empty())
+                        .filter(|t| {
+                            !t.trim().is_empty() && !t.trim().starts_with("w-")
+                        })
                         .map_or_else(
-                            || crate::ports::short_id(owner_id),
+                            || self.t("chat.bg_task_fallback"),
                             |t| crate::ports::redact_trace_text(t),
                         );
                     self.tf("card.from_work", &[("title", &raw_title)])

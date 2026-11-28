@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "확인 필요",
   "notice.retry_deterministic_blocked": "영구적인 오류이므로 직접 다시 실행할 수 없습니다",
   "notice.retry_needs_verification": "외부 작업 결과를 알 수 없으므로 다시 시도하기 전에 확인하세요",
-  "a11y.scroll_stop_tasks": "중지할 작업 목록 스크롤 영역"
+  "a11y.scroll_stop_tasks": "중지할 작업 목록 스크롤 영역",
+  "chat.bg_task_fallback": "백그라운드 작업"
 }

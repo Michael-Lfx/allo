@@ -1048,5 +1048,6 @@
   "chat.status_needs_verification": "Cần xác minh",
   "notice.retry_deterministic_blocked": "Lỗi này là vĩnh viễn và không thể chạy lại trực tiếp",
   "notice.retry_needs_verification": "Chưa rõ kết quả thao tác bên ngoài; hãy xác minh trước khi thử lại",
-  "a11y.scroll_stop_tasks": "Vùng cuộn danh sách tác vụ cần dừng"
+  "a11y.scroll_stop_tasks": "Vùng cuộn danh sách tác vụ cần dừng",
+  "chat.bg_task_fallback": "Tác vụ nền"
 }
