@@ -371,6 +371,8 @@ struct UiState {
     /// File-tool arguments held between `tool_start` and `tool_end`, keyed by
     /// session and call id, so the change card never re-reads the file.
     tool_args: Mutex<HashMap<String, serde_json::Value>>,
+    /// Per-call wall-clock start instants for correlated millisecond duration telemetry.
+    tool_started_at: Mutex<HashMap<String, std::time::Instant>>,
     /// One-shot pre-tool approval grants pinned to exact invocation + live
     /// provider identity per session, consumed upon execution.
     approved_tool_calls: Mutex<HashMap<String, Vec<ApprovedToolGrant>>>,
@@ -453,6 +455,7 @@ impl UiState {
             root,
             live: Mutex::new(HashMap::new()),
             tool_args: Mutex::new(HashMap::new()),
+            tool_started_at: Mutex::new(HashMap::new()),
             approved_tool_calls: Mutex::new(HashMap::new()),
             pending_provider_approvals: Mutex::new(HashMap::new()),
             denied_tool_turns: Mutex::new(HashMap::new()),

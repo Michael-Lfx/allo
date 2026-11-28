@@ -1624,6 +1624,16 @@ impl Harness {
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             }
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "dispatch_accepted",
+                receipt_id = %receipt.id,
+                work_id = %worker_id,
+                origin_message_id = origin_message_id.as_deref().unwrap_or(""),
+                root_session_id = %router_id,
+                mode = ?access_mode,
+                "work accepted into durable queue"
+            );
             let _ = engine.record_worker_receipt_attribution(
                 &worker_id,
                 &receipt.id,

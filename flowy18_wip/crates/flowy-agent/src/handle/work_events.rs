@@ -112,6 +112,17 @@ pub(super) fn push_work_event(
     router_id: &str,
     event: WorkEvent,
 ) {
+    tracing::info!(
+        target: "flowy.timeline",
+        event = "worker_committed",
+        work_id = %event.worker_id,
+        submission_id = event.submission_id.as_deref().unwrap_or(""),
+        origin_message_id = event.origin_message_id.as_deref().unwrap_or(""),
+        root_session_id = %router_id,
+        kind = ?event.kind,
+        result_key = event.result_key.as_deref().unwrap_or(""),
+        "worker committed event into router inbox"
+    );
     let mut inboxes = lock(&state.router_inboxes);
     let inbox = inboxes.entry(router_id.to_owned()).or_default();
     if let Some(existing) = inbox.events.iter_mut().find(|item| {
@@ -994,6 +1005,14 @@ fn reconcile_successful_announcement(
         );
         harness.state.stream_changed(router_id);
     }
+    tracing::info!(
+        target: "flowy.timeline",
+        event = "work_event_batch_reconciled",
+        root_session_id = %router_id,
+        delivered_via_router = keys_via_router.len(),
+        delivered_to_slot = keys_for_slot.len(),
+        "reconciled WorkEventBatch delivery"
+    );
 }
 
 fn parse_submission_u128(submission_id: &str) -> Option<u128> {
@@ -1325,6 +1344,13 @@ pub(super) fn schedule_router_inbox_flush(
         let submission = getrandom::fill(&mut bytes)
             .ok()
             .map(|()| u128::from_le_bytes(bytes));
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "work_event_batch_dispatched",
+            root_session_id = %router_id,
+            events = drained.len(),
+            "dispatched WorkEventBatch announcement"
+        );
         let res = harness.submit_message_targeted(
             Some(&router_id),
             &batch_text,

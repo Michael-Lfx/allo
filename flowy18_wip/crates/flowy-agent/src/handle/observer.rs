@@ -216,14 +216,32 @@ impl TurnObserver for UiObserver {
         name: &str,
         args: &serde_json::Value,
     ) {
+        let key = tool_arg_key(session, call_id);
+        lock(&self.state.tool_started_at)
+            .insert(key.clone(), std::time::Instant::now());
         // Only file-writing tools can produce a change row; keep their
         // arguments until the call settles.
         if matches!(name, "write_file" | "edit_file") {
-            lock(&self.state.tool_args)
-                .insert(tool_arg_key(session, call_id), args.clone());
+            lock(&self.state.tool_args).insert(key, args.clone());
         }
         let target = tool_target(args);
+        let safe_target = redact_tool_target(name, &target, args);
+        let (
+            receipt_id,
+            attempt_id,
+            submission_id,
+            origin_message_id,
+            claim_root_id,
+        ) = timeline_claim_context(&self.state, session);
+        let mut live_root_id = String::new();
+        let mut fallback_receipt_id = String::new();
         if let Some(live) = lock(&self.state.live).get_mut(session) {
+            live_root_id = live
+                .root_session_id
+                .clone()
+                .unwrap_or_else(|| session.to_owned());
+            fallback_receipt_id =
+                live.active_dispatch_receipt_id.clone().unwrap_or_default();
             live.projection
                 .push_tool_call(name, target.clone(), call_id);
             let hb =
@@ -240,6 +258,30 @@ impl TurnObserver for UiObserver {
             hb.awaiting_evidence = true;
             live.updated_at = now_ms();
         }
+        let eff_receipt = if receipt_id.is_empty() {
+            fallback_receipt_id
+        } else {
+            receipt_id
+        };
+        let eff_root = if claim_root_id.is_empty() {
+            live_root_id
+        } else {
+            claim_root_id
+        };
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "tool_start",
+            tool = %name,
+            call_id = %call_id,
+            work_id = %session,
+            receipt_id = %eff_receipt,
+            attempt_id = %attempt_id,
+            submission_id = %submission_id,
+            origin_message_id = %origin_message_id,
+            root_session_id = %eff_root,
+            target = %safe_target,
+            "tool execution started"
+        );
         self.state.stream_changed(session);
     }
 
@@ -251,47 +293,110 @@ impl TurnObserver for UiObserver {
         text: &str,
         is_error: bool,
     ) {
+        let key = tool_arg_key(session, call_id);
+        let duration_ms = lock(&self.state.tool_started_at)
+            .remove(&key)
+            .map_or(0_u64, |started| {
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+            });
         // Tool paths may be relative; resolve them against the session working
         // directory so the card can open the real folder later.
-        let cwd = lock(&self.state.live)
-            .get(session)
-            .and_then(|live| {
-                live.session_workspace
-                    .as_ref()
-                    .map(|workspace| workspace.root.clone())
-                    .or_else(|| {
-                        live.workspace
-                            .as_ref()
-                            .map(|workspace| workspace.root.clone())
-                    })
-            })
-            .unwrap_or_else(|| self.state.root.join("sessions").join("cwd"));
+        let (cwd, live_root_id, fallback_receipt_id) =
+            lock(&self.state.live).get(session).map_or_else(
+                || {
+                    (
+                        self.state.root.join("sessions").join("cwd"),
+                        String::new(),
+                        String::new(),
+                    )
+                },
+                |live| {
+                    let cwd = live
+                        .session_workspace
+                        .as_ref()
+                        .map(|workspace| workspace.root.clone())
+                        .or_else(|| {
+                            live.workspace
+                                .as_ref()
+                                .map(|workspace| workspace.root.clone())
+                        })
+                        .unwrap_or_else(|| {
+                            self.state.root.join("sessions").join("cwd")
+                        });
+                    let root = live
+                        .root_session_id
+                        .clone()
+                        .unwrap_or_else(|| session.to_owned());
+                    let rcpt = live
+                        .active_dispatch_receipt_id
+                        .clone()
+                        .unwrap_or_default();
+                    (cwd, root, rcpt)
+                },
+            );
         let effective_is_error =
             is_error && !is_suspension_control_signal(text);
-        if !is_suspension_control_signal(text) {
-            let claim = lock(&self.state.active_claims)
-                .values()
-                .find(|claim| claim.session_id == session)
-                .map(|claim| {
-                    (claim.receipt_id.clone(), claim.attempt_id.clone())
-                });
-            if let Some((receipt_id, attempt_id)) = claim {
-                let outcome = if is_error {
-                    flowy_agent_core::EffectOutcome::Unknown
-                } else {
-                    flowy_agent_core::EffectOutcome::Applied
-                };
-                let _ = AcceptanceQueue::new(self.state.root.clone())
-                    .record_effect_settled(
-                        &receipt_id,
-                        &attempt_id,
-                        call_id,
-                        name,
-                        outcome,
-                        now_ms(),
-                    );
-            }
+        let (
+            claim_receipt_id,
+            attempt_id,
+            submission_id,
+            origin_message_id,
+            claim_root_id,
+        ) = timeline_claim_context(&self.state, session);
+        if !is_suspension_control_signal(text) && !claim_receipt_id.is_empty() {
+            let outcome = if is_error {
+                flowy_agent_core::EffectOutcome::Unknown
+            } else {
+                flowy_agent_core::EffectOutcome::Applied
+            };
+            let _ = AcceptanceQueue::new(self.state.root.clone())
+                .record_effect_settled(
+                    &claim_receipt_id,
+                    &attempt_id,
+                    call_id,
+                    name,
+                    outcome,
+                    now_ms(),
+                );
         }
+        let outcome = if text.contains("CANCELLED") || text.contains("aborted")
+        {
+            "cancelled"
+        } else if text.to_ascii_lowercase().contains("timed out")
+            || text.contains("TIMEOUT")
+        {
+            "timeout"
+        } else if effective_is_error {
+            "error"
+        } else {
+            "ok"
+        };
+        let eff_receipt = if claim_receipt_id.is_empty() {
+            fallback_receipt_id
+        } else {
+            claim_receipt_id
+        };
+        let eff_root = if claim_root_id.is_empty() {
+            live_root_id
+        } else {
+            claim_root_id
+        };
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "tool_end",
+            tool = %name,
+            call_id = %call_id,
+            duration_ms,
+            is_error = effective_is_error,
+            outcome,
+            work_id = %session,
+            receipt_id = %eff_receipt,
+            attempt_id = %attempt_id,
+            submission_id = %submission_id,
+            origin_message_id = %origin_message_id,
+            root_session_id = %eff_root,
+            "tool execution finished"
+        );
         let display_text = tool_result_display_text(name, text);
         let verification_line =
             (matches!(name, "verify_deck" | "verify_artifact")
@@ -2154,4 +2259,58 @@ pub(super) fn line_delta(old: &str, new: &str) -> Option<(u32, u32)> {
         }
     }
     Some((added, removed))
+}
+
+fn timeline_claim_context(
+    state: &UiState,
+    session: &str,
+) -> (String, String, String, String, String) {
+    let claim = lock(&state.active_claims)
+        .values()
+        .find(|c| c.session_id == session)
+        .cloned();
+    match claim {
+        Some(c) => (
+            c.receipt_id,
+            c.attempt_id,
+            c.submission_id,
+            c.attribution.origin_message_id.unwrap_or_default(),
+            c.attribution.router_session_id.unwrap_or_default(),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
+    }
+}
+
+fn redact_tool_target(
+    name: &str,
+    target: &str,
+    args: &serde_json::Value,
+) -> String {
+    if matches!(name, "powershell" | "bash") {
+        let cmd = args
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if cmd.contains("http://") || cmd.contains("https://") {
+            return "shell_http".to_owned();
+        }
+        return "shell_local".to_owned();
+    }
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_only =
+            authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        return format!("{scheme}://{host_only}");
+    }
+    flowy_agent_core::log_preview(trimmed, 64)
 }

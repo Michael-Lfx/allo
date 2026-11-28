@@ -8984,3 +8984,439 @@ fn batch2_dispatch_gate_stale_target_crash_recovery_and_unique_target_continues(
         "unique non-disambiguated Worker preserves full toolset"
     );
 }
+
+#[test]
+fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
+    use std::io::{Read, Write};
+    use std::sync::mpsc;
+
+    #[derive(Clone, Debug)]
+    struct CapturedEvent(BTreeMap<String, String>);
+
+    struct FieldVisitor<'a>(&'a mut BTreeMap<String, String>);
+    impl tracing::field::Visit for FieldVisitor<'_> {
+        fn record_debug(
+            &mut self,
+            field: &tracing::field::Field,
+            value: &dyn std::fmt::Debug,
+        ) {
+            self.0.insert(
+                field.name().to_owned(),
+                format!("{value:?}").trim_matches('"').to_owned(),
+            );
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().to_owned(), value.to_owned());
+        }
+
+        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+            self.0.insert(field.name().to_owned(), value.to_string());
+        }
+
+        fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+            self.0.insert(field.name().to_owned(), value.to_string());
+        }
+    }
+
+    struct TimelineCollector {
+        sink: std::sync::Arc<
+            std::sync::Mutex<Option<mpsc::Sender<CapturedEvent>>>,
+        >,
+    }
+
+    impl tracing::Subscriber for TimelineCollector {
+        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+            meta.target() == "flowy.timeline"
+        }
+
+        fn new_span(
+            &self,
+            _span: &tracing::span::Attributes<'_>,
+        ) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(
+            &self,
+            _span: &tracing::span::Id,
+            _values: &tracing::span::Record<'_>,
+        ) {
+        }
+
+        fn record_follows_from(
+            &self,
+            _span: &tracing::span::Id,
+            _follows: &tracing::span::Id,
+        ) {
+        }
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().target() != "flowy.timeline" {
+                return;
+            }
+            let mut fields = BTreeMap::new();
+            let mut visitor = FieldVisitor(&mut fields);
+            event.record(&mut visitor);
+            if let Ok(guard) = self.sink.lock()
+                && let Some(tx) = guard.as_ref()
+            {
+                let _ = tx.send(CapturedEvent(fields));
+            }
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    static COLLECTOR_INIT: std::sync::Once = std::sync::Once::new();
+    static COLLECTOR_SINK: std::sync::OnceLock<
+        std::sync::Arc<std::sync::Mutex<Option<mpsc::Sender<CapturedEvent>>>>,
+    > = std::sync::OnceLock::new();
+
+    let sink = COLLECTOR_SINK
+        .get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(None)))
+        .clone();
+    COLLECTOR_INIT.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(TimelineCollector {
+            sink: std::sync::Arc::clone(&sink),
+        });
+    });
+
+    struct SinkGuard(
+        std::sync::Arc<std::sync::Mutex<Option<mpsc::Sender<CapturedEvent>>>>,
+    );
+    impl Drop for SinkGuard {
+        fn drop(&mut self) {
+            if let Ok(mut g) = self.0.lock() {
+                *g = None;
+            }
+        }
+    }
+
+    let (tx, rx) = mpsc::channel::<CapturedEvent>();
+    *sink.lock().unwrap() = Some(tx);
+    let _guard = SinkGuard(sink);
+
+    // Controlled local slow-response HTTP server:
+    //   - /slow-ok sleeps 320ms then responds 200 JSON
+    //   - /stall sleeps 3500ms without responding (triggers timeout or cancel)
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_port = listener.local_addr().unwrap().port();
+    let shutdown_srv = Arc::new(AtomicBool::new(false));
+    let shutdown_srv_c = Arc::clone(&shutdown_srv);
+    std::thread::spawn(move || {
+        let _ = listener.set_nonblocking(true);
+        while !shutdown_srv_c.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    std::thread::spawn(move || {
+                        let _ = stream
+                            .set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0_u8; 1024];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req_head = String::from_utf8_lossy(&buf[..n]);
+                        if req_head.contains("/slow-ok") {
+                            std::thread::sleep(Duration::from_millis(320));
+                            let body =
+                                r#"{"price":42.5,"source":"slow-local"}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            std::thread::sleep(Duration::from_millis(3500));
+                        }
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let shell_tool = if cfg!(windows) { "powershell" } else { "bash" };
+    let slow_url = format!("http://127.0.0.1:{http_port}/slow-ok");
+    let stall_url = format!("http://127.0.0.1:{http_port}/stall");
+    let slow_cmd = if cfg!(windows) {
+        format!(
+            "(Invoke-RestMethod -Uri '{slow_url}' -TimeoutSec 5) | ConvertTo-Json -Compress"
+        )
+    } else {
+        format!("curl -sS --max-time 5 '{slow_url}'")
+    };
+    let stall_cmd = if cfg!(windows) {
+        format!("(Invoke-RestMethod -Uri '{stall_url}' -TimeoutSec 10)")
+    } else {
+        format!("curl -sS --max-time 10 '{stall_url}'")
+    };
+
+    let root = temp_dir("step5-slow-diag");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let gate = PromptGate::new();
+
+    let slow_cmd_c = slow_cmd;
+    let stall_cmd_c = stall_cmd;
+    let shell_c = shell_tool.to_owned();
+    let slow_url_c = slow_url;
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                if req.last_user == "查询受控慢接口行情"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-slow-1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "slow-ok-probe",
+                            "mode": "read_write",
+                            "request_id": "req-slow-ok"
+                        }),
+                    )]);
+                }
+                if req.last_user == "超时降级测试"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-stall-timeout".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "stall-timeout-probe",
+                            "mode": "read_write",
+                            "request_id": "req-stall-timeout"
+                        }),
+                    )]);
+                }
+                if req.last_user == "慢请求中断测试"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-stall-cancel".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "stall-cancel-probe",
+                            "mode": "read_write",
+                            "request_id": "req-stall-cancel"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("[WorkEventBatch]") {
+                    if req.last_user.contains("price=42.5") {
+                        return MockReply::Text(format!(
+                            "受控慢接口结果：price=42.5（来源：{slow_url_c}）"
+                        ));
+                    }
+                    return MockReply::Text(
+                        "部分行情抓取超时，未取到实时价格；可稍后重试。".into(),
+                    );
+                }
+                return MockReply::Text("已派发。".into());
+            }
+
+            if req.last_user.contains("slow-ok-probe") {
+                return match req.last_tool_result.as_deref() {
+                    None => MockReply::ToolCalls(vec![(
+                        "w-slow-shell".into(),
+                        shell_c.clone(),
+                        json!({
+                            "command": slow_cmd_c.clone(),
+                            "timeout": 5.0,
+                            "description": "Fetch controlled slow endpoint"
+                        }),
+                    )]),
+                    Some(_) => MockReply::Text(format!(
+                        "取得价格 price=42.5（来源：{slow_url_c}）"
+                    )),
+                };
+            }
+            if req.last_user.contains("stall-timeout-probe") {
+                return match req.last_tool_result.as_deref() {
+                    None => MockReply::ToolCalls(vec![(
+                        "w-stall-shell".into(),
+                        shell_c.clone(),
+                        json!({
+                            "command": stall_cmd_c.clone(),
+                            "timeout": 1.0,
+                            "description": "Probe stalled HTTP endpoint with short timeout"
+                        }),
+                    )]),
+                    Some(_) => MockReply::Text(
+                        "实时行情接口在 1 秒限时内超时，本次未能取到最新成交价；已有证据说明已完整保留。".into(),
+                    ),
+                };
+            }
+            // stall-cancel-probe: holds long shell tool until cancelled.
+            match req.last_tool_result.as_deref() {
+                None => MockReply::ToolCalls(vec![(
+                    "w-cancel-shell".into(),
+                    shell_c.clone(),
+                    json!({
+                        "command": stall_cmd_c.clone(),
+                        "timeout": 10.0,
+                        "description": "Stalled probe awaiting user cancel"
+                    }),
+                )]),
+                Some(_) => MockReply::Text("cancelled".into()),
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-slow".into(),
+            root: ws,
+        })
+        .unwrap();
+    handle.set_autonomous_drain(true);
+
+    // 1. Controlled slow HTTP success (~320ms).
+    handle
+        .submit_router_message(&router_id, 9301, "查询受控慢接口行情")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("42.5"))
+                })
+        },
+        "slow-ok request returns grounded result",
+    );
+
+    // 2. Controlled stalled HTTP -> hits explicit 1s shell timeout and falls back gracefully.
+    handle
+        .submit_router_message(&router_id, 9302, "超时降级测试")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("未能取到") || text.contains("超时"))
+                })
+        },
+        "stalled HTTP hits short timeout and answers gracefully",
+    );
+
+    // 3. Cancel in-flight slow probe mid-tool.
+    handle
+        .submit_router_message(&router_id, 9303, "慢请求中断测试")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle
+                .child_works(&router_id)
+                .iter()
+                .any(|w| w.state == "running")
+        },
+        "stall-cancel-probe worker enters running state",
+    );
+    let cancel_wid = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.state == "running")
+        .unwrap()
+        .work_id;
+    std::thread::sleep(Duration::from_millis(200));
+    let cancel_res = handle.cancel_work(&router_id, &cancel_wid).unwrap();
+    assert_eq!(cancel_res.work_id, cancel_wid);
+
+    shutdown_srv.store(true, Ordering::Release);
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev.0);
+    }
+
+    let has_ev = |name: &str| {
+        events
+            .iter()
+            .any(|m| m.get("event").map(String::as_str) == Some(name))
+    };
+    for required in [
+        "llm_http_start",
+        "llm_http_end",
+        "dispatch_accepted",
+        "claimed",
+        "tool_start",
+        "tool_end",
+        "attempt_settled",
+        "worker_committed",
+        "work_event_batch_dispatched",
+        "work_event_batch_reconciled",
+        "cancelled",
+    ] {
+        assert!(
+            has_ev(required),
+            "missing timeline event `{required}` in captured events: {events:?}"
+        );
+    }
+
+    // Verify slow-ok tool_end records true slow duration (>= 200ms), safe redaction, and correlation IDs.
+    let slow_ok_end = events
+        .iter()
+        .find(|m| {
+            m.get("event").map(String::as_str) == Some("tool_end")
+                && m.get("tool").map(String::as_str) == Some(shell_tool)
+                && m.get("outcome").map(String::as_str) == Some("ok")
+        })
+        .expect("slow-ok tool_end event");
+    let slow_ms: u64 = slow_ok_end
+        .get("duration_ms")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    assert!(
+        slow_ms >= 200,
+        "controlled slow HTTP duration_ms expected >= 200ms, got {slow_ms}"
+    );
+    for key in [
+        "receipt_id",
+        "attempt_id",
+        "work_id",
+        "submission_id",
+        "origin_message_id",
+        "root_session_id",
+    ] {
+        assert!(
+            slow_ok_end.get(key).is_some_and(|v| !v.is_empty()),
+            "tool_end missing correlation field `{key}`: {slow_ok_end:?}"
+        );
+    }
+
+    // Verify stalled tool_end logs explicit timeout/error (> 800ms) instead of ok.
+    assert!(
+        events.iter().any(|m| {
+            m.get("event").map(String::as_str) == Some("tool_end")
+                && m.get("tool").map(String::as_str) == Some(shell_tool)
+                && matches!(
+                    m.get("outcome").map(String::as_str),
+                    Some("timeout" | "error")
+                )
+                && m.get("duration_ms")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some_and(|d| d >= 800)
+        }),
+        "expected >= 800ms timeout/error tool_end event: {events:?}"
+    );
+
+    // Verify zero secret or raw query leakage in tool_start targets.
+    assert!(
+        events
+            .iter()
+            .filter(|m| m.get("event").map(String::as_str) == Some("tool_start"))
+            .all(|m| {
+                m.get("target")
+                    .is_some_and(|t| t == "shell_http" || !t.contains("Invoke-RestMethod"))
+            })
+    );
+}

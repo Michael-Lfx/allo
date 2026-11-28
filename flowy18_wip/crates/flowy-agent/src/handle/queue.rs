@@ -619,6 +619,19 @@ impl Harness {
                 return Err("notice.session_storage_failed");
             }
         }
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "claimed",
+            receipt_id = %claimed.id,
+            attempt_id = %attempt_id,
+            work_id = %session,
+            submission_id = %submission_id,
+            origin_message_id = claimed.origin_message_id.as_deref().unwrap_or(""),
+            root_session_id = %self.root_session_id_for(&session),
+            queue_wait_ms = now_ms().saturating_sub(claimed.created_at_ms),
+            attempts = claimed.attempts,
+            "claimed receipt from durable queue"
+        );
         #[cfg(test)]
         {
             let hook = lock(&state.before_accepted_submit_hook).clone();
@@ -933,6 +946,12 @@ impl Harness {
                 None
             }
         };
+        let backoff_ms = if settled_completed || gave_up {
+            0
+        } else {
+            release_backoff(claim.attempts)
+        };
+        let retry_class = retry_class_label(&decision);
         let result = if settled_completed {
             queue.complete(&claim.receipt_id, &claim.attempt_id, now)
         } else if let Some(note) = block_note {
@@ -945,12 +964,7 @@ impl Harness {
         } else if gave_up {
             queue.give_up(&claim.receipt_id, &claim.attempt_id, now)
         } else {
-            queue.release(
-                &claim.receipt_id,
-                &claim.attempt_id,
-                now,
-                release_backoff(claim.attempts),
-            )
+            queue.release(&claim.receipt_id, &claim.attempt_id, now, backoff_ms)
         };
         if let Ok(applied) = result {
             claim.heartbeat_cancel.cancel();
@@ -989,6 +1003,22 @@ impl Harness {
                     session_id = %claim.session_id,
                     root_session_id = %root_session_id,
                     "settled accepted receipt"
+                );
+                tracing::info!(
+                    target: "flowy.timeline",
+                    event = "attempt_settled",
+                    receipt_id = %claim.receipt_id,
+                    attempt_id = %claim.attempt_id,
+                    work_id = %claim.session_id,
+                    submission_id = %claim.submission_id,
+                    origin_message_id = claim.attribution.origin_message_id.as_deref().unwrap_or(""),
+                    root_session_id = %root_session_id,
+                    outcome,
+                    retry_class,
+                    backoff_ms,
+                    attempts = claim.attempts,
+                    verified_settled,
+                    "settled attempt and determined retry policy"
                 );
                 let next_state = if settled_completed {
                     ReceiptState::Completed
@@ -1278,11 +1308,41 @@ fn settle_and_notify_failed_attempt_with_error(
     } else {
         settle_failed_attempt(queue, receipt_id, attempt_id, attempts, now_ms())
     };
+    tracing::warn!(
+        target: "flowy.timeline",
+        event = "submit_failed_retry",
+        receipt_id = %receipt_id,
+        attempt_id = %attempt_id,
+        attempts,
+        retry_class = if deterministic { "deterministic" } else { "transient" },
+        error = %error.map_or_default(|e| flowy_agent_core::log_preview(e, 120)),
+        "claim submission failed before completion"
+    );
     if let Some(next_state) = next_state {
         state.push_update(AgentUpdate::Receipt {
             id: receipt_id.to_owned(),
             state: next_state,
         });
+    }
+}
+
+const fn retry_class_label(
+    decision: &flowy_agent_core::RetrySafetyDecision,
+) -> &'static str {
+    match decision {
+        flowy_agent_core::RetrySafetyDecision::SafeRetry => "safe_retry",
+        flowy_agent_core::RetrySafetyDecision::UseDeliveryRetry { .. } => {
+            "delivery_retry"
+        }
+        flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+            ..
+        } => "already_settled",
+        flowy_agent_core::RetrySafetyDecision::NeedsVerification { .. } => {
+            "needs_verification"
+        }
+        flowy_agent_core::RetrySafetyDecision::DeterministicBlocked {
+            ..
+        } => "deterministic_blocked",
     }
 }
 

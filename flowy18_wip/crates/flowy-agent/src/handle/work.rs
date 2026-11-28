@@ -1742,6 +1742,10 @@ impl Harness {
         &self,
         target: TaskTarget,
     ) -> Result<CancelOutcome, &'static str> {
+        let (target_kind, target_id) = match &target {
+            TaskTarget::Session(id) => ("session", id.clone()),
+            TaskTarget::Receipt(id) => ("receipt", id.clone()),
+        };
         let (outcome, reap_wait) = {
             let _dispatch = lock(&self.state.dispatch);
             match target {
@@ -1753,6 +1757,14 @@ impl Harness {
                 }
             }
         };
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "cancelled",
+            target_kind,
+            target_id = %target_id,
+            outcome = ?outcome,
+            "task cancellation processed"
+        );
         self.await_fast_cancel_settle(reap_wait);
         Ok(outcome)
     }
@@ -1873,6 +1885,16 @@ impl Harness {
                 "cancelled".clone_into(&mut final_result.outcome);
             }
         }
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "cancelled",
+            work_id = %final_result.work_id,
+            root_session_id = %root_session_id,
+            outcome = %final_result.outcome,
+            status = %final_result.status,
+            cancelled_receipt_count = final_result.cancelled_receipt_ids.len(),
+            "worker cancellation settled"
+        );
         Ok(final_result)
     }
 
