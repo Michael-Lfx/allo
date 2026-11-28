@@ -71,6 +71,8 @@ fn is_work_cancellable(state: &str) -> bool {
 pub fn work_state_badge_key(state: &str) -> &'static str {
     match state {
         "awaiting_approval" => "board.state_needs_approval",
+        "needs_verification" => "chat.status_needs_verification",
+        "stopped" | "cancelled" => "chat.status_stopped",
         "failed" | "partial" => "chat.status_error",
         "queued" => "chat.bg_work_queued",
         "stopping" => "chat.status_stopping",
@@ -825,6 +827,18 @@ impl StudioPanel {
                     self.theme.status_attention(),
                     self.t(work_state_badge_key("awaiting_approval")),
                 ),
+                "needs_verification" => (
+                    self.theme.status_attention(),
+                    self.theme.status_attention_bg(),
+                    self.theme.status_attention(),
+                    self.t(work_state_badge_key("needs_verification")),
+                ),
+                "stopped" | "cancelled" => (
+                    self.theme.muted(),
+                    self.theme.soft(),
+                    self.theme.muted(),
+                    self.t(work_state_badge_key("stopped")),
+                ),
                 "failed" | "partial" => (
                     self.theme.danger(),
                     self.theme.danger_bg(),
@@ -953,5 +967,130 @@ impl StudioPanel {
                 )
             })
             .into_any_element()
+    }
+
+    /// Anchored chooser rendered above composer Stop when >= 2 active tasks exist
+    /// in the active conversation (`Stop individual` vs explicit `Stop all`).
+    pub(crate) fn composer_stop_tasks_popover(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let targets = self.conversation_stop_targets();
+        let pad = self.theme.space(10.);
+        let gap = self.theme.space(6.);
+        let mut list = theme::scroll_area("stop-tasks-scroll", &self.theme)
+            .a11y_label(self.t("a11y.scroll_stop_tasks"))
+            .debug_selector(|| "stop-tasks-scroll".to_owned())
+            .w_full()
+            .max_h_viewport(px(280.))
+            .scrollbar_inset(px(6.))
+            .viewport_style(move |s| s.p(pad).flex().flex_col().gap(gap))
+            .child(
+                div()
+                    .w_full()
+                    .pb(self.theme.space(4.))
+                    .border_b_1()
+                    .border_color(self.theme.line())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(self.theme.space(8.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.theme.ink())
+                            .child(self.t("chat.stop_tasks_title")),
+                    )
+                    .child(
+                        theme::Button::new(
+                            "stop-tasks-all",
+                            self.t("chat.stop_all"),
+                        )
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(|panel, _, _, cx| {
+                                panel.stop_all_conversation_tasks(cx);
+                            }),
+                        ),
+                    ),
+            );
+
+        for (ix, target) in targets.into_iter().enumerate() {
+            let label = if target.label.trim().is_empty() {
+                self.t(target.status_key)
+            } else {
+                crate::ports::redact_trace_text(&target.label)
+            };
+            let state_label = self.t(target.status_key);
+            let target_stop = target.clone();
+            let stop_id = SharedString::from(format!("stop-task-btn-{ix}"));
+            list = list.child(
+                div()
+                    .id(("stop-task-row", ix as u64))
+                    .w_full()
+                    .min_w_0()
+                    .px(self.theme.space(6.))
+                    .py(self.theme.space(4.))
+                    .rounded_lg()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(self.theme.space(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(self.theme.ink())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(self.theme.muted())
+                                    .child(state_label),
+                            ),
+                    )
+                    .child(
+                        theme::Button::new(
+                            stop_id,
+                            self.t("chat.stop_task_item"),
+                        )
+                        .variant(theme::ControlVariant::Ghost)
+                        .size(theme::ControlSize::Small)
+                        .disabled(target.stopping)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.stop_single_target(&target_stop, cx);
+                            }),
+                        ),
+                    ),
+            );
+        }
+
+        div()
+            .id("stop-tasks-popover")
+            .occlude()
+            .w(px(300.))
+            .rounded_xl()
+            .border_1()
+            .border_color(self.theme.line())
+            .bg(self.theme.card())
+            .shadow_md()
+            .overflow_hidden()
+            .child(list)
     }
 }

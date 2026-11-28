@@ -547,6 +547,153 @@ impl AgentHandle {
         self.inner.cancel_task(target)
     }
 
+    /// Snapshot of every active, queued, retrying, or approval-waiting stop
+    /// target belonging to `root_session_id` (Router reply + child Workers + queued receipts).
+    #[must_use]
+    pub fn session_stop_targets(
+        &self,
+        root_session_id: &str,
+    ) -> Vec<super::StopTarget> {
+        let mut targets = Vec::new();
+        let role = self.inner.session_role(root_session_id);
+        let root_status = self.session_status(root_session_id);
+        let title_map: std::collections::HashMap<String, String> = self
+            .list_sessions()
+            .into_iter()
+            .map(|s| (s.id, s.title))
+            .collect();
+        if root_status.is_busy() {
+            let label = title_map
+                .get(root_session_id)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_owned();
+            targets.push(super::StopTarget {
+                target: TaskTarget::Session(root_session_id.to_owned()),
+                label,
+                status_key: root_status.key(),
+                stopping: matches!(root_status, TurnStatus::Stopping),
+                is_root: true,
+            });
+        }
+        let mut covered_sessions = std::collections::BTreeSet::new();
+        covered_sessions.insert(root_session_id.to_owned());
+        if role == SessionRole::Router {
+            for work in self.child_works(root_session_id) {
+                covered_sessions.insert(work.work_id.clone());
+                if matches!(
+                    work.state.as_str(),
+                    "queued"
+                        | "running"
+                        | "verifying"
+                        | "awaiting_approval"
+                        | "stopping"
+                ) {
+                    let status_key = match work.state.as_str() {
+                        "queued" => "chat.bg_work_queued",
+                        "awaiting_approval" => "board.state_needs_approval",
+                        "stopping" => "chat.status_stopping",
+                        _ => "chat.bg_task_running",
+                    };
+                    let label = if work.title.trim().is_empty() {
+                        work.work_id.clone()
+                    } else {
+                        work.title
+                    };
+                    targets.push(super::StopTarget {
+                        target: TaskTarget::Session(work.work_id),
+                        label,
+                        status_key,
+                        stopping: work.state == "stopping",
+                        is_root: false,
+                    });
+                }
+            }
+        }
+        let active_receipts: std::collections::BTreeSet<String> =
+            lock(&self.inner.state.active_claims)
+                .keys()
+                .cloned()
+                .collect();
+        let queue = AcceptanceQueue::new(self.inner.state.root.clone());
+        if let Ok(visible) = queue.visible() {
+            for (receipt, rstate) in visible {
+                if !matches!(
+                    rstate,
+                    ReceiptState::Queued
+                        | ReceiptState::Running
+                        | ReceiptState::Retrying
+                ) {
+                    continue;
+                }
+                if active_receipts.contains(&receipt.id) {
+                    continue;
+                }
+                let belongs_to_root = receipt.router_session_id.as_deref()
+                    == Some(root_session_id)
+                    || receipt
+                        .target_session_id
+                        .as_deref()
+                        .or(receipt.session_hint.as_deref())
+                        == Some(root_session_id);
+                let bound_to_covered_worker = receipt
+                    .target_session_id
+                    .as_deref()
+                    .or(receipt.session_hint.as_deref())
+                    .is_some_and(|sid| {
+                        sid != root_session_id && covered_sessions.contains(sid)
+                    });
+                if belongs_to_root && !bound_to_covered_worker {
+                    targets.push(super::StopTarget {
+                        target: TaskTarget::Receipt(receipt.id),
+                        label: receipt.text,
+                        status_key: "chat.bg_work_queued",
+                        stopping: false,
+                        is_root: false,
+                    });
+                }
+            }
+        }
+        targets
+    }
+
+    /// Explicitly stop every cancellable task in conversation `root_session_id`.
+    pub fn stop_all_in_conversation(
+        &self,
+        root_session_id: &str,
+    ) -> Result<usize, &'static str> {
+        let targets = self.session_stop_targets(root_session_id);
+        let mut count = 0_usize;
+        for entry in targets {
+            if entry.is_root
+                && self.inner.session_role(root_session_id)
+                    == SessionRole::Router
+            {
+                if self.stop_router_reply(root_session_id).is_ok() {
+                    count += 1;
+                }
+            } else {
+                match entry.target {
+                    TaskTarget::Session(sid)
+                        if self.inner.session_role(&sid)
+                            == SessionRole::Worker =>
+                    {
+                        if self.cancel_work(root_session_id, &sid).is_ok() {
+                            count += 1;
+                        }
+                    }
+                    other => {
+                        if self.cancel_task(other).is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
     /// Apply a structured card-level action inside the host kernel without
     /// coupling presentation widgets to storage or queue internals.
     pub fn apply_card_action(
@@ -588,28 +735,172 @@ impl AgentHandle {
             }
             CardAction::RetryDeadReceipt { receipt_id } => {
                 let queue = AcceptanceQueue::new(self.inner.state.root.clone());
-                let Some(requeued) =
-                    queue.retry_dead(&receipt_id, now_ms()).map_err(|_| {
+                let receipt = queue
+                    .get(&receipt_id)
+                    .map_err(|_| {
                         self.inner.state.report_storage_error();
                         "notice.session_storage_failed"
                     })?
-                else {
-                    return Err("notice.receipt_gave_up");
-                };
-                self.inner.state.push_update(AgentUpdate::Receipt {
-                    id: receipt_id,
-                    state: ReceiptState::Cancelled,
-                });
-                self.inner.state.push_update(AgentUpdate::Receipt {
-                    id: requeued.id.clone(),
-                    state: ReceiptState::Queued,
-                });
-                if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
-                    self.inner.kick_autonomous_drain();
+                    .filter(|r| {
+                        r.dead && !r.cancelled && r.completed_at_ms.is_none()
+                    })
+                    .ok_or("notice.receipt_gave_up")?;
+                let target_sid = receipt
+                    .target_session_id
+                    .as_deref()
+                    .or(receipt.session_hint.as_deref())
+                    .map(str::to_owned);
+                let engine = lock(&self.inner.engine).clone();
+                let (engine_err, delivery_target) = target_sid
+                    .as_deref()
+                    .and_then(|sid| {
+                        engine.as_ref().and_then(|eng| eng.session(sid))
+                    })
+                    .map_or((None, None), |rec| {
+                        let err = match &rec.status {
+                            flowy_agent_core::TurnState::Error { message } => {
+                                Some(message.clone())
+                            }
+                            _ => None,
+                        };
+                        let has_commit = receipt
+                            .submission_id
+                            .as_deref()
+                            .is_some_and(|sub| {
+                                rec.delivery_commits
+                                    .iter()
+                                    .any(|c| c.submission_id == sub)
+                            });
+                        let deliv = has_commit.then(|| {
+                            (rec.id.clone(), receipt.submission_id.clone())
+                        });
+                        (err, deliv)
+                    });
+                let effective_error = receipt
+                    .last_error
+                    .as_deref()
+                    .map(str::to_owned)
+                    .or(engine_err);
+                let verifier =
+                    lock(&self.inner.state.external_effect_verifier).clone();
+                let decision = flowy_agent_core::evaluate_retry_safety(
+                    effective_error.as_deref(),
+                    delivery_target,
+                    receipt.pending_effect.as_ref(),
+                    verifier.as_ref(),
+                );
+                match decision {
+                    flowy_agent_core::RetrySafetyDecision::UseDeliveryRetry {
+                        session_id,
+                        ..
+                    } => {
+                        {
+                            let mut live = lock(&self.inner.state.live);
+                            if let Some(sess) = live.get_mut(&session_id)
+                                && !sess.status.is_busy()
+                            {
+                                sess.status = TurnStatus::DeliveryFailed;
+                            }
+                        }
+                        self.retry_delivery(Some(&session_id))?;
+                        let _ = queue.resolve_dead_verified_complete(
+                            &receipt_id,
+                            now_ms(),
+                        );
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: receipt_id,
+                            state: ReceiptState::Completed,
+                        });
+                        Ok(CardActionOutcome::DeliveryRetried)
+                    }
+                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                        ..
+                    } => {
+                        let _ = queue.resolve_dead_verified_complete(
+                            &receipt_id,
+                            now_ms(),
+                        );
+                        if let Some(sid) = target_sid.as_deref() {
+                            if let Some(eng) = &engine {
+                                let _ = eng.clear_pending_cards(
+                                    sid,
+                                    flowy_agent_core::TurnState::Idle,
+                                );
+                                if let Some(sub) =
+                                    receipt.submission_id.as_deref()
+                                {
+                                    let _ = eng.set_submission_outcome(
+                                        sid,
+                                        sub,
+                                        flowy_agent_core::SubmissionOutcome::Completed,
+                                    );
+                                }
+                            }
+                            if let Some(sess) =
+                                lock(&self.inner.state.live).get_mut(sid)
+                            {
+                                sess.status = TurnStatus::Completed;
+                                sess.turn_started_at = None;
+                                sess.updated_at = now_ms();
+                            }
+                            self.inner.state.push_update(
+                                AgentUpdate::Session {
+                                    id: sid.to_owned(),
+                                },
+                            );
+                        }
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: receipt_id,
+                            state: ReceiptState::Completed,
+                        });
+                        Ok(CardActionOutcome::DeliveryRetried)
+                    }
+                    flowy_agent_core::RetrySafetyDecision::NeedsVerification {
+                        reason,
+                        ..
+                    } => {
+                        let _ = queue.mark_needs_verification(
+                            &receipt_id,
+                            &reason,
+                            now_ms(),
+                        );
+                        Err("notice.retry_needs_verification")
+                    }
+                    flowy_agent_core::RetrySafetyDecision::DeterministicBlocked {
+                        ..
+                    } => Err("notice.retry_deterministic_blocked"),
+                    flowy_agent_core::RetrySafetyDecision::SafeRetry => {
+                        let Some(requeued) =
+                            queue.retry_dead(&receipt_id, now_ms()).map_err(
+                                |_| {
+                                    self.inner.state.report_storage_error();
+                                    "notice.session_storage_failed"
+                                },
+                            )?
+                        else {
+                            return Err("notice.receipt_gave_up");
+                        };
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: receipt_id,
+                            state: ReceiptState::Cancelled,
+                        });
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: requeued.id.clone(),
+                            state: ReceiptState::Queued,
+                        });
+                        if self
+                            .inner
+                            .state
+                            .autonomous_drain
+                            .load(Ordering::Acquire)
+                        {
+                            self.inner.kick_autonomous_drain();
+                        }
+                        Ok(CardActionOutcome::ReceiptRequeued {
+                            receipt_id: requeued.id,
+                        })
+                    }
                 }
-                Ok(CardActionOutcome::ReceiptRequeued {
-                    receipt_id: requeued.id,
-                })
             }
             CardAction::ResolveCard {
                 session_id,
@@ -1401,15 +1692,28 @@ impl Harness {
                     committed_artifact_ids,
                 });
             }
-            let cleared_waiting = if session_outcome
+            let cleared_waiting_or_backoff = if session_outcome
                 == CancelOutcome::AlreadySettled
-                && (!worker.pending_cards.is_empty()
+                && (!cancelled_receipt_ids.is_empty()
+                    || !worker.pending_cards.is_empty()
                     || worker.status == TurnState::WaitingForUser
                     || lock(&self.state.live).get(worker_id).is_some_and(|s| {
                         s.status == TurnStatus::WaitingForUser
                     })) {
                 let _ =
                     engine.clear_pending_cards(worker_id, TurnState::Stopped);
+                if let Some(sub) = latest_session_submission_id(&worker)
+                    && matches!(
+                        worker.submission_outcomes.get(&sub),
+                        None | Some(SubmissionOutcome::Failed { .. })
+                    )
+                {
+                    let _ = engine.set_submission_outcome(
+                        worker_id,
+                        &sub,
+                        SubmissionOutcome::Aborted,
+                    );
+                }
                 if let Some(live) = lock(&self.state.live).get_mut(worker_id) {
                     live.status = TurnStatus::Stopped;
                     live.turn_started_at = None;
@@ -1432,7 +1736,9 @@ impl Harness {
                 } else {
                     "cancelled"
                 }
-            } else if !cancelled_receipt_ids.is_empty() || cleared_waiting {
+            } else if !cancelled_receipt_ids.is_empty()
+                || cleared_waiting_or_backoff
+            {
                 "cancelled"
             } else {
                 "already_settled"

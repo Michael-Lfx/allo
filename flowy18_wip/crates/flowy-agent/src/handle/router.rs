@@ -1402,6 +1402,14 @@ impl Harness {
                         ReceiptState::Queued | ReceiptState::Retrying
                     )
             });
+            let has_needs_verification_receipt = all_receipts.iter().any(|r| {
+                r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                    == Some(rec.id.as_str())
+                    && r.dead
+                    && r.needs_verification
+                    && r.completed_at_ms.is_none()
+                    && !r.cancelled
+            });
             let contract_revision = latest_sub
                 .as_deref()
                 .and_then(|sub| rec.submission_revisions.get(sub).copied())
@@ -1445,8 +1453,14 @@ impl Harness {
                 || engine.is_active(&rec.id)
             {
                 "running"
+            } else if has_needs_verification_receipt {
+                "needs_verification"
             } else if has_queued_receipt {
                 "queued"
+            } else if matches!(live_status, TurnStatus::Stopped)
+                || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
+            {
+                "stopped"
             } else if matches!(
                 live_status,
                 TurnStatus::Error { .. } | TurnStatus::DeliveryFailed
@@ -1461,10 +1475,6 @@ impl Harness {
             ) || !missing_items.is_empty()
             {
                 "partial"
-            } else if matches!(live_status, TurnStatus::Stopped)
-                || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
-            {
-                "stopped"
             } else if !delivered_artifact_ids.is_empty() {
                 "delivered"
             } else if matches!(live_status, TurnStatus::Completed)

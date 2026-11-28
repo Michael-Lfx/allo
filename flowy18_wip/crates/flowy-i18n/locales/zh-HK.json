@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "待確認卡片捲動區",
   "a11y.scroll_tool_command_preview": "命令預覽捲動區",
   "a11y.scroll_background_tasks": "背景任務佇列捲動區",
-  "a11y.scroll_model_menu": "模型選擇選單捲動區"
+  "a11y.scroll_model_menu": "模型選擇選單捲動區",
+  "chat.stop_tasks_title": "選擇要停止的任務",
+  "chat.stop_all": "停止全部",
+  "chat.stop_task_item": "停止",
+  "chat.status_needs_verification": "待核實",
+  "notice.retry_deterministic_blocked": "該錯誤屬於不可恢復失敗，無法直接重跑",
+  "notice.retry_needs_verification": "外部操作結果未知，請先核實狀態後再決定是否繼續",
+  "a11y.scroll_stop_tasks": "可停止任務清單捲動區"
 }

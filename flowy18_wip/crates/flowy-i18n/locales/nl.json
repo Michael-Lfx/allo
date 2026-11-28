@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Scrolgebied kaarten in afwachting van bevestiging",
   "a11y.scroll_tool_command_preview": "Scrolgebied opdrachtvoorbeeld",
   "a11y.scroll_background_tasks": "Scrolgebied achtergrondtaken",
-  "a11y.scroll_model_menu": "Scrolgebied modelkeuzemenu"
+  "a11y.scroll_model_menu": "Scrolgebied modelkeuzemenu",
+  "chat.stop_tasks_title": "Actieve taken stoppen",
+  "chat.stop_all": "Alles stoppen",
+  "chat.stop_task_item": "Stop",
+  "chat.status_needs_verification": "Verificatie vereist",
+  "notice.retry_deterministic_blocked": "Deze fout is permanent en kan niet direct opnieuw worden geprobeerd",
+  "notice.retry_needs_verification": "Uitkomst van externe actie onbekend; controleer voor opnieuw proberen",
+  "a11y.scroll_stop_tasks": "Scrolgebied voor taken-stopmenu"
 }

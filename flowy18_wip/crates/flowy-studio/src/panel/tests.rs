@@ -3549,3 +3549,212 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn stage3_composer_stop_control_stays_reachable_when_bg_workers_active_or_retrying(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-stage3-stop-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-stop",
+            "sessions": [
+                {
+                    "id": "r-stop",
+                    "title": "Acknowledge",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [{
+                        "id": "u-stop-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "深圳天气和新闻"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-weather",
+                    "title": "天气任务",
+                    "titled": true,
+                    "updated_at": 110,
+                    "role": "worker",
+                    "root_session_id": "r-stop",
+                    "status": {"kind": "idle"},
+                    "messages": [{
+                        "id": "uw-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "查天气"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-news",
+                    "title": "新闻任务",
+                    "titled": true,
+                    "updated_at": 120,
+                    "role": "worker",
+                    "root_session_id": "r-stop",
+                    "status": {"kind": "idle"},
+                    "messages": [{
+                        "id": "un-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "查新闻"}],
+                        "source": {"kind": "user"}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    // Seed two Retrying/Queued receipts while the foreground Router itself is Idle.
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let r_news = queue
+        .accept_strict("w-news", "查今日新闻", Some("req-news"), now)
+        .expect("accept news");
+    queue
+        .take(&r_news.id, "att-n1", now, 5_000)
+        .expect("take")
+        .expect("claimed");
+    queue
+        .release(&r_news.id, "att-n1", now, 60_000)
+        .expect("retrying");
+    let r_weather = queue
+        .accept_strict("w-weather", "查深圳天气", Some("req-weather"), now + 1)
+        .expect("accept weather");
+    queue
+        .take(&r_weather.id, "att-w1", now + 1, 5_000)
+        .expect("take weather")
+        .expect("claimed weather");
+    queue
+        .release(&r_weather.id, "att-w1", now + 1, 60_000)
+        .expect("retrying weather");
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    // Open Router session `r-stop` and verify both background workers appear
+    // as stop targets while foreground Router itself is Idle.
+    panel.update(cx, |panel, cx| {
+        panel.open_session("r-stop", cx);
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some("r-stop"));
+        assert_eq!(panel.conversation_stop_targets().len(), 2);
+        panel.stop_turn(cx);
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, cx| {
+        assert_eq!(
+            panel.active_popup_scope(),
+            Some("stop-tasks-popover"),
+            "with 2 background tasks, clicking Stop adjacent to Send must open task stop chooser"
+        );
+        assert!(
+            panel.composer.read(cx).running,
+            "composer Stop control must stay visible next to Send while bg workers active/retrying"
+        );
+        assert_eq!(
+            panel.agent.receipt_state(&r_news.id),
+            Some(flowy_agent::ReceiptState::Retrying)
+        );
+        assert_eq!(
+            panel.agent.receipt_state(&r_weather.id),
+            Some(flowy_agent::ReceiptState::Retrying)
+        );
+    });
+
+    // Cancel ONLY news, leaving 1 cancellable target (`w-weather`).
+    panel.update(cx, |panel, cx| {
+        panel.cancel_child_work("r-stop", "w-news", cx);
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(
+            panel.agent.receipt_state(&r_news.id),
+            Some(flowy_agent::ReceiptState::Cancelled)
+        );
+        assert_eq!(
+            panel.agent.receipt_state(&r_weather.id),
+            Some(flowy_agent::ReceiptState::Retrying)
+        );
+    });
+
+    // Single remaining target: clicking Stop adjacent to Send stops `w-weather` directly!
+    panel.update(cx, |panel, cx| {
+        panel.stop_turn(cx);
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(
+            panel.agent.receipt_state(&r_weather.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "with 1 remaining background task, composer Stop must stop it directly even while Router is Idle"
+        );
+    });
+
+    // Seed two fresh queued receipts and verify explicit `stop_all_conversation_tasks`
+    // cancels every remaining item cleanly at once.
+    let r_a = queue
+        .accept_strict(
+            "w-news",
+            "批停任务 A",
+            Some("req-stop-all-a"),
+            now + 60_001,
+        )
+        .expect("accept a");
+    let r_b = queue
+        .accept_strict(
+            "w-weather",
+            "批停任务 B",
+            Some("req-stop-all-b"),
+            now + 60_002,
+        )
+        .expect("accept b");
+    panel.update(cx, |panel, cx| {
+        panel.stop_all_conversation_tasks(cx);
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(
+            panel.agent.receipt_state(&r_a.id),
+            Some(flowy_agent::ReceiptState::Cancelled)
+        );
+        assert_eq!(
+            panel.agent.receipt_state(&r_b.id),
+            Some(flowy_agent::ReceiptState::Cancelled)
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

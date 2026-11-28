@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Область прокручування карток очікування підтвердження",
   "a11y.scroll_tool_command_preview": "Область прокручування перегляду команди",
   "a11y.scroll_background_tasks": "Область прокручування фонових завдань",
-  "a11y.scroll_model_menu": "Область прокручування меню вибору моделі"
+  "a11y.scroll_model_menu": "Область прокручування меню вибору моделі",
+  "chat.stop_tasks_title": "Зупинити активні завдання",
+  "chat.stop_all": "Зупинити все",
+  "chat.stop_task_item": "Зупинити",
+  "chat.status_needs_verification": "Потребує перевірки",
+  "notice.retry_deterministic_blocked": "Ця помилка є постійною і її не можна запустити знову напряму",
+  "notice.retry_needs_verification": "Результат зовнішньої дії невідомий; перевірте перед повтором",
+  "a11y.scroll_stop_tasks": "Область прокрутки списку зупинки завдань"
 }

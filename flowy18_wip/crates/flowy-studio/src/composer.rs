@@ -189,7 +189,7 @@ pub struct ChatComposer {
     add_menu_open: bool,
     cloud_ready: bool,
     model_menu_open: bool,
-    running: bool,
+    pub(crate) running: bool,
     stopping: bool,
     _theme_sub: Subscription,
     _prompt_sub: Subscription,
@@ -750,39 +750,42 @@ impl ChatComposer {
             } else {
                 self.t("chat.stop")
             };
-            row = row.child(
-                theme::button(
-                    "chat-stop",
-                    stop_label,
-                    stopping,
-                    &self.theme,
-                    cx.listener(|this, _, _, cx| {
-                        if !this.stopping {
-                            cx.emit(ComposerEvent::Stop);
-                        }
-                    }),
-                )
-                .w(send_size)
-                .h(send_size)
-                .rounded_full()
-                .border_1()
-                .border_color(self.theme.line())
-                .bg(self.theme.soft())
-                .text_color(self.theme.ink())
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(stopping, |el| el.opacity(0.5))
-                .when(!stopping, move |el| {
-                    el.hover(move |style| {
-                        style
-                            .bg(danger_bg)
-                            .border_color(danger_fg.opacity(0.45))
-                            .text_color(danger_fg)
-                    })
+            let stop_btn = theme::button(
+                "chat-stop",
+                stop_label,
+                stopping,
+                &self.theme,
+                cx.listener(|this, _, _, cx| {
+                    if !this.stopping {
+                        cx.emit(ComposerEvent::Stop);
+                    }
+                }),
+            )
+            .w(send_size)
+            .h(send_size)
+            .rounded_full()
+            .border_1()
+            .border_color(self.theme.line())
+            .bg(self.theme.soft())
+            .text_color(self.theme.ink())
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(stopping, |el| el.opacity(0.5))
+            .when(!stopping, move |el| {
+                el.hover(move |style| {
+                    style
+                        .bg(danger_bg)
+                        .border_color(danger_fg.opacity(0.45))
+                        .text_color(danger_fg)
                 })
-                .child(theme::icons::square().size(px(11.))),
-            );
+            })
+            .child(theme::icons::square().size(px(11.)));
+            row = row.child(theme::anchor_trigger(
+                stop_btn,
+                "composer-stop-trigger",
+                &self.ui,
+            ));
         }
         let send_colors =
             self.theme.control_colors(theme::ControlVariant::Primary);

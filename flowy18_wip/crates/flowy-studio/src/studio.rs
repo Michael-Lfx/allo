@@ -144,6 +144,17 @@ impl crate::panel::StudioPanel {
                         rtl,
                     ));
                 }
+                ActivePopover::StopTasks => {
+                    column = column.child(theme::popover_above(
+                        "stop-tasks-popover",
+                        "composer-stop-trigger",
+                        self.composer_stop_tasks_popover(cx),
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    ));
+                }
                 ActivePopover::Credits => {
                     column = column.child(theme::popover(
                         "credit-card",

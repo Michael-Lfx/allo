@@ -844,50 +844,7 @@ fn is_readonly_idempotent_tool(tool_name: &str) -> bool {
     )
 }
 
-fn has_transient_http_status(lower: &str) -> bool {
-    const CODES: [&str; 4] = ["429", "502", "503", "504"];
-    CODES.iter().any(|code| {
-        lower.contains(&format!("http {code}"))
-            || lower.contains(&format!("http/{code}"))
-            || lower.contains(&format!("status {code}"))
-            || lower.contains(&format!("status: {code}"))
-            || lower.contains(&format!("status={code}"))
-            || lower.contains(&format!("status code {code}"))
-            || lower.contains(&format!("error {code}"))
-            || lower.contains(&format!("code {code}"))
-            || lower.contains(&format!("code: {code}"))
-            || lower.contains(&format!("code={code}"))
-            || lower.contains(&format!("{code} too many requests"))
-            || lower.contains(&format!("{code} bad gateway"))
-            || lower.contains(&format!("{code} service unavailable"))
-            || lower.contains(&format!("{code} gateway timeout"))
-    })
-}
-
-fn is_transient_tool_error(raw_error: &str) -> bool {
-    let lower = raw_error.to_ascii_lowercase();
-    has_transient_http_status(&lower)
-        || [
-            "timeout",
-            "timed out",
-            "temporarily unavailable",
-            "temporary",
-            "rate limit",
-            "too many requests",
-            "bad gateway",
-            "service unavailable",
-            "gateway timeout",
-            "connection reset",
-            "broken pipe",
-            "sharing violation",
-            "try again",
-            "eagain",
-            "ebusy",
-            "resource busy",
-        ]
-        .iter()
-        .any(|cue| lower.contains(cue))
-}
+use crate::retry_policy::is_transient_tool_error;
 
 fn normalize_signature(raw: &str, max_chars: usize) -> String {
     let collapsed: String = raw

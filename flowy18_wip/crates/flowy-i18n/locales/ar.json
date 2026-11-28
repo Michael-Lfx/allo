@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "منطقة التمرير لبطاقات التأكيد المعلقة",
   "a11y.scroll_tool_command_preview": "منطقة التمرير لمعاينة الأمر",
   "a11y.scroll_background_tasks": "منطقة التمرير لمهام الخلفية",
-  "a11y.scroll_model_menu": "منطقة التمرير لقائمة اختيار النموذج"
+  "a11y.scroll_model_menu": "منطقة التمرير لقائمة اختيار النموذج",
+  "chat.stop_tasks_title": "إيقاف المهام الجارية",
+  "chat.stop_all": "إيقاف الكل",
+  "chat.stop_task_item": "إيقاف",
+  "chat.status_needs_verification": "يتطلب التحقق",
+  "notice.retry_deterministic_blocked": "هذا الفشل دائم ولا يمكن إعادة تشغيله مباشرة",
+  "notice.retry_needs_verification": "نتيجة الإجراء الخارجي غير معروفة؛ يرجى التحقق قبل إعادة المحاولة",
+  "a11y.scroll_stop_tasks": "منطقة تمرير قائمة إيقاف المهام"
 }

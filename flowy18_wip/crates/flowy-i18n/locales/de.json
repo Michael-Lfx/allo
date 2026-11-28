@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Scrollbereich ausstehende Bestätigungskarten",
   "a11y.scroll_tool_command_preview": "Scrollbereich Befehls-Vorschau",
   "a11y.scroll_background_tasks": "Scrollbereich Hintergrundaufgaben",
-  "a11y.scroll_model_menu": "Scrollbereich Modellauswahlmenü"
+  "a11y.scroll_model_menu": "Scrollbereich Modellauswahlmenü",
+  "chat.stop_tasks_title": "Laufende Aufgaben stoppen",
+  "chat.stop_all": "Alle stoppen",
+  "chat.stop_task_item": "Stoppen",
+  "chat.status_needs_verification": "Überprüfung erforderlich",
+  "notice.retry_deterministic_blocked": "Dieser Fehler ist dauerhaft und kann nicht direkt wiederholt werden",
+  "notice.retry_needs_verification": "Ergebnis der externen Aktion unbekannt; vor erneutem Versuch prüfen",
+  "a11y.scroll_stop_tasks": "Scrollbereich für die Aufgaben-Stopp-Liste"
 }

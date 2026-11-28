@@ -575,12 +575,13 @@ impl Harness {
                 ) {
                     Ok(session) => session,
                     Err(error) => {
-                        settle_and_notify_failed_attempt(
+                        settle_and_notify_failed_attempt_with_error(
                             state,
                             &queue,
                             &claimed.id,
                             &attempt_id,
                             claimed.attempts,
+                            Some(error),
                         );
                         return Err(error);
                     }
@@ -670,12 +671,13 @@ impl Harness {
                 }
                 return Ok(None);
             }
-            settle_and_notify_failed_attempt(
+            settle_and_notify_failed_attempt_with_error(
                 state,
                 &queue,
                 &claimed.id,
                 &attempt_id,
                 claimed.attempts,
+                Some(error),
             );
             return Err(error);
         }
@@ -743,7 +745,7 @@ impl Harness {
         &self,
         completed: bool,
     ) -> Result<bool, &'static str> {
-        self.finish_accepted_locked(None, None, completed)
+        self.finish_accepted_locked(None, None, completed, None)
     }
 
     pub(super) fn has_owned_claim(
@@ -763,11 +765,17 @@ impl Harness {
         session_id: &str,
         submission_id: Option<&str>,
         completed: bool,
+        error_hint: Option<&str>,
     ) -> Result<bool, &'static str> {
         if !self.has_owned_claim(session_id, submission_id) {
             return Ok(false);
         }
-        self.finish_accepted_locked(Some(session_id), submission_id, completed)
+        self.finish_accepted_locked(
+            Some(session_id),
+            submission_id,
+            completed,
+            error_hint,
+        )
     }
 
     fn finish_accepted_locked(
@@ -775,6 +783,7 @@ impl Harness {
         expected_session: Option<&str>,
         expected_submission: Option<&str>,
         completed: bool,
+        error_hint: Option<&str>,
     ) -> Result<bool, &'static str> {
         let _drain = lock(&self.state.accept_drain);
         let _dispatch = lock(&self.state.dispatch);
@@ -797,8 +806,112 @@ impl Harness {
         };
         let queue = AcceptanceQueue::new(self.state.root.clone());
         let now = now_ms();
-        let gave_up = !completed && claim.attempts >= ACCEPTED_MAX_ATTEMPTS;
-        let outcome = if completed {
+        let receipt_on_disk = queue.get(&claim.receipt_id).ok().flatten();
+        let pending_effect = receipt_on_disk.as_ref().and_then(|r| {
+            r.pending_effect
+                .clone()
+                .filter(|effect| effect.attempt_id == claim.attempt_id)
+        });
+        let engine = lock(&self.engine).clone();
+        let (engine_error, delivery_target) = engine
+            .as_ref()
+            .and_then(|eng| eng.session(&claim.session_id))
+            .map_or((None, None), |rec| {
+                let err = match &rec.status {
+                    flowy_agent_core::TurnState::Error { message } => {
+                        Some(message.clone())
+                    }
+                    _ => None,
+                };
+                let has_deliv = rec
+                    .delivery_commits
+                    .iter()
+                    .any(|commit| commit.submission_id == claim.submission_id);
+                let deliv = has_deliv.then(|| {
+                    (
+                        claim.session_id.clone(),
+                        Some(claim.submission_id.clone()),
+                    )
+                });
+                (err, deliv)
+            });
+        let live_error = lock(&self.state.live)
+            .get(&claim.session_id)
+            .and_then(|live| match &live.status {
+                TurnStatus::Error { message } => Some(message.clone()),
+                _ => None,
+            });
+        let effective_error = error_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or(engine_error)
+            .or(live_error)
+            .or_else(|| receipt_on_disk.and_then(|r| r.last_error));
+        let verifier = lock(&self.state.external_effect_verifier).clone();
+        let decision = if completed {
+            flowy_agent_core::RetrySafetyDecision::SafeRetry
+        } else {
+            flowy_agent_core::evaluate_retry_safety(
+                effective_error.as_deref(),
+                delivery_target,
+                pending_effect.as_ref(),
+                verifier.as_ref(),
+            )
+        };
+        let (settled_completed, gave_up, block_note, verified_settled) =
+            if completed {
+                (true, false, None, false)
+            } else {
+                match &decision {
+                    flowy_agent_core::RetrySafetyDecision::UseDeliveryRetry {
+                        ..
+                    } => (true, false, None, false),
+                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                        ..
+                    } => (true, false, None, true),
+                    flowy_agent_core::RetrySafetyDecision::NeedsVerification {
+                        reason,
+                        ..
+                    } => (
+                        false,
+                        true,
+                        Some(flowy_agent_core::RetryBlockNote {
+                            failure_class: flowy_agent_core::FailureClass::Transient,
+                            needs_verification: true,
+                            error: reason.clone(),
+                        }),
+                        false,
+                    ),
+                    flowy_agent_core::RetrySafetyDecision::DeterministicBlocked {
+                        reason,
+                    } => (
+                        false,
+                        true,
+                        Some(flowy_agent_core::RetryBlockNote {
+                            failure_class: flowy_agent_core::FailureClass::Deterministic,
+                            needs_verification: false,
+                            error: reason.clone(),
+                        }),
+                        false,
+                    ),
+                    flowy_agent_core::RetrySafetyDecision::SafeRetry => {
+                        let exhausted =
+                            claim.attempts >= ACCEPTED_MAX_ATTEMPTS;
+                        let note = exhausted.then(|| {
+                            flowy_agent_core::RetryBlockNote {
+                                failure_class: flowy_agent_core::FailureClass::Transient,
+                                needs_verification: false,
+                                error: effective_error
+                                    .clone()
+                                    .unwrap_or_default(),
+                            }
+                        });
+                        (false, exhausted, note, false)
+                    }
+                }
+            };
+        let outcome = if settled_completed {
             "completed"
         } else if gave_up {
             "gave_up"
@@ -816,8 +929,15 @@ impl Harness {
                 None
             }
         };
-        let result = if completed {
+        let result = if settled_completed {
             queue.complete(&claim.receipt_id, &claim.attempt_id, now)
+        } else if let Some(note) = block_note {
+            queue.give_up_with_note(
+                &claim.receipt_id,
+                &claim.attempt_id,
+                note,
+                now,
+            )
         } else if gave_up {
             queue.give_up(&claim.receipt_id, &claim.attempt_id, now)
         } else {
@@ -831,6 +951,29 @@ impl Harness {
         if let Ok(applied) = result {
             claim.heartbeat_cancel.cancel();
             if applied {
+                if verified_settled {
+                    if let Some(eng) = &engine {
+                        let _ = eng.clear_pending_cards(
+                            &claim.session_id,
+                            flowy_agent_core::TurnState::Idle,
+                        );
+                        let _ = eng.set_submission_outcome(
+                            &claim.session_id,
+                            &claim.submission_id,
+                            flowy_agent_core::SubmissionOutcome::Completed,
+                        );
+                    }
+                    if let Some(live) =
+                        lock(&self.state.live).get_mut(&claim.session_id)
+                    {
+                        live.status = TurnStatus::Completed;
+                        live.turn_started_at = None;
+                        live.updated_at = now;
+                    }
+                    self.state.push_update(AgentUpdate::Session {
+                        id: claim.session_id.clone(),
+                    });
+                }
                 let root_session_id =
                     self.root_session_id_for(&claim.session_id);
                 tracing::info!(
@@ -843,7 +986,7 @@ impl Harness {
                     root_session_id = %root_session_id,
                     "settled accepted receipt"
                 );
-                let next_state = if completed {
+                let next_state = if settled_completed {
                     ReceiptState::Completed
                 } else if gave_up {
                     ReceiptState::Dead
@@ -854,6 +997,11 @@ impl Harness {
                     id: claim.receipt_id,
                     state: next_state,
                 });
+                if gave_up && pending_effect.is_some() {
+                    self.state.push_update(AgentUpdate::Session {
+                        id: claim.session_id,
+                    });
+                }
             }
             Ok(applied && gave_up)
         } else {
@@ -1077,9 +1225,43 @@ fn settle_and_notify_failed_attempt(
     attempt_id: &str,
     attempts: u32,
 ) {
-    if let Some(next_state) =
+    settle_and_notify_failed_attempt_with_error(
+        state, queue, receipt_id, attempt_id, attempts, None,
+    );
+}
+
+fn settle_and_notify_failed_attempt_with_error(
+    state: &UiState,
+    queue: &AcceptanceQueue,
+    receipt_id: &str,
+    attempt_id: &str,
+    attempts: u32,
+    error: Option<&str>,
+) {
+    let deterministic = error.is_some_and(|err| {
+        flowy_agent_core::classify_failure(err)
+            == flowy_agent_core::FailureClass::Deterministic
+    });
+    let next_state = if deterministic {
+        queue
+            .give_up_with_note(
+                receipt_id,
+                attempt_id,
+                flowy_agent_core::RetryBlockNote {
+                    failure_class:
+                        flowy_agent_core::FailureClass::Deterministic,
+                    needs_verification: false,
+                    error: error.unwrap_or_default().to_owned(),
+                },
+                now_ms(),
+            )
+            .ok()
+            .filter(|&ok| ok)
+            .map(|_| ReceiptState::Dead)
+    } else {
         settle_failed_attempt(queue, receipt_id, attempt_id, attempts, now_ms())
-    {
+    };
+    if let Some(next_state) = next_state {
         state.push_update(AgentUpdate::Receipt {
             id: receipt_id.to_owned(),
             state: next_state,

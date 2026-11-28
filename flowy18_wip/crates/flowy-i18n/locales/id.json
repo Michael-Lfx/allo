@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Area gulir kartu konfirmasi tertunda",
   "a11y.scroll_tool_command_preview": "Area gulir pratinjau perintah",
   "a11y.scroll_background_tasks": "Area gulir tugas latar belakang",
-  "a11y.scroll_model_menu": "Area gulir menu pemilihan model"
+  "a11y.scroll_model_menu": "Area gulir menu pemilihan model",
+  "chat.stop_tasks_title": "Hentikan tugas berjalan",
+  "chat.stop_all": "Hentikan semua",
+  "chat.stop_task_item": "Hentikan",
+  "chat.status_needs_verification": "Perlu verifikasi",
+  "notice.retry_deterministic_blocked": "Kegagalan ini permanen dan tidak dapat langsung dicoba ulang",
+  "notice.retry_needs_verification": "Hasil tindakan eksternal tidak diketahui; verifikasi sebelum mencoba lagi",
+  "a11y.scroll_stop_tasks": "Area gulir daftar hentikan tugas"
 }

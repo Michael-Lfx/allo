@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Pending confirmation cards scroll area",
   "a11y.scroll_tool_command_preview": "Command preview scroll area",
   "a11y.scroll_background_tasks": "Background tasks scroll area",
-  "a11y.scroll_model_menu": "Model selection menu scroll area"
+  "a11y.scroll_model_menu": "Model selection menu scroll area",
+  "chat.stop_tasks_title": "Stop running tasks",
+  "chat.stop_all": "Stop all",
+  "chat.stop_task_item": "Stop",
+  "chat.status_needs_verification": "Needs verification",
+  "notice.retry_deterministic_blocked": "This failure is permanent and cannot be retried directly",
+  "notice.retry_needs_verification": "External action outcome is unknown; verify it before retrying",
+  "a11y.scroll_stop_tasks": "Running tasks stop menu scroll area"
 }

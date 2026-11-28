@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Zone de défilement des cartes en attente de confirmation",
   "a11y.scroll_tool_command_preview": "Zone de défilement de l’aperçu de la commande",
   "a11y.scroll_background_tasks": "Zone de défilement des tâches en arrière-plan",
-  "a11y.scroll_model_menu": "Zone de défilement du menu de sélection de modèle"
+  "a11y.scroll_model_menu": "Zone de défilement du menu de sélection de modèle",
+  "chat.stop_tasks_title": "Arrêter les tâches en cours",
+  "chat.stop_all": "Tout arrêter",
+  "chat.stop_task_item": "Arrêter",
+  "chat.status_needs_verification": "À vérifier",
+  "notice.retry_deterministic_blocked": "Cette erreur est définitive et ne peut pas être relancée directement",
+  "notice.retry_needs_verification": "Résultat de l’action externe inconnu ; vérifiez avant de réessayer",
+  "a11y.scroll_stop_tasks": "Zone de défilement de la liste d’arrêt des tâches"
 }

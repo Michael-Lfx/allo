@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "待确认卡片滚动区",
   "a11y.scroll_tool_command_preview": "命令预览滚动区",
   "a11y.scroll_background_tasks": "后台任务队列滚动区",
-  "a11y.scroll_model_menu": "模型选择菜单滚动区"
+  "a11y.scroll_model_menu": "模型选择菜单滚动区",
+  "chat.stop_tasks_title": "选择要停止的任务",
+  "chat.stop_all": "停止全部",
+  "chat.stop_task_item": "停止",
+  "chat.status_needs_verification": "待核实",
+  "notice.retry_deterministic_blocked": "该错误属于不可恢复失败，无法直接重跑",
+  "notice.retry_needs_verification": "外部操作结果未知，请先核实状态后再决定是否继续",
+  "a11y.scroll_stop_tasks": "可停止任务列表滚动区"
 }

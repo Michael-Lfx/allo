@@ -403,7 +403,7 @@ impl AgentHandle {
         // a crashed predecessor process and must transition immediately to
         // Retrying rather than falsely displaying Running until lease expiry,
         // EXCEPT sessions intentionally parked in WaitingForUser / pending_cards.
-        let waiting_sessions: BTreeSet<String> = engine
+        let mut waiting_sessions: BTreeSet<String> = engine
             .sessions()
             .into_iter()
             .filter(|rec| {
@@ -412,7 +412,67 @@ impl AgentHandle {
             })
             .map(|rec| rec.id)
             .collect();
-        if let Ok(released_ids) = AcceptanceQueue::new(state.root.clone())
+        // Before releasing crashed leases to Retrying, inspect any unfinished
+        // receipt carrying a non-readonly external side effect: verify first, or
+        // quarantine as Dead/needs_verification so cold restarts never blindly
+        // duplicate mutating actions.
+        let boot_queue = AcceptanceQueue::new(state.root.clone());
+        let boot_verifier = lock(&state.external_effect_verifier).clone();
+        if let Ok(all_boot_receipts) = boot_queue.all() {
+            let now = now_ms();
+            for receipt in all_boot_receipts {
+                if receipt.completed_at_ms.is_some()
+                    || receipt.cancelled
+                    || receipt.needs_verification
+                {
+                    continue;
+                }
+                let Some(effect) = receipt.pending_effect.as_ref().filter(|e| {
+                    e.outcome != flowy_agent_core::EffectOutcome::ConfirmedNotApplied
+                }) else {
+                    continue;
+                };
+                match flowy_agent_core::evaluate_retry_safety(
+                    receipt.last_error.as_deref(),
+                    None,
+                    Some(effect),
+                    boot_verifier.as_ref(),
+                ) {
+                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                        ..
+                    } => {
+                        if boot_queue
+                            .resolve_dead_verified_complete(&receipt.id, now)
+                            .unwrap_or(false)
+                        {
+                            receipt_updates
+                                .push((receipt.id, ReceiptState::Completed));
+                        }
+                    }
+                    flowy_agent_core::RetrySafetyDecision::NeedsVerification {
+                        reason,
+                        ..
+                    } => {
+                        if let Some(sid) = receipt
+                            .target_session_id
+                            .as_deref()
+                            .or(receipt.session_hint.as_deref())
+                        {
+                            waiting_sessions.insert(sid.to_owned());
+                        }
+                        if boot_queue
+                            .bury_needs_verification(&receipt.id, &reason, now)
+                            .unwrap_or(false)
+                        {
+                            receipt_updates
+                                .push((receipt.id, ReceiptState::Dead));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Ok(released_ids) = boot_queue
             .release_uncommitted_leases_except(now_ms(), &waiting_sessions)
         {
             for id in released_ids {

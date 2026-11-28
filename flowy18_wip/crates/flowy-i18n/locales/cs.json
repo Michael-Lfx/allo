@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Posuvná oblast karet čekajících na potvrzení",
   "a11y.scroll_tool_command_preview": "Posuvná oblast náhledu příkazu",
   "a11y.scroll_background_tasks": "Posuvná oblast úloh na pozadí",
-  "a11y.scroll_model_menu": "Posuvná oblast nabídky výběru modelu"
+  "a11y.scroll_model_menu": "Posuvná oblast nabídky výběru modelu",
+  "chat.stop_tasks_title": "Zastavit běžící úlohy",
+  "chat.stop_all": "Zastavit vše",
+  "chat.stop_task_item": "Zastavit",
+  "chat.status_needs_verification": "Vyžaduje ověření",
+  "notice.retry_deterministic_blocked": "Toto selhání je trvalé a nelze jej přímo spustit znovu",
+  "notice.retry_needs_verification": "Výsledek externí akce je neznámý; před opakováním jej ověřte",
+  "a11y.scroll_stop_tasks": "Posuvná oblast seznamu úloh k zastavení"
 }

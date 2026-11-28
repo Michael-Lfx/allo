@@ -778,7 +778,20 @@ impl StudioPanel {
                 | ReceiptState::Quarantined
         );
         let is_dead = state == ReceiptState::Dead;
+        let can_retry_dead = is_dead
+            && !receipt.needs_verification
+            && receipt.failure_class
+                != Some(flowy_agent::FailureClass::Deterministic);
         let retrying = self.retrying_receipts.contains(receipt.id.as_str());
+        let (pill_bg, pill_fg, pill_text) = if receipt.needs_verification {
+            (
+                self.theme.status_attention_bg(),
+                self.theme.status_attention(),
+                self.t("chat.status_needs_verification"),
+            )
+        } else {
+            (self.theme.soft(), state_fg, state_label)
+        };
         div()
             .w_full()
             .p(self.theme.space(12.))
@@ -810,10 +823,7 @@ impl StudioPanel {
                                     .child(owner),
                             )
                             .child(status_pill(
-                                self.theme.soft(),
-                                state_fg,
-                                state_label,
-                                None,
+                                pill_bg, pill_fg, pill_text, None,
                             )),
                     )
                     .child(
@@ -859,7 +869,7 @@ impl StudioPanel {
                                     ),
                                 )
                             })
-                            .when(is_dead, |row| {
+                            .when(can_retry_dead, |row| {
                                 row.child(
                                     theme::Button::new(
                                         "receipt-inspector-retry",

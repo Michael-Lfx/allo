@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Obszar przewijania kart oczekujących na potwierdzenie",
   "a11y.scroll_tool_command_preview": "Obszar przewijania podglądu polecenia",
   "a11y.scroll_background_tasks": "Obszar przewijania zadań w tle",
-  "a11y.scroll_model_menu": "Obszar przewijania menu wyboru modelu"
+  "a11y.scroll_model_menu": "Obszar przewijania menu wyboru modelu",
+  "chat.stop_tasks_title": "Zatrzymaj bieżące zadania",
+  "chat.stop_all": "Zatrzymaj wszystko",
+  "chat.stop_task_item": "Zatrzymaj",
+  "chat.status_needs_verification": "Wymaga weryfikacji",
+  "notice.retry_deterministic_blocked": "Ten błąd jest trwały i nie można go bezpośrednio ponowić",
+  "notice.retry_needs_verification": "Wynik operacji zewnętrznej jest nieznany; zweryfikuj przed ponowieniem",
+  "a11y.scroll_stop_tasks": "Obszar przewijania listy zadań do zatrzymania"
 }

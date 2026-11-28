@@ -133,6 +133,41 @@ const READ_ONLY_TOOLS: &[&str] = &[
     flowy_agent_core::TOOL_SEARCH_NAME,
 ];
 
+fn record_dispatched_mutating_effect(
+    state: &super::UiState,
+    session_id: &str,
+    is_read_only: bool,
+    tool_name: &str,
+    args: &serde_json::Value,
+) {
+    if is_read_only || flowy_agent_core::is_host_orchestration_tool(tool_name) {
+        return;
+    }
+    let claim = lock(&state.active_claims)
+        .values()
+        .find(|claim| claim.session_id == session_id)
+        .map(|claim| (claim.receipt_id.clone(), claim.attempt_id.clone()));
+    let Some((receipt_id, attempt_id)) = claim else {
+        return;
+    };
+    let target_summary = super::tool_target(args);
+    let args_hash = canonical_tool_args_hash(tool_name, args);
+    let _ = flowy_agent_core::AcceptanceQueue::new(state.root.clone())
+        .record_effect_dispatched(
+            &receipt_id,
+            &attempt_id,
+            flowy_agent_core::PendingExternalEffect {
+                attempt_id: attempt_id.clone(),
+                call_id: String::new(),
+                tool_name: tool_name.to_owned(),
+                target_summary,
+                args_hash,
+                outcome: flowy_agent_core::EffectOutcome::Unknown,
+            },
+            super::now_ms(),
+        );
+}
+
 /// Parameters bundled for [`build_pre_tool_hook`] to keep hook wiring explicit.
 pub(super) struct PreToolHookSpec {
     pub(super) session_id: String,
@@ -420,6 +455,13 @@ pub(super) fn build_pre_tool_hook(
         {
             match evaluate_shell_command(command, &cwd) {
                 ShellPolicyDecision::Allow => {
+                    record_dispatched_mutating_effect(
+                        &state,
+                        &session_id,
+                        is_read_only,
+                        tool_name,
+                        args,
+                    );
                     return flowy_agent_core::PreToolDecision::Allow;
                 }
                 ShellPolicyDecision::Deny { code, reason } => {
@@ -521,6 +563,13 @@ pub(super) fn build_pre_tool_hook(
                 }
             }
         }
+        record_dispatched_mutating_effect(
+            &state,
+            &session_id,
+            is_read_only,
+            tool_name,
+            args,
+        );
         flowy_agent_core::PreToolDecision::Allow
     })
 }

@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Area di scorrimento schede in attesa di conferma",
   "a11y.scroll_tool_command_preview": "Area di scorrimento anteprima comando",
   "a11y.scroll_background_tasks": "Area di scorrimento attività in background",
-  "a11y.scroll_model_menu": "Area di scorrimento menu selezione modello"
+  "a11y.scroll_model_menu": "Area di scorrimento menu selezione modello",
+  "chat.stop_tasks_title": "Ferma attività in corso",
+  "chat.stop_all": "Ferma tutto",
+  "chat.stop_task_item": "Ferma",
+  "chat.status_needs_verification": "Da verificare",
+  "notice.retry_deterministic_blocked": "Questo errore è permanente e non può essere rieseguito direttamente",
+  "notice.retry_needs_verification": "Esito dell’azione esterna sconosciuto; verifica prima di riprovare",
+  "a11y.scroll_stop_tasks": "Area di scorrimento elenco attività da fermare"
 }

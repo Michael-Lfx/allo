@@ -413,12 +413,86 @@ impl StudioPanel {
         self.retry_delivery_for_session(&expected, cx);
     }
 
+    pub(crate) fn conversation_stop_targets(
+        &self,
+    ) -> Vec<flowy_agent::StopTarget> {
+        self.agent
+            .active_session_id()
+            .map_or_default(|sid| self.agent.session_stop_targets(&sid))
+    }
+
+    pub(crate) fn stop_single_target(
+        &mut self,
+        target: &flowy_agent::StopTarget,
+        cx: &Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        match &target.target {
+            flowy_agent::TaskTarget::Session(sid) => {
+                if target.is_root
+                    && self.agent.session_role(sid)
+                        == flowy_agent::SessionRole::Router
+                {
+                    self.stop_router_reply_target(sid, cx);
+                } else {
+                    self.stop_session_turn(sid, cx);
+                }
+            }
+            flowy_agent::TaskTarget::Receipt(receipt_id) => {
+                self.cancel_receipt(receipt_id, cx);
+            }
+        }
+    }
+
+    pub fn stop_all_conversation_tasks(&mut self, cx: &mut Context<'_, Self>) {
+        self.close_all_popovers();
+        if self.submission_pending
+            && let Some(stop) = &self.submission_stop
+        {
+            stop.store(true, Ordering::Release);
+        }
+        let Some(sid) = self.agent.active_session_id() else {
+            cx.notify();
+            return;
+        };
+        let agent = self.agent.clone();
+        let job = cx.background_executor().spawn(async move {
+            let res = agent.stop_all_in_conversation(&sid);
+            let updates = agent.drain_updates();
+            (res, updates)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (res, updates) = job.await;
+            let _ = weak.update(cx, |panel, cx| {
+                panel.process_agent_updates(updates, cx);
+                if let Err(error) = res {
+                    panel.emit_notice(Some(error), cx);
+                } else {
+                    panel.sync_receipts();
+                    panel.refresh_chat(cx);
+                    panel.refresh_board_snapshot();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn stop_turn(&mut self, cx: &mut Context<'_, Self>) {
+        let targets = self.conversation_stop_targets();
+        let total = targets.len() + usize::from(self.submission_pending);
+        if total > 1 {
+            self.toggle_popover(super::ActivePopover::StopTasks);
+            cx.notify();
+            return;
+        }
         if self.submission_pending {
             if let Some(stop) = &self.submission_stop {
                 stop.store(true, Ordering::Release);
             }
             cx.notify();
+        } else if let Some(single) = targets.first() {
+            self.stop_single_target(single, cx);
         } else if let Some(session_id) = self.agent.active_session_id() {
             self.stop_session_turn(&session_id, cx);
         }

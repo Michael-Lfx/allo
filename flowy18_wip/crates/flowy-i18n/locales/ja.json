@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "確認待ちカードのスクロール領域",
   "a11y.scroll_tool_command_preview": "コマンドプレビューのスクロール領域",
   "a11y.scroll_background_tasks": "バックグラウンドタスクのスクロール領域",
-  "a11y.scroll_model_menu": "モデル選択メニューのスクロール領域"
+  "a11y.scroll_model_menu": "モデル選択メニューのスクロール領域",
+  "chat.stop_tasks_title": "停止するタスクを選択",
+  "chat.stop_all": "すべて停止",
+  "chat.stop_task_item": "停止",
+  "chat.status_needs_verification": "要確認",
+  "notice.retry_deterministic_blocked": "この失敗は回復不能なため直接再実行できません",
+  "notice.retry_needs_verification": "外部操作の結果が不明なため、再実行前に確認してください",
+  "a11y.scroll_stop_tasks": "停止タスク一覧スクロール領域"
 }

@@ -268,6 +268,33 @@ impl TurnObserver for UiObserver {
             .unwrap_or_else(|| self.state.root.join("sessions").join("cwd"));
         let effective_is_error =
             is_error && !is_suspension_control_signal(text);
+        if !is_suspension_control_signal(text) {
+            let claim = lock(&self.state.active_claims)
+                .values()
+                .find(|claim| claim.session_id == session)
+                .map(|claim| {
+                    (claim.receipt_id.clone(), claim.attempt_id.clone())
+                });
+            if let Some((receipt_id, attempt_id)) = claim {
+                let outcome = if !is_error {
+                    flowy_agent_core::EffectOutcome::Applied
+                } else if flowy_agent_core::is_pre_execution_non_applied_error(
+                    text,
+                ) {
+                    flowy_agent_core::EffectOutcome::ConfirmedNotApplied
+                } else {
+                    flowy_agent_core::EffectOutcome::Unknown
+                };
+                let _ = AcceptanceQueue::new(self.state.root.clone())
+                    .record_effect_settled(
+                        &receipt_id,
+                        &attempt_id,
+                        name,
+                        outcome,
+                        now_ms(),
+                    );
+            }
+        }
         let display_text = tool_result_display_text(name, text);
         let verification_line =
             (matches!(name, "verify_deck" | "verify_artifact")

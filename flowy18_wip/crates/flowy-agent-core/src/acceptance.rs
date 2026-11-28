@@ -36,6 +36,7 @@ const COMPACT_RETAIN_TERMINAL: usize = 200;
 
 use serde::{Deserialize, Serialize};
 
+use crate::retry_policy::{EffectOutcome, FailureClass, PendingExternalEffect};
 use crate::session::{SessionOrigin, SessionRole, SessionWorkspace};
 
 /// Captured conversation origin, workspace, and role intent for a cold-start
@@ -153,6 +154,26 @@ pub struct AcceptedMessage {
     /// an empty Home/Project draft (boxed to keep `AcceptedMessage` compact).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_target: Option<Box<DraftTarget>>,
+    /// Classified failure category recorded on dead/failed settlement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<FailureClass>,
+    /// True when an external mutating effect timed out/failed with unknown result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_verification: bool,
+    /// Latest failure diagnostic recorded for this receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Latest dispatched non-readonly external action tracked on the receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_effect: Option<PendingExternalEffect>,
+}
+
+/// Reason metadata persisted atomically alongside terminal dead settlement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetryBlockNote {
+    pub failure_class: FailureClass,
+    pub needs_verification: bool,
+    pub error: String,
 }
 
 /// Externally observable lifecycle state for one receipt at a point in time.
@@ -294,6 +315,32 @@ enum JournalEntry {
         replaced_by: String,
         at_ms: u64,
     },
+    /// Non-readonly external action recorded right before execution.
+    EffectDispatched {
+        id: String,
+        attempt_id: String,
+        effect: PendingExternalEffect,
+        at_ms: u64,
+    },
+    /// Outcome observed after a dispatched non-readonly action settled.
+    EffectSettled {
+        id: String,
+        attempt_id: String,
+        tool_name: String,
+        outcome: EffectOutcome,
+        at_ms: u64,
+    },
+    /// Classification and replay-block diagnostic recorded on failure/settlement.
+    RetryBlocked {
+        id: String,
+        attempt_id: String,
+        failure_class: FailureClass,
+        needs_verification: bool,
+        error: String,
+        at_ms: u64,
+    },
+    /// Dead/unverified receipt verified settled externally or via delivery retry.
+    EffectVerifiedComplete { id: String, at_ms: u64 },
 }
 
 /// File-backed acceptance journal rooted at one storage directory.
@@ -724,6 +771,10 @@ impl AcceptanceQueue {
             dispatch_identity: origin.dispatch_identity,
             dispatch_fingerprint: origin.dispatch_fingerprint,
             draft_target,
+            failure_class: None,
+            needs_verification: false,
+            last_error: None,
+            pending_effect: None,
         })
     }
 
@@ -789,6 +840,8 @@ impl AcceptanceQueue {
                 && receipt.dead
                 && !receipt.cancelled
                 && receipt.completed_at_ms.is_none()
+                && !receipt.needs_verification
+                && receipt.failure_class != Some(FailureClass::Deterministic)
         }) else {
             return Ok(None);
         };
@@ -843,6 +896,10 @@ impl AcceptanceQueue {
             dispatch_identity: dead.dispatch_identity.clone(),
             dispatch_fingerprint: dead.dispatch_fingerprint.clone(),
             draft_target: dead.draft_target.clone(),
+            failure_class: None,
+            needs_verification: false,
+            last_error: None,
+            pending_effect: None,
         }))
     }
 
@@ -1088,6 +1145,219 @@ impl AcceptanceQueue {
         now_ms: u64,
     ) -> io::Result<bool> {
         self.finish(id, attempt_id, now_ms, false, 0, true)
+    }
+
+    /// Bury the receipt atomically with its failure classification and replay-block note.
+    pub fn give_up_with_note(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        note: RetryBlockNote,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some()
+            || receipt.dead
+            || receipt.cancelled
+            || receipt.quarantined
+            || receipt
+                .lease
+                .as_ref()
+                .map(|lease| lease.attempt_id.as_str())
+                != Some(attempt_id)
+        {
+            return Ok(false);
+        }
+        let entries = [
+            JournalEntry::Dead {
+                id: id.to_owned(),
+                attempt_id: attempt_id.to_owned(),
+                at_ms: now_ms,
+            },
+            JournalEntry::RetryBlocked {
+                id: id.to_owned(),
+                attempt_id: attempt_id.to_owned(),
+                failure_class: note.failure_class,
+                needs_verification: note.needs_verification,
+                error: note.error,
+                at_ms: now_ms,
+            },
+        ];
+        self.append_batch_locked(&entries)?;
+        self.maybe_compact_after_terminal();
+        Ok(true)
+    }
+
+    /// Record a non-readonly external action right before executing it inside `attempt_id`.
+    pub fn record_effect_dispatched(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        effect: PendingExternalEffect,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some()
+            || receipt.dead
+            || receipt.cancelled
+            || receipt
+                .lease
+                .as_ref()
+                .map(|lease| lease.attempt_id.as_str())
+                != Some(attempt_id)
+        {
+            return Ok(false);
+        }
+        self.append_locked(&JournalEntry::EffectDispatched {
+            id: id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            effect,
+            at_ms: now_ms,
+        })?;
+        Ok(true)
+    }
+
+    /// Update the settled outcome of the latest dispatched mutating effect in `attempt_id`.
+    pub fn record_effect_settled(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        tool_name: &str,
+        outcome: EffectOutcome,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some()
+            || receipt.cancelled
+            || receipt.last_attempt_id.as_deref() != Some(attempt_id)
+            || receipt.pending_effect.as_ref().is_none_or(|e| {
+                e.attempt_id != attempt_id || e.tool_name != tool_name
+            })
+        {
+            return Ok(false);
+        }
+        self.append_locked(&JournalEntry::EffectSettled {
+            id: id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            outcome,
+            at_ms: now_ms,
+        })?;
+        Ok(true)
+    }
+
+    /// Bury an uncompleted receipt immediately as `Dead + needs_verification = true`
+    /// regardless of lease expiry (e.g. cold boot or stale crash recovery).
+    pub fn bury_needs_verification(
+        &self,
+        id: &str,
+        error: &str,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some() || receipt.cancelled {
+            return Ok(false);
+        }
+        let attempt_id = receipt.last_attempt_id.clone().unwrap_or_default();
+        let entries = [
+            JournalEntry::RetryBlocked {
+                id: id.to_owned(),
+                attempt_id: attempt_id.clone(),
+                failure_class: receipt
+                    .failure_class
+                    .unwrap_or(FailureClass::Transient),
+                needs_verification: true,
+                error: error.to_owned(),
+                at_ms: now_ms,
+            },
+            JournalEntry::Dead {
+                id: id.to_owned(),
+                attempt_id,
+                at_ms: now_ms,
+            },
+        ];
+        self.append_batch_locked(&entries)?;
+        self.maybe_compact_after_terminal();
+        Ok(true)
+    }
+
+    /// Mark an already-dead receipt as requiring verification after an external probe stays unknown.
+    pub fn mark_needs_verification(
+        &self,
+        id: &str,
+        error: &str,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some() || receipt.cancelled {
+            return Ok(false);
+        }
+        let attempt_id = receipt.last_attempt_id.clone().unwrap_or_default();
+        self.append_locked(&JournalEntry::RetryBlocked {
+            id: id.to_owned(),
+            attempt_id,
+            failure_class: receipt
+                .failure_class
+                .unwrap_or(FailureClass::Transient),
+            needs_verification: true,
+            error: error.to_owned(),
+            at_ms: now_ms,
+        })?;
+        Ok(true)
+    }
+
+    /// Mark a dead or in-flight receipt completed after external verification or delivery retry.
+    pub fn resolve_dead_verified_complete(
+        &self,
+        id: &str,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some() || receipt.cancelled {
+            return Ok(false);
+        }
+        self.append_locked(&JournalEntry::EffectVerifiedComplete {
+            id: id.to_owned(),
+            at_ms: now_ms,
+        })?;
+        self.maybe_compact_after_terminal();
+        Ok(true)
     }
 
     /// Compact excessive terminal history once the journal exceeds `min_lines`
@@ -1480,15 +1750,37 @@ impl AcceptanceQueue {
                         at_ms: rel_at,
                     });
                 }
+                if let Some(effect) = &r.pending_effect {
+                    compacted_entries.push(JournalEntry::EffectDispatched {
+                        id: r.id.clone(),
+                        attempt_id: effect.attempt_id.clone(),
+                        effect: effect.clone(),
+                        at_ms: taken_at,
+                    });
+                }
                 if r.dead {
+                    let dead_at =
+                        dead_at_ms.get(&r.id).copied().unwrap_or(fallback_at);
                     compacted_entries.push(JournalEntry::Dead {
                         id: r.id.clone(),
-                        attempt_id: final_attempt,
-                        at_ms: dead_at_ms
-                            .get(&r.id)
-                            .copied()
-                            .unwrap_or(fallback_at),
+                        attempt_id: final_attempt.clone(),
+                        at_ms: dead_at,
                     });
+                    if r.failure_class.is_some()
+                        || r.needs_verification
+                        || r.last_error.is_some()
+                    {
+                        compacted_entries.push(JournalEntry::RetryBlocked {
+                            id: r.id.clone(),
+                            attempt_id: final_attempt,
+                            failure_class: r
+                                .failure_class
+                                .unwrap_or(FailureClass::Transient),
+                            needs_verification: r.needs_verification,
+                            error: r.last_error.clone().unwrap_or_default(),
+                            at_ms: dead_at,
+                        });
+                    }
                     if r.cancelled {
                         let (replaced_by, sup_at) =
                             superseded_by.get(&r.id).cloned().unwrap_or_else(
@@ -1586,7 +1878,11 @@ impl JournalEntry {
             | Self::Completed { id, .. }
             | Self::Released { id, .. }
             | Self::Dead { id, .. }
-            | Self::Superseded { id, .. } => id.as_str(),
+            | Self::Superseded { id, .. }
+            | Self::EffectDispatched { id, .. }
+            | Self::EffectSettled { id, .. }
+            | Self::RetryBlocked { id, .. }
+            | Self::EffectVerifiedComplete { id, .. } => id.as_str(),
         }
     }
 
@@ -1600,7 +1896,11 @@ impl JournalEntry {
             | Self::Completed { at_ms, .. }
             | Self::Released { at_ms, .. }
             | Self::Dead { at_ms, .. }
-            | Self::Superseded { at_ms, .. } => *at_ms,
+            | Self::Superseded { at_ms, .. }
+            | Self::EffectDispatched { at_ms, .. }
+            | Self::EffectSettled { at_ms, .. }
+            | Self::RetryBlocked { at_ms, .. }
+            | Self::EffectVerifiedComplete { at_ms, .. } => *at_ms,
         }
     }
 }
@@ -1851,6 +2151,10 @@ fn apply_journal_entry(
                 dispatch_identity,
                 dispatch_fingerprint,
                 draft_target,
+                failure_class: None,
+                needs_verification: false,
+                last_error: None,
+                pending_effect: None,
             });
         }
         JournalEntry::Taken {
@@ -1962,6 +2266,63 @@ fn apply_journal_entry(
                     receipt.cancelled = true;
                     receipt.lease = None;
                 }
+            }
+        }
+        JournalEntry::EffectDispatched {
+            id,
+            attempt_id,
+            effect,
+            ..
+        } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                if receipt.last_attempt_id.as_deref()
+                    == Some(attempt_id.as_str())
+                {
+                    receipt.pending_effect = Some(effect);
+                }
+            }
+        }
+        JournalEntry::EffectSettled {
+            id,
+            attempt_id,
+            tool_name,
+            outcome,
+            ..
+        } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                if receipt.last_attempt_id.as_deref()
+                    == Some(attempt_id.as_str())
+                    && let Some(effect) = &mut receipt.pending_effect
+                    && effect.attempt_id == attempt_id
+                    && effect.tool_name == tool_name
+                {
+                    effect.outcome = outcome;
+                }
+            }
+        }
+        JournalEntry::RetryBlocked {
+            id,
+            failure_class,
+            needs_verification,
+            error,
+            ..
+        } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                receipt.failure_class = Some(failure_class);
+                receipt.needs_verification = needs_verification;
+                receipt.last_error = (!error.is_empty()).then_some(error);
+            }
+        }
+        JournalEntry::EffectVerifiedComplete { id, at_ms } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                receipt.completed_at_ms = Some(at_ms);
+                receipt.dead = false;
+                receipt.needs_verification = false;
+                receipt.lease = None;
             }
         }
     }

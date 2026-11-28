@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "확인 대기 카드 스크롤 영역",
   "a11y.scroll_tool_command_preview": "명령 미리보기 스크롤 영역",
   "a11y.scroll_background_tasks": "백그라운드 작업 스크롤 영역",
-  "a11y.scroll_model_menu": "모델 선택 메뉴 스크롤 영역"
+  "a11y.scroll_model_menu": "모델 선택 메뉴 스크롤 영역",
+  "chat.stop_tasks_title": "중지할 작업 선택",
+  "chat.stop_all": "모두 중지",
+  "chat.stop_task_item": "중지",
+  "chat.status_needs_verification": "확인 필요",
+  "notice.retry_deterministic_blocked": "영구적인 오류이므로 직접 다시 실행할 수 없습니다",
+  "notice.retry_needs_verification": "외부 작업 결과를 알 수 없으므로 다시 시도하기 전에 확인하세요",
+  "a11y.scroll_stop_tasks": "중지할 작업 목록 스크롤 영역"
 }

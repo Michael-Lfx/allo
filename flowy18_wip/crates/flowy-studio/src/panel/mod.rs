@@ -137,6 +137,7 @@ pub enum ActivePopover {
     EnvStatus,
     AddMenu,
     Credits,
+    StopTasks,
 }
 
 impl ActivePopover {
@@ -151,6 +152,7 @@ impl ActivePopover {
             Self::AddMenu => Some("composer-add-menu"),
             Self::EnvStatus => Some("env-status-popover"),
             Self::BgTasks => Some("bg-tasks-popover"),
+            Self::StopTasks => Some("stop-tasks-popover"),
         }
     }
 }
@@ -1175,11 +1177,21 @@ impl Render for StudioPanel {
             .selected_skill
             .as_ref()
             .map(|skill| gpui::SharedString::from(skill.title.clone()));
+        let active_sid = self.agent.active_session_id();
+        let stop_targets = active_sid
+            .as_deref()
+            .map_or_default(|sid| self.agent.session_stop_targets(sid));
+        let all_stopping = !self.submission_pending
+            && !stop_targets.is_empty()
+            && stop_targets.iter().all(|t| t.stopping);
         let composer_state = crate::composer::ComposerViewState {
             model: self.model,
             model_menu_open: self.is_model_menu_open(),
-            running: self.submission_pending || self.status.is_busy(),
-            stopping: matches!(self.status, flowy_agent::TurnStatus::Stopping),
+            running: self.submission_pending
+                || self.status.is_busy()
+                || !stop_targets.is_empty(),
+            stopping: matches!(self.status, flowy_agent::TurnStatus::Stopping)
+                || all_stopping,
             model_label: gpui::SharedString::from(model_label),
             cloud_ready: can_submit,
             workspace_label: gpui::SharedString::from(workspace_label),

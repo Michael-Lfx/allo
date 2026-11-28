@@ -194,6 +194,16 @@ pub struct AcceptedRun {
     pub submission: u128,
 }
 
+/// Cancellable foreground, background Worker, or queued task inside one conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopTarget {
+    pub target: TaskTarget,
+    pub label: String,
+    pub status_key: &'static str,
+    pub stopping: bool,
+    pub is_root: bool,
+}
+
 /// Unified host status for one work item (queried by `receipt_id` or
 /// `submission_id`), reconciling requirements, outcome, and visible artifacts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,6 +408,9 @@ struct UiState {
     before_card_resume_submit_hook: Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
     after_first_child_deleted_hook: Mutex<Option<WorkerFaultHook>>,
+    /// Host/test verifier consulted before retrying an unknown mutating external effect.
+    external_effect_verifier:
+        Mutex<Option<flowy_agent_core::ExternalEffectVerifier>>,
     workspace_for_new_sessions: Mutex<Option<AgentWorkspace>>,
     origin_for_new_sessions: Mutex<SessionOrigin>,
     artifact_store: OnceLock<ArtifactStore>,
@@ -465,6 +478,7 @@ impl UiState {
             before_card_resume_submit_hook: Mutex::new(None),
             #[cfg(test)]
             after_first_child_deleted_hook: Mutex::new(None),
+            external_effect_verifier: Mutex::new(None),
             workspace_for_new_sessions: Mutex::new(None),
             origin_for_new_sessions: Mutex::new(SessionOrigin::Unknown),
             artifact_store: store_slot,
@@ -1252,6 +1266,15 @@ impl AgentHandle {
         hook: Option<WorkerFaultHook>,
     ) {
         *lock(&self.inner.state.after_first_child_deleted_hook) = hook;
+    }
+
+    /// Install or replace the host's external mutating-effect verifier used
+    /// before retrying a timed-out or crashed non-readonly action.
+    pub fn set_external_effect_verifier(
+        &self,
+        verifier: Option<flowy_agent_core::ExternalEffectVerifier>,
+    ) {
+        *lock(&self.inner.state.external_effect_verifier) = verifier;
     }
 
     #[cfg(test)]

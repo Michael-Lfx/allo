@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "พื้นที่เลื่อนการ์ดรอยืนยัน",
   "a11y.scroll_tool_command_preview": "พื้นที่เลื่อนตัวอย่างคำสั่ง",
   "a11y.scroll_background_tasks": "พื้นที่เลื่อนงานพื้นหลัง",
-  "a11y.scroll_model_menu": "พื้นที่เลื่อนเมนูเลือกโมเดล"
+  "a11y.scroll_model_menu": "พื้นที่เลื่อนเมนูเลือกโมเดล",
+  "chat.stop_tasks_title": "หยุดงานที่กำลังทำงาน",
+  "chat.stop_all": "หยุดทั้งหมด",
+  "chat.stop_task_item": "หยุด",
+  "chat.status_needs_verification": "รอการตรวจสอบ",
+  "notice.retry_deterministic_blocked": "ข้อผิดพลาดนี้ไม่สามารถกู้คืนได้ จึงไม่สามารถสั่งทำซ้ำได้โดยตรง",
+  "notice.retry_needs_verification": "ไม่ทราบผลของการดำเนินการภายนอก โปรดตรวจสอบก่อนลองใหม่",
+  "a11y.scroll_stop_tasks": "พื้นที่เลื่อนรายการงานที่ต้องการหยุด"
 }

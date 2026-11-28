@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Vùng cuộn thẻ chờ xác nhận",
   "a11y.scroll_tool_command_preview": "Vùng cuộn xem trước lệnh",
   "a11y.scroll_background_tasks": "Vùng cuộn tác vụ nền",
-  "a11y.scroll_model_menu": "Vùng cuộn menu chọn mô hình"
+  "a11y.scroll_model_menu": "Vùng cuộn menu chọn mô hình",
+  "chat.stop_tasks_title": "Chọn tác vụ cần dừng",
+  "chat.stop_all": "Dừng tất cả",
+  "chat.stop_task_item": "Dừng",
+  "chat.status_needs_verification": "Cần xác minh",
+  "notice.retry_deterministic_blocked": "Lỗi này là vĩnh viễn và không thể chạy lại trực tiếp",
+  "notice.retry_needs_verification": "Chưa rõ kết quả thao tác bên ngoài; hãy xác minh trước khi thử lại",
+  "a11y.scroll_stop_tasks": "Vùng cuộn danh sách tác vụ cần dừng"
 }

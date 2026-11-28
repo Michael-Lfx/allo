@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Onay bekleyen kartlar kaydırma alanı",
   "a11y.scroll_tool_command_preview": "Komut önizleme kaydırma alanı",
   "a11y.scroll_background_tasks": "Arka plan görevleri kaydırma alanı",
-  "a11y.scroll_model_menu": "Model seçim menüsü kaydırma alanı"
+  "a11y.scroll_model_menu": "Model seçim menüsü kaydırma alanı",
+  "chat.stop_tasks_title": "Çalışan görevleri durdur",
+  "chat.stop_all": "Tümünü durdur",
+  "chat.stop_task_item": "Durdur",
+  "chat.status_needs_verification": "Doğrulama gerekli",
+  "notice.retry_deterministic_blocked": "Bu hata kalıcıdır ve doğrudan yeniden çalıştırılamaz",
+  "notice.retry_needs_verification": "Dış işlemin sonucu bilinmiyor; yeniden denemeden önce doğrulayın",
+  "a11y.scroll_stop_tasks": "Durdurulacak görevler menüsü kaydırma alanı"
 }

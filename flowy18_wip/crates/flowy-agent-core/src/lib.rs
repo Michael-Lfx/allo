@@ -7,6 +7,7 @@
 pub mod acceptance;
 pub mod engine;
 pub mod loop_runner;
+pub mod retry_policy;
 pub mod run_fence;
 pub mod session;
 pub mod tools;
@@ -15,7 +16,7 @@ pub mod types;
 
 pub use acceptance::{
     AcceptanceQueue, AcceptedMessage, DispatchOrigin, DraftTarget, Lease,
-    ReceiptState,
+    ReceiptState, RetryBlockNote,
 };
 pub use engine::{
     Engine, EngineConfig, EnqueueOutcome, RunError, TurnObserver,
@@ -24,6 +25,13 @@ pub use loop_runner::{
     LoopOutcome, ModelRoute, PreToolDecision, PreToolHook, StructuredRequest,
     TurnRequest, TurnResult, canonical_tool_args_json, complete_structured,
     complete_structured_with_stream, complete_text, log_preview, run_turn,
+};
+pub use retry_policy::{
+    EffectOutcome, EffectVerification, ExternalEffectVerifier, FailureClass,
+    PendingExternalEffect, RetrySafetyDecision, classify_failure,
+    evaluate_retry_safety, has_transient_http_status_lower,
+    is_host_orchestration_tool, is_pre_execution_non_applied_error,
+    is_transient_tool_error,
 };
 pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{

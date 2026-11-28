@@ -1041,5 +1041,12 @@
   "a11y.scroll_pending_cards": "Área de desplazamiento de tarjetas pendientes de confirmación",
   "a11y.scroll_tool_command_preview": "Área de desplazamiento de vista previa del comando",
   "a11y.scroll_background_tasks": "Área de desplazamiento de tareas en segundo plano",
-  "a11y.scroll_model_menu": "Área de desplazamiento del menú de selección de modelo"
+  "a11y.scroll_model_menu": "Área de desplazamiento del menú de selección de modelo",
+  "chat.stop_tasks_title": "Detener tareas en curso",
+  "chat.stop_all": "Detener todo",
+  "chat.stop_task_item": "Detener",
+  "chat.status_needs_verification": "Requiere verificación",
+  "notice.retry_deterministic_blocked": "Este fallo es permanente y no se puede reintentar directamente",
+  "notice.retry_needs_verification": "Resultado de la acción externa desconocido; verifícalo antes de reintentar",
+  "a11y.scroll_stop_tasks": "Área de desplazamiento del menú para detener tareas"
 }

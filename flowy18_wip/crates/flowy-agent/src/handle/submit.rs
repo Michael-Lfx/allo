@@ -1032,6 +1032,10 @@ impl Harness {
                             || live_delivery_failed
                             || (matches!(outcome, Err(RunError::Storage(_)))
                                 && has_durable_commit);
+                    let error_hint = match &outcome {
+                        Err(err) => Some(format!("{err}")),
+                        _ => None,
+                    };
                     let h = Arc::clone(&harness);
                     let claim_sid = id.clone();
                     let claim_sub = expected_sub.clone();
@@ -1040,6 +1044,7 @@ impl Harness {
                             &claim_sid,
                             claim_sub.as_deref(),
                             completed,
+                            error_hint.as_deref(),
                         );
                     })
                     .await;

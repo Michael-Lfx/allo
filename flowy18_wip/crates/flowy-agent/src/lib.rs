@@ -35,9 +35,11 @@ pub use config::LlmConfig;
 pub use flex::FlexProvider;
 pub use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, BranchHeartbeat, DeliveryCommit,
-    DisambiguationOption, DispatchOrigin, FactEntry, FactStatus,
-    ObjectVerifyState, PendingCard, PendingRouterFollowup, PreToolDecision,
-    ReceiptState, RequiredDeliverable, SessionOrigin, SessionRole,
+    DisambiguationOption, DispatchOrigin, EffectOutcome, EffectVerification,
+    ExternalEffectVerifier, FactEntry, FactStatus, FailureClass, Lease,
+    MessageSource, ObjectVerifyState, PendingCard, PendingExternalEffect,
+    PendingRouterFollowup, PreToolDecision, ReceiptState, RequiredDeliverable,
+    RetryBlockNote, RetrySafetyDecision, SessionOrigin, SessionRole,
     SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
     SubmissionOutcome, TOOL_SEARCH_NAME, ToolCallArgs, ToolDefinition,
     ToolExecutionResult, ToolExposure, ToolPolicyContext, ToolProvider,
@@ -55,7 +57,7 @@ pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace, CancelOutcome,
     CardAction, CardActionOutcome, CardSelection, ChildWorkSummary,
     DispatchWorkResult, RoutedPendingCard, SessionSearchHit, SessionSummary,
-    StopWorkResult, TaskTarget, WorkStatus,
+    StopTarget, StopWorkResult, TaskTarget, WorkStatus,
 };
 pub use model::{Model, Plan};
 pub use model_directory::{

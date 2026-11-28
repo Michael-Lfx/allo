@@ -124,6 +124,7 @@ enum MockReply {
     ToolCalls(Vec<(String, String, Value)>),
     TextThenToolCalls(String, Vec<(String, String, Value)>),
     Error(String),
+    HttpStatus(u16, String),
 }
 
 type HandlerFn =
@@ -257,6 +258,13 @@ impl RouterMockServer {
                                 }
                                 MockReply::Error(msg) => {
                                     let _ = write_http_error(&mut socket, &msg);
+                                }
+                                MockReply::HttpStatus(status, msg) => {
+                                    let _ = write_http_status_error(
+                                        &mut socket,
+                                        status,
+                                        &msg,
+                                    );
                                 }
                             }
                         });
@@ -491,12 +499,30 @@ fn write_http_error(
     socket: &mut TcpStream,
     message: &str,
 ) -> std::io::Result<()> {
+    write_http_status_error(socket, 500, message)
+}
+
+fn write_http_status_error(
+    socket: &mut TcpStream,
+    status: u16,
+    message: &str,
+) -> std::io::Result<()> {
+    let reason = match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
+        _ => "Internal Server Error",
+    };
     let body =
         json!({ "error": { "message": message, "type": "server_error" } })
             .to_string();
     write!(
         socket,
-        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )?;
     socket.flush()
@@ -6665,4 +6691,520 @@ fn stage2_tool_approval_crash_preserves_card_and_revalidates_auth() {
             && p.contains("provider approval missing or runtime restarted")),
         "post-restart provider approval must fail-closed through original auth check: {seen:?}"
     );
+}
+
+#[test]
+fn stage3_deterministic_failure_settles_dead_immediately_without_backoff_or_manual_retry()
+ {
+    use std::sync::atomic::AtomicUsize;
+
+    let cases: [(&str, u16, &str); 4] = [
+        (
+            "500-moderation",
+            500,
+            "data_inspection_failed: inappropriate input",
+        ),
+        ("401-auth", 401, "invalid_api_key"),
+        (
+            "403-quota",
+            403,
+            "insufficient_quota: credit balance exhausted",
+        ),
+        (
+            "invalid-args",
+            400,
+            "INVALID_ARGS: missing required field `city`",
+        ),
+    ];
+
+    for (label, status, msg) in cases {
+        let root = temp_dir(&format!("stage3-det-{label}"));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+        let msg_owned = msg.to_owned();
+        let gate = PromptGate::new();
+        let server = RouterMockServer::start(
+            Arc::clone(&gate),
+            Arc::new(move |req, _g| {
+                if req.tool_names.iter().any(|n| n == "query_work_status") {
+                    return MockReply::Text("ok".into());
+                }
+                calls_c.fetch_add(1, Ordering::SeqCst);
+                MockReply::HttpStatus(status, msg_owned.clone())
+            }),
+        );
+        let handle =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        let wid = handle.create_home_session().unwrap();
+        let queue = AcceptanceQueue::new(root.to_path_buf());
+        let receipt = queue
+            .accept_strict(&wid, label, Some(label), now_ms())
+            .unwrap();
+        handle.set_autonomous_drain(true);
+
+        wait_until(
+            Duration::from_secs(5),
+            || {
+                handle.receipt_state(&receipt.id) == Some(ReceiptState::Dead)
+                    && !handle.has_busy_session()
+            },
+            &format!("deterministic failure settled for {label}"),
+        );
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "{label}: deterministic failure must execute strictly once"
+        );
+        let final_rcpt = queue.get(&receipt.id).unwrap().unwrap();
+        assert_eq!(
+            final_rcpt.attempts, 1,
+            "{label}: deterministic failure must not burn retry budget"
+        );
+        assert_eq!(
+            handle.receipt_state(&receipt.id),
+            Some(ReceiptState::Dead),
+            "{label}: deterministic failure must settle Dead immediately instead of Retrying"
+        );
+        assert!(
+            handle
+                .apply_card_action(CardAction::RetryDeadReceipt {
+                    receipt_id: receipt.id,
+                })
+                .is_err(),
+            "{label}: manual RetryDeadReceipt must refuse blind replay of deterministic failure"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "{label}: blocked manual retry must not invoke provider again"
+        );
+    }
+}
+
+struct TimeoutWriteToolProvider {
+    ext_writes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl flowy_agent_core::ToolProvider for TimeoutWriteToolProvider {
+    fn id(&self) -> &'static str {
+        "stage3_ext_write"
+    }
+
+    fn register_tools(
+        &self,
+        _ctx: &flowy_agent_core::ToolProviderContext<'_>,
+        registry: &flowy_agent_core::ToolRegistry,
+    ) {
+        let writes = Arc::clone(&self.ext_writes);
+        registry.register(Arc::new(
+            flowy_agent_core::ToolDefinition::new(
+                "ext_write_record",
+                "Non-idempotent external write that may time out after committing",
+                json!({"type": "object", "properties": {"id": {"type": "string"}}}),
+                move |_args, _ctx| {
+                    let writes = Arc::clone(&writes);
+                    Box::pin(async move {
+                        writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        flowy_agent_core::ToolExecutionResult::error(
+                            "TIMEOUT",
+                            "request timed out waiting for external gateway ACK",
+                        )
+                    })
+                },
+            )
+            .with_read_only(false)
+            .with_tags(["external", "write"]),
+        ));
+    }
+
+    fn router_capability_hint(&self) -> Option<String> {
+        Some("Write external records".into())
+    }
+}
+
+#[test]
+fn stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_delivery_retry()
+ {
+    use std::sync::atomic::AtomicUsize;
+
+    // Part A (§6.4 #3): External mutating tool commits write_count == 1 and
+    // times out -> response lost -> automatic retry, manual retry, and reopen
+    // must keep actual write_count == 1 when remote outcome remains unknown.
+    let root = temp_dir("stage3-ext-timeout-guard");
+    let ext_writes = Arc::new(AtomicUsize::new(0));
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if req.tool_names.iter().any(|n| n == "query_work_status") {
+                return MockReply::Text("ok".into());
+            }
+            if req.last_tool_result.is_none() {
+                return MockReply::ToolCalls(vec![(
+                    "call-ext-1".into(),
+                    "ext_write_record".into(),
+                    json!({"id": "rec-42"}),
+                )]);
+            }
+            MockReply::HttpStatus(
+                504,
+                "gateway timeout after upstream call".into(),
+            )
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(Arc::new(TimeoutWriteToolProvider {
+        ext_writes: Arc::clone(&ext_writes),
+    }));
+    let wid = handle.create_home_session().unwrap();
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let receipt = queue
+        .accept_strict(&wid, "execute ext write", Some("req-ext-1"), now_ms())
+        .unwrap();
+
+    handle.set_autonomous_drain(true);
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            matches!(
+                handle.receipt_state(&receipt.id),
+                Some(ReceiptState::Dead)
+            ) && !handle.has_busy_session()
+        },
+        "mutating timeout receipt must stop retrying and settle Dead/needs_verification",
+    );
+    assert_eq!(
+        ext_writes.load(Ordering::SeqCst),
+        1,
+        "timeout after mutating external write must NEVER auto-replay write_count -> 2"
+    );
+
+    let manual_retry = handle.apply_card_action(CardAction::RetryDeadReceipt {
+        receipt_id: receipt.id.clone(),
+    });
+    assert!(
+        manual_retry.is_err(),
+        "manual RetryDeadReceipt must reject unverified mutating effect: {manual_retry:?}"
+    );
+    assert_eq!(ext_writes.load(Ordering::SeqCst), 1);
+    drop(handle);
+
+    // Restart with autonomous_drain enabled + re-registered provider: still
+    // keeps needs_verification and refuses duplicate execution across restarts.
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    reopened.register_tool_provider(Arc::new(TimeoutWriteToolProvider {
+        ext_writes: Arc::clone(&ext_writes),
+    }));
+    reopened.set_autonomous_drain(true);
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        reopened.receipt_state(&receipt.id),
+        Some(ReceiptState::Dead),
+        "reopened handle must keep unverified mutating receipt Dead"
+    );
+    assert!(
+        reopened
+            .apply_card_action(CardAction::RetryDeadReceipt {
+                receipt_id: receipt.id,
+            })
+            .is_err()
+    );
+    assert_eq!(
+        ext_writes.load(Ordering::SeqCst),
+        1,
+        "post-restart manual retry must still keep actual write count at 1"
+    );
+    drop(reopened);
+
+    // Part B: Dead receipt bound to an already-committed DeliveryCommit MUST
+    // reuse retry_delivery instead of re-queueing an LLM turn!
+    let root_deliv = temp_dir("stage3-reuse-delivery-retry");
+    let llm_calls = Arc::new(AtomicUsize::new(0));
+    let llm_calls_c = Arc::clone(&llm_calls);
+    let server_deliv = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |_req, _g| {
+            llm_calls_c.fetch_add(1, Ordering::SeqCst);
+            MockReply::Text("should not rerun LLM".into())
+        }),
+    );
+    let h_deliv = AgentHandle::with_config(
+        root_deliv.to_path_buf(),
+        server_deliv.config(),
+    );
+    let sid = h_deliv.create_home_session().unwrap();
+    let sub_id = format!("submission-{:032x}", 30301_u128);
+    let store = h_deliv.artifact_store().unwrap();
+    let out_dir = root_deliv.0.join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(out_dir.join("weather.md"), "# weather output\n").unwrap();
+    let art_rec = store
+        .prepare(crate::artifact_store::PrepareArtifact {
+            source_root: out_dir,
+            relative_path: "weather.md".into(),
+            source_relative_path: "weather.md".into(),
+            conversation_import: false,
+            session_id: sid.clone(),
+            submission_id: sub_id.clone(),
+            tool_call_id: "call-deliv-1".into(),
+            delivery_key: "weather".into(),
+            display_name: None,
+            origin: SessionOrigin::Home,
+        })
+        .unwrap();
+    drop(h_deliv);
+
+    let mut idx =
+        flowy_agent_core::SessionIndex::load(root_deliv.0.as_path()).unwrap();
+    {
+        let rec = idx.get_mut(&sid).unwrap();
+        rec.status = TurnState::Idle;
+        rec.messages.push(flowy_agent_core::Message {
+            id: sub_id.clone(),
+            role: Role::User,
+            content: vec![flowy_agent_core::ContentBlock::text("make report")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+        });
+        rec.delivery_commits.push(flowy_agent_core::DeliveryCommit {
+            session_id: sid.clone(),
+            submission_id: sub_id.clone(),
+            artifact_ids: vec![art_rec.artifact_id],
+            completed_successfully: true,
+            committed_at_ms: 1,
+            origin: SessionOrigin::Home,
+            origin_title_snapshot: "Home".into(),
+        });
+    }
+    idx.save(root_deliv.0.as_path()).unwrap();
+    let q_deliv = AcceptanceQueue::new(root_deliv.to_path_buf());
+    let dead_rcpt = q_deliv
+        .accept_strict(&sid, "make report", Some("req-deliv"), now_ms())
+        .unwrap();
+    let claimed = q_deliv
+        .take(&dead_rcpt.id, "att-d1", now_ms(), 5_000)
+        .unwrap()
+        .unwrap();
+    q_deliv
+        .bind(&dead_rcpt.id, "att-d1", &sid, &sub_id, now_ms())
+        .unwrap();
+    q_deliv.give_up(&dead_rcpt.id, "att-d1", now_ms()).unwrap();
+    drop(claimed);
+
+    let h_deliv2 = AgentHandle::with_config(
+        root_deliv.to_path_buf(),
+        server_deliv.config(),
+    );
+    // Put live status in DeliveryFailed so retry_delivery is active.
+    {
+        let mut live = lock(&h_deliv2.inner.state.live);
+        if let Some(s) = live.get_mut(&sid) {
+            s.status = TurnStatus::DeliveryFailed;
+        }
+    }
+    let retry_outcome =
+        h_deliv2.apply_card_action(CardAction::RetryDeadReceipt {
+            receipt_id: dead_rcpt.id,
+        });
+    assert_eq!(
+        retry_outcome,
+        Ok(CardActionOutcome::DeliveryRetried),
+        "existing DeliveryCommit must reuse DeliveryRetried instead of re-running LLM"
+    );
+    assert_eq!(
+        llm_calls.load(Ordering::SeqCst),
+        0,
+        "delivery retry must never re-invoke LLM"
+    );
+}
+
+#[test]
+fn stage3_cancel_news_during_backoff_stops_reclaim_while_weather_completes() {
+    use std::sync::atomic::AtomicUsize;
+
+    let root = temp_dir("stage3-cancel-news-backoff");
+    let gate = Arc::new(PromptGate::new());
+    let news_calls = Arc::new(AtomicUsize::new(0));
+    let news_calls_c = Arc::clone(&news_calls);
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, gate| {
+            if req.tool_names.iter().any(|n| n == "query_work_status") {
+                if req.last_tool_result.is_none()
+                    && req.last_user.contains("深圳天气")
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-w".into(),
+                        "dispatch_work".into(),
+                        json!({"brief": "查询深圳天气", "mode": "read_only"}),
+                    )]);
+                }
+                if req.last_tool_result.is_none()
+                    && req.last_user.contains("今日新闻")
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-n".into(),
+                        "dispatch_work".into(),
+                        json!({"brief": "抓取今日新闻", "mode": "read_only"}),
+                    )]);
+                }
+                return MockReply::Text("好的，已在后台处理。".into());
+            }
+            if req.last_user.contains("抓取今日新闻") {
+                news_calls_c.fetch_add(1, Ordering::SeqCst);
+                return MockReply::HttpStatus(
+                    503,
+                    "temporarily unavailable: rate limit".into(),
+                );
+            }
+            gate.enter_and_wait("weather-worker");
+            MockReply::Text("深圳今天晴，24°C。".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle.create_router_session().unwrap();
+    handle.set_autonomous_drain(true);
+
+    handle
+        .submit_router_message(&router_id, 30401, "深圳天气")
+        .unwrap();
+    handle
+        .submit_router_message(&router_id, 30402, "今日新闻")
+        .unwrap();
+
+    // Wait until weather starts running and news hits Retrying backoff on attempt 1.
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            let news_retrying =
+                queue.all().unwrap_or_default().iter().any(|r| {
+                    r.text.contains("抓取今日新闻")
+                        && r.state_at(now_ms()) == ReceiptState::Retrying
+                });
+            let weather_started = gate
+                .inner
+                .lock()
+                .unwrap()
+                .arrived
+                .iter()
+                .any(|k| k == "weather-worker");
+            news_retrying && weather_started
+        },
+        "news entered Retrying backoff while weather active",
+    );
+
+    let news_work = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.title.contains("今日新闻"))
+        .expect("news child work present");
+    let news_rcpt = queue
+        .all()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.text.contains("抓取今日新闻"))
+        .unwrap();
+
+    // Cancel ONLY news while it is backing off; weather must finish normally!
+    handle.cancel_work(&router_id, &news_work.work_id).unwrap();
+    assert_eq!(
+        handle.receipt_state(&news_rcpt.id),
+        Some(ReceiptState::Cancelled)
+    );
+
+    gate.release("weather-worker");
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle.child_works(&router_id).iter().any(|w| {
+                w.title.contains("深圳天气")
+                    && matches!(w.state.as_str(), "delivered" | "completed")
+            }) && !handle.has_busy_session()
+        },
+        "weather worker completed after news cancelled",
+    );
+
+    // Wait past default backoff window to prove cancelled news is NEVER reclaimed.
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        news_calls.load(Ordering::SeqCst),
+        1,
+        "cancelled news task during backoff must never be reclaimed"
+    );
+    let works = handle.child_works(&router_id);
+    let news_after = works
+        .iter()
+        .find(|w| w.work_id == news_work.work_id)
+        .unwrap();
+    assert_eq!(news_after.state, "stopped");
+    assert_ne!(news_after.state, "queued");
+}
+
+#[test]
+fn stage3_external_write_verified_applied_completes_without_duplicate_write() {
+    use std::sync::atomic::AtomicUsize;
+
+    let root = temp_dir("stage3-ext-verified-applied");
+    let ext_writes = Arc::new(AtomicUsize::new(0));
+    let verifier_checks = Arc::new(AtomicUsize::new(0));
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if req.tool_names.iter().any(|n| n == "query_work_status") {
+                return MockReply::Text("ok".into());
+            }
+            if req.last_tool_result.is_none() {
+                return MockReply::ToolCalls(vec![(
+                    "call-ext-verify".into(),
+                    "ext_write_record".into(),
+                    json!({"id": "rec-verified"}),
+                )]);
+            }
+            MockReply::HttpStatus(
+                504,
+                "gateway timeout after upstream call".into(),
+            )
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.register_tool_provider(Arc::new(TimeoutWriteToolProvider {
+        ext_writes: Arc::clone(&ext_writes),
+    }));
+    let writes_probe = Arc::clone(&ext_writes);
+    let checks_probe = Arc::clone(&verifier_checks);
+    handle.set_external_effect_verifier(Some(Arc::new(move |_effect| {
+        checks_probe.fetch_add(1, Ordering::SeqCst);
+        if writes_probe.load(Ordering::SeqCst) == 1 {
+            flowy_agent_core::EffectVerification::ConfirmedApplied {
+                summary: Some("remote record confirmed".into()),
+            }
+        } else {
+            flowy_agent_core::EffectVerification::NotApplied
+        }
+    })));
+    let wid = handle.create_home_session().unwrap();
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let receipt = queue
+        .accept_strict(&wid, "execute and verify", Some("req-v1"), now_ms())
+        .unwrap();
+
+    handle.set_autonomous_drain(true);
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle.receipt_state(&receipt.id) == Some(ReceiptState::Completed)
+                && !handle.has_busy_session()
+        },
+        "verified applied external effect settles Completed without re-execution",
+    );
+    assert_eq!(verifier_checks.load(Ordering::SeqCst), 1);
+    assert_eq!(ext_writes.load(Ordering::SeqCst), 1);
 }
