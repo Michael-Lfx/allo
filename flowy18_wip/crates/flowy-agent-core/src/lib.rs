@@ -29,10 +29,10 @@ pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{
     BranchHeartbeat, DeliveryCommit, DeliveryCommitter, DisambiguationOption,
     DispatchRecord, FactEntry, FactStatus, ObjectVerifyState, PendingCard,
-    PendingRouterFollowup, RequiredDeliverable, SessionIndex, SessionOrigin,
-    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionAttribution, SubmissionOutcome, TrackedObject, TrackedObjectKind,
-    TurnState, WorkAccessMode, WorkContract,
+    PendingCardResolution, PendingRouterFollowup, RequiredDeliverable,
+    SessionIndex, SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode, WorkContract,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,
@@ -544,7 +544,7 @@ mod router_core_tests {
                 "w-1",
                 "fetch weather",
                 Some("req-origin"),
-                origin.clone(),
+                origin,
                 100,
             )
             .expect("accept with origin");

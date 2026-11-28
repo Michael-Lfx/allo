@@ -48,9 +48,10 @@ pub struct DraftTarget {
     pub role: SessionRole,
 }
 
-/// Lineage metadata captured atomically when a dispatch or resume receipt is
-/// appended to the acceptance journal so recovery can restore original question
-/// and dispatch identity even if secondary session ledgers were interrupted.
+/// Lineage metadata captured atomically with an acceptance receipt.
+///
+/// Recovery uses this to restore original question and dispatch identity even if
+/// secondary session ledgers were interrupted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +62,16 @@ pub struct DispatchOrigin {
     pub dispatch_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_fingerprint: Option<String>,
+}
+
+struct AcceptParams<'a> {
+    session_hint: Option<&'a str>,
+    text: &'a str,
+    strict_target: bool,
+    dispatch_request_id: Option<&'a str>,
+    target: Option<DraftTarget>,
+    origin: DispatchOrigin,
+    now_ms: u64,
 }
 
 /// One message the host has taken responsibility for but has not run yet.
@@ -580,15 +591,15 @@ impl AcceptanceQueue {
         text: &str,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(
+        self.accept_inner(AcceptParams {
             session_hint,
             text,
-            false,
-            None,
-            None,
-            DispatchOrigin::default(),
+            strict_target: false,
+            dispatch_request_id: None,
+            target: None,
+            origin: DispatchOrigin::default(),
             now_ms,
-        )
+        })
     }
 
     /// Accept `text` with explicit cold-start draft intent (origin, workspace,
@@ -602,37 +613,15 @@ impl AcceptanceQueue {
         dispatch_request_id: Option<&str>,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(
+        self.accept_inner(AcceptParams {
             session_hint,
             text,
             strict_target,
             dispatch_request_id,
             target,
-            DispatchOrigin::default(),
+            origin: DispatchOrigin::default(),
             now_ms,
-        )
-    }
-
-    /// Accept `text` with explicit cold-start draft intent and durable origin lineage.
-    pub fn accept_with_target_and_origin(
-        &self,
-        session_hint: Option<&str>,
-        text: &str,
-        strict_target: bool,
-        target: Option<DraftTarget>,
-        dispatch_request_id: Option<&str>,
-        origin: DispatchOrigin,
-        now_ms: u64,
-    ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(
-            session_hint,
-            text,
-            strict_target,
-            dispatch_request_id,
-            target,
-            origin,
-            now_ms,
-        )
+        })
     }
 
     /// Accept `text` strictly bound to an existing Worker `worker_id`.
@@ -647,15 +636,15 @@ impl AcceptanceQueue {
         dispatch_request_id: Option<&str>,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(
-            Some(worker_id),
+        self.accept_inner(AcceptParams {
+            session_hint: Some(worker_id),
             text,
-            true,
+            strict_target: true,
             dispatch_request_id,
-            None,
-            DispatchOrigin::default(),
+            target: None,
+            origin: DispatchOrigin::default(),
             now_ms,
-        )
+        })
     }
 
     /// Accept `text` strictly bound to `worker_id` while atomically persisting
@@ -668,31 +657,30 @@ impl AcceptanceQueue {
         origin: DispatchOrigin,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(
-            Some(worker_id),
+        self.accept_inner(AcceptParams {
+            session_hint: Some(worker_id),
             text,
-            true,
+            strict_target: true,
             dispatch_request_id,
-            None,
+            target: None,
             origin,
             now_ms,
-        )
+        })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal acceptance journal append packs strict_target, request id, draft target, and dispatch lineage atomically"
-    )]
     fn accept_inner(
         &self,
-        session_hint: Option<&str>,
-        text: &str,
-        strict_target: bool,
-        dispatch_request_id: Option<&str>,
-        target: Option<DraftTarget>,
-        origin: DispatchOrigin,
-        now_ms: u64,
+        params: AcceptParams<'_>,
     ) -> io::Result<AcceptedMessage> {
+        let AcceptParams {
+            session_hint,
+            text,
+            strict_target,
+            dispatch_request_id,
+            target,
+            origin,
+            now_ms,
+        } = params;
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let id = new_receipt_id(now_ms);

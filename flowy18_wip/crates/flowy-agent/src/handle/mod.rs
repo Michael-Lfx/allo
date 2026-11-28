@@ -395,6 +395,8 @@ struct UiState {
     after_worker_strict_enqueue_before_ledger_hook:
         Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
+    before_card_resume_submit_hook: Mutex<Option<WorkerFaultHook>>,
+    #[cfg(test)]
     after_first_child_deleted_hook: Mutex<Option<WorkerFaultHook>>,
     workspace_for_new_sessions: Mutex<Option<AgentWorkspace>>,
     origin_for_new_sessions: Mutex<SessionOrigin>,
@@ -459,6 +461,8 @@ impl UiState {
             before_worker_strict_enqueue_hook: Mutex::new(None),
             #[cfg(test)]
             after_worker_strict_enqueue_before_ledger_hook: Mutex::new(None),
+            #[cfg(test)]
+            before_card_resume_submit_hook: Mutex::new(None),
             #[cfg(test)]
             after_first_child_deleted_hook: Mutex::new(None),
             workspace_for_new_sessions: Mutex::new(None),
@@ -772,6 +776,7 @@ impl AgentHandle {
             self.inner.kick_autonomous_drain();
         }
         if runnable {
+            self.inner.schedule_pending_card_resolutions();
             self.inner.schedule_pending_router_followups();
         }
         Ok(())
@@ -859,6 +864,30 @@ impl AgentHandle {
                     |child_id| self.single_session_needs_attention(child_id),
                 );
             }
+        }
+        false
+    }
+
+    /// Returns `true` when `session_id` (or any owned child Worker when
+    /// `session_id` is a [`SessionRole::Router`]) has an actionable
+    /// persisted [`PendingCard`] waiting for user input.
+    #[must_use]
+    pub fn session_has_pending_cards(&self, session_id: &str) -> bool {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return false;
+        };
+        if engine
+            .with_session(session_id, |rec| !rec.pending_cards.is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if self.inner.session_role(session_id) == SessionRole::Router {
+            return engine.child_session_ids(session_id).iter().any(|child| {
+                engine
+                    .with_session(child, |rec| !rec.pending_cards.is_empty())
+                    .unwrap_or(false)
+            });
         }
         false
     }
@@ -1207,6 +1236,14 @@ impl AgentHandle {
                 .state
                 .after_worker_strict_enqueue_before_ledger_hook,
         ) = hook;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_card_resume_submit_hook(
+        &self,
+        hook: Option<WorkerFaultHook>,
+    ) {
+        *lock(&self.inner.state.before_card_resume_submit_hook) = hook;
     }
 
     #[cfg(test)]

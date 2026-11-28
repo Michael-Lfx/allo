@@ -19,10 +19,10 @@ use crate::loop_runner::{
 use crate::run_fence::{PublishToken, RunFence, RunTicket};
 use crate::session::{
     DeliveryCommit, DeliveryCommitter, DispatchRecord, ObjectVerifyState,
-    PendingCard, PendingRouterFollowup, SessionIndex, SessionOrigin,
-    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionAttribution, SubmissionOutcome, TrackedObject, TurnState,
-    WorkAccessMode, WorkContract,
+    PendingCard, PendingCardResolution, PendingRouterFollowup, SessionIndex,
+    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    TrackedObject, TurnState, WorkAccessMode, WorkContract,
 };
 use crate::tools::{
     ActivatedToolSet, RegistryTool, TOOL_SEARCH_NAME, ToolExposure,
@@ -693,6 +693,7 @@ impl Engine {
             }
             return Err(error);
         }
+        drop(inner);
         Ok(())
     }
 
@@ -936,6 +937,170 @@ impl Engine {
         }
         drop(inner);
         Ok(Some(removed))
+    }
+
+    /// Atomically remove a pending card from `pending_cards` while staging its
+    /// [`PendingCardResolution`] on disk until `CardResume` commits.
+    pub fn begin_card_resolution(
+        &self,
+        id: &str,
+        card_id: &str,
+        next_status: TurnState,
+        updated_contract: Option<WorkContract>,
+        selected_object_ids: Vec<String>,
+    ) -> std::io::Result<Option<PendingCard>> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        let Some(pos) = record
+            .pending_cards
+            .iter()
+            .position(|card| card.card_id() == card_id)
+        else {
+            return Ok(None);
+        };
+        let prev_contract = record.work_contract.clone();
+        let prev_status = record.status.clone();
+        let prev_updated = record.updated_at;
+        let prev_resolution = record.pending_card_resolution.clone();
+        let removed = record.pending_cards.remove(pos);
+        let origin_message_id = record.card_origins.get(card_id).cloned();
+        let now = now_ms();
+        if record.pending_cards.is_empty() {
+            record.pending_card_resolution = Some(PendingCardResolution {
+                card: removed.clone(),
+                previous_contract: prev_contract.clone(),
+                selected_object_ids,
+                origin_message_id,
+                created_at_ms: now,
+            });
+            record.status = next_status;
+        }
+        if let Some(contract) = updated_contract {
+            record.work_contract = Some(contract);
+        }
+        record.updated_at = now;
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.pending_cards.insert(pos, removed);
+                record.work_contract = prev_contract;
+                record.status = prev_status;
+                record.updated_at = prev_updated;
+                record.pending_card_resolution = prev_resolution;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(Some(removed))
+    }
+
+    /// Roll back a staged card resolution after an in-process resume submit
+    /// error, re-parking `card` in `WaitingForUser` state cleanly.
+    pub fn abort_card_resolution(
+        &self,
+        id: &str,
+        card: PendingCard,
+        previous_contract: Option<WorkContract>,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        let prev_cards = record.pending_cards.clone();
+        let prev_card_origins = record.card_origins.clone();
+        let prev_contract = record.work_contract.clone();
+        let prev_status = record.status.clone();
+        let prev_updated = record.updated_at;
+        let prev_resolution = record.pending_card_resolution.clone();
+        if let Some(staged) = record.pending_card_resolution.take()
+            && let Some(origin) = staged.origin_message_id
+        {
+            record
+                .card_origins
+                .entry(card.card_id().to_owned())
+                .or_insert(origin);
+        }
+        record
+            .pending_cards
+            .retain(|existing| existing.card_id() != card.card_id());
+        record.pending_cards.push(card);
+        if let Some(contract) = previous_contract {
+            record.work_contract = Some(contract);
+        }
+        record.status = TurnState::WaitingForUser;
+        record.updated_at = now_ms();
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.pending_cards = prev_cards;
+                record.card_origins = prev_card_origins;
+                record.work_contract = prev_contract;
+                record.status = prev_status;
+                record.updated_at = prev_updated;
+                record.pending_card_resolution = prev_resolution;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Restore an interrupted staged card resolution back into `pending_cards`
+    /// (`WaitingForUser`) when auto-resume is inapplicable or unsafe.
+    pub fn restore_pending_card_resolution(
+        &self,
+        id: &str,
+    ) -> std::io::Result<Option<PendingCardResolution>> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        let Some(staged) = record.pending_card_resolution.clone() else {
+            return Ok(None);
+        };
+        let prev_cards = record.pending_cards.clone();
+        let prev_card_origins = record.card_origins.clone();
+        let prev_contract = record.work_contract.clone();
+        let prev_status = record.status.clone();
+        let prev_updated = record.updated_at;
+        record.pending_card_resolution = None;
+        if let Some(origin) = &staged.origin_message_id {
+            record
+                .card_origins
+                .entry(staged.card.card_id().to_owned())
+                .or_insert_with(|| origin.clone());
+        }
+        record
+            .pending_cards
+            .retain(|existing| existing.card_id() != staged.card.card_id());
+        record.pending_cards.push(staged.card.clone());
+        if let Some(contract) = &staged.previous_contract {
+            record.work_contract = Some(contract.clone());
+        }
+        record.status = TurnState::WaitingForUser;
+        record.updated_at = now_ms();
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.pending_cards = prev_cards;
+                record.card_origins = prev_card_origins;
+                record.work_contract = prev_contract;
+                record.status = prev_status;
+                record.updated_at = prev_updated;
+                record.pending_card_resolution = Some(staged);
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(Some(staged))
     }
 
     /// Insert or replace one durable session record.
@@ -1463,7 +1628,18 @@ impl Engine {
                 record.submission_revisions.clone(),
                 record.pending_router_followups.clone(),
                 record.submission_attributions.clone(),
+                record.pending_card_resolution.clone(),
             );
+            if prompt.source == MessageSource::CardResume
+                || (record.pending_cards.is_empty()
+                    && record.pending_card_resolution.is_some()
+                    && !matches!(
+                        prompt.source,
+                        MessageSource::SystemEvent { .. }
+                    ))
+            {
+                record.pending_card_resolution = None;
+            }
             if let Some(contract) = &config.work_contract {
                 if let Some(sub_id) = submission_id.as_deref() {
                     record
@@ -1541,6 +1717,7 @@ impl Engine {
                     record.submission_revisions,
                     record.pending_router_followups,
                     record.submission_attributions,
+                    record.pending_card_resolution,
                 ) = previous;
                 ticket.finish();
                 drop(inner);
@@ -1629,11 +1806,13 @@ impl Engine {
             signal: ticket.signal().clone(),
             pre_tool_hook: config.pre_tool_hook,
         };
+        let stream_tracker = Arc::new(Mutex::new(TurnStreamTracker::default()));
         let emitter = Arc::new(EngineEmitter {
             session: session_id.to_owned(),
             observer: Arc::clone(&self.observer),
             publisher: ticket.publisher(),
             trace: Some(Arc::clone(&cancel_trace)),
+            stream_tracker: Arc::clone(&stream_tracker),
         });
         let result = run_turn(request, stream, emitter).await;
         let stored = {
@@ -1677,7 +1856,15 @@ impl Engine {
                             "turn failed"
                         );
                     }
-                    if !final_text.is_empty() {
+                    let already_streamed = !final_text.is_empty() && {
+                        let tracker = stream_tracker
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        !tracker.last_llm_streamed.is_empty()
+                            && tracker.last_llm_streamed.trim()
+                                == final_text.trim()
+                    };
+                    if !final_text.is_empty() && !already_streamed {
                         self.observer.assistant_text(session_id, &final_text);
                     }
                     if result.outcome == LoopOutcome::Completed {
@@ -2459,11 +2646,18 @@ impl CancelTrace {
     }
 }
 
+#[derive(Default)]
+struct TurnStreamTracker {
+    last_llm_streamed: String,
+    segment_open: bool,
+}
+
 struct EngineEmitter {
     session: String,
     observer: Arc<dyn TurnObserver>,
     publisher: PublishToken,
     trace: Option<Arc<Mutex<CancelTrace>>>,
+    stream_tracker: Arc<Mutex<TurnStreamTracker>>,
 }
 
 impl AgentEmitter for EngineEmitter {
@@ -2472,6 +2666,7 @@ impl AgentEmitter for EngineEmitter {
         let observer = Arc::clone(&self.observer);
         let publisher = self.publisher.clone();
         let trace = self.trace.clone();
+        let stream_tracker = Arc::clone(&self.stream_tracker);
         Box::pin(async move {
             let trace_end = match &event {
                 AgentEvent::ToolExecutionEnd {
@@ -2511,39 +2706,65 @@ impl AgentEmitter for EngineEmitter {
             }
             publisher.publish(|| match event {
                 AgentEvent::MessageUpdate {
-                    assistant_message_event:
-                        AssistantMessageEvent::TextDelta { delta, .. },
+                    assistant_message_event,
                     ..
-                } => observer.text(&session, &delta),
-                AgentEvent::MessageUpdate {
-                    assistant_message_event:
-                        AssistantMessageEvent::ThinkingDelta { delta, .. },
-                    ..
-                } => observer.reasoning(&session, &delta),
-                AgentEvent::MessageUpdate {
-                    assistant_message_event:
-                        AssistantMessageEvent::Error { error, reason, .. },
-                    ..
-                } => {
-                    let text: String = error
-                        .content
-                        .iter()
-                        .filter_map(|content| match content {
-                            rpi_ai::types::Content::Text(text) => {
-                                Some(text.text.as_str())
+                } => match assistant_message_event {
+                    AssistantMessageEvent::Start { .. } => {
+                        let mut tracker = stream_tracker
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        tracker.last_llm_streamed.clear();
+                        tracker.segment_open = true;
+                    }
+                    AssistantMessageEvent::TextDelta { delta, .. } => {
+                        if !delta.is_empty() {
+                            let mut tracker = stream_tracker
+                                .lock()
+                                .unwrap_or_else(
+                                    std::sync::PoisonError::into_inner,
+                                );
+                            if !tracker.segment_open {
+                                tracker.last_llm_streamed.clear();
+                                tracker.segment_open = true;
                             }
-                            _ => None,
-                        })
-                        .collect();
-                    tracing::warn!(
-                        target: "flowy.prompt",
-                        stage = "EngineEmitter",
-                        session = %session,
-                        ?reason,
-                        error = %crate::loop_runner::log_preview(&text, 500),
-                        "assistant stream error"
-                    );
-                }
+                            tracker.last_llm_streamed.push_str(&delta);
+                        }
+                        observer.text(&session, &delta);
+                    }
+                    AssistantMessageEvent::ThinkingDelta { delta, .. } => {
+                        observer.reasoning(&session, &delta);
+                    }
+                    AssistantMessageEvent::Done { .. } => {
+                        let mut tracker = stream_tracker
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if !tracker.segment_open {
+                            tracker.last_llm_streamed.clear();
+                        }
+                        tracker.segment_open = false;
+                    }
+                    AssistantMessageEvent::Error { error, reason, .. } => {
+                        let text: String = error
+                            .content
+                            .iter()
+                            .filter_map(|content| match content {
+                                rpi_ai::types::Content::Text(text) => {
+                                    Some(text.text.as_str())
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        tracing::warn!(
+                            target: "flowy.prompt",
+                            stage = "EngineEmitter",
+                            session = %session,
+                            ?reason,
+                            error = %crate::loop_runner::log_preview(&text, 500),
+                            "assistant stream error"
+                        );
+                    }
+                    _ => {}
+                },
                 AgentEvent::ToolExecutionStart {
                     tool_call_id,
                     tool_name,
@@ -2572,6 +2793,10 @@ impl AgentEmitter for EngineEmitter {
                     result,
                     is_error,
                 } => {
+                    stream_tracker
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .segment_open = false;
                     let text = result
                         .content
                         .iter()

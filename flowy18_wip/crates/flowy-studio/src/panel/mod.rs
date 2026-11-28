@@ -211,6 +211,8 @@ pub struct StudioPanel {
         std::collections::HashMap<(String, String), Vec<String>>,
     /// `(session_id, card_id)` keys currently resolving via `CardAction::ResolveCard`.
     pub(crate) resolving_cards: std::collections::HashSet<(String, String)>,
+    /// Card ID focused from a status pill, board, or background-task click.
+    pub(crate) pending_card_focus: Option<String>,
     _composer_sub: gpui::Subscription,
     _feed_sub: gpui::Subscription,
     _reveal_sub: gpui::Subscription,
@@ -611,6 +613,7 @@ impl StudioPanel {
             overriding_reports: std::collections::HashSet::new(),
             pending_card_selected: std::collections::HashMap::new(),
             resolving_cards: std::collections::HashSet::new(),
+            pending_card_focus: None,
             _composer_sub: composer_sub,
             _feed_sub: feed_sub,
             _reveal_sub: reveal_sub,

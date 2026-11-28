@@ -122,6 +122,7 @@ struct RecordedRequest {
 enum MockReply {
     Text(String),
     ToolCalls(Vec<(String, String, Value)>),
+    TextThenToolCalls(String, Vec<(String, String, Value)>),
     Error(String),
 }
 
@@ -244,6 +245,13 @@ impl RouterMockServer {
                                 MockReply::ToolCalls(calls) => {
                                     let _ = write_sse_tool_calls(
                                         &mut socket,
+                                        &calls,
+                                    );
+                                }
+                                MockReply::TextThenToolCalls(text, calls) => {
+                                    let _ = write_sse_text_then_tool_calls(
+                                        &mut socket,
+                                        &text,
                                         &calls,
                                     );
                                 }
@@ -415,6 +423,66 @@ fn write_sse_tool_calls(
     write!(
         socket,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
+    )?;
+    socket.flush()
+}
+
+fn write_sse_text_then_tool_calls(
+    socket: &mut TcpStream,
+    text: &str,
+    calls: &[(String, String, Value)],
+) -> std::io::Result<()> {
+    let text_chunk = json!({
+        "id": "r-mix-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "router-test-model",
+        "choices": [{
+            "index": 0,
+            "delta": { "role": "assistant", "content": text },
+            "finish_reason": null
+        }]
+    });
+    let tool_deltas: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(idx, (id, name, args))| {
+            json!({
+                "index": idx,
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": serde_json::to_string(args).unwrap()
+                }
+            })
+        })
+        .collect();
+    let tool_chunk = json!({
+        "id": "r-mix-2",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "router-test-model",
+        "choices": [{
+            "index": 0,
+            "delta": { "tool_calls": tool_deltas },
+            "finish_reason": null
+        }]
+    });
+    let finish = json!({
+        "id": "r-mix-3",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "router-test-model",
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "tool_calls"
+        }]
+    });
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {text_chunk}\n\ndata: {tool_chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
     )?;
     socket.flush()
 }
@@ -6011,7 +6079,7 @@ fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_ke
         agent_id: Some(router_id.clone()),
         cwd: None,
         todos: None,
-        submission_id: Some(q1_msg_id.clone()),
+        submission_id: Some(q1_msg_id),
         session_origin: SessionOrigin::Home,
         output_root: None,
         artifact_delivery_available: false,
@@ -6030,7 +6098,9 @@ fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_ke
     ));
     let replay_val = match replay_res {
         flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
-        other => panic!("expected dedup success, got {other:?}"),
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected dedup success, got {other:?}")
+        }
     };
     assert_eq!(replay_val["deduplicated"].as_bool(), Some(true));
     assert_eq!(replay_val["work_id"].as_str(), Some(wid_a.as_str()));
@@ -6072,7 +6142,7 @@ fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_ke
         agent_id: Some(router_id.clone()),
         cwd: None,
         todos: None,
-        submission_id: Some(q_noreq_sub.clone()),
+        submission_id: Some(q_noreq_sub),
         session_origin: SessionOrigin::Home,
         output_root: None,
         artifact_delivery_available: false,
@@ -6095,11 +6165,15 @@ fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_ke
     ));
     let v1 = match first_no_req {
         flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
-        other => panic!("first no-req failed: {other:?}"),
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("first no-req failed: {other:?}")
+        }
     };
     let v2 = match second_no_req {
         flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
-        other => panic!("second no-req failed: {other:?}"),
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("second no-req failed: {other:?}")
+        }
     };
     assert_eq!(v1["deduplicated"].as_bool(), Some(false));
     assert_eq!(v2["deduplicated"].as_bool(), Some(true));
@@ -6199,5 +6273,396 @@ fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_ke
             })
         },
         "worker dispatched after CardResume retains original Q5 origin_message_id",
+    );
+}
+
+#[test]
+fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_resume()
+ {
+    let root = temp_dir("stage2-card-resume");
+    let gate = PromptGate::new();
+    let dispatched_after_ask = Arc::new(AtomicUsize::new(0));
+    let worker_execs = Arc::new(AtomicUsize::new(0));
+    let worker_execs_c = Arc::clone(&worker_execs);
+    let ask_opening =
+        "我先确认一下报告的侧重，然后再派 Worker 去抓取当日行情数据。";
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                if req.last_user == "帮我写一份今日A股报告"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::TextThenToolCalls(
+                        ask_opening.to_owned(),
+                        vec![
+                            (
+                                "c-ask-2".into(),
+                                "ask_user_choice".into(),
+                                json!({
+                                    "prompt": "请选择报告侧重",
+                                    "impact_boundary": "仅按所选方向生成",
+                                    "allow_multi": false,
+                                    "options": [
+                                        {"object_id": "focus-idx", "label": "大盘指数与资金"},
+                                        {"object_id": "focus-sec", "label": "板块轮动"}
+                                    ]
+                                }),
+                            ),
+                            (
+                                "c-disp-blocked".into(),
+                                "dispatch_work".into(),
+                                json!({
+                                    "brief": "挂起时同一批禁止派发",
+                                    "mode": "read_only"
+                                }),
+                            ),
+                        ],
+                    );
+                }
+                if req.last_user.contains("[CardChoiceConfirmed]")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-after-card-ok".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "抓取当日行情并生成A股报告",
+                            "request_id": "req-stage2-ashare",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                if req.last_user == "真实工具报错测试"
+                    && req.last_tool_result.is_none()
+                {
+                    // Invalid args -> PreToolDecision::Deny -> genuine tool error
+                    return MockReply::ToolCalls(vec![(
+                        "c-bad-ask".into(),
+                        "ask_user_choice".into(),
+                        json!({
+                            "prompt": "",
+                            "options": []
+                        }),
+                    )]);
+                }
+                if req.last_user == "同文独立回复测试-1"
+                    || req.last_user == "同文独立回复测试-2"
+                {
+                    return MockReply::Text("好的，没问题".into());
+                }
+                return MockReply::Text("ok".into());
+            }
+            worker_execs_c.fetch_add(1, Ordering::SeqCst);
+            MockReply::Text("worker-ashare-done".into())
+        }),
+    );
+
+    // Part A: Same-turn text + [ask_user_choice, dispatch_work] suspends:
+    // - 0 child works dispatched in the suspended batch
+    // - 0 red ToolResult(is_error: true) for USER_CHOICE_REQUIRED in live or rebuild
+    // - streamed opening assistant text emitted strictly ONCE (not duplicated!)
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router_id, 20201, "帮我写一份今日A股报告")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            !handle.root_pending_cards(&router_id).is_empty()
+                && !handle.session_status(&router_id).is_busy()
+        },
+        "A-share clarification card parked cleanly",
+    );
+    assert_eq!(dispatched_after_ask.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        handle.child_works(&router_id).len(),
+        0,
+        "suspended ask_user_choice batch must launch zero downstream dispatches"
+    );
+    let live_lines = handle.session_lines(&router_id);
+    let red_ctrl_errors = live_lines
+        .iter()
+        .filter(|l| {
+            matches!(
+                l,
+                ChatLine::ToolResult { text, is_error: true }
+                    if text.contains("USER_CHOICE_REQUIRED")
+                        || text.contains("TOOL_APPROVAL_REQUIRED")
+            )
+        })
+        .count();
+    assert_eq!(
+        red_ctrl_errors, 0,
+        "suspension control signal must not render as red error in main feed: {live_lines:?}"
+    );
+    let opening_count = live_lines
+        .iter()
+        .filter(|l| matches!(l, ChatLine::Assistant { text } if text == ask_opening))
+        .count();
+    assert_eq!(
+        opening_count, 1,
+        "streamed assistant message before card suspend must not duplicate: {live_lines:?}"
+    );
+
+    // Part B: Double-click guard + crash between card removal & resume submit.
+    let card_id = handle.root_pending_cards(&router_id)[0]
+        .card
+        .card_id()
+        .to_owned();
+    // Inject crash before resume submit (after card removal / resolution checkpoint).
+    handle.set_before_card_resume_submit_hook(Some(Arc::new(|_s, _c| {
+        Err("INJECTED_CRASH_BEFORE_CARD_RESUME")
+    })));
+    let crashed_res = handle.apply_card_action(CardAction::ResolveCard {
+        session_id: router_id.clone(),
+        card_id: card_id.clone(),
+        selection: CardSelection::Disambiguate {
+            object_ids: vec!["focus-idx".into()],
+        },
+    });
+    assert_eq!(crashed_res, Err("INJECTED_CRASH_BEFORE_CARD_RESUME"));
+    // Second rapid click while removed/pending must NOT resume twice.
+    let dup_click = handle.apply_card_action(CardAction::ResolveCard {
+        session_id: router_id.clone(),
+        card_id,
+        selection: CardSelection::Disambiguate {
+            object_ids: vec!["focus-sec".into()],
+        },
+    });
+    assert!(dup_click.is_err(), "duplicate click must be rejected");
+    handle.set_before_card_resume_submit_hook(None);
+    drop(handle);
+
+    // First reopen WITHOUT key/turns enabled -> clickable card MUST be preserved!
+    let offline_reopened =
+        AgentHandle::with_config(root.to_path_buf(), LlmConfig::default());
+    assert_eq!(
+        offline_reopened.root_pending_cards(&router_id).len(),
+        1,
+        "crash before resume commit must restore clickable card when turns are unavailable"
+    );
+    drop(offline_reopened);
+
+    // Simulate second crash with same selection, then reopen WITH server enabled ->
+    // original selection recovers and runs Worker cleanly ONCE!
+    let live_reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    live_reopened.set_autonomous_drain(true);
+    let card_id2 = live_reopened.root_pending_cards(&router_id)[0]
+        .card
+        .card_id()
+        .to_owned();
+    live_reopened.set_before_card_resume_submit_hook(Some(Arc::new(
+        |_s, _c| Err("INJECTED_CRASH_BEFORE_CARD_RESUME"),
+    )));
+    let _ = live_reopened.apply_card_action(CardAction::ResolveCard {
+        session_id: router_id.clone(),
+        card_id: card_id2,
+        selection: CardSelection::Disambiguate {
+            object_ids: vec!["focus-idx".into()],
+        },
+    });
+    drop(live_reopened);
+
+    let recovered =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    recovered.set_autonomous_drain(true);
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            !recovered.child_works(&router_id).is_empty()
+                && worker_execs.load(Ordering::SeqCst) == 1
+                && !recovered.has_busy_session()
+        },
+        "saved disambiguation choice auto-resumes and finishes Worker once after crash",
+    );
+    assert_eq!(
+        worker_execs.load(Ordering::SeqCst),
+        1,
+        "recovered card selection must execute Worker strictly once"
+    );
+
+    // Cold UI index removal check: control signal must stay folded (`is_error == false`)
+    // and opening assistant bubble must still appear once after history rebuild.
+    drop(recovered);
+    let _ = std::fs::remove_file(root.join("ui").join("index.json"));
+    let recovered =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    let rebuilt_lines = recovered.session_lines(&router_id);
+    assert_eq!(
+        rebuilt_lines
+            .iter()
+            .filter(|l| matches!(l, ChatLine::Assistant { text } if text == ask_opening))
+            .count(),
+        1
+    );
+    assert_eq!(
+        rebuilt_lines
+            .iter()
+            .filter(|l| matches!(l, ChatLine::ToolResult { text, is_error: true } if text.contains("USER_CHOICE_REQUIRED")))
+            .count(),
+        0
+    );
+
+    // Part C: Genuine tool error (`INVALID_ARGS`) MUST still surface as `is_error: true`,
+    // and two independent turns returning identical text must BOTH keep their bubbles!
+    recovered
+        .submit_router_message(&router_id, 20202, "真实工具报错测试")
+        .unwrap();
+    wait_idle(&recovered, &router_id, "real tool error settled");
+    let after_err_lines = recovered.session_lines(&router_id);
+    assert!(
+        after_err_lines.iter().any(|l| matches!(
+            l,
+            ChatLine::ToolResult { text, is_error: true }
+                if text.contains("INVALID_ARGS")
+        )),
+        "real tool errors must remain visible: {after_err_lines:?}"
+    );
+
+    recovered
+        .submit_router_message(&router_id, 20203, "同文独立回复测试-1")
+        .unwrap();
+    wait_idle(&recovered, &router_id, "independent same-text 1");
+    recovered
+        .submit_router_message(&router_id, 20204, "同文独立回复测试-2")
+        .unwrap();
+    wait_idle(&recovered, &router_id, "independent same-text 2");
+    let final_lines = recovered.session_lines(&router_id);
+    let same_text_bubbles = final_lines
+        .iter()
+        .filter(|l| matches!(l, ChatLine::Assistant { text } if text == "好的，没问题"))
+        .count();
+    assert_eq!(
+        same_text_bubbles, 2,
+        "two independent identical assistant messages must both be kept: {final_lines:?}"
+    );
+}
+
+#[test]
+fn stage2_tool_approval_crash_preserves_card_and_revalidates_auth() {
+    let root = temp_dir("stage2-tool-approval-crash");
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("history.json"),
+        serde_json::json!({
+            "active": "r-auth",
+            "sessions": [
+                {
+                    "id": "r-auth",
+                    "title": "Auth Router",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "messages": [{
+                        "id": "u-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "执行扩展工具"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-auth",
+                    "title": "Auth Worker",
+                    "titled": true,
+                    "updated_at": 110,
+                    "role": "worker",
+                    "root_session_id": "r-auth",
+                    "status": {"kind": "waiting_for_user"},
+                    "pending_cards": [{
+                        "kind": "tool_approval",
+                        "card_id": "card-tool-1",
+                        "created_at_ms": 110,
+                        "tool_name": "custom_ext_write",
+                        "target_summary": "remote endpoint",
+                        "args_hash": "hash-ext-1",
+                        "risk_reason": "mutating extension call",
+                        "command_preview": "custom_ext_write()"
+                    }],
+                    "messages": [{
+                        "id": "u-w1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "run extension"}],
+                        "source": {"kind": "user"}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let prompts_c = Arc::clone(&prompts);
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            prompts_c.lock().unwrap().push(req.last_user.clone());
+            MockReply::Text("revalidated".into())
+        }),
+    );
+
+    let h1 = AgentHandle::with_config(root.to_path_buf(), server.config());
+    h1.set_before_card_resume_submit_hook(Some(Arc::new(|_, _| {
+        Err("INJECTED_CRASH_BEFORE_TOOL_RESUME")
+    })));
+    let crash = h1.apply_card_action(CardAction::ResolveCard {
+        session_id: "w-auth".into(),
+        card_id: "card-tool-1".into(),
+        selection: CardSelection::ApproveTool {
+            args_hash: "hash-ext-1".into(),
+        },
+    });
+    assert_eq!(crash, Err("INJECTED_CRASH_BEFORE_TOOL_RESUME"));
+    drop(h1);
+
+    // Offline reopen restores clickable ToolApproval card rather than losing or auto-running it.
+    let offline =
+        AgentHandle::with_config(root.to_path_buf(), LlmConfig::default());
+    assert_eq!(offline.root_pending_cards("r-auth").len(), 1);
+    drop(offline);
+
+    // Simulate second crash with online config, then reopen WITH server enabled:
+    // ToolApproval MUST NOT auto-execute without re-checking auth; it restores the card
+    // and upon click enforces missing provider approval binding (`[ApprovalInvalidated]`).
+    let h2 = AgentHandle::with_config(root.to_path_buf(), server.config());
+    h2.set_before_card_resume_submit_hook(Some(Arc::new(|_, _| {
+        Err("INJECTED_CRASH_BEFORE_TOOL_RESUME")
+    })));
+    let _ = h2.apply_card_action(CardAction::ResolveCard {
+        session_id: "w-auth".into(),
+        card_id: "card-tool-1".into(),
+        selection: CardSelection::ApproveTool {
+            args_hash: "hash-ext-1".into(),
+        },
+    });
+    drop(h2);
+
+    let online = AgentHandle::with_config(root.to_path_buf(), server.config());
+    assert_eq!(online.root_pending_cards("r-auth").len(), 1);
+    assert!(
+        prompts.lock().unwrap().is_empty(),
+        "ToolApproval must never auto-resume bypassing auth check after crash"
+    );
+    online
+        .apply_card_action(CardAction::ResolveCard {
+            session_id: "w-auth".into(),
+            card_id: "card-tool-1".into(),
+            selection: CardSelection::ApproveTool {
+                args_hash: "hash-ext-1".into(),
+            },
+        })
+        .unwrap();
+    wait_idle(&online, "w-auth", "tool approval revalidation finished");
+    let seen = prompts.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|p| p.contains("[ApprovalInvalidated]")
+            && p.contains("provider approval missing or runtime restarted")),
+        "post-restart provider approval must fail-closed through original auth check: {seen:?}"
     );
 }

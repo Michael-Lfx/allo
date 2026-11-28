@@ -1433,10 +1433,7 @@ impl Harness {
                 Some(SubmissionOutcome::Partial { missing }) => missing.clone(),
                 _ => Vec::new(),
             };
-            let state = if !rec.pending_cards.is_empty()
-                || live_status == TurnStatus::WaitingForUser
-                || rec.status == TurnState::WaitingForUser
-            {
+            let state = if !rec.pending_cards.is_empty() {
                 "awaiting_approval"
             } else if matches!(live_status, TurnStatus::Stopping)
                 || rec.status == TurnState::Stopping

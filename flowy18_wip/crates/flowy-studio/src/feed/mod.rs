@@ -21,6 +21,8 @@ mod settlement;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use bubbles::tool_result_display_label;
 pub use indicator::{WorkingIndicator, WorkingIndicatorEvent};
 #[cfg(test)]
 use settlement::collect_latest_deliverables;

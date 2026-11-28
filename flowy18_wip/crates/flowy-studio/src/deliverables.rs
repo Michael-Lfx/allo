@@ -109,7 +109,7 @@ pub fn short_parent_path(path: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectedWork {
     Session { id: String, title: String },
-    Receipt(flowy_agent::AcceptedMessage),
+    Receipt(Box<flowy_agent::AcceptedMessage>),
 }
 
 impl StudioPanel {
@@ -521,6 +521,22 @@ impl StudioPanel {
         }
     }
 
+    pub(crate) const fn session_badge_spec_key(
+        is_running: bool,
+        has_pending_cards: bool,
+        needs_attention: bool,
+    ) -> (&'static str, &'static str) {
+        if is_running {
+            ("running", "chat.bg_task_running")
+        } else if has_pending_cards {
+            ("awaiting_approval", "board.state_needs_approval")
+        } else if needs_attention {
+            ("error", "chat.status_error")
+        } else {
+            ("passed", "verify.card.passed")
+        }
+    }
+
     fn inspect_session_view(
         &self,
         id: &str,
@@ -530,6 +546,7 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let is_running = self.agent.busy_session_ids().iter().any(|s| s == id);
+        let has_pending_cards = self.agent.session_has_pending_cards(id);
         let needs_attention = self.agent.session_needs_attention(id);
         let lines = self.agent.session_lines(id);
         let work_progress = self
@@ -539,33 +556,43 @@ impl StudioPanel {
             .find(|group| group.session_id == id)
             .and_then(|group| group.session_contract.as_ref());
         let open_id = id.to_owned();
+        let locate_id = id.to_owned();
         let stop_id = id.to_owned();
 
-        let status_badge = if is_running {
-            status_pill(
+        let (badge_kind, badge_key) = Self::session_badge_spec_key(
+            is_running,
+            has_pending_cards,
+            needs_attention,
+        );
+        let status_badge = match badge_kind {
+            "running" => status_pill(
                 self.theme.status_active_bg(),
                 self.theme.status_active(),
-                self.t("chat.bg_task_running"),
+                self.t(badge_key),
                 Some(crate::motion::live_dot(
                     "inspector-running-dot",
                     self.theme.status_active(),
                     self.theme.motion_policy(),
                 )),
-            )
-        } else if needs_attention {
-            status_pill(
+            ),
+            "awaiting_approval" => status_pill(
                 self.theme.status_attention_bg(),
                 self.theme.status_attention(),
-                self.t("dock.attention_badge"),
+                self.t(badge_key),
                 None,
-            )
-        } else {
-            status_pill(
+            ),
+            "error" => status_pill(
+                self.theme.danger_bg(),
+                self.theme.danger(),
+                self.t(badge_key),
+                None,
+            ),
+            _ => status_pill(
                 self.theme.status_verified_bg(),
                 self.theme.status_verified(),
-                self.t("verify.card.passed"),
+                self.t(badge_key),
                 None,
-            )
+            ),
         };
 
         let steps_col =
@@ -612,13 +639,48 @@ impl StudioPanel {
                     .when_some(work_progress, |card, progress| {
                         card.child(self.contract_progress_checklist(progress))
                     })
-                    .when(show_open_session || is_running, |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(self.theme.space(8.))
-                                .when(show_open_session, |row| {
+                    .when(
+                        show_open_session || is_running || has_pending_cards,
+                        |card| {
+                            card.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(self.theme.space(8.))
+                                    .when(
+                                        has_pending_cards && !is_running,
+                                        |row| {
+                                            row.child(
+                                                theme::Button::new(
+                                                    "work-inspector-locate-card",
+                                                    self.t("drawer.locate_card"),
+                                                )
+                                                .variant(
+                                                    theme::ControlVariant::Primary,
+                                                )
+                                                .size(theme::ControlSize::Small)
+                                                .render(
+                                                    &self.theme,
+                                                    cx.listener(
+                                                        move |panel, _, _, cx| {
+                                                            let root_id = panel
+                                                                .agent
+                                                                .root_session_id(
+                                                                    &locate_id,
+                                                                );
+                                                            panel
+                                                                .focus_pending_card(
+                                                                    &root_id,
+                                                                    None,
+                                                                    cx,
+                                                                );
+                                                        },
+                                                    ),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    .when(show_open_session, |row| {
                                     row.child(
                                         theme::Button::new(
                                             "work-inspector-open",

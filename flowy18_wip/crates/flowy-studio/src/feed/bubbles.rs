@@ -555,11 +555,7 @@ impl ChatFeed {
                 .tool_output_block(index, text, false, "chat-tool-legacy", cx)
                 .into_any_element(),
             ChatLine::ToolResult { text, is_error } => {
-                let label = if text.starts_with("chat.publish.") {
-                    self.t(text)
-                } else {
-                    text.clone()
-                };
+                let label = tool_result_display_label(text, &|k| self.t(k));
                 self.tool_output_block(
                     index,
                     &label,
@@ -642,5 +638,17 @@ impl ChatFeed {
                 cx,
             ),
         }
+    }
+}
+
+pub fn tool_result_display_label(
+    text: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("chat.") || trimmed.starts_with("notice.") {
+        t(trimmed)
+    } else {
+        text.to_owned()
     }
 }

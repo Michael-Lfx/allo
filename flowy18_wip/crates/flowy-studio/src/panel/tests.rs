@@ -3353,3 +3353,199 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-stage2-cards-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("history.json"),
+        serde_json::json!({
+            "active": "r1",
+            "sessions": [
+                {
+                    "id": "r1",
+                    "title": "天气与新闻主对话",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "messages": [
+                        {
+                            "id": "u1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "查今天新闻"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                },
+                {
+                    "id": "w-fail",
+                    "title": "新闻抓取失败任务",
+                    "titled": true,
+                    "updated_at": 110,
+                    "role": "worker",
+                    "root_session_id": "r1",
+                    "status": {"kind": "error", "message": "chat.status_error"},
+                    "submission_outcomes": {
+                        "submission-1": {"kind": "failed", "message": "chat.status_error"}
+                    },
+                    "messages": [
+                        {
+                            "id": "submission-1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "抓取今日新闻"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                },
+                {
+                    "id": "r2",
+                    "title": "A股今日报告",
+                    "titled": true,
+                    "updated_at": 200,
+                    "role": "router",
+                    "status": {"kind": "waiting_for_user"},
+                    "pending_cards": [
+                        {
+                            "kind": "disambiguation",
+                            "card_id": "card-ashare-1",
+                            "created_at_ms": 200,
+                            "prompt": "请选择关注市场板块",
+                            "impact_boundary": "仅影响本次 A 股简报口径",
+                            "options": [
+                                {
+                                    "object_id": "opt-hs300",
+                                    "label": "沪深300",
+                                    "kind": "record",
+                                    "extension": "md",
+                                    "anchor_summary": "大盘蓝筹口径"
+                                }
+                            ],
+                            "allow_multi": false
+                        }
+                    ],
+                    "messages": [
+                        {
+                            "id": "u2",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "帮我写今日A股报告"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    base_url: String::new(),
+                    model: String::new(),
+                    provider: String::new(),
+                    ..LlmConfig::default()
+                },
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(cx, |panel, cx| {
+        assert!(
+            !panel.agent.list_sessions().is_empty(),
+            "seeded sessions must load without quarantine: {:?}",
+            panel.agent.list_sessions()
+        );
+        panel.open_session("r1", cx);
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some("r1"));
+        panel.refresh_popover_works();
+        let snap = &panel.popover_works;
+        assert!(
+            snap.current_works
+                .iter()
+                .any(|w| w.work_id == "w-fail" && w.state == "failed"),
+            "failed worker in active router must appear in current_works: snap={snap:?}, role={:?}, child_works={:?}",
+            panel.agent.session_role("r1"),
+            panel.agent.child_works("r1")
+        );
+        let r2_waiting = snap.other_works.iter().find(|(_, w)| {
+            w.root_session_id == "r2" && w.state == "awaiting_approval"
+        });
+        assert!(
+            r2_waiting.is_some(),
+            "Router's own pending confirmation card in another conversation must surface in background popover: {snap:?}"
+        );
+        // Verify failed session/work badges use localized error labels rather than "待确认".
+        assert_eq!(
+            StudioPanel::session_badge_spec_key(false, false, true),
+            ("error", "chat.status_error")
+        );
+        assert_eq!(
+            StudioPanel::session_badge_spec_key(false, true, true),
+            ("awaiting_approval", "board.state_needs_approval")
+        );
+        assert_eq!(
+            crate::router_works::work_state_badge_key("failed"),
+            "chat.status_error"
+        );
+        assert_eq!(
+            crate::router_works::work_state_badge_key("awaiting_approval"),
+            "board.state_needs_approval"
+        );
+        let err_label = panel.t("chat.status_error");
+        let wait_label = panel.t("chat.status_waiting_for_user");
+        assert_eq!(
+            StudioPanel::localize_step_text_with("chat.status_error", &|k| {
+                panel.t(k)
+            }),
+            err_label
+        );
+        assert_eq!(
+            crate::feed::tool_result_display_label(
+                "chat.status_waiting_for_user",
+                &|k| panel.t(k),
+            ),
+            wait_label
+        );
+        let work = r2_waiting.unwrap().1.clone();
+        panel.open_child_work_in_parent(
+            &work.root_session_id,
+            &work.work_id,
+            work.title.clone(),
+            cx,
+        );
+        assert_eq!(panel.agent.active_session_id().as_deref(), Some("r2"));
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert!(
+            !panel.right_drawer_open,
+            "focusing a waiting confirmation card must not open/leave right drawer blocking the chat card"
+        );
+        assert_eq!(
+            panel.pending_card_focus.as_deref(),
+            Some("card-ashare-1"),
+            "clicking waiting confirmation task must highlight its card"
+        );
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

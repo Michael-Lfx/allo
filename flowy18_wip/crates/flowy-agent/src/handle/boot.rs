@@ -83,6 +83,7 @@ impl AgentHandle {
         if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
             self.inner.kick_autonomous_drain();
         }
+        self.inner.schedule_pending_card_resolutions();
         self.inner.schedule_pending_router_followups();
         tracing::debug!(
             target: "flowy.boot",
@@ -352,6 +353,22 @@ impl AgentHandle {
                 "artifact store unavailable"
             );
             state.report_storage_error();
+        }
+        for rec in engine.sessions() {
+            if let Some(staged) = rec.pending_card_resolution {
+                let can_auto_resume = config.can_run_turns()
+                    && config.uses_live()
+                    && matches!(
+                        staged.card,
+                        flowy_agent_core::PendingCard::Disambiguation { .. }
+                    )
+                    && !staged.selected_object_ids.is_empty();
+                if !can_auto_resume
+                    && engine.restore_pending_card_resolution(&rec.id).is_err()
+                {
+                    state.report_storage_error();
+                }
+            }
         }
         import_engine_sessions(&engine, &state, &deleted_sessions);
         // A crash leaves the old status in the file; persist the repaired view.

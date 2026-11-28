@@ -266,9 +266,12 @@ impl TurnObserver for UiObserver {
                     })
             })
             .unwrap_or_else(|| self.state.root.join("sessions").join("cwd"));
+        let effective_is_error =
+            is_error && !is_suspension_control_signal(text);
         let display_text = tool_result_display_text(name, text);
         let verification_line =
-            (matches!(name, "verify_deck" | "verify_artifact") && !is_error)
+            (matches!(name, "verify_deck" | "verify_artifact")
+                && !effective_is_error)
                 .then(|| {
                     let gate = crate::delivery::DeliveryStore::new(
                         self.state.root.join("delivery"),
@@ -277,8 +280,11 @@ impl TurnObserver for UiObserver {
                 })
                 .flatten();
         if let Some(live) = lock(&self.state.live).get_mut(session) {
-            live.projection
-                .finish_tool_call(call_id, &display_text, is_error);
+            live.projection.finish_tool_call(
+                call_id,
+                &display_text,
+                effective_is_error,
+            );
             if let Some(card) = verification_line {
                 if let (
                     Some(rid),
@@ -303,7 +309,7 @@ impl TurnObserver for UiObserver {
             // file untouched, so only settled calls get a change row.
             let change =
                 take_file_change(&self.state.tool_args, session, call_id, &cwd);
-            if !is_error && let Some(change) = change {
+            if !effective_is_error && let Some(change) = change {
                 live.projection.push_file_change(
                     change.path,
                     change.kind,
@@ -1766,7 +1772,8 @@ pub(super) fn project_messages_with_index(
                             .filter_map(ContentBlock::as_text)
                             .collect::<Vec<_>>()
                             .join("\n");
-                        let errored = is_error.unwrap_or(false);
+                        let errored = is_error.unwrap_or(false)
+                            && !is_suspension_control_signal(&text);
                         lines.push(ChatLine::ToolResult {
                             text: tool_result_display_text(
                                 tool_name.unwrap_or_default(),
@@ -1840,7 +1847,8 @@ pub(super) fn project_messages_with_index(
                                 MessageSource::Tool { tool } => tool.as_str(),
                                 _ => "",
                             };
-                            let errored = is_error.unwrap_or(false);
+                            let errored = is_error.unwrap_or(false)
+                                && !is_suspension_control_signal(&text);
                             lines.push(ChatLine::ToolResult {
                                 text: tool_result_display_text(
                                     tool_name, &text,
@@ -1881,7 +1889,16 @@ pub(super) fn project_messages_with_index(
     }
 }
 
+pub(super) fn is_suspension_control_signal(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("USER_CHOICE_REQUIRED:")
+        || trimmed.starts_with("TOOL_APPROVAL_REQUIRED:")
+}
+
 pub(super) fn tool_result_display_text(tool_name: &str, text: &str) -> String {
+    if is_suspension_control_signal(text) {
+        return "chat.status_waiting_for_user".to_owned();
+    }
     if tool_name == "publish_file"
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
         && let Some(key) = value.get("ui_key").and_then(|value| value.as_str())

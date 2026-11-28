@@ -414,8 +414,7 @@ impl Harness {
             .clone_from(&turn_dispatch_receipt_id);
         let mut turn_attribution = pending_claim
             .as_ref()
-            .map(|claim| claim.attribution.clone())
-            .unwrap_or_default();
+            .map_or_default(|claim| claim.attribution.clone());
         if turn_attribution.origin_message_id.is_none() {
             turn_attribution.origin_message_id = resumed
                 .as_ref()

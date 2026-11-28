@@ -939,6 +939,7 @@ async fn cancelled_stream_cannot_publish_into_a_replacement_run() {
         observer: recorder.clone(),
         publisher: old.ticket.publisher(),
         trace: None,
+        stream_tracker: Arc::default(),
     };
     let message = Arc::new(AssistantMessage::empty(
         Api::OpenaiCompletions,

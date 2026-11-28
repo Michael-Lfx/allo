@@ -435,6 +435,35 @@ impl StudioPanel {
         );
     }
 
+    /// Navigates to the parent conversation hosting a pending decision card,
+    /// closes any obscuring right drawer or popovers, and highlights the card.
+    pub(crate) fn focus_pending_card(
+        &mut self,
+        root_session_id: &str,
+        card_id: Option<&str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        self.board_inspector.close_drawer();
+        self.clear_right_sheet();
+        if self.agent.active_session_id().as_deref() != Some(root_session_id) {
+            self.open_session(root_session_id, cx);
+        }
+        if self.agent.has_messages()
+            || !self.agent.root_pending_cards(root_session_id).is_empty()
+        {
+            self.surface = StudioSurface::Chat;
+        }
+        self.pending_card_focus = card_id.map(str::to_owned).or_else(|| {
+            self.agent
+                .root_pending_cards(root_session_id)
+                .first()
+                .map(|item| item.card.card_id().to_owned())
+        });
+        self.refresh_popover_works();
+        cx.notify();
+    }
+
     /// Opens the parent Router conversation (if not already focused) and opens
     /// the right-hand inspector sheet pinned to child `worker_id` (Q2).
     pub(crate) fn open_child_work_in_parent(
@@ -444,6 +473,13 @@ impl StudioPanel {
         title: String,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.agent.session_has_pending_cards(worker_id)
+            || (worker_id == root_session_id
+                && self.agent.session_has_pending_cards(root_session_id))
+        {
+            self.focus_pending_card(root_session_id, None, cx);
+            return;
+        }
         if self.agent.active_session_id().as_deref() != Some(root_session_id)
             || self.surface != StudioSurface::Chat
         {

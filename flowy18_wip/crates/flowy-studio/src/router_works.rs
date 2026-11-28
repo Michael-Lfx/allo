@@ -68,6 +68,17 @@ fn is_work_cancellable(state: &str) -> bool {
     )
 }
 
+pub fn work_state_badge_key(state: &str) -> &'static str {
+    match state {
+        "awaiting_approval" => "board.state_needs_approval",
+        "failed" | "partial" => "chat.status_error",
+        "queued" => "chat.bg_work_queued",
+        "stopping" => "chat.status_stopping",
+        "delivered" | "completed" => "verify.card.passed",
+        _ => "chat.bg_task_running",
+    }
+}
+
 fn work_priority_rank(state: &str) -> u8 {
     match state {
         "awaiting_approval" => 0,
@@ -117,6 +128,20 @@ impl StudioPanel {
                     current_works.push(work);
                 }
             }
+            if !current_works.iter().any(|w| w.state == "awaiting_approval")
+                && let Some(self_card) = self.router_self_waiting_summary(
+                    router_id,
+                    titles
+                        .get(router_id)
+                        .copied()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    0,
+                )
+                && seen_work_ids.insert(self_card.work_id.clone())
+            {
+                current_works.push(self_card);
+            }
             current_works.sort_by_key(|w| {
                 (
                     work_priority_rank(&w.state),
@@ -137,13 +162,27 @@ impl StudioPanel {
             } else {
                 crate::ports::redact_trace_text(&s.title)
             };
+            let mut has_child_waiting = false;
             for work in self.agent.child_works(&s.id) {
+                if work.state == "awaiting_approval" {
+                    has_child_waiting = true;
+                }
                 if (is_work_in_flight(&work.state)
                     || is_work_attention(&work.state))
                     && seen_work_ids.insert(work.work_id.clone())
                 {
                     other_works.push((parent_title.clone(), work));
                 }
+            }
+            if !has_child_waiting
+                && let Some(self_card) = self.router_self_waiting_summary(
+                    &s.id,
+                    parent_title.clone(),
+                    s.updated_at,
+                )
+                && seen_work_ids.insert(self_card.work_id.clone())
+            {
+                other_works.push((parent_title, self_card));
             }
         }
         other_works.sort_by_key(|(_, w)| {
@@ -197,6 +236,65 @@ impl StudioPanel {
             legacy_running_sessions,
             legacy_receipts,
         }
+    }
+
+    fn router_self_waiting_summary(
+        &self,
+        router_id: &str,
+        title: String,
+        updated_at: u64,
+    ) -> Option<ChildWorkSummary> {
+        let own_cards: Vec<flowy_agent::PendingCard> = self
+            .agent
+            .root_pending_cards(router_id)
+            .into_iter()
+            .filter(|routed| routed.owner_role == SessionRole::Router)
+            .map(|routed| routed.card)
+            .collect();
+        if own_cards.is_empty() {
+            return None;
+        }
+        let card_ts = own_cards
+            .iter()
+            .map(|c| match c {
+                flowy_agent::PendingCard::Disambiguation {
+                    created_at_ms,
+                    ..
+                }
+                | flowy_agent::PendingCard::ToolApproval {
+                    created_at_ms,
+                    ..
+                } => *created_at_ms,
+            })
+            .max()
+            .unwrap_or(updated_at);
+        let safe_title = if title.trim().is_empty() {
+            self.agent
+                .session_preview(router_id)
+                .map(|p| crate::ports::redact_trace_text(&p))
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| crate::ports::short_id(router_id))
+        } else {
+            title
+        };
+        Some(ChildWorkSummary {
+            work_id: router_id.to_owned(),
+            root_session_id: router_id.to_owned(),
+            title: safe_title,
+            access_mode: flowy_agent::WorkAccessMode::ReadWrite,
+            origin: flowy_agent::SessionOrigin::Home,
+            workspace_root: None,
+            state: "awaiting_approval".to_owned(),
+            turn_status: flowy_agent::TurnStatus::WaitingForUser,
+            contract_revision: None,
+            heartbeat: None,
+            pending_cards: own_cards,
+            delivered_artifact_ids: Vec::new(),
+            missing_items: Vec::new(),
+            objects: Vec::new(),
+            last_stop_handoff: None,
+            updated_at: updated_at.max(card_ts),
+        })
     }
 
     #[must_use]
@@ -688,9 +786,9 @@ impl StudioPanel {
             ))
             .on_click(cx.listener(move |panel, _, _, cx| {
                 panel.open_work_inspector(
-                    crate::deliverables::InspectedWork::Receipt(
+                    crate::deliverables::InspectedWork::Receipt(Box::new(
                         inspect_receipt.clone(),
-                    ),
+                    )),
                     cx,
                 );
             }))
@@ -725,39 +823,40 @@ impl StudioPanel {
                     self.theme.status_attention(),
                     self.theme.status_attention_bg(),
                     self.theme.status_attention(),
-                    self.t("board.state_needs_approval"),
+                    self.t(work_state_badge_key("awaiting_approval")),
                 ),
                 "failed" | "partial" => (
                     self.theme.danger(),
                     self.theme.danger_bg(),
                     self.theme.danger(),
-                    self.t("dock.attention_badge"),
+                    self.t(work_state_badge_key("failed")),
                 ),
                 "queued" => (
                     self.theme.muted(),
                     self.theme.soft(),
                     self.theme.muted(),
-                    self.t("chat.bg_work_queued"),
+                    self.t(work_state_badge_key("queued")),
                 ),
                 "stopping" => (
                     self.theme.muted(),
                     self.theme.soft(),
                     self.theme.muted(),
-                    self.t("chat.status_stopping"),
+                    self.t(work_state_badge_key("stopping")),
                 ),
                 "delivered" | "completed" => (
                     self.theme.status_verified(),
                     self.theme.status_verified_bg(),
                     self.theme.status_verified(),
-                    self.t("verify.card.passed"),
+                    self.t(work_state_badge_key("completed")),
                 ),
                 _ => (
                     self.theme.status_active(),
                     self.theme.status_active_bg(),
                     self.theme.status_active(),
-                    self.t("chat.bg_task_running"),
+                    self.t(work_state_badge_key(&work.state)),
                 ),
             };
+        let is_waiting_card = work.state == "awaiting_approval";
         let cancellable = is_work_cancellable(&work.state);
         let root_open = work.root_session_id.clone();
         let wid_open = work.work_id.clone();
@@ -824,12 +923,16 @@ impl StudioPanel {
                 .child(theme::status_pill(pill_bg, pill_fg, state_text, None))
                 .on_click(cx.listener(
                     move |panel, _, _, cx| {
-                        panel.open_child_work_in_parent(
-                            &root_open,
-                            &wid_open,
-                            title_open.clone(),
-                            cx,
-                        );
+                        if is_waiting_card {
+                            panel.focus_pending_card(&root_open, None, cx);
+                        } else {
+                            panel.open_child_work_in_parent(
+                                &root_open,
+                                &wid_open,
+                                title_open.clone(),
+                                cx,
+                            );
+                        }
                     },
                 )),
             )

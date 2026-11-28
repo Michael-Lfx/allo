@@ -204,6 +204,21 @@ impl PendingCard {
     }
 }
 
+/// Staged card resolution saved atomically when removing a pending card
+/// before its [`crate::types::MessageSource::CardResume`] turn commits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingCardResolution {
+    pub card: PendingCard,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_contract: Option<WorkContract>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_object_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
 /// Five-element handoff manifest recorded once a cancelled turn finishes reaping.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopHandoffManifest {
@@ -510,7 +525,7 @@ pub struct SubmissionAttribution {
 
 impl SubmissionAttribution {
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.router_session_id.is_none()
             && self.origin_message_id.is_none()
             && self.dispatch_identity.is_none()
@@ -601,6 +616,9 @@ pub struct SessionRecord {
     /// Originating user prompt id persisted alongside parked cards (`card_id` -> `origin_message_id`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub card_origins: BTreeMap<String, String>,
+    /// Card resolution staged atomically before `CardResume` commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_card_resolution: Option<PendingCardResolution>,
 }
 
 #[expect(

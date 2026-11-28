@@ -139,6 +139,7 @@ impl StudioPanel {
         debug_sel: &'static str,
         title: String,
         badge: Option<String>,
+        focused: bool,
     ) -> Stateful<gpui::Div> {
         let header_title = div()
             .flex()
@@ -181,9 +182,16 @@ impl StudioPanel {
             .aria_label(title)
             .w_full()
             .rounded_xl()
-            .border_1()
-            .border_color(self.theme.status_attention().opacity(0.45))
-            .bg(self.theme.card())
+            .when(focused, |el| {
+                el.border_2()
+                    .border_color(self.theme.status_attention())
+                    .bg(self.theme.status_attention_bg())
+            })
+            .when(!focused, |el| {
+                el.border_1()
+                    .border_color(self.theme.status_attention().opacity(0.45))
+                    .bg(self.theme.card())
+            })
             .shadow_xs()
             .p(self.theme.space(12.))
             .flex()
@@ -489,11 +497,13 @@ impl StudioPanel {
         let boundary = crate::ports::redact_trace_text(impact_boundary.trim());
         let prompt_line = crate::ports::redact_trace_text(prompt.trim());
 
+        let focused = self.pending_card_focus.as_deref() == Some(card_id);
         self.pending_card_shell(
             ("pending-disambig-card", card_hash),
             "chat-pending-disambig-card",
             self.t("card.disambig_title"),
             source_label.map(str::to_owned),
+            focused,
         )
         .when(!boundary.is_empty(), |card| {
             card.child(
@@ -587,11 +597,13 @@ impl StudioPanel {
             None => Some(tool_name.to_owned()),
         };
 
+        let focused = self.pending_card_focus.as_deref() == Some(card_id);
         self.pending_card_shell(
             ("pending-tool-approval-card", card_hash),
             "chat-pending-tool-approval-card",
             self.t("card.tool_approval_title"),
             badge,
+            focused,
         )
         .when(!reason.is_empty(), |card| {
             card.child(
@@ -870,6 +882,11 @@ impl StudioPanel {
                 match result {
                     Ok(_) => {
                         panel.pending_card_selected.remove(&guard_key);
+                        if panel.pending_card_focus.as_deref()
+                            == Some(guard_key.1.as_str())
+                        {
+                            panel.pending_card_focus = None;
+                        }
                         panel.refresh_chat(cx);
                         panel.refresh_board_snapshot();
                     }
