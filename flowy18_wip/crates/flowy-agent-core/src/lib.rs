@@ -14,7 +14,8 @@ pub mod transport;
 pub mod types;
 
 pub use acceptance::{
-    AcceptanceQueue, AcceptedMessage, DraftTarget, Lease, ReceiptState,
+    AcceptanceQueue, AcceptedMessage, DispatchOrigin, DraftTarget, Lease,
+    ReceiptState,
 };
 pub use engine::{
     Engine, EngineConfig, EnqueueOutcome, RunError, TurnObserver,
@@ -30,8 +31,8 @@ pub use session::{
     DispatchRecord, FactEntry, FactStatus, ObjectVerifyState, PendingCard,
     PendingRouterFollowup, RequiredDeliverable, SessionIndex, SessionOrigin,
     SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
-    WorkAccessMode, WorkContract,
+    SubmissionAttribution, SubmissionOutcome, TrackedObject, TrackedObjectKind,
+    TurnState, WorkAccessMode, WorkContract,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,
@@ -242,6 +243,8 @@ mod router_core_tests {
                     fingerprint: "fp-a".into(),
                     worker_id: "w-1".into(),
                     receipt_id: "rcpt-1".into(),
+                    origin_message_id: None,
+                    dispatch_identity: None,
                     created_at_ms: 12,
                 },
             )
@@ -328,6 +331,8 @@ mod router_core_tests {
                         fingerprint: format!("fp-{idx:04}"),
                         worker_id: format!("w-{idx:04}"),
                         receipt_id: format!("rcpt-{idx:04}"),
+                        origin_message_id: None,
+                        dispatch_identity: None,
                         created_at_ms: 1_000 + idx as u64,
                     },
                 )
@@ -521,5 +526,83 @@ mod router_core_tests {
         assert_eq!(rec.status, TurnState::WaitingForUser);
         assert_eq!(rec.pending_cards.len(), 1);
         assert_eq!(rec.pending_cards[0].card_id(), "choice-1");
+    }
+
+    #[test]
+    fn dispatch_origin_and_submission_attribution_roundtrip_and_survive_compaction()
+     {
+        let scratch = Scratch::new("dispatch-origin-compact");
+        let queue = AcceptanceQueue::new(&scratch.0);
+        let origin = DispatchOrigin {
+            router_session_id: Some("r-1".into()),
+            origin_message_id: Some("submission-0001".into()),
+            dispatch_identity: Some("req:req-origin".into()),
+            dispatch_fingerprint: Some("fp-origin".into()),
+        };
+        let accepted = queue
+            .accept_strict_with_origin(
+                "w-1",
+                "fetch weather",
+                Some("req-origin"),
+                origin.clone(),
+                100,
+            )
+            .expect("accept with origin");
+        assert_eq!(accepted.router_session_id.as_deref(), Some("r-1"));
+        assert_eq!(
+            accepted.origin_message_id.as_deref(),
+            Some("submission-0001")
+        );
+        assert_eq!(
+            accepted.dispatch_identity.as_deref(),
+            Some("req:req-origin")
+        );
+        assert_eq!(accepted.dispatch_fingerprint.as_deref(), Some("fp-origin"));
+
+        let found = queue
+            .find_by_dispatch_identity("r-1", Some("req:req-origin"), None)
+            .expect("lookup by dispatch_identity")
+            .expect("receipt present");
+        assert_eq!(found.id, accepted.id);
+        assert_eq!(found.origin_message_id.as_deref(), Some("submission-0001"));
+
+        // Exhaust with intermediate release+renew so compaction genuinely
+        // shrinks the journal, then retry dead & compact -> origin survives.
+        queue
+            .take(&accepted.id, "att-0", 105, 5_000)
+            .unwrap()
+            .unwrap();
+        queue.release(&accepted.id, "att-0", 106, 0).unwrap();
+        queue
+            .take(&accepted.id, "att-1", 110, 5_000)
+            .unwrap()
+            .unwrap();
+        queue
+            .renew_lease(&accepted.id, "att-1", 115, 5_000)
+            .unwrap();
+        queue.give_up(&accepted.id, "att-1", 120).unwrap();
+        let retried = queue.retry_dead(&accepted.id, 130).unwrap().unwrap();
+        assert_eq!(
+            retried.origin_message_id.as_deref(),
+            Some("submission-0001")
+        );
+        assert_eq!(
+            retried.dispatch_identity.as_deref(),
+            Some("req:req-origin")
+        );
+        assert!(queue.compact_with_thresholds(1, 1).unwrap());
+        let compacted = queue.get(&retried.id).unwrap().unwrap();
+        assert_eq!(
+            compacted.origin_message_id.as_deref(),
+            Some("submission-0001")
+        );
+        assert_eq!(compacted.router_session_id.as_deref(), Some("r-1"));
+
+        let legacy: SessionRecord =
+            serde_json::from_str(r#"{"id":"legacy-attr","messages":[]}"#)
+                .unwrap();
+        assert!(legacy.submission_attributions.is_empty());
+        assert!(legacy.receipt_attributions.is_empty());
+        assert!(legacy.card_origins.is_empty());
     }
 }

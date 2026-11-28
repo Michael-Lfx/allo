@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+use crate::session::SubmissionAttribution;
+
 pub type MessageId = String;
 pub type CallId = String;
 
@@ -205,6 +207,7 @@ pub struct PromptTurn {
     pub display: Option<String>,
     pub source: MessageSource,
     pub dispatch_receipt_id: Option<String>,
+    pub attribution: Option<SubmissionAttribution>,
 }
 
 impl PromptTurn {
@@ -215,6 +218,7 @@ impl PromptTurn {
             display: None,
             source: MessageSource::User,
             dispatch_receipt_id: None,
+            attribution: None,
         }
     }
 
@@ -228,6 +232,7 @@ impl PromptTurn {
             display: Some(display.into()),
             source: MessageSource::User,
             dispatch_receipt_id: None,
+            attribution: None,
         }
     }
 
@@ -241,6 +246,7 @@ impl PromptTurn {
             display,
             source: MessageSource::CardResume,
             dispatch_receipt_id: None,
+            attribution: None,
         }
     }
 
@@ -256,7 +262,19 @@ impl PromptTurn {
                 event_kind: event_kind.into(),
             },
             dispatch_receipt_id: None,
+            attribution: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_attribution(
+        mut self,
+        attribution: SubmissionAttribution,
+    ) -> Self {
+        if !attribution.is_empty() {
+            self.attribution = Some(attribution);
+        }
+        self
     }
 }
 

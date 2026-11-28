@@ -911,6 +911,10 @@ fn tail_cache_hits_unchanged_and_incrementally_parses_appends_including_torn_tai
         at_ms: 2_000,
         strict_target: false,
         dispatch_request_id: None,
+        router_session_id: None,
+        origin_message_id: None,
+        dispatch_identity: None,
+        dispatch_fingerprint: None,
         draft_target: None,
     };
     let mut repaired_bytes = raw_before_torn;

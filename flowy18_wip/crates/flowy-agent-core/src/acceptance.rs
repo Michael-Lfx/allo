@@ -48,6 +48,21 @@ pub struct DraftTarget {
     pub role: SessionRole,
 }
 
+/// Lineage metadata captured atomically when a dispatch or resume receipt is
+/// appended to the acceptance journal so recovery can restore original question
+/// and dispatch identity even if secondary session ledgers were interrupted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_fingerprint: Option<String>,
+}
+
 /// One message the host has taken responsibility for but has not run yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedMessage {
@@ -111,6 +126,18 @@ pub struct AcceptedMessage {
     /// Optional Router dispatch request identifier for audit and reconciliation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_request_id: Option<String>,
+    /// Root Router conversation id that dispatched or owns this receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_session_id: Option<String>,
+    /// Originating user prompt `submission-...` id that triggered this work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    /// Canonical dispatch/resume identity (`req:...`, `call:...`, `resume:...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    /// Canonical SHA-256 fingerprint of the dispatch payload for idempotency checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_fingerprint: Option<String>,
     /// Captured cold-start origin, workspace, and role intent when accepted from
     /// an empty Home/Project draft (boxed to keep `AcceptedMessage` compact).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +218,14 @@ enum JournalEntry {
         strict_target: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dispatch_request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        router_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_message_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dispatch_identity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dispatch_fingerprint: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_target: Option<Box<DraftTarget>>,
     },
@@ -511,6 +546,30 @@ impl AcceptanceQueue {
         Ok(self.replay()?.into_iter().find(|receipt| receipt.id == id))
     }
 
+    /// Look up the latest non-cancelled receipt scoped to `router_session_id`
+    /// matching either canonical `dispatch_identity` or caller `request_id`.
+    pub fn find_by_dispatch_identity(
+        &self,
+        router_session_id: &str,
+        dispatch_identity: Option<&str>,
+        dispatch_request_id: Option<&str>,
+    ) -> io::Result<Option<AcceptedMessage>> {
+        if dispatch_identity.is_none() && dispatch_request_id.is_none() {
+            return Ok(None);
+        }
+        Ok(self.replay()?.into_iter().rev().find(|receipt| {
+            !receipt.cancelled
+                && receipt.router_session_id.as_deref()
+                    == Some(router_session_id)
+                && ((dispatch_identity.is_some()
+                    && receipt.dispatch_identity.as_deref()
+                        == dispatch_identity)
+                    || (dispatch_request_id.is_some()
+                        && receipt.dispatch_request_id.as_deref()
+                            == dispatch_request_id))
+        }))
+    }
+
     /// Accept `text` for `session_id` and return the receipt.
     ///
     /// This is the only write the busy path performs: one append, no read, no
@@ -521,7 +580,15 @@ impl AcceptanceQueue {
         text: &str,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(session_hint, text, false, None, None, now_ms)
+        self.accept_inner(
+            session_hint,
+            text,
+            false,
+            None,
+            None,
+            DispatchOrigin::default(),
+            now_ms,
+        )
     }
 
     /// Accept `text` with explicit cold-start draft intent (origin, workspace,
@@ -541,6 +608,29 @@ impl AcceptanceQueue {
             strict_target,
             dispatch_request_id,
             target,
+            DispatchOrigin::default(),
+            now_ms,
+        )
+    }
+
+    /// Accept `text` with explicit cold-start draft intent and durable origin lineage.
+    pub fn accept_with_target_and_origin(
+        &self,
+        session_hint: Option<&str>,
+        text: &str,
+        strict_target: bool,
+        target: Option<DraftTarget>,
+        dispatch_request_id: Option<&str>,
+        origin: DispatchOrigin,
+        now_ms: u64,
+    ) -> io::Result<AcceptedMessage> {
+        self.accept_inner(
+            session_hint,
+            text,
+            strict_target,
+            dispatch_request_id,
+            target,
+            origin,
             now_ms,
         )
     }
@@ -563,10 +653,36 @@ impl AcceptanceQueue {
             true,
             dispatch_request_id,
             None,
+            DispatchOrigin::default(),
             now_ms,
         )
     }
 
+    /// Accept `text` strictly bound to `worker_id` while atomically persisting
+    /// the originating Router/question/dispatch identity alongside the receipt.
+    pub fn accept_strict_with_origin(
+        &self,
+        worker_id: &str,
+        text: &str,
+        dispatch_request_id: Option<&str>,
+        origin: DispatchOrigin,
+        now_ms: u64,
+    ) -> io::Result<AcceptedMessage> {
+        self.accept_inner(
+            Some(worker_id),
+            text,
+            true,
+            dispatch_request_id,
+            None,
+            origin,
+            now_ms,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal acceptance journal append packs strict_target, request id, draft target, and dispatch lineage atomically"
+    )]
     fn accept_inner(
         &self,
         session_hint: Option<&str>,
@@ -574,6 +690,7 @@ impl AcceptanceQueue {
         strict_target: bool,
         dispatch_request_id: Option<&str>,
         target: Option<DraftTarget>,
+        origin: DispatchOrigin,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
         let lock = self.queue_lock();
@@ -589,6 +706,10 @@ impl AcceptanceQueue {
             at_ms: now_ms,
             strict_target,
             dispatch_request_id: request_id.clone(),
+            router_session_id: origin.router_session_id.clone(),
+            origin_message_id: origin.origin_message_id.clone(),
+            dispatch_identity: origin.dispatch_identity.clone(),
+            dispatch_fingerprint: origin.dispatch_fingerprint.clone(),
             draft_target: draft_target.clone(),
         };
         self.append_locked(&entry)?;
@@ -610,6 +731,10 @@ impl AcceptanceQueue {
             submission_id: None,
             strict_target,
             dispatch_request_id: request_id,
+            router_session_id: origin.router_session_id,
+            origin_message_id: origin.origin_message_id,
+            dispatch_identity: origin.dispatch_identity,
+            dispatch_fingerprint: origin.dispatch_fingerprint,
             draft_target,
         })
     }
@@ -691,6 +816,10 @@ impl AcceptanceQueue {
                 at_ms: now_ms,
                 strict_target: dead.strict_target,
                 dispatch_request_id: dead.dispatch_request_id.clone(),
+                router_session_id: dead.router_session_id.clone(),
+                origin_message_id: dead.origin_message_id.clone(),
+                dispatch_identity: dead.dispatch_identity.clone(),
+                dispatch_fingerprint: dead.dispatch_fingerprint.clone(),
                 draft_target: dead.draft_target.clone(),
             },
             JournalEntry::Superseded {
@@ -721,6 +850,10 @@ impl AcceptanceQueue {
             submission_id: None,
             strict_target: dead.strict_target,
             dispatch_request_id: dead.dispatch_request_id.clone(),
+            router_session_id: dead.router_session_id.clone(),
+            origin_message_id: dead.origin_message_id.clone(),
+            dispatch_identity: dead.dispatch_identity.clone(),
+            dispatch_fingerprint: dead.dispatch_fingerprint.clone(),
             draft_target: dead.draft_target.clone(),
         }))
     }
@@ -1293,6 +1426,10 @@ impl AcceptanceQueue {
                 at_ms: r.created_at_ms,
                 strict_target: r.strict_target,
                 dispatch_request_id: r.dispatch_request_id.clone(),
+                router_session_id: r.router_session_id.clone(),
+                origin_message_id: r.origin_message_id.clone(),
+                dispatch_identity: r.dispatch_identity.clone(),
+                dispatch_fingerprint: r.dispatch_fingerprint.clone(),
                 draft_target: r.draft_target.clone(),
             });
             if r.attempts > 0 {
@@ -1693,6 +1830,10 @@ fn apply_journal_entry(
             at_ms,
             strict_target,
             dispatch_request_id,
+            router_session_id,
+            origin_message_id,
+            dispatch_identity,
+            dispatch_fingerprint,
             draft_target,
         } => {
             let pos = receipts.len();
@@ -1717,6 +1858,10 @@ fn apply_journal_entry(
                 submission_id: None,
                 strict_target,
                 dispatch_request_id,
+                router_session_id,
+                origin_message_id,
+                dispatch_identity,
+                dispatch_fingerprint,
                 draft_target,
             });
         }

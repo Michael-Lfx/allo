@@ -491,6 +491,34 @@ pub struct PendingRouterFollowup {
     pub created_at_ms: u64,
 }
 
+/// Durable lineage linking one executed `submission_id` (or accepted receipt)
+/// to its originating Router conversation, original user prompt, dispatch/resume
+/// identity, acceptance receipt, and claim attempt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmissionAttribution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+}
+
+impl SubmissionAttribution {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.router_session_id.is_none()
+            && self.origin_message_id.is_none()
+            && self.dispatch_identity.is_none()
+            && self.receipt_id.is_none()
+            && self.attempt_id.is_none()
+    }
+}
+
 /// Durable idempotency record for one Router `dispatch_work` / `revise_work` request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchRecord {
@@ -498,6 +526,10 @@ pub struct DispatchRecord {
     pub fingerprint: String,
     pub worker_id: String,
     pub receipt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
     #[serde(default)]
     pub created_at_ms: u64,
 }
@@ -560,6 +592,15 @@ pub struct SessionRecord {
     /// Idempotency ledger mapping `request_id` to its committed worker dispatch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dispatch_requests: BTreeMap<String, DispatchRecord>,
+    /// Per-submission durable causal lineage (`submission_id` -> attribution).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub submission_attributions: BTreeMap<String, SubmissionAttribution>,
+    /// Per-receipt attribution persisted on the Worker (`receipt_id` -> attribution).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub receipt_attributions: BTreeMap<String, SubmissionAttribution>,
+    /// Originating user prompt id persisted alongside parked cards (`card_id` -> `origin_message_id`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_origins: BTreeMap<String, String>,
 }
 
 #[expect(

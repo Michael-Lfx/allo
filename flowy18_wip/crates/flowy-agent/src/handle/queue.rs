@@ -12,6 +12,7 @@ use super::{
 };
 use flowy_agent_core::{
     DraftTarget, SessionOrigin, SessionRole, SessionWorkspace,
+    SubmissionAttribution,
 };
 
 const CLOCK_JUMP_THRESHOLD_MS: i128 = 5_000;
@@ -623,12 +624,20 @@ impl Harness {
             }
         }
         let heartbeat_cancel = CancelToken::new();
+        let claim_attribution = SubmissionAttribution {
+            router_session_id: claimed.router_session_id.clone(),
+            origin_message_id: claimed.origin_message_id.clone(),
+            dispatch_identity: claimed.dispatch_identity.clone(),
+            receipt_id: Some(claimed.id.clone()),
+            attempt_id: Some(attempt_id.clone()),
+        };
         let pending_claim = AcceptedClaim {
             receipt_id: claimed.id.clone(),
             attempt_id: attempt_id.clone(),
             session_id: session.clone(),
             submission_id: submission_id.clone(),
             attempts: claimed.attempts,
+            attribution: claim_attribution,
             heartbeat_cancel: heartbeat_cancel.clone(),
         };
         // `submit_message_targeted` re-checks receipt liveness inside
@@ -1300,6 +1309,7 @@ mod tests {
                 session_id,
                 submission_id: "submission-live".into(),
                 attempts: 1,
+                attribution: SubmissionAttribution::default(),
                 heartbeat_cancel: CancelToken::new(),
             },
         );

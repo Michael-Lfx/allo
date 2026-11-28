@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flowy_agent_core::{
-    DispatchRecord, SessionRole, ToolProviderContext, ToolRegistry,
-    TrackedObjectKind, WorkContract,
+    DispatchOrigin, DispatchRecord, SessionRole, SubmissionAttribution,
+    ToolProviderContext, ToolRegistry, TrackedObjectKind, WorkContract,
 };
 
 use super::guards::{
@@ -520,6 +520,8 @@ impl AgentHandle {
         else {
             return Err("notice.card_not_found");
         };
+        let card_origin = engine.card_origin_message_id(session_id, card_id);
+        let resume_identity = Some(format!("resume:{card_id}"));
         match (card, selection) {
             (
                 PendingCard::Disambiguation {
@@ -608,6 +610,8 @@ impl AgentHandle {
                             skip_push_user_line: true,
                             prompt_source: MessageSource::CardResume,
                             bypass_busy_queue: true,
+                            origin_message_id: card_origin.clone(),
+                            dispatch_identity: resume_identity.clone(),
                             ..ResumedSubmission::default()
                         },
                         approval_grant: None,
@@ -661,6 +665,8 @@ impl AgentHandle {
                         skip_push_user_line: true,
                         bypass_busy_queue: true,
                         dispatch_receipt_id,
+                        origin_message_id: card_origin.clone(),
+                        dispatch_identity: resume_identity.clone(),
                         ..ResumedSubmission::default()
                     },
                     approval_grant: None,
@@ -721,6 +727,8 @@ impl AgentHandle {
                             preserve_tool_approval: true,
                             prompt_source: MessageSource::CardResume,
                             bypass_busy_queue: true,
+                            origin_message_id: card_origin.clone(),
+                            dispatch_identity: resume_identity.clone(),
                             pre_staged,
                             ..ResumedSubmission::default()
                         },
@@ -784,6 +792,8 @@ impl AgentHandle {
                                 preserve_tool_approval: true,
                                 prompt_source: MessageSource::CardResume,
                                 bypass_busy_queue: true,
+                                origin_message_id: card_origin.clone(),
+                                dispatch_identity: resume_identity.clone(),
                                 pre_staged,
                                 ..ResumedSubmission::default()
                             },
@@ -821,6 +831,8 @@ impl AgentHandle {
                                 preserve_tool_approval: false,
                                 prompt_source: MessageSource::CardResume,
                                 bypass_busy_queue: true,
+                                origin_message_id: card_origin.clone(),
+                                dispatch_identity: resume_identity.clone(),
                                 force_reconfirm_tools,
                                 pre_staged,
                                 ..ResumedSubmission::default()
@@ -884,6 +896,8 @@ impl AgentHandle {
                         preserve_turn_denial: true,
                         prompt_source: MessageSource::CardResume,
                         bypass_busy_queue: true,
+                        origin_message_id: card_origin,
+                        dispatch_identity: resume_identity,
                         ..ResumedSubmission::default()
                     },
                     approval_grant: None,
@@ -1341,6 +1355,7 @@ impl Harness {
         }
         let brief = revision_brief.trim();
         let req_id = request_id.map(str::trim).filter(|s| !s.is_empty());
+        let dispatch_identity = req_id.map(|r| format!("req:{r}"));
         if brief.is_empty() {
             return Err("INVALID_ARGS");
         }
@@ -1356,6 +1371,7 @@ impl Harness {
                 &engine,
                 root_session_id,
                 req_id,
+                dispatch_identity.as_deref(),
                 &fingerprint,
                 Some(worker.access_mode),
             )? {
@@ -1403,11 +1419,26 @@ impl Harness {
                 &engine,
                 root_session_id,
                 req_id,
+                dispatch_identity.as_deref(),
                 &fingerprint,
                 Some(worker.access_mode),
             )? {
                 return Ok(dedup);
             }
+            let origin_message_id = latest_session_submission_id(&worker)
+                .and_then(|sub| {
+                    worker
+                        .submission_attributions
+                        .get(&sub)
+                        .and_then(|a| a.origin_message_id.clone())
+                })
+                .or_else(|| {
+                    worker
+                        .receipt_attributions
+                        .values()
+                        .rfind(|a| a.origin_message_id.is_some())
+                        .and_then(|a| a.origin_message_id.clone())
+                });
             let _ = super::observer::cancel_receipts_for_sessions(
                 &self.state,
                 std::iter::once(worker_id),
@@ -1425,7 +1456,18 @@ impl Harness {
             let now = now_ms();
             let queue = AcceptanceQueue::new(self.state.root.clone());
             let receipt = queue
-                .accept_strict(worker_id, brief, req_id, now)
+                .accept_strict_with_origin(
+                    worker_id,
+                    brief,
+                    req_id,
+                    DispatchOrigin {
+                        router_session_id: Some(root_session_id.to_owned()),
+                        origin_message_id: origin_message_id.clone(),
+                        dispatch_identity: dispatch_identity.clone(),
+                        dispatch_fingerprint: Some(fingerprint.clone()),
+                    },
+                    now,
+                )
                 .map_err(|_| {
                     self.state.report_storage_error();
                     "notice.session_storage_failed"
@@ -1439,6 +1481,8 @@ impl Harness {
                             fingerprint,
                             worker_id: worker_id.to_owned(),
                             receipt_id: receipt.id.clone(),
+                            origin_message_id: origin_message_id.clone(),
+                            dispatch_identity: dispatch_identity.clone(),
                             created_at_ms: now,
                         },
                     )
@@ -1448,6 +1492,17 @@ impl Harness {
                 self.state.report_storage_error();
                 return Err("notice.session_storage_failed");
             }
+            let _ = engine.record_worker_receipt_attribution(
+                worker_id,
+                &receipt.id,
+                SubmissionAttribution {
+                    router_session_id: Some(root_session_id.to_owned()),
+                    origin_message_id,
+                    dispatch_identity,
+                    receipt_id: Some(receipt.id.clone()),
+                    attempt_id: None,
+                },
+            );
             self.state.push_update(AgentUpdate::Receipt {
                 id: receipt.id.clone(),
                 state: ReceiptState::Queued,

@@ -21,7 +21,8 @@ use crate::session::{
     DeliveryCommit, DeliveryCommitter, DispatchRecord, ObjectVerifyState,
     PendingCard, PendingRouterFollowup, SessionIndex, SessionOrigin,
     SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionOutcome, TrackedObject, TurnState, WorkAccessMode, WorkContract,
+    SubmissionAttribution, SubmissionOutcome, TrackedObject, TurnState,
+    WorkAccessMode, WorkContract,
 };
 use crate::tools::{
     ActivatedToolSet, RegistryTool, TOOL_SEARCH_NAME, ToolExposure,
@@ -630,6 +631,71 @@ impl Engine {
         Ok(())
     }
 
+    /// Resolve the originating user prompt `submission_id` (`origin_message_id`)
+    /// responsible for `submission_id` in `session_id` (tracing through
+    /// `CardResume` turns back to the original question).
+    #[must_use]
+    pub fn origin_message_id_for_submission(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) -> Option<String> {
+        self.with_session(session_id, |rec| {
+            origin_message_id_in_record(rec, submission_id)
+        })
+        .flatten()
+    }
+
+    /// Look up the originating user prompt id saved when `card_id` was parked
+    /// on `session_id`.
+    #[must_use]
+    pub fn card_origin_message_id(
+        &self,
+        session_id: &str,
+        card_id: &str,
+    ) -> Option<String> {
+        self.with_session(session_id, |rec| {
+            rec.card_origins.get(card_id).cloned()
+        })
+        .flatten()
+    }
+
+    /// Persist receipt-level attribution on a Worker session so original prompt
+    /// and dispatch lineage exist prior to claim/execution and survive compaction.
+    pub fn record_worker_receipt_attribution(
+        &self,
+        worker_id: &str,
+        receipt_id: &str,
+        attribution: SubmissionAttribution,
+    ) -> std::io::Result<()> {
+        if attribution.is_empty() {
+            return Ok(());
+        }
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(worker_id) else {
+            return Ok(());
+        };
+        if record.receipt_attributions.get(receipt_id) == Some(&attribution) {
+            return Ok(());
+        }
+        let prev = record
+            .receipt_attributions
+            .insert(receipt_id.to_owned(), attribution);
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(worker_id) {
+                if let Some(old) = prev {
+                    record
+                        .receipt_attributions
+                        .insert(receipt_id.to_owned(), old);
+                } else {
+                    record.receipt_attributions.remove(receipt_id);
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Atomically clear all persisted pending cards on `id` and set its
     /// durable status (e.g. when explicitly cancelling or revising a parked work).
     pub fn clear_pending_cards(
@@ -763,6 +829,18 @@ impl Engine {
         card: PendingCard,
         updated_contract: Option<WorkContract>,
     ) -> std::io::Result<()> {
+        self.park_pending_card_with_origin(id, card, updated_contract, None)
+    }
+
+    /// Park a pending interactive card alongside an optional originating user
+    /// prompt id inside the same atomic session save.
+    pub fn park_pending_card_with_origin(
+        &self,
+        id: &str,
+        card: PendingCard,
+        updated_contract: Option<WorkContract>,
+        origin_message_id: Option<String>,
+    ) -> std::io::Result<()> {
         let mut inner = self.lock_inner();
         let record = inner.index.get_mut(id).ok_or_else(|| {
             std::io::Error::new(
@@ -771,6 +849,7 @@ impl Engine {
             )
         })?;
         let prev_cards = record.pending_cards.clone();
+        let prev_card_origins = record.card_origins.clone();
         let prev_contract = record.work_contract.clone();
         let prev_status = record.status.clone();
         let prev_updated = record.updated_at;
@@ -786,6 +865,11 @@ impl Engine {
                 ) if a == b
             )
         });
+        if let Some(origin) = origin_message_id {
+            record
+                .card_origins
+                .insert(card.card_id().to_owned(), origin);
+        }
         record.pending_cards.push(card);
         if let Some(contract) = updated_contract {
             record.work_contract = Some(contract);
@@ -795,6 +879,7 @@ impl Engine {
         if let Err(error) = inner.index.save(&self.root) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
+                record.card_origins = prev_card_origins;
                 record.work_contract = prev_contract;
                 record.status = prev_status;
                 record.updated_at = prev_updated;
@@ -1377,6 +1462,7 @@ impl Engine {
                 record.work_contract.clone(),
                 record.submission_revisions.clone(),
                 record.pending_router_followups.clone(),
+                record.submission_attributions.clone(),
             );
             if let Some(contract) = &config.work_contract {
                 if let Some(sub_id) = submission_id.as_deref() {
@@ -1390,6 +1476,43 @@ impl Engine {
                 record
                     .pending_router_followups
                     .retain(|item| item.submission_id != sub_id);
+                let mut attr = prompt.attribution.clone().unwrap_or_default();
+                if attr.router_session_id.is_none()
+                    && (record.role == SessionRole::Router
+                        || record.root_session_id.is_some())
+                {
+                    attr.router_session_id =
+                        Some(record.effective_root_session_id().to_owned());
+                }
+                if attr.receipt_id.is_none() {
+                    attr.receipt_id.clone_from(&prompt.dispatch_receipt_id);
+                }
+                if let Some(rid) = attr.receipt_id.as_deref()
+                    && let Some(rec_attr) = record.receipt_attributions.get(rid)
+                {
+                    if attr.router_session_id.is_none() {
+                        attr.router_session_id
+                            .clone_from(&rec_attr.router_session_id);
+                    }
+                    if attr.origin_message_id.is_none() {
+                        attr.origin_message_id
+                            .clone_from(&rec_attr.origin_message_id);
+                    }
+                    if attr.dispatch_identity.is_none() {
+                        attr.dispatch_identity
+                            .clone_from(&rec_attr.dispatch_identity);
+                    }
+                }
+                if attr.origin_message_id.is_none()
+                    && prompt.source == MessageSource::User
+                {
+                    attr.origin_message_id.clone_from(&submission_id);
+                }
+                if !attr.is_empty() {
+                    record
+                        .submission_attributions
+                        .insert(sub_id.to_owned(), attr);
+                }
             }
             record.messages.push(Message {
                 id: submission.map_or_else(
@@ -1417,6 +1540,7 @@ impl Engine {
                     record.work_contract,
                     record.submission_revisions,
                     record.pending_router_followups,
+                    record.submission_attributions,
                 ) = previous;
                 ticket.finish();
                 drop(inner);
@@ -1596,6 +1720,14 @@ impl Engine {
                     }
                     let pending_approval = result.pending_approval.clone();
                     if let Some(card) = &pending_approval {
+                        if let Some(sub_id) = submission_id.as_deref()
+                            && let Some(origin) =
+                                origin_message_id_in_record(record, sub_id)
+                        {
+                            record
+                                .card_origins
+                                .insert(card.card_id().to_owned(), origin);
+                        }
                         record
                             .pending_cards
                             .retain(|c| c.card_id() != card.card_id());
@@ -1922,6 +2054,28 @@ fn attach_artifact_receipts(
             }
         }
     }
+}
+
+fn origin_message_id_in_record(
+    record: &SessionRecord,
+    submission_id: &str,
+) -> Option<String> {
+    if let Some(origin) = record
+        .submission_attributions
+        .get(submission_id)
+        .and_then(|attr| attr.origin_message_id.clone())
+    {
+        return Some(origin);
+    }
+    record
+        .messages
+        .iter()
+        .find(|msg| {
+            msg.id == submission_id
+                && msg.role == Role::User
+                && msg.source == MessageSource::User
+        })
+        .map(|msg| msg.id.clone())
 }
 
 fn missing_required_for_submission(

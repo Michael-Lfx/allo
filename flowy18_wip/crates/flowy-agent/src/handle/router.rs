@@ -6,11 +6,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    AcceptanceQueue, BranchHeartbeat, DisambiguationOption, DispatchRecord,
-    Engine, FactStatus, ObjectVerifyState, PendingCard, PreToolDecision,
-    PreToolHook, ReceiptState, SessionOrigin, SessionRecord, SessionRole,
-    SessionWorkspace, StopHandoffManifest, SubmissionOutcome, TrackedObject,
-    TrackedObjectKind, TurnState, WorkAccessMode,
+    AcceptanceQueue, BranchHeartbeat, DisambiguationOption, DispatchOrigin,
+    DispatchRecord, Engine, FactStatus, ObjectVerifyState, PendingCard,
+    PreToolDecision, PreToolHook, ReceiptState, SessionOrigin, SessionRecord,
+    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
+    WorkAccessMode,
     tools::{ToolDefinition, ToolRegistry},
     types::{CancelToken, ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -92,6 +93,8 @@ pub(super) struct DispatchWorkRequest {
     pub(super) target_work_id: Option<String>,
     pub(super) target_object_ids: Vec<String>,
     pub(super) request_id: Option<String>,
+    pub(super) call_id: Option<String>,
+    pub(super) caller_submission_id: Option<String>,
 }
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
@@ -347,7 +350,7 @@ pub(super) fn router_tool_registry(
     registry
 }
 
-fn dispatch_work_tool(
+pub(super) fn dispatch_work_tool(
     harness: Weak<Harness>,
     router_id: String,
 ) -> Arc<ToolDefinition> {
@@ -365,7 +368,7 @@ fn dispatch_work_tool(
             },
             "required": ["brief"]
         }),
-        move |args: ToolCallArgs, _ctx: ToolRunContext| {
+        move |args: ToolCallArgs, ctx: ToolRunContext| {
             let harness = Weak::clone(&harness);
             let router_id = router_id.clone();
             Box::pin(async move {
@@ -408,12 +411,16 @@ fn dispatch_work_tool(
                             .collect()
                     });
                 let request_id = arg_opt_str(&args.arguments, "request_id");
+                let call_id = (!args.call_id.trim().is_empty())
+                    .then(|| args.call_id.trim().to_owned());
                 let req = DispatchWorkRequest {
                     brief,
                     requested_mode,
                     target_work_id,
                     target_object_ids,
                     request_id,
+                    call_id,
+                    caller_submission_id: ctx.submission_id,
                 };
                 let h = Arc::clone(&harness);
                 let rid = router_id.clone();
@@ -894,44 +901,117 @@ fn append_worker_capabilities_section(harness: &Harness, out: &mut String) {
 }
 
 impl Harness {
-    /// Check whether an explicit `request_id` already exists on `router_id`.
-    /// Returns `Ok(Some(result))` for an idempotent replay, `Err("IDEMPOTENCY_CONFLICT")`
-    /// on payload fingerprint mismatch, or `Ok(None)` when absent.
+    /// Check whether an explicit `request_id` or durable `dispatch_identity`
+    /// already exists on `router_id` (consulting both `SessionRecord::dispatch_requests`
+    /// and the `AcceptanceQueue` journal so crashes between receipt acceptance
+    /// and dispatch ledger recording still deduplicate idempotently).
     pub(super) fn lookup_idempotent_dispatch(
         &self,
         engine: &Engine,
         router_id: &str,
         request_id: Option<&str>,
+        dispatch_identity: Option<&str>,
         fingerprint: &str,
         fallback_access_mode: Option<WorkAccessMode>,
     ) -> Result<Option<DispatchWorkResult>, &'static str> {
-        let Some(req_id) = request_id else {
-            return Ok(None);
-        };
-        let Some(existing) = engine.lookup_dispatch_request(router_id, req_id)
-        else {
-            return Ok(None);
-        };
-        if existing.fingerprint != fingerprint {
-            return Err("IDEMPOTENCY_CONFLICT");
+        let req_id = request_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(req_id) = req_id
+            && let Some(existing) =
+                engine.lookup_dispatch_request(router_id, req_id)
+        {
+            if existing.fingerprint != fingerprint {
+                return Err("IDEMPOTENCY_CONFLICT");
+            }
+            let access_mode = fallback_access_mode.unwrap_or_else(|| {
+                engine
+                    .with_session(&existing.worker_id, |r| r.access_mode)
+                    .unwrap_or(WorkAccessMode::ReadWrite)
+            });
+            let status = self
+                .child_works(router_id)
+                .into_iter()
+                .find(|w| w.work_id == existing.worker_id)
+                .map_or_else(|| "queued".to_owned(), |w| w.state);
+            return Ok(Some(DispatchWorkResult {
+                work_id: existing.worker_id,
+                receipt_id: existing.receipt_id,
+                status,
+                access_mode,
+                deduplicated: true,
+            }));
         }
-        let access_mode = fallback_access_mode.unwrap_or_else(|| {
-            engine
-                .with_session(&existing.worker_id, |r| r.access_mode)
-                .unwrap_or(WorkAccessMode::ReadWrite)
-        });
-        let status = self
-            .child_works(router_id)
-            .into_iter()
-            .find(|w| w.work_id == existing.worker_id)
-            .map_or_else(|| "queued".to_owned(), |w| w.state);
-        Ok(Some(DispatchWorkResult {
-            work_id: existing.worker_id,
-            receipt_id: existing.receipt_id,
-            status,
-            access_mode,
-            deduplicated: true,
-        }))
+        if dispatch_identity.is_some() || req_id.is_some() {
+            let queue = AcceptanceQueue::new(self.state.root.clone());
+            if let Ok(Some(existing)) = queue.find_by_dispatch_identity(
+                router_id,
+                dispatch_identity,
+                req_id,
+            ) && let Some(wid) = existing
+                .target_session_id
+                .as_deref()
+                .or(existing.session_hint.as_deref())
+                && let Ok(worker) =
+                    verify_child_ownership(engine, router_id, wid)
+            {
+                if existing
+                    .dispatch_fingerprint
+                    .as_deref()
+                    .is_some_and(|fp| fp != fingerprint)
+                {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
+                if let Some(req_id) = req_id {
+                    let _ = engine.record_dispatch_request(
+                        router_id,
+                        DispatchRecord {
+                            request_id: req_id.to_owned(),
+                            fingerprint: existing
+                                .dispatch_fingerprint
+                                .clone()
+                                .unwrap_or_else(|| fingerprint.to_owned()),
+                            worker_id: worker.id.clone(),
+                            receipt_id: existing.id.clone(),
+                            origin_message_id: existing
+                                .origin_message_id
+                                .clone(),
+                            dispatch_identity: existing
+                                .dispatch_identity
+                                .clone(),
+                            created_at_ms: existing.created_at_ms,
+                        },
+                    );
+                }
+                let _ = engine.record_worker_receipt_attribution(
+                    &worker.id,
+                    &existing.id,
+                    SubmissionAttribution {
+                        router_session_id: existing
+                            .router_session_id
+                            .clone()
+                            .or_else(|| Some(router_id.to_owned())),
+                        origin_message_id: existing.origin_message_id.clone(),
+                        dispatch_identity: existing.dispatch_identity.clone(),
+                        receipt_id: Some(existing.id.clone()),
+                        attempt_id: None,
+                    },
+                );
+                let access_mode =
+                    fallback_access_mode.unwrap_or(worker.access_mode);
+                let status = self
+                    .child_works(router_id)
+                    .into_iter()
+                    .find(|w| w.work_id == worker.id)
+                    .map_or_else(|| "queued".to_owned(), |w| w.state);
+                return Ok(Some(DispatchWorkResult {
+                    work_id: worker.id,
+                    receipt_id: existing.id,
+                    status,
+                    access_mode,
+                    deduplicated: true,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn dispatch_work_from_router(
@@ -946,6 +1026,25 @@ impl Harness {
         if brief.is_empty() {
             return Err("INVALID_ARGS");
         }
+        let explicit_request_id = req
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let dispatch_identity =
+            explicit_request_id.map(|r| format!("req:{r}")).or_else(|| {
+                let sub = req
+                    .caller_submission_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let cid = req
+                    .call_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some(format!("call:{sub}:{cid}"))
+            });
         let fingerprint = dispatch_fingerprint(
             "dispatch",
             req.target_work_id.as_deref(),
@@ -977,12 +1076,17 @@ impl Harness {
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 router_id,
-                req.request_id.as_deref(),
+                explicit_request_id,
+                dispatch_identity.as_deref(),
                 &fingerprint,
                 None,
             )? {
                 return Ok(dedup);
             }
+            let origin_message_id =
+                req.caller_submission_id.as_deref().and_then(|sub| {
+                    engine.origin_message_id_for_submission(router_id, sub)
+                });
 
             // Resolve optional `target_object_ids` strictly within owned child Workers.
             let object_owners = resolve_owned_objects(
@@ -1151,18 +1255,36 @@ impl Harness {
                 }
             }
 
-            let explicit_request_id = req.request_id.as_deref();
             let queue = AcceptanceQueue::new(self.state.root.clone());
-            let Ok(receipt) = queue.accept_strict(
+            let dispatch_origin = DispatchOrigin {
+                router_session_id: Some(router_id.to_owned()),
+                origin_message_id: origin_message_id.clone(),
+                dispatch_identity: dispatch_identity.clone(),
+                dispatch_fingerprint: Some(fingerprint.clone()),
+            };
+            let Ok(receipt) = queue.accept_strict_with_origin(
                 &worker_id,
                 brief,
                 explicit_request_id,
+                dispatch_origin,
                 now,
             ) else {
                 rollback_new_worker();
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             };
+            #[cfg(test)]
+            {
+                let hook = lock(
+                    &self.state.after_worker_strict_enqueue_before_ledger_hook,
+                )
+                .clone();
+                if let Some(hook) = hook
+                    && let Err(injected) = hook(router_id, &worker_id)
+                {
+                    return Err(injected);
+                }
+            }
             if let Some(req_id) = explicit_request_id
                 && engine
                     .record_dispatch_request(
@@ -1172,6 +1294,8 @@ impl Harness {
                             fingerprint,
                             worker_id: worker_id.clone(),
                             receipt_id: receipt.id.clone(),
+                            origin_message_id: origin_message_id.clone(),
+                            dispatch_identity: dispatch_identity.clone(),
                             created_at_ms: now,
                         },
                     )
@@ -1182,6 +1306,17 @@ impl Harness {
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             }
+            let _ = engine.record_worker_receipt_attribution(
+                &worker_id,
+                &receipt.id,
+                SubmissionAttribution {
+                    router_session_id: Some(router_id.to_owned()),
+                    origin_message_id,
+                    dispatch_identity,
+                    receipt_id: Some(receipt.id.clone()),
+                    attempt_id: None,
+                },
+            );
             self.state.push_update(AgentUpdate::Receipt {
                 id: receipt.id.clone(),
                 state: ReceiptState::Queued,

@@ -388,6 +388,7 @@ impl Harness {
                     display,
                     source: prompt_source.clone(),
                     dispatch_receipt_id: None,
+                    attribution: None,
                 },
             };
         } else {
@@ -411,6 +412,26 @@ impl Harness {
         prompt
             .dispatch_receipt_id
             .clone_from(&turn_dispatch_receipt_id);
+        let mut turn_attribution = pending_claim
+            .as_ref()
+            .map(|claim| claim.attribution.clone())
+            .unwrap_or_default();
+        if turn_attribution.origin_message_id.is_none() {
+            turn_attribution.origin_message_id = resumed
+                .as_ref()
+                .and_then(|item| item.origin_message_id.clone());
+        }
+        if turn_attribution.dispatch_identity.is_none() {
+            turn_attribution.dispatch_identity = resumed
+                .as_ref()
+                .and_then(|item| item.dispatch_identity.clone());
+        }
+        if turn_attribution.receipt_id.is_none() {
+            turn_attribution
+                .receipt_id
+                .clone_from(&turn_dispatch_receipt_id);
+        }
+        prompt = prompt.with_attribution(turn_attribution.clone());
         let is_background_announcement = is_router_announcement
             || matches!(prompt.source, MessageSource::SystemEvent { .. });
         let is_internal_event_turn = is_background_announcement
@@ -526,12 +547,21 @@ impl Harness {
                                 dispatch_receipt_id
                                     .clone_from(&turn_dispatch_receipt_id);
                             }
+                            let card_origin = turn_attribution
+                                .origin_message_id
+                                .clone()
+                                .or_else(|| {
+                                    (!skip_push_user_line).then(|| {
+                                        format!("submission-{submission:032x}")
+                                    })
+                                });
                             return self.park_disambiguation_locked(
                                 &engine,
                                 &id,
                                 card,
                                 text,
                                 skip_push_user_line,
+                                card_origin,
                                 pending_claim,
                             );
                         }
@@ -1107,6 +1137,10 @@ impl Harness {
         Ok(receipt)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper forwards resolved card origin alongside session lock and pending queue claim"
+    )]
     fn park_disambiguation_locked(
         &self,
         engine: &Engine,
@@ -1114,6 +1148,7 @@ impl Harness {
         card: PendingCard,
         text: &str,
         skip_push_user_line: bool,
+        origin_message_id: Option<String>,
         pending_claim: Option<AcceptedClaim>,
     ) -> Result<String, &'static str> {
         let state = &self.state;
@@ -1125,15 +1160,17 @@ impl Harness {
             } => dispatch_receipt_id.clone(),
             PendingCard::ToolApproval { .. } => None,
         };
-        engine.park_pending_card(id, card, None).map_err(|error| {
-            log_storage_io_error(
-                "park disambiguation card",
-                &flowy_agent_core::SessionIndex::path(&state.root),
-                &error,
-            );
-            state.report_storage_error();
-            "notice.session_storage_failed"
-        })?;
+        engine
+            .park_pending_card_with_origin(id, card, None, origin_message_id)
+            .map_err(|error| {
+                log_storage_io_error(
+                    "park disambiguation card",
+                    &flowy_agent_core::SessionIndex::path(&state.root),
+                    &error,
+                );
+                state.report_storage_error();
+                "notice.session_storage_failed"
+            })?;
         let fallback_title = {
             let mut live = lock(&state.live);
             let session = live.get_mut(id).expect("active session exists");

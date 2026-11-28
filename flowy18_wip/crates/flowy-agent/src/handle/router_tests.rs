@@ -5858,3 +5858,346 @@ fn router_announcement_retries_exhausted_post_worker_result_directly() {
         |l| matches!(l, ChatLine::Assistant { text } if text.contains("worker-final-report")),
     );
 }
+
+#[test]
+fn stage1_crash_between_receipt_and_dispatch_ledger_recovers_and_dedups_while_keeping_two_same_text_dispatches()
+ {
+    let root = temp_dir("stage1-identity-boundary");
+    let gate = PromptGate::new();
+    let worker_execs = Arc::new(AtomicUsize::new(0));
+    let worker_execs_c = Arc::clone(&worker_execs);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                if req.last_user == "crash-between-receipt-and-ledger"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-crash-1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "查深圳天气-fault",
+                            "request_id": "req-crash-split-1",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                if req.last_user == "查深圳天气"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-ind-1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "查深圳天气",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                if req.last_user == "改A股报告"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-ask-1".into(),
+                        "ask_user_choice".into(),
+                        json!({
+                            "prompt": "请选择要更新的版本",
+                            "impact_boundary": "仅修改所选目标",
+                            "allow_multi": false,
+                            "options": [
+                                {"object_id": "opt-a", "label": "版本 A"},
+                                {"object_id": "opt-b", "label": "版本 B"}
+                            ]
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("[CardChoiceConfirmed]")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-after-card".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "按用户所选版本 A 更新 A股报告",
+                            "request_id": "req-after-card",
+                            "mode": "read_only"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("ok".into());
+            }
+            worker_execs_c.fetch_add(1, Ordering::SeqCst);
+            MockReply::Text(format!("worker-done:{}", req.last_user))
+        }),
+    );
+
+    // Part A: Inject crash AFTER AcceptanceQueue::accept_strict and BEFORE
+    // Engine::record_dispatch_request. Keep autonomous drain off until reopen so
+    // we inspect accepted-time recovery prior to execution.
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle.create_router_session().unwrap();
+    let hook_fired = Arc::new(AtomicBool::new(false));
+    let hook_fired_c = Arc::clone(&hook_fired);
+    handle.set_after_worker_strict_enqueue_before_ledger_hook(Some(Arc::new(
+        move |_rid, _wid| {
+            hook_fired_c.store(true, Ordering::SeqCst);
+            Err("INJECTED_CRASH_BEFORE_LEDGER")
+        },
+    )));
+    handle
+        .submit_router_message(
+            &router_id,
+            20101,
+            "crash-between-receipt-and-ledger",
+        )
+        .unwrap();
+    wait_idle(&handle, &router_id, "part A fault injection turn settled");
+    assert!(hook_fired.load(Ordering::SeqCst));
+    handle.set_after_worker_strict_enqueue_before_ledger_hook(None);
+    drop(handle);
+
+    // Cold reopen BEFORE draining or replaying: boot() + AcceptanceQueue must
+    // already recover origin_message_id, router_session_id, and DispatchRecord.
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    let q1_msg_id = format!("submission-{:032x}", 20101_u128);
+    let works_after_boot = reopened.child_works(&router_id);
+    assert_eq!(works_after_boot.len(), 1, "worker must survive boot");
+    let wid_a = works_after_boot[0].work_id.clone();
+
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let persisted_rcpts: Vec<_> = queue
+        .all()
+        .unwrap()
+        .into_iter()
+        .filter(|r| !r.cancelled)
+        .collect();
+    assert_eq!(persisted_rcpts.len(), 1);
+    let rcpt_a = persisted_rcpts[0].clone();
+    assert_eq!(
+        rcpt_a.router_session_id.as_deref(),
+        Some(router_id.as_str())
+    );
+    assert_eq!(
+        rcpt_a.origin_message_id.as_deref(),
+        Some(q1_msg_id.as_str())
+    );
+    assert_eq!(
+        rcpt_a.dispatch_request_id.as_deref(),
+        Some("req-crash-split-1")
+    );
+
+    let eng = lock(&reopened.inner.engine).clone().unwrap();
+    let recovered_rec = eng
+        .lookup_dispatch_request(&router_id, "req-crash-split-1")
+        .expect("boot must reconcile interrupted dispatch ledger entry");
+    assert_eq!(recovered_rec.worker_id, wid_a);
+    assert_eq!(recovered_rec.receipt_id, rcpt_a.id);
+    assert_eq!(
+        recovered_rec.origin_message_id.as_deref(),
+        Some(q1_msg_id.as_str())
+    );
+
+    // Replaying the exact same dispatch_work tool call must deduplicate to
+    // (wid_a, rcpt_a.id) and NOT spawn a second worker or receipt.
+    let tool = super::router::dispatch_work_tool(
+        Arc::downgrade(&reopened.inner),
+        router_id.clone(),
+    );
+    let replay_ctx = flowy_agent_core::ToolRunContext {
+        signal: CancelToken::new(),
+        agent_id: Some(router_id.clone()),
+        cwd: None,
+        todos: None,
+        submission_id: Some(q1_msg_id.clone()),
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+    let replay_res = reopened.inner.runtime.block_on((tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "c-crash-1".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "brief": "查深圳天气-fault",
+                "request_id": "req-crash-split-1",
+                "mode": "read_only"
+            }),
+        },
+        replay_ctx.clone(),
+    ));
+    let replay_val = match replay_res {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other => panic!("expected dedup success, got {other:?}"),
+    };
+    assert_eq!(replay_val["deduplicated"].as_bool(), Some(true));
+    assert_eq!(replay_val["work_id"].as_str(), Some(wid_a.as_str()));
+    assert_eq!(replay_val["receipt_id"].as_str(), Some(rcpt_a.id.as_str()));
+    assert_eq!(reopened.child_works(&router_id).len(), 1);
+
+    // Same request_id with changed payload still rejects with IDEMPOTENCY_CONFLICT.
+    let conflict_res = reopened.inner.runtime.block_on((tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "c-crash-2".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "brief": "篡改后的不同任务",
+                "request_id": "req-crash-split-1",
+                "mode": "read_only"
+            }),
+        },
+        replay_ctx,
+    ));
+    assert!(
+        matches!(
+            conflict_res,
+            flowy_agent_core::ToolExecutionResult::Error { ref code, .. }
+                if code == "IDEMPOTENCY_CONFLICT"
+        ),
+        "payload mismatch on recovered request_id must fail: {conflict_res:?}"
+    );
+
+    // Part B1: Replay of the same tool call WITHOUT `request_id` (same
+    // (submission_id, call_id)) deduplicates to 1 worker without polluting
+    // `SessionRecord::dispatch_requests`.
+    let q_noreq_sub = format!("submission-{:032x}", 20102_u128);
+    reopened
+        .submit_router_message(&router_id, 20102, "no-req-anchor")
+        .unwrap();
+    wait_idle(&reopened, &router_id, "no-req anchor turn settled");
+    let no_req_ctx = flowy_agent_core::ToolRunContext {
+        signal: CancelToken::new(),
+        agent_id: Some(router_id.clone()),
+        cwd: None,
+        todos: None,
+        submission_id: Some(q_noreq_sub.clone()),
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+    let first_no_req = reopened.inner.runtime.block_on((tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "c-same-call".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({"brief": "无request_id重复调用", "mode": "read_only"}),
+        },
+        no_req_ctx.clone(),
+    ));
+    let second_no_req = reopened.inner.runtime.block_on((tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "c-same-call".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({"brief": "无request_id重复调用", "mode": "read_only"}),
+        },
+        no_req_ctx,
+    ));
+    let v1 = match first_no_req {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other => panic!("first no-req failed: {other:?}"),
+    };
+    let v2 = match second_no_req {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other => panic!("second no-req failed: {other:?}"),
+    };
+    assert_eq!(v1["deduplicated"].as_bool(), Some(false));
+    assert_eq!(v2["deduplicated"].as_bool(), Some(true));
+    assert_eq!(v1["work_id"], v2["work_id"]);
+    assert_eq!(v1["receipt_id"], v2["receipt_id"]);
+    assert!(
+        eng.session(&router_id)
+            .unwrap()
+            .dispatch_requests
+            .keys()
+            .all(|k| k == "req-crash-split-1"),
+        "omitting request_id must not pollute SessionRecord::dispatch_requests"
+    );
+
+    // Part B2: Drain Part A/B1 receipts, then submit TWO independent turns with
+    // identical text `"查深圳天气"` (20103 & 20104) -> BOTH must run cleanly
+    // with distinct Worker sessions, distinct receipts/attempts/submissions,
+    // and matching origin_message_id attribution in persisted SessionRecord.
+    reopened.set_autonomous_drain(true);
+    let before_same_text = reopened.child_works(&router_id).len();
+    reopened
+        .submit_router_message(&router_id, 20103, "查深圳天气")
+        .unwrap();
+    wait_idle(&reopened, &router_id, "first same-text dispatch");
+    reopened
+        .submit_router_message(&router_id, 20104, "查深圳天气")
+        .unwrap();
+    wait_idle(&reopened, &router_id, "second same-text dispatch");
+
+    let q3_origin = format!("submission-{:032x}", 20103_u128);
+    let q4_origin = format!("submission-{:032x}", 20104_u128);
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            let eng = lock(&reopened.inner.engine).clone().unwrap();
+            let children = eng.child_sessions(&router_id);
+            let has_q3 = children.iter().any(|c| {
+                c.submission_attributions.values().any(|a| {
+                    a.origin_message_id.as_deref() == Some(q3_origin.as_str())
+                        && a.attempt_id.is_some()
+                        && a.receipt_id.is_some()
+                })
+            });
+            let has_q4 = children.iter().any(|c| {
+                c.submission_attributions.values().any(|a| {
+                    a.origin_message_id.as_deref() == Some(q4_origin.as_str())
+                        && a.attempt_id.is_some()
+                        && a.receipt_id.is_some()
+                })
+            });
+            has_q3 && has_q4 && !reopened.has_busy_session()
+        },
+        "both independent same-text workers completed with distinct origin attribution",
+    );
+    assert_eq!(reopened.child_works(&router_id).len(), before_same_text + 2);
+
+    // Part C: CardResume preserves original question `origin_message_id`.
+    let q5_origin = format!("submission-{:032x}", 20105_u128);
+    reopened
+        .submit_router_message(&router_id, 20105, "改A股报告")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            !reopened.root_pending_cards(&router_id).is_empty()
+                && !reopened.session_status(&router_id).is_busy()
+        },
+        "disambiguation card parked on Q5",
+    );
+    let router_rec_parked = eng.session(&router_id).unwrap();
+    let card_id = router_rec_parked.pending_cards[0].card_id().to_owned();
+    assert_eq!(
+        router_rec_parked
+            .card_origins
+            .get(&card_id)
+            .map(String::as_str),
+        Some(q5_origin.as_str()),
+        "parked card must preserve Q5 origin_message_id"
+    );
+    reopened
+        .apply_card_action(CardAction::ResolveCard {
+            session_id: router_id.clone(),
+            card_id,
+            selection: CardSelection::Disambiguate {
+                object_ids: vec!["opt-a".into()],
+            },
+        })
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            eng.child_sessions(&router_id).iter().any(|c| {
+                c.submission_attributions.values().any(|a| {
+                    a.origin_message_id.as_deref() == Some(q5_origin.as_str())
+                        && !c.submission_outcomes.is_empty()
+                })
+            })
+        },
+        "worker dispatched after CardResume retains original Q5 origin_message_id",
+    );
+}

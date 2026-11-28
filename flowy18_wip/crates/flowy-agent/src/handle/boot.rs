@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
-    AcceptanceQueue, Engine, ReceiptState, SessionRole, TurnObserver,
-    TurnState,
+    AcceptanceQueue, DispatchRecord, Engine, ReceiptState, SessionRole,
+    SubmissionAttribution, TurnObserver, TurnState,
     types::{CancelToken, MessageSource, Role},
 };
 use flowy_skills::{cleanup_staging, load_installed, seed_official};
@@ -507,6 +507,73 @@ impl AgentHandle {
             }
             if removed_any {
                 let _ = persist_index(&state);
+            }
+            // Reconcile receipt-level origin/dispatch lineage into Router
+            // `dispatch_requests` and Worker `receipt_attributions` so crash
+            // interruption between receipt acceptance and ledger persistence is
+            // healed deterministically at startup before any turn drains.
+            for receipt in &all_receipts {
+                if receipt.cancelled {
+                    continue;
+                }
+                let Some(router_id) = receipt.router_session_id.as_deref()
+                else {
+                    continue;
+                };
+                let Some(worker_id) = receipt
+                    .target_session_id
+                    .as_deref()
+                    .or(receipt.session_hint.as_deref())
+                else {
+                    continue;
+                };
+                let valid_pair = engine
+                    .with_session(router_id, |r| r.role == SessionRole::Router)
+                    .unwrap_or(false)
+                    && engine
+                        .with_session(worker_id, |w| {
+                            w.role == SessionRole::Worker
+                                && w.root_session_id.as_deref()
+                                    == Some(router_id)
+                        })
+                        .unwrap_or(false);
+                if !valid_pair {
+                    continue;
+                }
+                if let Some(req_id) = receipt.dispatch_request_id.as_deref()
+                    && engine
+                        .lookup_dispatch_request(router_id, req_id)
+                        .is_none()
+                    && let Some(fp) = receipt.dispatch_fingerprint.as_deref()
+                {
+                    let _ = engine.record_dispatch_request(
+                        router_id,
+                        DispatchRecord {
+                            request_id: req_id.to_owned(),
+                            fingerprint: fp.to_owned(),
+                            worker_id: worker_id.to_owned(),
+                            receipt_id: receipt.id.clone(),
+                            origin_message_id: receipt
+                                .origin_message_id
+                                .clone(),
+                            dispatch_identity: receipt
+                                .dispatch_identity
+                                .clone(),
+                            created_at_ms: receipt.created_at_ms,
+                        },
+                    );
+                }
+                let _ = engine.record_worker_receipt_attribution(
+                    worker_id,
+                    &receipt.id,
+                    SubmissionAttribution {
+                        router_session_id: Some(router_id.to_owned()),
+                        origin_message_id: receipt.origin_message_id.clone(),
+                        dispatch_identity: receipt.dispatch_identity.clone(),
+                        receipt_id: Some(receipt.id.clone()),
+                        attempt_id: None,
+                    },
+                );
             }
         }
         if let Ok(unresolved) =

@@ -15,8 +15,8 @@ use flowy_agent_core::{
     EngineConfig, LoopOutcome, ModelRoute, PendingCard, PendingRouterFollowup,
     PromptTurn, ReceiptState, RequiredDeliverable, SessionOrigin,
     SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionOutcome, ToolProvider, TurnObserver, TurnState, WorkAccessMode,
-    complete_text,
+    SubmissionAttribution, SubmissionOutcome, ToolProvider, TurnObserver,
+    TurnState, WorkAccessMode, complete_text,
     tools::{
         ToolGuard, ToolRegistry, pi_shell_definition_for_host,
         register_builtin_tools,
@@ -260,6 +260,8 @@ struct ResumedSubmission {
     pub(super) is_router_announcement: bool,
     pub(super) bypass_busy_queue: bool,
     pub(super) dispatch_receipt_id: Option<String>,
+    pub(super) origin_message_id: Option<String>,
+    pub(super) dispatch_identity: Option<String>,
     pub(super) force_reconfirm_tools: BTreeSet<String>,
     pub(super) pre_staged: Option<guards::PreStagedWorkerProviders>,
 }
@@ -279,6 +281,8 @@ impl Default for ResumedSubmission {
             is_router_announcement: false,
             bypass_busy_queue: false,
             dispatch_receipt_id: None,
+            origin_message_id: None,
+            dispatch_identity: None,
             force_reconfirm_tools: BTreeSet::new(),
             pre_staged: None,
         }
@@ -337,6 +341,7 @@ struct AcceptedClaim {
     session_id: String,
     submission_id: String,
     attempts: u32,
+    attribution: SubmissionAttribution,
     heartbeat_cancel: CancelToken,
 }
 
@@ -386,6 +391,9 @@ struct UiState {
     before_accepted_submit_hook: Mutex<Option<AcceptedSubmitHook>>,
     #[cfg(test)]
     before_worker_strict_enqueue_hook: Mutex<Option<WorkerFaultHook>>,
+    #[cfg(test)]
+    after_worker_strict_enqueue_before_ledger_hook:
+        Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
     after_first_child_deleted_hook: Mutex<Option<WorkerFaultHook>>,
     workspace_for_new_sessions: Mutex<Option<AgentWorkspace>>,
@@ -449,6 +457,8 @@ impl UiState {
             before_accepted_submit_hook: Mutex::new(None),
             #[cfg(test)]
             before_worker_strict_enqueue_hook: Mutex::new(None),
+            #[cfg(test)]
+            after_worker_strict_enqueue_before_ledger_hook: Mutex::new(None),
             #[cfg(test)]
             after_first_child_deleted_hook: Mutex::new(None),
             workspace_for_new_sessions: Mutex::new(None),
@@ -1184,6 +1194,19 @@ impl AgentHandle {
         hook: Option<WorkerFaultHook>,
     ) {
         *lock(&self.inner.state.before_worker_strict_enqueue_hook) = hook;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_after_worker_strict_enqueue_before_ledger_hook(
+        &self,
+        hook: Option<WorkerFaultHook>,
+    ) {
+        *lock(
+            &self
+                .inner
+                .state
+                .after_worker_strict_enqueue_before_ledger_hook,
+        ) = hook;
     }
 
     #[cfg(test)]
