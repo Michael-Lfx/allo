@@ -31,10 +31,11 @@ pub struct BgPillSummary {
     pub detail: Option<String>,
 }
 
-/// Cached active-work snapshot for the two-section popover (deduplicated by `work_id`).
+/// Cached active-work snapshot for the two-section popover (deduplicated by `work_id` / `receipt_id`).
 #[derive(Clone, Debug, Default)]
 pub struct PopoverWorksSnapshot {
     pub current_works: Vec<ChildWorkSummary>,
+    pub current_receipts: Vec<(AcceptedMessage, ReceiptState)>,
     pub other_works: Vec<(String, ChildWorkSummary)>,
     pub legacy_running_sessions: Vec<(String, String)>,
     pub legacy_receipts: Vec<(AcceptedMessage, ReceiptState)>,
@@ -42,29 +43,46 @@ pub struct PopoverWorksSnapshot {
 
 impl PopoverWorksSnapshot {
     #[must_use]
-    pub const fn total_count(&self) -> usize {
-        self.current_works.len()
-            + self.other_works.len()
+    pub const fn current_count(&self) -> usize {
+        self.current_works.len() + self.current_receipts.len()
+    }
+
+    #[must_use]
+    pub const fn other_count(&self) -> usize {
+        self.other_works.len()
             + self.legacy_running_sessions.len()
             + self.legacy_receipts.len()
+    }
+
+    #[must_use]
+    pub const fn total_count(&self) -> usize {
+        self.current_count() + self.other_count()
     }
 }
 
 fn is_work_in_flight(state: &str) -> bool {
     matches!(
         state,
-        "awaiting_approval" | "running" | "verifying" | "queued" | "stopping"
+        "awaiting_approval"
+            | "running"
+            | "verifying"
+            | "retrying"
+            | "queued"
+            | "stopping"
     )
 }
 
 fn is_work_attention(state: &str) -> bool {
-    matches!(state, "awaiting_approval" | "failed" | "partial")
+    matches!(
+        state,
+        "awaiting_approval" | "needs_verification" | "failed" | "partial"
+    )
 }
 
 fn is_work_cancellable(state: &str) -> bool {
     matches!(
         state,
-        "awaiting_approval" | "running" | "verifying" | "queued"
+        "awaiting_approval" | "running" | "verifying" | "retrying" | "queued"
     )
 }
 
@@ -74,21 +92,44 @@ pub fn work_state_badge_key(state: &str) -> &'static str {
         "needs_verification" => "chat.status_needs_verification",
         "stopped" | "cancelled" => "chat.status_stopped",
         "failed" | "partial" => "chat.status_error",
+        "retrying" => "board.receipt_retrying",
         "queued" => "chat.bg_work_queued",
         "stopping" => "chat.status_stopping",
-        "delivered" | "completed" => "verify.card.passed",
+        "verified" => "verify.card.passed",
+        "delivered" => "chat.status_delivered",
+        "completed" => "chat.status_completed",
         _ => "chat.bg_task_running",
+    }
+}
+
+fn work_row_badge_key(work: &ChildWorkSummary) -> &'static str {
+    if work.verified_passed
+        && matches!(work.state.as_str(), "delivered" | "completed")
+    {
+        "verify.card.passed"
+    } else {
+        work_state_badge_key(&work.state)
     }
 }
 
 fn work_priority_rank(state: &str) -> u8 {
     match state {
         "awaiting_approval" => 0,
-        "failed" | "partial" => 1,
-        "running" | "verifying" => 2,
+        "failed" | "partial" | "needs_verification" => 1,
+        "running" | "verifying" | "retrying" => 2,
         "stopping" => 3,
         "queued" => 4,
         _ => 5,
+    }
+}
+
+const fn receipt_priority_rank(state: ReceiptState) -> u8 {
+    match state {
+        ReceiptState::Running => 0,
+        ReceiptState::Retrying => 1,
+        ReceiptState::Dead | ReceiptState::Quarantined => 2,
+        ReceiptState::Queued => 3,
+        ReceiptState::Completed | ReceiptState::Cancelled => 4,
     }
 }
 
@@ -194,8 +235,11 @@ impl StudioPanel {
             )
         });
 
+        let known_session_ids: HashSet<&str> =
+            sessions.iter().map(|s| s.id.as_str()).collect();
         let running_ids = self.background_running_session_ids();
         let mut legacy_running_sessions = Vec::new();
+        let mut legacy_running_ids: HashSet<String> = HashSet::new();
         for sid in &running_ids {
             if seen_work_ids.contains(sid)
                 || self.agent.session_role(sid) == SessionRole::Worker
@@ -213,30 +257,130 @@ impl StudioPanel {
                         .map(|t| crate::ports::redact_trace_text(&t))
                 })
                 .unwrap_or_else(|| crate::ports::short_id(sid));
+            legacy_running_ids.insert(sid.clone());
             legacy_running_sessions.push((sid.clone(), title));
         }
 
-        let legacy_receipts: Vec<(AcceptedMessage, ReceiptState)> = self
-            .popover_visible_receipts(&running_ids)
-            .into_iter()
-            .filter(|(receipt, _)| {
-                let target = receipt
-                    .target_session_id
+        let mut current_receipts: Vec<(AcceptedMessage, ReceiptState)> =
+            Vec::new();
+        let mut legacy_receipts: Vec<(AcceptedMessage, ReceiptState)> =
+            Vec::new();
+        for (receipt, rstate) in self.popover_visible_receipts(&running_ids) {
+            let bound_target = receipt
+                .target_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let explicit_target = bound_target.or_else(|| {
+                receipt
+                    .session_hint
                     .as_deref()
-                    .or(receipt.session_hint.as_deref());
-                !target.is_some_and(|sid| {
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            let covered_by_work_or_session = bound_target.is_some_and(|sid| {
+                seen_work_ids.contains(sid) || legacy_running_ids.contains(sid)
+            }) || (bound_target.is_none()
+                && explicit_target.is_some_and(|sid| {
                     seen_work_ids.contains(sid)
-                        || self.agent.session_role(sid) == SessionRole::Worker
-                })
-            })
-            .map(|(r, s)| (r.clone(), s))
-            .collect();
+                        && self.agent.session_role(sid) == SessionRole::Worker
+                }));
+            if covered_by_work_or_session {
+                continue;
+            }
+
+            let explicit_root: Option<String> = receipt
+                .router_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    let sid = explicit_target?;
+                    if known_session_ids.contains(sid) {
+                        Some(self.agent.root_session_id(sid))
+                    } else if self.agent.session_role(sid)
+                        == SessionRole::Worker
+                    {
+                        let root = self.agent.root_session_id(sid);
+                        (root != sid).then_some(root)
+                    } else {
+                        None
+                    }
+                });
+
+            if active_id.is_some()
+                && explicit_root.as_deref() == active_id.as_deref()
+            {
+                current_receipts.push((receipt.clone(), rstate));
+            } else {
+                legacy_receipts.push((receipt.clone(), rstate));
+            }
+        }
+        current_receipts
+            .sort_by_key(|(r, s)| (receipt_priority_rank(*s), r.created_at_ms));
+        legacy_receipts
+            .sort_by_key(|(r, s)| (receipt_priority_rank(*s), r.created_at_ms));
 
         PopoverWorksSnapshot {
             current_works,
+            current_receipts,
             other_works,
             legacy_running_sessions,
             legacy_receipts,
+        }
+    }
+
+    pub(crate) fn disambiguated_action_labels(
+        &self,
+        items: &[(&str, &str)],
+    ) -> Vec<String> {
+        let mut totals: HashMap<&str, usize> = HashMap::new();
+        for (_, title) in items {
+            *totals.entry(*title).or_insert(0) += 1;
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        items
+            .iter()
+            .map(|(action, title)| {
+                let total = totals.get(*title).copied().unwrap_or(1);
+                if total > 1 {
+                    let idx = seen.entry(*title).or_insert(0);
+                    *idx += 1;
+                    self.tf(
+                        "a11y.task_action_numbered",
+                        &[
+                            ("action", *action),
+                            ("title", *title),
+                            ("index", &idx.to_string()),
+                        ],
+                    )
+                } else {
+                    self.tf(
+                        "a11y.task_action_titled",
+                        &[("action", *action), ("title", *title)],
+                    )
+                }
+            })
+            .collect()
+    }
+
+    fn clean_public_task_title(
+        &self,
+        raw: &str,
+        fallback_key: &'static str,
+    ) -> String {
+        let trimmed = raw.trim();
+        let cleaned = flowy_agent::sanitize_user_facing_text(trimmed);
+        let safe = crate::ports::redact_trace_text(cleaned.trim());
+        let final_title = safe.trim();
+        if final_title.is_empty()
+            || final_title.starts_with("w-")
+            || final_title.starts_with("rcpt-")
+        {
+            self.t(fallback_key)
+        } else {
+            final_title.to_owned()
         }
     }
 
@@ -292,6 +436,7 @@ impl StudioPanel {
             heartbeat: None,
             pending_cards: own_cards,
             delivered_artifact_ids: Vec::new(),
+            verified_passed: false,
             missing_items: Vec::new(),
             objects: Vec::new(),
             last_stop_handoff: None,
@@ -319,6 +464,7 @@ impl StudioPanel {
         works: &[&ChildWorkSummary],
         total_count: usize,
         include_detail: bool,
+        this_chat: bool,
     ) -> BgPillSummary {
         let approval_count = works
             .iter()
@@ -362,11 +508,13 @@ impl StudioPanel {
                 detail,
             };
         }
+        let pill_key = if this_chat {
+            "chat.bg_tasks_this_chat_pill"
+        } else {
+            "chat.bg_tasks_other_chats_pill"
+        };
         BgPillSummary {
-            label: self.tf(
-                "chat.bg_tasks_pill",
-                &[("count", &total_count.to_string())],
-            ),
+            label: self.tf(pill_key, &[("count", &total_count.to_string())]),
             tone: BgPillTone::Active,
             count: total_count,
             detail,
@@ -374,18 +522,20 @@ impl StudioPanel {
     }
 
     /// O(1) read of the priority-ordered `bg-tasks-slot` / Home pill summary (Q2):
-    /// shows the current conversation's count + most urgent status
-    /// (`awaiting_approval` > `failed/partial` > active), falling back to global
-    /// background works (preserving urgent attention tone on Home).
+    /// shows the current conversation's unified count (`本会话 N 项`) derived from
+    /// the exact same host snapshot as the popover, falling back to other-chat
+    /// works (`其他会话 M 项`, preserving urgent attention tone on Home).
     #[must_use]
     pub(crate) fn router_bg_pill_summary(&self) -> Option<BgPillSummary> {
         let snap = &self.popover_works;
-        if !snap.current_works.is_empty() {
+        let current_count = snap.current_count();
+        if current_count > 0 {
             let refs: Vec<&ChildWorkSummary> =
                 snap.current_works.iter().collect();
             return Some(self.summarize_works_slice(
                 &refs,
-                snap.current_works.len(),
+                current_count,
+                true,
                 true,
             ));
         }
@@ -397,11 +547,15 @@ impl StudioPanel {
         if !snap.other_works.is_empty() {
             let refs: Vec<&ChildWorkSummary> =
                 snap.other_works.iter().map(|(_, w)| w).collect();
-            return Some(self.summarize_works_slice(&refs, total, false));
+            return Some(
+                self.summarize_works_slice(&refs, total, false, false),
+            );
         }
         Some(BgPillSummary {
-            label: self
-                .tf("chat.bg_tasks_pill", &[("count", &total.to_string())]),
+            label: self.tf(
+                "chat.bg_tasks_other_chats_pill",
+                &[("count", &total.to_string())],
+            ),
             tone: BgPillTone::Active,
             count: total,
             detail: None,
@@ -505,52 +659,127 @@ impl StudioPanel {
                     ),
             );
 
-        if !snap.current_works.is_empty() {
-            panel =
-                panel.child(self.bg_section_heading("chat.bg_tasks_this_chat"));
+        let cur_count = snap.current_count();
+        let other_count = snap.other_count();
+        let stop_verb = self.t("chat.bg_work_stop");
+        let cancel_queue_verb = self.t("chat.bg_work_cancel_queue");
+
+        let work_title = |w: &ChildWorkSummary| -> String {
+            self.clean_public_task_title(&w.title, "chat.bg_task_running")
+        };
+        let receipt_title = |r: &AcceptedMessage| -> String {
+            self.clean_public_task_title(
+                &r.text,
+                "chat.queued_message_fallback",
+            )
+        };
+        let work_verb = |w: &ChildWorkSummary| -> &str {
+            if matches!(w.state.as_str(), "queued" | "retrying") {
+                cancel_queue_verb.as_str()
+            } else {
+                stop_verb.as_str()
+            }
+        };
+        let receipt_verb = |state: ReceiptState| -> &str {
+            if matches!(state, ReceiptState::Queued | ReceiptState::Retrying) {
+                cancel_queue_verb.as_str()
+            } else {
+                stop_verb.as_str()
+            }
+        };
+
+        let mut row_action_pairs: Vec<(String, String)> = Vec::new();
+        for w in &snap.current_works {
+            row_action_pairs.push((work_verb(w).to_owned(), work_title(w)));
+        }
+        for (r, s) in &snap.current_receipts {
+            row_action_pairs
+                .push((receipt_verb(*s).to_owned(), receipt_title(r)));
+        }
+        for (_, w) in &snap.other_works {
+            row_action_pairs.push((work_verb(w).to_owned(), work_title(w)));
+        }
+        for (_, title) in &snap.legacy_running_sessions {
+            let safe =
+                self.clean_public_task_title(title, "chat.bg_task_running");
+            row_action_pairs.push((stop_verb.clone(), safe));
+        }
+        for (r, s) in &snap.legacy_receipts {
+            row_action_pairs
+                .push((receipt_verb(*s).to_owned(), receipt_title(r)));
+        }
+        let pair_refs: Vec<(&str, &str)> = row_action_pairs
+            .iter()
+            .map(|(a, t)| (a.as_str(), t.as_str()))
+            .collect();
+        let a11y_labels = self.disambiguated_action_labels(&pair_refs);
+        let mut a11y_iter = a11y_labels.into_iter();
+
+        if cur_count > 0 {
+            panel = panel.child(self.bg_section_heading(self.tf(
+                "chat.bg_tasks_this_chat_count",
+                &[("count", &cur_count.to_string())],
+            )));
             for (ix, work) in snap.current_works.iter().enumerate() {
+                let a11y = a11y_iter.next();
                 panel = panel.child(self.render_child_work_row(
                     ("bg-cur-work", ix as u64),
                     work,
                     None,
+                    a11y,
+                    cx,
+                ));
+            }
+            for (ix, (receipt, state)) in
+                snap.current_receipts.iter().enumerate()
+            {
+                let a11y = a11y_iter.next();
+                panel = panel.child(self.render_receipt_row(
+                    ("bg-cur-receipt", ix as u64),
+                    receipt,
+                    *state,
+                    a11y,
                     cx,
                 ));
             }
         }
 
-        let has_others = !snap.other_works.is_empty()
-            || !snap.legacy_running_sessions.is_empty()
-            || !snap.legacy_receipts.is_empty();
-        if has_others {
-            if !snap.current_works.is_empty() {
-                panel = panel.child(
-                    self.bg_section_heading("chat.bg_tasks_other_chats"),
-                );
-            }
+        if other_count > 0 {
+            panel = panel.child(self.bg_section_heading(self.tf(
+                "chat.bg_tasks_other_chats_count",
+                &[("count", &other_count.to_string())],
+            )));
             for (ix, (parent_title, work)) in
                 snap.other_works.iter().enumerate()
             {
+                let a11y = a11y_iter.next();
                 panel = panel.child(self.render_child_work_row(
                     ("bg-other-work", ix as u64),
                     work,
                     Some(parent_title.as_str()),
+                    a11y,
                     cx,
                 ));
             }
             for (ix, (session_id, title)) in
                 snap.legacy_running_sessions.iter().enumerate()
             {
+                let a11y = a11y_iter.next();
                 panel = panel.child(self.render_legacy_running_row(
-                    ix as u64, session_id, title, cx,
+                    ix as u64, session_id, title, a11y, cx,
                 ));
             }
             for (ix, (receipt, state)) in
                 snap.legacy_receipts.iter().enumerate()
             {
-                panel =
-                    panel.child(self.render_legacy_receipt_row(
-                        ix as u64, receipt, *state, cx,
-                    ));
+                let a11y = a11y_iter.next();
+                panel = panel.child(self.render_receipt_row(
+                    ("pending-receipt", ix as u64),
+                    receipt,
+                    *state,
+                    a11y,
+                    cx,
+                ));
             }
         }
 
@@ -586,6 +815,7 @@ impl StudioPanel {
                             .text_color(self.theme.ink())
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .truncate()
                             .child(status_text),
                     )
                     .child(theme::status_pill(
@@ -621,14 +851,17 @@ impl StudioPanel {
             .child(panel)
     }
 
-    fn bg_section_heading(&self, key: &'static str) -> impl IntoElement {
+    fn bg_section_heading(
+        &self,
+        label: impl Into<SharedString>,
+    ) -> impl IntoElement {
         div()
             .px(self.theme.space(4.))
             .pt(px(2.))
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.theme.muted())
-            .child(self.t(key))
+            .child(label.into())
     }
 
     fn render_legacy_running_row(
@@ -636,11 +869,22 @@ impl StudioPanel {
         ix: u64,
         session_id: &str,
         title: &str,
+        a11y_action_label: Option<String>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let open_sid = session_id.to_owned();
-        let inspect_title = title.to_owned();
+        let inspect_title =
+            self.clean_public_task_title(title, "chat.bg_task_running");
         let stop_sid = session_id.to_owned();
+        let stop_a11y = a11y_action_label.unwrap_or_else(|| {
+            self.tf(
+                "a11y.task_action_titled",
+                &[
+                    ("action", self.t("chat.bg_work_stop").as_str()),
+                    ("title", inspect_title.as_str()),
+                ],
+            )
+        });
         div()
             .id(("bg-legacy-row", ix))
             .w_full()
@@ -681,7 +925,7 @@ impl StudioPanel {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .child(title.to_owned()),
+                        .child(inspect_title.clone()),
                 )
                 .child(theme::status_pill(
                     self.theme.status_active_bg(),
@@ -706,6 +950,7 @@ impl StudioPanel {
                     ("bg-legacy-stop", ix),
                     self.t("chat.bg_work_stop"),
                 )
+                .a11y_label(stop_a11y)
                 .variant(theme::ControlVariant::Ghost)
                 .size(theme::ControlSize::Small)
                 .render(
@@ -718,82 +963,131 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    fn render_legacy_receipt_row(
+    fn render_receipt_row(
         &self,
-        ix: u64,
+        id: (&'static str, u64),
         receipt: &AcceptedMessage,
         state: ReceiptState,
+        a11y_action_label: Option<String>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let safe_text = crate::ports::redact_trace_text(&receipt.text);
-        let preview: String = safe_text.chars().take(40).collect();
-        let owner = self.receipt_owner(receipt);
-        let receipt_tag = self.tf(
-            "chat.pending_receipt",
-            &[("id", &crate::ports::short_id(&receipt.id))],
+        let cleaned = self.clean_public_task_title(
+            &receipt.text,
+            "chat.queued_message_fallback",
         );
-        let label =
-            format!("{receipt_tag} \u{00b7} {owner} \u{00b7} {preview}");
-        let meta = format!("{receipt_tag} \u{00b7} {owner}");
-        let heading = if preview.trim().is_empty() {
-            receipt_tag
-        } else {
-            preview
-        };
+        let heading: String = cleaned.chars().take(40).collect();
+        let owner =
+            crate::ports::redact_trace_text(&self.receipt_owner(receipt));
         let (state_fg, state_label, _) = self.receipt_state_visual(state);
+        let can_cancel = matches!(
+            state,
+            ReceiptState::Queued
+                | ReceiptState::Running
+                | ReceiptState::Retrying
+                | ReceiptState::Quarantined
+        );
+        let action_text =
+            if matches!(state, ReceiptState::Queued | ReceiptState::Retrying) {
+                self.t("chat.bg_work_cancel_queue")
+            } else {
+                self.t("chat.bg_work_stop")
+            };
+        let action_a11y = a11y_action_label.unwrap_or_else(|| {
+            self.tf(
+                "a11y.task_action_titled",
+                &[
+                    ("action", action_text.as_str()),
+                    ("title", heading.as_str()),
+                ],
+            )
+        });
         let inspect_receipt = receipt.clone();
-        theme::interactive(("pending-receipt", ix), label, &self.theme)
+        let cancel_receipt_id = receipt.id.clone();
+        let open_id = SharedString::from(format!("{}-open-{}", id.0, id.1));
+        let stop_id = SharedString::from(format!("{}-cancel-{}", id.0, id.1));
+        let interactive_label = if owner.trim().is_empty() {
+            heading.clone()
+        } else {
+            format!("{heading} \u{00b7} {owner}")
+        };
+        div()
+            .id(id)
             .w_full()
             .min_w_0()
-            .px(self.theme.space(8.))
-            .py(self.theme.space(6.))
-            .rounded_lg()
-            .bg(self.theme.soft().opacity(0.45))
-            .cursor_pointer()
-            .hover(|style| style.bg(self.theme.soft()))
             .flex()
             .items_center()
-            .gap(self.theme.space(8.))
+            .gap(self.theme.space(4.))
             .child(
-                div()
+                theme::interactive(open_id, interactive_label, &self.theme)
                     .flex_1()
                     .min_w_0()
+                    .px(self.theme.space(8.))
+                    .py(self.theme.space(6.))
+                    .rounded_lg()
+                    .bg(self.theme.soft().opacity(0.45))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(self.theme.soft()))
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
+                    .items_center()
+                    .gap(self.theme.space(8.))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(self.theme.ink())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(heading),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(self.theme.ink())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(heading),
+                            )
+                            .when(!owner.trim().is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(self.theme.muted())
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(owner),
+                                )
+                            }),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(meta),
-                    ),
+                    .child(theme::status_pill(
+                        self.theme.soft(),
+                        state_fg,
+                        state_label,
+                        None,
+                    ))
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.open_work_inspector(
+                            crate::deliverables::InspectedWork::Receipt(
+                                Box::new(inspect_receipt.clone()),
+                            ),
+                            cx,
+                        );
+                    })),
             )
-            .child(theme::status_pill(
-                self.theme.soft(),
-                state_fg,
-                state_label,
-                None,
-            ))
-            .on_click(cx.listener(move |panel, _, _, cx| {
-                panel.open_work_inspector(
-                    crate::deliverables::InspectedWork::Receipt(Box::new(
-                        inspect_receipt.clone(),
-                    )),
-                    cx,
-                );
-            }))
+            .when(can_cancel, |row| {
+                row.child(
+                    theme::Button::new(stop_id, action_text)
+                        .a11y_label(action_a11y)
+                        .variant(theme::ControlVariant::Ghost)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.cancel_receipt(&cancel_receipt_id, cx);
+                            }),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -802,76 +1096,75 @@ impl StudioPanel {
         id: (&'static str, u64),
         work: &ChildWorkSummary,
         parent_label: Option<&str>,
+        a11y_action_label: Option<String>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let title = if work.title.trim().is_empty() {
-            crate::ports::short_id(&work.work_id)
-        } else {
-            crate::ports::redact_trace_text(&work.title)
-        };
+        let title =
+            self.clean_public_task_title(&work.title, "chat.bg_task_running");
         let heartbeat_detail = work.heartbeat.as_ref().and_then(|hb| {
             crate::pending_card::format_heartbeat_line_localized(hb, &|key| {
                 self.t(key)
             })
         });
-        let subtitle = match (parent_label, heartbeat_detail) {
-            (Some(parent), Some(hb)) => Some(format!("{parent} \u{00b7} {hb}")),
-            (Some(parent), None) => Some(parent.to_owned()),
-            (None, hb) => hb,
+        let safe_parent = parent_label.map(|p| {
+            crate::ports::redact_trace_text(
+                flowy_agent::sanitize_user_facing_text(p).trim(),
+            )
+        });
+        let subtitle = match (safe_parent.as_deref(), heartbeat_detail) {
+            (Some(parent), Some(hb)) if !parent.is_empty() => {
+                Some(format!("{parent} \u{00b7} {hb}"))
+            }
+            (Some(parent), None) if !parent.is_empty() => {
+                Some(parent.to_owned())
+            }
+            (_, hb) => hb,
         };
-        let (dot_color, pill_bg, pill_fg, state_text) =
+        let badge_key = work_row_badge_key(work);
+        let state_text = self.t(badge_key);
+        let (dot_color, pill_bg, pill_fg) = if badge_key == "verify.card.passed"
+        {
+            (
+                self.theme.status_verified(),
+                self.theme.status_verified_bg(),
+                self.theme.status_verified(),
+            )
+        } else {
             match work.state.as_str() {
-                "awaiting_approval" => (
+                "awaiting_approval" | "needs_verification" | "retrying" => (
                     self.theme.status_attention(),
                     self.theme.status_attention_bg(),
                     self.theme.status_attention(),
-                    self.t(work_state_badge_key("awaiting_approval")),
                 ),
-                "needs_verification" => (
-                    self.theme.status_attention(),
-                    self.theme.status_attention_bg(),
-                    self.theme.status_attention(),
-                    self.t(work_state_badge_key("needs_verification")),
-                ),
-                "stopped" | "cancelled" => (
-                    self.theme.muted(),
-                    self.theme.soft(),
-                    self.theme.muted(),
-                    self.t(work_state_badge_key("stopped")),
-                ),
+                "stopped" | "cancelled" | "queued" | "stopping" => {
+                    (self.theme.muted(), self.theme.soft(), self.theme.muted())
+                }
                 "failed" | "partial" => (
                     self.theme.danger(),
                     self.theme.danger_bg(),
                     self.theme.danger(),
-                    self.t(work_state_badge_key("failed")),
-                ),
-                "queued" => (
-                    self.theme.muted(),
-                    self.theme.soft(),
-                    self.theme.muted(),
-                    self.t(work_state_badge_key("queued")),
-                ),
-                "stopping" => (
-                    self.theme.muted(),
-                    self.theme.soft(),
-                    self.theme.muted(),
-                    self.t(work_state_badge_key("stopping")),
-                ),
-                "delivered" | "completed" => (
-                    self.theme.status_verified(),
-                    self.theme.status_verified_bg(),
-                    self.theme.status_verified(),
-                    self.t(work_state_badge_key("completed")),
                 ),
                 _ => (
                     self.theme.status_active(),
                     self.theme.status_active_bg(),
                     self.theme.status_active(),
-                    self.t(work_state_badge_key(&work.state)),
                 ),
-            };
+            }
+        };
         let is_waiting_card = work.state == "awaiting_approval";
         let cancellable = is_work_cancellable(&work.state);
+        let action_text =
+            if matches!(work.state.as_str(), "queued" | "retrying") {
+                self.t("chat.bg_work_cancel_queue")
+            } else {
+                self.t("chat.bg_work_stop")
+            };
+        let action_a11y = a11y_action_label.unwrap_or_else(|| {
+            self.tf(
+                "a11y.task_action_titled",
+                &[("action", action_text.as_str()), ("title", title.as_str())],
+            )
+        });
         let root_open = work.root_session_id.clone();
         let wid_open = work.work_id.clone();
         let title_open = title.clone();
@@ -952,18 +1245,18 @@ impl StudioPanel {
             )
             .when(cancellable, |row| {
                 row.child(
-                    theme::Button::new(
-                        stop_btn_id,
-                        self.t("chat.bg_work_stop"),
-                    )
-                    .variant(theme::ControlVariant::Ghost)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.cancel_child_work(&root_stop, &wid_stop, cx);
-                        }),
-                    ),
+                    theme::Button::new(stop_btn_id, action_text)
+                        .a11y_label(action_a11y)
+                        .variant(theme::ControlVariant::Ghost)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.cancel_child_work(
+                                    &root_stop, &wid_stop, cx,
+                                );
+                            }),
+                        ),
                 )
             })
             .into_any_element()
@@ -1018,14 +1311,35 @@ impl StudioPanel {
                     ),
             );
 
-        for (ix, target) in targets.into_iter().enumerate() {
-            let label = if target.label.trim().is_empty() {
-                self.t(target.status_key)
-            } else {
-                crate::ports::redact_trace_text(&target.label)
-            };
-            let state_label = self.t(target.status_key);
-            let target_stop = target.clone();
+        let prepared: Vec<(String, String, String, flowy_agent::StopTarget)> =
+            targets
+                .into_iter()
+                .map(|target| {
+                    let clean_title = self.clean_public_task_title(
+                        &target.label,
+                        target.status_key,
+                    );
+                    let state_label = self.t(target.status_key);
+                    let action_text = if matches!(
+                        target.status_key,
+                        "chat.bg_work_queued" | "board.receipt_retrying"
+                    ) {
+                        self.t("chat.bg_work_cancel_queue")
+                    } else {
+                        self.t("chat.stop_task_item")
+                    };
+                    (clean_title, state_label, action_text, target)
+                })
+                .collect();
+        let pairs: Vec<(&str, &str)> = prepared
+            .iter()
+            .map(|(title, _, action, _)| (action.as_str(), title.as_str()))
+            .collect();
+        let action_a11ys = self.disambiguated_action_labels(&pairs);
+
+        for (ix, ((label, state_label, action_text, target_stop), a11y)) in
+            prepared.into_iter().zip(action_a11ys).enumerate()
+        {
             let stop_id = SharedString::from(format!("stop-task-btn-{ix}"));
             list = list.child(
                 div()
@@ -1064,19 +1378,17 @@ impl StudioPanel {
                             ),
                     )
                     .child(
-                        theme::Button::new(
-                            stop_id,
-                            self.t("chat.stop_task_item"),
-                        )
-                        .variant(theme::ControlVariant::Ghost)
-                        .size(theme::ControlSize::Small)
-                        .disabled(target.stopping)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.stop_single_target(&target_stop, cx);
-                            }),
-                        ),
+                        theme::Button::new(stop_id, action_text)
+                            .a11y_label(a11y)
+                            .variant(theme::ControlVariant::Ghost)
+                            .size(theme::ControlSize::Small)
+                            .disabled(target_stop.stopping)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.stop_single_target(&target_stop, cx);
+                                }),
+                            ),
                     ),
             );
         }

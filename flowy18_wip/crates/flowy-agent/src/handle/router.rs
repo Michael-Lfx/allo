@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    AgentUpdate, ChatProjection, Harness, Live, Ordering, TurnStatus, lock,
-    log_storage_io_error, next_stamp, now_ms, persist_index,
+    AgentUpdate, ChatLine, ChatProjection, ContentBlock, Harness, Live,
+    MessageSource, Ordering, TurnStatus, lock, log_storage_io_error,
+    next_stamp, now_ms, persist_index,
 };
 use crate::artifact_store::PublicationState;
 
@@ -69,6 +70,7 @@ pub struct ChildWorkSummary {
     pub heartbeat: Option<BranchHeartbeat>,
     pub pending_cards: Vec<PendingCard>,
     pub delivered_artifact_ids: Vec<String>,
+    pub verified_passed: bool,
     pub missing_items: Vec<String>,
     pub objects: Vec<TrackedObject>,
     pub last_stop_handoff: Option<StopHandoffManifest>,
@@ -1356,11 +1358,16 @@ impl Harness {
         let committed_ids = store
             .and_then(|s| s.committed_ids().ok())
             .unwrap_or_default();
+        #[derive(Clone)]
+        struct ChildLiveSnapshot {
+            status: TurnStatus,
+            heartbeat: Option<BranchHeartbeat>,
+            title: String,
+            updated_at: u64,
+            verified_passed: Option<bool>,
+        }
         let now = now_ms();
-        let live_snapshot: BTreeMap<
-            String,
-            (TurnStatus, Option<BranchHeartbeat>, String, u64),
-        > = {
+        let live_snapshot: BTreeMap<String, ChildLiveSnapshot> = {
             let live = lock(&self.state.live);
             children
                 .iter()
@@ -1368,39 +1375,57 @@ impl Harness {
                     live.get(&rec.id).map(|l| {
                         (
                             rec.id.clone(),
-                            (
-                                l.status.clone(),
-                                l.heartbeat.clone(),
-                                l.title.clone(),
-                                l.updated_at,
-                            ),
+                            ChildLiveSnapshot {
+                                status: l.status.clone(),
+                                heartbeat: l.heartbeat.clone(),
+                                title: l.title.clone(),
+                                updated_at: l.updated_at,
+                                verified_passed: live_lines_verification_passed(
+                                    &l.projection.lines,
+                                ),
+                            },
                         )
                     })
                 })
                 .collect()
         };
+        let overrides = crate::delivery::DeliveryStore::new(
+            self.state.root.join("delivery"),
+        )
+        .override_index()
+        .ok();
         let mut out = Vec::with_capacity(children.len());
         for rec in children {
-            let (live_status, heartbeat, live_title, live_updated) =
+            let snap =
                 live_snapshot.get(&rec.id).cloned().unwrap_or_else(|| {
-                    (
-                        super::observer::live_status(rec.status.clone()),
-                        None,
-                        rec.title.clone(),
-                        rec.updated_at,
-                    )
+                    ChildLiveSnapshot {
+                        status: super::observer::live_status(
+                            rec.status.clone(),
+                        ),
+                        heartbeat: None,
+                        title: rec.title.clone(),
+                        updated_at: rec.updated_at,
+                        verified_passed: None,
+                    }
                 });
+            let live_status = snap.status;
+            let heartbeat = snap.heartbeat;
+            let live_title = snap.title;
+            let live_updated = snap.updated_at;
+            let live_verified = snap.verified_passed;
             let latest_sub = super::work::latest_session_submission_id(&rec);
             let latest_outcome = latest_sub
                 .as_deref()
                 .and_then(|sub| rec.submission_outcomes.get(sub));
+            let has_retrying_receipt = all_receipts.iter().any(|r| {
+                r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                    == Some(rec.id.as_str())
+                    && r.state_at(now) == ReceiptState::Retrying
+            });
             let has_queued_receipt = all_receipts.iter().any(|r| {
                 r.target_session_id.as_deref().or(r.session_hint.as_deref())
                     == Some(rec.id.as_str())
-                    && matches!(
-                        r.state_at(now),
-                        ReceiptState::Queued | ReceiptState::Retrying
-                    )
+                    && r.state_at(now) == ReceiptState::Queued
             });
             let has_needs_verification_receipt = all_receipts.iter().any(|r| {
                 r.target_session_id.as_deref().or(r.session_hint.as_deref())
@@ -1455,6 +1480,8 @@ impl Harness {
                 "running"
             } else if has_needs_verification_receipt {
                 "needs_verification"
+            } else if has_retrying_receipt {
+                "retrying"
             } else if has_queued_receipt {
                 "queued"
             } else if matches!(live_status, TurnStatus::Stopped)
@@ -1490,6 +1517,12 @@ impl Harness {
             } else {
                 live_title
             };
+            let verified_passed = worker_verification_passed(
+                &rec,
+                live_verified,
+                overrides.as_ref(),
+                &state,
+            );
             let objects = rec
                 .work_contract
                 .as_ref()
@@ -1507,6 +1540,7 @@ impl Harness {
                 heartbeat,
                 pending_cards: rec.pending_cards,
                 delivered_artifact_ids,
+                verified_passed,
                 missing_items,
                 objects,
                 last_stop_handoff: rec.last_stop_handoff,
@@ -1551,6 +1585,96 @@ impl Harness {
         });
         cards
     }
+}
+
+fn live_lines_verification_passed(lines: &[ChatLine]) -> Option<bool> {
+    let mut latest_by_path: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    for line in lines {
+        if let ChatLine::Verification {
+            artifact_path,
+            ok,
+            override_used,
+            ..
+        } = line
+        {
+            let key = artifact_path.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                latest_by_path.insert(key, (*ok, *override_used));
+            }
+        }
+    }
+    (!latest_by_path.is_empty()).then(|| {
+        latest_by_path
+            .values()
+            .all(|&(ok, override_used)| ok && !override_used)
+    })
+}
+
+fn worker_verification_passed(
+    rec: &SessionRecord,
+    live_verdict: Option<bool>,
+    overrides: Option<&crate::delivery::OverrideIndex>,
+    state: &str,
+) -> bool {
+    if !matches!(state, "delivered" | "completed") {
+        return false;
+    }
+    if let Some(passed) = live_verdict {
+        return passed;
+    }
+    let mut latest_by_path: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    for message in &rec.messages {
+        let is_verify_tool = matches!(
+            &message.source,
+            MessageSource::Tool { tool }
+                if matches!(tool.as_str(), "verify_deck" | "verify_artifact")
+        );
+        if !is_verify_tool {
+            continue;
+        }
+        for block in &message.content {
+            let ContentBlock::ToolResult {
+                content, is_error, ..
+            } = block
+            else {
+                continue;
+            };
+            if is_error.unwrap_or(false) {
+                continue;
+            }
+            let text = content
+                .iter()
+                .filter_map(ContentBlock::as_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(ChatLine::Verification {
+                artifact_path,
+                ok,
+                override_used,
+                ..
+            }) = super::observer::parse_verification_line_with_index(
+                &text, overrides,
+            ) {
+                let key = artifact_path.trim().to_ascii_lowercase();
+                if !key.is_empty() {
+                    latest_by_path.insert(key, (ok, override_used));
+                }
+            }
+        }
+    }
+    if !latest_by_path.is_empty() {
+        return latest_by_path
+            .values()
+            .all(|&(ok, override_used)| ok && !override_used);
+    }
+    let Some(contract) = rec.work_contract.as_ref() else {
+        return false;
+    };
+    let deliverables = contract.writable_deliverables();
+    !deliverables.is_empty()
+        && deliverables.iter().all(|obj| {
+            matches!(obj.verify_state, ObjectVerifyState::Passed { .. })
+        })
 }
 
 #[cfg(test)]

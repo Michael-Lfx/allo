@@ -215,13 +215,49 @@ fn build_child_status_hint(
     match work.state.as_str() {
         "failed" => localize("chat.status_error"),
         "stopped" => localize("chat.status_stopped"),
+        "retrying" => localize("board.receipt_retrying"),
+        "queued" => localize("chat.bg_work_queued"),
         "partial" if !work.missing_items.is_empty() => {
             clip_label(&redact_trace_text(&work.missing_items.join(", ")), 96)
         }
-        "delivered" => localize("verify.card.passed"),
-        "completed" if deliverable_count > 0 => localize("verify.card.passed"),
-        "completed" => localize("chat.status_completed"),
-        _ if deliverable_count > 0 => localize("verify.card.passed"),
+        "delivered" => {
+            let branch_verified = branches.iter().any(|b| {
+                matches!(
+                    b.phase,
+                    BranchPhase::Delivered {
+                        override_used: false,
+                        ..
+                    }
+                )
+            }) && !branches.iter().any(|b| {
+                b.phase.is_blocker()
+                    || matches!(
+                        b.phase,
+                        BranchPhase::Delivered {
+                            override_used: true,
+                            ..
+                        } | BranchPhase::Queued {
+                            state: ReceiptState::Retrying,
+                            ..
+                        }
+                    )
+            });
+            if work.verified_passed || branch_verified {
+                localize("verify.card.passed")
+            } else {
+                localize("chat.status_delivered")
+            }
+        }
+        "completed" => {
+            if work.verified_passed {
+                localize("verify.card.passed")
+            } else if deliverable_count > 0 {
+                localize("chat.status_delivered")
+            } else {
+                localize("chat.status_completed")
+            }
+        }
+        _ if work.verified_passed => localize("verify.card.passed"),
         _ => localize(work.turn_status.key()),
     }
 }

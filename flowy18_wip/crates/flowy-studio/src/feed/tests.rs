@@ -1831,3 +1831,71 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
         assert!(cx.debug_bounds("chat-final-bubble").is_some());
     }
 }
+
+#[test]
+fn batch1_public_progress_error_and_user_code_sanitization_zh_and_en() {
+    let zh = I18n::embedded("Flowy");
+    let mut en = I18n::embedded("Flowy");
+    en.set_locale(flowy_i18n::Locale::En);
+
+    for (loc, i18n) in [("zh-CN", &zh), ("en", &en)] {
+        let search_stage =
+            crate::pending_card::sanitize_public_progress_segment(
+                "grep: report.md",
+                &|k| i18n.t(k),
+            )
+            .expect("grep maps to workspace search progress");
+        assert_eq!(search_stage, i18n.t("chat.progress_searching_workspace"));
+        assert!(!search_stage.to_ascii_lowercase().contains("grep"));
+
+        let web_stage = crate::pending_card::sanitize_public_progress_segment(
+            "powershell -NoProfile -Command Invoke-WebRequest https://example.com",
+            &|k| i18n.t(k),
+        )
+        .expect("web powershell maps to web fetch progress");
+        assert_eq!(web_stage, i18n.t("chat.progress_fetching_web"));
+        assert!(!web_stage.to_ascii_lowercase().contains("powershell"));
+
+        let sandbox_stage =
+            crate::pending_card::sanitize_public_progress_segment(
+                "read_file: sessions/workspaces/w-1795768112373002/report.md",
+                &|k| i18n.t(k),
+            )
+            .expect("read_file maps to workspace search progress");
+        assert_eq!(sandbox_stage, i18n.t("chat.progress_searching_workspace"));
+        assert!(!sandbox_stage.contains("w-1795768112373002"));
+        assert!(!sandbox_stage.contains("sessions/workspaces"));
+
+        let net_err = crate::pending_card::sanitize_public_error_summary(
+            "error sending request for url (https://api.example.com): connection refused",
+            &|k| i18n.t(k),
+        );
+        assert_eq!(net_err, i18n.t("chat.error_retry_network"), "[{loc}]");
+
+        let timeout_err = crate::pending_card::sanitize_public_error_summary(
+            "powershell command timed out after 120s",
+            &|k| i18n.t(k),
+        );
+        assert_eq!(timeout_err, i18n.t("chat.error_retry_timeout"), "[{loc}]");
+
+        let sys_err = crate::pending_card::sanitize_public_error_summary(
+            "powershell exited with exit code 1 at sessions/workspaces/w-1795768112373002",
+            &|k| i18n.t(k),
+        );
+        assert_eq!(sys_err, i18n.t("chat.error_retry_generic"), "[{loc}]");
+
+        // User filenames, valid result URLs, and fenced code remain verbatim.
+        let reply = "已完成 `report.md` 更新，来源 https://quote.example.com/600519 。\n```rust\nlet worker = \"w-1795768112373002\";\n```";
+        let sanitized =
+            crate::feed::sanitize_user_facing_bubble(reply, &|k| i18n.t(k));
+        assert!(sanitized.contains("report.md"), "[{loc}] {sanitized}");
+        assert!(
+            sanitized.contains("https://quote.example.com/600519"),
+            "[{loc}] {sanitized}"
+        );
+        assert!(
+            sanitized.contains("let worker = \"w-1795768112373002\";"),
+            "[{loc}] fenced code must remain verbatim: {sanitized}"
+        );
+    }
+}

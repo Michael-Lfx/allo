@@ -71,6 +71,7 @@ pub fn button(
 pub struct Button {
     id: ElementId,
     label: SharedString,
+    a11y_label: Option<SharedString>,
     variant: ControlVariant,
     size: ControlSize,
     disabled: bool,
@@ -88,6 +89,7 @@ impl Button {
         Self {
             id: id.into(),
             label: label.into(),
+            a11y_label: None,
             variant: ControlVariant::Secondary,
             size: ControlSize::Medium,
             disabled: false,
@@ -97,6 +99,10 @@ impl Button {
             framed: false,
             full_width: false,
         }
+    }
+    pub fn a11y_label(mut self, value: impl Into<SharedString>) -> Self {
+        self.a11y_label = Some(value.into());
+        self
     }
     pub const fn variant(mut self, value: ControlVariant) -> Self {
         self.variant = value;
@@ -147,6 +153,7 @@ impl Button {
         };
         let loading = self.loading;
         let label = self.label.clone();
+        let aria_label = self.a11y_label.unwrap_or_else(|| label.clone());
         let leading = if loading {
             Some(
                 crate::icons::loader_circle()
@@ -159,7 +166,7 @@ impl Button {
         let leading_id = if loading { loading_id } else { icon_id };
         let element = button(
             self.id,
-            self.label,
+            aria_label,
             self.disabled,
             theme,
             move |event, window, cx| {

@@ -1615,7 +1615,7 @@ pub(super) fn parse_verification_line(
     parse_verification_line_with_index(text, overrides.as_ref())
 }
 
-fn parse_verification_line_with_index(
+pub(super) fn parse_verification_line_with_index(
     text: &str,
     overrides: Option<&crate::delivery::OverrideIndex>,
 ) -> Option<ChatLine> {

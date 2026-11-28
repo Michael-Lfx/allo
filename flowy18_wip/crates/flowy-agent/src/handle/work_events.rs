@@ -1008,7 +1008,7 @@ pub(super) fn sibling_work_counts(
     let mut active_running = 0_usize;
     let mut waiting_user = 0_usize;
     for work in works {
-        if matches!(work.state.as_str(), "running" | "queued") {
+        if matches!(work.state.as_str(), "running" | "queued" | "retrying") {
             active_running += 1;
         }
         if work.state == "waiting_for_user" || !work.pending_cards.is_empty() {

@@ -44,9 +44,152 @@ fn clamp_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+pub fn public_tool_stage_key(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let head = lower.split([':', ' ', '\t', '(', '/']).next().unwrap_or("");
+    match head {
+        "read_file" | "glob" | "grep" | "tool_search" | "query_work_status" => {
+            Some("chat.progress_searching_workspace")
+        }
+        "write_file" | "edit_file" | "create_deck" => {
+            Some("chat.progress_updating_files")
+        }
+        "verify_deck" | "verify_artifact" => {
+            Some("chat.progress_checking_deliverables")
+        }
+        "publish_file" => Some("chat.status_saving_files"),
+        "web_search" | "fetch_url" => Some("chat.progress_fetching_web"),
+        "powershell" | "bash" | "shell" | "curl" => {
+            if lower.contains("http://")
+                || lower.contains("https://")
+                || lower.contains("curl")
+                || lower.contains("invoke-webrequest")
+                || lower.contains("invoke-restmethod")
+                || lower.contains("fetch")
+            {
+                Some("chat.progress_fetching_web")
+            } else {
+                Some("chat.progress_running_task")
+            }
+        }
+        "dispatch_work" | "control_work" => Some("chat.bg_task_running"),
+        "ask_user_choice" => Some("chat.status_waiting_for_user"),
+        _ if lower.contains("http://") || lower.contains("https://") => {
+            Some("chat.progress_fetching_web")
+        }
+        _ if lower.contains("sessions/workspaces/w-")
+            || lower.contains("sessions\\workspaces\\w-")
+            || head.starts_with("w-")
+            || head.starts_with("rcpt-")
+            || head.starts_with("pt-") =>
+        {
+            Some("chat.progress_running_task")
+        }
+        _ => None,
+    }
+}
+
+pub fn sanitize_public_progress_segment(
+    raw: &str,
+    t: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean_name = trimmed.strip_suffix(" (error)").unwrap_or(trimmed).trim();
+    if let Some(key) = public_tool_stage_key(clean_name) {
+        let localized = t(key);
+        let localized = localized.trim();
+        return (!localized.is_empty()).then(|| localized.to_owned());
+    }
+    let dejargoned = flowy_agent::sanitize_user_facing_text(clean_name);
+    let safe = crate::ports::redact_trace_text(dejargoned.trim());
+    let safe = safe.trim();
+    if safe.is_empty()
+        || safe.starts_with("w-")
+        || safe.starts_with("rcpt-")
+        || safe.starts_with("pt-")
+    {
+        None
+    } else {
+        Some(safe.to_owned())
+    }
+}
+
+pub fn sanitize_public_error_summary(
+    raw: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return t("chat.error_retry_generic");
+    }
+    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
+        return t("chat.status_waiting_for_user");
+    }
+    if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
+        return t("board.state_needs_approval");
+    }
+    if trimmed.starts_with("chat.")
+        || trimmed.starts_with("notice.")
+        || trimmed.starts_with("board.")
+    {
+        return t(trimmed);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("deadline elapsed")
+    {
+        return t("chat.error_retry_timeout");
+    }
+    if lower.contains("error sending request")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("dns")
+        || lower.contains("network")
+        || lower.contains("unreachable")
+        || lower.contains("unexpected eof")
+        || lower.contains("broken pipe")
+        || lower.contains("429")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("rate limit")
+    {
+        return t("chat.error_retry_network");
+    }
+    if lower.contains("powershell")
+        || lower.contains("bash:")
+        || lower.contains("sessions/workspaces/")
+        || lower.contains("sessions\\workspaces\\")
+        || lower.contains("panicked at")
+        || lower.contains("stack backtrace")
+        || lower.contains("exit code")
+        || lower.starts_with("w-")
+        || lower.starts_with("rcpt-")
+        || lower.starts_with("pt-")
+    {
+        return t("chat.error_retry_generic");
+    }
+    let cleaned = flowy_agent::sanitize_user_facing_text(trimmed);
+    let safe = crate::ports::redact_trace_text(cleaned.trim());
+    let final_msg = safe.trim();
+    if final_msg.is_empty() {
+        t("chat.error_retry_generic")
+    } else {
+        final_msg.to_owned()
+    }
+}
+
 /// Formats the current action of a live [`BranchHeartbeat`] into one localized
 /// status phrase using existing locale keys (never leaking raw English
-/// observer literals like `"thinking"` or `"evaluating tool evidence"`).
+/// observer literals, tool names, or sandbox paths).
 #[must_use]
 pub fn localize_heartbeat_action(
     heartbeat: &BranchHeartbeat,
@@ -69,36 +212,24 @@ pub fn localize_heartbeat_action(
         "stopping" => Some(t("chat.status_stopping")),
         "evaluating tool evidence" => {
             let status = t("chat.status_running");
-            if let Some(last) = heartbeat
+            if let Some(safe) = heartbeat
                 .last_completed
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .and_then(|last| sanitize_public_progress_segment(last, t))
             {
-                let tool = last.strip_suffix(" (error)").unwrap_or(last);
-                let safe = crate::ports::redact_trace_text(tool);
-                let safe = safe.trim();
-                if !safe.is_empty() {
-                    return Some(format!("{safe} \u{00b7} {status}"));
-                }
+                return Some(format!("{safe} \u{00b7} {status}"));
             }
             Some(status)
         }
-        other => {
-            let safe = crate::ports::redact_trace_text(other);
-            let safe = safe.trim();
-            if safe.is_empty() {
-                None
-            } else {
-                Some(format!("{safe} \u{00b7} {}", t("chat.status_running")))
-            }
-        }
+        other => sanitize_public_progress_segment(other, t).map(|safe| {
+            format!("{safe} \u{00b7} {}", t("chat.status_running"))
+        }),
     }
 }
 
 /// Formats a live [`BranchHeartbeat`] for multi-work pills and rows using
-/// localized observer actions (and omitting raw English `next_check_hint`
-/// strings).
+/// localized observer actions (and omitting raw English `next_check_hint`,
+/// internal tool names, and sandbox paths).
 #[must_use]
 pub fn format_heartbeat_line_localized(
     heartbeat: &BranchHeartbeat,
@@ -110,11 +241,7 @@ pub fn format_heartbeat_line_localized(
             heartbeat
                 .last_completed
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(crate::ports::redact_trace_text)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
+                .and_then(|last| sanitize_public_progress_segment(last, t))
         })
         .flatten();
     match (last, action) {
@@ -948,12 +1075,28 @@ mod tests {
         let rendered =
             format_heartbeat_line_localized(&with_secret, &fake_t).unwrap();
         assert!(!rendered.contains("sk-1234567890abcdef1234567890"));
+        assert!(!rendered.to_ascii_lowercase().contains("curl"));
+        assert_eq!(
+            rendered,
+            "<chat.progress_fetching_web> \u{00b7} <chat.status_running>"
+        );
         assert_eq!(
             format_heartbeat_line_localized(
                 &BranchHeartbeat::default(),
                 &fake_t
             ),
             None
+        );
+
+        let grep_hb = BranchHeartbeat {
+            current_action: "grep: report.md".into(),
+            ..BranchHeartbeat::default()
+        };
+        assert_eq!(
+            format_heartbeat_line_localized(&grep_hb, &fake_t).as_deref(),
+            Some(
+                "<chat.progress_searching_workspace> \u{00b7} <chat.status_running>"
+            )
         );
 
         let cases = [
@@ -990,12 +1133,13 @@ mod tests {
         };
         assert_eq!(
             localize_heartbeat_action(&evaluating, &fake_t).as_deref(),
-            Some("powershell \u{00b7} <chat.status_running>")
+            Some("<chat.progress_running_task> \u{00b7} <chat.status_running>")
         );
-        // Should not duplicate `last_completed` when evaluating tool evidence.
+        // Should not duplicate `last_completed` when evaluating tool evidence,
+        // nor expose raw `powershell`.
         assert_eq!(
             format_heartbeat_line_localized(&evaluating, &fake_t).as_deref(),
-            Some("powershell \u{00b7} <chat.status_running>")
+            Some("<chat.progress_running_task> \u{00b7} <chat.status_running>")
         );
 
         let evaluating_blank = BranchHeartbeat {

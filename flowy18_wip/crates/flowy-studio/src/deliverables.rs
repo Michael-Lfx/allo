@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use flowy_agent::{FileEntry, ReceiptState};
+use flowy_agent::{FileEntry, ReceiptState, TurnStatus};
 use flowy_ui as theme;
 use gpui::{
     AnimationExt, AnyElement, Context, FontWeight, IntoElement, SharedString,
@@ -110,6 +110,17 @@ pub fn short_parent_path(path: &str) -> String {
 pub enum InspectedWork {
     Session { id: String, title: String },
     Receipt(Box<flowy_agent::AcceptedMessage>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct InspectorBadgeInput<'a> {
+    pub is_running: bool,
+    pub has_pending_cards: bool,
+    pub needs_attention: bool,
+    pub receipt_state: Option<ReceiptState>,
+    pub turn_status: &'a TurnStatus,
+    pub has_verified_pass: bool,
+    pub has_deliverables: bool,
 }
 
 impl StudioPanel {
@@ -251,6 +262,7 @@ impl StudioPanel {
                                     self.render_child_work_row(
                                         ("drawer-child-work", ix as u64),
                                         work,
+                                        None,
                                         None,
                                         cx,
                                     ),
@@ -521,6 +533,7 @@ impl StudioPanel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn session_badge_spec_key(
         is_running: bool,
         has_pending_cards: bool,
@@ -533,7 +546,33 @@ impl StudioPanel {
         } else if needs_attention {
             ("error", "chat.status_error")
         } else {
+            ("completed", "chat.status_completed")
+        }
+    }
+
+    pub const fn session_inspector_badge_spec_key(
+        input: InspectorBadgeInput<'_>,
+    ) -> (&'static str, &'static str) {
+        if input.is_running {
+            ("running", "chat.bg_task_running")
+        } else if input.has_pending_cards {
+            ("awaiting_approval", "board.state_needs_approval")
+        } else if input.needs_attention {
+            ("error", "chat.status_error")
+        } else if matches!(input.receipt_state, Some(ReceiptState::Retrying)) {
+            ("retrying", "board.receipt_retrying")
+        } else if matches!(input.receipt_state, Some(ReceiptState::Queued)) {
+            ("queued", "chat.bg_work_queued")
+        } else if matches!(input.turn_status, TurnStatus::Stopped) {
+            ("stopped", "chat.status_stopped")
+        } else if input.has_verified_pass {
             ("passed", "verify.card.passed")
+        } else if input.has_deliverables {
+            ("delivered", "chat.status_delivered")
+        } else if matches!(input.turn_status, TurnStatus::Completed) {
+            ("completed", "chat.status_completed")
+        } else {
+            ("idle", "chat.status_idle")
         }
     }
 
@@ -549,21 +588,53 @@ impl StudioPanel {
         let has_pending_cards = self.agent.session_has_pending_cards(id);
         let needs_attention = self.agent.session_needs_attention(id);
         let lines = self.agent.session_lines(id);
+        let turn_status = self.agent.session_status(id);
+        let work_status = self.agent.session_work_status(id);
+        let receipt_state = self
+            .visible_receipts
+            .iter()
+            .filter(|(receipt, _)| {
+                receipt.target_session_id.as_deref() == Some(id)
+                    || receipt.session_hint.as_deref() == Some(id)
+            })
+            .map(|(_, st)| *st)
+            .max_by_key(|st| match st {
+                ReceiptState::Dead => 5,
+                ReceiptState::Quarantined => 4,
+                ReceiptState::Retrying => 3,
+                ReceiptState::Running => 2,
+                ReceiptState::Queued => 1,
+                ReceiptState::Completed | ReceiptState::Cancelled => 0,
+            })
+            .or_else(|| work_status.as_ref().and_then(|s| s.receipt_state));
         let work_progress = self
             .board_snapshot
             .sessions
             .iter()
             .find(|group| group.session_id == id)
             .and_then(|group| group.session_contract.as_ref());
+        let (has_verified_pass, has_override_or_failure) =
+            crate::feed::session_verification_summary(&lines);
+        let has_deliverables = work_progress
+            .is_some_and(|p| p.delivered_count > 0)
+            || work_status
+                .as_ref()
+                .is_some_and(|w| !w.delivered_artifact_ids.is_empty());
         let open_id = id.to_owned();
         let locate_id = id.to_owned();
         let stop_id = id.to_owned();
 
-        let (badge_kind, badge_key) = Self::session_badge_spec_key(
-            is_running,
-            has_pending_cards,
-            needs_attention,
-        );
+        let (badge_kind, badge_key) =
+            Self::session_inspector_badge_spec_key(InspectorBadgeInput {
+                is_running,
+                has_pending_cards,
+                needs_attention: needs_attention || has_override_or_failure,
+                receipt_state,
+                turn_status: &turn_status,
+                has_verified_pass: has_verified_pass
+                    && !has_override_or_failure,
+                has_deliverables,
+            });
         let status_badge = match badge_kind {
             "running" => status_pill(
                 self.theme.status_active_bg(),
@@ -575,7 +646,7 @@ impl StudioPanel {
                     self.theme.motion_policy(),
                 )),
             ),
-            "awaiting_approval" => status_pill(
+            "awaiting_approval" | "retrying" => status_pill(
                 self.theme.status_attention_bg(),
                 self.theme.status_attention(),
                 self.t(badge_key),
@@ -587,9 +658,21 @@ impl StudioPanel {
                 self.t(badge_key),
                 None,
             ),
-            _ => status_pill(
+            "passed" => status_pill(
                 self.theme.status_verified_bg(),
                 self.theme.status_verified(),
+                self.t(badge_key),
+                None,
+            ),
+            "delivered" => status_pill(
+                self.theme.status_active_bg(),
+                self.theme.status_active(),
+                self.t(badge_key),
+                None,
+            ),
+            _ => status_pill(
+                self.theme.soft(),
+                self.theme.muted(),
                 self.t(badge_key),
                 None,
             ),

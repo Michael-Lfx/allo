@@ -208,7 +208,13 @@ impl ChatFeed {
         );
         let active_glimpse = meta
             .filter(|_| !fold.expanded)
-            .and_then(|m| m.active_step.clone());
+            .and_then(|m| m.active_step.as_deref())
+            .and_then(|raw| {
+                crate::pending_card::sanitize_public_progress_segment(
+                    raw,
+                    &|k| self.t(k),
+                )
+            });
 
         let leading_indicator = if is_live {
             crate::motion::live_dot(
@@ -486,6 +492,7 @@ impl ChatFeed {
                         .into_any_element();
                 }
                 let markdown_body = div()
+                    .w_full()
                     .min_w_0()
                     .text_sm()
                     .whitespace_normal()
@@ -581,7 +588,14 @@ impl ChatFeed {
                 .tool_output_block(index, text, false, "chat-tool-legacy", cx)
                 .into_any_element(),
             ChatLine::ToolResult { text, is_error } => {
-                let label = tool_result_display_label(text, &|k| self.t(k));
+                let label = if *is_error {
+                    crate::pending_card::sanitize_public_error_summary(
+                        text,
+                        &|k| self.t(k),
+                    )
+                } else {
+                    tool_result_display_label(text, &|k| self.t(k))
+                };
                 self.tool_output_block(
                     index,
                     &label,
@@ -592,10 +606,13 @@ impl ChatFeed {
                 .into_any_element()
             }
             ChatLine::Status { text } => {
-                let label = if text.starts_with("chat.") {
+                let label = if text.starts_with("chat.")
+                    || text.starts_with("notice.")
+                    || text.starts_with("board.")
+                {
                     self.t(text)
                 } else {
-                    text.clone()
+                    sanitize_user_facing_bubble(text, &|k| self.t(k))
                 };
                 div()
                     .id(("chat-status", self.row_ids[index]))
@@ -682,7 +699,9 @@ pub fn tool_result_display_label(
     {
         t(trimmed)
     } else {
-        text.to_owned()
+        crate::ports::redact_trace_text(
+            &flowy_agent::sanitize_user_facing_text(text),
+        )
     }
 }
 

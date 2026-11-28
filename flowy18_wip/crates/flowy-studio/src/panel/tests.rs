@@ -1736,6 +1736,7 @@ fn pr2b_cached_popover_and_home_pill_unify_child_work_attention_counts(
         // `background_work_count` share one exact count and Attention tone.
         panel.popover_works = crate::router_works::PopoverWorksSnapshot {
             current_works: Vec::new(),
+            current_receipts: Vec::new(),
             other_works: vec![(
                 "Parent Router".into(),
                 flowy_agent::ChildWorkSummary {
@@ -1750,6 +1751,7 @@ fn pr2b_cached_popover_and_home_pill_unify_child_work_attention_counts(
                     updated_at: 1_760_000_000_000,
                     contract_revision: None,
                     delivered_artifact_ids: Vec::new(),
+                    verified_passed: false,
                     missing_items: Vec::new(),
                     objects: Vec::new(),
                     last_stop_handoff: None,
@@ -3224,6 +3226,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
                 delivered_artifact_ids: Vec::new(),
                 missing_items: Vec::new(),
                 objects: Vec::new(),
+                verified_passed: false,
                 last_stop_handoff: None,
                 updated_at: 1_760_000_000_000 + i,
             })
@@ -3794,6 +3797,296 @@ fn stage5_default_ui_copy_has_no_internal_roles_or_raw_keys_in_zh_and_en(
             });
         assert!(!localized.starts_with("chat."));
     });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-batch1-queue-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r1",
+            "sessions": [
+                {
+                    "id": "r1",
+                    "title": "主对话",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": []
+                },
+                {
+                    "id": "w1",
+                    "title": "抓天气",
+                    "titled": true,
+                    "updated_at": 200,
+                    "role": "worker",
+                    "root_session_id": "r1",
+                    "access_mode": "read_only",
+                    "status": {"kind": "running"},
+                    "messages": []
+                },
+                {
+                    "id": "r2",
+                    "title": "旁路会话",
+                    "titled": true,
+                    "updated_at": 150,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+    // 1. Retrying receipt explicitly bound to Worker `w1` (must dedup with `w1` -> count once).
+    let r_w1 = queue
+        .accept_strict_with_origin(
+            "w1",
+            "查深圳天气",
+            Some("req-w1"),
+            flowy_agent::DispatchOrigin {
+                router_session_id: Some("r1".into()),
+                ..flowy_agent::DispatchOrigin::default()
+            },
+            now,
+        )
+        .expect("accept w1");
+    let _claim = queue
+        .take(&r_w1.id, "att-w1", now, 5_000)
+        .expect("take w1")
+        .expect("claim present");
+    queue
+        .release(&r_w1.id, "att-w1", now, 60_000)
+        .expect("release w1 to retrying");
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(cx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panel.open_session("r1", cx);
+    });
+
+    // 2. Two independent queued messages with identical prompt text in active conversation `r1`.
+    let q_cur_1 = queue
+        .accept_with_target(
+            Some("r1"),
+            "查北京天气",
+            false,
+            None,
+            Some("req-dup-1"),
+            now + 1,
+        )
+        .expect("accept cur 1");
+    let q_cur_2 = queue
+        .accept_with_target(
+            Some("r1"),
+            "查北京天气",
+            false,
+            None,
+            Some("req-dup-2"),
+            now + 2,
+        )
+        .expect("accept cur 2");
+
+    // 3. Another conversation `r2` queued receipt + legacy unassigned receipt (must land in `other`, never `current`).
+    let q_other = queue
+        .accept(Some("r2"), "整理日报", now + 3)
+        .expect("accept other");
+    let q_legacy = queue
+        .accept(None, "遗留队列项", now + 4)
+        .expect("accept legacy");
+
+    panel.update(cx, |panel, cx| {
+        panel.sync_receipts();
+        panel.refresh_popover_works();
+
+        let snap = &panel.popover_works;
+        assert_eq!(snap.current_works.len(), 1, "active Worker w1 present once");
+        assert_eq!(
+            snap.current_receipts.len(),
+            2,
+            "two independent identical queued messages in r1 belong to current session without double-counting bound w1: {snap:?}"
+        );
+        assert_eq!(snap.current_count(), 3);
+        assert_eq!(
+            snap.other_count(),
+            2,
+            "r2 + unassigned legacy belong strictly to other section: {snap:?}"
+        );
+
+        let pill = panel
+            .router_bg_pill_summary()
+            .expect("current chat pill must show");
+        assert_eq!(pill.count, 3);
+        assert_eq!(
+            pill.label,
+            panel.tf("chat.bg_tasks_this_chat_pill", &[("count", "3")])
+        );
+
+        // Accessible button labels must disambiguate duplicate task titles.
+        let stop_word = panel.t("chat.bg_work_cancel_queue");
+        let a11y_labels = panel.disambiguated_action_labels(&[
+            (stop_word.as_str(), "查北京天气"),
+            (stop_word.as_str(), "查北京天气"),
+        ]);
+        assert_eq!(a11y_labels.len(), 2);
+        assert_ne!(a11y_labels[0], a11y_labels[1]);
+        assert!(a11y_labels[0].contains("查北京天气"));
+
+        // Cancel only the first identical queued receipt (`q_cur_1`).
+        panel.cancel_receipt(&q_cur_1.id, cx);
+    });
+    cx.run_until_parked();
+
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(
+            panel.agent.receipt_state(&q_cur_1.id),
+            Some(flowy_agent::ReceiptState::Cancelled)
+        );
+        let q1_record = queue
+            .get(&q_cur_1.id)
+            .expect("read queue")
+            .expect("q1 present");
+        assert_eq!(
+            q1_record.attempts, 0,
+            "cancelled queued receipt must never be claimed by scheduler"
+        );
+        assert!(q1_record.taken_at_ms.is_none());
+
+        assert_ne!(
+            panel.agent.receipt_state(&q_cur_2.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "second identical queued message must continue normally"
+        );
+        assert_ne!(
+            panel.agent.receipt_state(&q_other.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "other conversation task must continue normally"
+        );
+        assert_ne!(
+            panel.agent.receipt_state(&q_legacy.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "other legacy queued task must continue normally"
+        );
+
+        let user_msgs_in_r1 = panel
+            .agent
+            .session_lines("r1")
+            .into_iter()
+            .filter(|l| matches!(l, flowy_agent::ChatLine::User { text } if text == "查北京天气"))
+            .count();
+        assert!(
+            user_msgs_in_r1 <= 1,
+            "cancelled duplicate receipt must never execute; saw {user_msgs_in_r1} user turns"
+        );
+
+        let pill_count = panel.router_bg_pill_summary().map_or(0, |p| p.count);
+        assert_eq!(
+            panel.popover_works.current_count(),
+            pill_count,
+            "capsule and popover current-session count must always derive from one host snapshot"
+        );
+    });
+
+    // Three-state separation: Delivered / Completed / Retrying != Verified Passed.
+    assert_eq!(
+        crate::router_works::work_state_badge_key("delivered"),
+        "chat.status_delivered"
+    );
+    assert_eq!(
+        crate::router_works::work_state_badge_key("completed"),
+        "chat.status_completed"
+    );
+    assert_eq!(
+        crate::router_works::work_state_badge_key("retrying"),
+        "board.receipt_retrying"
+    );
+    assert_eq!(
+        crate::router_works::work_state_badge_key("verified"),
+        "verify.card.passed"
+    );
+    assert_eq!(
+        StudioPanel::session_inspector_badge_spec_key(
+            crate::deliverables::InspectorBadgeInput {
+                is_running: false,
+                has_pending_cards: false,
+                needs_attention: false,
+                receipt_state: Some(flowy_agent::ReceiptState::Retrying),
+                turn_status: &flowy_agent::TurnStatus::Completed,
+                has_verified_pass: false,
+                has_deliverables: true,
+            }
+        ),
+        ("retrying", "board.receipt_retrying")
+    );
+    assert_eq!(
+        StudioPanel::session_inspector_badge_spec_key(
+            crate::deliverables::InspectorBadgeInput {
+                is_running: false,
+                has_pending_cards: false,
+                needs_attention: false,
+                receipt_state: None,
+                turn_status: &flowy_agent::TurnStatus::Completed,
+                has_verified_pass: false,
+                has_deliverables: true,
+            }
+        ),
+        ("delivered", "chat.status_delivered")
+    );
+    assert_eq!(
+        StudioPanel::session_inspector_badge_spec_key(
+            crate::deliverables::InspectorBadgeInput {
+                is_running: false,
+                has_pending_cards: false,
+                needs_attention: false,
+                receipt_state: None,
+                turn_status: &flowy_agent::TurnStatus::Completed,
+                has_verified_pass: true,
+                has_deliverables: true,
+            }
+        ),
+        ("passed", "verify.card.passed")
+    );
+
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

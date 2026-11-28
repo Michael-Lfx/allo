@@ -585,6 +585,7 @@ impl AgentHandle {
                 if matches!(
                     work.state.as_str(),
                     "queued"
+                        | "retrying"
                         | "running"
                         | "verifying"
                         | "awaiting_approval"
@@ -592,6 +593,7 @@ impl AgentHandle {
                 ) {
                     let status_key = match work.state.as_str() {
                         "queued" => "chat.bg_work_queued",
+                        "retrying" => "board.receipt_retrying",
                         "awaiting_approval" => "board.state_needs_approval",
                         "stopping" => "chat.status_stopping",
                         _ => "chat.bg_task_running",
@@ -645,10 +647,15 @@ impl AgentHandle {
                         sid != root_session_id && covered_sessions.contains(sid)
                     });
                 if belongs_to_root && !bound_to_covered_worker {
+                    let status_key = match rstate {
+                        ReceiptState::Retrying => "board.receipt_retrying",
+                        ReceiptState::Running => "chat.bg_task_running",
+                        _ => "chat.bg_work_queued",
+                    };
                     targets.push(super::StopTarget {
                         target: TaskTarget::Receipt(receipt.id),
                         label: receipt.text,
-                        status_key: "chat.bg_work_queued",
+                        status_key,
                         stopping: false,
                         is_root: false,
                     });

@@ -26,6 +26,7 @@ pub use bubbles::{sanitize_user_facing_bubble, tool_result_display_label};
 pub use indicator::{WorkingIndicator, WorkingIndicatorEvent};
 #[cfg(test)]
 use settlement::collect_latest_deliverables;
+pub use settlement::session_verification_summary;
 pub use settlement::{
     DeliverableItem, DeliverableVerifyBadge, FailedVerificationItem,
 };
