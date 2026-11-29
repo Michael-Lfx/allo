@@ -4037,7 +4037,8 @@ impl LearningService {
 
     /// 落库：铸名（含复用落池）→ 节点 → 概念网 → 完成裁决 → 批次档案，单事务。
     /// `rulings` = 评审复用裁决（j04：提名名 → 宿主 concept_id；mints 复用
-    /// 不铸新行、new_aliases 按裁决落池）。
+    /// 不铸新行、new_aliases 按裁决落池）。只铸/落池存活节点引用的 mints /
+    /// new_aliases（sf17 R-1 孤儿过滤，见函数内注释）。
     async fn apply_batch(
         &self,
         course_id: &LearningCourseId,
@@ -4077,6 +4078,55 @@ impl LearningService {
         .fetch_one(&self.pool)
         .await
         .map_err(internal)?;
+        // sf17 R-1 孤儿铸名过滤（纯计算，事务开始之前）：节点级摘除（评审
+        // 「移出本批」t9、门级兄弟剪枝、标题重复摘除）只动 nodes，被摘节点
+        // 独有的 mints / new_aliases 若照常入册，登记表里会留下没人教的孤儿
+        // 概念。只铸存活节点引用的提名：引用键 = 存活节点 teaches/assumes 名
+        // （trim + 小写），命中 mint 的 canonical ∪ 别名、或 new_aliases 的
+        // 提名名即算被引用。引用集必须与下方节点循环的解析同口径（teaches ∪
+        // assumes）——只认 teaches 会把「存活节点只假定、没人教」的铸名当孤儿
+        // 跳过，assumes 落库时解析不到活跃行（gate miss），本可落位的批整批
+        // 失败（map §七：不得把本可落位的 run 变成失败）。
+        // 口径是「存活节点引用」而非「被摘节点独有」：没有任何节点引用的纸面
+        // 提名同样跳过（pg0 读数 0/64 次评审，正常批无可见变化）。
+        // rulings 按提名名键控（非位置），不过滤 rulings——存活提名的复用裁决
+        // 照常生效；nominations 按位置对齐 mints，只经评审消费、先于本步结束，
+        // 这里不改写 batch.mints / batch.new_aliases。
+        let referenced: HashSet<String> = batch
+            .nodes
+            .iter()
+            .flat_map(|node| node.teaches.iter().chain(node.assumes.iter()))
+            .map(|concept| concept.name.trim().to_lowercase())
+            .collect();
+        let mut orphan_mints: Vec<&str> = Vec::new();
+        let mut referenced_mints: Vec<&crate::learning_graph::ConceptMint> = Vec::new();
+        for mint in &batch.mints {
+            let named = std::iter::once(mint.canonical.trim())
+                .chain(mint.aliases.iter().map(String::as_str))
+                .any(|name| referenced.contains(&name.trim().to_lowercase()));
+            if named {
+                referenced_mints.push(mint);
+            } else {
+                orphan_mints.push(mint.canonical.trim());
+            }
+        }
+        let mut orphan_aliases: Vec<&str> = Vec::new();
+        let mut referenced_aliases: Vec<&crate::learning_graph::ConceptNewAlias> = Vec::new();
+        for nomination in &batch.new_aliases {
+            if referenced.contains(&nomination.name.trim().to_lowercase()) {
+                referenced_aliases.push(nomination);
+            } else {
+                orphan_aliases.push(nomination.name.trim());
+            }
+        }
+        if !orphan_mints.is_empty() || !orphan_aliases.is_empty() {
+            tracing::warn!(
+                course = course_id.as_str(),
+                mints = ?orphan_mints,
+                new_aliases = ?orphan_aliases,
+                "orphan nominations skipped at apply — no surviving node references them"
+            );
+        }
         let mut transaction = self.pool.begin().await.map_err(internal)?;
         let now = now_ms();
 
@@ -4086,7 +4136,8 @@ impl LearningService {
             name_to_concept.insert(name.clone(), concept_id.clone());
         }
         // new_aliases 经登记单点落池（四保证：宿主非废弃/活跃占池/幂等/复活）。
-        for nomination in &batch.new_aliases {
+        // 只遍历存活节点引用的别名提名（孤儿过滤见事务前的纯计算）。
+        for nomination in &referenced_aliases {
             let Some(concept_id) = rulings.get(&nomination.name.trim().to_lowercase()) else {
                 return Err(AppError::Internal(format!(
                     "new alias {} landed without a reuse ruling (gate miss)",
@@ -4110,7 +4161,8 @@ impl LearningService {
 
         // 1) 铸名（canonical/别名唯一性已过门；事务内幂等重查防并发；
         // deprecated = 0 与活跃别名同口径——退役概念不接新名，退役名不占池）。
-        for mint in &batch.mints {
+        // 只遍历存活节点引用的铸名（孤儿过滤见事务前的纯计算）。
+        for mint in &referenced_mints {
             let canonical_key = mint.canonical.trim().to_lowercase();
             // 评审复用裁决：不铸新行——提名 canonical + 未入池别名落为该
             // 概念的活跃别名记录（复用即落池，二轮 g3 ①）。
