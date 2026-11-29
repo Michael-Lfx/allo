@@ -2,8 +2,8 @@
 id: sf2
 title: 学习页错误态——首载失败不再伪装成「还没有课程」
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -72,3 +72,38 @@ part_of: map.md
   `SettingsSiderErrorBoundary.tsx` 的 `border-border-2`（该文件在
   BASELINE）。实际管到新错误面的是单测 `errorSurface.test.ts`
   （`:184-188` 键集一致；`:193-235` 扫学习域源面禁式）。
+
+## Resolution
+
+**结论速览**：首载失败改为 state 分支错误态，页面级回归钉住（集成分支合并
+提交 `f8bf10677`；票分支 `fcfce7e98` … `8825975c9` 九个小步提交）。生产改动
+只在 `index.tsx` 与双语词典两键。红→绿 13 例（新测试
+`index.load-failure.test.tsx` 共 20 例，另 7 例写时即绿、钉现状）；学习页
+`bun test --isolate src/renderer/pages/learning` **560 pass / 0 fail**（基线
+540）；typecheck、i18n 服务 49 / 0、check:i18n 12591 键（+2）、check:motion
+82/82、dead-css / button-layout-contract / error-surface-contract / theme 全过。
+
+- **R-a**：`loadError { scope, message }`，scope 记失败时的路由目标；列表路由
+  出整页错误卡 + 重试；重试在途钮显示加载态但不置 `loading`（不卸载复习
+  弹窗）；`Empty` 只在课程列表取到后才渲染。
+- **R-b**：`Promise.allSettled` 逐片落位；`getCourse` 失败出课程位错误态 +
+  重试 + 返回课程列表（新键 `backToCourseList`），判定排在 `detail` 之前。
+- **R-c**：判据「主片失败 ∧ 本路由目标从未成功」（R8 默认裁决）；有旧值只
+  toast，保留旧数据。
+- **守卫**：保留 sf3 的 `loadSeqRef`、三处 `wins()`、`latestLoadRef` 转交；失败
+  呈现收口在 `surfacePrimaryFailure`——**sf4 / sf6 拆 `load()` 时须保留**。
+- 错误文案一律经 `errorMessage` 词典单源；错误卡容器带 `role="alert"`
+  （Arco `Result` 不收 `role`）。
+
+**落定与偏离（均可复议）**：
+
+1. 判据取「主片」而非「任一片」：到期队列、标签等次片首载失败只 toast、
+   不出错误卡——即 R-b「分清失败片」的落定。
+2. 出错误卡时不再叠 toast。
+3. `allSettled` 等四片全部落定：一片速败而另一片慢时，报错比原先晚。
+4. A 切 B 而 B 失败：显示 B 的错误态（原先顶着显示 A 的详情）。
+5. 课程位错误态除「返回」外加了重试钮。
+6. 同步段抛出同走错误态（`8825975c9`）。
+
+**留给 code-review**：新测试的 jsdom 装置与 `index.course-switch.test.tsx`
+重复约 300 行（沿用各文件自带装置的惯例），可抽共享模块。
