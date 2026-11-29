@@ -806,10 +806,7 @@ impl CoachContext {
         // 事实——评审面不渲染这一块：评审不得把自己的往批留痕当事实源（那会
         // 动打回率）。空 = 整块连同前导换行一并省略（off 臂零字节）。
         if surface == RenderSurface::Coach && !self.concept_gaps.is_empty() {
-            text.push_str(&format!(
-                "\n【未处置概念缺口（评审留痕）】\n{CONCEPT_GAP_FRAMING}\n{}\n",
-                self.concept_gaps
-            ));
+            text.push_str(&concept_gap_block(&self.concept_gaps));
         }
         // 块 7：覆盖读数（纯展示；本课程存量口径，与全局账数字无关）。
         if !self.coverage_gauge.is_empty() {
@@ -825,6 +822,15 @@ impl CoachContext {
         }
         text
     }
+}
+
+/// 概念缺口块（sf24 R-b：自 [`CoachContext::render_on`] 提取的纯函数，零行为
+/// 变化）：块头 + 框架语（[`CONCEPT_GAP_FRAMING`]）+ 缺口行，前导与收尾各
+/// 一个换行——教练面在已教概念账块之后拼接（评审面不渲染；空缺口不调用 =
+/// 零字节）。公开给探针（`learning-smoke prompt-replay --insert-file` 的材料
+/// 由实验侧经本函数包好）——与生产块同源，不另抄一份。
+pub fn concept_gap_block(lines: &str) -> String {
+    format!("\n【未处置概念缺口（评审留痕）】\n{CONCEPT_GAP_FRAMING}\n{lines}\n")
 }
 
 /// Parse a coach reply into a proposed batch, strictly (g4: 容错 deserializer
@@ -949,10 +955,12 @@ pub(crate) async fn coach_redraft(
     } else {
         ""
     };
-    let user = format!(
-        "{}\n\n【上一稿（整批被打回、未落库：其 mints 也未进登记表，本稿要引用就得随批重新铸名）】\n{previous_json}\n\n【打回问题，逐条修复】\n{problems}{}\n\n【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。{splice_sentence}\n- 点名集怎么算：点名集 = 打回问题清单各条的 node 字段（评审问题清单以各条的 node 字段为准——批级意见不点名任何节点，问题文字里提到的其它节点名不构成点名），照改必撞机械比对；批级问题只许改随批 mints / new_aliases 提名自身。\n- 打回问题让你补充的每个新概念：进本批某节点的 teaches 就随批 mints 铸名；要被 assume 的只有已教账里已有的才合法——既往批次没教过的，把依赖它的节点移出本批（留到下一批），本批改长教它的铺垫节点。\n- 拆分产物不要再造新并列：拆分产物的新显示名避免引入原条目没有的并列词（你拆的是合装，不是把合装换个位置重写）；确属对照/对比型连接的合法保留（「分辨 A 与 B」类）；被拆条目的 intent/scope 照各自那一半的实际内容逐半重写，禁止照抄原条目。\n- 这批修不动就缩小它：减少节点数，先教最缺的台阶——缩小比重写更可能过门。\n- 重新输出完整批次 JSON。",
-        context.render(),
-        prior_review_section(prior_review)
+    let user = redraft_user(
+        &context.render(),
+        &previous_json,
+        problems,
+        prior_review,
+        splice_sentence,
     );
     let raw = crate::generation::complete_json_coach(
         completer,
@@ -965,6 +973,26 @@ pub(crate) async fn coach_redraft(
     )
     .await?;
     parse_coach_reply(&raw)
+}
+
+/// 重裁 user 全文（sf24 R-b：自 [`coach_redraft`] 提取的纯函数，零行为变化）：
+/// `rendered_context` = 教练面渲染上下文（[`CoachContext::render`]）；
+/// `previous_json` = 上一稿的 pretty JSON；`problems` = 打回问题清单；
+/// `prior_review` = 前轮评审意见（空 = 零注入，见 [`prior_review_section`]）；
+/// `splice_sentence` = 回填句（u01 on 臂的句子；off 臂空串）。公开给探针
+/// （`learning-smoke prompt-replay`）与实验侧离线装配合成输入——与生产模板
+/// 同源，不另抄一份。
+pub fn redraft_user(
+    rendered_context: &str,
+    previous_json: &str,
+    problems: &str,
+    prior_review: &str,
+    splice_sentence: &str,
+) -> String {
+    format!(
+        "{rendered_context}\n\n【上一稿（整批被打回、未落库：其 mints 也未进登记表，本稿要引用就得随批重新铸名）】\n{previous_json}\n\n【打回问题，逐条修复】\n{problems}{}\n\n【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。{splice_sentence}\n- 点名集怎么算：点名集 = 打回问题清单各条的 node 字段（评审问题清单以各条的 node 字段为准——批级意见不点名任何节点，问题文字里提到的其它节点名不构成点名），照改必撞机械比对；批级问题只许改随批 mints / new_aliases 提名自身。\n- 打回问题让你补充的每个新概念：进本批某节点的 teaches 就随批 mints 铸名；要被 assume 的只有已教账里已有的才合法——既往批次没教过的，把依赖它的节点移出本批（留到下一批），本批改长教它的铺垫节点。\n- 拆分产物不要再造新并列：拆分产物的新显示名避免引入原条目没有的并列词（你拆的是合装，不是把合装换个位置重写）；确属对照/对比型连接的合法保留（「分辨 A 与 B」类）；被拆条目的 intent/scope 照各自那一半的实际内容逐半重写，禁止照抄原条目。\n- 这批修不动就缩小它：减少节点数，先教最缺的台阶——缩小比重写更可能过门。\n- 重新输出完整批次 JSON。",
+        prior_review_section(prior_review)
+    )
 }
 
 /// 反乒乓纪律句（单源）：前轮评审意见的两个注入面——重排提示词的独立段
@@ -2326,6 +2354,81 @@ pub async fn replay_review_with_raw_user(
     )
     .await?;
     Ok(read_raw_review_reply(&raw))
+}
+
+/// 探针回放缝的通道（sf24）：决定正式 system 提示词取哪一份、输出上限用哪
+/// 一个——Coach = 教练（起草 / 重裁同一份 system），Review = 概念评审。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawCallChannel {
+    Coach,
+    Review,
+}
+
+impl RawCallChannel {
+    /// 该通道**正式 system 提示词**生成时读取的进程开关（环境变量名），探针
+    /// 读数的回印面。清单与 [`coach_system`] / [`concept_review_system`] 实际
+    /// 读的开关一一对应：正式提示词新读一个开关时同步加到这里，否则探针读数
+    /// 回印不到它。
+    pub fn system_switch_envs(self) -> &'static [&'static str] {
+        match self {
+            RawCallChannel::Coach => {
+                &[crate::switches::READY_TARGET_SWITCH_ENV, ANTI_LOOP_SWITCH_ENV]
+            }
+            RawCallChannel::Review => &[
+                REVIEW_PROVENANCE_SWITCH_ENV,
+                REVIEW_V2_SWITCH_ENV,
+                REVIEW_FRAGMENTS_SWITCH_ENV,
+                REVIEW_CONTEXT_V2_SWITCH_ENV,
+            ],
+        }
+    }
+
+    /// 该通道的输出上限（与生产调用点同一常量）。
+    fn max_tokens(self) -> u32 {
+        match self {
+            RawCallChannel::Coach => crate::generation::COACH_MAX_TOKENS,
+            RawCallChannel::Review => crate::generation::CONCEPT_REVIEW_MAX_TOKENS,
+        }
+    }
+}
+
+/// 录制输入的原样重发（sf24 探针 `learning-smoke prompt-replay` 的回放缝）：
+/// `raw_user` 逐字节作为 user 发出，**不渲染、不装配**；system 取
+/// `system_override`（给了就逐字节用），没给按通道取**当前进程开关**生成的
+/// 正式提示词（Coach = [`coach_system`]，Review = [`concept_review_system`]）。
+/// 只调一次、返回回包原文——不解析、不过机械门、不重试、不降级：校验与重试
+/// 会把「模型写了什么」和「机器怎么处置」混在一起，探针只看前者。调用面与
+/// [`replay_review_with_raw_user`] 同缝（json + thinking、同一超时）；输出
+/// 上限 Coach 用 `COACH_MAX_TOKENS`、Review 用 `CONCEPT_REVIEW_MAX_TOKENS`。
+pub async fn replay_raw_call(
+    completer: &dyn LearningCompleter,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    channel: RawCallChannel,
+    system_override: Option<&str>,
+    raw_user: &str,
+) -> Result<String, nomifun_common::AppError> {
+    let system = match system_override {
+        Some(override_text) => override_text.to_owned(),
+        // 没给覆盖：按通道取正式提示词——按调用时刻的开关现取（与生产循环
+        // 内每轮现取同款）。
+        None => match channel {
+            RawCallChannel::Coach => coach_system(),
+            RawCallChannel::Review => concept_review_system(),
+        },
+    };
+    crate::generation::complete_json_coach(
+        completer,
+        model_override,
+        match channel {
+            RawCallChannel::Coach => "prompt_replay_coach",
+            RawCallChannel::Review => "prompt_replay_review",
+        },
+        &system,
+        raw_user,
+        channel.max_tokens(),
+        None,
+    )
+    .await
 }
 
 /// 回包 → 原始读数。**严格**解析：整份回包（去首尾空白）必须就是单个 JSON
@@ -6558,5 +6661,404 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ── sf24：探针回放缝（prompt-replay）与两处纯函数提取的逐字节钉 ──────────
+    //
+    // R-b 把 `coach_redraft` 的 user 模板提取成 `redraft_user`、把教练面的概念
+    // 缺口块提取成 `concept_gap_block`。提取是零行为改动——本节第一条是
+    // **提取之前**对同一输入抄下的全文钉（字节数 + sha256），提取落地后原样
+    // 不动；缺口块的全文钉是既有的
+    // `coach_render_carries_the_concept_gap_block_and_the_review_render_does_not`
+    // （块头 + 框架语 + 行的整块字面量，同样不动）。
+
+    /// 测试面的 sha256（十六进制）。
+    fn sha256_hex(text: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        let mut hex = String::with_capacity(64);
+        for byte in hasher.finalize() {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// sf24 R-b 提取前的全文钉：`coach_redraft` 实际发出的 user 在固定输入下
+    /// 的字节数与 sha256。期望值是在提取 `redraft_user` **之前**对同一输入抄
+    /// 下的已知值——模板多一字节、少一字节、换个标点都红。env 是进程全局态：
+    /// `#[serial]` + 守卫钉两个相关开关（回填句未设 = 缺省 on；就绪目标未设
+    /// = 5，进教练面渲染）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn coach_redraft_user_text_stays_pinned_byte_for_byte() {
+        let context = CoachContext {
+            goal: "学会手冲一杯咖啡".into(),
+            taught_summary: "水温@会用".into(),
+            ..Default::default()
+        };
+        let previous = batch_of(vec![node(
+            "用定义计算水温",
+            vec![reference("水温", ConceptTier::Know)],
+            vec![],
+        )]);
+        let problems = "- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let cases: [(Option<&str>, &str, usize, &str); 2] = [
+            // (回填开关, 前轮评审意见, 字节数, sha256)
+            (
+                None,
+                "第 1 轮评审打回：\n- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）",
+                3445,
+                "953ee0fe9c90e82b2d6301ccc19740da77c46960fb0c1f2ecdd376af52d1e016",
+            ),
+            (
+                Some("off"),
+                "",
+                2845,
+                "d970aa0605351253f956b53eb7612aeed52a64640aec78d98a1c9cedb522a593",
+            ),
+        ];
+        for (splice, prior_review, expected_bytes, expected_sha256) in cases {
+            let _ready_target =
+                crate::switches::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _splice = crate::switch_env_guard(REDRAFT_SPLICE_SWITCH_ENV, splice);
+            // 回包无所谓（解析必败）——captured prompt 才是断言对象。
+            let completer = ScriptedReview(std::sync::Mutex::new((
+                vec!["not json".to_owned()].into_iter(),
+                Vec::new(),
+            )));
+            let _ = coach_redraft(
+                &completer,
+                None,
+                &context,
+                &previous,
+                problems,
+                prior_review,
+            )
+            .await;
+            let prompts = completer.0.lock().unwrap().1.clone();
+            assert_eq!(prompts.len(), 1, "恰一次捕获");
+            let user = prompts[0]
+                .split('\x1f')
+                .nth(1)
+                .expect("captured system\\x1fuser")
+                .to_owned();
+            assert_eq!(
+                (user.len(), sha256_hex(&user)),
+                (expected_bytes, expected_sha256.to_owned()),
+                "REDRAFT_SPLICE={splice:?} prior_review={prior_review:?}：user 全文的 (字节数, sha256)"
+            );
+        }
+    }
+
+    /// sf24 R-b：`coach_redraft` 实际发出的 user 全文 == `redraft_user(...)` 的
+    /// 产物，逐字节（回填开关三臂 × 前轮意见空/非空）。回填句用字面量喂给
+    /// 纯函数——不经生产的开关判定：纯函数的参数面（渲染上下文 / 上一稿
+    /// JSON / 打回问题 / 前轮意见 / 回填句）由此钉死，生产判定只决定第五个
+    /// 参数给什么。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn coach_redraft_sends_exactly_what_redraft_user_renders() {
+        const SPLICE_SENTENCE: &str =
+            "\n- 未点名节点由系统按上一稿原样回填，你对它们的改动不会生效；只需认真改被点名的部分。";
+        let context = gapless_context();
+        let previous = batch_of(vec![node(
+            "用定义计算水温",
+            vec![reference("水温", ConceptTier::Know)],
+            vec![],
+        )]);
+        let previous_json = serde_json::to_string_pretty(&previous).unwrap();
+        let problems = "- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let history = "第 1 轮评审打回：\n- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let cases: [(Option<&str>, &str, &str); 5] = [
+            // (回填开关, 喂给纯函数的回填句, 前轮评审意见)
+            (None, SPLICE_SENTENCE, ""),
+            (None, SPLICE_SENTENCE, history),
+            (Some("on"), SPLICE_SENTENCE, history),
+            (Some("off"), "", history),
+            (Some("off"), "", ""),
+        ];
+        for (splice, splice_sentence, prior_review) in cases {
+            let _ready_target =
+                crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _splice = crate::switch_env_guard(REDRAFT_SPLICE_SWITCH_ENV, splice);
+            // 回包无所谓（解析必败）——captured prompt 才是断言对象。
+            let completer = ScriptedReview(std::sync::Mutex::new((
+                vec!["not json".to_owned()].into_iter(),
+                Vec::new(),
+            )));
+            let _ = coach_redraft(
+                &completer,
+                None,
+                &context,
+                &previous,
+                problems,
+                prior_review,
+            )
+            .await;
+            let prompts = completer.0.lock().unwrap().1.clone();
+            assert_eq!(prompts.len(), 1, "恰一次捕获");
+            let sent = prompts[0]
+                .split('\x1f')
+                .nth(1)
+                .expect("captured system\\x1fuser");
+            assert_eq!(
+                sent,
+                redraft_user(
+                    &context.render(),
+                    &previous_json,
+                    problems,
+                    prior_review,
+                    splice_sentence,
+                ),
+                "REDRAFT_SPLICE={splice:?} prior_review={prior_review:?}：生产发出的 user 须与 redraft_user 逐字节相同"
+            );
+        }
+    }
+
+    /// sf24 R-b：带缺口的教练面渲染 == 无缺口渲染在【覆盖读数】块前恰插入
+    /// 一个 `concept_gap_block(lines)` 的产物——块只出现一次、位置不变。块内
+    /// 文字（块头 + 框架语 + 行）的逐字节钉在既有的
+    /// `coach_render_carries_the_concept_gap_block_and_the_review_render_does_not`。
+    #[test]
+    #[serial_test::serial]
+    fn coach_render_carries_exactly_what_concept_gap_block_renders() {
+        let _ready_target =
+            crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+        let lines = "- 已教概念账中未见「容器」，本批节点直接依赖它（建议：后续批次先补教）\n\
+                     - 「死锁」在已教账中没出现，本批 intent 以它为内容依赖";
+        let gapless = gapless_context().render();
+        let block = concept_gap_block(lines);
+        let coach = CoachContext {
+            concept_gaps: lines.to_owned(),
+            ..gapless_context()
+        }
+        .render();
+        assert_eq!(
+            coach,
+            gapless.replace("\n【覆盖读数", &format!("{block}\n【覆盖读数")),
+            "带缺口的教练面 = 无缺口渲染在覆盖读数块前恰插入一个 concept_gap_block"
+        );
+        assert_eq!(
+            coach.matches("【未处置概念缺口").count(),
+            1,
+            "缺口块恰出现一次：{coach}"
+        );
+    }
+
+    // ── sf24 R-a：通用探针回放缝 `replay_raw_call` ─────────────────────────────
+
+    /// 探针回放缝的捕获型替身：记录每次调用的 (model_override, system, user,
+    /// 输出上限)，按序弹出预置回包（脚本用尽 = Err）。
+    struct CapturingRawCall {
+        calls: std::sync::Mutex<Vec<(Option<(String, String)>, String, String, u32)>>,
+        replies: std::sync::Mutex<
+            std::collections::VecDeque<Result<String, nomifun_common::AppError>>,
+        >,
+    }
+
+    impl CapturingRawCall {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                replies: std::sync::Mutex::new(replies.into()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LearningCompleter for CapturingRawCall {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("探针回放缝只走 json+thinking 缝")
+        }
+        async fn complete_json_with_thinking(
+            &self,
+            model_override: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            max_tokens: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.calls.lock().unwrap().push((
+                model_override.map(|(id, model)| (id.to_owned(), model.to_owned())),
+                system.to_owned(),
+                user.to_owned(),
+                max_tokens,
+            ));
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(nomifun_common::AppError::Internal("script exhausted".into()))
+                })
+        }
+    }
+
+    /// sf24 R-a：通道 → 正式 system 提示词实际读取的进程开关清单（探针首行
+    /// 回印面）。期望值是环境变量名的字面量——清单漏一个，读数就回印不到
+    /// 那个开关。
+    #[test]
+    fn raw_call_channel_lists_the_switches_its_official_system_reads() {
+        assert_eq!(
+            RawCallChannel::Coach.system_switch_envs(),
+            ["NOMI_LEARNING_READY_TARGET", "NOMI_LEARNING_ANTI_LOOP"].as_slice()
+        );
+        assert_eq!(
+            RawCallChannel::Review.system_switch_envs(),
+            [
+                "NOMI_LEARNING_REVIEW_PROVENANCE",
+                "NOMI_LEARNING_REVIEW_V2",
+                "NOMI_LEARNING_REVIEW_FRAGMENTS",
+                "NOMI_LEARNING_REVIEW_CONTEXT_V2",
+            ]
+            .as_slice()
+        );
+    }
+
+    /// sf24 R-a：评审通道、不给 system 覆盖——发出的 system 就是当前进程开关
+    /// 下 `concept_review_system()` 的正式提示词（on/off 两臂各取一次：开关变
+    /// 了 system 跟着变，不是缓存的一份常量）；user 逐字节原样；输出上限 =
+    /// 评审上限；回包原文返回、不解析（非 JSON 的回包照样原样返回）。env 是
+    /// 进程全局态：`#[serial]` + 守卫钉四个评审开关。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn replay_raw_call_review_channel_sends_the_official_system_and_returns_the_raw_reply() {
+        const RAW_USER: &str = "【学习目标】\n系统学习「编程语言」的核心机制族\n\n【待审批次】\n{\"nodes\":[{\"title\":\"类型转换\",\"est\":25}]}\n";
+        const REPLY: &str = "这不是 JSON——回包原文返回，不解析";
+        let official = |provenance: Option<&'static str>| async move {
+            let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, provenance);
+            let _v2 = crate::switch_env_guard(REVIEW_V2_SWITCH_ENV, None);
+            let _fragments = crate::switch_env_guard(REVIEW_FRAGMENTS_SWITCH_ENV, None);
+            let _context = crate::switch_env_guard(REVIEW_CONTEXT_V2_SWITCH_ENV, None);
+            let completer = CapturingRawCall::new(vec![Ok(REPLY.to_owned())]);
+            let reply =
+                replay_raw_call(&completer, None, RawCallChannel::Review, None, RAW_USER).await;
+            let calls = completer.calls.lock().unwrap().clone();
+            (reply, calls, concept_review_system())
+        };
+
+        let (reply, calls, system_on) = official(None).await;
+        assert_eq!(reply.unwrap(), REPLY, "回包原文返回");
+        let [(model, system, user, max_tokens)] = calls.as_slice() else {
+            panic!("恰一次调用：{calls:?}");
+        };
+        assert!(model.is_none(), "不带模型选择就原样传 None");
+        assert_eq!(system, &system_on, "system = 当前开关下的正式评审提示词");
+        assert!(system.contains("term_provenance"), "on 臂（未设 = 开）");
+        assert_eq!(user, RAW_USER, "user 逐字节原样");
+        assert_eq!(*max_tokens, 16384, "评审输出上限");
+
+        let (_, calls_off, system_off) = official(Some("off")).await;
+        let [(_, system, _, _)] = calls_off.as_slice() else {
+            panic!("恰一次调用：{calls_off:?}");
+        };
+        assert_eq!(system, &system_off, "off 臂：system 随进程开关变");
+        assert_ne!(system, &system_on, "开关变了 system 必须跟着变");
+        assert!(!system.contains("term_provenance"), "off 臂不含挂号表输出契约");
+    }
+
+    /// sf24 R-a：教练通道——system 是 `coach_system()` 的正式提示词（随教练面
+    /// 开关变）、输出上限 = 教练上限、user 逐字节原样。env 是进程全局态：
+    /// `#[serial]` + 守卫钉两个教练面开关。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn replay_raw_call_coach_channel_sends_the_official_system_with_the_coach_token_budget() {
+        const RAW_USER: &str = "【学习目标】\n学会手冲一杯咖啡\n\n【上一稿（整批被打回）】\n{\"nodes\":[]}\n";
+        let official = |anti_loop: Option<&'static str>| async move {
+            let _ready_target =
+                crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _anti_loop = crate::switch_env_guard(ANTI_LOOP_SWITCH_ENV, anti_loop);
+            let completer = CapturingRawCall::new(vec![Ok("{}".to_owned())]);
+            let reply =
+                replay_raw_call(&completer, None, RawCallChannel::Coach, None, RAW_USER).await;
+            let calls = completer.calls.lock().unwrap().clone();
+            (reply, calls, coach_system())
+        };
+
+        let (reply, calls, system_on) = official(None).await;
+        assert_eq!(reply.unwrap(), "{}");
+        let [(model, system, user, max_tokens)] = calls.as_slice() else {
+            panic!("恰一次调用：{calls:?}");
+        };
+        assert!(model.is_none());
+        assert_eq!(system, &system_on, "system = 当前开关下的正式教练提示词");
+        assert!(system.contains("边界只写一次"), "on 臂（未设 = 开）");
+        assert_eq!(user, RAW_USER, "user 逐字节原样");
+        assert_eq!(*max_tokens, 32768, "教练输出上限");
+
+        let (_, calls_off, system_off) = official(Some("off")).await;
+        let [(_, system, _, _)] = calls_off.as_slice() else {
+            panic!("恰一次调用：{calls_off:?}");
+        };
+        assert_eq!(system, &system_off, "off 臂：system 随进程开关变");
+        assert_ne!(system, &system_on);
+        assert!(!system.contains("边界只写一次"), "off 臂不含边界去重条款");
+    }
+
+    /// sf24 R-a：给了 system 覆盖就逐字节用覆盖的，正式提示词不参与（两通道
+    /// 同理）；`model_override` 原样透传给 completer。
+    #[tokio::test]
+    async fn replay_raw_call_uses_the_system_override_verbatim_and_passes_the_model_pick_through() {
+        let candidate = "候选评审提示词\n1. 只输出 JSON 对象\n";
+        let provider = nomifun_common::ProviderId::new();
+        for channel in [RawCallChannel::Coach, RawCallChannel::Review] {
+            let completer = CapturingRawCall::new(vec![Ok("{}".to_owned())]);
+            let reply = replay_raw_call(
+                &completer,
+                Some((&provider, "AIPC-deepseek-v4-flash")),
+                channel,
+                Some(candidate),
+                "user 原文",
+            )
+            .await;
+            assert_eq!(reply.unwrap(), "{}");
+            let calls = completer.calls.lock().unwrap().clone();
+            let [(model, system, user, _)] = calls.as_slice() else {
+                panic!("恰一次调用");
+            };
+            assert_eq!(
+                model.as_ref(),
+                Some(&(provider.as_str().to_owned(), "AIPC-deepseek-v4-flash".to_owned())),
+                "模型选择原样透传"
+            );
+            assert_eq!(system, candidate, "{channel:?}：system 覆盖逐字节生效");
+            assert_eq!(user, "user 原文");
+        }
+    }
+
+    /// sf24 R-a：只调一次、不重试——传输失败原样上抛（恰一次调用）；不过门、
+    /// 不解析——违反评审契约的回包照样原样返回。
+    #[tokio::test]
+    async fn replay_raw_call_makes_a_single_attempt_and_never_retries_or_gates() {
+        let completer = CapturingRawCall::new(vec![Err(nomifun_common::AppError::Timeout(
+            "coach call timed out".into(),
+        ))]);
+        let reply = replay_raw_call(&completer, None, RawCallChannel::Review, Some("sys"), "user").await;
+        assert!(
+            matches!(reply, Err(nomifun_common::AppError::Timeout(_))),
+            "传输失败原样上抛：{reply:?}"
+        );
+        assert_eq!(
+            completer.calls.lock().unwrap().len(),
+            1,
+            "不重试：恰一次调用"
+        );
+
+        let contract_breaking = "{\"verdict\":\"maybe\",\"problems\":\"not-an-array\"}";
+        let completer = CapturingRawCall::new(vec![Ok(contract_breaking.to_owned())]);
+        let reply = replay_raw_call(&completer, None, RawCallChannel::Review, Some("sys"), "user").await;
+        assert_eq!(
+            reply.unwrap(),
+            contract_breaking,
+            "不过门、不解析：违约回包原样返回"
+        );
     }
 }
