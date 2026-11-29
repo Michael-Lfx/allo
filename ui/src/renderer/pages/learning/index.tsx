@@ -70,8 +70,10 @@ const LearningPage: React.FC = () => {
   const [loadError, setLoadError] = useState<{ scope: string | null; message: string } | null>(null);
   // 课程列表片「从未成功」标记（sf2 R8 裁决）：「本次失败 ∧ 从未成功」才出
   // 错误卡；成功过（哪怕结果为空）之后的重取失败保留旧值、只 toast——
-  // 「成功且为空」不会被翻成错误态。
+  // 「成功且为空」不会被翻成错误态。ref 供 load 在落位时判读（与 state 同点
+  // 写入），state 供渲染面判「空态能不能出」（R-a：Empty 只在列表取到之后）。
   const coursesLoadedRef = useRef(false);
+  const [coursesLoaded, setCoursesLoaded] = useState(false);
   // 最新落位的课程详情（与 setDetail 同步写）：load 判「本课是否已有旧值」
   // 用。不能把 detail 本身放进 load 的依赖——每次落位都会让 load 换代重取。
   const loadedDetailRef = useRef<CourseDetail | null>(null);
@@ -167,6 +169,7 @@ const LearningPage: React.FC = () => {
       // 逐片落位：取到的片写入，失败的片保留旧值（sf2 R-c：有旧数据不清场）。
       if (coursesOutcome.status === 'fulfilled') {
         coursesLoadedRef.current = true;
+        setCoursesLoaded(true);
         setCourses(coursesOutcome.value);
       }
       if (reviewsOutcome.status === 'fulfilled') setReviews(reviewsOutcome.value);
@@ -623,7 +626,13 @@ const LearningPage: React.FC = () => {
         <section key='learn-tabs'>
           <Tabs activeTab={listTab} onChange={(key) => setListTab(key)} type='line' lazyload>
             <Tabs.TabPane key='courses' title={t('learning.courses')} destroyOnHide={false}>
-              {courses.length === 0 ? (
+              {/* 空态只在列表取到之后渲染（sf2 R-a）：列表从未取到时（首取
+                  在途的换路由窗口）空数组不是「还没有课程」，出页内加载态。 */}
+              {!coursesLoaded ? (
+                <div className='flex justify-center py-32px'>
+                  <Spin />
+                </div>
+              ) : courses.length === 0 ? (
                 <Empty description={t('learning.noCourses')} />
               ) : (
                 <div className='grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-14px'>
