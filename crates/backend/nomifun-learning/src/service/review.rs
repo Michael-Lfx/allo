@@ -1287,20 +1287,28 @@ impl LearningService {
             &settings,
         )
         .await?;
-        transaction.commit().await.map_err(internal)?;
         // 复习线 XP 结算（自建题无课程归属，锚 custom 段）：真实推进即一笔。
-        self.settle_review_push(
-            user_id,
-            ReviewSource::Custom,
-            question_id,
-            kind,
-            None,
-            None,
-            rating != ReviewRating::Again,
-            now,
-            settings.tz_offset_minutes,
-        )
-        .await?;
+        // 与 FSRS 推进同一事务（sf7 R-c）——账本写失败则调度与日志一并回滚。
+        let pending_grant = self
+            .settle_review_push(
+                user_id,
+                ReviewSource::Custom,
+                question_id,
+                kind,
+                None,
+                None,
+                rating != ReviewRating::Again,
+                now,
+                settings.tz_offset_minutes,
+                &mut transaction,
+            )
+            .await?;
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
+        }
         Ok(ReviewResult {
             id: question_id.to_string(),
             due_at: next.due_at,
@@ -1449,21 +1457,29 @@ impl LearningService {
             &settings,
         )
         .await?;
-        transaction.commit().await.map_err(internal)?;
         // 复习线 XP 结算：真实推进即一笔（自评 again = 承认遗忘 0 分，
-        // hard/good/easy = 全对）。
-        self.settle_review_push(
-            user_id,
-            ReviewSource::Course,
-            review_id.as_str(),
-            kind,
-            Some(&course_id),
-            Some(&lesson_id),
-            rating != ReviewRating::Again,
-            now,
-            settings.tz_offset_minutes,
-        )
-        .await?;
+        // hard/good/easy = 全对）。与 FSRS 推进同一事务（sf7 R-c）——账本
+        // 写失败则调度与日志一并回滚。
+        let pending_grant = self
+            .settle_review_push(
+                user_id,
+                ReviewSource::Course,
+                review_id.as_str(),
+                kind,
+                Some(&course_id),
+                Some(&lesson_id),
+                rating != ReviewRating::Again,
+                now,
+                settings.tz_offset_minutes,
+                &mut transaction,
+            )
+            .await?;
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
+        }
         Ok(ReviewResult {
             id: review_id.to_string(),
             due_at: next.due_at,
@@ -1685,10 +1701,10 @@ impl LearningService {
         } else {
             None
         };
-        transaction.commit().await.map_err(internal)?;
         // 复习线 XP 结算：真实推进（auto-lapse 分支）在账本侧记一笔 0 分
-        // partial（锚 = 课程×卡×学习日）；0 值不过 companion 桥。
-        if rated.as_ref().is_some_and(|result| result.advanced) {
+        // partial（锚 = 课程×卡×学习日）；0 值不过 companion 桥。与 FSRS 推进
+        // 同一事务（sf7 R-c）——账本写失败则作答、调度与日志一并回滚。
+        let pending_grant = if rated.as_ref().is_some_and(|result| result.advanced) {
             self.settle_review_push(
                 user_id,
                 ReviewSource::Course,
@@ -1699,8 +1715,17 @@ impl LearningService {
                 correct,
                 now,
                 settings.tz_offset_minutes,
+                &mut transaction,
             )
-            .await?;
+            .await?
+        } else {
+            None
+        };
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
         }
         Ok(ReviewAnswerResult {
             correct,
