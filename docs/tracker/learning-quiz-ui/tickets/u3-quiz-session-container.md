@@ -79,3 +79,9 @@
   全绿；learning 回归 351/351（bun test --isolate）；check:theme、
   check:dead-css 干净。全量套件不相关失败（tauriUpdater/notification
   facade/CreditsContext 等）已对 pristine base 复核为存量/抖动。
+
+> **2026-11-30 注记（sf1，纯追加）**：本票 R4 时期「在途请求期不关窗」的
+> 口径已被 `learning-stability-foundation` 的 sf1 取代——组卷在途（loading
+> 相）可关，关闭即弃权，迟到的回包由控制器的轮次纪元守卫静默丢弃；判分 /
+> 结算请求面仍保持单飞、在途不可关。另：start 409 一律落 `conflictBusy`
+> 的映射由 sf5 按原因码细分。原文保留作历史记录。

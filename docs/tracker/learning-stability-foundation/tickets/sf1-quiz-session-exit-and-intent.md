@@ -2,8 +2,8 @@
 id: sf1
 title: quiz 会话出口与意图态清理——组卷可关、意图态对账、有作答先确认
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -96,3 +96,54 @@ quiz 会话有三处用户可感的卡死/误触发（报告 G1 G2 G5，均 allo
   可见文字时须带 `flowy-icon-text-btn`）。
 - **跨票**：sf5 / sf11 都改 `useQuizSession.ts` 的 `start()` catch 块——
   本票先落，后续注意 rebase。
+
+## Resolution
+
+**结论速览**：G1 / G2 / G5 已修，后端零改动（集成分支合并提交 `4a06c3f54`；
+票分支 `5a37acdd3` → `9b9b16f13` → `91bf96ba3` → `01c4e67f2`）。R-b（组卷
+deadline）按 R7 未做。红→绿 16 例；学习页
+`bun test --isolate src/renderer/pages/learning` **576 pass / 0 fail**（基线
+560）；typecheck、i18n 服务 49 / 0、check:i18n 12594 键（+3）、check:motion
+82/82、button-layout-contract / dead-css / error-surface-contract 全过。
+
+- **R-a 组卷在途可关**：`QuizSession.tsx` 的 `cancel` 只放开 loading 相
+  （`if (state.busy && state.phase !== 'loading') return;`）；判分 / 结算请求面
+  保持单飞、在途不可关。**取代 u3 R4 时期「在途请求期不关窗」的口径**
+  （已在 u3 票面追加注记）。
+- **R-a 的迟到守卫（轮次纪元）**：`close()` 自增 `epoch`，`start()` 在 await
+  之后与 catch 首行比对——被弃权的那一轮迟到回包（成功 / 409 / 其它）静默
+  失效，不写态、不 notify、不 bump 令牌、不回调。不用永久 disposed 旗：
+  `useQuizSession.ts` 的挂载效应是「挂载即 start、卸载即 close」，StrictMode
+  双挂载为 start → close → start（有用例钉住）。**catch 的次序「纪元守卫 →
+  409 分支 → 其它错误」是契约**——sf5 / sf11 的原因码分支应落在 409 之内。
+- **R-c 意图态对账**：挂载门比对**路由 `id`**（不是 `detail.course.id`）。
+- **R-d 有未交卷作答先确认**：只在作答 / 判分 / 待交卷三相、且收集器非空或
+  当前题有草稿时才确认；report 相与空白直接关。新键
+  `quizAbandonConfirmTitle` / `…Content` / `…Ok`，取消复用 `common.cancel`。
+  `beforeunload` 已加。
+
+**落定与偏离（均可复议）**：
+
+1. **横幅点击改「到站意图」**（记 ref，路由到站那一帧才落成
+   `quizSessionCourseId`，`index.tsx:111-129`）：HashRouter 的 location 更新走
+   `startTransition`，直接置位会多出一帧「意图已置、路由未到」——朴素对账会
+   让合法的横幅开测被清掉（实施时对照用例打红）。
+2. 检测开着时换课或回列表，会话随之关闭（原先悬在别的页面上）。
+3. `beforeunload` 挡不住 HashRouter 的站内后退；桌面关闭走
+   `ipcBridge.windowControls.close`，是否触发未核实——注释已写明局限。
+
+**局限（票外，未修）**：
+
+- 判分 / 结算在途时经路由离开，迟到的失败回包仍会 toast（只有 `start` 有
+  纪元守卫）。
+- 换课在途窗口里上一课详情还顶着显示时，点它的「开始检测」现在是空点。
+- 新的页面级测试装置与 sf2 / sf3 的重复约 250 行，留 code-review 抽共享。
+- 工具坑：jsdom 30 + React 19 下原生 input 事件到不了 `onChange`，测试按仓内
+  先例直接调 input 的 `onChange` prop。
+
+**红→绿 16 例**：容器 +7（loading 相点关闭即关；关闭后迟到的 409 不 toast /
+不 onConflict / 不 onClose；已判分关闭先确认；report 相直接关；草稿未判分
+也确认；空白直接关；beforeunload 有作答拦、交卷后不拦）；控制器 +4（迟到成功
+不写态；迟到 409 静默；迟到网络故障不落 error 相；StrictMode start → close →
+start 不被拦死）；页面级 +2（横幅点击后提前离开、详情加载失败，意图均不
+残留）。另 3 例写时即绿（判分在途不可关、en-US 确认框零中文、横幅到站对照）。
