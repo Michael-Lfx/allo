@@ -2,8 +2,8 @@
 id: sf7
 title: 结算链事务化——课时完成 / quiz 落账 / 复习推进不再留半态
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -94,3 +94,45 @@ part_of: map.md
 - **worktree 构建纪律**（见 `allo-sf-notes/build-environment.md`）：每条
   cargo 命令内联 `CARGO_BUILD_BUILD_DIR='C:/Users/test/Desktop/work/allo/build.noindex'`
   （`CARGO_BUILD_DIR` 无效；`config.local.toml` 覆写 `build-dir` 也无效）。
+
+## Resolution
+
+**结论速览**：三条结算链事务化落地（集成分支合并提交 `4587ae577`；票分支
+`149cefd9b` 单提交，7 文件全在 `nomifun-learning`，零前端、零迁移）。探针达标：
+指定用例 **60.14s → 0.07s**；第二处（`lesson.rs:2418`）**60.18s → <0.3s**。
+全量 `cargo test -p nomifun-learning` **1151 passed / 0 failed**（含新增 13 例）。
+
+- **形态**：`record_settlement` 接受执行器、不过桥，返回 `SettlementOutcome`
+  （枚举而非票面的 `Option<PendingGrant>`——quiz 报告须区分「锚吸收」与「新
+  入账 0 值」）；两个 `settle_*` 增参事务、返回 `Option<PendingGrant>`；五处
+  调用方按订正节改造，桥一律在 commit 之后；`lesson.rs:2418` 同修。全 crate
+  事务内零 pool 读（扫描器以修前两处病灶验证过）。
+- **R4**：扩展码 517（`SQLITE_BUSY_SNAPSHOT`）→ `Conflict`（409），挂在账本
+  INSERT 与回合行 UPDATE；未引入 `BEGIN IMMEDIATE`。三链首句皆写，映射只是
+  安全网。
+- **测试**：失败注入零半态 ×6（课时 3、复习 3）、quiz ×3（半卷、落败方零
+  过桥、过桥时回合已提交）、桥契约 ×3（修前即正确，属特征测试；变异核验
+  「桥提前 / 桥错误上抛 / 锚吸收过桥」均变红）、R4 ×1。课时注入第 1 臂（进度
+  行自身写失败）修前修后皆绿。票面既有 13 个用例与 d1 账本保留用例全绿。
+- **套件耗时**：修后并行 22–42s、单线程 38.75s。修前全量未测（每个完成课时
+  的用例多等 30–60s，不可比）。
+
+**间歇失败（如实记录）**：合并后首跑全量 1150 / 1——
+`service::tests::growth_auto_triggers_on_lesson_completion` panic
+「growth batch did not land in time」（`service/mod.rs` 的
+`wait_for_growth_batch`，固定 500×5ms = 2.5s 轮询等后台生长批次落库）。
+读数：并行全量 **11 跑 1 红**（唯一一次红是合并后首次冷启动）；单线程全量
+1151 / 0（38.75s）；该测试单跑 15 / 15。归因 = 并行冷启动下的时序 flake：
+sf7 未改该测试与等待函数，但把套件从「长而稀疏」压成「短而密集」——该测试
+的钩子从「套件开始约 30s 后触发」变成「开头约 0.1s 触发」，撞上冷启动高
+负载。**sf7 之前是否也偶发未判定**（未在基线跑全量对比）。处置：
+`wait_for_growth_batch` 上限放宽（2.5s → 10s），零生产代码，随 sf17-R1 以
+测试基建小修落地。
+
+**票外发现（未修，另立票候选）**：`record_settlement` 的 `INSERT OR IGNORE`
+会把账本表的 CHECK 违约也吞成「锚吸收」——静默丢账。建议改
+`ON CONFLICT(user_id, anchor) DO NOTHING`。
+
+**环境实测回填**：worktree 首编 3m07s、增量 22–42s/次、磁盘 53G → 50.1G；
+cargo 按工作区 crate 的相对路径取哈希，worktree 与主仓共用产物槽（互相顶
+产物，不逐路径堆孤儿）。
