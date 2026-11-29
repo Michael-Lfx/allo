@@ -1,0 +1,373 @@
+/**
+ * @license
+ * Copyright 2025-2026 NomiFun (nomifun.com)
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/** 学习页错误态（sf2）：首载失败不再伪装成「还没有课程」。后端不可达或断网
+ * 时，`load()` 失败只弹 toast、四片 state 仍空，列表分支把空数组渲染成「还没有
+ * 课程」——用户会以为数据丢失；带 id 进入而 getCourse 失败则落回课程列表分支
+ * （URL 仍是 /learn/:id）。
+ * 挂真实 LearningPage（页面级 seam：路由 → 渲染面 → HTTP 边界），同
+ * index.course-switch.test 的装置仪式：jsdom 宿主、HTTP 边界 learningApi 逐用例
+ * 打补丁并还原（afterEach 统一）、WebSocket 换哑插座。
+ * 课程夹具用传统课程（graph = null → CourseWorkspace），错误态替换的是课程位
+ * 本身，用不到学习图工作区的挂载读数。 */
+import * as bunTest from 'bun:test';
+const { afterEach, describe, expect, test } = bunTest;
+// The pinned bun-types in this checkout predate the afterAll declaration
+// (same stale-types gap as CourseWorkspace.quiz-entry.test.tsx).
+const afterAll = (bunTest as unknown as { afterAll: (callback: () => void) => void }).afterAll;
+// @ts-expect-error jsdom has no bundled declarations and @types/jsdom is absent.
+import { JSDOM } from 'jsdom';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { createInstance } from 'i18next';
+import { I18nextProvider, initReactI18next } from 'react-i18next';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+
+import { BackendRequestError } from '@/common/adapter/httpBridge';
+import commonZh from '@/renderer/services/i18n/locales/zh-CN/common.json';
+import learningZh from '@/renderer/services/i18n/locales/zh-CN/learning.json';
+import { AppMessage, notificationStore } from '@/renderer/components/notifications';
+// Arco 2.66 + React 19：`ReactDOM.render` 已移除，组件库需要 main.tsx 同款
+// react-19-adapter 引导（LessonStudy.activity-delete.test 同款先例）。
+import '@arco-design/web-react/lib/_util/react-19-adapter';
+// LearningModelSelector → useEffectiveModelTier → useCloudAuth 需要 Provider；
+// 用真实 Provider（其 ipc effects 在测试宿主失败即降级、被 catch），不 mock
+// （bun 的 mock.module 进程全局常驻，污染 test:ui 全套件——同波测试纪律）。
+import { CloudAuthProvider } from '@/renderer/hooks/context/CloudAuthContext';
+import { configService } from '@/common/config/configService';
+import { learningApi } from './api';
+import type { CourseDetail, CourseSummary } from './types';
+import LearningPage from './index';
+
+// ── jsdom 宿主（index.course-switch.test 同仪式） ──────────────────────────
+const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+  url: 'http://localhost/',
+});
+const win = dom.window as unknown as Window & typeof globalThis;
+const globals = globalThis as unknown as Record<string, unknown>;
+const previousGlobals: Record<string, unknown> = {};
+for (const key of [
+  'window',
+  'document',
+  'navigator',
+  'HTMLElement',
+  'HTMLIFrameElement',
+  'HTMLBodyElement',
+  'HTMLInputElement',
+  'Element',
+  'Node',
+  'Event',
+  'MouseEvent',
+  'localStorage',
+  'sessionStorage',
+  'getComputedStyle',
+  'MutationObserver',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'IS_REACT_ACT_ENVIRONMENT',
+] as const) {
+  previousGlobals[key] = globals[key];
+  globals[key] =
+    key === 'getComputedStyle'
+      ? win.getComputedStyle.bind(win)
+      : key === 'IS_REACT_ACT_ENVIRONMENT'
+        ? true
+        : (win as unknown as Record<string, unknown>)[key];
+}
+// 哑 WebSocket：构造即挂起（永不 open/error），事件订阅链路在测试宿主保持惰性。
+class InertWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  CONNECTING = 0;
+  OPEN = 1;
+  CLOSING = 2;
+  CLOSED = 3;
+  readyState = 0;
+  addEventListener = () => undefined;
+  removeEventListener = () => undefined;
+  send = () => undefined;
+  close = () => undefined;
+}
+previousGlobals['WebSocket'] = globals['WebSocket'];
+globals['WebSocket'] = InertWebSocket;
+
+const raf = (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16) as unknown as number;
+globals.requestAnimationFrame = raf;
+globals.cancelAnimationFrame = (id: number) => clearTimeout(id);
+
+let root: Root | null = null;
+const container = win.document.getElementById('root') as HTMLElement;
+
+afterAll(async () => {
+  if (root) {
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+  }
+  for (const [key, value] of Object.entries(previousGlobals)) {
+    if (value === undefined) delete globals[key];
+    else globals[key] = value;
+  }
+});
+
+const initTestI18n = async () => {
+  const instance = createInstance();
+  await instance.use(initReactI18next).init({
+    lng: 'zh-CN',
+    fallbackLng: 'zh-CN',
+    resources: {
+      // 重试钮走通用词典 common.retry（跨页既有写法）。
+      'zh-CN': { translation: { learning: learningZh, common: commonZh } },
+    },
+    interpolation: { escapeValue: false },
+  });
+  return instance;
+};
+
+// ── 人面固定句（独立事实源，词典措辞直书） ─────────────────────────────────
+
+/** 空态句（learning.noCourses）——首载失败时绝不能出现。 */
+const EMPTY_HINT = '还没有课程';
+/** 传输层故障的词典映射句（learning.networkUnstable，errorMessage 单源）。 */
+const NETWORK_HINT = '网络不稳定，请稍后再试';
+/** 列表路由首载失败的错误卡标题。 */
+const PAGE_LOAD_FAILED_TITLE = '学习页加载失败';
+/** 课程位错误态标题（learning.courseInfoLoadFailed，o1 既有键）。 */
+const COURSE_LOAD_FAILED_TITLE = '课程信息读取失败';
+/** 课程位错误态的返回钮：与工作区的「返回课程」区分开。 */
+const BACK_TO_LIST = '返回课程列表';
+const RETRY = '重试';
+/** 传输层原始报文：只进 console，不得上屏（o1「后端原文不上 UI」）。 */
+const RAW_TRANSPORT_DETAIL = 'Backend GET /api/learning/courses network (ECONNREFUSED raw secret)';
+
+const networkFailure = () => new BackendRequestError('network', RAW_TRANSPORT_DETAIL);
+
+// ── 夹具 ──────────────────────────────────────────────────────────────────
+
+const COURSE_A = 'course-a';
+const COURSE_B = 'course-b';
+const TITLE_A = '课程甲';
+const TITLE_B = '课程乙';
+/** 列表页副标题：列表分支在场时的唯一证据（课程位错误态不得出现）。 */
+const LIST_SUBTITLE = learningZh.subtitle;
+
+const summary = (id: string, title: string): CourseSummary => ({
+  id,
+  title,
+  description: '',
+  domain: '',
+  source_kb_id: null,
+  source_kb_ids: [],
+  version: 1,
+  enrolled: true,
+  total_lessons: 0,
+  completed_lessons: 0,
+  skipped_lessons: 0,
+  enabled: true,
+  settled_or_completed: 0,
+  due_today: 0,
+  total_xp: null,
+  updated_at: 0,
+  tags: [],
+  course_kind: 'traditional',
+  learning_goal: null,
+  sampling: null,
+  source_plan: null,
+});
+
+/** 传统课程详情（零课时）：走 CourseWorkspace。 */
+const traditionalDetail = (id: string, title: string): CourseDetail => ({
+  course: summary(id, title),
+  enrollment_id: null,
+  modules: [],
+  next_lesson_id: null,
+  due_review_count: 0,
+  overloaded_lessons: 0,
+  graph: null,
+});
+
+const details: Record<string, CourseDetail> = {
+  [COURSE_A]: traditionalDetail(COURSE_A, TITLE_A),
+  [COURSE_B]: traditionalDetail(COURSE_B, TITLE_B),
+};
+
+// ── HTTP 边界替身 ──────────────────────────────────────────────────────────
+
+/** 手动放行的延期 promise：让一次请求停在路上，观察在途期间的渲染面。 */
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
+const realApi = {
+  listCourses: learningApi.listCourses,
+  listDueReviews: learningApi.listDueReviews,
+  getCourse: learningApi.getCourse,
+  listTags: learningApi.listTags,
+  checkinToday: learningApi.checkinToday,
+  generationTasks: learningApi.generationTasks,
+  quizOverview: learningApi.quizOverview,
+  quizProgress: learningApi.quizProgress,
+};
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+  }
+  container.innerHTML = '';
+  for (const [key, value] of Object.entries(realApi)) {
+    (learningApi as unknown as Record<string, unknown>)[key] = value;
+  }
+  AppMessage.clear();
+  // 页面级配置（复习限额）不跨用例残留。
+  configService.setLocal('learning.reviewSessionLimit', undefined);
+});
+
+/** 挂载期读数的离场缺省：两门课程、空到期队列、空标签、注册表快照为空。
+ * 可逐项覆写。 */
+const stubPageApi = (overrides: Partial<typeof realApi> = {}) => {
+  learningApi.listCourses = async () => [summary(COURSE_A, TITLE_A), summary(COURSE_B, TITLE_B)];
+  learningApi.listDueReviews = async () => [];
+  learningApi.getCourse = async (id) => details[id] ?? null;
+  learningApi.listTags = async () => [];
+  learningApi.checkinToday = async () => ({
+    review_day: 20261130,
+    goal: 40,
+    reviewed_count: 0,
+    completed: false,
+    locked_at: null,
+  });
+  learningApi.generationTasks = async () => [];
+  learningApi.quizOverview = async () => [];
+  learningApi.quizProgress = async () => ({ settled_count: 0, trigger_count: 6, due: false });
+  for (const [key, value] of Object.entries(overrides)) {
+    (learningApi as unknown as Record<string, unknown>)[key] = value;
+  }
+};
+
+// ── 挂载与交互 ─────────────────────────────────────────────────────────────
+
+let navigateTo: (to: string) => void = () => undefined;
+let currentPathname = '/';
+/** 路由柄：换参即同实例跨路由，并读回当前路径。 */
+const RouteProbe: React.FC = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  navigateTo = (to) => void navigate(to);
+  currentPathname = location.pathname;
+  return null;
+};
+
+let pageMounts = 0;
+/** 页面实例计数：错误态与重试都不得重挂页面（重挂会丢复习会话等页面级状态）。 */
+const PageInstanceProbe: React.FC = () => {
+  React.useEffect(() => {
+    pageMounts += 1;
+  }, []);
+  return <LearningPage />;
+};
+
+/** 让 lazy 分包、挂载期读数与延期 promise 的后续链都落地。 */
+const flush = async (rounds = 6) => {
+  for (let index = 0; index < rounds; index += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+};
+
+const mountPage = async (initialEntry: string) => {
+  const instance = await initTestI18n();
+  pageMounts = 0;
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <I18nextProvider i18n={instance}>
+        <CloudAuthProvider>
+          <MemoryRouter initialEntries={[initialEntry]}>
+            <RouteProbe />
+            {/* 与 Router.tsx 同形：/learn 与 /learn/:id 两条路由渲染同一个页面
+                组件——换路由不重挂，页面实例跨路由存活。 */}
+            <Routes>
+              <Route path='/learn' element={<PageInstanceProbe />} />
+              <Route path='/learn/:id' element={<PageInstanceProbe />} />
+            </Routes>
+          </MemoryRouter>
+        </CloudAuthProvider>
+      </I18nextProvider>
+    );
+  });
+  await flush();
+  expect(pageMounts).toBe(1);
+};
+
+const click = async (element: Element) => {
+  await act(async () => {
+    element.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    await Promise.resolve();
+  });
+};
+
+const buttonWithText = (text: string): HTMLButtonElement | null => {
+  const buttons = Array.from(container.querySelectorAll('button'));
+  return buttons.find((button) => (button.textContent ?? '').includes(text)) ?? null;
+};
+
+/** 错误卡（role=alert）内的全部可见文字；没有错误卡时为 null。 */
+const errorCardText = (): string | null =>
+  container.querySelector('[role="alert"]')?.textContent ?? null;
+
+/** 当前在场的 toast 文案（errorMessage 单源映射句）。 */
+const toastTexts = () =>
+  notificationStore.getSnapshot().map((record) => String(record.content));
+
+/** 变更复习限额 → load 换代重取（页面既有的重取入口之一）。 */
+const triggerRefetch = async () => {
+  await act(async () => {
+    configService.setLocal('learning.reviewSessionLimit', 20);
+  });
+  await flush();
+};
+
+describe('LearningPage 列表首载失败错误态（sf2 R-a）', () => {
+  test('对照：请求成功时正常渲染课程列表', async () => {
+    stubPageApi();
+    await mountPage('/learn');
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).toContain(TITLE_B);
+    expect(errorCardText()).toBeNull();
+  });
+
+  test('课程列表首取失败（从未成功）：整页显示错误态与重试钮，不显示「还没有课程」空态', async () => {
+    stubPageApi({
+      listCourses: async () => {
+        throw networkFailure();
+      },
+    });
+    await mountPage('/learn');
+    // 错误卡 = 词典标题 + 单源映射句；原始报文不上屏。
+    expect(errorCardText()).toContain(PAGE_LOAD_FAILED_TITLE);
+    expect(errorCardText()).toContain(NETWORK_HINT);
+    expect(container.textContent).not.toContain(RAW_TRANSPORT_DETAIL);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+    expect(buttonWithText(RETRY)).not.toBeNull();
+    // 错误卡是常驻提示，不再叠一条同文 toast。
+    expect(toastTexts()).toEqual([]);
+    // state 分支而非重挂：页面实例不变。
+    expect(pageMounts).toBe(1);
+  });
+});

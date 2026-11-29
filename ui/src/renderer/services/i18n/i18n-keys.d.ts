@@ -3921,6 +3921,7 @@ export type I18nKey =
   | 'learning.open'
   | 'learning.openInKnowledge'
   | 'learning.outline'
+  | 'learning.pageLoadFailed'
   | 'learning.practiceAllDone'
   | 'learning.practiceGateHint'
   | 'learning.practicePrev'
