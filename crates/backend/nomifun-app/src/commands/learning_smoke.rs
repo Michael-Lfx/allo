@@ -6170,8 +6170,8 @@ impl PromptReplayPlan {
                 continue;
             }
             for env in channel.system_switch_envs() {
-                if !envs.contains(&env) {
-                    envs.push(env);
+                if !envs.contains(env) {
+                    envs.push(*env);
                 }
             }
         }
