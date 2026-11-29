@@ -10533,6 +10533,431 @@ async fn review_removal_advice_drops_the_node_instead_of_redrafting() {
         note.contains("评审摘除「验证两种展开的同一数值」（移出本批）"),
         "the removal must be recorded in the batch note: {note}"
     );
+    // sf17 R-1：登记表只多出存活节点引用的铸名——被摘节点独有的「展开对照」
+    // 不入册（没人教的孤儿概念），「位权读数」照常入册。
+    assert_eq!(
+        registry_rows_with_canonical(&service, "展开对照").await,
+        0,
+        "a mint only the removed node taught must not land in the registry"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "位权读数").await,
+        1,
+        "a mint the surviving node teaches still lands"
+    );
+}
+
+/// 登记表里该 canonical 的行数（sf17 R-1 登记表断言的小夹具）。
+async fn registry_rows_with_canonical(service: &LearningService, canonical: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_concept_registry WHERE lower(canonical) = lower(?)",
+    )
+    .bind(canonical)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// sf17 R-1（门级兄弟剪枝臂）：节点因假定同批兄弟的 teaches 被门级剪枝
+/// 摘除后，它独有的铸名不入册；存活节点引用的铸名照常入册。
+#[tokio::test]
+async fn sibling_pruned_node_leaves_no_orphan_mint_in_the_registry() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 准备课在另一门课程里把「特征值」教到能教档：全局已教账覆盖它（结构
+    // 门放行 assumes），但本课没教过——命中「同批互不供给」的剪枝口径。
+    let (_prep_course, prep_module) = insert_graph_course_shell(&service, "准备课").await;
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    insert_graph_node_with_ref(
+        &service,
+        &prep_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "重讲特征值的求法", "purpose": "从方阵对角线切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "特征值", "tier": "apply"}], "assumes": []},
+            {"title": "借同批供给解方程", "purpose": "从求解步骤切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "孤儿概念", "tier": "know"}],
+             "assumes": [{"name": "特征值", "tier": "know"}]},
+            {"title": "独立展开一个新点", "purpose": "从日常经验切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "存活概念", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "存活概念", "aliases": [], "definition": "存活节点教的概念"},
+            {"canonical": "孤儿概念", "aliases": [], "definition": "只有被剪节点教的概念"}
+        ],
+        "new_aliases": [],
+        "note": "剪枝稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT l.title FROM learning_lessons l \
+         JOIN learning_modules m ON m.module_id = l.module_id WHERE m.course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(titles.len(), 4, "seed 2 + two surviving nodes: {titles:?}");
+    assert!(
+        !titles.iter().any(|t| t == "借同批供给解方程"),
+        "the sibling-dependent node is pruned from the batch: {titles:?}"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "孤儿概念").await,
+        0,
+        "a mint only the pruned node taught must not land in the registry"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "存活概念").await,
+        1,
+        "a mint the surviving node teaches still lands"
+    );
+}
+
+/// sf17 R-1（标题重复摘除臂）：节点标题与课程已有节点重复、被结构门机械
+/// 摘除后，它独有的铸名不入册；存活节点引用的铸名照常入册。
+#[tokio::test]
+async fn title_pruned_node_leaves_no_orphan_mint_in_the_registry() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 种子课已有「节点A」：重提同标题 = 重教已满足的节点，门级摘除留痕。
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "节点A", "purpose": "重提已有标题", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "孤儿概念", "tier": "know"}], "assumes": []},
+            {"title": "独立展开一个新点", "purpose": "从日常经验切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "存活概念", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "存活概念", "aliases": [], "definition": "存活节点教的概念"},
+            {"canonical": "孤儿概念", "aliases": [], "definition": "只有被摘节点教的概念"}
+        ],
+        "new_aliases": [],
+        "note": "重提稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT l.title FROM learning_lessons l \
+         JOIN learning_modules m ON m.module_id = l.module_id WHERE m.course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(titles.len(), 3, "seed 2 + one surviving node: {titles:?}");
+    assert!(
+        titles.iter().any(|t| t == "独立展开一个新点"),
+        "the surviving node lands: {titles:?}"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "孤儿概念").await,
+        0,
+        "a mint only the title-pruned node taught must not land in the registry"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "存活概念").await,
+        1,
+        "a mint the surviving node teaches still lands"
+    );
+}
+
+/// sf17 R-1 安全面：孤儿过滤不得把本可落位的批变成失败（map §七「严格
+/// 加法」）。引用集与落库解析同口径 = teaches ∪ assumes——只按 teaches
+/// 过滤时，下面这批会整批失败：退役名不占池（同批可重铸），而 assumes
+/// 的已教账不过滤退役行；存活节点只假定、没人教的重铸名会被当孤儿跳过，
+/// assumes 落库时解析不到活跃行（gate miss）。
+#[tokio::test]
+async fn mint_referenced_only_by_a_surviving_nodes_assumes_still_lands() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 「向量代数」：概念行已退役（名不占池，可重铸），但另一门存活课程的
+    // 节点仍在教它——全局已教账里有它，结构门放行对它的 assumes。
+    let retired = mint_registry_concept(&service, "向量代数").await;
+    sqlx::query("UPDATE learning_concept_registry SET deprecated = 1 WHERE concept_id = ?")
+        .bind(&retired)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let (_prep_course, prep_module) = insert_graph_course_shell(&service, "准备课").await;
+    insert_graph_node_with_ref(
+        &service,
+        &prep_module,
+        "教向量代数",
+        &retired,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "借向量代数读出排布", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "排布读数", "tier": "know"}],
+             "assumes": [{"name": "向量代数", "tier": "know"}]}
+        ],
+        "mints": [
+            {"canonical": "排布读数", "aliases": [], "definition": "读出座位排布"},
+            {"canonical": "向量代数", "aliases": [], "definition": "新定义：向量运算的代数规则"}
+        ],
+        "new_aliases": [],
+        "note": "退役名重铸稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "applied").await,
+        "the batch must still land — a surviving node's assumes keeps the mint referenced"
+    );
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_concept_registry \
+         WHERE canonical = '向量代数' AND deprecated = 0",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(
+        active, 1,
+        "the retired name is re-minted as an active row because a surviving node assumes it"
+    );
+    let assumes_edge: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_lesson_concepts lc \
+         JOIN learning_lessons l ON l.lesson_id = lc.lesson_id \
+         JOIN learning_modules m ON m.module_id = l.module_id \
+         JOIN learning_concept_registry reg ON reg.concept_id = lc.concept_id \
+         WHERE m.course_id = ? AND reg.canonical = '向量代数' AND reg.deprecated = 0 \
+           AND lc.role = 'assumes'",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(
+        assumes_edge, 1,
+        "the surviving node's assumes edge resolves to the re-minted active row"
+    );
+}
+
+/// sf17 R-1（new_aliases 通道）：被摘节点独有的别名提名同样不入册——
+/// 只给存活节点引用的别名提名落池（宿主定义与提名逐字相同 = 门面直定
+/// 宿主，评审零裁决）。
+#[tokio::test]
+async fn review_removal_leaves_no_orphan_new_alias_in_the_registry() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let host: String = sqlx::query_scalar(
+        "SELECT concept_id FROM learning_concept_registry WHERE canonical = '向量基础'",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE learning_concept_registry SET definition = ? WHERE concept_id = ?")
+        .bind("用有方向的量描述位移与力")
+        .bind(&host)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "换名重述向量", "purpose": "从不同叫法切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "向量算术", "tier": "know"}], "assumes": []},
+            {"title": "借对照再述一次向量", "purpose": "从对照切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "孤儿别名", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "向量算术", "definition": "用有方向的量描述位移与力", "source": "教练提名：低龄学习者的日常叫法"},
+            {"name": "孤儿别名", "definition": "用有方向的量描述位移与力", "source": "教练提名：只有被摘节点用的叫法"}
+        ],
+        "note": "别名摘除稿"
+    }"#;
+    let review_json = r#"{"verdict":"reject","problems":[{"node":"借对照再述一次向量","field":"teaches","issue":"内容实际依赖同批兄弟教出的概念，同批无先后。","advice":"把该节点移出本批，放到前提已入账之后的批次。"}],"term_provenance":[{"concept":"向量算术","term":"位移","source":"常识"},{"concept":"孤儿别名","term":"方向","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let (note, aliases_json): (String, String) = sqlx::query_as(
+        "SELECT (SELECT note FROM learning_growth_batches \
+                WHERE course_id = ? AND status = 'applied'), \
+               (SELECT aliases_json FROM learning_concept_registry WHERE concept_id = ?)",
+    )
+    .bind(&course_id)
+    .bind(&host)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(
+        note.contains("评审摘除「借对照再述一次向量」（移出本批）"),
+        "the removal must be executed first: {note}"
+    );
+    assert!(
+        aliases_json.contains("向量算术"),
+        "an alias the surviving node teaches still lands on the host: {aliases_json}"
+    );
+    assert!(
+        !aliases_json.contains("孤儿别名"),
+        "an alias only the removed node taught must not land on the host: {aliases_json}"
+    );
+}
+
+/// sf17 R-1 对齐面：过滤不动 rulings——摘节点批里存活铸名的复用裁决照常
+/// 生效（不铸新行、落宿主活跃别名、引用落宿主）；带裁决的孤儿铸名既不
+/// 入册也不落池。
+#[tokio::test]
+async fn review_removal_keeps_the_reuse_ruling_on_the_surviving_mint() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let host: String = sqlx::query_scalar(
+        "SELECT concept_id FROM learning_concept_registry WHERE canonical = '向量基础'",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []},
+            {"title": "验证两种展开的同一数值", "purpose": "从对照切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "展开对照", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"},
+            {"canonical": "展开对照", "aliases": [], "definition": "两种展开互证"}
+        ],
+        "new_aliases": [],
+        "note": "摘除兼复用稿"
+    }"#;
+    // 两条铸名都被裁为复用宿主；评审同时摘除只教「展开对照」的节点。
+    let review_json = format!(
+        r#"{{"verdict":"reject","problems":[{{"node":"验证两种展开的同一数值","field":"assumes","issue":"内容实际依赖同批兄弟教出的概念，同批无先后。","advice":"把该节点移出本批，放到前提已入账之后的批次。"}}],"reuse":[{{"name":"位权读数","concept_id":"{host}"}},{{"name":"展开对照","concept_id":"{host}"}}],"term_provenance":[{{"concept":"位权读数","term":"位权","source":"常识"}},{{"concept":"展开对照","term":"展开","source":"常识"}}]}}"#
+    );
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let (note, aliases_json): (String, String) = sqlx::query_as(
+        "SELECT (SELECT note FROM learning_growth_batches \
+                WHERE course_id = ? AND status = 'applied'), \
+               (SELECT aliases_json FROM learning_concept_registry WHERE concept_id = ?)",
+    )
+    .bind(&course_id)
+    .bind(&host)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(
+        note.contains("评审摘除「验证两种展开的同一数值」（移出本批）"),
+        "the removal must be executed first: {note}"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "位权读数").await,
+        0,
+        "a surviving mint with a reuse ruling is still reused, not minted"
+    );
+    let surviving_edge: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_lesson_concepts lc \
+         JOIN learning_lessons l ON l.lesson_id = lc.lesson_id \
+         JOIN learning_modules m ON m.module_id = l.module_id \
+         WHERE m.course_id = ? AND lc.concept_id = ? AND lc.role = 'teaches' \
+           AND lc.ref_name = '位权读数'",
+    )
+    .bind(&course_id)
+    .bind(&host)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(
+        surviving_edge, 1,
+        "the surviving node's reference lands on the ruled host"
+    );
+    assert!(
+        aliases_json.contains("位权读数"),
+        "the surviving mint's ruling still pools it on the host: {aliases_json}"
+    );
+    assert!(
+        !aliases_json.contains("展开对照"),
+        "an orphan mint is not pooled on the host even when it carries a ruling: {aliases_json}"
+    );
+}
+
+/// sf17 R-1 口径钉：过滤按「存活节点引用」计，不按「被摘节点独有」计——
+/// 没有任何节点引用的纸面提名（铸名≠教）同样不入册，哪怕本批没有摘节点
+/// （pg0 读数 0/64 次评审；这是「无摘节点的批逐字节不变」唯一不成立的角落，
+/// 有意如此）。
+#[tokio::test]
+async fn mint_no_node_references_is_not_registered_even_without_removal() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"},
+            {"canonical": "纸面概念", "aliases": [], "definition": "只登记名字、本批没人教"}
+        ],
+        "new_aliases": [],
+        "note": "纸面稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    assert_eq!(
+        registry_rows_with_canonical(&service, "位权读数").await,
+        1,
+        "a mint the node teaches lands"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "纸面概念").await,
+        0,
+        "a mint no node references must not land in the registry"
+    );
 }
 
 /// 窄面：advice 无「移出本批」信号或 node 不匹配批内标题 → 照常打回
