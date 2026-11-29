@@ -15,6 +15,67 @@ pub trait CompanionXpSink: Send + Sync {
     async fn grant_learning_xp(&self, event_id: &str, delta_xp: i64) -> Result<(), AppError>;
 }
 
+/// 提交后待过桥的 companion 授予（sf7）：[`LearningService::record_settlement`]
+/// 在事务内**新入账且净入账非零**时交还调用方；调用方必须在事务 commit
+/// **之后**经 [`LearningService::bridge_grant`] 过桥。桥写的是另一个库
+/// （companion `memory.db`）——回滚后 companion 已入账、重试用新
+/// `generate_id()` 会双记，所以过桥义务绝不进事务。
+#[derive(Debug)]
+pub(super) struct PendingGrant {
+    event_id: String,
+    delta_xp: i64,
+}
+
+/// 账本写在调用方事务内的生效方式（[`LearningService::record_settlement`]
+/// 的返回）。
+#[derive(Debug)]
+pub(super) enum SettlementOutcome {
+    /// 幂等锚已存在：重复结算（重复完成 / 同卡同日重推 / 同日折叠）被
+    /// 吸收——零写入、零过桥义务。
+    Absorbed,
+    /// 新入账：`earned_xp` 如实携带（0 值事件也落账、不过桥）；`grant` 仅在
+    /// 净入账非零时存在。
+    Recorded {
+        earned_xp: i64,
+        grant: Option<PendingGrant>,
+    },
+}
+
+impl SettlementOutcome {
+    /// 折叠成过桥义务：锚吸收与新入账的 0 值事件都是 `None`。
+    fn into_grant(self) -> Option<PendingGrant> {
+        match self {
+            Self::Absorbed => None,
+            Self::Recorded { grant, .. } => grant,
+        }
+    }
+}
+
+/// `SQLITE_BUSY_SNAPSHOT` 的扩展结果码（`SQLITE_BUSY | (2 << 8)`；sqlx 的
+/// `DatabaseError::code` 给的就是扩展码）。
+const SQLITE_BUSY_SNAPSHOT: &str = "517";
+
+/// 结算链事务内的 DB 错误映射（sf7 R4）：三条结算链都是 deferred 事务，
+/// 事务内先读后写、其间另有连接提交会得 `SQLITE_BUSY_SNAPSHOT`——busy
+/// handler 对它不生效，即时失败。这不是数据性失败，重试即可：映射成可
+/// 重试的 409（Conflict）而非 500；不引入 `BEGIN IMMEDIATE`（全仓零使用
+/// 的新模式）。其它数据库错误照旧 `internal`。当前三条链的事务首句都是
+/// 写语句（见各调用点），正常路径到不了这个错——映射挂在账本写点与回合
+/// 行写点上作安全网：将来若有人把读挪到它们前面，落败方拿到的是可重试
+/// 的 409 而不是 500。
+pub(super) fn settlement_db_error(error: sqlx::Error) -> AppError {
+    let busy_snapshot = error
+        .as_database_error()
+        .and_then(|database_error| database_error.code())
+        .is_some_and(|code| code == SQLITE_BUSY_SNAPSHOT);
+    if busy_snapshot {
+        return AppError::Conflict(
+            "learning settlement lost a concurrent write; retry".into(),
+        );
+    }
+    internal(error)
+}
+
 impl LearningService {
 
     /// 注入 companion 桥（组合根接线，接线期一次性）。缺省无桥。
@@ -29,13 +90,15 @@ impl LearningService {
     /// 分钟（j01 命名：DB 列保留 `estimated_minutes`）；授予阶梯按本课时的
     /// 客观题作答事实（distinct activity 口径：有作答 = answered，有通过
     /// 作答 = passed）。幂等锚 `node:{lesson_id}`（节点一次性事实——重复
-    /// 完成不重复结算，重学员走复习线计价）。
+    /// 完成不重复结算，重学员走复习线计价）。全部读写走调用方的事务
+    /// （sf7：与进度行、种卡同生共死）；返回提交后的过桥义务。
     pub(super) async fn settle_node_completed(
         &self,
         user_id: &UserId,
         lesson_id: &LearningLessonId,
         now: i64,
-    ) -> Result<(), AppError> {
+        transaction: &mut Transaction<'_, Sqlite>,
+    ) -> Result<Option<PendingGrant>, AppError> {
         let row = sqlx::query(
             "SELECT l.estimated_minutes, m.course_id \
              FROM learning_lessons l \
@@ -43,7 +106,7 @@ impl LearningService {
              WHERE l.lesson_id = ?",
         )
         .bind(lesson_id.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut **transaction)
         .await
         .map_err(internal)?
         .ok_or_else(|| AppError::NotFound(format!("lesson {lesson_id}")))?;
@@ -55,7 +118,7 @@ impl LearningService {
         )
         .bind(user_id.as_str())
         .bind(&course_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut **transaction)
         .await
         .map_err(internal)?;
         // 客观题总数只看课时；作答数按报名口径（无报名 = 零作答）。
@@ -68,7 +131,7 @@ impl LearningService {
              WHERE lesson_id = ? AND kind IN ({OBJECTIVE_KIND_SQL_LIST})"
         ))
         .bind(lesson_id.as_str())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut **transaction)
         .await
         .map_err(internal)?;
         let (answered, passed) = match &enrollment_id {
@@ -81,7 +144,7 @@ impl LearningService {
                 ))
                 .bind(enrollment_id)
                 .bind(lesson_id.as_str())
-                .fetch_one(&self.pool)
+                .fetch_one(&mut **transaction)
                 .await
                 .map_err(internal)?;
                 let passed: i64 = sqlx::query_scalar(&format!(
@@ -92,7 +155,7 @@ impl LearningService {
                 ))
                 .bind(enrollment_id)
                 .bind(lesson_id.as_str())
-                .fetch_one(&self.pool)
+                .fetch_one(&mut **transaction)
                 .await
                 .map_err(internal)?;
                 (answered, passed)
@@ -100,23 +163,28 @@ impl LearningService {
             None => (0, 0),
         };
         let settlement = Settlement::settle_node(base_est, total_questions, answered, passed);
-        self.record_settlement(
-            user_id,
-            &course_id,
-            Some(lesson_id.as_str()),
-            "node-completed",
-            &settlement,
-            "lesson-progress",
-            &format!("node:{lesson_id}"),
-            now,
-        )
-        .await
+        Ok(self
+            .record_settlement(
+                &mut **transaction,
+                user_id,
+                &course_id,
+                Some(lesson_id.as_str()),
+                "node-completed",
+                &settlement,
+                "lesson-progress",
+                &format!("node:{lesson_id}"),
+                now,
+            )
+            .await?
+            .into_grant())
     }
 
     /// 复习线结算（review-completed）：一次真实推进（调度面确实移动）。
     /// 基数 = max(题型当量, REVIEW_MIN_MINUTES)；授予按作答得分（自评 again
     /// = 承认遗忘 0 分）。幂等锚 `review:{course|custom}:{item_id}:{学习日}`
     /// ——同卡同学习日只结算一笔（推送门折叠保证同日只推进一次，锚兜底）。
+    /// 账本写入走调用方的事务（sf7：与 FSRS 推进同生共死）；返回提交后的
+    /// 过桥义务。
     pub(super) async fn settle_review_push(
         &self,
         user_id: &UserId,
@@ -128,7 +196,8 @@ impl LearningService {
         correct: bool,
         now: i64,
         tz_offset_minutes: i32,
-    ) -> Result<(), AppError> {
+        transaction: &mut Transaction<'_, Sqlite>,
+    ) -> Result<Option<PendingGrant>, AppError> {
         let settlement = Settlement::settle_review(kind, if correct { 1.0 } else { 0.0 });
         let course_segment = match course_id {
             Some(course_id) => course_id.to_string(),
@@ -138,27 +207,33 @@ impl LearningService {
             "review:{course_segment}:{item_id}:{}",
             review_day_number(now, tz_offset_minutes)
         );
-        self.record_settlement(
-            user_id,
-            course_id.map(|id| id.as_str()).unwrap_or_default(),
-            node_id.map(|id| id.as_str()),
-            "review-completed",
-            &settlement,
-            match source {
-                ReviewSource::Course => "review-course",
-                ReviewSource::Custom => "review-custom",
-            },
-            &anchor,
-            now,
-        )
-        .await
+        Ok(self
+            .record_settlement(
+                &mut **transaction,
+                user_id,
+                course_id.map(|id| id.as_str()).unwrap_or_default(),
+                node_id.map(|id| id.as_str()),
+                "review-completed",
+                &settlement,
+                match source {
+                    ReviewSource::Course => "review-course",
+                    ReviewSource::Custom => "review-custom",
+                },
+                &anchor,
+                now,
+            )
+            .await?
+            .into_grant())
     }
 
-    /// 落账 + 桥的唯一写点：条款先入（违约即错误，绝不写表），INSERT OR
-    /// IGNORE 兜幂等锚，净入账非零才过桥（0 值事件只落账不过桥）。桥失败
-    /// 只记 warn——学习账不回滚，companion 余额滞后由下次结算自然补偿。
-    pub(super) async fn record_settlement(
+    /// 账本的唯一写点（sf7 事务化）：条款先入（违约即错误，绝不写表），
+    /// INSERT OR IGNORE 兜幂等锚。接受执行器——调用方把自己的事务传进来，
+    /// 账本写入随调用方的事务同生共死；`rows_affected()` 就是「新入账还是
+    /// 被锚吸收」的唯一判据。**本函数不过桥**：净入账非零的新入账以
+    /// [`PendingGrant`] 交还，由调用方在 commit 之后兑现。
+    pub(super) async fn record_settlement<'e, E>(
         &self,
+        executor: E,
         user_id: &UserId,
         course_id: &str,
         node_id: Option<&str>,
@@ -167,7 +242,10 @@ impl LearningService {
         origin: &str,
         anchor: &str,
         now: i64,
-    ) -> Result<(), AppError> {
+    ) -> Result<SettlementOutcome, AppError>
+    where
+        E: sqlx::Executor<'e, Database = Sqlite>,
+    {
         validate_settlement(kind, settlement)
             .map_err(|message| AppError::Internal(format!("settlement clause: {message}")))?;
         let event_id = generate_id();
@@ -189,21 +267,28 @@ impl LearningService {
         .bind(settlement.ratio)
         .bind(origin)
         .bind(anchor)
-        .execute(&self.pool)
+        .execute(executor)
         .await
-        .map_err(internal)?;
+        .map_err(settlement_db_error)?;
         if result.rows_affected() == 0 {
             // 幂等锚已存在：重复结算（重复完成/同卡同日重推）静默跳过。
-            return Ok(());
+            return Ok(SettlementOutcome::Absorbed);
         }
-        if settlement.earned_xp != 0 {
-            self.bridge_grant(&event_id, settlement.earned_xp).await;
-        }
-        Ok(())
+        Ok(SettlementOutcome::Recorded {
+            earned_xp: settlement.earned_xp,
+            // 0 值事件只落账不过桥。
+            grant: (settlement.earned_xp != 0).then(|| PendingGrant {
+                event_id,
+                delta_xp: settlement.earned_xp,
+            }),
+        })
     }
 
-    /// Best-effort 桥调用；无桥（测试/CLI）或有桥失败都只记日志。
-    async fn bridge_grant(&self, event_id: &str, delta_xp: i64) {
+    /// Best-effort 桥调用（**只能在事务 commit 之后**，见
+    /// [`PendingGrant`]）；无桥（测试/CLI）或有桥失败都只记日志——
+    /// 「桥失败不回滚学习账」：`learning_xp_events` 是学习线真相，companion
+    /// 余额允许滞后。
+    pub(super) async fn bridge_grant(&self, grant: &PendingGrant) {
         let sink = self
             .companion_xp_sink
             .read()
@@ -212,10 +297,10 @@ impl LearningService {
         let Some(sink) = sink else {
             return;
         };
-        if let Err(error) = sink.grant_learning_xp(event_id, delta_xp).await {
+        if let Err(error) = sink.grant_learning_xp(&grant.event_id, grant.delta_xp).await {
             tracing::warn!(
                 target: "nomifun_learning",
-                event_id, delta_xp, error = %error,
+                event_id = %grant.event_id, delta_xp = grant.delta_xp, error = %error,
                 "companion xp bridge grant failed; learning ledger stays authoritative"
             );
         }

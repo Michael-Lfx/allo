@@ -18891,3 +18891,741 @@ async fn concept_gap_read_failure_never_fails_the_growth_round() {
         "读失败留一行 warn：\n{captured}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// sf7：结算链事务化——课时完成 / quiz 落账 / 复习推进不再留半态
+// ---------------------------------------------------------------------------
+
+/// 测试库失败注入（零生产钩子）：在 `table` 的 INSERT 前挂一个
+/// `RAISE(ABORT)` 触发器；`when` 是触发条件（`NEW.…`），空串 = 无条件。
+async fn inject_insert_failure(pool: &SqlitePool, trigger: &str, table: &str, when: &str) {
+    let condition = if when.is_empty() {
+        String::new()
+    } else {
+        format!("WHEN {when} ")
+    };
+    sqlx::query(&format!(
+        "CREATE TRIGGER {trigger} BEFORE INSERT ON {table} {condition}\
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 解除 [`inject_insert_failure`]。
+async fn lift_insert_failure(pool: &SqlitePool, trigger: &str) {
+    sqlx::query(&format!("DROP TRIGGER {trigger}"))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// 课时完成三段的落库盘面：(进度状态, 本课时复习卡数, 本课时
+/// node-completed 账本行数)。
+async fn completion_footprint(
+    service: &LearningService,
+    lesson_id: &str,
+) -> (Option<String>, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+           (SELECT status FROM learning_lesson_progress WHERE lesson_id = ?), \
+           (SELECT COUNT(*) FROM learning_review_items i \
+             JOIN learning_activities a ON a.activity_id = i.activity_id \
+             WHERE a.lesson_id = ?), \
+           (SELECT COUNT(*) FROM learning_xp_events \
+             WHERE kind = 'node-completed' AND node_id = ?)",
+    )
+    .bind(lesson_id)
+    .bind(lesson_id)
+    .bind(lesson_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// 在 `trigger` 注入下完成一个单题课时（`seed_quiz_course` 一课时的课）：
+/// 返回 (失败的错误, 失败后的三段盘面, 解除注入后重试的盘面)。
+async fn complete_lesson_under_injection(
+    trigger: &str,
+    table: &str,
+    when: &str,
+) -> (
+    AppError,
+    (Option<String>, i64, i64),
+    (Option<String>, i64, i64),
+) {
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    inject_insert_failure(service.pool_for_tests(), trigger, table, when).await;
+    let error = service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .expect_err("injected failure must surface");
+    let after_failure = completion_footprint(&service, &lessons[0]).await;
+    lift_insert_failure(service.pool_for_tests(), trigger).await;
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    (
+        error,
+        after_failure,
+        completion_footprint(&service, &lessons[0]).await,
+    )
+}
+
+/// sf7 R-a：课时完成三段（进度行 / 种卡 / 教新线账本）同生共死。进度行
+/// 自身写失败 → 三段皆未落。
+#[tokio::test]
+async fn lesson_completion_writes_nothing_when_the_progress_row_write_fails() {
+    let (error, after_failure, after_retry) =
+        complete_lesson_under_injection("fail_progress", "learning_lesson_progress", "").await;
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(after_failure, (None, 0, 0));
+    assert_eq!(after_retry, (Some("completed".into()), 1, 1));
+}
+
+/// sf7 R-a：种卡失败时进度行不得单独提交（修复前：进度行已提交，留「已
+/// 完成、无卡、无 XP」半态）。解除注入后重试恰好落一笔。
+#[tokio::test]
+async fn lesson_completion_rolls_the_progress_row_back_when_seeding_fails() {
+    let (error, after_failure, after_retry) =
+        complete_lesson_under_injection("fail_seeding", "learning_review_items", "").await;
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(after_failure, (None, 0, 0), "进度行随种卡一起回滚");
+    assert_eq!(after_retry, (Some("completed".into()), 1, 1));
+}
+
+/// sf7 R-a：账本写失败时进度行与卡不得单独提交（修复前：「已完成、有卡、
+/// 无 XP」半态——除非再次完成同一课时，这笔 XP 不会补上）。解除注入后
+/// 重试恰好落一笔。
+#[tokio::test]
+async fn lesson_completion_rolls_progress_and_cards_back_when_the_ledger_write_fails() {
+    let (error, after_failure, after_retry) = complete_lesson_under_injection(
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'node-completed'",
+    )
+    .await;
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(after_failure, (None, 0, 0), "进度行与卡随账本一起回滚");
+    assert_eq!(after_retry, (Some("completed".into()), 1, 1));
+}
+
+/// 课程复习卡夹具：完成一个单题课时（种卡）→ 置到期；返回卡 id。
+async fn due_course_card(service: &LearningService, user_id: &UserId) -> String {
+    let (_course_id, lessons, _activities) = seed_quiz_course(service, user_id, 1).await;
+    complete_quiz_lesson(service, user_id, &lessons[0]).await;
+    make_all_due(service, user_id).await;
+    sqlx::query_scalar("SELECT review_item_id FROM learning_review_items")
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap()
+}
+
+/// 到期的自建题夹具（单选，答 "4"）；返回题目 id。
+async fn due_custom_question(service: &LearningService, user_id: &UserId) -> String {
+    let question_id = service
+        .create_custom_question(
+            user_id,
+            CreateCustomQuestionRequest {
+                kind: ActivityKind::SingleChoice,
+                prompt: "2+2=?".into(),
+                options: vec!["3".into(), "4".into()],
+                answer: json!("4"),
+                explanation: String::new(),
+                distractors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE learning_custom_questions SET due_at = ? WHERE custom_question_id = ?")
+        .bind(now_ms() - 1_000)
+        .bind(&question_id)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    question_id
+}
+
+/// 一张卡的调度面 (due_at, review_count)：`custom` 取自建题行，否则取课程
+/// 复习卡行。
+async fn schedule_of(service: &LearningService, custom: bool, item_id: &str) -> (i64, i64) {
+    let sql = if custom {
+        "SELECT due_at, review_count FROM learning_custom_questions \
+         WHERE custom_question_id = ?"
+    } else {
+        "SELECT due_at, review_count FROM learning_review_items WHERE review_item_id = ?"
+    };
+    sqlx::query_as(sql)
+        .bind(item_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap()
+}
+
+/// 复习线账面：(真实推进日志行数, review-completed 账本行数)。
+async fn review_ledger(service: &LearningService) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+           (SELECT COUNT(*) FROM learning_review_log WHERE rating_source != 'synthetic'), \
+           (SELECT COUNT(*) FROM learning_xp_events WHERE kind = 'review-completed')",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// sf7 R-c（复习链·自评）：FSRS 推进与 XP 落账同事务——账本写失败时调度
+/// 与推进日志一并回滚（修复前：调度与日志已提交、无 XP）。解除注入后
+/// 重试恰好推进一次、落一笔。
+#[tokio::test]
+async fn rated_review_rolls_the_schedule_back_when_the_ledger_write_fails() {
+    let (service, user_id) = checkin_test_service().await;
+    let card = due_course_card(&service, &user_id).await;
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    let before = schedule_of(&service, false, card.as_str()).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'review-completed'",
+    )
+    .await;
+    let error = service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        schedule_of(&service, false, card.as_str()).await,
+        before,
+        "调度随账本一起回滚"
+    );
+    assert_eq!(review_ledger(&service).await, (0, 0), "日志与账本零落");
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let result = service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(
+        schedule_of(&service, false, card.as_str()).await,
+        (result.due_at, 1)
+    );
+    assert_eq!(review_ledger(&service).await, (1, 1));
+}
+
+/// sf7 R-c（复习链·作答 auto-lapse）：错答触发的 again 推进与 XP 落账同
+/// 事务——账本写失败时作答行、作答流水、调度与日志一并回滚（修复前这些
+/// 已各自提交）。解除注入后重试恰好推进一次。
+#[tokio::test]
+async fn lapsed_review_answer_rolls_attempt_and_schedule_back_when_the_ledger_write_fails() {
+    let (service, user_id) = checkin_test_service().await;
+    let card = due_course_card(&service, &user_id).await;
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    let before = schedule_of(&service, false, card.as_str()).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'review-completed'",
+    )
+    .await;
+    let error = service
+        .answer_review(&card, &user_id, Value::Null, true, Some(4_200))
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        schedule_of(&service, false, card.as_str()).await,
+        before,
+        "调度随账本一起回滚"
+    );
+    assert_eq!(review_ledger(&service).await, (0, 0), "日志与账本零落");
+    let (attempts, events): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM learning_attempts), \
+                (SELECT COUNT(*) FROM learning_review_events)",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!((attempts, events), (0, 0), "作答行与作答流水一并回滚");
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let result = service
+        .answer_review(&card, &user_id, Value::Null, true, Some(4_200))
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(review_ledger(&service).await, (1, 1));
+}
+
+/// sf7 R-c（复习链·自建题自评）：自建题的 FSRS 推进与 XP 落账同事务——
+/// 账本写失败时调度与日志一并回滚。
+#[tokio::test]
+async fn rated_custom_review_rolls_the_schedule_back_when_the_ledger_write_fails() {
+    let (service, user_id) = checkin_test_service().await;
+    let question_id = due_custom_question(&service, &user_id).await;
+    let before = schedule_of(&service, true, &question_id).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'review-completed'",
+    )
+    .await;
+    let error = service
+        .rate_custom_review(&question_id, &user_id, ReviewRating::Good)
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        schedule_of(&service, true, &question_id).await,
+        before,
+        "调度随账本一起回滚"
+    );
+    assert_eq!(review_ledger(&service).await, (0, 0), "日志与账本零落");
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let result = service
+        .rate_custom_review(&question_id, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(
+        schedule_of(&service, true, &question_id).await,
+        (result.due_at, 1)
+    );
+    assert_eq!(review_ledger(&service).await, (1, 1));
+}
+
+/// companion 桥测试替身（sf7：全仓首批 `set_companion_xp_sink` 测试）。记录
+/// 每笔授予；`probe` 给定时在**过桥瞬间**经服务池回读学习库并记下首列
+/// 文本——事务未提交时这条读在单连接测试池上取不到连接，读数即失败，
+/// 所以它能钉住「过桥在 commit 之后」。`fail` = 每次桥调用返回错误。
+struct RecordingXpSink {
+    pool: SqlitePool,
+    probe: Option<String>,
+    fail: bool,
+    /// (event_id, delta_xp, 过桥瞬间的探针读数)。
+    grants: Mutex<Vec<(String, i64, Result<String, String>)>>,
+}
+
+impl RecordingXpSink {
+    fn new(pool: SqlitePool, probe: Option<&str>, fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            probe: probe.map(str::to_owned),
+            fail,
+            grants: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn records(&self) -> Vec<(String, i64, Result<String, String>)> {
+        self.grants.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl CompanionXpSink for RecordingXpSink {
+    async fn grant_learning_xp(&self, event_id: &str, delta_xp: i64) -> Result<(), AppError> {
+        let seen = match &self.probe {
+            None => Ok(String::new()),
+            Some(sql) => sqlx::query_scalar::<_, String>(sql)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|error| error.to_string()),
+        };
+        self.grants
+            .lock()
+            .unwrap()
+            .push((event_id.to_owned(), delta_xp, seen));
+        if self.fail {
+            return Err(AppError::Internal("companion down (injected)".into()));
+        }
+        Ok(())
+    }
+}
+
+/// 直插一个两节点 active 回合（绕过 due 门——本节只考结算面的原子性）；
+/// 每节点一道单选旧题，答 "B" 为对。返回 (round_id, 全对作答)。
+async fn insert_two_node_round(
+    service: &LearningService,
+    user_id: &UserId,
+    course_id: &str,
+    lessons: &[String],
+    activities: &[String],
+) -> (String, HashMap<String, Value>) {
+    let round_id = generate_id();
+    let plan = serde_json::to_string(&[
+        json!({"node": lessons[0], "node_name": "Lesson 0", "activity": activities[0],
+               "kind": "single_choice", "origin": "bank", "variant": null}),
+        json!({"node": lessons[1], "node_name": "Lesson 1", "activity": activities[1],
+               "kind": "single_choice", "origin": "bank", "variant": null}),
+    ])
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_quiz_rounds \
+         (round_id, user_id, course_id, started_at, status, doc_version, plan_json) \
+         VALUES (?, ?, ?, ?, 'active', 1, ?)",
+    )
+    .bind(&round_id)
+    .bind(user_id.as_str())
+    .bind(course_id)
+    .bind(now_ms())
+    .bind(&plan)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let answers = activities
+        .iter()
+        .map(|activity| (activity.clone(), json!("B")))
+        .collect();
+    (round_id, answers)
+}
+
+/// quiz 结算面：(quiz-completed 账本行数, 回合状态)。
+async fn quiz_footprint(service: &LearningService, round_id: &str) -> (i64, String) {
+    sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM learning_xp_events WHERE kind = 'quiz-completed'), \
+                (SELECT status FROM learning_quiz_rounds WHERE round_id = ?)",
+    )
+    .bind(round_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// sf7 R-b：逐节点落账与回合行同事务——第二个节点的账写失败时，第一个
+/// 节点的账不得单独留下（修复前：半卷已各自提交、回合仍是 active；票面：
+/// 半卷落账后触发计数按最后一次检测事件清零，未覆盖节点不再进候选）。
+/// 解除注入后重试恰好落两笔。
+#[tokio::test]
+async fn quiz_completion_failure_mid_ledger_leaves_no_half_round() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        &format!(
+            "NEW.kind = 'quiz-completed' AND NEW.node_id = '{}'",
+            lessons[1]
+        ),
+    )
+    .await;
+    let error = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        quiz_footprint(&service, &round_id).await,
+        (0, "active".into()),
+        "半卷账本随回合行一起回滚，回合仍可重试"
+    );
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let report = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.earned_xp, 6, "2 × (full 1 + bonus 2)");
+    assert_eq!(
+        quiz_footprint(&service, &round_id).await,
+        (2, "completed".into())
+    );
+}
+
+/// sf7 R-b + 不变量「过桥必在 commit 后」：回合行的
+/// `UPDATE … WHERE status = 'active'` 落败（首写为终的并发落败方）时本次
+/// 事务整体回滚——账本零新增、桥零调用。修复前：逐节点的账各自提交且
+/// 各自过桥，回合却没完成；而若只是把过桥挪进事务、不放在 commit 之后，
+/// 回滚后 companion 已入账，重试（新 event_id）会双记。落败由触发器模拟：
+/// 第一笔账落下的瞬间回合被「并发方」废弃。
+#[tokio::test]
+async fn quiz_completion_losing_first_write_leaves_no_ledger_row_and_no_bridge_grant() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(sink.clone());
+    sqlx::query(&format!(
+        "CREATE TRIGGER steal_round BEFORE INSERT ON learning_xp_events \
+         WHEN NEW.kind = 'quiz-completed' BEGIN \
+           UPDATE learning_quiz_rounds SET status = 'abandoned', finished_at = 1 \
+           WHERE round_id = '{round_id}'; \
+         END"
+    ))
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let error = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .expect_err("losing first write must surface");
+    assert!(matches!(error, AppError::Conflict(_)), "{error:?}");
+    let ledger_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_xp_events WHERE kind = 'quiz-completed'",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(ledger_rows, 0, "落败方的账随事务回滚");
+    assert!(
+        sink.records().is_empty(),
+        "回滚的事务一笔都不过桥: {:?}",
+        sink.records()
+    );
+}
+
+/// sf7 不变量「过桥必在 commit 后」：quiz 的每笔授予过桥时，回合行必须已
+/// 是 completed——桥观测到的是已提交的整笔结算（修复前：逐节点落账即
+/// 过桥，回合行此刻尚未完成）。
+#[tokio::test]
+async fn quiz_completion_bridges_each_grant_after_the_round_row_commits() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let sink = RecordingXpSink::new(
+        service.pool_for_tests().clone(),
+        Some(&format!(
+            "SELECT status FROM learning_quiz_rounds WHERE round_id = '{round_id}'"
+        )),
+        false,
+    );
+    service.set_companion_xp_sink(sink.clone());
+    let report = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.earned_xp, 6);
+    let grants = sink.records();
+    assert_eq!(
+        grants.iter().map(|(_, delta_xp, _)| *delta_xp).collect::<Vec<_>>(),
+        vec![3, 3],
+        "逐节点新入账各过桥一次"
+    );
+    assert!(
+        grants
+            .iter()
+            .all(|(_, _, seen)| seen.as_deref() == Ok("completed")),
+        "过桥时回合行已提交: {grants:?}"
+    );
+}
+
+/// 某一线的账本净入账序列（追加序）。
+async fn ledger(service: &LearningService, kind: &str) -> Vec<i64> {
+    sqlx::query_scalar("SELECT earned_xp FROM learning_xp_events WHERE kind = ? ORDER BY rowid")
+        .bind(kind)
+        .fetch_all(service.pool_for_tests())
+        .await
+        .unwrap()
+}
+
+/// sf7 不变量「桥失败不回滚学习账」：companion 桥调用失败只记 warn——三条
+/// 结算链的调用照常成功、学习账照常落（`learning_xp_events` 是学习线真相，
+/// companion 余额允许滞后）。
+#[tokio::test]
+async fn companion_bridge_failure_never_fails_or_rolls_back_the_learning_ledger() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, true);
+    service.set_companion_xp_sink(sink.clone());
+
+    // 课时完成：练习全对 → full（est 25 + bonus 2 = 27）。
+    let activity = LearningActivityId::parse(&activities[0]).unwrap();
+    service
+        .submit_attempt(&activity, &user_id, json!("B"), None, None)
+        .await
+        .unwrap();
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    assert_eq!(ledger(&service, "node-completed").await, vec![27]);
+
+    // 复习推进：自评 good → full（max(当量 1, 3) + bonus 2 = 5）。
+    make_all_due(&service, &user_id).await;
+    let card: String = sqlx::query_scalar("SELECT review_item_id FROM learning_review_items")
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    let result = service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(ledger(&service, "review-completed").await, vec![5]);
+
+    // quiz：两节点全对 → 2 × full 3。
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let report = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.earned_xp, 6);
+    assert_eq!(ledger(&service, "quiz-completed").await, vec![3, 3]);
+
+    let mut bridged: Vec<i64> = sink
+        .records()
+        .into_iter()
+        .map(|(_, delta_xp, _)| delta_xp)
+        .collect();
+    bridged.sort_unstable();
+    assert_eq!(
+        bridged,
+        vec![3, 3, 5, 27],
+        "每笔非零净入账各过桥一次"
+    );
+}
+
+/// sf7 不变量「0 值事件只落账不过桥、锚吸收不过桥」：0 值的课时结算（练习
+/// 零通过 → trimmed）与重复完成（锚吸收）都不触碰 companion 桥。
+#[tokio::test]
+async fn zero_value_and_absorbed_settlements_never_cross_the_companion_bridge() {
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(sink.clone());
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    // 零通过（无作答）：trimmed——落一笔 0 值账。
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    assert_eq!(ledger(&service, "node-completed").await, vec![0]);
+    // 重复完成：锚吸收，账本零新增。
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    assert_eq!(ledger(&service, "node-completed").await, vec![0]);
+    assert!(
+        sink.records().is_empty(),
+        "0 值与锚吸收都不过桥: {:?}",
+        sink.records()
+    );
+}
+
+/// sf7 不变量「先落账后桥」：课时完成与复习推进的每笔授予过桥时，对应的
+/// 进度行 / 卡片调度必须已提交——桥观测到的是已提交的整笔结算。
+#[tokio::test]
+async fn lesson_and_review_grants_cross_the_bridge_only_after_their_transaction_commits() {
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let sink = RecordingXpSink::new(
+        service.pool_for_tests().clone(),
+        Some(
+            "SELECT (SELECT status FROM learning_lesson_progress) || '/' || \
+                     (SELECT review_count FROM learning_review_items)",
+        ),
+        false,
+    );
+    service.set_companion_xp_sink(sink.clone());
+    let activity = LearningActivityId::parse(&activities[0]).unwrap();
+    service
+        .submit_attempt(&activity, &user_id, json!("B"), None, None)
+        .await
+        .unwrap();
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    make_all_due(&service, &user_id).await;
+    let card: String = sqlx::query_scalar("SELECT review_item_id FROM learning_review_items")
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    let observed: Vec<(i64, Result<String, String>)> = sink
+        .records()
+        .into_iter()
+        .map(|(_, delta_xp, seen)| (delta_xp, seen))
+        .collect();
+    assert_eq!(
+        observed,
+        vec![
+            (27, Ok("completed/0".into())),
+            (5, Ok("completed/1".into())),
+        ],
+        "过桥瞬间进度行已 completed、卡片调度已推进"
+    );
+}
+
+/// sf7 R4：deferred 事务先读后写、其间另有连接提交 → `SQLITE_BUSY_SNAPSHOT`
+/// （扩展码 517；busy handler 对它不生效，即时失败）。它只是「重试即可」
+/// 的并发落败：结算链把它映射成可重试的 409（Conflict）而非 500；其它
+/// 数据库错误照旧 500。不引入 `BEGIN IMMEDIATE`。
+#[tokio::test]
+async fn busy_snapshot_in_a_settlement_transaction_maps_to_a_retryable_conflict() {
+    use super::xp::settlement_db_error;
+    use sqlx::Connection as _;
+    let dir = tempfile::tempdir().unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("snapshot.db"))
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .busy_timeout(std::time::Duration::from_millis(50));
+    let mut reader = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let mut writer = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE t (x INTEGER)")
+        .execute(&mut reader)
+        .await
+        .unwrap();
+    // 读者：deferred 事务，先读一次（快照建立）。
+    sqlx::query("BEGIN").execute(&mut reader).await.unwrap();
+    sqlx::query("SELECT * FROM t")
+        .fetch_all(&mut reader)
+        .await
+        .unwrap();
+    // 其间写者提交。
+    sqlx::query("INSERT INTO t VALUES (1)")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    // 读者再写：真实的 SQLITE_BUSY_SNAPSHOT。
+    let error = sqlx::query("INSERT INTO t VALUES (2)")
+        .execute(&mut reader)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error
+            .as_database_error()
+            .and_then(|db| db.code().map(|code| code.into_owned())),
+        Some("517".into()),
+        "本夹具必须真造出 SQLITE_BUSY_SNAPSHOT: {error}"
+    );
+    assert!(
+        matches!(settlement_db_error(error), AppError::Conflict(_)),
+        "并发落败 = 可重试 409"
+    );
+    let other = sqlx::query("INSERT INTO no_such_table VALUES (1)")
+        .execute(&mut writer)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(settlement_db_error(other), AppError::Internal(_)),
+        "其它数据库错误照旧 500"
+    );
+}
