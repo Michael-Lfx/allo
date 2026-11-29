@@ -2,8 +2,8 @@
 id: sf3
 title: 课程级状态隔离 + 迟到 load 守卫——勾选集不跨课提交、结构图不串课
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -82,3 +82,31 @@ part_of: map.md
   `generationTasks` 打成空桩）。`header-collapse.structure.test.ts` 是源码
   文本断言，改头部区要留神。`pollLessonTask`/`generateLesson` 现为零覆盖。
   无闸触发。
+
+## Resolution
+
+**结论速览**：三处缺陷已修并由页面级回归钉住（集成分支合并提交
+`c09476ca0`；票分支 `30ce2f08b` R-b → `c2b7b64a7` R-a → `277bfba4e` R-c，4 文件
+全在 `ui/src/renderer/pages/learning/`）。红→绿 11 例；学习页
+`bun test --isolate src/renderer/pages/learning` **540 pass / 0 fail**（基线
+529）；typecheck、check:i18n / motion（82/82）/ dead-css /
+button-layout-contract / error-surface-contract / icons 全过。
+
+- **R-a**：两个工作区加 `key={detail.course.id}`（`index.tsx:423/:447`）。
+- **R-b**：`GateCoverage` 的 `pendingSelection` 过滤为「本课候选门口 ∩ 未声明」
+  （`GateCoverage.tsx:68-69`）。
+- **R-c**：`load` 内单调序号「后发者胜」——`loadSeqRef` + `wins()` 三处（成功
+  写 state 前、错误 toast、finally 加载态），落败者不写 state、不弹错、不动
+  加载态；`latestLoadRef` 把迟到的旧闭包转交最新闭包（旧 id 不再取数），盖住
+  `pollLessonTask` 后的刷新与 `declareBasis` / `grow` 完成后的 `onRefresh()`。
+  守卫四处各一条用例，逐个去掉都会打红。
+- **R-d 未做**（按订正节删除）。未抽 hook：新建页面级测试装置
+  `index.course-switch.test.tsx`（挂真实 `LearningPage`），`index.tsx` 不再
+  零测试。
+- **后续票须保留**：sf2 / sf4 拆 `load()` 时保留三处 `wins()` 与
+  `latestLoadRef` 转交。
+
+**票外（未修）**：同课内 `GraphHistory` / `SystemActionsSection`「成功后不清
+error」仍在（切课已由 key 清掉）；`courseGrid` 的 memo 漏依赖 `load`，现由
+转交兜住。**工具坑**：Bun 1.3.14 下测试变量名 `declare` 在嵌套箭头函数中
+作用域错乱致假绿——已改名；后续页面级测试避开。
