@@ -772,5 +772,6 @@
   "quizWeakReviewStart": "Start weak-node review",
   "quizOverviewTitle": "Quiz ready",
   "quizOverviewDueTag": "Ready",
-  "pageLoadFailed": "Failed to load the learning page."
+  "pageLoadFailed": "Failed to load the learning page.",
+  "backToCourseList": "Back to course list"
 }

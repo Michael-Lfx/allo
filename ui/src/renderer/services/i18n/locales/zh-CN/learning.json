@@ -772,5 +772,6 @@
   "quizWeakReviewStart": "开始薄弱复习",
   "quizOverviewTitle": "检测已就绪",
   "quizOverviewDueTag": "已就绪",
-  "pageLoadFailed": "学习页加载失败"
+  "pageLoadFailed": "学习页加载失败",
+  "backToCourseList": "返回课程列表"
 }

@@ -160,9 +160,13 @@ const LearningPage: React.FC = () => {
       // o1/o6：加载失败走非阻塞 toast（errorMessage 单源映射句），原始报文
       // 不进人面。
       if (wins()) {
-        // sf2 R-a：列表从未取到过 = 没有任何东西可显示，toast 之后页面会
-        // 把空数组渲染成「还没有课程」（用户以为数据丢失）——改出整页错误卡。
-        if (id === undefined && !coursesLoadedRef.current) {
+        if (id !== undefined) {
+          // sf2 R-b：课程详情取不到 = 课程位没有东西可显示，此前落回列表
+          // 分支（URL 仍是 /learn/:id）——改出课程位错误态。
+          setLoadError({ scope: id, message: errorMessage(t, failure) });
+        } else if (!coursesLoadedRef.current) {
+          // sf2 R-a：列表从未取到过，toast 之后页面会把空数组渲染成「还没有
+          // 课程」（用户以为数据丢失）——改出整页错误卡。
           setLoadError({ scope: null, message: errorMessage(t, failure) });
         } else {
           Message.error(errorMessage(t, failure));
@@ -369,27 +373,6 @@ const LearningPage: React.FC = () => {
     );
   }
 
-  // 首载失败错误态（sf2）：必须是 state 分支而非 throw——RouteErrorFallback
-  // 会把原始 error.message / stack 直出（违反 o1）。重试 = 再次 load()；
-  // initialLoaded 已置位，重试不会再进上面的全屏加载态（它卸载整棵子树）。
-  if (loadError !== null && loadError.scope === (id ?? null)) {
-    return (
-      <div className='app-page-shell w-full min-h-full box-border overflow-y-auto flex items-center justify-center'>
-        <Result
-          role='alert'
-          status='error'
-          title={t('learning.pageLoadFailed')}
-          subTitle={loadError.message}
-          extra={
-            <Button type='primary' loading={loadInFlight} onClick={() => void load()}>
-              {t('common.retry')}
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-
   // quiz 会话容器接线（u6 修复消重）：图分支与传统分支三回调逐字一致——
   // onFinished 清位 + bump 令牌（入口卡重拉归零读数）、onConflict 只 bump、
   // onClose 卸载；同一组状态位 quizSessionCourseId / quizProgressToken 两
@@ -451,6 +434,42 @@ const LearningPage: React.FC = () => {
       />
     </Suspense>
   );
+
+  // 首载失败错误态（sf2）：必须是 state 分支而非 throw——RouteErrorFallback
+  // 会把原始 error.message / stack 直出（违反 o1）。错误卡只挂在它那一次
+  // 失败的路由上：列表路由 = 整页错误卡（R8 裁决——只换课程页签的话，复习
+  // 横幅 / 导入 / 生成钮在后端不可达时仍可点）；课程路由 = 课程位错误态 +
+  // 返回课程列表，不落列表分支（R-b）。重试 = 再次 load()；initialLoaded
+  // 已置位，重试不会再进上面的全屏加载态（它卸载整棵子树）。排在 detail
+  // 之前：URL 已换课而新课取数失败时，不得拿上一课的详情顶着显示。
+  const shownLoadError = loadError !== null && loadError.scope === (id ?? null) ? loadError : null;
+  if (shownLoadError !== null) {
+    const courseSlot = id !== undefined;
+    return (
+      <div className='app-page-shell w-full min-h-full box-border overflow-y-auto flex items-center justify-center'>
+        <Result
+          role='alert'
+          status='error'
+          title={courseSlot ? t('learning.courseInfoLoadFailed') : t('learning.pageLoadFailed')}
+          subTitle={shownLoadError.message}
+          extra={
+            <div className='flex justify-center gap-8px'>
+              <Button type='primary' loading={loadInFlight} onClick={() => void load()}>
+                {t('common.retry')}
+              </Button>
+              {courseSlot && (
+                <Button onClick={() => navigate('/learn')}>{t('learning.backToCourseList')}</Button>
+              )}
+            </div>
+          }
+        />
+        {/* 复习会话容器随行（同其余分支）：错误态替换的是课程位 / 列表位，
+            不得顺手把已打开的复习弹窗卸掉。未开会话时不挂——不为一个
+            open=false 的弹窗在错误页上拉起 lazy 分包。 */}
+        {reviewSession.sessionOpen ? renderReviewSession() : null}
+      </div>
+    );
+  }
 
   if (detail) {
     // 学习图课程走图工作区（DAG + 就绪集推荐 + 节点抽屉）；
