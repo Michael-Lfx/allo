@@ -885,3 +885,126 @@ describe('LearningPage 重连抖动的在途合并（sf4 R-b）', () => {
     expect(basisReads()).toBe(2);
   });
 });
+
+describe('LearningPage 任务门重同步：任一 409 之后（sf4 R-a）', () => {
+  /** 选上学习页的模型偏好：过 generateLesson 的模型门，请求才会真发。 */
+  const armModelChoice = () => {
+    configService.setLocal('learning.autogenModel', {
+      provider_id: 'provider-1' as ProviderId,
+      model: 'model-1',
+    });
+  };
+
+  const loading = (text: string): boolean =>
+    buttonWithText(text)?.classList.contains('arco-btn-loading') ?? false;
+
+  test('课时生成吃到 409（任务其实在跑）：任务门重算，「生成内容」跟到在途态', async () => {
+    // 挂载时注册表里没有这一行（任务是在别的页签 / 断线窗口里开的），按钮可
+    // 点；点了被后端 409 挡回——真相是任务在跑，任务门该跟上，而不是留着
+    // 一枚可点的按钮等人再点一次。
+    let snapshot: LearningGenerationTaskView[] = [];
+    stubPageApi({
+      generationTasks: async () => snapshot,
+      generateLesson: async () => {
+        throw slotConflict(
+          '/api/learning/lessons/l1/generate',
+          'generation task already running: lesson:course-a:l1'
+        );
+      },
+    });
+    armModelChoice();
+    await mountPage();
+    expect(loading('生成内容')).toBe(false);
+    const registryReads = countCalls('generationTasks');
+
+    snapshot = [taskRow('lesson', 'running', LESSON)];
+    await click(buttonWithText('生成内容')!);
+
+    expect(registryReads()).toBe(1);
+    expect(loading('生成内容')).toBe(true);
+  });
+
+  test('课时生成非 409 失败：不重算任务门（守卫）', async () => {
+    stubPageApi({
+      generateLesson: async () => {
+        throw new Error('backend unreachable (test fixture)');
+      },
+    });
+    armModelChoice();
+    await mountPage();
+    const registryReads = countCalls('generationTasks');
+
+    await click(buttonWithText('生成内容')!);
+
+    expect(registryReads()).toBe(0);
+    expect(loading('生成内容')).toBe(false);
+  });
+
+  for (const action of [
+    {
+      label: '挂载',
+      api: 'mountStructure',
+      button: '重新检查',
+      kind: 'structure_mount',
+      slotKey: 'learning-mount-course-a',
+      path: '/api/learning/courses/course-a/graph/structure/mount',
+    },
+    {
+      label: '修补',
+      api: 'repairStructure',
+      button: '运行修补',
+      kind: 'structure_repair',
+      slotKey: 'learning-repair-course-a',
+      path: '/api/learning/courses/course-a/graph/structure/repair',
+    },
+  ] as const) {
+    test(`${action.label}吃到 409（另一端在跑）：任务门重算，${action.label}钮跟到在途态`, async () => {
+      let snapshot: LearningGenerationTaskView[] = [];
+      stubPageApi({
+        graphStructure: async () => structureProjection(true),
+        generationTasks: async () => snapshot,
+        [action.api]: async () => {
+          throw slotConflict(
+            action.path,
+            `course generation for this source is already running ("${action.slotKey}")`
+          );
+        },
+      });
+      await mountPage();
+      await clickTab('结构图');
+      expect(loading(action.button)).toBe(false);
+      const registryReads = countCalls('generationTasks');
+
+      snapshot = [taskRow(action.kind, 'running')];
+      await click(buttonWithText(action.button)!);
+
+      expect(registryReads()).toBe(1);
+      expect(loading(action.button)).toBe(true);
+    });
+  }
+
+  test('结构生成吃到 409（另一端在跑）：任务门重算，顶条徽章回到「生成中」', async () => {
+    let snapshot: LearningGenerationTaskView[] = [];
+    stubPageApi({
+      // 结构缺失 → 头部保留首次「生成知识结构」入口。
+      graphStructure: async () => ({ ...structureProjection(), structure: null }),
+      generationTasks: async () => snapshot,
+      regenerateGraphStructure: async () => {
+        throw slotConflict(
+          '/api/learning/courses/course-a/graph/structure/regenerate',
+          'generation task already running: structure:course-a'
+        );
+      },
+    });
+    await mountPage();
+    expect(container.textContent).not.toContain('生成中');
+    expect(loading('生成知识结构')).toBe(false);
+    const registryReads = countCalls('generationTasks');
+
+    snapshot = [taskRow('structure', 'running')];
+    await click(buttonWithText('生成知识结构')!);
+
+    expect(registryReads()).toBe(1);
+    expect(container.textContent).toContain('生成中');
+  });
+});
