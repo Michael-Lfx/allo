@@ -61,7 +61,13 @@ export function GateCoverage({
   const declaredDoors = useMemo(() => new Set(basis?.doors ?? []), [basis]);
   const frozen = basis !== null && basis.declarations > 0;
   const interactive = !frozen && onDeclare !== undefined && onCheckedChange !== undefined;
-  const pendingSelection = checked.filter((door) => !declaredDoors.has(door));
+  // 提交防御（sf3 R-b）：待声明 = 当前候选门口集内的勾选。勾选集由工作区
+  // 持有并跨挂载点共享——上游状态若残留了不属于本课地形的门口编号，不随
+  // 声明外发；只剩外来编号时无可声明项（确认钮禁用）。
+  const candidateDoors = useMemo(() => new Set(terrain.doors.map((door) => door.id)), [terrain.doors]);
+  const pendingSelection = checked.filter(
+    (door) => candidateDoors.has(door) && !declaredDoors.has(door)
+  );
 
   const confirmDeclare = () => {
     if (pendingSelection.length === 0 || !onDeclare) return;
