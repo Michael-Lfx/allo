@@ -2,8 +2,8 @@
 id: sf23
 title: 票面校正：rs9 规格参照 / Ready 词条措辞 / 口径注记
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -48,3 +48,24 @@ part_of: map.md
 ## 回退条件
 
 - 无。
+
+## Resolution
+
+**结论速览**：三处文档已与实码对齐，集成分支 `feat/learning-stability-foundation`
+直接提交（纯文档，无代码无测试，未开 worktree）。
+
+- **R-a** `rs9-linker-absorption.md` 末尾追加「规格参照校正注记」：注明本票
+  从未开工；「上游史」引用的 #253 回退形态已被上游 #292 改写为「补源只补
+  assumes、停止 = 可见失败不落位」（`LH/.../facade.rs:795-808` 返回
+  `GrowthError::Exhausted`；ADR-0041 第 4 条），已对上游实码核实。原文零改动。
+- **R-b** `CONTEXT.md` Ready 词条：「任何不满足就绪的节点被整批打回」改为
+  区分两道门——assumes 的概念既往批次与本批都无人以足够档位教过 → 整批
+  打回（结构门 `ng.assumes.uncovered`，`mod.rs:433-447`）；只由同批兄弟供给
+  → 该节点本批移除、其余照常落库（兄弟剪枝 `SVC:3862-3911`，只在结构门
+  通过后运行）。「发布即就绪是硬不变量」原句保留。
+- **R-c** review-subtraction `map.md` 时间解剖段追加注记：「28.6k 思考
+  token = 逐词落行程序」是因果推断，已被同文件 T1 证伪；原句保留。
+- **撤销项**：立票时的「rs8 票面勘误」经复核不成立（rs8 Resolution 早已
+  如实记「缺省改关」），未做。
+- **未做·另记**：`NOMI_LEARNING_AUTO_REFILL_BUDGET_SECS` 未进
+  `docs/reference/configuration.md`——运维开关缺用户面文档，留作顺手小件。
