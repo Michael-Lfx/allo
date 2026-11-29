@@ -125,17 +125,14 @@ const waitForConfirmToLeave = async () => {
   }
 };
 
-/** 在场的确认框（按标题句认，不与测验弹窗本体混淆）；没有则 null。 */
+/** 在场的确认框（Modal.confirm 走简洁模式，带 arco-modal-simple 类——与测验
+ * 弹窗本体结构性区分，不依赖语言）；没有则 null。 */
 const confirmDialog = (): Element | null =>
-  Array.from(win.document.body.querySelectorAll('.arco-modal')).find((modal) =>
-    (modal.textContent ?? '').includes(ABANDON_CONFIRM_TITLE)
-  ) ?? null;
+  win.document.body.querySelector('.arco-modal.arco-modal-simple');
 
-/** 测验弹窗本体（标题 = 词典 learning.quizSessionTitle）；没有则 null。 */
+/** 测验弹窗本体（非简洁模式的那个 Modal，语言无关）；没有则 null。 */
 const sessionDialog = (): Element | null =>
-  Array.from(win.document.body.querySelectorAll('.arco-modal')).find(
-    (modal) => modal.querySelector('.arco-modal-title')?.textContent === learningZh.quizSessionTitle
-  ) ?? null;
+  win.document.body.querySelector('.arco-modal:not(.arco-modal-simple)');
 
 /** 用例间复位：Modal 内容 Portal 到 document.body，须整树卸载防串场 */
 const reset = async () => {
@@ -451,5 +448,183 @@ describe('QuizSession 容器出口（sf1 R-a：组卷可关、判分在途不可
     expect(toasts).toEqual([]);
     expect(conflicts).toBe(0);
     expect(closes).toBe(1);
+  });
+});
+
+describe('QuizSession 容器关闭确认（sf1 R-d：有作答先确认）', () => {
+  const gradedFeedback: QuizGradeFeedback = {
+    activity_id: 'act-1',
+    correct: true,
+    answer: '无理数',
+    explanation: '',
+    evidence: null,
+  };
+
+  /** 开测进作答相：单题 fill_in_blank，判分即回。 */
+  const mountAnswering = async (
+    patch: QuizApiPatch = {},
+    spies: { onClose?: () => void } = {}
+  ) => {
+    await mountSession(
+      'zh-CN',
+      { quizStart: async () => activeRound(), quizGrade: async () => gradedFeedback, ...patch },
+      spies
+    );
+    expect(sessionButton('提交答案')).not.toBeNull();
+  };
+
+  /** 作答并判分（graded 相）：草稿 → 提交 → 反馈落位。 */
+  const answerAndGrade = async () => {
+    await typeDraft('不能写成两整数之比的数');
+    await click(sessionButton('提交答案')!);
+    await flush();
+    expect(sessionButton('下一题')).not.toBeNull();
+  };
+
+  /** 等确认框出场（Modal.confirm 是独立 React root，按真钟表走一拍）。 */
+  const waitForConfirm = async () => {
+    for (let round = 0; round < 20 && confirmDialog() === null; round += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+    }
+    expect(confirmDialog()).not.toBeNull();
+  };
+
+  test('已判分（graded 相）点关闭：先弹确认，确认后才关窗；取消则留在会话', async () => {
+    let closes = 0;
+    await mountAnswering({}, { onClose: () => (closes += 1) });
+    await answerAndGrade();
+    // 缺陷形态：作答只在客户端内存，ESC / 叉号即关，没有确认。
+    await click(closeButton()!);
+    await waitForConfirm();
+    expect(confirmDialog()?.textContent).toContain(ABANDON_CONFIRM_TITLE);
+    expect(closes).toBe(0);
+    // 取消：留在会话，作答与反馈都在
+    await click(confirmButton('cancel')!);
+    await waitForConfirmToLeave();
+    expect(confirmDialog()).toBeNull();
+    expect(closes).toBe(0);
+    expect(sessionButton('下一题')).not.toBeNull();
+    // 再关一次并确认：关窗恰一次
+    await click(closeButton()!);
+    await waitForConfirm();
+    await click(confirmButton('ok')!);
+    await waitForConfirmToLeave();
+    expect(closes).toBe(1);
+  });
+
+  test('report 相（已交卷）点关闭：不弹确认，直接关窗', async () => {
+    let closes = 0;
+    await mountAnswering(
+      {
+        quizComplete: async () => ({
+          round_id: 'round-1',
+          course_id: 'course-1',
+          earned_xp: 6,
+          covered: [],
+        }),
+      },
+      { onClose: () => (closes += 1) }
+    );
+    await answerAndGrade();
+    await click(sessionButton('下一题')!);
+    await flush();
+    await click(sessionButton('交卷结算')!);
+    await flush();
+    expect(sessionButton('完成')).not.toBeNull();
+    // 已交卷：作答已结算，关闭零损失——不得弹「放弃」。
+    await click(closeButton()!);
+    expect(closes).toBe(1);
+    // 确认框是独立 React root、异步出场：走一拍再确认它没出现。
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    expect(confirmDialog()).toBeNull();
+    expect(closes).toBe(1);
+  });
+
+  test('第一题填了草稿还没判分（收集器为空）点关闭：同样先确认，不静默丢草稿', async () => {
+    let closes = 0;
+    await mountAnswering({}, { onClose: () => (closes += 1) });
+    await typeDraft('还没提交的草稿');
+    await click(closeButton()!);
+    await waitForConfirm();
+    expect(confirmDialog()?.textContent).toContain(ABANDON_CONFIRM_TITLE);
+    expect(closes).toBe(0);
+    await click(confirmButton('ok')!);
+    await waitForConfirmToLeave();
+    expect(closes).toBe(1);
+  });
+
+  test('空白作答相（没填也没答）点关闭：直接关窗，不弹确认', async () => {
+    let closes = 0;
+    await mountAnswering({}, { onClose: () => (closes += 1) });
+    // 纯空白草稿不算作答（与提交门同口径）
+    await typeDraft('   ');
+    await click(closeButton()!);
+    expect(closes).toBe(1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    expect(confirmDialog()).toBeNull();
+  });
+
+  test('en-US：确认框同走词典（零中文回落），取消钮用 common.cancel', async () => {
+    let closes = 0;
+    await mountSession(
+      'en-US',
+      { quizStart: async () => activeRound(), quizGrade: async () => gradedFeedback },
+      { onClose: () => (closes += 1) }
+    );
+    await typeDraft('an unsaved draft');
+    await click(closeButton()!);
+    await waitForConfirm();
+    const text = confirmDialog()?.textContent ?? '';
+    expect(text).toContain('Leave this quiz?');
+    expect(text).toContain(
+      "This round hasn't been submitted. If you close now, your answers won't be kept."
+    );
+    expect(text).toContain('Discard and close');
+    expect(text).toContain(commonEn.cancel);
+    expect(text).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(closes).toBe(0);
+    // 收尾：取消确认框，会话不动。
+    await click(confirmButton('cancel')!);
+    await waitForConfirmToLeave();
+    expect(closes).toBe(0);
+  });
+
+  test('离场护栏：有未交卷作答时拦 beforeunload；无作答与交卷后（report 相）不拦', async () => {
+    const unload = async (): Promise<boolean> => {
+      const event = new win.Event('beforeunload', { cancelable: true });
+      win.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    await mountAnswering({
+      quizComplete: async () => ({
+        round_id: 'round-1',
+        course_id: 'course-1',
+        earned_xp: 6,
+        covered: [],
+      }),
+    });
+    // 空白作答相：没有可丢的东西，不拦。
+    expect(await unload()).toBe(false);
+    // 填了草稿：拦。
+    await typeDraft('还没提交的草稿');
+    expect(await unload()).toBe(true);
+    // 判分后推进到待交卷：仍未交卷，拦。
+    await click(sessionButton('提交答案')!);
+    await flush();
+    await click(sessionButton('下一题')!);
+    await flush();
+    expect(sessionButton('交卷结算')).not.toBeNull();
+    expect(await unload()).toBe(true);
+    // 交卷结算进 report 相：作答已结算，不拦。
+    await click(sessionButton('交卷结算')!);
+    await flush();
+    expect(sessionButton('完成')).not.toBeNull();
+    expect(await unload()).toBe(false);
   });
 });
