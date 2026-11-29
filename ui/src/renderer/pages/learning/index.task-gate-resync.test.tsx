@@ -47,6 +47,7 @@ import { configService } from '@/common/config/configService';
 import type { ProviderId } from '@/common/types/ids';
 import { learningApi } from './api';
 import type {
+  BasisView,
   CourseDetail,
   CourseSummary,
   LearningGenerationTaskView,
@@ -395,6 +396,16 @@ afterEach(async () => {
   configService.setLocal('learning.autogenModel', undefined);
 });
 
+const basisViewFixture = (): BasisView => ({
+  course_id: COURSE,
+  doors: [],
+  blocks: [],
+  concepts: [],
+  unresolved_concept_ids: [],
+  declarations: 0,
+  enabled: true,
+});
+
 /** 挂载期读数的离场缺省：一课一节点（未生成）的图课程，结构投影在场、注册表
  * 快照为空、补批判定拒绝（防自动补批 POST 真发）。可逐项覆写。 */
 const stubPageApi = (overrides: Partial<typeof realApi> = {}) => {
@@ -411,15 +422,7 @@ const stubPageApi = (overrides: Partial<typeof realApi> = {}) => {
   });
   learningApi.generationTasks = async () => [];
   learningApi.graphStructure = async () => structureProjection();
-  learningApi.basisView = async () => ({
-    course_id: COURSE,
-    doors: [],
-    blocks: [],
-    concepts: [],
-    unresolved_concept_ids: [],
-    declarations: 0,
-    enabled: true,
-  });
+  learningApi.basisView = async () => basisViewFixture();
   learningApi.quizProgress = async () => ({ settled_count: 0, trigger_count: 6, due: false });
   learningApi.growthVerdict = async () => {
     throw new Error('off (test fixture)');
@@ -488,6 +491,8 @@ const unmountIfNeeded = async () => {
     });
     root = null;
   }
+  keepAliveOff?.();
+  keepAliveOff = null;
   container.innerHTML = '';
 };
 
@@ -508,9 +513,21 @@ const drainDeliveryGap = async () => {
   off();
 };
 
+/** 保活订阅（装置自用）：桥层只在还有订阅者时排重连（`scheduleWsReconnect`
+ * 见零订阅即返回）。页面在某些分支（如首载失败的错误卡）可能自己不订阅任何
+ * WS 事件——装置挂一个哑订阅，保证「断线 → 重连」这条路对用例始终可用；顺带
+ * 数 `ws.reconnected` 送达次数（用例据此自检重连事件确实发出来了）。 */
+let keepAliveOff: (() => void) | null = null;
+let reconnectEvents = 0;
+const deliveredReconnects = (): number => reconnectEvents;
+
 const mountPage = async (initialEntry = `/learn/${COURSE}`) => {
   await unmountIfNeeded();
   await drainDeliveryGap();
+  reconnectEvents = 0;
+  keepAliveOff = ipcBridge.conversation.reconnected.on(() => {
+    reconnectEvents += 1;
+  });
   const instance = await initTestI18n();
   root = createRoot(container);
   await act(async () => {
@@ -708,5 +725,163 @@ describe('LearningPage 任务门重同步：课时通道终态帧（sf4 R-a）',
 
     expect(registryReads()).toBe(0);
     expect(generateLoading()).toBe(true);
+  });
+});
+
+describe('LearningPage 重连重取（sf4 R-b）', () => {
+  test('重连成功后主数据面重取：页面 load() 四片、注册表、结构投影、basis 读数各一次', async () => {
+    stubPageApi();
+    await mountPage();
+    const pageReads = (['listCourses', 'listDueReviews', 'getCourse', 'listTags'] as const).map(
+      (name) => [name, countCalls(name)] as const
+    );
+    const registryReads = countCalls('generationTasks');
+    const structureReads = countCalls('graphStructure');
+    const basisReads = countCalls('basisView');
+
+    await reconnect();
+
+    // 装置自检：桥层确实合成了一个 ws.reconnected。
+    expect(deliveredReconnects()).toBe(1);
+    // 服务端不重放断线期间的帧：各读数面只能靠重取追上。
+    expect(Object.fromEntries(pageReads.map(([name, reads]) => [name, reads()]))).toEqual({
+      listCourses: 1,
+      listDueReviews: 1,
+      getCourse: 1,
+      listTags: 1,
+    });
+    expect(registryReads()).toBe(1);
+    expect(structureReads()).toBe(1);
+    expect(basisReads()).toBe(1);
+  });
+
+  test('断线期间课时任务到终态（终态帧丢失）：重连后任务门跟上，「生成内容」不再转圈', async () => {
+    let snapshot: LearningGenerationTaskView[] = [taskRow('lesson', 'running', LESSON)];
+    stubPageApi({ generationTasks: async () => snapshot });
+    await mountPage();
+    expect(generateLoading()).toBe(true);
+
+    // 断线；任务在断线期间落定——终态帧不重放，页面一无所知。
+    const scheduled = await dropSocket();
+    snapshot = [];
+    // 重连成功 → 重取。
+    await resumeSocket(scheduled);
+
+    expect(generateLoading()).toBe(false);
+  });
+
+  test('首载失败出了错误卡：重连重取成功后错误卡退场，课程照常渲染', async () => {
+    let reachable = false;
+    stubPageApi({
+      getCourse: async () => {
+        if (!reachable) throw new Error('backend unreachable (test fixture)');
+        return graphDetail();
+      },
+    });
+    await mountPage();
+    expect(errorCardText()).toContain('课程信息读取失败');
+    expect(container.textContent).not.toContain(TITLE);
+
+    // 后端恢复 + 重连成功 → 重取成功 → 错误卡消失（sf2 错误态的正常出口）。
+    reachable = true;
+    await reconnect();
+
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE);
+  });
+});
+
+describe('LearningPage 重连抖动的在途合并（sf4 R-b）', () => {
+  /** 挂载期读数即回、挂载后的读数进延期闸门（逐次放行）。 */
+  const gatesAfterMount = <T,>(produce: () => T): { stub: () => Promise<T>; gates: Array<ReturnType<typeof deferred<T>>>; release: () => void } => {
+    let mounted = false;
+    const gates: Array<ReturnType<typeof deferred<T>>> = [];
+    return {
+      stub: () => {
+        if (!mounted) return Promise.resolve(produce());
+        const gate = deferred<T>();
+        gates.push(gate);
+        return gate.promise;
+      },
+      gates,
+      release: () => {
+        mounted = true;
+      },
+    };
+  };
+
+  const settle = async <T,>(gate: ReturnType<typeof deferred<T>>, value: T) => {
+    await act(async () => {
+      gate.resolve(value);
+    });
+    await flush();
+  };
+
+  test('页面重取在途时再次重连：不另起请求，在途落定后收尾补恰一次', async () => {
+    const detail = gatesAfterMount(() => graphDetail());
+    stubPageApi({ getCourse: detail.stub });
+    await mountPage();
+    detail.release();
+    const detailReads = countCalls('getCourse');
+
+    await reconnect();
+    expect(detailReads()).toBe(1);
+    // 抖动：在途期间又断又连两次——合并进在途那一次。
+    await reconnect();
+    await reconnect();
+    expect(deliveredReconnects()).toBe(3);
+    expect(detailReads()).toBe(1);
+
+    // 在途读数可能早于后面的重连：落定后收尾补恰一次，读数才追上最后一个事件。
+    await settle(detail.gates[0], graphDetail());
+    expect(detailReads()).toBe(2);
+    await settle(detail.gates[1], graphDetail());
+    expect(detailReads()).toBe(2);
+  });
+
+  test('注册表重算在途时再次重连：不另起请求，收尾补恰一次', async () => {
+    const snapshot = gatesAfterMount((): LearningGenerationTaskView[] => []);
+    stubPageApi({ generationTasks: snapshot.stub });
+    await mountPage();
+    snapshot.release();
+    const registryReads = countCalls('generationTasks');
+
+    await reconnect();
+    expect(registryReads()).toBe(1);
+    await reconnect();
+    await reconnect();
+    expect(deliveredReconnects()).toBe(3);
+    expect(registryReads()).toBe(1);
+
+    await settle(snapshot.gates[0], []);
+    expect(registryReads()).toBe(2);
+    await settle(snapshot.gates[1], []);
+    expect(registryReads()).toBe(2);
+  });
+
+  test('结构投影 / basis 读数在途时再次重连：不另起请求，收尾补恰一次', async () => {
+    const structure = gatesAfterMount(() => structureProjection());
+    const basis = gatesAfterMount(() => basisViewFixture());
+    stubPageApi({ graphStructure: structure.stub, basisView: basis.stub });
+    await mountPage();
+    structure.release();
+    basis.release();
+    const structureReads = countCalls('graphStructure');
+    const basisReads = countCalls('basisView');
+
+    await reconnect();
+    await reconnect();
+    expect(deliveredReconnects()).toBe(2);
+    expect(structureReads()).toBe(1);
+    expect(basisReads()).toBe(1);
+
+    await settle(structure.gates[0], structureProjection());
+    await settle(basis.gates[0], basisViewFixture());
+    expect(structureReads()).toBe(2);
+    expect(basisReads()).toBe(2);
+    await settle(structure.gates[1], structureProjection());
+    await settle(basis.gates[1], basisViewFixture());
+    expect(structureReads()).toBe(2);
+    expect(basisReads()).toBe(2);
   });
 });
