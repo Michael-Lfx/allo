@@ -681,6 +681,9 @@ fn sanitize_prose_segment(segment: &str) -> String {
         if is_control_signal_text(trimmed) {
             continue;
         }
+        let raw_line = trimmed
+            .strip_prefix("TARGET_SCOPE_TOO_BROAD:")
+            .map_or(raw_line, str::trim_start);
         let replaced = raw_line
             .replace("[WorkEventBatch]", "")
             .replace("[ChildWorksReadOnlySnapshot]", "")
@@ -689,7 +692,6 @@ fn sanitize_prose_segment(segment: &str) -> String {
             .replace("(`notice.target_scope_too_broad`)", "")
             .replace("`notice.target_scope_too_broad`", "")
             .replace("notice.target_scope_too_broad", "")
-            .replace("TARGET_SCOPE_TOO_BROAD:", "")
             .replace("派个后台 Worker", "安排后台任务")
             .replace("派个后台Worker", "安排后台任务")
             .replace("派个 Worker", "安排任务")
