@@ -484,6 +484,20 @@ describe('LearningPage 列表首载失败错误态（sf2 R-a）', () => {
     expect(container.textContent).not.toContain('raw backend detail');
     expect(container.textContent).not.toContain(EMPTY_HINT);
   });
+
+  test('请求在同步段就抛出（从未成功）：同样出错误态，不出空态', async () => {
+    // HTTP 边界的任何失败形态都不得让空数组变成「还没有课程」——错误态的判据
+    // 是「失败 ∧ 从未成功」，不依赖失败以哪种形式冒出来。
+    stubPageApi({
+      listCourses: (() => {
+        throw networkFailure();
+      }) as unknown as typeof learningApi.listCourses,
+    });
+    await mountPage('/learn');
+    expect(errorCardText()).toContain(PAGE_LOAD_FAILED_TITLE);
+    expect(errorCardText()).toContain(NETWORK_HINT);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+  });
 });
 
 describe('LearningPage 课程位错误态（sf2 R-b）', () => {
