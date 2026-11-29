@@ -591,3 +591,44 @@ describe('LearningPage 课程位错误态（sf2 R-b）', () => {
     expect(reviewModal()).not.toBeNull();
   });
 });
+
+describe('LearningPage 逐请求落定（sf2 R-b：分不清哪一片失败）', () => {
+  test('课程详情取数成功而到期队列取数失败：课程照常渲染，只 toast', async () => {
+    stubPageApi({
+      listDueReviews: async () => {
+        throw networkFailure();
+      },
+    });
+    await mountPage(`/learn/${COURSE_A}`);
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).not.toContain(LIST_SUBTITLE);
+    expect(toastTexts()).toEqual([NETWORK_HINT]);
+  });
+
+  test('课程列表取数成功而到期队列取数失败（首载）：课程列表照常渲染，只 toast', async () => {
+    stubPageApi({
+      listDueReviews: async () => {
+        throw networkFailure();
+      },
+    });
+    await mountPage('/learn');
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).toContain(TITLE_B);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+    expect(toastTexts()).toEqual([NETWORK_HINT]);
+  });
+
+  test('课程路由上课程列表取数失败（次片）：课程照常渲染，只 toast', async () => {
+    stubPageApi({
+      listCourses: async () => {
+        throw networkFailure();
+      },
+    });
+    await mountPage(`/learn/${COURSE_A}`);
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(toastTexts()).toEqual([NETWORK_HINT]);
+  });
+});
