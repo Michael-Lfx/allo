@@ -771,5 +771,10 @@
   "quizReportFinish": "完成",
   "quizWeakReviewStart": "开始薄弱复习",
   "quizOverviewTitle": "检测已就绪",
-  "quizOverviewDueTag": "已就绪"
+  "quizOverviewDueTag": "已就绪",
+  "pageLoadFailed": "学习页加载失败",
+  "backToCourseList": "返回课程列表",
+  "quizAbandonConfirmTitle": "要放弃本次作答吗？",
+  "quizAbandonConfirmContent": "这次检测还没有交卷，关闭后已答的题目不会保留。",
+  "quizAbandonConfirmOk": "放弃并关闭"
 }

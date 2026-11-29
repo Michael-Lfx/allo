@@ -668,3 +668,94 @@ describe('quizSessionController 报告相与收口时序（u4 R1/R4）', () => {
     expect(reports).toHaveLength(0);
   });
 });
+
+describe('quizSessionController 轮次纪元（sf1 R-a：组卷可关后的迟到守卫）', () => {
+  /** 手动放行的延期 promise：让一次开测停在路上，直到用例放行 / 打回。 */
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  /** 开测停在路上的受控装置：每次 quizStart 一个可单独放行的延期。 */
+  const pendingStarts = () => {
+    const starts: Array<ReturnType<typeof deferred<QuizRoundView>>> = [];
+    const harness = makeHarness({
+      quizStart: () => {
+        const pending = deferred<QuizRoundView>();
+        starts.push(pending);
+        return pending.promise;
+      },
+    });
+    return { ...harness, starts };
+  };
+
+  test('关闭后迟到的开测成功回包：静默丢弃，不把已被弃权的回合拉回作答相', async () => {
+    const { controller, starts } = pendingStarts();
+    const opening = controller.start();
+    expect(starts).toHaveLength(1);
+    // 组卷在途关闭（R-a）：弃权，状态回落初始态
+    controller.close();
+    expect(controller.getState()).toEqual(initialQuizSessionState);
+    // 那次 quizStart 仍会在路上 resolve
+    await starts[0].resolve(round([question()]));
+    expect(await opening).toBe(false);
+    expect(controller.getState()).toEqual(initialQuizSessionState);
+  });
+
+  test('关闭后迟到的 start 409：不 toast、不触发 onConflict / onRequestClose（关窗后不弹「未到期」、不 bump）', async () => {
+    const { controller, starts, toasts, conflicts, closeRequests } = pendingStarts();
+    const opening = controller.start();
+    controller.close();
+    await starts[0].reject(
+      new BackendHttpError({
+        method: 'POST',
+        path: '/api/learning/courses/course-1/quiz/start',
+        status: 409,
+        body: { error: 'quiz not due: 4/6 settlements since last quiz' },
+      })
+    );
+    expect(await opening).toBe(false);
+    expect(toasts).toEqual([]);
+    expect(conflicts).toHaveLength(0);
+    expect(closeRequests).toHaveLength(0);
+    expect(controller.getState()).toEqual(initialQuizSessionState);
+  });
+
+  test('关闭后迟到的 start 网络故障：不落 error 相、不 toast（守卫在 catch 最前，先于 409 分支与其它错误）', async () => {
+    const { controller, starts, toasts } = pendingStarts();
+    const opening = controller.start();
+    controller.close();
+    await starts[0].reject(new BackendRequestError('network', 'socket hang up'));
+    expect(await opening).toBe(false);
+    expect(toasts).toEqual([]);
+    expect(controller.getState()).toEqual(initialQuizSessionState);
+  });
+
+  test('StrictMode 双挂载（start → close → start）：第二次开测不被守卫拦死，第一次的迟到回包不覆盖', async () => {
+    const { controller, starts } = pendingStarts();
+    // hook 是「挂载即 start、卸载即 close」：StrictMode 双挂载 = 两次 start
+    // 夹一次 close，同一个控制器实例。
+    const first = controller.start();
+    controller.close();
+    const second = controller.start();
+    expect(starts).toHaveLength(2);
+    const stillPreparing = { ...initialQuizSessionState, busy: true };
+    expect(controller.getState()).toEqual(stillPreparing);
+    // 第一次开测的回包迟到：那一轮已被 close 弃权，不得写态
+    await starts[0].resolve(round([question({ activity_id: 'stale-round-question' })]));
+    expect(await first).toBe(false);
+    expect(controller.getState()).toEqual(stillPreparing);
+    // 第二次开测的回包：照常进作答相（永久 disposed 旗会把它拦死）
+    await starts[1].resolve(round([question({ activity_id: 'fresh-round-question' })]));
+    expect(await second).toBe(true);
+    expect(controller.getState()).toMatchObject({
+      phase: 'answering',
+      round: { questions: [{ activity_id: 'fresh-round-question' }] },
+    });
+  });
+});

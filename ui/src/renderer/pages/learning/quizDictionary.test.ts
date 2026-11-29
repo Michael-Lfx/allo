@@ -60,6 +60,10 @@ const QUIZ_KEYS = [
   'quizReportRowScore',
   'quizReportRowXp',
   'quizReportFinish',
+  // 关闭确认（sf1 R-d：有未交卷作答先确认的标题 / 说明 / 确认钮）
+  'quizAbandonConfirmTitle',
+  'quizAbandonConfirmContent',
+  'quizAbandonConfirmOk',
 ] as const;
 
 const placeholderNames = (text: string): string[] =>

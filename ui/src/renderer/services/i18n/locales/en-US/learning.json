@@ -771,5 +771,10 @@
   "quizReportFinish": "Done",
   "quizWeakReviewStart": "Start weak-node review",
   "quizOverviewTitle": "Quiz ready",
-  "quizOverviewDueTag": "Ready"
+  "quizOverviewDueTag": "Ready",
+  "pageLoadFailed": "Failed to load the learning page.",
+  "backToCourseList": "Back to course list",
+  "quizAbandonConfirmTitle": "Leave this quiz?",
+  "quizAbandonConfirmContent": "This round hasn't been submitted. If you close now, your answers won't be kept.",
+  "quizAbandonConfirmOk": "Discard and close"
 }
