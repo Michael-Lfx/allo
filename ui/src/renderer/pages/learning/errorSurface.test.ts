@@ -70,6 +70,13 @@ const NEW_KEYS: Record<string, { zh: string; en: string }> = {
     en: 'The service is temporarily unavailable.',
   },
   systemActionReasonUnknown: { zh: '未知原因', en: 'Unknown reason.' },
+  // sf2 首载失败错误态：整页错误卡标题 / 课程位错误态的返回钮（与工作区的
+  // learning.back「返回课程」区分开）。
+  pageLoadFailed: {
+    zh: '学习页加载失败',
+    en: 'Failed to load the learning page.',
+  },
+  backToCourseList: { zh: '返回课程列表', en: 'Back to course list' },
 };
 
 const initTestI18n = async (locale: 'zh-CN' | 'en-US') => {

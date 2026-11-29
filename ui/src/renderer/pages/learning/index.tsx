@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Empty, Input, Modal, Spin, Tabs, Tag, Typography } from '@arco-design/web-react';
+import { Button, Empty, Input, Modal, Result, Spin, Tabs, Tag, Typography } from '@arco-design/web-react';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import { useConfig } from '@/renderer/hooks/config/useConfig';
 import { learningApi } from './api';
@@ -63,6 +63,23 @@ const LearningPage: React.FC = () => {
   const [listTab, setListTab] = useState('courses');
   const [detail, setDetail] = useState<CourseDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  // 首载失败错误态（sf2）：`load()` 失败且从未成功时置位，scope 记失败时的
+  // 路由目标（null = 列表，否则课程 id）——错误卡只挂在它那一次失败的路由
+  // 上，换路由后不拿旧失败顶新页面。message 是 errorMessage 单源映射句
+  // （后端原文不上 UI）。成功即清。
+  const [loadError, setLoadError] = useState<{ scope: string | null; message: string } | null>(null);
+  // 课程列表片「从未成功」标记（sf2 R8 裁决）：「本次失败 ∧ 从未成功」才出
+  // 错误卡；成功过（哪怕结果为空）之后的重取失败保留旧值、只 toast——
+  // 「成功且为空」不会被翻成错误态。ref 供 load 在落位时判读（与 state 同点
+  // 写入），state 供渲染面判「空态能不能出」（R-a：Empty 只在列表取到之后）。
+  const coursesLoadedRef = useRef(false);
+  const [coursesLoaded, setCoursesLoaded] = useState(false);
+  // 最新落位的课程详情（与 setDetail 同步写）：load 判「本课是否已有旧值」
+  // 用。不能把 detail 本身放进 load 的依赖——每次落位都会让 load 换代重取。
+  const loadedDetailRef = useRef<CourseDetail | null>(null);
+  // 取数在途标志（sf2）：只驱动错误卡上重试钮的加载态。它与首载的全屏
+  // loading 无关——那个会卸载整棵子树（含复习弹窗），重试不得再置。
+  const [loadInFlight, setLoadInFlight] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [importVisible, setImportVisible] = useState(false);
   const [packJson, setPackJson] = useState(EMPTY_PACK);
@@ -109,46 +126,97 @@ const LearningPage: React.FC = () => {
     const wins = () => seq === loadSeqRef.current;
     // 只有首次加载才进入全屏加载态，避免刷新时卸载重建整棵页面子树（包括复习弹窗）
     if (!initialLoaded.current) setLoading(true);
+    setLoadInFlight(true);
+    const courseId = id || undefined;
+    // 主片失败的呈现（sf2）：主片 = 路由目标本身（列表路由是课程列表，课程
+    // 路由是当前课程详情）。主片失败且本路由目标从未成功 = 页面位上没有任何
+    // 东西可显示——列表路由会渲染成「还没有课程」（用户以为数据丢失，R-a），
+    // 课程路由会落回列表分支而 URL 仍是 /learn/:id、或拿上一课的详情顶着
+    // （R-b）——改出错误态。本路由目标已有旧值时算「有旧数据」：重取失败保留、
+    // 只 toast（R-c）；上一课的详情对本课不算旧数据。判据是「失败 ∧ 从未
+    // 成功」而不管失败以哪种形式冒出来（逐片落定 or 同步段就抛）。
+    const surfacePrimaryFailure = (reason: unknown): void => {
+      const neverLoaded =
+        courseId !== undefined
+          ? loadedDetailRef.current?.course.id !== courseId
+          : !coursesLoadedRef.current;
+      if (neverLoaded) {
+        setLoadError({ scope: courseId ?? null, message: errorMessage(t, reason) });
+        return;
+      }
+      // o1/o6：有旧数据时走非阻塞 toast（errorMessage 单源映射句），原始报文
+      // 不进人面。
+      Message.error(errorMessage(t, reason));
+    };
     try {
       const isOrphan = reviewCourseFilter.includes(ORPHAN_COURSE_FILTER);
       const courseIds = reviewCourseFilter.filter((value) => value !== ORPHAN_COURSE_FILTER);
-      const [nextCourses, nextReviews, nextDetail, nextTags] = await Promise.all([
+      // 逐请求落定（sf2 R-b）：Promise.all 全有全无——到期队列或标签任何一片
+      // 拒绝都会让整次加载作废，还分不清是课程详情失败还是次片失败。
+      const [coursesOutcome, reviewsOutcome, detailOutcome, tagsOutcome] = await Promise.allSettled([
         learningApi.listCourses(),
         learningApi.listDueReviews(reviewSessionLimit, courseIds, {
           dueOnly: true,
           orphan: isOrphan,
           tags: reviewTagFilter,
         }),
-        id ? learningApi.getCourse(id) : Promise.resolve(null),
+        courseId ? learningApi.getCourse(courseId) : Promise.resolve(null),
         learningApi.listTags(),
       ]);
       if (!wins()) return;
-      setCourses(nextCourses);
-      setReviews(nextReviews);
-      setDetail(nextDetail);
-      setAllTags(nextTags);
+
+      const primaryOutcome = courseId !== undefined ? detailOutcome : coursesOutcome;
+      if (primaryOutcome.status === 'rejected') {
+        surfacePrimaryFailure(primaryOutcome.reason);
+      } else {
+        setLoadError(null);
+        // 次片失败不清场：保留旧值，只 toast 一条（主片排最前报的是它自己）。
+        const failedSlice = [coursesOutcome, reviewsOutcome, detailOutcome, tagsOutcome].find(
+          (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+        );
+        if (failedSlice !== undefined) Message.error(errorMessage(t, failedSlice.reason));
+      }
+
+      // 逐片落位：取到的片写入，失败的片保留旧值（sf2 R-c：有旧数据不清场）。
+      if (coursesOutcome.status === 'fulfilled') {
+        coursesLoadedRef.current = true;
+        setCoursesLoaded(true);
+        setCourses(coursesOutcome.value);
+      }
+      if (reviewsOutcome.status === 'fulfilled') setReviews(reviewsOutcome.value);
+      if (detailOutcome.status === 'fulfilled') {
+        loadedDetailRef.current = detailOutcome.value;
+        setDetail(detailOutcome.value);
+      }
+      if (tagsOutcome.status === 'fulfilled') setAllTags(tagsOutcome.value);
       // 持久化的筛选可能引用已删除的课程/标签，加载到最新列表后剔除失效值
       // （“其它”孤立问题选项不依赖具体课程，始终保留）。修正后的筛选会
-      // 触发一次重载，保证队列与下拉选项同步。
-      const validCourseIds = new Set(nextCourses.map((course) => course.id));
-      const nextCourseFilter = reviewCourseFilter.filter(
-        (value) => value === ORPHAN_COURSE_FILTER || validCourseIds.has(value)
-      );
-      const nextTagFilter = reviewTagFilter.filter((tag) => nextTags.includes(tag));
-      if (nextCourseFilter.length !== reviewCourseFilter.length) {
-        setReviewCourseFilter(nextCourseFilter);
+      // 触发一次重载，保证队列与下拉选项同步。只用取到的片判，取数失败的
+      // 片不动筛选。
+      if (coursesOutcome.status === 'fulfilled') {
+        const validCourseIds = new Set(coursesOutcome.value.map((course) => course.id));
+        const nextCourseFilter = reviewCourseFilter.filter(
+          (value) => value === ORPHAN_COURSE_FILTER || validCourseIds.has(value)
+        );
+        if (nextCourseFilter.length !== reviewCourseFilter.length) {
+          setReviewCourseFilter(nextCourseFilter);
+        }
       }
-      if (nextTagFilter.length !== reviewTagFilter.length) {
-        setReviewTagFilter(nextTagFilter);
+      if (tagsOutcome.status === 'fulfilled') {
+        const nextTagFilter = reviewTagFilter.filter((tag) => tagsOutcome.value.includes(tag));
+        if (nextTagFilter.length !== reviewTagFilter.length) {
+          setReviewTagFilter(nextTagFilter);
+        }
       }
-    } catch (loadError) {
-      // o1/o6：加载失败走非阻塞 toast（errorMessage 单源映射句），不再以
-      // 常驻 Alert 占学习页顶区——原始报文不进人面。
-      if (wins()) Message.error(errorMessage(t, loadError));
+    } catch (failure) {
+      // 请求还没落位就抛了（边界在同步段抛出，或落位逻辑自身的意外错误）：
+      // 同一条规则——从未成功出错误态，有旧数据只 toast；原文同样不上屏。
+      if (wins()) surfacePrimaryFailure(failure);
     } finally {
       if (wins()) {
         initialLoaded.current = true;
         setLoading(false);
+        setLoadInFlight(false);
       }
     }
   }, [id, reviewCourseFilter, reviewTagFilter, reviewSessionLimit, t]);
@@ -407,6 +475,44 @@ const LearningPage: React.FC = () => {
     </Suspense>
   );
 
+  // 首载失败错误态（sf2）：必须是 state 分支而非 throw——RouteErrorFallback
+  // 会把原始 error.message / stack 直出（违反 o1）。错误卡只挂在它那一次
+  // 失败的路由上：列表路由 = 整页错误卡（R8 裁决——只换课程页签的话，复习
+  // 横幅 / 导入 / 生成钮在后端不可达时仍可点）；课程路由 = 课程位错误态 +
+  // 返回课程列表，不落列表分支（R-b）。重试 = 再次 load()；initialLoaded
+  // 已置位，重试不会再进上面的全屏加载态（它卸载整棵子树）。排在 detail
+  // 之前：URL 已换课而新课取数失败时，不得拿上一课的详情顶着显示。
+  const shownLoadError = loadError !== null && loadError.scope === (id || null) ? loadError : null;
+  if (shownLoadError !== null) {
+    const courseSlot = Boolean(id);
+    return (
+      <div
+        role='alert'
+        className='app-page-shell w-full min-h-full box-border overflow-y-auto flex items-center justify-center'
+      >
+        <Result
+          status='error'
+          title={courseSlot ? t('learning.courseInfoLoadFailed') : t('learning.pageLoadFailed')}
+          subTitle={shownLoadError.message}
+          extra={
+            <div className='flex justify-center gap-8px'>
+              <Button type='primary' loading={loadInFlight} onClick={() => void load()}>
+                {t('common.retry')}
+              </Button>
+              {courseSlot && (
+                <Button onClick={() => navigate('/learn')}>{t('learning.backToCourseList')}</Button>
+              )}
+            </div>
+          }
+        />
+        {/* 复习会话容器随行（同其余分支）：错误态替换的是课程位 / 列表位，
+            不得顺手把已打开的复习弹窗卸掉。未开会话时不挂——不为一个
+            open=false 的弹窗在错误页上拉起 lazy 分包。 */}
+        {reviewSession.sessionOpen ? renderReviewSession() : null}
+      </div>
+    );
+  }
+
   if (detail) {
     // 学习图课程走图工作区（DAG + 就绪集推荐 + 节点抽屉）；
     // 传统课程维持大纲导航工作区。
@@ -528,7 +634,13 @@ const LearningPage: React.FC = () => {
         <section key='learn-tabs'>
           <Tabs activeTab={listTab} onChange={(key) => setListTab(key)} type='line' lazyload>
             <Tabs.TabPane key='courses' title={t('learning.courses')} destroyOnHide={false}>
-              {courses.length === 0 ? (
+              {/* 空态只在列表取到之后渲染（sf2 R-a）：列表从未取到时（首取
+                  在途的换路由窗口）空数组不是「还没有课程」，出页内加载态。 */}
+              {!coursesLoaded ? (
+                <div className='flex justify-center py-32px'>
+                  <Spin />
+                </div>
+              ) : courses.length === 0 ? (
                 <Empty description={t('learning.noCourses')} />
               ) : (
                 <div className='grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-14px'>
