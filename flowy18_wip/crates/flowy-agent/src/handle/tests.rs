@@ -294,6 +294,7 @@ mod background_init_tests {
             committed_at_ms: 1,
             origin: SessionOrigin::Home,
             origin_title_snapshot: "Home".into(),
+            dependency: None,
         });
         engine.insert_session(record).unwrap();
         *lock(&handle.inner.engine) = Some(engine);
@@ -423,6 +424,7 @@ mod background_init_tests {
             committed_at_ms: 1,
             origin: SessionOrigin::Home,
             origin_title_snapshot: "Home".into(),
+            dependency: None,
         };
         store
             .recover_commits(std::slice::from_ref(&delivery))
@@ -529,6 +531,7 @@ mod background_init_tests {
                 committed_at_ms: 1,
                 origin: SessionOrigin::Home,
                 origin_title_snapshot: "Legacy".into(),
+                dependency: None,
             }))
             .unwrap();
         std::fs::write(
@@ -2009,6 +2012,7 @@ mod guard_tests {
             submission_id: None,
             expected_task_version: None,
             dependency_context: None,
+            staging_output: None,
             session_id: sid,
             cwd: root.clone(),
             origin: flowy_agent_core::SessionOrigin::Home,

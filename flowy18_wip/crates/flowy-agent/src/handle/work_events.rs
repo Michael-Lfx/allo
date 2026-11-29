@@ -1392,11 +1392,20 @@ pub(super) fn schedule_router_inbox_flush(
                             drained
                         })
                 });
-        let Some(drained) = maybe_drained else {
+        let Some(mut drained) = maybe_drained else {
             return;
         };
-        if try_park_readonly_file_disambiguation(&harness, &router_id, &drained)
+        park_readonly_file_disambiguations(&harness, &router_id, &mut drained);
+        if let Some(inbox) =
+            lock(&harness.state.router_inboxes).get_mut(&router_id)
         {
+            inbox.in_flight.clone_from(&drained);
+            if drained.is_empty() {
+                inbox.announcement_in_flight = false;
+            }
+        }
+        if drained.is_empty() {
+            schedule_router_inbox_flush(&harness, &router_id);
             return;
         }
         let batch_text =
@@ -1458,37 +1467,37 @@ pub(super) fn schedule_router_inbox_flush(
 /// intent, park a [`PendingCard::Disambiguation`] directly on the Router
 /// anchored to `origin_message_id` (0 premature writes, skips unnecessary
 /// `[WorkEventBatch]` LLM turn).
-fn try_park_readonly_file_disambiguation(
+fn park_readonly_file_disambiguations(
     harness: &Arc<Harness>,
     router_id: &str,
-    drained: &[WorkEvent],
-) -> bool {
+    drained: &mut Vec<WorkEvent>,
+) {
     let Some(engine) = lock(&harness.engine).clone() else {
-        return false;
+        return;
     };
     let mut parked_any = false;
     let mut keys_to_mark: Vec<String> = Vec::new();
-    for event in drained {
+    drained.retain(|event| {
         if event.kind != WorkEventKind::Completed {
-            continue;
+            return true;
         }
         if event.contract_revision.is_some_and(|ev_ver| {
             engine
                 .current_task_version(&event.worker_id)
                 .is_some_and(|cur| ev_ver < cur)
         }) {
-            continue;
+            return true;
         }
         let Some(router) = engine.session(router_id) else {
-            break;
+            return true;
         };
         let Some(worker) = engine.session(&event.worker_id) else {
-            continue;
+            return true;
         };
         if worker.access_mode != WorkAccessMode::ReadOnly
             || worker.target_candidates.is_empty()
         {
-            continue;
+            return true;
         }
         let origin_id = worker
             .target_candidates
@@ -1508,7 +1517,7 @@ fn try_park_readonly_file_disambiguation(
                         == Some(oid.as_str())
                 }))
         {
-            continue;
+            return true;
         }
         let prompt_text = origin_id
             .as_deref()
@@ -1529,7 +1538,7 @@ fn try_park_readonly_file_disambiguation(
         if prompt_text.trim().is_empty()
             || !super::target_scope::prompt_has_edit_intent(&prompt_text)
         {
-            continue;
+            return true;
         }
         let cands: Vec<_> =
             worker.target_candidates.values().cloned().collect();
@@ -1539,7 +1548,7 @@ fn try_park_readonly_file_disambiguation(
                 Some(&prompt_text),
             )
         else {
-            continue;
+            return true;
         };
         let _ = engine.record_target_candidates(router_id, group.clone());
         let now = now_ms();
@@ -1571,15 +1580,16 @@ fn try_park_readonly_file_disambiguation(
             .park_pending_card_with_origin(router_id, card, None, origin_id)
             .is_err()
         {
-            continue;
+            return true;
         }
         if let Some(key) = event.result_key.clone() {
             keys_to_mark.push(key);
         }
         parked_any = true;
-    }
+        false
+    });
     if !parked_any {
-        return false;
+        return;
     }
     let now = now_ms();
     if !keys_to_mark.is_empty() {
@@ -1605,16 +1615,8 @@ fn try_park_readonly_file_disambiguation(
         }
     }
     let _ = persist_index(&harness.state);
-    {
-        let mut inboxes = lock(&harness.state.router_inboxes);
-        if let Some(inbox) = inboxes.get_mut(router_id) {
-            inbox.announcement_in_flight = false;
-            inbox.in_flight.clear();
-        }
-    }
     harness.state.push_update(super::AgentUpdate::Session {
         id: router_id.to_owned(),
     });
     harness.state.push_update(super::AgentUpdate::Sessions);
-    true
 }

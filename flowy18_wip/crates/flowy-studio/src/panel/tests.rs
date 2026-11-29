@@ -2134,6 +2134,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
             feed.sync_history(
                 Some(sid_a.borrow().clone()),
                 flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
                     rows: vec![flowy_agent::ChatLine::User {
                         text: pending[0].text.clone(),
                     }],
@@ -2355,6 +2356,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
             feed.sync_history(
                 Some(sid.clone()),
                 flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
@@ -2390,6 +2392,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
             feed.sync_history(
                 Some(sid),
                 flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
@@ -2438,6 +2441,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
             feed.sync_history(
                 Some(sid),
                 flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
@@ -2549,6 +2553,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
             feed.sync_history(
                 Some(sid),
                 flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
@@ -2755,6 +2760,7 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
             feed.sync_history(
                 Some(sid),
                 flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
                     rows: vec![flowy_agent::ChatLine::Artifact {
                         artifact_id: "art-empty-ws".into(),
                     }],
@@ -2915,6 +2921,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
             feed.sync_history(
                 Some("chat-sess".into()),
                 flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
                     rows: vec![flowy_agent::ChatLine::Verification {
                         report_id: "rep-chat".into(),
                         artifact_path: chat_failed_str.clone(),

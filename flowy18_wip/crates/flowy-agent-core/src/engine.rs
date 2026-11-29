@@ -18,12 +18,12 @@ use crate::loop_runner::{
 };
 use crate::run_fence::{PublishToken, RunFence, RunTicket};
 use crate::session::{
-    DeliveryCommit, DeliveryCommitter, DispatchRecord, ObjectVerifyState,
-    PendingCard, PendingCardResolution, PendingRouterFollowup,
-    ScopedFileEditLock, SessionIndex, SessionOrigin, SessionRecord,
-    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, TrackedObject, TurnState, WorkAccessMode, WorkContract,
-    WorkspaceTargetCandidate,
+    DeliveryCommit, DeliveryCommitter, DeliveryDependency, DispatchRecord,
+    ObjectVerifyState, PendingCard, PendingCardResolution,
+    PendingRouterFollowup, ScopedFileEditLock, SessionIndex, SessionOrigin,
+    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
+    SubmissionAttribution, SubmissionOutcome, TrackedObject, TurnState,
+    WorkAccessMode, WorkContract, WorkspaceTargetCandidate,
 };
 use crate::tools::{
     ActivatedToolSet, RegistryTool, TOOL_SEARCH_NAME, ToolExposure,
@@ -2421,6 +2421,9 @@ impl Engine {
                         submission_id.as_deref(),
                         record,
                         result.outcome,
+                        delivery_committer
+                            .as_ref()
+                            .and_then(|store| store.dependency()),
                     );
                     clamp_persisted_tool_outputs(&mut new_messages);
                     record.messages.extend(new_messages);
@@ -2852,6 +2855,7 @@ fn delivery_commit(
     submission_id: Option<&str>,
     record: &SessionRecord,
     outcome: LoopOutcome,
+    dependency: Option<DeliveryDependency>,
 ) -> Option<DeliveryCommit> {
     if outcome != LoopOutcome::Completed {
         return None;
@@ -2883,6 +2887,7 @@ fn delivery_commit(
         committed_at_ms: now_ms(),
         origin: record.origin.clone(),
         origin_title_snapshot: record.title.clone(),
+        dependency,
     })
 }
 

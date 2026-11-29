@@ -1492,6 +1492,7 @@ mod tests {
             feed.sync_history(
                 Some("bench".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: rows.clone(),
                     streaming: Some(stream_ix),
                     status: TurnStatus::Running,
@@ -1510,6 +1511,7 @@ mod tests {
                 let _ = write!(text, " delta_{tick} **bold** `val={tick}`");
             }
             let history = ChatHistory {
+                pending_user_rows: 0,
                 rows: rows.clone(),
                 streaming: Some(stream_ix),
                 status: TurnStatus::Running,

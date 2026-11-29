@@ -791,6 +791,7 @@ fn session_title_is_persisted_in_history() {
         committed_at_ms: 1,
         origin: SessionOrigin::Home,
         origin_title_snapshot: "Fallback".into(),
+        dependency: None,
     });
     engine.insert_session(record).unwrap();
     engine
@@ -1620,6 +1621,7 @@ fn child_projections_match_child_sessions_across_multiple_workers() {
                 committed_at_ms: 20,
                 origin: SessionOrigin::Home,
                 origin_title_snapshot: String::new(),
+                dependency: None,
             }],
             work_contract: Some(WorkContract {
                 revision: 2,
@@ -1687,6 +1689,7 @@ fn child_projections_match_child_sessions_across_multiple_workers() {
                     committed_at_ms: 50,
                     origin: SessionOrigin::Home,
                     origin_title_snapshot: String::new(),
+                    dependency: None,
                 },
                 DeliveryCommit {
                     session_id: "w-newer".into(),
@@ -1696,6 +1699,7 @@ fn child_projections_match_child_sessions_across_multiple_workers() {
                     committed_at_ms: 51,
                     origin: SessionOrigin::Home,
                     origin_title_snapshot: String::new(),
+                    dependency: None,
                 },
             ],
             work_contract: Some(WorkContract {

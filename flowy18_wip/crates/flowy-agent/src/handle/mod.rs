@@ -1421,8 +1421,10 @@ impl AgentHandle {
                 }
                 _ => streaming,
             };
+            let active_end = rows.len();
             self.append_pending_router_followups(&active_id, &mut rows);
             return ChatHistory {
+                pending_user_rows: rows.len() - active_end,
                 rows,
                 streaming: shifted_streaming,
                 status,
@@ -1432,6 +1434,7 @@ impl AgentHandle {
             rows,
             streaming,
             status,
+            pending_user_rows: 0,
         }
     }
 

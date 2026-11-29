@@ -302,7 +302,9 @@ impl AgentHandle {
             let mut commits = Vec::new();
             let mut recovery_ok = !*lock(&state.history_unavailable);
             for session in engine.sessions() {
-                match store.recover_commits(&session.delivery_commits) {
+                match super::work::recover_session_deliveries(
+                    &engine, &state, store, &session,
+                ) {
                     Ok(()) => {
                         for commit in &session.delivery_commits {
                             confirm_commit_audit(&state.root, store, commit);
@@ -609,23 +611,43 @@ impl AgentHandle {
                         })
                         .cloned()
                     {
-                        let already_queued =
-                            recovered_receipts.iter().any(|r| {
-                                r.completed_at_ms.is_none()
-                                    && !r.cancelled
-                                    && !r.dead
-                                    && r.target_session_id
-                                        .as_deref()
-                                        .or(r.session_hint.as_deref())
-                                        == Some(rec.id.as_str())
+                        let req_id_opt =
+                            (!pending_corr.correction_id.starts_with("corr-"))
+                                .then_some(pending_corr.correction_id.as_str());
+                        let existing_receipt =
+                            recovered_receipts.iter().find(|r| {
+                                r.target_session_id
+                                    .as_deref()
+                                    .or(r.session_hint.as_deref())
+                                    == Some(rec.id.as_str())
                                     && r.expected_task_version
                                         == Some(pending_corr.target_version)
+                                    && r.dispatch_request_id
+                                        .as_deref()
+                                        .is_none_or(|id| {
+                                            id == pending_corr.correction_id
+                                        })
+                                    && (r.dispatch_fingerprint.as_deref()
+                                        == Some(
+                                            pending_corr.fingerprint.as_str(),
+                                        )
+                                        || (pending_corr
+                                            .fingerprint
+                                            .is_empty()
+                                            && r.text == pending_corr.brief))
                             });
-                        if !already_queued {
-                            let req_id_opt = (!pending_corr
-                                .correction_id
-                                .starts_with("corr-"))
-                            .then_some(pending_corr.correction_id.as_str());
+                        if let Some(receipt) = existing_receipt {
+                            if engine
+                                .mark_work_correction_enqueued(
+                                    &rec.id,
+                                    &pending_corr.correction_id,
+                                    &receipt.id,
+                                )
+                                .is_err()
+                            {
+                                state.report_storage_error();
+                            }
+                        } else {
                             let disp_id =
                                 req_id_opt.map(|r| format!("req:{r}"));
                             if let Ok(receipt) = boot_q

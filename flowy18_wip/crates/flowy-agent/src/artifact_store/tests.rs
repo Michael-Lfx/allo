@@ -56,6 +56,7 @@ fn commit(receipt: &flowy_agent_core::ArtifactReceipt) -> DeliveryCommit {
         completed_successfully: true,
         origin: SessionOrigin::Home,
         origin_title_snapshot: "Home task".into(),
+        dependency: None,
         committed_at_ms: 42,
     }
 }

@@ -3061,90 +3061,116 @@ pub(super) fn evaluate_predecessor(
     }
 }
 
+/// Recover prepared deliveries under the dispatch lock, or before startup publishes the engine.
+pub(super) fn recover_session_deliveries(
+    engine: &Engine,
+    state: &UiState,
+    store: &ArtifactStore,
+    record: &flowy_agent_core::SessionRecord,
+) -> std::io::Result<()> {
+    for commit in &record.delivery_commits {
+        if !commit.completed_successfully {
+            continue;
+        }
+        if commit.dependency.is_none()
+            && record.dependency.is_some()
+            && !store.has_delivery_marker(
+                &commit.session_id,
+                &commit.submission_id,
+            )?
+        {
+            return Err(std::io::Error::other(
+                "dependency binding unavailable for an uncommitted delivery",
+            ));
+        }
+        commit_with_current_dependency(engine, state, store, commit)?;
+    }
+    Ok(())
+}
+
+fn commit_with_current_dependency(
+    engine: &Engine,
+    state: &UiState,
+    store: &ArtifactStore,
+    commit: &DeliveryCommit,
+) -> std::io::Result<()> {
+    if let Some(dependency) = &commit.dependency
+        && !store
+            .has_delivery_marker(&commit.session_id, &commit.submission_id)?
+    {
+        let queue = AcceptanceQueue::new(state.root.clone());
+        match evaluate_predecessor(
+            engine,
+            state,
+            &queue,
+            Some(store),
+            &dependency.spec,
+            Some(dependency.version),
+        ) {
+            PredecessorReadiness::Ready(_) => {}
+            PredecessorReadiness::Waiting => {
+                let reason = if dependency.spec.mode
+                    == DependencyMode::CurrentValid
+                {
+                    "DEPENDENCY_SUPERSEDED: predecessor is still running"
+                } else {
+                    "DEPENDENCY_WAITING: pinned predecessor version is still running"
+                };
+                return Err(std::io::Error::other(reason));
+            }
+            PredecessorReadiness::Invalid(reason) => {
+                return Err(std::io::Error::other(reason));
+            }
+        }
+    }
+    store.commit_prepared(commit)
+}
+
 pub(super) struct DependencyValidatingCommitter {
     store: ArtifactStore,
     engine: Arc<Engine>,
     state: Arc<super::UiState>,
-    session_id: String,
-    submission_id: String,
-    dep_context: Option<DependencyContext>,
+    dependency: flowy_agent_core::DeliveryDependency,
 }
 
 impl DependencyValidatingCommitter {
-    pub(super) const fn new(
+    pub(super) fn new(
         store: ArtifactStore,
         engine: Arc<Engine>,
         state: Arc<super::UiState>,
-        session_id: String,
-        submission_id: String,
-        dep_context: Option<DependencyContext>,
+        context: &DependencyContext,
     ) -> Self {
         Self {
             store,
             engine,
             state,
-            session_id,
-            submission_id,
-            dep_context,
+            dependency: flowy_agent_core::DeliveryDependency {
+                spec: context.spec.clone(),
+                version: context.bound_version,
+            },
         }
     }
 }
 
 #[async_trait::async_trait]
 impl DeliveryCommitter for DependencyValidatingCommitter {
+    fn dependency(&self) -> Option<flowy_agent_core::DeliveryDependency> {
+        Some(self.dependency.clone())
+    }
+
     async fn commit(&self, commit: &DeliveryCommit) -> Result<(), String> {
-        if let Some(dep_ctx) = &self.dep_context {
-            let store = self.store.clone();
-            let engine = Arc::clone(&self.engine);
-            let state = Arc::clone(&self.state);
-            let dep_mode = dep_ctx.spec.mode;
-            let dep_ctx = dep_ctx.clone();
-            let sid = self.session_id.clone();
-            let sub_id = self.submission_id.clone();
-            let sid_for_err = sid.clone();
-            let sub_for_err = sub_id.clone();
-            let check = tokio::task::spawn_blocking(move || {
-                let queue = AcceptanceQueue::new(state.root.clone());
-                evaluate_predecessor(
-                    &engine,
-                    &state,
-                    &queue,
-                    Some(&store),
-                    &dep_ctx.spec,
-                    Some(dep_ctx.bound_version),
-                )
-            })
-            .await
-            .map_err(|err| err.to_string())?;
-            match check {
-                PredecessorReadiness::Ready(_) => {}
-                PredecessorReadiness::Waiting => {
-                    if dep_mode == DependencyMode::CurrentValid {
-                        self.state.mark_dependency_requeue(
-                            &sid_for_err,
-                            &sub_for_err,
-                        );
-                        return Err(
-                            "DEPENDENCY_SUPERSEDED: predecessor is still running"
-                                .to_owned(),
-                        );
-                    }
-                    return Err(
-                        "DEPENDENCY_WAITING: pinned predecessor version is still running"
-                            .to_owned(),
-                    );
-                }
-                PredecessorReadiness::Invalid(reason) => {
-                    if reason.starts_with("DEPENDENCY_SUPERSEDED:") {
-                        self.state.mark_dependency_requeue(
-                            &sid_for_err,
-                            &sub_for_err,
-                        );
-                    }
-                    return Err(reason);
-                }
-            }
-        }
-        self.store.commit(commit).await
+        let store = self.store.clone();
+        let engine = Arc::clone(&self.engine);
+        let state = Arc::clone(&self.state);
+        let commit = commit.clone();
+        tokio::task::spawn_blocking(move || {
+            // Revision registration uses the same lock. Keep it through the
+            // actual marker write, with no await between validation and commit.
+            let _dispatch = lock(&state.dispatch);
+            commit_with_current_dependency(&engine, &state, &store, &commit)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
     }
 }

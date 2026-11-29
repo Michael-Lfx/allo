@@ -35,14 +35,14 @@ pub use retry_policy::{
 pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{
     BranchHeartbeat, CorrectionRecord, CorrectionStatus, DeliveryCommit,
-    DeliveryCommitter, DependencyMode, DisambiguationOption, DispatchRecord,
-    FactEntry, FactStatus, ObjectVerifyState, PendingCard,
-    PendingCardResolution, PendingRouterFollowup, QuestionResultRecord,
-    RequiredDeliverable, ScopedFileEditLock, SessionIndex, SessionOrigin,
-    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionAttribution, SubmissionOutcome, TrackedObject, TrackedObjectKind,
-    TurnState, WorkAccessMode, WorkContract, WorkDependencySpec,
-    WorkspaceTargetCandidate,
+    DeliveryCommitter, DeliveryDependency, DependencyMode,
+    DisambiguationOption, DispatchRecord, FactEntry, FactStatus,
+    ObjectVerifyState, PendingCard, PendingCardResolution,
+    PendingRouterFollowup, QuestionResultRecord, RequiredDeliverable,
+    ScopedFileEditLock, SessionIndex, SessionOrigin, SessionRecord,
+    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
+    WorkAccessMode, WorkContract, WorkDependencySpec, WorkspaceTargetCandidate,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,

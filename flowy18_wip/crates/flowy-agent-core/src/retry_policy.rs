@@ -39,6 +39,9 @@ pub struct PendingExternalEffect {
     pub target_summary: String,
     #[serde(default)]
     pub args_hash: String,
+    /// The host confined this effect to this attempt's unpublished staging.
+    #[serde(default)]
+    pub isolated_staging: bool,
     #[serde(default)]
     pub outcome: EffectOutcome,
 }

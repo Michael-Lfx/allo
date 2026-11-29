@@ -948,18 +948,38 @@ impl Harness {
             && effective_error
                 .as_deref()
                 .is_some_and(|err| err.starts_with("DEPENDENCY_SUPERSEDED"));
-        let decision = if completed || dependency_superseded {
+        let retained_effects;
+        let evaluated_effects = if dependency_superseded {
+            retained_effects = pending_effects
+                .iter()
+                .filter(|effect| !effect.isolated_staging)
+                .cloned()
+                .collect::<Vec<_>>();
+            retained_effects.as_slice()
+        } else {
+            pending_effects
+        };
+        let decision = if completed {
             flowy_agent_core::RetrySafetyDecision::SafeRetry
         } else {
             flowy_agent_core::evaluate_retry_safety(
                 effective_error.as_deref(),
-                delivery_target,
-                pending_effects,
+                if dependency_superseded {
+                    None
+                } else {
+                    delivery_target
+                },
+                evaluated_effects,
                 verifier.as_ref(),
             )
         };
+        let rebind_dependency = dependency_superseded
+            && matches!(
+                decision,
+                flowy_agent_core::RetrySafetyDecision::SafeRetry
+            );
         let (settled_completed, gave_up, block_note, verified_settled) =
-            if dependency_superseded {
+            if rebind_dependency {
                 let exhausted =
                     claim.attempts >= ACCEPTED_MAX_ATTEMPTS.saturating_add(4);
                 let note =
@@ -977,6 +997,20 @@ impl Harness {
                     flowy_agent_core::RetrySafetyDecision::UseDeliveryRetry {
                         ..
                     } => (true, false, None, false),
+                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                        summary,
+                    } if dependency_superseded => (
+                        false,
+                        true,
+                        Some(flowy_agent_core::RetryBlockNote {
+                            failure_class: flowy_agent_core::FailureClass::Transient,
+                            needs_verification: true,
+                            error: summary.clone().unwrap_or_else(|| {
+                                "dependency changed after an action was applied".into()
+                            }),
+                        }),
+                        false,
+                    ),
                     flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
                         ..
                     } => (true, false, None, true),
@@ -1039,12 +1073,11 @@ impl Harness {
                 None
             }
         };
-        let backoff_ms =
-            if settled_completed || gave_up || dependency_superseded {
-                0
-            } else {
-                release_backoff(claim.attempts)
-            };
+        let backoff_ms = if settled_completed || gave_up || rebind_dependency {
+            0
+        } else {
+            release_backoff(claim.attempts)
+        };
         let retry_class = retry_class_label(&decision);
         let result = if settled_completed {
             queue.complete(&claim.receipt_id, &claim.attempt_id, now)

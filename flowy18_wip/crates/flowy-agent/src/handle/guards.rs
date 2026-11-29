@@ -139,6 +139,7 @@ fn record_dispatched_mutating_effect(
     call_id: &str,
     tool_name: &str,
     args: &serde_json::Value,
+    isolated_staging: bool,
 ) -> flowy_agent_core::PreToolDecision {
     let Some((receipt_id, attempt_id)) = claim else {
         return flowy_agent_core::PreToolDecision::Allow;
@@ -155,6 +156,7 @@ fn record_dispatched_mutating_effect(
                 tool_name: tool_name.to_owned(),
                 target_summary,
                 args_hash,
+                isolated_staging,
                 outcome: flowy_agent_core::EffectOutcome::Unknown,
             },
             super::now_ms(),
@@ -179,6 +181,7 @@ pub(super) struct PreToolHookSpec {
     pub(super) claim: Option<(String, String)>,
     pub(super) expected_task_version: Option<u32>,
     pub(super) dependency_context: Option<super::work::DependencyContext>,
+    pub(super) staging_output: Option<PathBuf>,
     pub(super) cwd: PathBuf,
     pub(super) origin: SessionOrigin,
     pub(super) state: Arc<super::UiState>,
@@ -437,6 +440,7 @@ pub(super) fn build_pre_tool_hook(
         claim,
         expected_task_version,
         dependency_context,
+        staging_output,
         cwd,
         origin,
         state,
@@ -488,12 +492,32 @@ pub(super) fn build_pre_tool_hook(
                 && !is_read_only
                 && !flowy_agent_core::is_host_orchestration_tool(tool_name)
             {
+                let isolated_staging =
+                    staging_output.as_ref().is_some_and(|output| {
+                        if tool_name == "publish_file" {
+                            return true;
+                        }
+                        if !matches!(
+                            tool_name,
+                            "write_file" | "edit_file" | "create_deck"
+                        ) {
+                            return false;
+                        }
+                        args.get("path")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|raw| {
+                                let path = cwd.join(raw);
+                                path.to_str()
+                                    .is_some_and(|raw| confined_to(output, raw))
+                            })
+                    });
                 record_dispatched_mutating_effect(
                     &state,
                     claim.as_ref(),
                     call_id,
                     tool_name,
                     args,
+                    isolated_staging,
                 )
             } else {
                 decision

@@ -39,7 +39,7 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
         },
     ]);
     feed.update(cx, |feed, cx| {
-        feed.sync_history(Some("source".into()), ChatHistory { rows, status: TurnStatus::Completed, streaming: None }, cx);
+        feed.sync_history(Some("source".into()), ChatHistory { pending_user_rows: 0, rows, status: TurnStatus::Completed, streaming: None }, cx);
         assert!(feed.focus_artifact("report-id", cx));
         let projected = feed.list.logical_scroll_top().item_ix;
         assert!(matches!(&feed.lines[projected], ChatLine::Artifact { artifact_id } if artifact_id == "report-id"));
@@ -106,6 +106,7 @@ fn folding_a_read_detail_returns_to_its_turn_control(cx: &mut TestAppContext) {
         feed.sync_history(
             Some("fold".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows,
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -394,6 +395,7 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
         feed.sync_history(
             Some("stream-md".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: initial_rows,
                 streaming: Some(tail_ix),
                 status: TurnStatus::Running,
@@ -434,6 +436,7 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
             feed.sync_history(
                 Some("stream-md".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: finished_rows,
                     streaming: None,
                     status: TurnStatus::Idle,
@@ -670,6 +673,7 @@ fn trailing_stopped_row_suppressed_only_when_handoff_manifest_present(
 ) {
     let i18n = I18n::embedded("Flowy");
     let stopped_history = || ChatHistory {
+        pending_user_rows: 0,
         rows: vec![
             ChatLine::User {
                 text: "stop me".into(),
@@ -936,6 +940,7 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
             feed.sync_history(
                 Some("dot-bubbles".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: mid_turn_rows.clone(),
                     streaming: None,
                     status: TurnStatus::Running,
@@ -972,6 +977,7 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
             feed.sync_history(
                 Some("dot-bubbles".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: completed_rows.clone(),
                     streaming: None,
                     status: TurnStatus::Completed,
@@ -1036,6 +1042,7 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
         feed.sync_history(
             Some("quote".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: vec![
                     ChatLine::User {
                         text:
@@ -1146,6 +1153,7 @@ fn dot_bubbles_bound_wide_content_inside_narrow_viewport(
         feed.sync_history(
             Some("narrow".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: vec![
                     ChatLine::User {
                         text: format!(
@@ -1416,6 +1424,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
 ) {
     let i18n = I18n::embedded("Flowy");
     let s1_history = ChatHistory {
+        pending_user_rows: 0,
         rows: vec![
             ChatLine::User {
                 text: "Turn 1".into(),
@@ -1453,6 +1462,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
         status: TurnStatus::Completed,
     };
     let s2_history = ChatHistory {
+        pending_user_rows: 0,
         rows: vec![
             ChatLine::User {
                 text: "Clean session".into(),
@@ -1603,6 +1613,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         feed.sync_history(
             Some("s-stream".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: rows.clone(),
                 streaming: Some(3),
                 status: TurnStatus::Running,
@@ -1621,6 +1632,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         feed.sync_history(
             Some("s-stream".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: rows.clone(),
                 streaming: Some(3),
                 status: TurnStatus::Running,
@@ -1650,6 +1662,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         feed.sync_history(
             Some("s-stream".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: rows.clone(),
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -1763,6 +1776,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
             feed.sync_history(
                 Some("stage5-mono".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: frame1.clone(),
                     streaming: None,
                     status: TurnStatus::Running,
@@ -1793,6 +1807,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
             feed.sync_history(
                 Some("stage5-mono".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: frame2.clone(),
                     streaming: Some(4),
                     status: TurnStatus::Running,
@@ -1819,6 +1834,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
             feed.sync_history(
                 Some("stage5-mono".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: frame3,
                     streaming: None,
                     status: TurnStatus::Completed,

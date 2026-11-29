@@ -1341,6 +1341,7 @@ fn stage3_multi_action_replay_evidence_survives_compaction() {
                         tool_name: "write_file".into(),
                         target_summary: target.into(),
                         args_hash: target.into(),
+                        isolated_staging: false,
                         outcome: EffectOutcome::Unknown,
                     },
                     1_002,

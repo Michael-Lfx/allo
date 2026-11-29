@@ -43,6 +43,7 @@ impl Projection {
             lines,
             streaming,
             latest_completed,
+            0,
             expanded,
             false,
         )
@@ -57,12 +58,14 @@ impl Projection {
         lines: &[ChatLine],
         streaming: Option<usize>,
         latest_completed: bool,
+        pending_user_rows: usize,
         expanded: Option<&HashSet<usize>>,
     ) -> Self {
         Self::build_with_mode(
             lines,
             streaming,
             latest_completed,
+            pending_user_rows,
             expanded,
             true,
         )
@@ -72,6 +75,7 @@ impl Projection {
         lines: &[ChatLine],
         streaming: Option<usize>,
         latest_completed: bool,
+        pending_user_rows: usize,
         expanded: Option<&HashSet<usize>>,
         live_collapse: bool,
     ) -> Self {
@@ -84,12 +88,13 @@ impl Projection {
             })
             .collect();
         starts.push(lines.len());
+        let active_turn_end = lines.len().saturating_sub(pending_user_rows);
         for source in 0..starts[0] {
             result.push(source, streaming);
         }
         for turn in starts.windows(2) {
             let (start, end) = (turn[0], turn[1]);
-            let is_latest_turn = end == lines.len();
+            let is_active_turn = end == active_turn_end && !latest_completed;
             let last_turn_row = lines[start..end].iter().rfind(|line| {
                 !matches!(
                     line,
@@ -98,7 +103,7 @@ impl Projection {
                         | ChatLine::Verification { .. }
                 )
             });
-            let turn_settled = !is_latest_turn || latest_completed;
+            let turn_settled = !is_active_turn;
             let complete = turn_settled
                 && matches!(last_turn_row, Some(ChatLine::Assistant { .. }));
             let should_fold = live_collapse || complete;
@@ -147,7 +152,7 @@ impl Projection {
             let meta = summarize_turn_process(
                 lines,
                 start + 1..end,
-                is_latest_turn && !latest_completed,
+                is_active_turn,
                 live_collapse,
                 opening_ack,
                 final_reply,
@@ -459,7 +464,7 @@ mod tests {
                 is_error: true,
             },
         ];
-        let live = Projection::build_live(&lines, None, false, None);
+        let live = Projection::build_live(&lines, None, false, 0, None);
         // Only User (0), single fold anchor (1), and error row (5) are shown!
         assert_eq!(live.source_rows, [0, 1, 5]);
         assert!(!live.folds[&1].expanded);
@@ -496,12 +501,12 @@ mod tests {
         ];
         // Turn is still running (`latest_completed == false`), even though an
         // intermediate Assistant line flushed between tool steps.
-        let live = Projection::build_live(&lines, None, false, None);
+        let live = Projection::build_live(&lines, None, false, 0, None);
         let meta = &live.fold_meta[&1];
         assert!(meta.live);
         assert_eq!(meta.active_step, None);
         // Once the turn settles (`latest_completed == true`), fold settles too.
-        let settled = Projection::build_live(&lines, None, true, None);
+        let settled = Projection::build_live(&lines, None, true, 0, None);
         assert!(!settled.fold_meta[&1].live);
     }
 
@@ -551,7 +556,7 @@ mod tests {
         ];
 
         // Collapsed view: User(0) -> OpeningAck(2) -> FoldPill(3) -> FinalReply(9).
-        let collapsed = Projection::build_live(&lines, Some(9), true, None);
+        let collapsed = Projection::build_live(&lines, Some(9), true, 0, None);
         assert_eq!(collapsed.source_rows, [0, 2, 3, 9]);
         assert_eq!(collapsed.streaming, Some(3));
         assert_eq!(collapsed.folds[&2].key, 3);
@@ -569,6 +574,7 @@ mod tests {
             &lines,
             Some(9),
             true,
+            0,
             Some(&HashSet::from([3])),
         );
         assert!(expanded.folds[&2].expanded);
@@ -618,6 +624,7 @@ mod tests {
             &lines,
             None,
             true,
+            0,
             Some(&HashSet::from([2])),
         );
         assert_eq!(expanded.source_rows, [0, 1, 2, 3, 4, 5, 6, 7]);
@@ -649,12 +656,50 @@ mod tests {
                 is_error: false,
             },
         ];
-        let folded = Projection::build_live(&lines, None, true, None);
+        let folded = Projection::build_live(&lines, None, true, 0, None);
         assert_eq!(folded.source_rows, [0, 1, 2]);
         assert_eq!(folded.hidden[&3], 2);
         assert_eq!(folded.fold_meta[&2].step_count, 1);
         assert_eq!(folded.ack_rows, HashSet::from([1]));
         assert!(folded.process_rows.is_empty());
+    }
+
+    #[test]
+    fn pending_followup_does_not_settle_the_active_public_reply() {
+        let mut lines = vec![
+            ChatLine::User { text: "A".into() },
+            ChatLine::Assistant {
+                text: "I will check A.".into(),
+            },
+            ChatLine::ToolCall {
+                name: "query_work_status".into(),
+                target: "A".into(),
+                call_id: "c1".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "first step".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "temporary output".into(),
+            },
+        ];
+        let before = Projection::build_live(&lines, Some(4), false, 0, None);
+        assert!(!before.source_rows.contains(&4));
+        lines.extend([
+            ChatLine::User { text: "B".into() },
+            ChatLine::User { text: "C".into() },
+        ]);
+        // Check both while a delta is streaming and between tool/text events.
+        for streaming in [Some(4), None] {
+            let queued =
+                Projection::build_live(&lines, streaming, false, 2, None);
+            assert!(!queued.source_rows.contains(&4));
+            assert!(queued.source_rows.ends_with(&[5, 6]));
+        }
+        let settled = Projection::build_live(&lines, None, true, 2, None);
+        assert!(settled.source_rows.contains(&4));
     }
 
     #[test]
@@ -670,7 +715,7 @@ mod tests {
                 text: "好的，我来为你查一下深圳天气。".into(),
             },
         ];
-        let f0 = Projection::build_live(&frame0, Some(1), false, None);
+        let f0 = Projection::build_live(&frame0, Some(1), false, 0, None);
         assert_eq!(f0.source_rows, [0, 1]);
 
         let frame1 = [
@@ -683,7 +728,7 @@ mod tests {
                 running: true,
             },
         ];
-        let f1 = Projection::build_live(&frame1, None, false, None);
+        let f1 = Projection::build_live(&frame1, None, false, 0, None);
         assert_eq!(f1.source_rows, [0, 1, 2]);
         assert_eq!(f1.ack_rows, HashSet::from([1]));
 
@@ -704,7 +749,7 @@ mod tests {
                 text: "临时过程文字：正在整理数据源，马上就好".into(),
             },
         ];
-        let f2 = Projection::build_live(&frame2, Some(4), false, None);
+        let f2 = Projection::build_live(&frame2, Some(4), false, 0, None);
         // Opening ack stays visible, temporary post-tool prose stays folded
         // into the live fold pill rather than flashing in public chat.
         assert_eq!(
@@ -728,7 +773,7 @@ mod tests {
                 running: true,
             },
         ];
-        let f3 = Projection::build_live(&frame3, None, false, None);
+        let f3 = Projection::build_live(&frame3, None, false, 0, None);
         // Public rows remain strictly monotonic across Frame 1 -> Frame 2 -> Frame 3.
         assert_eq!(f3.source_rows, [0, 1, 2]);
         assert_eq!(f3.ack_rows, HashSet::from([1]));
@@ -753,7 +798,7 @@ mod tests {
                 text: "深圳今天多云转晴，22°C–27°C。".into(),
             },
         ];
-        let f4 = Projection::build_live(&frame4, None, true, None);
+        let f4 = Projection::build_live(&frame4, None, true, 0, None);
         assert_eq!(f4.source_rows, [0, 1, 2, 7]);
         assert_eq!(f4.ack_rows, HashSet::from([1]));
         assert!(!f4.process_rows.contains(&7));

@@ -49,12 +49,25 @@ pub struct DeliveryCommit {
     pub origin: SessionOrigin,
     #[serde(default)]
     pub origin_title_snapshot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<DeliveryDependency>,
+}
+
+/// Predecessor version selected for the attempt that prepared this group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryDependency {
+    pub spec: WorkDependencySpec,
+    pub version: u32,
 }
 
 /// Host callback that makes a prepared delivery group visible in its
 /// independent artifact store. Implementations must be idempotent.
 #[async_trait::async_trait]
 pub trait DeliveryCommitter: Send + Sync {
+    fn dependency(&self) -> Option<DeliveryDependency> {
+        None
+    }
+
     async fn commit(&self, commit: &DeliveryCommit) -> Result<(), String>;
 }
 

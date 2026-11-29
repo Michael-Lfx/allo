@@ -504,6 +504,7 @@ impl Harness {
             }
         }
         let mut run_config = engine_config(&config, &cwd, &state.root);
+        let mut dependency_staging_output = None;
         let mut staged_intents_for_turn: Option<
             crate::publish_tool::StagedIntentLog,
         > = None;
@@ -608,6 +609,9 @@ impl Harness {
                 let submission_id = format!("submission-{submission:032x}");
                 let output_root =
                     session_workspace.root.join("outputs").join(&submission_id);
+                if effective_dep_ctx.is_some() {
+                    dependency_staging_output = Some(output_root.clone());
+                }
                 std::fs::create_dir_all(&output_root).map_err(|error| {
                     log_storage_io_error(
                         "create turn output directory",
@@ -682,15 +686,13 @@ impl Harness {
                     ),
                 );
                 let committer: Arc<dyn flowy_agent_core::DeliveryCommitter> =
-                    if effective_dep_ctx.is_some() {
+                    if let Some(dep_ctx) = &effective_dep_ctx {
                         Arc::new(
                             super::work::DependencyValidatingCommitter::new(
                                 store,
                                 Arc::clone(&engine),
                                 Arc::clone(state),
-                                id.clone(),
-                                submission_id.clone(),
-                                effective_dep_ctx.clone(),
+                                dep_ctx,
                             ),
                         )
                     } else {
@@ -819,6 +821,7 @@ impl Harness {
                     }),
                     expected_task_version: pinned_task_version,
                     dependency_context: effective_dep_ctx.clone(),
+                    staging_output: dependency_staging_output,
                     cwd: cwd.clone(),
                     origin: core_session.origin.clone(),
                     state: Arc::clone(state),
@@ -1080,6 +1083,13 @@ impl Harness {
                 && dep_ctx_for_post.as_ref().is_some_and(|dep_ctx| {
                     dep_ctx.spec.mode
                         == flowy_agent_core::DependencyMode::CurrentValid
+                        // A committed delivery remains historical evidence if
+                        // its predecessor changes after publication.
+                        && expected_sub.as_deref().is_none_or(|sub| {
+                            state.artifact_store.get().is_none_or(|store| {
+                                matches!(store.has_delivery_marker(&id, sub), Ok(false))
+                            })
+                        })
                         && !matches!(
                             super::work::evaluate_predecessor(
                                 &engine,

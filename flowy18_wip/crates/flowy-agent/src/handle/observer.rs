@@ -1164,10 +1164,22 @@ pub(super) fn confirm_commit_audit(
 }
 
 pub(super) fn sync_artifact_title(state: &UiState, engine: &Engine, id: &str) {
-    if let Some(store) = state.artifact_store.get() {
-        let commits = engine
-            .session(id)
-            .map_or_default(|record| record.delivery_commits);
+    if let Some(store) = state.artifact_store.get()
+        && let Some(record) = engine.session(id)
+    {
+        let commits: Vec<_> = record
+            .delivery_commits
+            .into_iter()
+            .filter(|commit| {
+                (record.dependency.is_none() && commit.dependency.is_none())
+                    || store
+                        .has_delivery_marker(
+                            &commit.session_id,
+                            &commit.submission_id,
+                        )
+                        .unwrap_or(false)
+            })
+            .collect();
         if let Err(error) = store.recover_commits(&commits) {
             log_storage_io_error(
                 "update artifact source title",

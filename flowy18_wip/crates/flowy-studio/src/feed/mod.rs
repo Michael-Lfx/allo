@@ -355,6 +355,7 @@ impl ChatFeed {
             &self.history.rows,
             self.history.streaming,
             !self.history.status.is_busy(),
+            self.history.pending_user_rows,
             self.expanded_turns.get(name),
         );
         // When a detailed StopHandoffManifest card already surfaces "已停止"
