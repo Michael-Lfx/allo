@@ -23,9 +23,10 @@ const ROW_CLASS =
 
 /** 检测感知横幅（u7，grill 裁决 Q3 第一步）：学习首页的跨课程检测聚合——
  * 每行课程名 + N/K 读数 + due 标记。点行 = 直开该课程检测会话（u10 R2：
- * index.tsx 置 quizSessionCourseId + 跳课程页，QuizSession 经既有
- * renderQuizSession 在工作区上立即挂载；409 竞态由 QuizSession 既有
- * onConflict 通道兜，本组件零新逻辑）。
+ * index.tsx 记下「到站意图」+ 跳课程页，路由到站后意图落成 quizSessionCourseId，
+ * QuizSession 经既有 renderQuizSession 在工作区上挂载；详情加载失败或提前
+ * 离开时意图由 index.tsx 对账清位（sf1 R-c），不会在别的课程页上对旧课程
+ * 自动开测；409 竞态由 QuizSession 既有 onConflict 通道兜，本组件零新逻辑）。
  *
  * 渲染策略与 ReviewBanner **刻意不同**：复习每天天然有货（队列空也保留
  * 常驻入口），检测是稀事件——有 due 课程才渲染，无 due 整块缺席（不渲染
