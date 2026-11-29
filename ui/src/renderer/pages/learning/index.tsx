@@ -129,6 +129,11 @@ const LearningPage: React.FC = () => {
     setQuizSessionCourseId((intent) => (intent !== null && intent !== (id ?? null) ? null : intent));
   }, [id, quizSessionCourseId]);
   const [quizProgressToken, setQuizProgressToken] = useState(0);
+  // 任务门重同步令牌（sf4 R-a）：课时生成吃到 409 后 bump，学习图工作区据此
+  // 重算注册表在途面——与 quizProgressToken 同款「写点显式 bump」接线（任务门
+  // 的读数归工作区持有，页面只递信号）。
+  const [taskGateResyncToken, setTaskGateResyncToken] = useState(0);
+  const bumpTaskGateResync = useCallback(() => setTaskGateResyncToken((token) => token + 1), []);
   // 学习页统一的 AI 模型偏好：反思题评分、课程生成、任务重试均使用该选择
   const learningModel = useLearningAutogenModel();
   // 内容宽度偏好：三个渲染面（列表 / 大纲工作区 / 学习图）共用同一个键
@@ -280,6 +285,7 @@ const LearningPage: React.FC = () => {
     load,
     t,
     setBusyId,
+    onGenerationConflict: bumpTaskGateResync,
   });
   const reviewSession = useReviewSession({
     load,
@@ -575,6 +581,7 @@ const LearningPage: React.FC = () => {
               busyId={busyId}
               attemptResults={courseLearning.attemptResults}
               quizProgressToken={quizProgressToken}
+              taskGateResyncToken={taskGateResyncToken}
               onBack={() => navigate('/learn')}
               onProgress={courseLearning.updateProgress}
               onAttempt={courseLearning.submitAttempt}
