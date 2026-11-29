@@ -35,7 +35,7 @@ import {
   stepActivities,
   stepLocked,
 } from '../model';
-import { PHASE } from '../phaseMeta';
+import { PHASE, TERMINAL_PHASES } from '../phaseMeta';
 import type {
   Activity,
   AttemptRecord,
@@ -858,7 +858,7 @@ export function LessonBlock({
         setGenStartedAt(Date.now());
         setGenElapsed(formatGrowthElapsed(0));
         setProgressEvent(event);
-      } else if (event.phase === PHASE.completed || event.phase === PHASE.failed) {
+      } else if (TERMINAL_PHASES.has(event.phase)) {
         setProgressEvent(null);
         setGenStartedAt(null);
         setGenElapsed(null);
