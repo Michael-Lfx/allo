@@ -76,3 +76,21 @@ part_of: map.md
   与「先落账后桥」目前没有任何测试；本票补。
 - 须保持绿的既有用例：`tests.rs:10765/10820/10905/11054/11108/2035/2181/
   5086/5244/12204/11883/12019`；d1 账本保留 `:4172/:4307` 等。
+
+## 施工前探针与环境订正（2026-11-30）
+
+- **「待核」已确证——会等**：sqlx 在单连接测试池里，事务持有的连接不放回，
+  事务内 `fetch_optional(&self.pool)` 再 acquire 会等满默认 `acquire_timeout`
+  30s 后 `PoolTimedOut`；全仓零处覆盖 `acquire_timeout`、`nomifun-learning`
+  零处 `start_paused`。该错误被 `checkin.rs:59-66` 的 `let Ok(row) = … else`
+  吞掉、回默认时区——所以测试仍是绿的，只是慢。
+- **同类第二处（票面原未列）**：`service/lesson.rs:2418`——同一形态，本票
+  一并修。
+- **本票的探针 = 计时**（先红后绿，不是新单测）：
+  `cargo test -p nomifun-learning xp_node_settlement_is_priced_by_est_and_idempotent -- --nocapture`
+  两次完成课时，**修前应 `finished in ≈60s`**，修后应 <1s。把两个读数记进
+  Resolution。这是本票被提到后端链首位的原因：修掉后每个「完成课时」的
+  测试用例少等 30s，对后续所有后端票的验证有乘数效应。
+- **worktree 构建纪律**（见 `allo-sf-notes/build-environment.md`）：每条
+  cargo 命令内联 `CARGO_BUILD_BUILD_DIR='C:/Users/test/Desktop/work/allo/build.noindex'`
+  （`CARGO_BUILD_DIR` 无效；`config.local.toml` 覆写 `build-dir` 也无效）。
