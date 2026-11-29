@@ -9436,3 +9436,12 @@ fn sanitize_user_facing_text_preserves_fence_newlines() {
     assert!(!sanitized.contains("w-1795768112373002"));
     assert!(!sanitized.contains("Worker"));
 }
+
+#[test]
+fn sanitize_user_facing_text_removes_target_scope_diagnostics_from_prose() {
+    let raw = "请确认修改范围（`notice.target_scope_too_broad`）。\nTARGET_SCOPE_TOO_BROAD: This requires editing two files.";
+    assert_eq!(
+        super::work_events::sanitize_user_facing_text(raw),
+        "请确认修改范围。\nThis requires editing two files."
+    );
+}

@@ -740,7 +740,7 @@ impl Harness {
                     ),
                 );
                 run_config.system = format!(
-                    "{}\n\n[ConfirmedSingleFileTarget]\nStrictly locked workspace target: `{}` inside `{}`. Only read/edit tools (`read_file`, `glob`, `grep`, `edit_file`, `write_file`) targeting `{}` are permitted; shell commands and edits to any sibling or other files are blocked by the host. If the request requires shell execution or editing additional files, stop immediately without modifying anything else and state `notice.target_scope_too_broad`.",
+                    "{}\n\n[ConfirmedSingleFileTarget]\nStrictly locked workspace target: `{}` inside `{}`. Only read/edit tools (`read_file`, `glob`, `grep`, `edit_file`, `write_file`) targeting `{}` are permitted; shell commands and edits to any sibling or other files are blocked by the host. If the request requires shell execution or editing additional files, stop immediately without modifying anything else. Tell the user in their language why a broader scope is needed and ask them to confirm it. Keep internal error codes and localization keys out of the reply.",
                     run_config.system,
                     target_lock.rel_path,
                     target_lock.workspace_root.display(),

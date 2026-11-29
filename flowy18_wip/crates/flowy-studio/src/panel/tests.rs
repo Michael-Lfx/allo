@@ -321,10 +321,10 @@ fn a_queued_receipt_names_the_session_it_belongs_to(cx: &mut TestAppContext) {
         // A receipt from another session is labelled by that session, not
         // by whichever one happens to be active now.
         let mut foreign = receipt;
-        foreign.session_hint = Some("elsewhere".to_owned());
+        foreign.session_hint = Some("ss-other".to_owned());
         let owner = panel.receipt_owner(&foreign);
-        assert_ne!(owner, panel.t("chat.pending_here"));
-        assert_ne!(owner, panel.t("chat.pending_unassigned"));
+        assert_eq!(owner, panel.t("chat.bg_tasks_other_chats"));
+        assert!(!owner.contains("ss-other"));
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);

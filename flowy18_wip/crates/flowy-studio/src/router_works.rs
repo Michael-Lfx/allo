@@ -201,7 +201,7 @@ impl StudioPanel {
                 continue;
             }
             let parent_title = if s.title.trim().is_empty() {
-                crate::ports::short_id(&s.id)
+                self.t("chat.bg_tasks_other_chats")
             } else {
                 crate::ports::redact_trace_text(&s.title)
             };
@@ -256,7 +256,7 @@ impl StudioPanel {
                         .session_preview(sid)
                         .map(|t| crate::ports::redact_trace_text(&t))
                 })
-                .unwrap_or_else(|| crate::ports::short_id(sid));
+                .unwrap_or_else(|| self.t("chat.bg_tasks_other_chats"));
             legacy_running_ids.insert(sid.clone());
             legacy_running_sessions.push((sid.clone(), title));
         }
@@ -415,11 +415,18 @@ impl StudioPanel {
             .max()
             .unwrap_or(updated_at);
         let safe_title = if title.trim().is_empty() {
+            let fallback_key = if self.agent.active_session_id().as_deref()
+                == Some(router_id)
+            {
+                "chat.bg_tasks_this_chat"
+            } else {
+                "chat.bg_tasks_other_chats"
+            };
             self.agent
                 .session_preview(router_id)
                 .map(|p| crate::ports::redact_trace_text(&p))
                 .filter(|p| !p.trim().is_empty())
-                .unwrap_or_else(|| crate::ports::short_id(router_id))
+                .unwrap_or_else(|| self.t(fallback_key))
         } else {
             title
         };
