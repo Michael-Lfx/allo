@@ -107,6 +107,9 @@ pub use learning_graph::{
 /// T1 档案重放缝（smoke review-replay --replay-archive 臂）：录制评审 user 原样
 /// 重发、只读模型原始结论的薄函数与其读数。
 pub use learning_graph::{ReplayRawReply, ReplayRawReview, replay_review_with_raw_user};
+/// sf24 通用探针回放缝（smoke prompt-replay）：教练 / 评审两通道、system 可
+/// 覆盖、只调一次、回包原文返回——不解析、不过门、不重试。
+pub use learning_graph::{RawCallChannel, replay_raw_call};
 /// sf24 探针的装配单源（R-b）：重裁 user 全文与教练面概念缺口块——探针与
 /// 实验侧离线装配合成输入时与生产模板同源，不另抄一份。
 pub use learning_graph::{concept_gap_block, redraft_user};
