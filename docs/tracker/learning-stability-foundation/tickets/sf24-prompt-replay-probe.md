@@ -2,8 +2,8 @@
 id: sf24
 title: 探针工具 `learning-smoke prompt-replay`——模型可见改动在实现前测候选文本
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -82,3 +82,52 @@ sf14 收票时要用的 A/B 仪器。
 ## 回退条件
 
 - 无（纯仪器；不进生产路径）。
+
+## Resolution
+
+**结论速览**：R-a ~ R-d 落地（集成分支合并提交 `f2c72c91c`；票分支
+`6d4b6d4e4` → `b50112dbd` → `a5a4bcbb9` → `641740945` → `7bb357a73`）。相对
+基线只改 4 个文件（`nomifun-app/src/cli.rs`、`commands/learning_smoke.rs`、
+`nomifun-learning/src/learning_graph/mod.rs`、`lib.rs`）；提示词文本、机械门、
+生产开关缺省零改动。红→绿 22 条（learning 8 + app 14）。learning 全量
+**1165 / 0**（基线 1157 + 8）；app `--lib`：`prompt_replay` 14 / 0、`cli::`
+20 / 0、`learning_smoke::` 36 / 0。探针二进制已冻结：
+`C:\Users\test\Desktop\work\sf-probe\bin\nomicore-sf24.exe`（sha256 前 16 位
+`3a81f75a9c9c7fd7`，2026-11-30 03:15，默认 features）。
+
+**真模型验证未做**（提供方令牌过期，401）——票面 Acceptance 的真模型一项待
+凭据恢复后补：`json --calls 1` 自检 → `prompt-replay --channel review --rows
+<一条> --runs 1` 应出 1 行 `ok=true`。
+
+- **R-b 两处提取逐字节相等**：`coach_redraft_user_text_stays_pinned_byte_for_byte`
+  在提取前落下（3445 字节 / `953ee0fe…`；2845 字节 / `d970aa06…`），提取后
+  原样绿；`coach_redraft_sends_exactly_what_redraft_user_renders` 与
+  `coach_render_carries_exactly_what_concept_gap_block_renders` 钉住调用点。
+- **用法**：`prompt-replay --replay-archive F --rows N[,N] [--channel coach|review]
+  [--system-file F | --insert-file F --insert-before 锚 | --problems-file F]
+  [--runs 5] --db <快照> --provider <id> --model <名>`。每采样一行
+  `[prompt-replay] arm=… archive_row=N run i/N: ok= elapsed_ms= in= out=
+  reasoning= model=`；全灭才 EXIT 2；回包原文落观测档案。
+
+**偏离票面（均可复议）**：
+
+- `--rows` 设为必填（没有行号的回放没有意义）。
+- `--problems-file` 的替换范围**含段头**（「【打回问题，逐条修复】」到
+  「【修订纪律】」整段）——对照臂的文件须自带段头行。
+- 未给 `--model` 时，读数行回印按 completer 同一解析得到的缺省模型名。
+- 新增 `RawCallChannel::system_switch_envs()`（首行回印「相关开关」的清单）——
+  **sf14 加 `NOMI_LEARNING_NO_REFERENCE_SWAP` 时须同步此清单**，否则读数首行
+  漏印该开关。
+
+**未做**：R-e（离线分类器）、R-f（`review-replay` 首行加印新开关）——按票面
+「可后补」。sf14 收票时需要 R-e / R-f。
+
+**票外发现（未动）**：
+
+- `cargo test -p nomifun-app` **全目标在本机 worktree 编不过**：集成测试
+  `local_mode` 报 `sherpa_onnx_sys` 缺 rlib 格式，另见一次性 rustc ICE。本票
+  闸门因此用 `--lib`。未在基线提交上复现验证——是既有环境问题还是 worktree /
+  共享产物槽的问题，待查。**不要再尝试编全目标**：每次约 +10G 磁盘（本票把
+  C: 从 50G 吃到 40G）。
+- 覆盖文件逐字节使用、不剥 BOM；sf16 用 `--insert-file` 时块前后换行需与
+  生产渲染对齐。
