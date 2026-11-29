@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Button, Empty, Input, Modal, Spin, Tabs, Tag, Typography } from '@arco-design/web-react';
+import { Button, Empty, Input, Modal, Result, Spin, Tabs, Tag, Typography } from '@arco-design/web-react';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import { useConfig } from '@/renderer/hooks/config/useConfig';
 import { learningApi } from './api';
@@ -63,6 +63,15 @@ const LearningPage: React.FC = () => {
   const [listTab, setListTab] = useState('courses');
   const [detail, setDetail] = useState<CourseDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  // 首载失败错误态（sf2）：`load()` 失败且从未成功时置位，scope 记失败时的
+  // 路由目标（null = 列表，否则课程 id）——错误卡只挂在它那一次失败的路由
+  // 上，换路由后不拿旧失败顶新页面。message 是 errorMessage 单源映射句
+  // （后端原文不上 UI）。成功即清。
+  const [loadError, setLoadError] = useState<{ scope: string | null; message: string } | null>(null);
+  // 课程列表片「从未成功」标记（sf2 R8 裁决）：「本次失败 ∧ 从未成功」才出
+  // 错误卡；成功过（哪怕结果为空）之后的重取失败保留旧值、只 toast——
+  // 「成功且为空」不会被翻成错误态。
+  const coursesLoadedRef = useRef(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [importVisible, setImportVisible] = useState(false);
   const [packJson, setPackJson] = useState(EMPTY_PACK);
@@ -123,6 +132,8 @@ const LearningPage: React.FC = () => {
         learningApi.listTags(),
       ]);
       if (!wins()) return;
+      coursesLoadedRef.current = true;
+      setLoadError(null);
       setCourses(nextCourses);
       setReviews(nextReviews);
       setDetail(nextDetail);
@@ -141,10 +152,18 @@ const LearningPage: React.FC = () => {
       if (nextTagFilter.length !== reviewTagFilter.length) {
         setReviewTagFilter(nextTagFilter);
       }
-    } catch (loadError) {
-      // o1/o6：加载失败走非阻塞 toast（errorMessage 单源映射句），不再以
-      // 常驻 Alert 占学习页顶区——原始报文不进人面。
-      if (wins()) Message.error(errorMessage(t, loadError));
+    } catch (failure) {
+      // o1/o6：加载失败走非阻塞 toast（errorMessage 单源映射句），原始报文
+      // 不进人面。
+      if (wins()) {
+        // sf2 R-a：列表从未取到过 = 没有任何东西可显示，toast 之后页面会
+        // 把空数组渲染成「还没有课程」（用户以为数据丢失）——改出整页错误卡。
+        if (id === undefined && !coursesLoadedRef.current) {
+          setLoadError({ scope: null, message: errorMessage(t, failure) });
+        } else {
+          Message.error(errorMessage(t, failure));
+        }
+      }
     } finally {
       if (wins()) {
         initialLoaded.current = true;
@@ -341,6 +360,27 @@ const LearningPage: React.FC = () => {
     return (
       <div className='flex h-full items-center justify-center'>
         <Spin />
+      </div>
+    );
+  }
+
+  // 首载失败错误态（sf2）：必须是 state 分支而非 throw——RouteErrorFallback
+  // 会把原始 error.message / stack 直出（违反 o1）。重试 = 再次 load()；
+  // initialLoaded 已置位，重试不会再进上面的全屏加载态（它卸载整棵子树）。
+  if (loadError !== null && loadError.scope === (id ?? null)) {
+    return (
+      <div className='app-page-shell w-full min-h-full box-border overflow-y-auto flex items-center justify-center'>
+        <Result
+          role='alert'
+          status='error'
+          title={t('learning.pageLoadFailed')}
+          subTitle={loadError.message}
+          extra={
+            <Button type='primary' onClick={() => void load()}>
+              {t('common.retry')}
+            </Button>
+          }
+        />
       </div>
     );
   }
