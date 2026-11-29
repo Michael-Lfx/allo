@@ -1178,7 +1178,7 @@ async fn before_tool_call_ask_suspends_cleanly_without_executing_tool() {
         },
     ));
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let hook: super::PreToolHook = Arc::new(|name, args| {
+    let hook: super::PreToolHook = Arc::new(|_call_id, name, args| {
         let canonical = super::canonical_tool_args_json(name, args);
         super::PreToolDecision::Ask {
             target_summary: name.to_owned(),
@@ -1349,7 +1349,7 @@ async fn cancelled_turn_takes_priority_over_pre_tool_approval() {
         },
     ));
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let hook: super::PreToolHook = Arc::new(move |name, args| {
+    let hook: super::PreToolHook = Arc::new(move |_call_id, name, args| {
         // Simulate cancel arriving right as before_tool_call runs.
         hook_signal.cancel();
         super::PreToolDecision::Ask {

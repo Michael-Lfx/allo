@@ -35,13 +35,17 @@ pub use config::LlmConfig;
 pub use flex::FlexProvider;
 pub use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, BranchHeartbeat, DeliveryCommit,
-    DisambiguationOption, FactEntry, FactStatus, ObjectVerifyState,
-    PendingCard, PendingRouterFollowup, PreToolDecision, ReceiptState,
-    RequiredDeliverable, SessionOrigin, SessionRole, SessionWorkspace,
-    StopHandoffManifest, SubmissionOutcome, TOOL_SEARCH_NAME, ToolCallArgs,
-    ToolDefinition, ToolExecutionResult, ToolExposure, ToolPolicyContext,
-    ToolProvider, ToolProviderContext, ToolRegistry, ToolRunContext,
-    ToolSource, TrackedObject, TrackedObjectKind, WorkAccessMode, WorkContract,
+    DisambiguationOption, DispatchOrigin, EffectOutcome, EffectVerification,
+    ExternalEffectVerifier, FactEntry, FactStatus, FailureClass, Lease,
+    MessageSource, ObjectVerifyState, PendingCard, PendingExternalEffect,
+    PendingRouterFollowup, PreToolDecision, QuestionResultRecord, ReceiptState,
+    RequiredDeliverable, RetryBlockNote, RetrySafetyDecision,
+    ScopedFileEditLock, SessionOrigin, SessionRole, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    TOOL_SEARCH_NAME, ToolCallArgs, ToolDefinition, ToolExecutionResult,
+    ToolExposure, ToolPolicyContext, ToolProvider, ToolProviderContext,
+    ToolRegistry, ToolRunContext, ToolSource, TrackedObject, TrackedObjectKind,
+    WorkAccessMode, WorkContract, WorkspaceTargetCandidate,
     tools::{
         SHELL_CONFIRM_REQUIRED, SandboxAvailability, SandboxBackend,
         SandboxPolicy, ShellPolicyDecision, detect_sandbox_availability,
@@ -54,7 +58,8 @@ pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace, CancelOutcome,
     CardAction, CardActionOutcome, CardSelection, ChildWorkSummary,
     DispatchWorkResult, RoutedPendingCard, SessionSearchHit, SessionSummary,
-    StopWorkResult, TaskTarget, WorkStatus,
+    StopTarget, StopWorkResult, TaskTarget, WorkStatus,
+    sanitize_user_facing_text,
 };
 pub use model::{Model, Plan};
 pub use model_directory::{

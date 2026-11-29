@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use flowy_agent::{FileEntry, ReceiptState};
+use flowy_agent::{FileEntry, ReceiptState, TurnStatus};
 use flowy_ui as theme;
 use gpui::{
     AnimationExt, AnyElement, Context, FontWeight, IntoElement, SharedString,
@@ -109,7 +109,18 @@ pub fn short_parent_path(path: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectedWork {
     Session { id: String, title: String },
-    Receipt(flowy_agent::AcceptedMessage),
+    Receipt(Box<flowy_agent::AcceptedMessage>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct InspectorBadgeInput<'a> {
+    pub is_running: bool,
+    pub has_pending_cards: bool,
+    pub needs_attention: bool,
+    pub receipt_state: Option<ReceiptState>,
+    pub turn_status: &'a TurnStatus,
+    pub has_verified_pass: bool,
+    pub has_deliverables: bool,
 }
 
 impl StudioPanel {
@@ -251,6 +262,7 @@ impl StudioPanel {
                                     self.render_child_work_row(
                                         ("drawer-child-work", ix as u64),
                                         work,
+                                        None,
                                         None,
                                         cx,
                                     ),
@@ -521,6 +533,49 @@ impl StudioPanel {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn session_badge_spec_key(
+        is_running: bool,
+        has_pending_cards: bool,
+        needs_attention: bool,
+    ) -> (&'static str, &'static str) {
+        if is_running {
+            ("running", "chat.bg_task_running")
+        } else if has_pending_cards {
+            ("awaiting_approval", "board.state_needs_approval")
+        } else if needs_attention {
+            ("error", "chat.status_error")
+        } else {
+            ("completed", "chat.status_completed")
+        }
+    }
+
+    pub const fn session_inspector_badge_spec_key(
+        input: InspectorBadgeInput<'_>,
+    ) -> (&'static str, &'static str) {
+        if input.is_running {
+            ("running", "chat.bg_task_running")
+        } else if input.has_pending_cards {
+            ("awaiting_approval", "board.state_needs_approval")
+        } else if input.needs_attention {
+            ("error", "chat.status_error")
+        } else if matches!(input.receipt_state, Some(ReceiptState::Retrying)) {
+            ("retrying", "board.receipt_retrying")
+        } else if matches!(input.receipt_state, Some(ReceiptState::Queued)) {
+            ("queued", "chat.bg_work_queued")
+        } else if matches!(input.turn_status, TurnStatus::Stopped) {
+            ("stopped", "chat.status_stopped")
+        } else if input.has_verified_pass {
+            ("passed", "verify.card.passed")
+        } else if input.has_deliverables {
+            ("delivered", "chat.status_delivered")
+        } else if matches!(input.turn_status, TurnStatus::Completed) {
+            ("completed", "chat.status_completed")
+        } else {
+            ("idle", "chat.status_idle")
+        }
+    }
+
     fn inspect_session_view(
         &self,
         id: &str,
@@ -530,42 +585,97 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let is_running = self.agent.busy_session_ids().iter().any(|s| s == id);
+        let has_pending_cards = self.agent.session_has_pending_cards(id);
         let needs_attention = self.agent.session_needs_attention(id);
         let lines = self.agent.session_lines(id);
+        let turn_status = self.agent.session_status(id);
+        let work_status = self.agent.session_work_status(id);
+        let receipt_state = self
+            .visible_receipts
+            .iter()
+            .filter(|(receipt, _)| {
+                receipt.target_session_id.as_deref() == Some(id)
+                    || receipt.session_hint.as_deref() == Some(id)
+            })
+            .map(|(_, st)| *st)
+            .max_by_key(|st| match st {
+                ReceiptState::Dead => 5,
+                ReceiptState::Quarantined => 4,
+                ReceiptState::Retrying => 3,
+                ReceiptState::Running => 2,
+                ReceiptState::Queued => 1,
+                ReceiptState::Completed | ReceiptState::Cancelled => 0,
+            })
+            .or_else(|| work_status.as_ref().and_then(|s| s.receipt_state));
         let work_progress = self
             .board_snapshot
             .sessions
             .iter()
             .find(|group| group.session_id == id)
             .and_then(|group| group.session_contract.as_ref());
+        let (has_verified_pass, has_override_or_failure) =
+            crate::feed::session_verification_summary(&lines);
+        let has_deliverables = work_progress
+            .is_some_and(|p| p.delivered_count > 0)
+            || work_status
+                .as_ref()
+                .is_some_and(|w| !w.delivered_artifact_ids.is_empty());
         let open_id = id.to_owned();
+        let locate_id = id.to_owned();
         let stop_id = id.to_owned();
 
-        let status_badge = if is_running {
-            status_pill(
+        let (badge_kind, badge_key) =
+            Self::session_inspector_badge_spec_key(InspectorBadgeInput {
+                is_running,
+                has_pending_cards,
+                needs_attention: needs_attention || has_override_or_failure,
+                receipt_state,
+                turn_status: &turn_status,
+                has_verified_pass: has_verified_pass
+                    && !has_override_or_failure,
+                has_deliverables,
+            });
+        let status_badge = match badge_kind {
+            "running" => status_pill(
                 self.theme.status_active_bg(),
                 self.theme.status_active(),
-                self.t("chat.bg_task_running"),
+                self.t(badge_key),
                 Some(crate::motion::live_dot(
                     "inspector-running-dot",
                     self.theme.status_active(),
                     self.theme.motion_policy(),
                 )),
-            )
-        } else if needs_attention {
-            status_pill(
+            ),
+            "awaiting_approval" | "retrying" => status_pill(
                 self.theme.status_attention_bg(),
                 self.theme.status_attention(),
-                self.t("dock.attention_badge"),
+                self.t(badge_key),
                 None,
-            )
-        } else {
-            status_pill(
+            ),
+            "error" => status_pill(
+                self.theme.danger_bg(),
+                self.theme.danger(),
+                self.t(badge_key),
+                None,
+            ),
+            "passed" => status_pill(
                 self.theme.status_verified_bg(),
                 self.theme.status_verified(),
-                self.t("verify.card.passed"),
+                self.t(badge_key),
                 None,
-            )
+            ),
+            "delivered" => status_pill(
+                self.theme.status_active_bg(),
+                self.theme.status_active(),
+                self.t(badge_key),
+                None,
+            ),
+            _ => status_pill(
+                self.theme.soft(),
+                self.theme.muted(),
+                self.t(badge_key),
+                None,
+            ),
         };
 
         let steps_col =
@@ -612,13 +722,48 @@ impl StudioPanel {
                     .when_some(work_progress, |card, progress| {
                         card.child(self.contract_progress_checklist(progress))
                     })
-                    .when(show_open_session || is_running, |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(self.theme.space(8.))
-                                .when(show_open_session, |row| {
+                    .when(
+                        show_open_session || is_running || has_pending_cards,
+                        |card| {
+                            card.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(self.theme.space(8.))
+                                    .when(
+                                        has_pending_cards && !is_running,
+                                        |row| {
+                                            row.child(
+                                                theme::Button::new(
+                                                    "work-inspector-locate-card",
+                                                    self.t("drawer.locate_card"),
+                                                )
+                                                .variant(
+                                                    theme::ControlVariant::Primary,
+                                                )
+                                                .size(theme::ControlSize::Small)
+                                                .render(
+                                                    &self.theme,
+                                                    cx.listener(
+                                                        move |panel, _, _, cx| {
+                                                            let root_id = panel
+                                                                .agent
+                                                                .root_session_id(
+                                                                    &locate_id,
+                                                                );
+                                                            panel
+                                                                .focus_pending_card(
+                                                                    &root_id,
+                                                                    None,
+                                                                    cx,
+                                                                );
+                                                        },
+                                                    ),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                    .when(show_open_session, |row| {
                                     row.child(
                                         theme::Button::new(
                                             "work-inspector-open",
@@ -716,7 +861,20 @@ impl StudioPanel {
                 | ReceiptState::Quarantined
         );
         let is_dead = state == ReceiptState::Dead;
+        let can_retry_dead = is_dead
+            && !receipt.needs_verification
+            && receipt.failure_class
+                != Some(flowy_agent::FailureClass::Deterministic);
         let retrying = self.retrying_receipts.contains(receipt.id.as_str());
+        let (pill_bg, pill_fg, pill_text) = if receipt.needs_verification {
+            (
+                self.theme.status_attention_bg(),
+                self.theme.status_attention(),
+                self.t("chat.status_needs_verification"),
+            )
+        } else {
+            (self.theme.soft(), state_fg, state_label)
+        };
         div()
             .w_full()
             .p(self.theme.space(12.))
@@ -748,10 +906,7 @@ impl StudioPanel {
                                     .child(owner),
                             )
                             .child(status_pill(
-                                self.theme.soft(),
-                                state_fg,
-                                state_label,
-                                None,
+                                pill_bg, pill_fg, pill_text, None,
                             )),
                     )
                     .child(
@@ -797,7 +952,7 @@ impl StudioPanel {
                                     ),
                                 )
                             })
-                            .when(is_dead, |row| {
+                            .when(can_retry_dead, |row| {
                                 row.child(
                                     theme::Button::new(
                                         "receipt-inspector-retry",

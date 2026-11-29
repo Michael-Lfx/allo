@@ -1,11 +1,13 @@
 //! Work-level status reconciliation, UI-decoupled cancellation, card actions, and graceful shutdown.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use flowy_agent_core::{
-    DispatchRecord, SessionRole, ToolProviderContext, ToolRegistry,
-    TrackedObjectKind, WorkContract,
+    CorrectionStatus, DeliveryCommit, DeliveryCommitter, DependencyMode,
+    DispatchOrigin, DispatchRecord, SessionRole, SubmissionAttribution,
+    ToolProviderContext, ToolRegistry, TrackedObjectKind, WorkContract,
+    WorkDependencySpec,
 };
 
 use super::guards::{
@@ -21,9 +23,10 @@ use super::{
     ApprovedToolGrant, ArtifactStore, BTreeSet, CancelOutcome, CardAction,
     CardActionOutcome, CardSelection, ChatLine, Engine, Harness, MessageSource,
     Ordering, PendingCard, ProviderApprovalBinding, ReceiptState,
-    ResumedSubmission, Role, SessionRecord, SubmissionOutcome, TaskTarget,
-    TurnState, TurnStatus, WorkStatus, clear_live_heartbeat, lock,
-    log_storage_io_error, now_ms, persist_index,
+    ResumedSubmission, Role, ScopedFileEditLock, SessionRecord,
+    SubmissionOutcome, TaskTarget, TurnState, TurnStatus, UiState, WorkStatus,
+    WorkspaceTargetCandidate, clear_live_heartbeat, lock, log_storage_io_error,
+    now_ms, persist_index,
 };
 use crate::artifact_store::PublicationState;
 
@@ -45,6 +48,222 @@ struct CardResumeSpec<'a> {
     approval_grant: Option<ApprovedToolGrant>,
     restored_pending_binding: Option<(String, String, ProviderApprovalBinding)>,
     denial_rollback: DenialRollback,
+}
+
+struct DisambigResumePlan {
+    updated_contract: Option<WorkContract>,
+    previous_contract: Option<WorkContract>,
+    scoped_target_lock: Option<ScopedFileEditLock>,
+    visible_prompt: String,
+    resumed: ResumedSubmission,
+}
+
+fn find_workspace_candidate_root(
+    engine: &Engine,
+    record: &SessionRecord,
+    candidate_id: &str,
+    rel_path: &str,
+) -> Option<std::path::PathBuf> {
+    if let Some(ws) = record.workspace.as_ref()
+        && super::target_scope::verify_workspace_regular_file(
+            &ws.root, rel_path, None,
+        )
+        .is_ok()
+    {
+        return Some(ws.root.clone());
+    }
+    for child in engine.child_sessions(&record.id) {
+        if child.target_candidates.contains_key(candidate_id)
+            && let Some(ws) = child.workspace.as_ref()
+        {
+            return Some(ws.root.clone());
+        }
+    }
+    record.workspace.as_ref().map(|ws| ws.root.clone())
+}
+
+fn build_disambig_resume_plan(
+    engine: &Engine,
+    record: &SessionRecord,
+    card: &PendingCard,
+    object_ids: &[String],
+    origin_message_id: Option<String>,
+    previous_contract_override: Option<&WorkContract>,
+) -> Result<DisambigResumePlan, &'static str> {
+    let PendingCard::Disambiguation {
+        card_id,
+        prompt,
+        impact_boundary,
+        options,
+        allow_multi,
+        dispatch_receipt_id,
+        ..
+    } = card
+    else {
+        return Err("notice.card_selection_invalid");
+    };
+    if object_ids.is_empty() {
+        return Err("notice.card_selection_empty");
+    }
+    if !*allow_multi && object_ids.len() > 1 {
+        return Err("notice.card_selection_invalid");
+    }
+    let valid = object_ids
+        .iter()
+        .all(|oid| options.iter().any(|opt| opt.object_id == *oid));
+    if !valid {
+        return Err("notice.card_selection_invalid");
+    }
+    let resume_identity = Some(format!("resume:{card_id}"));
+    if record.role == SessionRole::Router {
+        let candidate_ids: Vec<&String> = object_ids
+            .iter()
+            .filter(|oid| super::target_scope::is_candidate_id(oid))
+            .collect();
+        if !candidate_ids.is_empty() {
+            if candidate_ids.len() != 1 || object_ids.len() != 1 {
+                return Err("notice.card_selection_invalid");
+            }
+            let chosen_id = candidate_ids[0];
+            let cand: WorkspaceTargetCandidate = record
+                .target_candidates
+                .get(chosen_id)
+                .cloned()
+                .ok_or("notice.target_changed_reselect")?;
+            let ws_root = find_workspace_candidate_root(
+                engine,
+                record,
+                chosen_id,
+                &cand.rel_path,
+            )
+            .ok_or("notice.target_changed_reselect")?;
+            let current = super::target_scope::verify_workspace_regular_file(
+                &ws_root,
+                &cand.rel_path,
+                origin_message_id.as_deref(),
+            )?;
+            if !current.sha256.eq_ignore_ascii_case(&cand.sha256) {
+                return Err("notice.target_changed_reselect");
+            }
+            let scoped_lock = ScopedFileEditLock {
+                rel_path: cand.rel_path.clone(),
+                expected_sha256: cand.sha256.clone(),
+                workspace_root: ws_root,
+                card_id: Some(card_id.clone()),
+                origin_message_id: origin_message_id.clone(),
+            };
+            let resume_prompt = format!(
+                "[CardChoiceConfirmed] 原问题：{prompt}\n用户已唯一确认工作区目标文件：`{}` (target_object_id={chosen_id})\n影响边界：{impact_boundary}\n请立即调用 `dispatch_work(mode=\"read_write\", target_object_ids=[\"{chosen_id}\"], brief=...)` 仅修改该选定文件，严禁修改同名或其它未选文件；若任务超出单文件文本修改范围，请停下来说明原因并提示用户重新确认。",
+                cand.rel_path
+            );
+            return Ok(DisambigResumePlan {
+                updated_contract: None,
+                previous_contract: None,
+                scoped_target_lock: Some(scoped_lock),
+                visible_prompt: resume_prompt.clone(),
+                resumed: ResumedSubmission {
+                    skip_contract_evolve: true,
+                    model_prompt_override: Some(resume_prompt),
+                    display_text_override: Some(String::new()),
+                    skip_push_user_line: true,
+                    prompt_source: MessageSource::CardResume,
+                    bypass_busy_queue: true,
+                    origin_message_id,
+                    dispatch_identity: resume_identity,
+                    ..ResumedSubmission::default()
+                },
+            });
+        }
+        let mut details = Vec::with_capacity(object_ids.len());
+        for oid in object_ids {
+            let label = options
+                .iter()
+                .find(|opt| opt.object_id == *oid)
+                .map_or_else(|| oid.clone(), |opt| opt.label.clone());
+            if let Some((owner_id, obj, confirmed)) =
+                engine.find_child_tracked_object(&record.id, oid)
+            {
+                let facts_str = if confirmed.is_empty() {
+                    "none".to_owned()
+                } else {
+                    confirmed
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                let kind = match obj.kind {
+                    TrackedObjectKind::Deliverable => "deliverable",
+                    TrackedObjectKind::Record => "record",
+                };
+                details.push(format!(
+                    "object_id={oid} kind={kind} label={label} owner_work_id={owner_id} confirmed_facts=[{facts_str}]"
+                ));
+            } else {
+                details.push(format!("object_id={oid} label={label}"));
+            }
+        }
+        let resume_prompt = format!(
+            "[CardChoiceConfirmed] 原问题：{prompt}\n用户已确认选择：{}\n影响边界：{impact_boundary}\n请严格按已确认目标继续执行，不得修改未选对象。",
+            details.join("；")
+        );
+        return Ok(DisambigResumePlan {
+            updated_contract: None,
+            previous_contract: None,
+            scoped_target_lock: None,
+            visible_prompt: resume_prompt.clone(),
+            resumed: ResumedSubmission {
+                skip_contract_evolve: true,
+                model_prompt_override: Some(resume_prompt),
+                display_text_override: Some(String::new()),
+                skip_push_user_line: true,
+                prompt_source: MessageSource::CardResume,
+                bypass_busy_queue: true,
+                origin_message_id,
+                dispatch_identity: resume_identity,
+                ..ResumedSubmission::default()
+            },
+        });
+    }
+    let prev_contract = previous_contract_override
+        .or(record.work_contract.as_ref())
+        .ok_or("notice.card_selection_invalid")?;
+    let updated_brief = crate::verify::apply_disambiguation_selection(
+        prev_contract,
+        prompt,
+        object_ids,
+        now_ms(),
+    )?;
+    let updated_wc = updated_brief.to_work_contract();
+    let selected_labels: Vec<String> = options
+        .iter()
+        .filter(|opt| object_ids.contains(&opt.object_id))
+        .map(|opt| opt.label.clone())
+        .collect();
+    let suffix = format!(
+        "\n\n[已确认修改目标：{}；影响边界：{impact_boundary}]",
+        selected_labels.join("、")
+    );
+    Ok(DisambigResumePlan {
+        updated_contract: Some(updated_wc),
+        previous_contract: Some(prev_contract.clone()),
+        scoped_target_lock: None,
+        visible_prompt: prompt.clone(),
+        resumed: ResumedSubmission {
+            contract: Some(updated_brief),
+            model_prompt_suffix: Some(suffix),
+            skip_push_user_line: true,
+            // Preserve `MessageSource::User` on Worker/Standard disambiguation
+            // resumes so `history.json` revision anchoring (`disambig_rcpt`)
+            // matches pre-Stage-2 contract invariants.
+            prompt_source: MessageSource::User,
+            bypass_busy_queue: true,
+            dispatch_receipt_id: dispatch_receipt_id.clone(),
+            origin_message_id,
+            dispatch_identity: resume_identity,
+            ..ResumedSubmission::default()
+        },
+    })
 }
 
 impl AgentHandle {
@@ -416,6 +635,160 @@ impl AgentHandle {
         self.inner.cancel_task(target)
     }
 
+    /// Snapshot of every active, queued, retrying, or approval-waiting stop
+    /// target belonging to `root_session_id` (Router reply + child Workers + queued receipts).
+    #[must_use]
+    pub fn session_stop_targets(
+        &self,
+        root_session_id: &str,
+    ) -> Vec<super::StopTarget> {
+        let mut targets = Vec::new();
+        let role = self.inner.session_role(root_session_id);
+        let root_status = self.session_status(root_session_id);
+        let title_map: std::collections::HashMap<String, String> = self
+            .list_sessions()
+            .into_iter()
+            .map(|s| (s.id, s.title))
+            .collect();
+        if root_status.is_busy() {
+            let label = title_map
+                .get(root_session_id)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_owned();
+            targets.push(super::StopTarget {
+                target: TaskTarget::Session(root_session_id.to_owned()),
+                label,
+                status_key: root_status.key(),
+                stopping: matches!(root_status, TurnStatus::Stopping),
+                is_root: true,
+            });
+        }
+        let mut covered_sessions = std::collections::BTreeSet::new();
+        covered_sessions.insert(root_session_id.to_owned());
+        if role == SessionRole::Router {
+            for work in self.child_works(root_session_id) {
+                covered_sessions.insert(work.work_id.clone());
+                if matches!(
+                    work.state.as_str(),
+                    "queued"
+                        | "retrying"
+                        | "running"
+                        | "verifying"
+                        | "awaiting_approval"
+                        | "stopping"
+                ) {
+                    let status_key = match work.state.as_str() {
+                        "queued" => "chat.bg_work_queued",
+                        "retrying" => "board.receipt_retrying",
+                        "awaiting_approval" => "board.state_needs_approval",
+                        "stopping" => "chat.status_stopping",
+                        _ => "chat.bg_task_running",
+                    };
+                    let label = if work.title.trim().is_empty() {
+                        work.work_id.clone()
+                    } else {
+                        work.title
+                    };
+                    targets.push(super::StopTarget {
+                        target: TaskTarget::Session(work.work_id),
+                        label,
+                        status_key,
+                        stopping: work.state == "stopping",
+                        is_root: false,
+                    });
+                }
+            }
+        }
+        let active_receipts: std::collections::BTreeSet<String> =
+            lock(&self.inner.state.active_claims)
+                .keys()
+                .cloned()
+                .collect();
+        let queue = AcceptanceQueue::new(self.inner.state.root.clone());
+        if let Ok(visible) = queue.visible() {
+            for (receipt, rstate) in visible {
+                if !matches!(
+                    rstate,
+                    ReceiptState::Queued
+                        | ReceiptState::Running
+                        | ReceiptState::Retrying
+                ) {
+                    continue;
+                }
+                if active_receipts.contains(&receipt.id) {
+                    continue;
+                }
+                let belongs_to_root = receipt.router_session_id.as_deref()
+                    == Some(root_session_id)
+                    || receipt
+                        .target_session_id
+                        .as_deref()
+                        .or(receipt.session_hint.as_deref())
+                        == Some(root_session_id);
+                let bound_to_covered_worker = receipt
+                    .target_session_id
+                    .as_deref()
+                    .or(receipt.session_hint.as_deref())
+                    .is_some_and(|sid| {
+                        sid != root_session_id && covered_sessions.contains(sid)
+                    });
+                if belongs_to_root && !bound_to_covered_worker {
+                    let status_key = match rstate {
+                        ReceiptState::Retrying => "board.receipt_retrying",
+                        ReceiptState::Running => "chat.bg_task_running",
+                        _ => "chat.bg_work_queued",
+                    };
+                    targets.push(super::StopTarget {
+                        target: TaskTarget::Receipt(receipt.id),
+                        label: receipt.text,
+                        status_key,
+                        stopping: false,
+                        is_root: false,
+                    });
+                }
+            }
+        }
+        targets
+    }
+
+    /// Explicitly stop every cancellable task in conversation `root_session_id`.
+    pub fn stop_all_in_conversation(
+        &self,
+        root_session_id: &str,
+    ) -> Result<usize, &'static str> {
+        let targets = self.session_stop_targets(root_session_id);
+        let mut count = 0_usize;
+        for entry in targets {
+            if entry.is_root
+                && self.inner.session_role(root_session_id)
+                    == SessionRole::Router
+            {
+                if self.stop_router_reply(root_session_id).is_ok() {
+                    count += 1;
+                }
+            } else {
+                match entry.target {
+                    TaskTarget::Session(sid)
+                        if self.inner.session_role(&sid)
+                            == SessionRole::Worker =>
+                    {
+                        if self.cancel_work(root_session_id, &sid).is_ok() {
+                            count += 1;
+                        }
+                    }
+                    other => {
+                        if self.cancel_task(other).is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
     /// Apply a structured card-level action inside the host kernel without
     /// coupling presentation widgets to storage or queue internals.
     pub fn apply_card_action(
@@ -457,28 +830,172 @@ impl AgentHandle {
             }
             CardAction::RetryDeadReceipt { receipt_id } => {
                 let queue = AcceptanceQueue::new(self.inner.state.root.clone());
-                let Some(requeued) =
-                    queue.retry_dead(&receipt_id, now_ms()).map_err(|_| {
+                let receipt = queue
+                    .get(&receipt_id)
+                    .map_err(|_| {
                         self.inner.state.report_storage_error();
                         "notice.session_storage_failed"
                     })?
-                else {
-                    return Err("notice.receipt_gave_up");
-                };
-                self.inner.state.push_update(AgentUpdate::Receipt {
-                    id: receipt_id,
-                    state: ReceiptState::Cancelled,
-                });
-                self.inner.state.push_update(AgentUpdate::Receipt {
-                    id: requeued.id.clone(),
-                    state: ReceiptState::Queued,
-                });
-                if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
-                    self.inner.kick_autonomous_drain();
+                    .filter(|r| {
+                        r.dead && !r.cancelled && r.completed_at_ms.is_none()
+                    })
+                    .ok_or("notice.receipt_gave_up")?;
+                let target_sid = receipt
+                    .target_session_id
+                    .as_deref()
+                    .or(receipt.session_hint.as_deref())
+                    .map(str::to_owned);
+                let engine = lock(&self.inner.engine).clone();
+                let (engine_err, delivery_target) = target_sid
+                    .as_deref()
+                    .and_then(|sid| {
+                        engine.as_ref().and_then(|eng| eng.session(sid))
+                    })
+                    .map_or((None, None), |rec| {
+                        let err = match &rec.status {
+                            flowy_agent_core::TurnState::Error { message } => {
+                                Some(message.clone())
+                            }
+                            _ => None,
+                        };
+                        let has_commit = receipt
+                            .submission_id
+                            .as_deref()
+                            .is_some_and(|sub| {
+                                rec.delivery_commits
+                                    .iter()
+                                    .any(|c| c.submission_id == sub)
+                            });
+                        let deliv = has_commit.then(|| {
+                            (rec.id.clone(), receipt.submission_id.clone())
+                        });
+                        (err, deliv)
+                    });
+                let effective_error = receipt
+                    .last_error
+                    .as_deref()
+                    .map(str::to_owned)
+                    .or(engine_err);
+                let verifier =
+                    lock(&self.inner.state.external_effect_verifier).clone();
+                let decision = flowy_agent_core::evaluate_retry_safety(
+                    effective_error.as_deref(),
+                    delivery_target,
+                    &receipt.pending_effects,
+                    verifier.as_ref(),
+                );
+                match decision {
+                    flowy_agent_core::RetrySafetyDecision::UseDeliveryRetry {
+                        session_id,
+                        ..
+                    } => {
+                        {
+                            let mut live = lock(&self.inner.state.live);
+                            if let Some(sess) = live.get_mut(&session_id)
+                                && !sess.status.is_busy()
+                            {
+                                sess.status = TurnStatus::DeliveryFailed;
+                            }
+                        }
+                        self.retry_delivery(Some(&session_id))?;
+                        let _ = queue.resolve_dead_verified_complete(
+                            &receipt_id,
+                            now_ms(),
+                        );
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: receipt_id,
+                            state: ReceiptState::Completed,
+                        });
+                        Ok(CardActionOutcome::DeliveryRetried)
+                    }
+                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                        ..
+                    } => {
+                        let _ = queue.resolve_dead_verified_complete(
+                            &receipt_id,
+                            now_ms(),
+                        );
+                        if let Some(sid) = target_sid.as_deref() {
+                            if let Some(eng) = &engine {
+                                let _ = eng.clear_pending_cards(
+                                    sid,
+                                    flowy_agent_core::TurnState::Idle,
+                                );
+                                if let Some(sub) =
+                                    receipt.submission_id.as_deref()
+                                {
+                                    let _ = eng.set_submission_outcome(
+                                        sid,
+                                        sub,
+                                        flowy_agent_core::SubmissionOutcome::Completed,
+                                    );
+                                }
+                            }
+                            if let Some(sess) =
+                                lock(&self.inner.state.live).get_mut(sid)
+                            {
+                                sess.status = TurnStatus::Completed;
+                                sess.turn_started_at = None;
+                                sess.updated_at = now_ms();
+                            }
+                            self.inner.state.push_update(
+                                AgentUpdate::Session {
+                                    id: sid.to_owned(),
+                                },
+                            );
+                        }
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: receipt_id,
+                            state: ReceiptState::Completed,
+                        });
+                        Ok(CardActionOutcome::DeliveryRetried)
+                    }
+                    flowy_agent_core::RetrySafetyDecision::NeedsVerification {
+                        reason,
+                        ..
+                    } => {
+                        let _ = queue.mark_needs_verification(
+                            &receipt_id,
+                            &reason,
+                            now_ms(),
+                        );
+                        Err("notice.retry_needs_verification")
+                    }
+                    flowy_agent_core::RetrySafetyDecision::DeterministicBlocked {
+                        ..
+                    } => Err("notice.retry_deterministic_blocked"),
+                    flowy_agent_core::RetrySafetyDecision::SafeRetry => {
+                        let Some(requeued) =
+                            queue.retry_dead(&receipt_id, now_ms()).map_err(
+                                |_| {
+                                    self.inner.state.report_storage_error();
+                                    "notice.session_storage_failed"
+                                },
+                            )?
+                        else {
+                            return Err("notice.receipt_gave_up");
+                        };
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: receipt_id,
+                            state: ReceiptState::Cancelled,
+                        });
+                        self.inner.state.push_update(AgentUpdate::Receipt {
+                            id: requeued.id.clone(),
+                            state: ReceiptState::Queued,
+                        });
+                        if self
+                            .inner
+                            .state
+                            .autonomous_drain
+                            .load(Ordering::Acquire)
+                        {
+                            self.inner.kick_autonomous_drain();
+                        }
+                        Ok(CardActionOutcome::ReceiptRequeued {
+                            receipt_id: requeued.id,
+                        })
+                    }
                 }
-                Ok(CardActionOutcome::ReceiptRequeued {
-                    receipt_id: requeued.id,
-                })
             }
             CardAction::ResolveCard {
                 session_id,
@@ -505,13 +1022,13 @@ impl AgentHandle {
         if self.is_initializing() {
             return Err("library.loading");
         }
-        if self.inner.is_session_busy_or_active(session_id) {
-            return Err("notice.agent_busy");
-        }
         let engine = lock(&self.inner.engine)
             .clone()
             .ok_or("notice.agent_failed")?;
         let record = engine.session(session_id).ok_or("notice.agent_failed")?;
+        if record.consumed_card_resolutions.contains(card_id) {
+            return Err("notice.card_not_found");
+        }
         let Some(card) = record
             .pending_cards
             .iter()
@@ -520,149 +1037,48 @@ impl AgentHandle {
         else {
             return Err("notice.card_not_found");
         };
+        if record.role != SessionRole::Router
+            && self.inner.is_session_busy_or_active(session_id)
+        {
+            return Err("notice.agent_busy");
+        }
+        let card_origin = engine.card_origin_message_id(session_id, card_id);
+        let resume_identity = Some(format!("resume:{card_id}"));
         match (card, selection) {
             (
-                PendingCard::Disambiguation {
-                    prompt,
-                    impact_boundary,
-                    options,
-                    allow_multi,
-                    dispatch_receipt_id,
-                    ..
-                },
+                ref disambig_card @ PendingCard::Disambiguation { .. },
                 CardSelection::Disambiguate { object_ids },
             ) => {
-                if object_ids.is_empty() {
-                    return Err("notice.card_selection_empty");
-                }
-                if !allow_multi && object_ids.len() > 1 {
-                    return Err("notice.card_selection_invalid");
-                }
-                let valid = object_ids
-                    .iter()
-                    .all(|oid| options.iter().any(|opt| opt.object_id == *oid));
-                if !valid {
-                    return Err("notice.card_selection_invalid");
-                }
-                if record.role == SessionRole::Router {
-                    let removed_card = engine
-                        .take_pending_card(
-                            session_id,
-                            card_id,
-                            TurnState::Idle,
-                            None,
-                        )
-                        .map_err(|_| {
-                            self.inner.state.report_storage_error();
-                            "notice.session_storage_failed"
-                        })?
-                        .ok_or("notice.card_not_found")?;
-                    let mut details = Vec::with_capacity(object_ids.len());
-                    for oid in &object_ids {
-                        let label = options
-                            .iter()
-                            .find(|opt| opt.object_id == *oid)
-                            .map_or_else(
-                                || oid.clone(),
-                                |opt| opt.label.clone(),
-                            );
-                        if let Some((owner_id, obj, confirmed)) =
-                            engine.find_child_tracked_object(session_id, oid)
-                        {
-                            let facts_str = if confirmed.is_empty() {
-                                "none".to_owned()
-                            } else {
-                                confirmed
-                                    .iter()
-                                    .map(|(k, v)| format!("{k}={v}"))
-                                    .collect::<Vec<_>>()
-                                    .join(",")
-                            };
-                            let kind = match obj.kind {
-                                TrackedObjectKind::Deliverable => "deliverable",
-                                TrackedObjectKind::Record => "record",
-                            };
-                            details.push(format!(
-                                "object_id={oid} kind={kind} label={label} owner_work_id={owner_id} confirmed_facts=[{facts_str}]"
-                            ));
-                        } else {
-                            details
-                                .push(format!("object_id={oid} label={label}"));
-                        }
-                    }
-                    let resume_prompt = format!(
-                        "[CardChoiceConfirmed] 原问题：{prompt}\n用户已确认选择：{}\n影响边界：{impact_boundary}\n请严格按已确认目标继续执行，不得修改未选对象。",
-                        details.join("；")
-                    );
-                    return self.resume_after_card_resolution(CardResumeSpec {
-                        engine: &engine,
-                        session_id,
-                        card_id,
-                        removed_card,
-                        previous_contract: None,
-                        visible_prompt: &resume_prompt,
-                        resumed: ResumedSubmission {
-                            skip_contract_evolve: true,
-                            model_prompt_override: Some(resume_prompt.clone()),
-                            display_text_override: Some(String::new()),
-                            skip_push_user_line: true,
-                            prompt_source: MessageSource::CardResume,
-                            bypass_busy_queue: true,
-                            ..ResumedSubmission::default()
-                        },
-                        approval_grant: None,
-                        restored_pending_binding: None,
-                        denial_rollback: DenialRollback::Unchanged,
-                    });
-                }
-                let prev_contract = record
-                    .work_contract
-                    .as_ref()
-                    .ok_or("notice.card_selection_invalid")?;
-                let updated_brief =
-                    crate::verify::apply_disambiguation_selection(
-                        prev_contract,
-                        &prompt,
-                        &object_ids,
-                        now_ms(),
-                    )?;
-                let updated_wc = updated_brief.to_work_contract();
+                let plan = build_disambig_resume_plan(
+                    &engine,
+                    &record,
+                    disambig_card,
+                    &object_ids,
+                    card_origin,
+                    None,
+                )?;
                 let removed_card = engine
-                    .take_pending_card(
+                    .begin_card_resolution_with_lock(
                         session_id,
                         card_id,
                         TurnState::Idle,
-                        Some(updated_wc),
+                        plan.updated_contract,
+                        object_ids,
+                        plan.scoped_target_lock.clone(),
                     )
                     .map_err(|_| {
                         self.inner.state.report_storage_error();
                         "notice.session_storage_failed"
                     })?
                     .ok_or("notice.card_not_found")?;
-                let selected_labels: Vec<String> = options
-                    .iter()
-                    .filter(|opt| object_ids.contains(&opt.object_id))
-                    .map(|opt| opt.label.clone())
-                    .collect();
-                let suffix = format!(
-                    "\n\n[已确认修改目标：{}；影响边界：{impact_boundary}]",
-                    selected_labels.join("、")
-                );
-                self.resume_after_card_resolution(CardResumeSpec {
+                self.inner.resume_after_card_resolution(CardResumeSpec {
                     engine: &engine,
                     session_id,
                     card_id,
                     removed_card,
-                    previous_contract: record.work_contract.clone(),
-                    visible_prompt: &prompt,
-                    resumed: ResumedSubmission {
-                        contract: Some(updated_brief),
-                        model_prompt_suffix: Some(suffix),
-                        skip_push_user_line: true,
-                        bypass_busy_queue: true,
-                        dispatch_receipt_id,
-                        ..ResumedSubmission::default()
-                    },
+                    previous_contract: plan.previous_contract,
+                    visible_prompt: &plan.visible_prompt,
+                    resumed: plan.resumed,
                     approval_grant: None,
                     restored_pending_binding: None,
                     denial_rollback: DenialRollback::Unchanged,
@@ -684,11 +1100,12 @@ impl AgentHandle {
                     !matches!(tool_name.as_str(), "bash" | "powershell");
                 if !is_provider_card {
                     let removed_card = engine
-                        .take_pending_card(
+                        .begin_card_resolution(
                             session_id,
                             card_id,
                             TurnState::Idle,
                             None,
+                            Vec::new(),
                         )
                         .map_err(|_| {
                             self.inner.state.report_storage_error();
@@ -706,28 +1123,34 @@ impl AgentHandle {
                     let resume_prompt = format!(
                         "[ToolApproved] 用户已批准执行 `{tool_name}`（命令预览：`{command_preview}`）。请使用与上次完全一致的参数继续完成该操作。"
                     );
-                    return self.resume_after_card_resolution(CardResumeSpec {
-                        engine: &engine,
-                        session_id,
-                        card_id,
-                        removed_card,
-                        previous_contract: None,
-                        visible_prompt: &resume_prompt,
-                        resumed: ResumedSubmission {
-                            skip_contract_evolve: true,
-                            model_prompt_override: Some(resume_prompt.clone()),
-                            display_text_override: Some(String::new()),
-                            skip_push_user_line: true,
-                            preserve_tool_approval: true,
-                            prompt_source: MessageSource::CardResume,
-                            bypass_busy_queue: true,
-                            pre_staged,
-                            ..ResumedSubmission::default()
+                    return self.inner.resume_after_card_resolution(
+                        CardResumeSpec {
+                            engine: &engine,
+                            session_id,
+                            card_id,
+                            removed_card,
+                            previous_contract: None,
+                            visible_prompt: &resume_prompt,
+                            resumed: ResumedSubmission {
+                                skip_contract_evolve: true,
+                                model_prompt_override: Some(
+                                    resume_prompt.clone(),
+                                ),
+                                display_text_override: Some(String::new()),
+                                skip_push_user_line: true,
+                                preserve_tool_approval: true,
+                                prompt_source: MessageSource::CardResume,
+                                bypass_busy_queue: true,
+                                origin_message_id: card_origin,
+                                dispatch_identity: resume_identity,
+                                pre_staged,
+                                ..ResumedSubmission::default()
+                            },
+                            approval_grant: Some(grant),
+                            restored_pending_binding: None,
+                            denial_rollback: DenialRollback::Unchanged,
                         },
-                        approval_grant: Some(grant),
-                        restored_pending_binding: None,
-                        denial_rollback: DenialRollback::Unchanged,
-                    });
+                    );
                 }
 
                 let binding_check = self.verify_provider_approval_binding(
@@ -738,11 +1161,12 @@ impl AgentHandle {
                     &mut pre_staged,
                 );
                 let removed_card = engine
-                    .take_pending_card(
+                    .begin_card_resolution(
                         session_id,
                         card_id,
                         TurnState::Idle,
                         None,
+                        Vec::new(),
                     )
                     .map_err(|_| {
                         self.inner.state.report_storage_error();
@@ -767,34 +1191,38 @@ impl AgentHandle {
                         let resume_prompt = format!(
                             "[ToolApproved] 用户已批准执行 `{tool_name}`（命令预览：`{command_preview}`）。请使用与上次完全一致的参数继续完成该操作。"
                         );
-                        self.resume_after_card_resolution(CardResumeSpec {
-                            engine: &engine,
-                            session_id,
-                            card_id,
-                            removed_card,
-                            previous_contract: None,
-                            visible_prompt: &resume_prompt,
-                            resumed: ResumedSubmission {
-                                skip_contract_evolve: true,
-                                model_prompt_override: Some(
-                                    resume_prompt.clone(),
-                                ),
-                                display_text_override: Some(String::new()),
-                                skip_push_user_line: true,
-                                preserve_tool_approval: true,
-                                prompt_source: MessageSource::CardResume,
-                                bypass_busy_queue: true,
-                                pre_staged,
-                                ..ResumedSubmission::default()
+                        self.inner.resume_after_card_resolution(
+                            CardResumeSpec {
+                                engine: &engine,
+                                session_id,
+                                card_id,
+                                removed_card,
+                                previous_contract: None,
+                                visible_prompt: &resume_prompt,
+                                resumed: ResumedSubmission {
+                                    skip_contract_evolve: true,
+                                    model_prompt_override: Some(
+                                        resume_prompt.clone(),
+                                    ),
+                                    display_text_override: Some(String::new()),
+                                    skip_push_user_line: true,
+                                    preserve_tool_approval: true,
+                                    prompt_source: MessageSource::CardResume,
+                                    bypass_busy_queue: true,
+                                    origin_message_id: card_origin,
+                                    dispatch_identity: resume_identity,
+                                    pre_staged,
+                                    ..ResumedSubmission::default()
+                                },
+                                approval_grant: Some(grant),
+                                restored_pending_binding: Some((
+                                    session_id.to_owned(),
+                                    args_hash,
+                                    binding,
+                                )),
+                                denial_rollback: DenialRollback::Unchanged,
                             },
-                            approval_grant: Some(grant),
-                            restored_pending_binding: Some((
-                                session_id.to_owned(),
-                                args_hash,
-                                binding,
-                            )),
-                            denial_rollback: DenialRollback::Unchanged,
-                        })
+                        )
                     }
                     Err(stale_reason) => {
                         let mut force_reconfirm_tools = BTreeSet::new();
@@ -804,31 +1232,35 @@ impl AgentHandle {
                         );
                         let restored_pending_binding = removed_pending
                             .map(|b| (session_id.to_owned(), args_hash, b));
-                        self.resume_after_card_resolution(CardResumeSpec {
-                            engine: &engine,
-                            session_id,
-                            card_id,
-                            removed_card,
-                            previous_contract: None,
-                            visible_prompt: &resume_prompt,
-                            resumed: ResumedSubmission {
-                                skip_contract_evolve: true,
-                                model_prompt_override: Some(
-                                    resume_prompt.clone(),
-                                ),
-                                display_text_override: Some(String::new()),
-                                skip_push_user_line: true,
-                                preserve_tool_approval: false,
-                                prompt_source: MessageSource::CardResume,
-                                bypass_busy_queue: true,
-                                force_reconfirm_tools,
-                                pre_staged,
-                                ..ResumedSubmission::default()
+                        self.inner.resume_after_card_resolution(
+                            CardResumeSpec {
+                                engine: &engine,
+                                session_id,
+                                card_id,
+                                removed_card,
+                                previous_contract: None,
+                                visible_prompt: &resume_prompt,
+                                resumed: ResumedSubmission {
+                                    skip_contract_evolve: true,
+                                    model_prompt_override: Some(
+                                        resume_prompt.clone(),
+                                    ),
+                                    display_text_override: Some(String::new()),
+                                    skip_push_user_line: true,
+                                    preserve_tool_approval: false,
+                                    prompt_source: MessageSource::CardResume,
+                                    bypass_busy_queue: true,
+                                    origin_message_id: card_origin,
+                                    dispatch_identity: resume_identity,
+                                    force_reconfirm_tools,
+                                    pre_staged,
+                                    ..ResumedSubmission::default()
+                                },
+                                approval_grant: None,
+                                restored_pending_binding,
+                                denial_rollback: DenialRollback::Unchanged,
                             },
-                            approval_grant: None,
-                            restored_pending_binding,
-                            denial_rollback: DenialRollback::Unchanged,
-                        })
+                        )
                     }
                 }
             }
@@ -848,11 +1280,12 @@ impl AgentHandle {
                     .unwrap_or("user denied tool execution")
                     .to_owned();
                 let removed_card = engine
-                    .take_pending_card(
+                    .begin_card_resolution(
                         session_id,
                         card_id,
                         TurnState::Idle,
                         None,
+                        Vec::new(),
                     )
                     .map_err(|_| {
                         self.inner.state.report_storage_error();
@@ -869,7 +1302,7 @@ impl AgentHandle {
                 let deny_prompt = format!(
                     "[UserDenied] 用户已拒绝执行 `{tool_name}`（`{command_preview}`；原因：{deny_reason}）。严禁使用任何等价写命令或替代工具绕过此拒绝，请直接向用户确认已停止该操作。"
                 );
-                self.resume_after_card_resolution(CardResumeSpec {
+                self.inner.resume_after_card_resolution(CardResumeSpec {
                     engine: &engine,
                     session_id,
                     card_id,
@@ -884,6 +1317,8 @@ impl AgentHandle {
                         preserve_turn_denial: true,
                         prompt_source: MessageSource::CardResume,
                         bypass_busy_queue: true,
+                        origin_message_id: card_origin,
+                        dispatch_identity: resume_identity,
                         ..ResumedSubmission::default()
                     },
                     approval_grant: None,
@@ -969,9 +1404,128 @@ impl AgentHandle {
         }
         Ok(binding)
     }
+}
+
+impl Harness {
+    pub(super) fn schedule_pending_card_resolutions(self: &Arc<Self>) {
+        if self.state.shutdown_requested.load(Ordering::Acquire)
+            || !self.can_run_turns()
+            || !lock(&self.config).uses_live()
+        {
+            return;
+        }
+        let engine = lock(&self.engine).clone();
+        let Some(engine) = engine else {
+            return;
+        };
+        let staged_sessions: Vec<String> = engine
+            .sessions()
+            .into_iter()
+            .filter(|rec| {
+                rec.pending_card_resolution.is_some()
+                    || !rec.pending_card_resolutions.is_empty()
+            })
+            .map(|rec| rec.id)
+            .collect();
+        for session_id in staged_sessions {
+            let weak = Arc::downgrade(self);
+            self.runtime.spawn(async move {
+                let Some(harness) = weak.upgrade() else {
+                    return;
+                };
+                harness.resume_staged_card_resolution(&session_id);
+            });
+        }
+    }
+
+    pub(super) fn schedule_staged_card_resolution_for(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) {
+        let weak = Arc::downgrade(self);
+        let sid = session_id.to_owned();
+        self.runtime.spawn(async move {
+            let Some(harness) = weak.upgrade() else {
+                return;
+            };
+            harness.resume_staged_card_resolution(&sid);
+        });
+    }
+
+    fn resume_staged_card_resolution(self: &Arc<Self>, session_id: &str) {
+        let _dispatch = lock(&self.state.dispatch);
+        if self.state.shutdown_requested.load(Ordering::Acquire)
+            || !self.can_run_turns()
+            || !lock(&self.config).uses_live()
+            || self.is_session_busy_or_active(session_id)
+        {
+            return;
+        }
+        let Some(engine) = lock(&self.engine).clone() else {
+            return;
+        };
+        let Some(record) = engine.session(session_id) else {
+            return;
+        };
+        let Some(staged) = record
+            .pending_card_resolutions
+            .first()
+            .cloned()
+            .or_else(|| record.pending_card_resolution.clone())
+        else {
+            return;
+        };
+        let restore_fallback = |harness: &Self, eng: &Engine, sid: &str| {
+            let _ = eng.restore_pending_card_resolution(sid);
+            if let Some(session) = lock(&harness.state.live).get_mut(sid) {
+                session.status = TurnStatus::WaitingForUser;
+                session.updated_at = now_ms();
+            }
+            let _ = persist_index(&harness.state);
+            harness
+                .state
+                .push_update(AgentUpdate::Session { id: sid.to_owned() });
+            harness.state.push_update(AgentUpdate::Sessions);
+        };
+        if let Some(ref target_lock) = staged.scoped_target_lock
+            && super::target_scope::revalidate_target_lock(target_lock).is_err()
+        {
+            restore_fallback(self, &engine, session_id);
+            return;
+        }
+        let Ok(plan) = build_disambig_resume_plan(
+            &engine,
+            &record,
+            &staged.card,
+            &staged.selected_object_ids,
+            staged.origin_message_id.clone(),
+            staged.previous_contract.as_ref(),
+        ) else {
+            restore_fallback(self, &engine, session_id);
+            return;
+        };
+        let card_id = staged.card.card_id().to_owned();
+        if self
+            .resume_after_card_resolution(CardResumeSpec {
+                engine: &engine,
+                session_id,
+                card_id: &card_id,
+                removed_card: staged.card,
+                previous_contract: plan.previous_contract,
+                visible_prompt: &plan.visible_prompt,
+                resumed: plan.resumed,
+                approval_grant: None,
+                restored_pending_binding: None,
+                denial_rollback: DenialRollback::Unchanged,
+            })
+            .is_err()
+        {
+            restore_fallback(self, &engine, session_id);
+        }
+    }
 
     fn resume_after_card_resolution(
-        &self,
+        self: &Arc<Self>,
         spec: CardResumeSpec<'_>,
     ) -> Result<CardActionOutcome, &'static str> {
         let CardResumeSpec {
@@ -986,46 +1540,72 @@ impl AgentHandle {
             restored_pending_binding,
             denial_rollback,
         } = spec;
+        let is_router = engine
+            .with_session(session_id, |rec| rec.role == SessionRole::Router)
+            .unwrap_or(false);
         let has_remaining_cards = engine
             .with_session(session_id, |rec| !rec.pending_cards.is_empty())
             .unwrap_or(false);
-        if has_remaining_cards {
-            if let Some(session) =
-                lock(&self.inner.state.live).get_mut(session_id)
-            {
+        if !is_router && has_remaining_cards {
+            if let Some(session) = lock(&self.state.live).get_mut(session_id) {
                 session.status = TurnStatus::WaitingForUser;
                 session.updated_at = now_ms();
             }
-            if persist_index(&self.inner.state).is_err() {
-                self.inner.state.report_storage_error();
+            if persist_index(&self.state).is_err() {
+                self.state.report_storage_error();
             }
-            self.inner.state.push_update(AgentUpdate::Session {
+            self.state.push_update(AgentUpdate::Session {
                 id: session_id.to_owned(),
             });
-            self.inner.state.push_update(AgentUpdate::Sessions);
+            self.state.push_update(AgentUpdate::Sessions);
             return Ok(CardActionOutcome::CardResolved {
                 card_id: card_id.to_owned(),
                 resumed: false,
             });
         }
+        if is_router && self.is_session_busy_or_active(session_id) {
+            if persist_index(&self.state).is_err() {
+                self.state.report_storage_error();
+            }
+            self.state.push_update(AgentUpdate::Session {
+                id: session_id.to_owned(),
+            });
+            self.state.push_update(AgentUpdate::Sessions);
+            self.schedule_staged_card_resolution_for(session_id);
+            return Ok(CardActionOutcome::CardResolved {
+                card_id: card_id.to_owned(),
+                resumed: true,
+            });
+        }
         {
-            let mut live = lock(&self.inner.state.live);
+            let mut live = lock(&self.state.live);
             if let Some(session) = live.get_mut(session_id) {
                 session.status = TurnStatus::Idle;
-                session.projection.lines.retain(|line| {
-                    !matches!(
-                        line,
-                        ChatLine::Status { text }
-                            if text == TurnStatus::WaitingForUser.key()
-                    )
-                });
+                if !has_remaining_cards {
+                    session.projection.lines.retain(|line| {
+                        !matches!(
+                            line,
+                            ChatLine::Status { text }
+                                if text == TurnStatus::WaitingForUser.key()
+                        )
+                    });
+                }
+            }
+        }
+        #[cfg(test)]
+        {
+            let hook = lock(&self.state.before_card_resume_submit_hook).clone();
+            if let Some(hook) = hook
+                && let Err(injected) = hook(session_id, card_id)
+            {
+                return Err(injected);
             }
         }
         let dispatch_result = (|| -> Result<(), &'static str> {
             let mut bytes = [0_u8; 16];
             getrandom::fill(&mut bytes).map_err(|_| "notice.agent_failed")?;
             let submission = u128::from_le_bytes(bytes);
-            self.inner.submit_message_targeted_locked(
+            self.submit_message_targeted_locked(
                 Some(session_id),
                 visible_prompt,
                 Some(submission),
@@ -1037,13 +1617,13 @@ impl AgentHandle {
             Ok(())
         })();
         if let Err(err) = dispatch_result {
-            let _ = engine.park_pending_card(
+            let _ = engine.abort_card_resolution(
                 session_id,
                 removed_card,
                 previous_contract,
             );
             if let Some(grant) = approval_grant {
-                let mut grants = lock(&self.inner.state.approved_tool_calls);
+                let mut grants = lock(&self.state.approved_tool_calls);
                 if let Some(list) = grants.get_mut(session_id) {
                     if let Some(pos) = list.iter().rposition(|g| *g == grant) {
                         list.remove(pos);
@@ -1054,11 +1634,11 @@ impl AgentHandle {
                 }
             }
             if let Some((sid, hash, binding)) = restored_pending_binding {
-                lock(&self.inner.state.pending_provider_approvals)
+                lock(&self.state.pending_provider_approvals)
                     .insert((sid, hash), binding);
             }
             if let DenialRollback::Restore(prev) = denial_rollback {
-                let mut denials = lock(&self.inner.state.denied_tool_turns);
+                let mut denials = lock(&self.state.denied_tool_turns);
                 if let Some(old) = prev {
                     denials.insert(session_id.to_owned(), old);
                 } else {
@@ -1066,7 +1646,7 @@ impl AgentHandle {
                 }
             }
             {
-                let mut live = lock(&self.inner.state.live);
+                let mut live = lock(&self.state.live);
                 if let Some(session) = live.get_mut(session_id) {
                     session.status = TurnStatus::WaitingForUser;
                     let already_waiting = matches!(
@@ -1081,25 +1661,25 @@ impl AgentHandle {
                     }
                 }
             }
-            let _ = persist_index(&self.inner.state);
-            self.inner.state.push_update(AgentUpdate::Session {
+            let _ = persist_index(&self.state);
+            self.state.push_update(AgentUpdate::Session {
                 id: session_id.to_owned(),
             });
-            self.inner.state.push_update(AgentUpdate::Sessions);
+            self.state.push_update(AgentUpdate::Sessions);
             return Err(err);
         }
-        let root_id = self.inner.root_session_id_for(session_id);
+        let root_id = self.root_session_id_for(session_id);
         if root_id != session_id {
-            self.inner
-                .state
-                .push_update(AgentUpdate::Session { id: root_id });
+            self.state.push_update(AgentUpdate::Session { id: root_id });
         }
         Ok(CardActionOutcome::CardResolved {
             card_id: card_id.to_owned(),
             resumed: true,
         })
     }
+}
 
+impl AgentHandle {
     /// Optional graceful-close hint: pauses autonomous draining, cancels
     /// cancellable busy turns (preserving and waiting briefly for finalizing
     /// deliveries), flushes the UI index before and after reaping, and returns
@@ -1135,7 +1715,9 @@ impl AgentHandle {
         }
         let mut wait_list = Vec::new();
         for session_id in to_wait {
-            if self.inner.is_session_waiting_for_user(&session_id) {
+            if !self.inner.is_session_busy_or_active(&session_id)
+                && self.inner.is_session_waiting_for_user(&session_id)
+            {
                 continue;
             }
             match self.cancel_task(TaskTarget::Session(session_id.clone())) {
@@ -1210,6 +1792,10 @@ impl Harness {
         &self,
         target: TaskTarget,
     ) -> Result<CancelOutcome, &'static str> {
+        let (target_kind, target_id) = match &target {
+            TaskTarget::Session(id) => ("session", id.clone()),
+            TaskTarget::Receipt(id) => ("receipt", id.clone()),
+        };
         let (outcome, reap_wait) = {
             let _dispatch = lock(&self.state.dispatch);
             match target {
@@ -1221,6 +1807,14 @@ impl Harness {
                 }
             }
         };
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "cancelled",
+            target_kind,
+            target_id = %target_id,
+            outcome = ?outcome,
+            "task cancellation processed"
+        );
         self.await_fast_cancel_settle(reap_wait);
         Ok(outcome)
     }
@@ -1260,15 +1854,28 @@ impl Harness {
                     committed_artifact_ids,
                 });
             }
-            let cleared_waiting = if session_outcome
+            let cleared_waiting_or_backoff = if session_outcome
                 == CancelOutcome::AlreadySettled
-                && (!worker.pending_cards.is_empty()
+                && (!cancelled_receipt_ids.is_empty()
+                    || !worker.pending_cards.is_empty()
                     || worker.status == TurnState::WaitingForUser
                     || lock(&self.state.live).get(worker_id).is_some_and(|s| {
                         s.status == TurnStatus::WaitingForUser
                     })) {
                 let _ =
                     engine.clear_pending_cards(worker_id, TurnState::Stopped);
+                if let Some(sub) = latest_session_submission_id(&worker)
+                    && matches!(
+                        worker.submission_outcomes.get(&sub),
+                        None | Some(SubmissionOutcome::Failed { .. })
+                    )
+                {
+                    let _ = engine.set_submission_outcome(
+                        worker_id,
+                        &sub,
+                        SubmissionOutcome::Aborted,
+                    );
+                }
                 if let Some(live) = lock(&self.state.live).get_mut(worker_id) {
                     live.status = TurnStatus::Stopped;
                     live.turn_started_at = None;
@@ -1291,7 +1898,9 @@ impl Harness {
                 } else {
                     "cancelled"
                 }
-            } else if !cancelled_receipt_ids.is_empty() || cleared_waiting {
+            } else if !cancelled_receipt_ids.is_empty()
+                || cleared_waiting_or_backoff
+            {
                 "cancelled"
             } else {
                 "already_settled"
@@ -1326,6 +1935,16 @@ impl Harness {
                 "cancelled".clone_into(&mut final_result.outcome);
             }
         }
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "cancelled",
+            work_id = %final_result.work_id,
+            root_session_id = %root_session_id,
+            outcome = %final_result.outcome,
+            status = %final_result.status,
+            cancelled_receipt_count = final_result.cancelled_receipt_ids.len(),
+            "worker cancellation settled"
+        );
         Ok(final_result)
     }
 
@@ -1341,12 +1960,25 @@ impl Harness {
         }
         let brief = revision_brief.trim();
         let req_id = request_id.map(str::trim).filter(|s| !s.is_empty());
+        let dispatch_identity = req_id.map(|r| format!("req:{r}"));
         if brief.is_empty() {
             return Err("INVALID_ARGS");
         }
         let fingerprint =
             dispatch_fingerprint("revise", Some(worker_id), None, brief, &[]);
-        let (engine, worker_mode, reap_wait) = {
+        let now = now_ms();
+        let corr_id = req_id.map_or_else(
+            || format!("corr-{now}-{}", super::next_stamp()),
+            str::to_owned,
+        );
+        let (
+            engine,
+            worker_mode,
+            reap_wait,
+            target_version,
+            origin_message_id,
+            already_enqueued,
+        ) = {
             let _dispatch = lock(&self.state.dispatch);
             let engine =
                 lock(&self.engine).clone().ok_or("notice.agent_failed")?;
@@ -1356,41 +1988,99 @@ impl Harness {
                 &engine,
                 root_session_id,
                 req_id,
+                dispatch_identity.as_deref(),
                 &fingerprint,
                 Some(worker.access_mode),
             )? {
                 return Ok(dedup);
             }
+            if let Some(req_id) = req_id
+                && let Some(existing) = worker
+                    .revision_ledger
+                    .iter()
+                    .find(|c| c.correction_id == req_id)
+            {
+                if existing.fingerprint != fingerprint {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
+                if let Some(ref rid) = existing.receipt_id {
+                    let status = self
+                        .child_works(root_session_id)
+                        .into_iter()
+                        .find(|w| w.work_id == worker_id)
+                        .map_or_else(|| "queued".to_owned(), |w| w.state);
+                    return Ok(DispatchWorkResult {
+                        work_id: worker_id.to_owned(),
+                        receipt_id: rid.clone(),
+                        status,
+                        access_mode: worker.access_mode,
+                        deduplicated: true,
+                    });
+                }
+            }
+            let origin_message_id = latest_session_submission_id(&worker)
+                .and_then(|sub| {
+                    worker
+                        .submission_attributions
+                        .get(&sub)
+                        .and_then(|a| a.origin_message_id.clone())
+                })
+                .or_else(|| {
+                    worker
+                        .receipt_attributions
+                        .values()
+                        .rfind(|a| a.origin_message_id.is_some())
+                        .and_then(|a| a.origin_message_id.clone())
+                })
+                .or_else(|| {
+                    worker
+                        .revision_ledger
+                        .iter()
+                        .rev()
+                        .find_map(|c| c.origin_message_id.clone())
+                });
+            // Persist `CorrectionRecord` BEFORE cancelling prior receipts or active
+            // turns, closing the cancel-to-enqueue crash window deterministically.
+            let target_version = engine
+                .register_work_correction(
+                    worker_id,
+                    &corr_id,
+                    brief,
+                    origin_message_id.clone(),
+                    &fingerprint,
+                    now,
+                )
+                .map_err(|_| {
+                    self.state.report_storage_error();
+                    "notice.session_storage_failed"
+                })?;
+            lock(&self.state.worker_task_versions)
+                .insert(worker_id.to_owned(), target_version);
             let _ = super::observer::cancel_receipts_for_sessions(
                 &self.state,
                 std::iter::once(worker_id),
             );
-            // If the old turn is already inside atomic `Finalizing`, let it
-            // finish committing cleanly and wait for idle below before
-            // enqueuing the revision (only `cancel_work` fails closed with
-            // `finalizing_not_cancellable`).
             let (_cancel_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
-            (engine, worker.access_mode, reap_wait)
+            self.state.push_update(AgentUpdate::Session {
+                id: root_session_id.to_owned(),
+            });
+            self.state.push_update(AgentUpdate::Sessions);
+            (
+                engine,
+                worker.access_mode,
+                reap_wait,
+                target_version,
+                origin_message_id,
+                false,
+            )
         };
+        let _ = already_enqueued;
 
-        // Wait outside `_dispatch` for the old Worker turn and its workspace
-        // lease to settle before enqueuing strictly one revised receipt.
+        // Allow fast async aborts to unwind briefly outside `_dispatch` without
+        // blocking or aborting when an active step takes longer to reap (strict
+        // `expected_task_version` receipts cleanly await idle claim in queue).
         self.await_fast_cancel_settle(reap_wait);
-        if engine.is_active(worker_id)
-            && !engine.wait_until_idle(worker_id, Duration::from_secs(3))
-        {
-            return Err("notice.agent_busy");
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while self.is_session_busy_or_active(worker_id)
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if self.is_session_busy_or_active(worker_id) {
-            return Err("notice.agent_busy");
-        }
 
         let dispatched = {
             let _dispatch = lock(&self.state.dispatch);
@@ -1403,15 +2093,28 @@ impl Harness {
                 &engine,
                 root_session_id,
                 req_id,
+                dispatch_identity.as_deref(),
                 &fingerprint,
                 Some(worker.access_mode),
             )? {
                 return Ok(dedup);
             }
-            let _ = super::observer::cancel_receipts_for_sessions(
-                &self.state,
-                std::iter::once(worker_id),
-            );
+            if worker.current_task_version() > target_version {
+                return Ok(DispatchWorkResult {
+                    work_id: worker_id.to_owned(),
+                    receipt_id: worker
+                        .revision_ledger
+                        .iter()
+                        .rfind(|c| {
+                            c.status == CorrectionStatus::ReceiptEnqueued
+                        })
+                        .and_then(|c| c.receipt_id.clone())
+                        .unwrap_or_default(),
+                    status: "queued".to_owned(),
+                    access_mode: worker_mode,
+                    deduplicated: false,
+                });
+            }
             if !worker.pending_cards.is_empty()
                 || worker.status == TurnState::WaitingForUser
             {
@@ -1422,14 +2125,41 @@ impl Harness {
                 }
                 let _ = persist_index(&self.state);
             }
+            #[cfg(test)]
+            {
+                let hook = lock(&self.state.before_revise_enqueue_hook).clone();
+                if let Some(hook) = hook
+                    && let Err(injected) = hook(worker_id, &corr_id)
+                {
+                    return Err(injected);
+                }
+            }
             let now = now_ms();
             let queue = AcceptanceQueue::new(self.state.root.clone());
             let receipt = queue
-                .accept_strict(worker_id, brief, req_id, now)
+                .accept_strict_with_origin(
+                    worker_id,
+                    brief,
+                    req_id,
+                    DispatchOrigin {
+                        router_session_id: Some(root_session_id.to_owned()),
+                        origin_message_id: origin_message_id.clone(),
+                        dispatch_identity: dispatch_identity.clone(),
+                        dispatch_fingerprint: Some(fingerprint.clone()),
+                        expected_task_version: Some(target_version),
+                        dependency: None,
+                    },
+                    now,
+                )
                 .map_err(|_| {
                     self.state.report_storage_error();
                     "notice.session_storage_failed"
                 })?;
+            let _ = engine.mark_work_correction_enqueued(
+                worker_id,
+                &corr_id,
+                &receipt.id,
+            );
             if let Some(explicit_id) = req_id
                 && engine
                     .record_dispatch_request(
@@ -1439,6 +2169,8 @@ impl Harness {
                             fingerprint,
                             worker_id: worker_id.to_owned(),
                             receipt_id: receipt.id.clone(),
+                            origin_message_id: origin_message_id.clone(),
+                            dispatch_identity: dispatch_identity.clone(),
                             created_at_ms: now,
                         },
                     )
@@ -1448,6 +2180,17 @@ impl Harness {
                 self.state.report_storage_error();
                 return Err("notice.session_storage_failed");
             }
+            let _ = engine.record_worker_receipt_attribution(
+                worker_id,
+                &receipt.id,
+                SubmissionAttribution {
+                    router_session_id: Some(root_session_id.to_owned()),
+                    origin_message_id,
+                    dispatch_identity,
+                    receipt_id: Some(receipt.id.clone()),
+                    attempt_id: None,
+                },
+            );
             self.state.push_update(AgentUpdate::Receipt {
                 id: receipt.id.clone(),
                 state: ReceiptState::Queued,
@@ -1898,10 +2641,16 @@ where
     let mut outcome = None;
     let mut missing_items = Vec::new();
     if let Some(rec) = record {
-        contract_revision = submission_id
-            .as_deref()
-            .and_then(|sub| rec.submission_revisions.get(sub).copied())
-            .or_else(|| rec.work_contract.as_ref().map(|c| c.revision));
+        contract_revision = [
+            rec.active_task_version,
+            submission_id
+                .as_deref()
+                .and_then(|sub| rec.submission_revisions.get(sub).copied()),
+            rec.work_contract.as_ref().map(|c| c.revision),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
         required_items = rec
             .work_contract
             .as_ref()
@@ -1970,5 +2719,458 @@ where
         required_items,
         delivered_artifact_ids,
         missing_items,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DependencyDeliverable {
+    pub(super) artifact_id: String,
+    pub(super) display_name: String,
+    pub(super) delivery_key: String,
+    pub(super) sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DependencyContext {
+    pub(super) spec: WorkDependencySpec,
+    pub(super) bound_version: u32,
+    pub(super) deliverables: Vec<DependencyDeliverable>,
+    pub(super) summary_excerpt: Option<String>,
+}
+
+impl DependencyContext {
+    pub(super) fn prompt_block(&self) -> String {
+        let mut out = String::from("\n\n[DependencyContext]");
+        let mode_str = match self.spec.mode {
+            DependencyMode::CurrentValid => "current_valid",
+            DependencyMode::PinnedVersion => "pinned_version",
+        };
+        let _ = write!(
+            out,
+            "\ndepends_on_work_id: {}\nmode: {mode_str}\nbound_version: v{}",
+            self.spec.depends_on_work_id, self.bound_version
+        );
+        if self.deliverables.is_empty() {
+            out.push_str("\npredecessor_deliverables: (none)");
+        } else {
+            out.push_str("\npredecessor_deliverables:");
+            for item in &self.deliverables {
+                let _ = write!(
+                    out,
+                    "\n- {} (delivery_key={}, artifact_id={}, sha256={})",
+                    item.display_name,
+                    item.delivery_key,
+                    item.artifact_id,
+                    item.sha256
+                );
+            }
+        }
+        if let Some(summary) = self
+            .summary_excerpt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str("\npredecessor_summary: ");
+            out.push_str(summary);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PredecessorReadiness {
+    Waiting,
+    Ready(DependencyContext),
+    Invalid(String),
+}
+
+pub(super) fn effective_receipt_dependency(
+    engine: &Engine,
+    receipt: &AcceptedMessage,
+) -> Option<WorkDependencySpec> {
+    if let Some(dep) = receipt.dependency.clone() {
+        return Some(dep);
+    }
+    let target = receipt
+        .target_session_id
+        .as_deref()
+        .or(receipt.session_hint.as_deref())?;
+    engine.session(target).and_then(|rec| rec.dependency)
+}
+
+fn collect_predecessor_version_evidence(
+    rec: &SessionRecord,
+    store: Option<&ArtifactStore>,
+    version: u32,
+) -> (Vec<DependencyDeliverable>, bool, Option<String>) {
+    let mut matching_subs: Vec<String> = Vec::new();
+    for (sub_id, rev) in &rec.submission_revisions {
+        if *rev == version && !matching_subs.contains(sub_id) {
+            matching_subs.push(sub_id.clone());
+        }
+    }
+    let legacy_v1 = version == 1 && rec.submission_revisions.is_empty();
+    let mut had_commit_for_ver = false;
+    let mut artifact_ids_for_ver: Vec<String> = Vec::new();
+    for commit in &rec.delivery_commits {
+        let belongs = matching_subs.iter().any(|s| s == &commit.submission_id)
+            || (legacy_v1
+                && !rec
+                    .submission_revisions
+                    .contains_key(&commit.submission_id));
+        if belongs {
+            had_commit_for_ver = true;
+            if !matching_subs.contains(&commit.submission_id) {
+                matching_subs.push(commit.submission_id.clone());
+            }
+            for aid in &commit.artifact_ids {
+                if !artifact_ids_for_ver.contains(aid) {
+                    artifact_ids_for_ver.push(aid.clone());
+                }
+            }
+        }
+    }
+    let mut deliverables = Vec::new();
+    if let Some(store) = store
+        && !artifact_ids_for_ver.is_empty()
+        && let Ok(records) = store.list()
+    {
+        for artifact_id in &artifact_ids_for_ver {
+            if let Some(art) = records.iter().find(|r| {
+                r.manifest.receipt.artifact_id == *artifact_id
+                    && r.manifest.publication_state
+                        == PublicationState::Committed
+                    && !r.manifest.superseded
+            }) {
+                deliverables.push(DependencyDeliverable {
+                    artifact_id: art.manifest.receipt.artifact_id.clone(),
+                    display_name: art.manifest.receipt.display_name.clone(),
+                    delivery_key: art.manifest.receipt.delivery_key.clone(),
+                    sha256: art.manifest.receipt.sha256.clone(),
+                });
+            }
+        }
+    }
+    let mut summary_excerpt: Option<String> = None;
+    for sub_id in matching_subs.iter().rev() {
+        if let Some((text, _)) =
+            super::work_events::extract_worker_submission_output(
+                rec,
+                None,
+                Some(sub_id.as_str()),
+            )
+            && !text.trim().is_empty()
+        {
+            summary_excerpt =
+                Some(flowy_agent_core::log_preview(text.trim(), 600));
+            break;
+        }
+    }
+    if summary_excerpt.is_none()
+        && matching_subs.is_empty()
+        && let Some((text, _)) =
+            super::work_events::extract_worker_submission_output(
+                rec, None, None,
+            )
+        && !text.trim().is_empty()
+    {
+        summary_excerpt = Some(flowy_agent_core::log_preview(text.trim(), 600));
+    }
+    (deliverables, had_commit_for_ver, summary_excerpt)
+}
+
+pub(super) fn evaluate_predecessor(
+    engine: &Engine,
+    state: &UiState,
+    queue: &AcceptanceQueue,
+    store: Option<&ArtifactStore>,
+    spec: &WorkDependencySpec,
+    expected_bound_version: Option<u32>,
+) -> PredecessorReadiness {
+    let Some(pred) = engine.session(&spec.depends_on_work_id) else {
+        return PredecessorReadiness::Invalid(
+            "DEPENDENCY_SUPERSEDED: predecessor work no longer exists"
+                .to_owned(),
+        );
+    };
+    if pred.role != SessionRole::Worker {
+        return PredecessorReadiness::Invalid(
+            "DEPENDENCY_INVALID_TARGET: predecessor is not a background work"
+                .to_owned(),
+        );
+    }
+    let pred_current_version = pred.current_task_version().max(1);
+    let pred_live_busy = lock(&state.live).get(&pred.id).is_some_and(|l| {
+        matches!(
+            l.status,
+            super::TurnStatus::Running
+                | super::TurnStatus::Stopping
+                | super::TurnStatus::WaitingForUser
+        )
+    });
+    let pred_registered_corr = pred
+        .revision_ledger
+        .iter()
+        .any(|c| matches!(c.status, CorrectionStatus::Registered));
+    let pred_receipts: Vec<AcceptedMessage> = queue
+        .all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| {
+            r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                == Some(pred.id.as_str())
+        })
+        .collect();
+    let pred_has_live_receipt = pred_receipts
+        .iter()
+        .any(|r| !r.cancelled && !r.dead && r.completed_at_ms.is_none());
+    let pred_is_busy = pred_live_busy
+        || pred_registered_corr
+        || pred_has_live_receipt
+        || !pred.pending_cards.is_empty()
+        || matches!(
+            pred.status,
+            flowy_agent_core::TurnState::Running
+                | flowy_agent_core::TurnState::Stopping
+                | flowy_agent_core::TurnState::WaitingForUser
+        );
+
+    match spec.mode {
+        DependencyMode::CurrentValid => {
+            if let Some(expected) = expected_bound_version
+                && pred_current_version != expected
+            {
+                return PredecessorReadiness::Invalid(format!(
+                    "DEPENDENCY_SUPERSEDED: predecessor {} moved from v{expected} to v{pred_current_version}",
+                    pred.id
+                ));
+            }
+            if pred_is_busy {
+                return if expected_bound_version.is_some() {
+                    PredecessorReadiness::Invalid(format!(
+                        "DEPENDENCY_SUPERSEDED: predecessor {} is actively updating",
+                        pred.id
+                    ))
+                } else {
+                    PredecessorReadiness::Waiting
+                };
+            }
+            let (deliverables, had_commit, summary_excerpt) =
+                collect_predecessor_version_evidence(
+                    &pred,
+                    store,
+                    pred_current_version,
+                );
+            let latest_receipt_failed_or_cancelled = pred_receipts
+                .iter()
+                .rev()
+                .find(|r| {
+                    r.expected_task_version
+                        .is_none_or(|v| v == pred_current_version)
+                })
+                .is_some_and(|r| r.dead || r.cancelled);
+            let has_completed_outcome =
+                pred.submission_revisions.iter().any(|(sub_id, ver)| {
+                    *ver == pred_current_version
+                        && matches!(
+                            pred.submission_outcomes.get(sub_id),
+                            Some(
+                                flowy_agent_core::SubmissionOutcome::Completed
+                            )
+                        )
+                }) || (pred_current_version == 1
+                    && pred.submission_revisions.is_empty()
+                    && pred.status == flowy_agent_core::TurnState::Completed);
+
+            if had_commit && deliverables.is_empty() {
+                return PredecessorReadiness::Invalid(
+                    "DEPENDENCY_DELIVERABLES_MISSING: predecessor artifacts were deleted"
+                        .to_owned(),
+                );
+            }
+            if matches!(
+                pred.status,
+                flowy_agent_core::TurnState::Error { .. }
+                    | flowy_agent_core::TurnState::Stopped
+            ) || (latest_receipt_failed_or_cancelled
+                && deliverables.is_empty())
+            {
+                return PredecessorReadiness::Invalid(
+                    "DEPENDENCY_PREDECESSOR_FAILED_OR_CANCELLED".to_owned(),
+                );
+            }
+            if deliverables.is_empty()
+                && !has_completed_outcome
+                && pred.status == flowy_agent_core::TurnState::Idle
+            {
+                return PredecessorReadiness::Waiting;
+            }
+            PredecessorReadiness::Ready(DependencyContext {
+                spec: spec.clone(),
+                bound_version: pred_current_version,
+                deliverables,
+                summary_excerpt,
+            })
+        }
+        DependencyMode::PinnedVersion => {
+            let target_ver = spec.pinned_version.unwrap_or(1).max(1);
+            if pred_current_version < target_ver
+                || (pred_current_version == target_ver && pred_is_busy)
+            {
+                return if pred_is_busy {
+                    PredecessorReadiness::Waiting
+                } else {
+                    PredecessorReadiness::Invalid(format!(
+                        "DEPENDENCY_PINNED_VERSION_NOT_FOUND: {} has no v{target_ver}",
+                        pred.id
+                    ))
+                };
+            }
+            let (deliverables, had_commit, summary_excerpt) =
+                collect_predecessor_version_evidence(&pred, store, target_ver);
+            if had_commit && deliverables.is_empty() {
+                return PredecessorReadiness::Invalid(format!(
+                    "DEPENDENCY_PINNED_ARTIFACTS_DELETED: {} v{target_ver} artifacts were deleted",
+                    pred.id
+                ));
+            }
+            let has_completed_outcome =
+                pred.submission_revisions.iter().any(|(sub_id, ver)| {
+                    *ver == target_ver
+                        && matches!(
+                            pred.submission_outcomes.get(sub_id),
+                            Some(
+                                flowy_agent_core::SubmissionOutcome::Completed
+                            )
+                        )
+                }) || (!had_commit && summary_excerpt.is_some());
+            if deliverables.is_empty() && !has_completed_outcome {
+                return PredecessorReadiness::Invalid(format!(
+                    "DEPENDENCY_PINNED_VERSION_UNAVAILABLE: {} v{target_ver} produced no deliverable",
+                    pred.id
+                ));
+            }
+            PredecessorReadiness::Ready(DependencyContext {
+                spec: spec.clone(),
+                bound_version: target_ver,
+                deliverables,
+                summary_excerpt,
+            })
+        }
+    }
+}
+
+/// Recover prepared deliveries under the dispatch lock, or before startup publishes the engine.
+pub(super) fn recover_session_deliveries(
+    engine: &Engine,
+    state: &UiState,
+    store: &ArtifactStore,
+    record: &flowy_agent_core::SessionRecord,
+) -> std::io::Result<()> {
+    for commit in &record.delivery_commits {
+        if !commit.completed_successfully {
+            continue;
+        }
+        if commit.dependency.is_none()
+            && record.dependency.is_some()
+            && !store.has_delivery_marker(
+                &commit.session_id,
+                &commit.submission_id,
+            )?
+        {
+            return Err(std::io::Error::other(
+                "dependency binding unavailable for an uncommitted delivery",
+            ));
+        }
+        commit_with_current_dependency(engine, state, store, commit)?;
+    }
+    Ok(())
+}
+
+fn commit_with_current_dependency(
+    engine: &Engine,
+    state: &UiState,
+    store: &ArtifactStore,
+    commit: &DeliveryCommit,
+) -> std::io::Result<()> {
+    if let Some(dependency) = &commit.dependency
+        && !store
+            .has_delivery_marker(&commit.session_id, &commit.submission_id)?
+    {
+        let queue = AcceptanceQueue::new(state.root.clone());
+        match evaluate_predecessor(
+            engine,
+            state,
+            &queue,
+            Some(store),
+            &dependency.spec,
+            Some(dependency.version),
+        ) {
+            PredecessorReadiness::Ready(_) => {}
+            PredecessorReadiness::Waiting => {
+                let reason = if dependency.spec.mode
+                    == DependencyMode::CurrentValid
+                {
+                    "DEPENDENCY_SUPERSEDED: predecessor is still running"
+                } else {
+                    "DEPENDENCY_WAITING: pinned predecessor version is still running"
+                };
+                return Err(std::io::Error::other(reason));
+            }
+            PredecessorReadiness::Invalid(reason) => {
+                return Err(std::io::Error::other(reason));
+            }
+        }
+    }
+    store.commit_prepared(commit)
+}
+
+pub(super) struct DependencyValidatingCommitter {
+    store: ArtifactStore,
+    engine: Arc<Engine>,
+    state: Arc<super::UiState>,
+    dependency: flowy_agent_core::DeliveryDependency,
+}
+
+impl DependencyValidatingCommitter {
+    pub(super) fn new(
+        store: ArtifactStore,
+        engine: Arc<Engine>,
+        state: Arc<super::UiState>,
+        context: &DependencyContext,
+    ) -> Self {
+        Self {
+            store,
+            engine,
+            state,
+            dependency: flowy_agent_core::DeliveryDependency {
+                spec: context.spec.clone(),
+                version: context.bound_version,
+            },
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl DeliveryCommitter for DependencyValidatingCommitter {
+    fn dependency(&self) -> Option<flowy_agent_core::DeliveryDependency> {
+        Some(self.dependency.clone())
+    }
+
+    async fn commit(&self, commit: &DeliveryCommit) -> Result<(), String> {
+        let store = self.store.clone();
+        let engine = Arc::clone(&self.engine);
+        let state = Arc::clone(&self.state);
+        let commit = commit.clone();
+        tokio::task::spawn_blocking(move || {
+            // Revision registration uses the same lock. Keep it through the
+            // actual marker write, with no await between validation and commit.
+            let _dispatch = lock(&state.dispatch);
+            commit_with_current_dependency(&engine, &state, &store, &commit)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
     }
 }

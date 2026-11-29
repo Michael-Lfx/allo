@@ -151,6 +151,30 @@ impl TurnObserver for UiObserver {
     }
 
     fn delivery_failed(&self, commit: &DeliveryCommit, error: &str) {
+        if error.starts_with("DEPENDENCY_SUPERSEDED:") {
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "dependency_commit_superseded",
+                session = %commit.session_id,
+                submission = %commit.submission_id,
+                reason = %error,
+                "blocked stale dependent commit before ArtifactStore marker; scheduling clean re-run"
+            );
+            self.state.mark_dependency_requeue(
+                &commit.session_id,
+                &commit.submission_id,
+            );
+            lock(&self.state.dependency_requeue_sessions)
+                .insert(commit.session_id.clone());
+            if let Some(session) =
+                lock(&self.state.live).get_mut(&commit.session_id)
+            {
+                session.status = TurnStatus::Stopped;
+                session.turn_started_at = None;
+            }
+            self.state.stream_changed(&commit.session_id);
+            return;
+        }
         tracing::error!(
             target: "flowy.storage",
             operation = "commit delivered artifacts",
@@ -216,14 +240,32 @@ impl TurnObserver for UiObserver {
         name: &str,
         args: &serde_json::Value,
     ) {
+        let key = tool_arg_key(session, call_id);
+        lock(&self.state.tool_started_at)
+            .insert(key.clone(), std::time::Instant::now());
         // Only file-writing tools can produce a change row; keep their
         // arguments until the call settles.
         if matches!(name, "write_file" | "edit_file") {
-            lock(&self.state.tool_args)
-                .insert(tool_arg_key(session, call_id), args.clone());
+            lock(&self.state.tool_args).insert(key, args.clone());
         }
         let target = tool_target(args);
+        let safe_target = redact_tool_target(name, &target, args);
+        let (
+            receipt_id,
+            attempt_id,
+            submission_id,
+            origin_message_id,
+            claim_root_id,
+        ) = timeline_claim_context(&self.state, session);
+        let mut live_root_id = String::new();
+        let mut fallback_receipt_id = String::new();
         if let Some(live) = lock(&self.state.live).get_mut(session) {
+            live_root_id = live
+                .root_session_id
+                .clone()
+                .unwrap_or_else(|| session.to_owned());
+            fallback_receipt_id =
+                live.active_dispatch_receipt_id.clone().unwrap_or_default();
             live.projection
                 .push_tool_call(name, target.clone(), call_id);
             let hb =
@@ -240,6 +282,30 @@ impl TurnObserver for UiObserver {
             hb.awaiting_evidence = true;
             live.updated_at = now_ms();
         }
+        let eff_receipt = if receipt_id.is_empty() {
+            fallback_receipt_id
+        } else {
+            receipt_id
+        };
+        let eff_root = if claim_root_id.is_empty() {
+            live_root_id
+        } else {
+            claim_root_id
+        };
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "tool_start",
+            tool = %name,
+            call_id = %call_id,
+            work_id = %session,
+            receipt_id = %eff_receipt,
+            attempt_id = %attempt_id,
+            submission_id = %submission_id,
+            origin_message_id = %origin_message_id,
+            root_session_id = %eff_root,
+            target = %safe_target,
+            "tool execution started"
+        );
         self.state.stream_changed(session);
     }
 
@@ -251,24 +317,114 @@ impl TurnObserver for UiObserver {
         text: &str,
         is_error: bool,
     ) {
+        let key = tool_arg_key(session, call_id);
+        let duration_ms = lock(&self.state.tool_started_at)
+            .remove(&key)
+            .map_or(0_u64, |started| {
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+            });
         // Tool paths may be relative; resolve them against the session working
         // directory so the card can open the real folder later.
-        let cwd = lock(&self.state.live)
-            .get(session)
-            .and_then(|live| {
-                live.session_workspace
-                    .as_ref()
-                    .map(|workspace| workspace.root.clone())
-                    .or_else(|| {
-                        live.workspace
-                            .as_ref()
-                            .map(|workspace| workspace.root.clone())
-                    })
-            })
-            .unwrap_or_else(|| self.state.root.join("sessions").join("cwd"));
+        let (cwd, live_root_id, fallback_receipt_id) =
+            lock(&self.state.live).get(session).map_or_else(
+                || {
+                    (
+                        self.state.root.join("sessions").join("cwd"),
+                        String::new(),
+                        String::new(),
+                    )
+                },
+                |live| {
+                    let cwd = live
+                        .session_workspace
+                        .as_ref()
+                        .map(|workspace| workspace.root.clone())
+                        .or_else(|| {
+                            live.workspace
+                                .as_ref()
+                                .map(|workspace| workspace.root.clone())
+                        })
+                        .unwrap_or_else(|| {
+                            self.state.root.join("sessions").join("cwd")
+                        });
+                    let root = live
+                        .root_session_id
+                        .clone()
+                        .unwrap_or_else(|| session.to_owned());
+                    let rcpt = live
+                        .active_dispatch_receipt_id
+                        .clone()
+                        .unwrap_or_default();
+                    (cwd, root, rcpt)
+                },
+            );
+        let effective_is_error =
+            is_error && !is_suspension_control_signal(text);
+        let (
+            claim_receipt_id,
+            attempt_id,
+            submission_id,
+            origin_message_id,
+            claim_root_id,
+        ) = timeline_claim_context(&self.state, session);
+        if !is_suspension_control_signal(text) && !claim_receipt_id.is_empty() {
+            let outcome = if is_error {
+                flowy_agent_core::EffectOutcome::Unknown
+            } else {
+                flowy_agent_core::EffectOutcome::Applied
+            };
+            let _ = AcceptanceQueue::new(self.state.root.clone())
+                .record_effect_settled(
+                    &claim_receipt_id,
+                    &attempt_id,
+                    call_id,
+                    name,
+                    outcome,
+                    now_ms(),
+                );
+        }
+        let outcome = if text.contains("CANCELLED") || text.contains("aborted")
+        {
+            "cancelled"
+        } else if text.to_ascii_lowercase().contains("timed out")
+            || text.contains("TIMEOUT")
+        {
+            "timeout"
+        } else if effective_is_error {
+            "error"
+        } else {
+            "ok"
+        };
+        let eff_receipt = if claim_receipt_id.is_empty() {
+            fallback_receipt_id
+        } else {
+            claim_receipt_id
+        };
+        let eff_root = if claim_root_id.is_empty() {
+            live_root_id
+        } else {
+            claim_root_id
+        };
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "tool_end",
+            tool = %name,
+            call_id = %call_id,
+            duration_ms,
+            is_error = effective_is_error,
+            outcome,
+            work_id = %session,
+            receipt_id = %eff_receipt,
+            attempt_id = %attempt_id,
+            submission_id = %submission_id,
+            origin_message_id = %origin_message_id,
+            root_session_id = %eff_root,
+            "tool execution finished"
+        );
         let display_text = tool_result_display_text(name, text);
         let verification_line =
-            (matches!(name, "verify_deck" | "verify_artifact") && !is_error)
+            (matches!(name, "verify_deck" | "verify_artifact")
+                && !effective_is_error)
                 .then(|| {
                     let gate = crate::delivery::DeliveryStore::new(
                         self.state.root.join("delivery"),
@@ -277,8 +433,11 @@ impl TurnObserver for UiObserver {
                 })
                 .flatten();
         if let Some(live) = lock(&self.state.live).get_mut(session) {
-            live.projection
-                .finish_tool_call(call_id, &display_text, is_error);
+            live.projection.finish_tool_call(
+                call_id,
+                &display_text,
+                effective_is_error,
+            );
             if let Some(card) = verification_line {
                 if let (
                     Some(rid),
@@ -330,6 +489,8 @@ impl TurnObserver for UiObserver {
     }
 
     fn finished(&self, session: &str, outcome: LoopOutcome) {
+        let suppressed_dep_requeue = outcome == LoopOutcome::Failed
+            && lock(&self.state.dependency_requeue_sessions).remove(session);
         let next_status = {
             let mut live = lock(&self.state.live);
             live.get_mut(session).map(|live| {
@@ -340,7 +501,9 @@ impl TurnObserver for UiObserver {
                 let prev_status = live.active_turn_prev_status.take();
                 let suppress_internal_error =
                     was_internal && outcome == LoopOutcome::Failed;
-                let next_status = if suppress_internal_error {
+                let next_status = if suppressed_dep_requeue {
+                    TurnStatus::Stopped
+                } else if suppress_internal_error {
                     tracing::warn!(
                         target: "flowy.prompt",
                         stage = "UiObserver::finished",
@@ -372,7 +535,9 @@ impl TurnObserver for UiObserver {
                         },
                     }
                 };
-                if outcome != LoopOutcome::Completed && !suppress_internal_error
+                if outcome != LoopOutcome::Completed
+                    && !suppress_internal_error
+                    && !suppressed_dep_requeue
                 {
                     live.projection.lines.push(ChatLine::Status {
                         text: next_status.key().into(),
@@ -999,10 +1164,22 @@ pub(super) fn confirm_commit_audit(
 }
 
 pub(super) fn sync_artifact_title(state: &UiState, engine: &Engine, id: &str) {
-    if let Some(store) = state.artifact_store.get() {
-        let commits = engine
-            .session(id)
-            .map_or_default(|record| record.delivery_commits);
+    if let Some(store) = state.artifact_store.get()
+        && let Some(record) = engine.session(id)
+    {
+        let commits: Vec<_> = record
+            .delivery_commits
+            .into_iter()
+            .filter(|commit| {
+                (record.dependency.is_none() && commit.dependency.is_none())
+                    || store
+                        .has_delivery_marker(
+                            &commit.session_id,
+                            &commit.submission_id,
+                        )
+                        .unwrap_or(false)
+            })
+            .collect();
         if let Err(error) = store.recover_commits(&commits) {
             log_storage_io_error(
                 "update artifact source title",
@@ -1364,7 +1541,7 @@ fn bind_override_artifact_receipts(
     }
 }
 
-fn is_internal_resume_message(message: &Message) -> bool {
+pub(super) fn is_internal_resume_message(message: &Message) -> bool {
     message.role == Role::User
         && (matches!(
             message.source,
@@ -1585,7 +1762,7 @@ pub(super) fn parse_verification_line(
     parse_verification_line_with_index(text, overrides.as_ref())
 }
 
-fn parse_verification_line_with_index(
+pub(super) fn parse_verification_line_with_index(
     text: &str,
     overrides: Option<&crate::delivery::OverrideIndex>,
 ) -> Option<ChatLine> {
@@ -1766,7 +1943,8 @@ pub(super) fn project_messages_with_index(
                             .filter_map(ContentBlock::as_text)
                             .collect::<Vec<_>>()
                             .join("\n");
-                        let errored = is_error.unwrap_or(false);
+                        let errored = is_error.unwrap_or(false)
+                            && !is_suspension_control_signal(&text);
                         lines.push(ChatLine::ToolResult {
                             text: tool_result_display_text(
                                 tool_name.unwrap_or_default(),
@@ -1840,7 +2018,8 @@ pub(super) fn project_messages_with_index(
                                 MessageSource::Tool { tool } => tool.as_str(),
                                 _ => "",
                             };
-                            let errored = is_error.unwrap_or(false);
+                            let errored = is_error.unwrap_or(false)
+                                && !is_suspension_control_signal(&text);
                             lines.push(ChatLine::ToolResult {
                                 text: tool_result_display_text(
                                     tool_name, &text,
@@ -1881,7 +2060,16 @@ pub(super) fn project_messages_with_index(
     }
 }
 
+pub(super) fn is_suspension_control_signal(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("USER_CHOICE_REQUIRED:")
+        || trimmed.starts_with("TOOL_APPROVAL_REQUIRED:")
+}
+
 pub(super) fn tool_result_display_text(tool_name: &str, text: &str) -> String {
+    if is_suspension_control_signal(text) {
+        return "chat.status_waiting_for_user".to_owned();
+    }
     if tool_name == "publish_file"
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
         && let Some(key) = value.get("ui_key").and_then(|value| value.as_str())
@@ -2113,4 +2301,58 @@ pub(super) fn line_delta(old: &str, new: &str) -> Option<(u32, u32)> {
         }
     }
     Some((added, removed))
+}
+
+fn timeline_claim_context(
+    state: &UiState,
+    session: &str,
+) -> (String, String, String, String, String) {
+    let claim = lock(&state.active_claims)
+        .values()
+        .find(|c| c.session_id == session)
+        .cloned();
+    match claim {
+        Some(c) => (
+            c.receipt_id,
+            c.attempt_id,
+            c.submission_id,
+            c.attribution.origin_message_id.unwrap_or_default(),
+            c.attribution.router_session_id.unwrap_or_default(),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
+    }
+}
+
+fn redact_tool_target(
+    name: &str,
+    target: &str,
+    args: &serde_json::Value,
+) -> String {
+    if matches!(name, "powershell" | "bash") {
+        let cmd = args
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if cmd.contains("http://") || cmd.contains("https://") {
+            return "shell_http".to_owned();
+        }
+        return "shell_local".to_owned();
+    }
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_only =
+            authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        return format!("{scheme}://{host_only}");
+    }
+    flowy_agent_core::log_preview(trimmed, 64)
 }

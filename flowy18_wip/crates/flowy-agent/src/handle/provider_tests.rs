@@ -809,6 +809,11 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
 
     let hook =
         super::guards::build_pre_tool_hook(super::guards::PreToolHookSpec {
+            claim: None,
+            submission_id: None,
+            expected_task_version: None,
+            dependency_context: None,
+            staging_output: None,
             session_id: sid.clone(),
             cwd: dir.0.clone(),
             origin: SessionOrigin::Home,
@@ -820,10 +825,16 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
             force_reconfirm_tools: std::collections::BTreeSet::new(),
         });
 
-    assert_eq!(hook("read_file", &json!({})), PreToolDecision::Allow);
-    assert_eq!(hook("b_action", &json!({})), PreToolDecision::Allow);
     assert_eq!(
-        hook("a_mutate", &json!({})),
+        hook("test-call", "read_file", &json!({})),
+        PreToolDecision::Allow
+    );
+    assert_eq!(
+        hook("test-call", "b_action", &json!({})),
+        PreToolDecision::Allow
+    );
+    assert_eq!(
+        hook("test-call", "a_mutate", &json!({})),
         PreToolDecision::Deny {
             reason: "blocked-by-a".into()
         }
@@ -832,10 +843,16 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
     // Trigger turn-scoped USER_DENIED: tool_search & custom read_only stay Allow, mutating tools fail closed.
     lock(&handle.inner.state.denied_tool_turns)
         .insert(sid, "user denied".into());
-    assert_eq!(hook(TOOL_SEARCH_NAME, &json!({})), PreToolDecision::Allow);
-    assert_eq!(hook("b_inspect", &json!({})), PreToolDecision::Allow);
+    assert_eq!(
+        hook("test-call", TOOL_SEARCH_NAME, &json!({})),
+        PreToolDecision::Allow
+    );
+    assert_eq!(
+        hook("test-call", "b_inspect", &json!({})),
+        PreToolDecision::Allow
+    );
     assert!(matches!(
-        hook("b_action", &json!({})),
+        hook("test-call", "b_action", &json!({})),
         PreToolDecision::Deny { reason } if reason.contains("USER_DENIED")
     ));
 }

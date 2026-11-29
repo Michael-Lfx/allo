@@ -73,6 +73,7 @@ impl Fixture {
                 committed_at_ms: receipt.created_at_ms,
                 origin: SessionOrigin::Home,
                 origin_title_snapshot: "CSV picker fixture".into(),
+                dependency: None,
             }])
             .unwrap();
         Self {

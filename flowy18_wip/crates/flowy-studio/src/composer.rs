@@ -49,6 +49,13 @@ pub struct ActiveQuote {
     pub excerpt: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveRevisionTarget {
+    pub root_session_id: String,
+    pub work_id: String,
+    pub label: String,
+}
+
 pub fn make_quote_excerpt(raw: &str) -> String {
     truncate_quote_excerpt(raw, MAX_QUOTE_CHARS)
 }
@@ -153,6 +160,7 @@ pub enum ComposerEvent {
     ClearWorkspace,
     ClearSkill,
     ClearQuote,
+    ClearRevisionTarget,
     CloudNotReady,
 }
 
@@ -170,6 +178,7 @@ pub struct ComposerViewState {
     pub workspace_bound: bool,
     pub skill_label: Option<SharedString>,
     pub(crate) active_quote: Option<ActiveQuote>,
+    pub(crate) revision_target: Option<ActiveRevisionTarget>,
     pub add_menu_open: bool,
 }
 
@@ -186,10 +195,11 @@ pub struct ChatComposer {
     workspace_bound: bool,
     skill_label: Option<SharedString>,
     active_quote: Option<ActiveQuote>,
+    revision_target: Option<ActiveRevisionTarget>,
     add_menu_open: bool,
     cloud_ready: bool,
     model_menu_open: bool,
-    running: bool,
+    pub(crate) running: bool,
     stopping: bool,
     _theme_sub: Subscription,
     _prompt_sub: Subscription,
@@ -236,6 +246,7 @@ impl ChatComposer {
             workspace_bound: false,
             skill_label: None,
             active_quote: None,
+            revision_target: None,
             add_menu_open: false,
             cloud_ready: false,
             model_menu_open: false,
@@ -261,6 +272,7 @@ impl ChatComposer {
             || self.workspace_bound != next.workspace_bound
             || self.skill_label != next.skill_label
             || self.active_quote != next.active_quote
+            || self.revision_target != next.revision_target
             || self.add_menu_open != next.add_menu_open
         {
             self.model = next.model;
@@ -273,6 +285,7 @@ impl ChatComposer {
             self.workspace_bound = next.workspace_bound;
             self.skill_label = next.skill_label;
             self.active_quote = next.active_quote;
+            self.revision_target = next.revision_target;
             self.add_menu_open = next.add_menu_open;
             cx.notify();
         }
@@ -341,6 +354,9 @@ impl ChatComposer {
                     .flex()
                     .flex_col()
                     .gap(self.theme.space(8.))
+                    .when_some(self.revision_target.as_ref(), |card, rev| {
+                        card.child(self.revision_banner(rev, cx))
+                    })
                     .when_some(self.active_quote.as_ref(), |card, quote| {
                         card.child(self.quote_banner(quote, cx))
                     })
@@ -564,6 +580,82 @@ impl ChatComposer {
             )
     }
 
+    fn revision_banner(
+        &self,
+        target: &ActiveRevisionTarget,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("composer-revision-banner")
+            .debug_selector(|| "composer-revision-banner".to_owned())
+            .w_full()
+            .px(self.theme.space(10.))
+            .py(px(6.))
+            .rounded_md()
+            .border_l_2()
+            .border_color(self.theme.status_attention())
+            .bg(self.theme.soft())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(self.theme.space(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.status_attention())
+                            .child(format!(
+                                "{}:",
+                                self.t("chat.revising_target_label")
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_xs()
+                            .text_color(self.theme.ink())
+                            .child(target.label.clone()),
+                    ),
+            )
+            .child(
+                theme::interactive(
+                    "composer-revision-clear",
+                    self.t("composer.revision_clear"),
+                    &self.theme,
+                )
+                .debug_selector(|| "composer-revision-clear".to_owned())
+                .size(px(20.))
+                .flex_none()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(self.theme.muted())
+                .cursor_pointer()
+                .hover(|style| {
+                    style
+                        .bg(self.theme.dock_hover())
+                        .text_color(self.theme.ink())
+                })
+                .child(theme::icons::x().size(px(11.)))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(ComposerEvent::ClearRevisionTarget);
+                })),
+            )
+    }
+
     fn active_context_chip(
         &self,
         spec: ContextChipSpec,
@@ -750,39 +842,42 @@ impl ChatComposer {
             } else {
                 self.t("chat.stop")
             };
-            row = row.child(
-                theme::button(
-                    "chat-stop",
-                    stop_label,
-                    stopping,
-                    &self.theme,
-                    cx.listener(|this, _, _, cx| {
-                        if !this.stopping {
-                            cx.emit(ComposerEvent::Stop);
-                        }
-                    }),
-                )
-                .w(send_size)
-                .h(send_size)
-                .rounded_full()
-                .border_1()
-                .border_color(self.theme.line())
-                .bg(self.theme.soft())
-                .text_color(self.theme.ink())
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(stopping, |el| el.opacity(0.5))
-                .when(!stopping, move |el| {
-                    el.hover(move |style| {
-                        style
-                            .bg(danger_bg)
-                            .border_color(danger_fg.opacity(0.45))
-                            .text_color(danger_fg)
-                    })
+            let stop_btn = theme::button(
+                "chat-stop",
+                stop_label,
+                stopping,
+                &self.theme,
+                cx.listener(|this, _, _, cx| {
+                    if !this.stopping {
+                        cx.emit(ComposerEvent::Stop);
+                    }
+                }),
+            )
+            .w(send_size)
+            .h(send_size)
+            .rounded_full()
+            .border_1()
+            .border_color(self.theme.line())
+            .bg(self.theme.soft())
+            .text_color(self.theme.ink())
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(stopping, |el| el.opacity(0.5))
+            .when(!stopping, move |el| {
+                el.hover(move |style| {
+                    style
+                        .bg(danger_bg)
+                        .border_color(danger_fg.opacity(0.45))
+                        .text_color(danger_fg)
                 })
-                .child(theme::icons::square().size(px(11.))),
-            );
+            })
+            .child(theme::icons::square().size(px(11.)));
+            row = row.child(theme::anchor_trigger(
+                stop_btn,
+                "composer-stop-trigger",
+                &self.ui,
+            ));
         }
         let send_colors =
             self.theme.control_colors(theme::ControlVariant::Primary);
@@ -820,6 +915,7 @@ impl ChatComposer {
                     cx.emit(ComposerEvent::Send);
                 }),
             )
+            .debug_selector(|| "chat-send".to_owned())
             .w(send_size)
             .h(send_size)
             .rounded_full()

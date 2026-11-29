@@ -132,6 +132,35 @@ impl StudioPanel {
         }
     }
 
+    /// Arms explicit composer revision targeting an owned child Worker from
+    /// a background task row without relying on free-text target guessing.
+    pub(crate) fn begin_work_revision(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        title: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        if self.agent.active_session_id().as_deref() != Some(root_session_id)
+            || self.surface != StudioSurface::Chat
+        {
+            self.open_session(root_session_id, cx);
+        }
+        let cleaned = crate::ports::redact_trace_text(title.trim());
+        let label = if cleaned.is_empty() {
+            self.t("chat.bg_task_fallback")
+        } else {
+            cleaned
+        };
+        self.revision_target = Some(crate::composer::ActiveRevisionTarget {
+            root_session_id: root_session_id.to_owned(),
+            work_id: work_id.to_owned(),
+            label,
+        });
+        cx.notify();
+    }
+
     pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
         if self.submission_pending {
             return;
@@ -179,16 +208,56 @@ impl StudioPanel {
             active_role == Some(flowy_agent::SessionRole::Standard);
         let use_router_path = !is_legacy_standard;
 
-        // Only pause sending when the active conversation ITSELF has a pending
-        // card (Router's own disambiguation card or Standard's card). Child
-        // Worker approval cards never block the main Router conversation (Q4).
-        let has_own_pending_card =
-            matches!(self.status, flowy_agent::TurnStatus::WaitingForUser)
+        // Legacy Standard sessions still pause the whole conversation for a
+        // pending confirmation card; Router conversations keep cards
+        // request-scoped so independent prompts and revisions proceed freely.
+        let has_own_pending_card = is_legacy_standard
+            && (matches!(self.status, flowy_agent::TurnStatus::WaitingForUser)
                 || active_session.as_deref().is_some_and(|sid| {
                     !self.agent.session_pending_cards(sid).is_empty()
-                });
+                }));
         if has_own_pending_card {
             self.emit_notice(Some("notice.card_pending"), cx);
+            return;
+        }
+        if use_router_path && let Some(target) = self.revision_target.clone() {
+            let rev_brief = text.trim().to_owned();
+            if rev_brief.is_empty() {
+                self.emit_notice(Some("notice.prompt_empty"), cx);
+                return;
+            }
+            let req_id = format!("ui-rev-{:032x}", new_submission_id());
+            self.revision_target = None;
+            self.set_prompt_text("", cx);
+            let agent = self.agent.clone();
+            let job = cx.background_executor().spawn(async move {
+                agent.revise_work(
+                    &target.root_session_id,
+                    &target.work_id,
+                    &rev_brief,
+                    &req_id,
+                )
+            });
+            cx.spawn(async move |weak, cx| {
+                let outcome = job.await;
+                let _ = weak.update(cx, |panel, cx| {
+                    match outcome {
+                        Ok(_) => {
+                            panel.sync_receipts();
+                            panel.refresh_board_snapshot();
+                            panel.emit_notice(None, cx);
+                            cx.emit(StudioEvent::SessionsChanged);
+                        }
+                        Err(code) => {
+                            panel.emit_notice(Some(code), cx);
+                        }
+                    }
+                    panel.refresh_working(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
             return;
         }
         let running = self.status.is_busy();
@@ -413,12 +482,86 @@ impl StudioPanel {
         self.retry_delivery_for_session(&expected, cx);
     }
 
+    pub(crate) fn conversation_stop_targets(
+        &self,
+    ) -> Vec<flowy_agent::StopTarget> {
+        self.agent
+            .active_session_id()
+            .map_or_default(|sid| self.agent.session_stop_targets(&sid))
+    }
+
+    pub(crate) fn stop_single_target(
+        &mut self,
+        target: &flowy_agent::StopTarget,
+        cx: &Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        match &target.target {
+            flowy_agent::TaskTarget::Session(sid) => {
+                if target.is_root
+                    && self.agent.session_role(sid)
+                        == flowy_agent::SessionRole::Router
+                {
+                    self.stop_router_reply_target(sid, cx);
+                } else {
+                    self.stop_session_turn(sid, cx);
+                }
+            }
+            flowy_agent::TaskTarget::Receipt(receipt_id) => {
+                self.cancel_receipt(receipt_id, cx);
+            }
+        }
+    }
+
+    pub fn stop_all_conversation_tasks(&mut self, cx: &mut Context<'_, Self>) {
+        self.close_all_popovers();
+        if self.submission_pending
+            && let Some(stop) = &self.submission_stop
+        {
+            stop.store(true, Ordering::Release);
+        }
+        let Some(sid) = self.agent.active_session_id() else {
+            cx.notify();
+            return;
+        };
+        let agent = self.agent.clone();
+        let job = cx.background_executor().spawn(async move {
+            let res = agent.stop_all_in_conversation(&sid);
+            let updates = agent.drain_updates();
+            (res, updates)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (res, updates) = job.await;
+            let _ = weak.update(cx, |panel, cx| {
+                panel.process_agent_updates(updates, cx);
+                if let Err(error) = res {
+                    panel.emit_notice(Some(error), cx);
+                } else {
+                    panel.sync_receipts();
+                    panel.refresh_chat(cx);
+                    panel.refresh_board_snapshot();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn stop_turn(&mut self, cx: &mut Context<'_, Self>) {
+        let targets = self.conversation_stop_targets();
+        let total = targets.len() + usize::from(self.submission_pending);
+        if total > 1 {
+            self.toggle_popover(super::ActivePopover::StopTasks);
+            cx.notify();
+            return;
+        }
         if self.submission_pending {
             if let Some(stop) = &self.submission_stop {
                 stop.store(true, Ordering::Release);
             }
             cx.notify();
+        } else if let Some(single) = targets.first() {
+            self.stop_single_target(single, cx);
         } else if let Some(session_id) = self.agent.active_session_id() {
             self.stop_session_turn(&session_id, cx);
         }

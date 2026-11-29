@@ -27,6 +27,47 @@ fn head_line_preview(text: &str, max_chars: usize) -> (String, bool) {
     }
 }
 
+fn sanitize_public_tool_target(name: &str, target: &str) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower_name = name.trim().to_ascii_lowercase();
+    if matches!(
+        lower_name.as_str(),
+        "powershell" | "bash" | "shell" | "curl"
+    ) {
+        // Hide raw shell commands/flags in public chat; only show clean URLs if any.
+        let urls: Vec<&str> = trimmed
+            .split_whitespace()
+            .filter(|tok| {
+                tok.starts_with("https://") || tok.starts_with("http://")
+            })
+            .map(|tok| {
+                tok.trim_matches(|ch: char| {
+                    matches!(ch, '\'' | '"' | ',' | ';')
+                })
+            })
+            .filter(|tok| !tok.is_empty())
+            .collect();
+        if urls.is_empty() {
+            return None;
+        }
+        return Some(crate::ports::redact_trace_text(&urls.join(" ")));
+    }
+    if trimmed.contains("sessions/workspaces/w-")
+        || trimmed.contains("sessions\\workspaces\\w-")
+    {
+        let clean = crate::ports::display_path_str(trimmed);
+        return (!clean.trim().is_empty()).then_some(clean);
+    }
+    let cleaned = crate::ports::redact_trace_text(
+        flowy_agent::sanitize_user_facing_text(trimmed).trim(),
+    );
+    let cleaned = cleaned.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}
+
 impl ChatFeed {
     pub(super) fn reasoning_block(
         &self,
@@ -180,17 +221,32 @@ impl ChatFeed {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let row_id = self.row_ids[index];
-        let has_target = !target.is_empty();
+        let public_target = sanitize_public_tool_target(name, target);
+        let has_target = public_target.is_some();
         let expanded = has_target && self.expanded_rows.contains(&row_id);
-        let heading = if running {
-            self.tf("chat.tool_live", &[("name", name)])
+        let stage_key = if target.trim().is_empty() {
+            crate::pending_card::public_tool_stage_key(name)
         } else {
-            name.to_owned()
+            crate::pending_card::public_tool_stage_key(&format!(
+                "{name}: {target}"
+            ))
+            .or_else(|| crate::pending_card::public_tool_stage_key(name))
         };
-        let accessible = if target.is_empty() {
-            heading.clone()
-        } else {
-            format!("{heading} {target}")
+        let heading = stage_key.map_or_else(
+            || {
+                if running {
+                    self.t("chat.progress_running_task")
+                } else {
+                    crate::ports::redact_trace_text(
+                        flowy_agent::sanitize_user_facing_text(name).trim(),
+                    )
+                }
+            },
+            |key| self.t(key),
+        );
+        let accessible = match public_target.as_deref() {
+            Some(tgt) => format!("{heading} {tgt}"),
+            None => heading.clone(),
         };
         let status_mark = if running {
             crate::motion::live_dot(
@@ -204,6 +260,7 @@ impl ChatFeed {
                 .text_color(self.theme.status_verified())
                 .into_any_element()
         };
+        let detail_target = public_target.clone().unwrap_or_default();
         let mut row = div()
             .id(("chat-tool", row_id))
             .w_full()
@@ -238,9 +295,9 @@ impl ChatFeed {
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
-                        .child(SharedString::from(heading)),
+                        .child(SharedString::from(heading.clone())),
                 )
-                .when(has_target, |el| {
+                .when_some(public_target, |el, tgt| {
                     el.child(
                         div()
                             .flex_1()
@@ -249,7 +306,8 @@ impl ChatFeed {
                             .text_color(self.theme.muted())
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(SharedString::from(target.to_owned())),
+                            .truncate()
+                            .child(SharedString::from(tgt)),
                     )
                 })
                 .when(!has_target, |el| el.child(div().flex_1()))
@@ -284,7 +342,7 @@ impl ChatFeed {
                 .text_xs()
                 .text_color(self.theme.muted())
                 .whitespace_normal()
-                .child(format!("{name} {target}"));
+                .child(format!("{heading}: {detail_target}"));
             row = row.child(self.reveal_collapsible(
                 ("tool-reveal", row_id),
                 row_id,
@@ -304,6 +362,15 @@ impl ChatFeed {
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let row_id = self.row_ids[index];
+        let safe_text = if is_error {
+            crate::pending_card::sanitize_public_error_summary(text, &|k| {
+                self.t(k)
+            })
+        } else {
+            crate::ports::redact_trace_text(
+                flowy_agent::sanitize_user_facing_text(text).trim(),
+            )
+        };
         if is_error {
             return div()
                 .id((id_prefix, row_id))
@@ -330,14 +397,14 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.danger())
                         .whitespace_normal()
-                        .child(text.to_owned()),
+                        .child(safe_text),
                 )
                 .into_any_element();
         }
-        let (preview, expandable) = head_line_preview(text, 72);
+        let (preview, expandable) = head_line_preview(&safe_text, 72);
         let expanded = expandable && self.expanded_rows.contains(&row_id);
         let display_preview = if preview.is_empty() {
-            text.trim().to_owned()
+            safe_text.trim().to_owned()
         } else {
             preview
         };
@@ -411,7 +478,7 @@ impl ChatFeed {
                 .text_xs()
                 .text_color(self.theme.muted())
                 .whitespace_normal()
-                .child(text.to_owned());
+                .child(safe_text);
             block = block.child(self.reveal_collapsible(
                 ("tool-out-reveal", row_id),
                 row_id,

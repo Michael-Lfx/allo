@@ -43,6 +43,7 @@ impl Projection {
             lines,
             streaming,
             latest_completed,
+            0,
             expanded,
             false,
         )
@@ -57,12 +58,14 @@ impl Projection {
         lines: &[ChatLine],
         streaming: Option<usize>,
         latest_completed: bool,
+        pending_user_rows: usize,
         expanded: Option<&HashSet<usize>>,
     ) -> Self {
         Self::build_with_mode(
             lines,
             streaming,
             latest_completed,
+            pending_user_rows,
             expanded,
             true,
         )
@@ -72,6 +75,7 @@ impl Projection {
         lines: &[ChatLine],
         streaming: Option<usize>,
         latest_completed: bool,
+        pending_user_rows: usize,
         expanded: Option<&HashSet<usize>>,
         live_collapse: bool,
     ) -> Self {
@@ -84,12 +88,13 @@ impl Projection {
             })
             .collect();
         starts.push(lines.len());
+        let active_turn_end = lines.len().saturating_sub(pending_user_rows);
         for source in 0..starts[0] {
             result.push(source, streaming);
         }
         for turn in starts.windows(2) {
             let (start, end) = (turn[0], turn[1]);
-            let is_latest_turn = end == lines.len();
+            let is_active_turn = end == active_turn_end && !latest_completed;
             let last_turn_row = lines[start..end].iter().rfind(|line| {
                 !matches!(
                     line,
@@ -98,7 +103,8 @@ impl Projection {
                         | ChatLine::Verification { .. }
                 )
             });
-            let complete = (!is_latest_turn || latest_completed)
+            let turn_settled = !is_active_turn;
+            let complete = turn_settled
                 && matches!(last_turn_row, Some(ChatLine::Assistant { .. }));
             let should_fold = live_collapse || complete;
             let first_tool = if live_collapse {
@@ -116,11 +122,15 @@ impl Projection {
             });
             let last_process = (start + 1..end)
                 .rfind(|&row| is_process_row(&lines[row], live_collapse));
-            let final_reply = last_process.and_then(|lp| {
-                (lp + 1..end).rfind(|&row| {
-                    matches!(lines[row], ChatLine::Assistant { .. })
+            let final_reply = if !live_collapse || turn_settled {
+                last_process.and_then(|lp| {
+                    (lp + 1..end).rfind(|&row| {
+                        matches!(lines[row], ChatLine::Assistant { .. })
+                    })
                 })
-            });
+            } else {
+                None
+            };
             let marker = if should_fold {
                 if opening_ack.is_some() {
                     first_tool
@@ -142,7 +152,7 @@ impl Projection {
             let meta = summarize_turn_process(
                 lines,
                 start + 1..end,
-                is_latest_turn && !latest_completed,
+                is_active_turn,
                 live_collapse,
                 opening_ack,
                 final_reply,
@@ -454,7 +464,7 @@ mod tests {
                 is_error: true,
             },
         ];
-        let live = Projection::build_live(&lines, None, false, None);
+        let live = Projection::build_live(&lines, None, false, 0, None);
         // Only User (0), single fold anchor (1), and error row (5) are shown!
         assert_eq!(live.source_rows, [0, 1, 5]);
         assert!(!live.folds[&1].expanded);
@@ -491,12 +501,12 @@ mod tests {
         ];
         // Turn is still running (`latest_completed == false`), even though an
         // intermediate Assistant line flushed between tool steps.
-        let live = Projection::build_live(&lines, None, false, None);
+        let live = Projection::build_live(&lines, None, false, 0, None);
         let meta = &live.fold_meta[&1];
         assert!(meta.live);
         assert_eq!(meta.active_step, None);
         // Once the turn settles (`latest_completed == true`), fold settles too.
-        let settled = Projection::build_live(&lines, None, true, None);
+        let settled = Projection::build_live(&lines, None, true, 0, None);
         assert!(!settled.fold_meta[&1].live);
     }
 
@@ -546,7 +556,7 @@ mod tests {
         ];
 
         // Collapsed view: User(0) -> OpeningAck(2) -> FoldPill(3) -> FinalReply(9).
-        let collapsed = Projection::build_live(&lines, Some(9), true, None);
+        let collapsed = Projection::build_live(&lines, Some(9), true, 0, None);
         assert_eq!(collapsed.source_rows, [0, 2, 3, 9]);
         assert_eq!(collapsed.streaming, Some(3));
         assert_eq!(collapsed.folds[&2].key, 3);
@@ -564,6 +574,7 @@ mod tests {
             &lines,
             Some(9),
             true,
+            0,
             Some(&HashSet::from([3])),
         );
         assert!(expanded.folds[&2].expanded);
@@ -613,6 +624,7 @@ mod tests {
             &lines,
             None,
             true,
+            0,
             Some(&HashSet::from([2])),
         );
         assert_eq!(expanded.source_rows, [0, 1, 2, 3, 4, 5, 6, 7]);
@@ -644,11 +656,152 @@ mod tests {
                 is_error: false,
             },
         ];
-        let folded = Projection::build_live(&lines, None, true, None);
+        let folded = Projection::build_live(&lines, None, true, 0, None);
         assert_eq!(folded.source_rows, [0, 1, 2]);
         assert_eq!(folded.hidden[&3], 2);
         assert_eq!(folded.fold_meta[&2].step_count, 1);
         assert_eq!(folded.ack_rows, HashSet::from([1]));
         assert!(folded.process_rows.is_empty());
+    }
+
+    #[test]
+    fn pending_followup_does_not_settle_the_active_public_reply() {
+        let mut lines = vec![
+            ChatLine::User { text: "A".into() },
+            ChatLine::Assistant {
+                text: "I will check A.".into(),
+            },
+            ChatLine::ToolCall {
+                name: "query_work_status".into(),
+                target: "A".into(),
+                call_id: "c1".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "first step".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "temporary output".into(),
+            },
+        ];
+        let before = Projection::build_live(&lines, Some(4), false, 0, None);
+        assert!(!before.source_rows.contains(&4));
+        lines.extend([
+            ChatLine::User { text: "B".into() },
+            ChatLine::User { text: "C".into() },
+        ]);
+        // Check both while a delta is streaming and between tool/text events.
+        for streaming in [Some(4), None] {
+            let queued =
+                Projection::build_live(&lines, streaming, false, 2, None);
+            assert!(!queued.source_rows.contains(&4));
+            assert!(queued.source_rows.ends_with(&[5, 6]));
+        }
+        let settled = Projection::build_live(&lines, None, true, 2, None);
+        assert!(settled.source_rows.contains(&4));
+    }
+
+    #[test]
+    fn stage5_dot_bubbles_never_flash_or_withdraw_across_progressive_frames() {
+        // Progressive frames of one busy turn (`latest_completed = false`)
+        // must never expose temporary post-tool prose as a public bubble and
+        // then yank it back into the fold when the next tool call starts.
+        let frame0 = [
+            ChatLine::User {
+                text: "帮我查一下深圳天气".into(),
+            },
+            ChatLine::Assistant {
+                text: "好的，我来为你查一下深圳天气。".into(),
+            },
+        ];
+        let f0 = Projection::build_live(&frame0, Some(1), false, 0, None);
+        assert_eq!(f0.source_rows, [0, 1]);
+
+        let frame1 = [
+            frame0[0].clone(),
+            frame0[1].clone(),
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "weather".into(),
+                call_id: "c1".into(),
+                running: true,
+            },
+        ];
+        let f1 = Projection::build_live(&frame1, None, false, 0, None);
+        assert_eq!(f1.source_rows, [0, 1, 2]);
+        assert_eq!(f1.ack_rows, HashSet::from([1]));
+
+        let frame2 = [
+            frame1[0].clone(),
+            frame1[1].clone(),
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "weather".into(),
+                call_id: "c1".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "ok".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "临时过程文字：正在整理数据源，马上就好".into(),
+            },
+        ];
+        let f2 = Projection::build_live(&frame2, Some(4), false, 0, None);
+        // Opening ack stays visible, temporary post-tool prose stays folded
+        // into the live fold pill rather than flashing in public chat.
+        assert_eq!(
+            f2.source_rows,
+            [0, 1, 2],
+            "busy intermediate assistant prose must not flash publicly before turn settles: {f2:?}"
+        );
+        assert_eq!(f2.hidden.get(&4), Some(&2));
+        assert!(f2.fold_meta[&2].live);
+
+        let frame3 = [
+            frame2[0].clone(),
+            frame2[1].clone(),
+            frame2[2].clone(),
+            frame2[3].clone(),
+            frame2[4].clone(),
+            ChatLine::ToolCall {
+                name: "query_work_status".into(),
+                target: "weather".into(),
+                call_id: "c2".into(),
+                running: true,
+            },
+        ];
+        let f3 = Projection::build_live(&frame3, None, false, 0, None);
+        // Public rows remain strictly monotonic across Frame 1 -> Frame 2 -> Frame 3.
+        assert_eq!(f3.source_rows, [0, 1, 2]);
+        assert_eq!(f3.ack_rows, HashSet::from([1]));
+
+        let frame4 = [
+            frame3[0].clone(),
+            frame3[1].clone(),
+            frame3[2].clone(),
+            frame3[3].clone(),
+            frame3[4].clone(),
+            ChatLine::ToolCall {
+                name: "query_work_status".into(),
+                target: "weather".into(),
+                call_id: "c2".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "ok".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "深圳今天多云转晴，22°C–27°C。".into(),
+            },
+        ];
+        let f4 = Projection::build_live(&frame4, None, true, 0, None);
+        assert_eq!(f4.source_rows, [0, 1, 2, 7]);
+        assert_eq!(f4.ack_rows, HashSet::from([1]));
+        assert!(!f4.process_rows.contains(&7));
+        assert!(!f4.fold_meta[&2].live);
     }
 }

@@ -36,7 +36,10 @@ const COMPACT_RETAIN_TERMINAL: usize = 200;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{SessionOrigin, SessionRole, SessionWorkspace};
+use crate::retry_policy::{EffectOutcome, FailureClass, PendingExternalEffect};
+use crate::session::{
+    SessionOrigin, SessionRole, SessionWorkspace, WorkDependencySpec,
+};
 
 /// Captured conversation origin, workspace, and role intent for a cold-start
 /// empty-draft receipt accepted before any live session exists.
@@ -46,6 +49,36 @@ pub struct DraftTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<SessionWorkspace>,
     pub role: SessionRole,
+}
+
+/// Lineage metadata captured atomically with an acceptance receipt.
+///
+/// Recovery uses this to restore original question and dispatch identity even if
+/// secondary session ledgers were interrupted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_task_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<WorkDependencySpec>,
+}
+
+struct AcceptParams<'a> {
+    session_hint: Option<&'a str>,
+    text: &'a str,
+    strict_target: bool,
+    dispatch_request_id: Option<&'a str>,
+    target: Option<DraftTarget>,
+    origin: DispatchOrigin,
+    now_ms: u64,
 }
 
 /// One message the host has taken responsibility for but has not run yet.
@@ -111,10 +144,48 @@ pub struct AcceptedMessage {
     /// Optional Router dispatch request identifier for audit and reconciliation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_request_id: Option<String>,
+    /// Root Router conversation id that dispatched or owns this receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_session_id: Option<String>,
+    /// Originating user prompt `submission-...` id that triggered this work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    /// Canonical dispatch/resume identity (`req:...`, `call:...`, `resume:...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    /// Canonical SHA-256 fingerprint of the dispatch payload for idempotency checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_fingerprint: Option<String>,
     /// Captured cold-start origin, workspace, and role intent when accepted from
     /// an empty Home/Project draft (boxed to keep `AcceptedMessage` compact).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_target: Option<Box<DraftTarget>>,
+    /// Classified failure category recorded on dead/failed settlement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<FailureClass>,
+    /// True when an external mutating effect timed out/failed with unknown result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_verification: bool,
+    /// Latest failure diagnostic recorded for this receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// Non-readonly actions tracked for the latest execution attempt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_effects: Vec<PendingExternalEffect>,
+    /// Target task version pinned to this receipt (`None` for legacy/unversioned receipts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_task_version: Option<u32>,
+    /// Single-predecessor dependency attached to this dispatch receipt, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<WorkDependencySpec>,
+}
+
+/// Reason metadata persisted atomically alongside terminal dead settlement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetryBlockNote {
+    pub failure_class: FailureClass,
+    pub needs_verification: bool,
+    pub error: String,
 }
 
 /// Externally observable lifecycle state for one receipt at a point in time.
@@ -192,7 +263,19 @@ enum JournalEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dispatch_request_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        router_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_message_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dispatch_identity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dispatch_fingerprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_target: Option<Box<DraftTarget>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_task_version: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dependency: Option<WorkDependencySpec>,
     },
     Taken {
         id: String,
@@ -248,6 +331,34 @@ enum JournalEntry {
         replaced_by: String,
         at_ms: u64,
     },
+    /// Non-readonly external action recorded right before execution.
+    EffectDispatched {
+        id: String,
+        attempt_id: String,
+        effect: PendingExternalEffect,
+        at_ms: u64,
+    },
+    /// Outcome observed after a dispatched non-readonly action settled.
+    EffectSettled {
+        id: String,
+        attempt_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        call_id: String,
+        tool_name: String,
+        outcome: EffectOutcome,
+        at_ms: u64,
+    },
+    /// Classification and replay-block diagnostic recorded on failure/settlement.
+    RetryBlocked {
+        id: String,
+        attempt_id: String,
+        failure_class: FailureClass,
+        needs_verification: bool,
+        error: String,
+        at_ms: u64,
+    },
+    /// Dead/unverified receipt verified settled externally or via delivery retry.
+    EffectVerifiedComplete { id: String, at_ms: u64 },
 }
 
 /// File-backed acceptance journal rooted at one storage directory.
@@ -511,6 +622,30 @@ impl AcceptanceQueue {
         Ok(self.replay()?.into_iter().find(|receipt| receipt.id == id))
     }
 
+    /// Look up the latest non-cancelled receipt scoped to `router_session_id`
+    /// matching either canonical `dispatch_identity` or caller `request_id`.
+    pub fn find_by_dispatch_identity(
+        &self,
+        router_session_id: &str,
+        dispatch_identity: Option<&str>,
+        dispatch_request_id: Option<&str>,
+    ) -> io::Result<Option<AcceptedMessage>> {
+        if dispatch_identity.is_none() && dispatch_request_id.is_none() {
+            return Ok(None);
+        }
+        Ok(self.replay()?.into_iter().rev().find(|receipt| {
+            !receipt.cancelled
+                && receipt.router_session_id.as_deref()
+                    == Some(router_session_id)
+                && ((dispatch_identity.is_some()
+                    && receipt.dispatch_identity.as_deref()
+                        == dispatch_identity)
+                    || (dispatch_request_id.is_some()
+                        && receipt.dispatch_request_id.as_deref()
+                            == dispatch_request_id))
+        }))
+    }
+
     /// Accept `text` for `session_id` and return the receipt.
     ///
     /// This is the only write the busy path performs: one append, no read, no
@@ -521,7 +656,15 @@ impl AcceptanceQueue {
         text: &str,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(session_hint, text, false, None, None, now_ms)
+        self.accept_inner(AcceptParams {
+            session_hint,
+            text,
+            strict_target: false,
+            dispatch_request_id: None,
+            target: None,
+            origin: DispatchOrigin::default(),
+            now_ms,
+        })
     }
 
     /// Accept `text` with explicit cold-start draft intent (origin, workspace,
@@ -535,14 +678,15 @@ impl AcceptanceQueue {
         dispatch_request_id: Option<&str>,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(
+        self.accept_inner(AcceptParams {
             session_hint,
             text,
             strict_target,
             dispatch_request_id,
             target,
+            origin: DispatchOrigin::default(),
             now_ms,
-        )
+        })
     }
 
     /// Accept `text` strictly bound to an existing Worker `worker_id`.
@@ -557,25 +701,51 @@ impl AcceptanceQueue {
         dispatch_request_id: Option<&str>,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(
-            Some(worker_id),
+        self.accept_inner(AcceptParams {
+            session_hint: Some(worker_id),
             text,
-            true,
+            strict_target: true,
             dispatch_request_id,
-            None,
+            target: None,
+            origin: DispatchOrigin::default(),
             now_ms,
-        )
+        })
+    }
+
+    /// Accept `text` strictly bound to `worker_id` while atomically persisting
+    /// the originating Router/question/dispatch identity alongside the receipt.
+    pub fn accept_strict_with_origin(
+        &self,
+        worker_id: &str,
+        text: &str,
+        dispatch_request_id: Option<&str>,
+        origin: DispatchOrigin,
+        now_ms: u64,
+    ) -> io::Result<AcceptedMessage> {
+        self.accept_inner(AcceptParams {
+            session_hint: Some(worker_id),
+            text,
+            strict_target: true,
+            dispatch_request_id,
+            target: None,
+            origin,
+            now_ms,
+        })
     }
 
     fn accept_inner(
         &self,
-        session_hint: Option<&str>,
-        text: &str,
-        strict_target: bool,
-        dispatch_request_id: Option<&str>,
-        target: Option<DraftTarget>,
-        now_ms: u64,
+        params: AcceptParams<'_>,
     ) -> io::Result<AcceptedMessage> {
+        let AcceptParams {
+            session_hint,
+            text,
+            strict_target,
+            dispatch_request_id,
+            target,
+            origin,
+            now_ms,
+        } = params;
         let lock = self.queue_lock();
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let id = new_receipt_id(now_ms);
@@ -589,7 +759,13 @@ impl AcceptanceQueue {
             at_ms: now_ms,
             strict_target,
             dispatch_request_id: request_id.clone(),
+            router_session_id: origin.router_session_id.clone(),
+            origin_message_id: origin.origin_message_id.clone(),
+            dispatch_identity: origin.dispatch_identity.clone(),
+            dispatch_fingerprint: origin.dispatch_fingerprint.clone(),
             draft_target: draft_target.clone(),
+            expected_task_version: origin.expected_task_version,
+            dependency: origin.dependency.clone(),
         };
         self.append_locked(&entry)?;
         Ok(AcceptedMessage {
@@ -610,7 +786,17 @@ impl AcceptanceQueue {
             submission_id: None,
             strict_target,
             dispatch_request_id: request_id,
+            router_session_id: origin.router_session_id,
+            origin_message_id: origin.origin_message_id,
+            dispatch_identity: origin.dispatch_identity,
+            dispatch_fingerprint: origin.dispatch_fingerprint,
             draft_target,
+            failure_class: None,
+            needs_verification: false,
+            last_error: None,
+            pending_effects: Vec::new(),
+            expected_task_version: origin.expected_task_version,
+            dependency: origin.dependency,
         })
     }
 
@@ -676,6 +862,8 @@ impl AcceptanceQueue {
                 && receipt.dead
                 && !receipt.cancelled
                 && receipt.completed_at_ms.is_none()
+                && !receipt.needs_verification
+                && receipt.failure_class != Some(FailureClass::Deterministic)
         }) else {
             return Ok(None);
         };
@@ -691,7 +879,13 @@ impl AcceptanceQueue {
                 at_ms: now_ms,
                 strict_target: dead.strict_target,
                 dispatch_request_id: dead.dispatch_request_id.clone(),
+                router_session_id: dead.router_session_id.clone(),
+                origin_message_id: dead.origin_message_id.clone(),
+                dispatch_identity: dead.dispatch_identity.clone(),
+                dispatch_fingerprint: dead.dispatch_fingerprint.clone(),
                 draft_target: dead.draft_target.clone(),
+                expected_task_version: dead.expected_task_version,
+                dependency: dead.dependency.clone(),
             },
             JournalEntry::Superseded {
                 id: id.to_owned(),
@@ -721,7 +915,17 @@ impl AcceptanceQueue {
             submission_id: None,
             strict_target: dead.strict_target,
             dispatch_request_id: dead.dispatch_request_id.clone(),
+            router_session_id: dead.router_session_id.clone(),
+            origin_message_id: dead.origin_message_id.clone(),
+            dispatch_identity: dead.dispatch_identity.clone(),
+            dispatch_fingerprint: dead.dispatch_fingerprint.clone(),
             draft_target: dead.draft_target.clone(),
+            failure_class: None,
+            needs_verification: false,
+            last_error: None,
+            pending_effects: Vec::new(),
+            expected_task_version: dead.expected_task_version,
+            dependency: dead.dependency.clone(),
         }))
     }
 
@@ -967,6 +1171,230 @@ impl AcceptanceQueue {
         now_ms: u64,
     ) -> io::Result<bool> {
         self.finish(id, attempt_id, now_ms, false, 0, true)
+    }
+
+    /// Bury the receipt atomically with its failure classification and replay-block note.
+    pub fn give_up_with_note(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        note: RetryBlockNote,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some()
+            || receipt.dead
+            || receipt.cancelled
+            || receipt.quarantined
+            || receipt
+                .lease
+                .as_ref()
+                .map(|lease| lease.attempt_id.as_str())
+                != Some(attempt_id)
+        {
+            return Ok(false);
+        }
+        let entries = [
+            JournalEntry::Dead {
+                id: id.to_owned(),
+                attempt_id: attempt_id.to_owned(),
+                at_ms: now_ms,
+            },
+            JournalEntry::RetryBlocked {
+                id: id.to_owned(),
+                attempt_id: attempt_id.to_owned(),
+                failure_class: note.failure_class,
+                needs_verification: note.needs_verification,
+                error: note.error,
+                at_ms: now_ms,
+            },
+        ];
+        self.append_batch_locked(&entries)?;
+        self.maybe_compact_after_terminal();
+        Ok(true)
+    }
+
+    /// Record a non-readonly external action right before executing it inside `attempt_id`.
+    pub fn record_effect_dispatched(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        effect: PendingExternalEffect,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some()
+            || receipt.dead
+            || receipt.cancelled
+            || receipt
+                .lease
+                .as_ref()
+                .map(|lease| lease.attempt_id.as_str())
+                != Some(attempt_id)
+            || effect.call_id.is_empty()
+            || receipt
+                .pending_effects
+                .iter()
+                .any(|item| item.call_id == effect.call_id)
+        {
+            return Ok(false);
+        }
+        self.append_locked(&JournalEntry::EffectDispatched {
+            id: id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            effect,
+            at_ms: now_ms,
+        })?;
+        Ok(true)
+    }
+
+    /// Settle only the mutating invocation recorded before this call ran.
+    pub fn record_effect_settled(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        call_id: &str,
+        tool_name: &str,
+        outcome: EffectOutcome,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some()
+            || receipt.cancelled
+            || receipt.last_attempt_id.as_deref() != Some(attempt_id)
+            || !receipt.pending_effects.iter().any(|e| {
+                e.attempt_id == attempt_id
+                    && e.call_id == call_id
+                    && e.tool_name == tool_name
+                    && e.outcome != EffectOutcome::Applied
+                    && e.outcome != outcome
+            })
+        {
+            return Ok(false);
+        }
+        self.append_locked(&JournalEntry::EffectSettled {
+            id: id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            call_id: call_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            outcome,
+            at_ms: now_ms,
+        })?;
+        Ok(true)
+    }
+
+    /// Bury an uncompleted receipt immediately as `Dead + needs_verification = true`
+    /// regardless of lease expiry (e.g. cold boot or stale crash recovery).
+    pub fn bury_needs_verification(
+        &self,
+        id: &str,
+        error: &str,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some() || receipt.cancelled {
+            return Ok(false);
+        }
+        let attempt_id = receipt.last_attempt_id.clone().unwrap_or_default();
+        let entries = [
+            JournalEntry::RetryBlocked {
+                id: id.to_owned(),
+                attempt_id: attempt_id.clone(),
+                failure_class: receipt
+                    .failure_class
+                    .unwrap_or(FailureClass::Transient),
+                needs_verification: true,
+                error: error.to_owned(),
+                at_ms: now_ms,
+            },
+            JournalEntry::Dead {
+                id: id.to_owned(),
+                attempt_id,
+                at_ms: now_ms,
+            },
+        ];
+        self.append_batch_locked(&entries)?;
+        self.maybe_compact_after_terminal();
+        Ok(true)
+    }
+
+    /// Mark an already-dead receipt as requiring verification after an external probe stays unknown.
+    pub fn mark_needs_verification(
+        &self,
+        id: &str,
+        error: &str,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some() || receipt.cancelled {
+            return Ok(false);
+        }
+        let attempt_id = receipt.last_attempt_id.clone().unwrap_or_default();
+        self.append_locked(&JournalEntry::RetryBlocked {
+            id: id.to_owned(),
+            attempt_id,
+            failure_class: receipt
+                .failure_class
+                .unwrap_or(FailureClass::Transient),
+            needs_verification: true,
+            error: error.to_owned(),
+            at_ms: now_ms,
+        })?;
+        Ok(true)
+    }
+
+    /// Mark a dead or in-flight receipt completed after external verification or delivery retry.
+    pub fn resolve_dead_verified_complete(
+        &self,
+        id: &str,
+        now_ms: u64,
+    ) -> io::Result<bool> {
+        let lock = self.queue_lock();
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let receipts = self.replay_detailed_locked()?.0;
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == id)
+        else {
+            return Ok(false);
+        };
+        if receipt.completed_at_ms.is_some() || receipt.cancelled {
+            return Ok(false);
+        }
+        self.append_locked(&JournalEntry::EffectVerifiedComplete {
+            id: id.to_owned(),
+            at_ms: now_ms,
+        })?;
+        self.maybe_compact_after_terminal();
+        Ok(true)
     }
 
     /// Compact excessive terminal history once the journal exceeds `min_lines`
@@ -1293,7 +1721,13 @@ impl AcceptanceQueue {
                 at_ms: r.created_at_ms,
                 strict_target: r.strict_target,
                 dispatch_request_id: r.dispatch_request_id.clone(),
+                router_session_id: r.router_session_id.clone(),
+                origin_message_id: r.origin_message_id.clone(),
+                dispatch_identity: r.dispatch_identity.clone(),
+                dispatch_fingerprint: r.dispatch_fingerprint.clone(),
                 draft_target: r.draft_target.clone(),
+                expected_task_version: r.expected_task_version,
+                dependency: r.dependency.clone(),
             });
             if r.attempts > 0 {
                 let taken_at = r.taken_at_ms.unwrap_or(r.created_at_ms);
@@ -1355,15 +1789,37 @@ impl AcceptanceQueue {
                         at_ms: rel_at,
                     });
                 }
+                for effect in &r.pending_effects {
+                    compacted_entries.push(JournalEntry::EffectDispatched {
+                        id: r.id.clone(),
+                        attempt_id: effect.attempt_id.clone(),
+                        effect: effect.clone(),
+                        at_ms: taken_at,
+                    });
+                }
                 if r.dead {
+                    let dead_at =
+                        dead_at_ms.get(&r.id).copied().unwrap_or(fallback_at);
                     compacted_entries.push(JournalEntry::Dead {
                         id: r.id.clone(),
-                        attempt_id: final_attempt,
-                        at_ms: dead_at_ms
-                            .get(&r.id)
-                            .copied()
-                            .unwrap_or(fallback_at),
+                        attempt_id: final_attempt.clone(),
+                        at_ms: dead_at,
                     });
+                    if r.failure_class.is_some()
+                        || r.needs_verification
+                        || r.last_error.is_some()
+                    {
+                        compacted_entries.push(JournalEntry::RetryBlocked {
+                            id: r.id.clone(),
+                            attempt_id: final_attempt,
+                            failure_class: r
+                                .failure_class
+                                .unwrap_or(FailureClass::Transient),
+                            needs_verification: r.needs_verification,
+                            error: r.last_error.clone().unwrap_or_default(),
+                            at_ms: dead_at,
+                        });
+                    }
                     if r.cancelled {
                         let (replaced_by, sup_at) =
                             superseded_by.get(&r.id).cloned().unwrap_or_else(
@@ -1461,7 +1917,11 @@ impl JournalEntry {
             | Self::Completed { id, .. }
             | Self::Released { id, .. }
             | Self::Dead { id, .. }
-            | Self::Superseded { id, .. } => id.as_str(),
+            | Self::Superseded { id, .. }
+            | Self::EffectDispatched { id, .. }
+            | Self::EffectSettled { id, .. }
+            | Self::RetryBlocked { id, .. }
+            | Self::EffectVerifiedComplete { id, .. } => id.as_str(),
         }
     }
 
@@ -1475,7 +1935,11 @@ impl JournalEntry {
             | Self::Completed { at_ms, .. }
             | Self::Released { at_ms, .. }
             | Self::Dead { at_ms, .. }
-            | Self::Superseded { at_ms, .. } => *at_ms,
+            | Self::Superseded { at_ms, .. }
+            | Self::EffectDispatched { at_ms, .. }
+            | Self::EffectSettled { at_ms, .. }
+            | Self::RetryBlocked { at_ms, .. }
+            | Self::EffectVerifiedComplete { at_ms, .. } => *at_ms,
         }
     }
 }
@@ -1693,7 +2157,13 @@ fn apply_journal_entry(
             at_ms,
             strict_target,
             dispatch_request_id,
+            router_session_id,
+            origin_message_id,
+            dispatch_identity,
+            dispatch_fingerprint,
             draft_target,
+            expected_task_version,
+            dependency,
         } => {
             let pos = receipts.len();
             index_by_id.entry(id.clone()).or_insert(pos);
@@ -1717,7 +2187,17 @@ fn apply_journal_entry(
                 submission_id: None,
                 strict_target,
                 dispatch_request_id,
+                router_session_id,
+                origin_message_id,
+                dispatch_identity,
+                dispatch_fingerprint,
                 draft_target,
+                failure_class: None,
+                needs_verification: false,
+                last_error: None,
+                pending_effects: Vec::new(),
+                expected_task_version,
+                dependency,
             });
         }
         JournalEntry::Taken {
@@ -1732,6 +2212,7 @@ fn apply_journal_entry(
                 receipt.available_at_ms = None;
                 receipt.attempts = receipt.attempts.saturating_add(1);
                 receipt.last_attempt_id = Some(attempt_id.clone());
+                receipt.pending_effects.clear();
                 receipt.lease = Some(Box::new(Lease {
                     attempt_id,
                     expires_at_ms: lease_until_ms,
@@ -1829,6 +2310,70 @@ fn apply_journal_entry(
                     receipt.cancelled = true;
                     receipt.lease = None;
                 }
+            }
+        }
+        JournalEntry::EffectDispatched {
+            id,
+            attempt_id,
+            effect,
+            ..
+        } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                if receipt.last_attempt_id.as_deref()
+                    == Some(attempt_id.as_str())
+                {
+                    receipt.pending_effects.push(effect);
+                }
+            }
+        }
+        JournalEntry::EffectSettled {
+            id,
+            attempt_id,
+            call_id,
+            tool_name,
+            outcome,
+            ..
+        } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                if receipt.last_attempt_id.as_deref()
+                    == Some(attempt_id.as_str())
+                    && let Some(effect) =
+                        receipt.pending_effects.iter_mut().rev().find(
+                            |effect| {
+                                effect.attempt_id == attempt_id
+                                    && effect.call_id == call_id
+                                    && effect.tool_name == tool_name
+                            },
+                        )
+                    && effect.outcome != EffectOutcome::Applied
+                {
+                    effect.outcome = outcome;
+                }
+            }
+        }
+        JournalEntry::RetryBlocked {
+            id,
+            failure_class,
+            needs_verification,
+            error,
+            ..
+        } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                receipt.failure_class = Some(failure_class);
+                receipt.needs_verification = needs_verification;
+                receipt.last_error = (!error.is_empty()).then_some(error);
+            }
+        }
+        JournalEntry::EffectVerifiedComplete { id, at_ms } => {
+            if let Some(&pos) = index_by_id.get(&id) {
+                let receipt = &mut receipts[pos];
+                receipt.completed_at_ms = Some(at_ms);
+                receipt.dead = false;
+                receipt.needs_verification = false;
+                receipt.lease = None;
             }
         }
     }

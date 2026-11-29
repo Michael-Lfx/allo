@@ -346,6 +346,23 @@ impl ArtifactStore {
         self.commit_delivery(commit)
     }
 
+    pub(crate) fn has_delivery_marker(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) -> io::Result<bool> {
+        validate_identifier(session_id)?;
+        validate_identifier(submission_id)?;
+        let _guard = self.lock();
+        match self.read_delivery_marker(
+            &self.delivery_path(session_id, submission_id),
+        ) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Keep a bounded, UI-visible diagnosis for a file that could not be
     /// imported without failing the rest of the conversation backfill.
     pub(crate) fn record_import_diagnostic(&self, message: String) {

@@ -911,7 +911,13 @@ fn tail_cache_hits_unchanged_and_incrementally_parses_appends_including_torn_tai
         at_ms: 2_000,
         strict_target: false,
         dispatch_request_id: None,
+        router_session_id: None,
+        origin_message_id: None,
+        dispatch_identity: None,
+        dispatch_fingerprint: None,
         draft_target: None,
+        expected_task_version: None,
+        dependency: None,
     };
     let mut repaired_bytes = raw_before_torn;
     repaired_bytes
@@ -1308,4 +1314,85 @@ fn compaction_skips_corrupt_journals_preserving_quarantine_flag() {
     assert!(queue.has_interior_corruption().unwrap());
     assert!(queue.get(&first.id).unwrap().unwrap().quarantined);
     fs::remove_dir_all(&root).expect("cleanup");
+}
+
+#[test]
+fn stage3_multi_action_replay_evidence_survives_compaction() {
+    use crate::{RetrySafetyDecision, evaluate_retry_safety};
+
+    let root = temp_root("multi-effect");
+    let queue = AcceptanceQueue::new(&root);
+    let receipt = queue
+        .accept(Some("home"), "write two files", 1_000)
+        .unwrap();
+    queue
+        .take(&receipt.id, "attempt", 1_001, 30_000)
+        .unwrap()
+        .unwrap();
+    for (call_id, target) in [("first", "a.txt"), ("second", "b.txt")] {
+        assert!(
+            queue
+                .record_effect_dispatched(
+                    &receipt.id,
+                    "attempt",
+                    PendingExternalEffect {
+                        attempt_id: "attempt".into(),
+                        call_id: call_id.into(),
+                        tool_name: "write_file".into(),
+                        target_summary: target.into(),
+                        args_hash: target.into(),
+                        isolated_staging: false,
+                        outcome: EffectOutcome::Unknown,
+                    },
+                    1_002,
+                )
+                .unwrap()
+        );
+    }
+    for (call_id, outcome) in [
+        ("second", EffectOutcome::ConfirmedNotApplied),
+        ("first", EffectOutcome::Applied),
+    ] {
+        assert!(
+            queue
+                .record_effect_settled(
+                    &receipt.id,
+                    "attempt",
+                    call_id,
+                    "write_file",
+                    outcome,
+                    1_003,
+                )
+                .unwrap()
+        );
+    }
+    assert!(
+        !queue
+            .record_effect_settled(
+                &receipt.id,
+                "attempt",
+                "first",
+                "write_file",
+                EffectOutcome::Unknown,
+                1_004,
+            )
+            .unwrap(),
+        "a late error cannot erase an observed successful action"
+    );
+    queue.compact_with_thresholds(1, 0).unwrap();
+    let reopened = AcceptanceQueue::new(&root)
+        .get(&receipt.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reopened.pending_effects.len(), 2);
+    assert_eq!(reopened.pending_effects[0].outcome, EffectOutcome::Applied);
+    assert_eq!(
+        reopened.pending_effects[1].outcome,
+        EffectOutcome::ConfirmedNotApplied
+    );
+    assert!(matches!(
+        evaluate_retry_safety(Some("HTTP 503"), None, &reopened.pending_effects, None),
+        RetrySafetyDecision::NeedsVerification { effect, .. } if effect.call_id == "first"
+    ));
+    fs::remove_dir_all(root).unwrap();
 }

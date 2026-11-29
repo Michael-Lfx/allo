@@ -21,9 +21,12 @@ mod settlement;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use bubbles::{sanitize_user_facing_bubble, tool_result_display_label};
 pub use indicator::{WorkingIndicator, WorkingIndicatorEvent};
 #[cfg(test)]
 use settlement::collect_latest_deliverables;
+pub use settlement::session_verification_summary;
 pub use settlement::{
     DeliverableItem, DeliverableVerifyBadge, FailedVerificationItem,
 };
@@ -352,6 +355,7 @@ impl ChatFeed {
             &self.history.rows,
             self.history.streaming,
             !self.history.status.is_busy(),
+            self.history.pending_user_rows,
             self.expanded_turns.get(name),
         );
         // When a detailed StopHandoffManifest card already surfaces "已停止"

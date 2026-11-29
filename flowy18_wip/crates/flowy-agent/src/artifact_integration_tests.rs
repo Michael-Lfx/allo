@@ -1334,6 +1334,7 @@ fn forced_breakpoint_3_history_commit_without_marker_recovers_marker_and_audit_w
             committed_at_ms: 1_050,
             origin: SessionOrigin::Home,
             origin_title_snapshot: "Breakpoint 3".into(),
+            dependency: None,
         }],
         ..SessionRecord::default()
     };

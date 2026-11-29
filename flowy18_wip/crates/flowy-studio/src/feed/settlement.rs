@@ -84,6 +84,19 @@ pub(super) fn analyze_session_verifications<'a>(
     (settled, badges, failures)
 }
 
+pub fn session_verification_summary(lines: &[ChatLine]) -> (bool, bool) {
+    let (_, badges, failures) = analyze_session_verifications(lines);
+    let has_verified_pass = failures.is_empty()
+        && badges
+            .values()
+            .any(|badge| *badge == DeliverableVerifyBadge::Verified);
+    let has_override_or_failure = !failures.is_empty()
+        || badges
+            .values()
+            .any(|badge| *badge == DeliverableVerifyBadge::Overridden);
+    (has_verified_pass, has_override_or_failure)
+}
+
 /// Records the chronological latest verification verdict (`ok || override_used`)
 /// per normalized local path across an entire session timeline (§8.3).
 #[cfg(test)]

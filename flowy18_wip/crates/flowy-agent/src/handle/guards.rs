@@ -133,9 +133,55 @@ const READ_ONLY_TOOLS: &[&str] = &[
     flowy_agent_core::TOOL_SEARCH_NAME,
 ];
 
+fn record_dispatched_mutating_effect(
+    state: &super::UiState,
+    claim: Option<&(String, String)>,
+    call_id: &str,
+    tool_name: &str,
+    args: &serde_json::Value,
+    isolated_staging: bool,
+) -> flowy_agent_core::PreToolDecision {
+    let Some((receipt_id, attempt_id)) = claim else {
+        return flowy_agent_core::PreToolDecision::Allow;
+    };
+    let target_summary = super::tool_target(args);
+    let args_hash = canonical_tool_args_hash(tool_name, args);
+    match flowy_agent_core::AcceptanceQueue::new(state.root.clone())
+        .record_effect_dispatched(
+            receipt_id,
+            attempt_id,
+            flowy_agent_core::PendingExternalEffect {
+                attempt_id: attempt_id.clone(),
+                call_id: call_id.to_owned(),
+                tool_name: tool_name.to_owned(),
+                target_summary,
+                args_hash,
+                isolated_staging,
+                outcome: flowy_agent_core::EffectOutcome::Unknown,
+            },
+            super::now_ms(),
+        ) {
+        Ok(true) => flowy_agent_core::PreToolDecision::Allow,
+        Ok(false) => flowy_agent_core::PreToolDecision::Deny {
+            reason: "EFFECT_NOT_RECORDED: the invocation is already recorded or its receipt is no longer owned".into(),
+        },
+        Err(_) => {
+            state.report_storage_error();
+            flowy_agent_core::PreToolDecision::Deny {
+                reason: "EFFECT_NOT_RECORDED: storage failed before tool execution".into(),
+            }
+        }
+    }
+}
+
 /// Parameters bundled for [`build_pre_tool_hook`] to keep hook wiring explicit.
 pub(super) struct PreToolHookSpec {
     pub(super) session_id: String,
+    pub(super) submission_id: Option<String>,
+    pub(super) claim: Option<(String, String)>,
+    pub(super) expected_task_version: Option<u32>,
+    pub(super) dependency_context: Option<super::work::DependencyContext>,
+    pub(super) staging_output: Option<PathBuf>,
     pub(super) cwd: PathBuf,
     pub(super) origin: SessionOrigin,
     pub(super) state: Arc<super::UiState>,
@@ -390,6 +436,11 @@ pub(super) fn build_pre_tool_hook(
 ) -> flowy_agent_core::PreToolHook {
     let PreToolHookSpec {
         session_id,
+        submission_id,
+        claim,
+        expected_task_version,
+        dependency_context,
+        staging_output,
         cwd,
         origin,
         state,
@@ -400,9 +451,78 @@ pub(super) fn build_pre_tool_hook(
         force_reconfirm_tools,
     } = spec;
     let cwd_key = normalize_cwd_key(&cwd);
-    Arc::new(move |tool_name: &str, args: &serde_json::Value| {
+    Arc::new(move |call_id: &str, tool_name: &str, args| {
         let is_read_only = READ_ONLY_TOOLS.contains(&tool_name)
             || registry.is_read_only(tool_name);
+        if !is_read_only
+            && !flowy_agent_core::is_host_orchestration_tool(tool_name)
+            && let Some(expected_ver) = expected_task_version
+            && let Some(cur_ver) =
+                lock(&state.worker_task_versions).get(&session_id).copied()
+            && cur_ver > expected_ver
+        {
+            return flowy_agent_core::PreToolDecision::Deny {
+                reason: format!(
+                    "STALE_REVISION: task has moved to v{cur_ver} (execution bound to v{expected_ver}); stop without further writes"
+                ),
+            };
+        }
+        if !is_read_only
+            && !flowy_agent_core::is_host_orchestration_tool(tool_name)
+            && let Some(dep_ctx) = dependency_context.as_ref()
+            && dep_ctx.spec.mode
+                == flowy_agent_core::DependencyMode::CurrentValid
+            && let Some(cur_pred_ver) = lock(&state.worker_task_versions)
+                .get(&dep_ctx.spec.depends_on_work_id)
+                .copied()
+            && cur_pred_ver > dep_ctx.bound_version
+        {
+            if let Some(sub) = submission_id.as_deref() {
+                state.mark_dependency_requeue(&session_id, sub);
+            }
+            return flowy_agent_core::PreToolDecision::Deny {
+                reason: format!(
+                    "DEPENDENCY_SUPERSEDED: predecessor {} moved from v{} to v{cur_pred_ver}; re-queueing against latest valid output",
+                    dep_ctx.spec.depends_on_work_id, dep_ctx.bound_version
+                ),
+            };
+        }
+        let allow = |decision| {
+            if decision == flowy_agent_core::PreToolDecision::Allow
+                && !is_read_only
+                && !flowy_agent_core::is_host_orchestration_tool(tool_name)
+            {
+                let isolated_staging =
+                    staging_output.as_ref().is_some_and(|output| {
+                        if tool_name == "publish_file" {
+                            return true;
+                        }
+                        if !matches!(
+                            tool_name,
+                            "write_file" | "edit_file" | "create_deck"
+                        ) {
+                            return false;
+                        }
+                        args.get("path")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|raw| {
+                                let path = cwd.join(raw);
+                                path.to_str()
+                                    .is_some_and(|raw| confined_to(output, raw))
+                            })
+                    });
+                record_dispatched_mutating_effect(
+                    &state,
+                    claim.as_ref(),
+                    call_id,
+                    tool_name,
+                    args,
+                    isolated_staging,
+                )
+            } else {
+                decision
+            }
+        };
         if !is_read_only {
             let denied =
                 lock(&state.denied_tool_turns).get(&session_id).cloned();
@@ -420,7 +540,7 @@ pub(super) fn build_pre_tool_hook(
         {
             match evaluate_shell_command(command, &cwd) {
                 ShellPolicyDecision::Allow => {
-                    return flowy_agent_core::PreToolDecision::Allow;
+                    return allow(flowy_agent_core::PreToolDecision::Allow);
                 }
                 ShellPolicyDecision::Deny { code, reason } => {
                     return flowy_agent_core::PreToolDecision::Deny {
@@ -430,7 +550,7 @@ pub(super) fn build_pre_tool_hook(
                 ShellPolicyDecision::Ask { reason, .. } => {
                     let preview =
                         flowy_agent_core::log_preview(command.trim(), 160);
-                    return consume_or_request_approval(
+                    return allow(consume_or_request_approval(
                         &state,
                         &session_id,
                         tool_name,
@@ -440,7 +560,7 @@ pub(super) fn build_pre_tool_hook(
                         format!("{tool_name} ({})", cwd.display()),
                         reason,
                         preview,
-                    );
+                    ));
                 }
             }
         }
@@ -470,58 +590,58 @@ pub(super) fn build_pre_tool_hook(
                     .provider
                     .evaluate_pre_tool(tool_name, args, &policy_ctx);
             match decision {
-                Some(flowy_agent_core::PreToolDecision::Ask {
+            Some(flowy_agent_core::PreToolDecision::Ask {
+                target_summary,
+                risk_reason,
+                command_preview,
+                ..
+            }) => {
+                return allow(consume_or_request_approval(
+                    &state,
+                    &session_id,
+                    tool_name,
+                    args,
+                    &process_nonce,
+                    current_binding,
                     target_summary,
                     risk_reason,
                     command_preview,
+                ));
+            }
+            Some(
+                other @ (flowy_agent_core::PreToolDecision::Deny { .. }
+                | flowy_agent_core::PreToolDecision::SuspendWithCard {
                     ..
-                }) => {
-                    return consume_or_request_approval(
+                }),
+            ) => return other,
+            Some(flowy_agent_core::PreToolDecision::Allow) | None => {
+                if force_reconfirm_tools.contains(tool_name) {
+                    let target = tool_target(args);
+                    let preview = if target.is_empty() {
+                        tool_name.to_owned()
+                    } else {
+                        flowy_agent_core::log_preview(
+                            &format!("{tool_name}({target})"),
+                            160,
+                        )
+                    };
+                    return allow(consume_or_request_approval(
                         &state,
                         &session_id,
                         tool_name,
                         args,
                         &process_nonce,
                         current_binding,
-                        target_summary,
-                        risk_reason,
-                        command_preview,
-                    );
-                }
-                Some(
-                    other @ (flowy_agent_core::PreToolDecision::Deny { .. }
-                    | flowy_agent_core::PreToolDecision::SuspendWithCard {
-                        ..
-                    }),
-                ) => return other,
-                Some(flowy_agent_core::PreToolDecision::Allow) | None => {
-                    if force_reconfirm_tools.contains(tool_name) {
-                        let target = tool_target(args);
-                        let preview = if target.is_empty() {
-                            tool_name.to_owned()
-                        } else {
-                            flowy_agent_core::log_preview(
-                                &format!("{tool_name}({target})"),
-                                160,
-                            )
-                        };
-                        return consume_or_request_approval(
-                            &state,
-                            &session_id,
-                            tool_name,
-                            args,
-                            &process_nonce,
-                            current_binding,
-                            format!("{tool_name} ({owner_id})"),
-                            "previous provider approval expired; user confirmation required"
-                                .to_owned(),
-                            preview,
-                        );
-                    }
+                        format!("{tool_name} ({owner_id})"),
+                        "previous provider approval expired; user confirmation required"
+                            .to_owned(),
+                        preview,
+                    ));
                 }
             }
         }
-        flowy_agent_core::PreToolDecision::Allow
+        }
+        allow(flowy_agent_core::PreToolDecision::Allow)
     })
 }
 

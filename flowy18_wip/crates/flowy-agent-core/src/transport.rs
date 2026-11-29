@@ -94,7 +94,23 @@ pub fn openai_structured_stream_fn(
     openai_stream_fn_with_model(model, route, api_key)
 }
 
-fn openai_stream_fn_with_model(
+fn sanitize_http_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_only =
+            authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        return format!("{scheme}://{host_only}");
+    }
+    trimmed
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Build an OpenAI-compatible [`StreamFn`] scoped to one model route and credential.
+pub(crate) fn openai_stream_fn_with_model(
     model: rpi_ai::Model,
     route: &ModelRoute,
     api_key: Option<String>,
@@ -116,12 +132,15 @@ fn openai_stream_fn_with_model(
             vec![model.clone()],
         ));
     rpi_agent::stream_fn(move |_requested, context, options| {
-        tracing::debug!(
-            target: "flowy.prompt",
-            stage = "openai_stream_fn::invoke",
+        let started = std::time::Instant::now();
+        let host = sanitize_http_host(&model.base_url);
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "llm_http_start",
+            provider = %model.provider,
             model = %model.id,
-            base_url = %model.base_url,
-            "→ HTTP Provider::stream_simple"
+            host = %host,
+            "llm http stream request started"
         );
         let provider = Arc::clone(&provider);
         let model = model.clone();
@@ -132,9 +151,27 @@ fn openai_stream_fn_with_model(
         let cancel_token = producer.cancellation_token();
         tokio::spawn(async move {
             let mut inner = tokio::select! {
-                () = cancel_token.cancelled() => return,
+                () = cancel_token.cancelled() => {
+                    let duration_ms =
+                        u64::try_from(started.elapsed().as_millis())
+                            .unwrap_or(u64::MAX);
+                    tracing::info!(
+                        target: "flowy.timeline",
+                        event = "llm_http_end",
+                        model = %model.id,
+                        host = %host,
+                        duration_ms,
+                        first_event_ms = 0_u64,
+                        events = 0_usize,
+                        cancelled = true,
+                        "llm http stream cancelled before response"
+                    );
+                    return;
+                }
                 stream = provider.stream_simple(&model, &context, &options) => stream,
             };
+            let mut first_event_ms: Option<u64> = None;
+            let mut event_count = 0_usize;
             loop {
                 tokio::select! {
                     () = cancel_token.cancelled() => break,
@@ -142,16 +179,30 @@ fn openai_stream_fn_with_model(
                         let Some(event) = maybe_event else {
                             break;
                         };
+                        if first_event_ms.is_none() {
+                            first_event_ms = Some(
+                                u64::try_from(started.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX),
+                            );
+                        }
+                        event_count = event_count.saturating_add(1);
                         producer.push(event).await;
                     }
                 }
             }
             drop(inner);
-            tracing::debug!(
-                target: "flowy.prompt",
-                stage = "openai_stream_fn::invoke",
+            let duration_ms = u64::try_from(started.elapsed().as_millis())
+                .unwrap_or(u64::MAX);
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "llm_http_end",
                 model = %model.id,
-                "stream ended"
+                host = %host,
+                duration_ms,
+                first_event_ms = first_event_ms.unwrap_or(0),
+                events = event_count,
+                cancelled = cancel_token.is_cancelled(),
+                "llm http stream request ended"
             );
         });
         consumer

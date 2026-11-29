@@ -410,6 +410,7 @@ pub fn prepare_conversation_artifacts_gated(
             committed_at_ms: now_ms(),
             origin: session.origin.clone(),
             origin_title_snapshot: session.title.clone(),
+            dependency: None,
         });
     }
     commits
@@ -789,6 +790,7 @@ mod tests {
                 committed_at_ms: 1,
                 origin: SessionOrigin::Home,
                 origin_title_snapshot: "Home".into(),
+                dependency: None,
             })
             .unwrap();
 

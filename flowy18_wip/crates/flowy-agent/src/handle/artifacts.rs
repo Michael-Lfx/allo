@@ -377,8 +377,12 @@ impl AgentHandle {
         }
         self.inner.state.stream_changed(session_id);
         let outcome = if let Err(error) =
-            store.recover_commits(&record.delivery_commits)
-        {
+            super::work::recover_session_deliveries(
+                &engine,
+                &self.inner.state,
+                &store,
+                &record,
+            ) {
             log_storage_io_error(
                 "retry delivered artifacts",
                 &self.inner.state.root.join("artifacts"),
@@ -764,6 +768,7 @@ impl AgentHandle {
             committed_at_ms: now,
             origin: SessionOrigin::Home,
             origin_title_snapshot,
+            dependency: None,
         };
         if engine.record_delivery_commit(&commit).is_err() {
             let _ = gate.abort_intent(

@@ -13,10 +13,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, BranchHeartbeat, DeliveryCommit, Engine,
     EngineConfig, LoopOutcome, ModelRoute, PendingCard, PendingRouterFollowup,
-    PromptTurn, ReceiptState, RequiredDeliverable, SessionOrigin,
-    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionOutcome, ToolProvider, TurnObserver, TurnState, WorkAccessMode,
-    complete_text,
+    PromptTurn, ReceiptState, RequiredDeliverable, ScopedFileEditLock,
+    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    ToolProvider, TurnObserver, TurnState, WorkAccessMode,
+    WorkspaceTargetCandidate, complete_text,
     tools::{
         ToolGuard, ToolRegistry, pi_shell_definition_for_host,
         register_builtin_tools,
@@ -69,6 +70,7 @@ mod router;
 mod router_tests;
 mod sessions;
 mod submit;
+mod target_scope;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -88,6 +90,7 @@ use self::work::{
     latest_session_submission_id, reconcile_partial_work_after_override,
     submission_committed_in_session,
 };
+pub use self::work_events::sanitize_user_facing_text;
 use self::workspace_lock::{WorkspaceAccessMode, WorkspaceLockTable};
 
 #[derive(Clone, Debug)]
@@ -194,6 +197,16 @@ pub struct AcceptedRun {
     pub submission: u128,
 }
 
+/// Cancellable foreground, background Worker, or queued task inside one conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopTarget {
+    pub target: TaskTarget,
+    pub label: String,
+    pub status_key: &'static str,
+    pub stopping: bool,
+    pub is_root: bool,
+}
+
 /// Unified host status for one work item (queried by `receipt_id` or
 /// `submission_id`), reconciling requirements, outcome, and visible artifacts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,6 +273,8 @@ struct ResumedSubmission {
     pub(super) is_router_announcement: bool,
     pub(super) bypass_busy_queue: bool,
     pub(super) dispatch_receipt_id: Option<String>,
+    pub(super) origin_message_id: Option<String>,
+    pub(super) dispatch_identity: Option<String>,
     pub(super) force_reconfirm_tools: BTreeSet<String>,
     pub(super) pre_staged: Option<guards::PreStagedWorkerProviders>,
 }
@@ -279,6 +294,8 @@ impl Default for ResumedSubmission {
             is_router_announcement: false,
             bypass_busy_queue: false,
             dispatch_receipt_id: None,
+            origin_message_id: None,
+            dispatch_identity: None,
             force_reconfirm_tools: BTreeSet::new(),
             pre_staged: None,
         }
@@ -337,6 +354,9 @@ struct AcceptedClaim {
     session_id: String,
     submission_id: String,
     attempts: u32,
+    expected_task_version: Option<u32>,
+    dependency_context: Option<work::DependencyContext>,
+    attribution: SubmissionAttribution,
     heartbeat_cancel: CancelToken,
 }
 
@@ -353,6 +373,8 @@ struct UiState {
     /// File-tool arguments held between `tool_start` and `tool_end`, keyed by
     /// session and call id, so the change card never re-reads the file.
     tool_args: Mutex<HashMap<String, serde_json::Value>>,
+    /// Per-call wall-clock start instants for correlated millisecond duration telemetry.
+    tool_started_at: Mutex<HashMap<String, std::time::Instant>>,
     /// One-shot pre-tool approval grants pinned to exact invocation + live
     /// provider identity per session, consumed upon execution.
     approved_tool_calls: Mutex<HashMap<String, Vec<ApprovedToolGrant>>>,
@@ -380,6 +402,16 @@ struct UiState {
     /// Epoch ms deadline of the currently scheduled drain backoff sleep (`0` = none).
     drain_sleep_until_ms: AtomicU64,
     drain_cancel: CancelToken,
+    /// Latest registered task version per Worker (`work_id` -> `version`)
+    /// consulted by `PreToolHook` before mutating tools run. Strict leaf lock.
+    worker_task_versions: Mutex<HashMap<String, u32>>,
+    /// Worker `(session_id, submission_id)` runs invalidated by predecessor
+    /// revision before commit; consumed post-turn to re-queue cleanly without
+    /// surfacing `DeliveryFailed` or emitting stale Worker events.
+    dependency_requeues: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Sessions currently unwinding from `DEPENDENCY_SUPERSEDED` at commit
+    /// time so `observer::finished` suppresses error banners before post-turn cleanup.
+    dependency_requeue_sessions: Mutex<std::collections::HashSet<String>>,
     #[cfg(test)]
     before_accepted_bind_hook: Mutex<Option<AcceptedSubmitHook>>,
     #[cfg(test)]
@@ -387,7 +419,17 @@ struct UiState {
     #[cfg(test)]
     before_worker_strict_enqueue_hook: Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
+    after_worker_strict_enqueue_before_ledger_hook:
+        Mutex<Option<WorkerFaultHook>>,
+    #[cfg(test)]
+    before_revise_enqueue_hook: Mutex<Option<WorkerFaultHook>>,
+    #[cfg(test)]
+    before_card_resume_submit_hook: Mutex<Option<WorkerFaultHook>>,
+    #[cfg(test)]
     after_first_child_deleted_hook: Mutex<Option<WorkerFaultHook>>,
+    /// Host/test verifier consulted before retrying an unknown mutating external effect.
+    external_effect_verifier:
+        Mutex<Option<flowy_agent_core::ExternalEffectVerifier>>,
     workspace_for_new_sessions: Mutex<Option<AgentWorkspace>>,
     origin_for_new_sessions: Mutex<SessionOrigin>,
     artifact_store: OnceLock<ArtifactStore>,
@@ -427,6 +469,7 @@ impl UiState {
             root,
             live: Mutex::new(HashMap::new()),
             tool_args: Mutex::new(HashMap::new()),
+            tool_started_at: Mutex::new(HashMap::new()),
             approved_tool_calls: Mutex::new(HashMap::new()),
             pending_provider_approvals: Mutex::new(HashMap::new()),
             denied_tool_turns: Mutex::new(HashMap::new()),
@@ -443,6 +486,11 @@ impl UiState {
             drain_wakeup_scheduled: AtomicBool::new(false),
             drain_sleep_until_ms: AtomicU64::new(0),
             drain_cancel: CancelToken::new(),
+            worker_task_versions: Mutex::new(HashMap::new()),
+            dependency_requeues: Mutex::new(std::collections::HashSet::new()),
+            dependency_requeue_sessions: Mutex::new(
+                std::collections::HashSet::new(),
+            ),
             #[cfg(test)]
             before_accepted_bind_hook: Mutex::new(None),
             #[cfg(test)]
@@ -450,7 +498,14 @@ impl UiState {
             #[cfg(test)]
             before_worker_strict_enqueue_hook: Mutex::new(None),
             #[cfg(test)]
+            after_worker_strict_enqueue_before_ledger_hook: Mutex::new(None),
+            #[cfg(test)]
+            before_revise_enqueue_hook: Mutex::new(None),
+            #[cfg(test)]
+            before_card_resume_submit_hook: Mutex::new(None),
+            #[cfg(test)]
             after_first_child_deleted_hook: Mutex::new(None),
+            external_effect_verifier: Mutex::new(None),
             workspace_for_new_sessions: Mutex::new(None),
             origin_for_new_sessions: Mutex::new(SessionOrigin::Unknown),
             artifact_store: store_slot,
@@ -468,6 +523,24 @@ impl UiState {
             dispatch: Mutex::new(()),
             index_write: Mutex::new(()),
         }
+    }
+
+    pub(super) fn mark_dependency_requeue(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) {
+        lock(&self.dependency_requeues)
+            .insert((session_id.to_owned(), submission_id.to_owned()));
+    }
+
+    pub(super) fn take_dependency_requeue(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) -> bool {
+        lock(&self.dependency_requeues)
+            .remove(&(session_id.to_owned(), submission_id.to_owned()))
     }
 
     fn push_update(&self, update: AgentUpdate) {
@@ -762,6 +835,7 @@ impl AgentHandle {
             self.inner.kick_autonomous_drain();
         }
         if runnable {
+            self.inner.schedule_pending_card_resolutions();
             self.inner.schedule_pending_router_followups();
         }
         Ok(())
@@ -853,6 +927,30 @@ impl AgentHandle {
         false
     }
 
+    /// Returns `true` when `session_id` (or any owned child Worker when
+    /// `session_id` is a [`SessionRole::Router`]) has an actionable
+    /// persisted [`PendingCard`] waiting for user input.
+    #[must_use]
+    pub fn session_has_pending_cards(&self, session_id: &str) -> bool {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return false;
+        };
+        if engine
+            .with_session(session_id, |rec| !rec.pending_cards.is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if self.inner.session_role(session_id) == SessionRole::Router {
+            return engine.child_session_ids(session_id).iter().any(|child| {
+                engine
+                    .with_session(child, |rec| !rec.pending_cards.is_empty())
+                    .unwrap_or(false)
+            });
+        }
+        false
+    }
+
     fn single_session_needs_attention(&self, session_id: &str) -> bool {
         let live_attention = lock(&self.inner.state.live)
             .get(session_id)
@@ -922,9 +1020,17 @@ impl AgentHandle {
     /// agent layer.
     #[must_use]
     pub fn session_lines(&self, session_id: &str) -> Vec<ChatLine> {
-        lock(&self.inner.state.live)
+        let Some((mut rows, role)) = lock(&self.inner.state.live)
             .get(session_id)
-            .map_or_default(|session| session.projection.lines.clone())
+            .map(|session| (session.projection.lines.clone(), session.role))
+        else {
+            return Vec::new();
+        };
+        if role == SessionRole::Router {
+            self.append_projected_question_results(session_id, &mut rows);
+            self.append_pending_router_followups(session_id, &mut rows);
+        }
+        rows
     }
 
     /// Returns persisted interactive cards awaiting user resolution on
@@ -1187,11 +1293,49 @@ impl AgentHandle {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_after_worker_strict_enqueue_before_ledger_hook(
+        &self,
+        hook: Option<WorkerFaultHook>,
+    ) {
+        *lock(
+            &self
+                .inner
+                .state
+                .after_worker_strict_enqueue_before_ledger_hook,
+        ) = hook;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_revise_enqueue_hook(
+        &self,
+        hook: Option<WorkerFaultHook>,
+    ) {
+        *lock(&self.inner.state.before_revise_enqueue_hook) = hook;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_card_resume_submit_hook(
+        &self,
+        hook: Option<WorkerFaultHook>,
+    ) {
+        *lock(&self.inner.state.before_card_resume_submit_hook) = hook;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_after_first_child_deleted_hook(
         &self,
         hook: Option<WorkerFaultHook>,
     ) {
         *lock(&self.inner.state.after_first_child_deleted_hook) = hook;
+    }
+
+    /// Install or replace the host's external mutating-effect verifier used
+    /// before retrying a timed-out or crashed non-readonly action.
+    pub fn set_external_effect_verifier(
+        &self,
+        verifier: Option<flowy_agent_core::ExternalEffectVerifier>,
+    ) {
+        *lock(&self.inner.state.external_effect_verifier) = verifier;
     }
 
     #[cfg(test)]
@@ -1209,6 +1353,8 @@ impl AgentHandle {
                 worker_id: worker_id.to_owned(),
                 submission_id,
                 contract_revision,
+                origin_message_id: None,
+                result_key: None,
                 kind: work_events::WorkEventKind::Completed,
                 observed_at_ms: now_ms(),
             },
@@ -1259,13 +1405,145 @@ impl AgentHandle {
             return ChatHistory::default();
         };
         if role == SessionRole::Router {
+            let stream_snapshot =
+                streaming.and_then(|idx| rows.get(idx).cloned());
+            self.append_projected_question_results(&active_id, &mut rows);
             self.append_projected_child_cards(&active_id, &mut rows);
+            let shifted_streaming = match (streaming, stream_snapshot.as_ref())
+            {
+                (Some(idx), Some(target)) => {
+                    let floor = idx.min(rows.len());
+                    rows[floor..]
+                        .iter()
+                        .rposition(|line| line == target)
+                        .map(|rel| floor + rel)
+                        .or(Some(idx))
+                }
+                _ => streaming,
+            };
+            let active_end = rows.len();
+            self.append_pending_router_followups(&active_id, &mut rows);
+            return ChatHistory {
+                pending_user_rows: rows.len() - active_end,
+                rows,
+                streaming: shifted_streaming,
+                status,
+            };
         }
         ChatHistory {
             rows,
             streaming,
             status,
+            pending_user_rows: 0,
         }
+    }
+
+    /// Deterministically project host-saved per-question Worker conclusions
+    /// under their originating Router user prompt (strictly before any later prompt).
+    fn append_projected_question_results(
+        &self,
+        router_id: &str,
+        rows: &mut Vec<ChatLine>,
+    ) {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return;
+        };
+        let Some(router_rec) = engine.session(router_id) else {
+            return;
+        };
+        if router_rec.question_results.is_empty() {
+            return;
+        }
+        let user_positions: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| {
+                matches!(line, ChatLine::User { .. }).then_some(idx)
+            })
+            .collect();
+        let mut origin_to_turn: HashMap<String, usize> = HashMap::new();
+        for (turn_idx, msg) in router_rec
+            .messages
+            .iter()
+            .filter(|m| work_events::is_visible_user_prompt(m))
+            .enumerate()
+        {
+            if turn_idx >= user_positions.len() {
+                break;
+            }
+            origin_to_turn.entry(msg.id.clone()).or_insert(turn_idx);
+            if let Some(origin) = router_rec
+                .submission_attributions
+                .get(&msg.id)
+                .and_then(|a| a.origin_message_id.as_ref())
+            {
+                origin_to_turn.entry(origin.clone()).or_insert(turn_idx);
+            }
+        }
+        let mut turn_inserts: Vec<Vec<ChatLine>> =
+            vec![Vec::new(); user_positions.len()];
+        let mut tail_inserts: Vec<ChatLine> = Vec::new();
+        for result in &router_rec.question_results {
+            if result.delivered_via_router_message || !result.delivered_to_chat
+            {
+                continue;
+            }
+            let target_turn = if result.legacy_fallback {
+                None
+            } else {
+                result
+                    .origin_message_id
+                    .as_deref()
+                    .and_then(|o| origin_to_turn.get(o).copied())
+            };
+            let (seg_start, seg_end) = match target_turn {
+                Some(t) => (
+                    user_positions[t],
+                    user_positions.get(t + 1).copied().unwrap_or(rows.len()),
+                ),
+                None => {
+                    (user_positions.last().copied().unwrap_or(0), rows.len())
+                }
+            };
+            if result.is_error {
+                let already = rows[seg_start..seg_end].iter().any(|l| {
+                    matches!(l, ChatLine::Status { text } if text == "chat.status_error")
+                });
+                if !already {
+                    let line = ChatLine::Status {
+                        text: "chat.status_error".into(),
+                    };
+                    if let Some(t) = target_turn {
+                        turn_inserts[t].push(line);
+                    } else {
+                        tail_inserts.push(line);
+                    }
+                }
+                continue;
+            }
+            let rendered = work_events::render_question_result_text(result);
+            let needle = result.body.trim();
+            let already = rows[seg_start..seg_end].iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text == &rendered || (!needle.is_empty() && text.contains(needle)))
+            });
+            let dup_pending = match target_turn {
+                Some(t) => turn_inserts[t].iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                }),
+                None => tail_inserts.iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                }),
+            };
+            if !already && !dup_pending {
+                let line = ChatLine::Assistant { text: rendered };
+                if let Some(t) = target_turn {
+                    turn_inserts[t].push(line);
+                } else {
+                    tail_inserts.push(line);
+                }
+            }
+        }
+        splice_turn_inserts(rows, &user_positions, turn_inserts, tail_inserts);
     }
 
     /// Deterministically project owned child Workers' `Verification` (tagged
@@ -1421,32 +1699,72 @@ impl AgentHandle {
             }
         }
         drop(live);
-        if turn_inserts.iter().any(|bucket| !bucket.is_empty()) {
-            let extra: usize = turn_inserts.iter().map(Vec::len).sum::<usize>()
-                + tail_inserts.len();
-            let existing = std::mem::take(rows);
-            let mut out = Vec::with_capacity(existing.len() + extra);
-            let mut iter = existing.into_iter();
-            let mut emitted = 0_usize;
-            for (turn_idx, _) in user_positions.iter().enumerate() {
-                let end = user_positions
-                    .get(turn_idx + 1)
-                    .copied()
-                    .unwrap_or(usize::MAX);
-                while emitted < end {
-                    let Some(row) = iter.next() else {
-                        break;
-                    };
-                    out.push(row);
-                    emitted += 1;
+        splice_turn_inserts(rows, &user_positions, turn_inserts, tail_inserts);
+    }
+
+    /// Project queued FIFO Router follow-up user messages strictly at the end
+    /// of the timeline without prematurely closing or interleaving an active
+    /// streaming turn in `live.projection`.
+    fn append_pending_router_followups(
+        &self,
+        router_id: &str,
+        rows: &mut Vec<ChatLine>,
+    ) {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return;
+        };
+        let Some(router_rec) = engine.session(router_id) else {
+            return;
+        };
+        if router_rec.pending_router_followups.is_empty() {
+            return;
+        }
+        let mut committed_counts: HashMap<String, usize> = HashMap::new();
+        for msg in &router_rec.messages {
+            if work_events::is_visible_user_prompt(msg) {
+                let fallback = msg.text();
+                let label = msg
+                    .display_text
+                    .as_deref()
+                    .unwrap_or(fallback.as_str())
+                    .trim();
+                if !label.is_empty() {
+                    *committed_counts.entry(label.to_owned()).or_insert(0) += 1;
                 }
-                out.append(&mut turn_inserts[turn_idx]);
             }
-            out.extend(iter);
-            out.extend(tail_inserts);
-            *rows = out;
-        } else {
-            rows.extend(tail_inserts);
+        }
+        let mut projected_counts: HashMap<String, usize> = HashMap::new();
+        for line in rows.iter() {
+            if let ChatLine::User { text } = line {
+                *projected_counts.entry(text.trim().to_owned()).or_insert(0) +=
+                    1;
+            }
+        }
+        let mut extra_projected: HashMap<String, usize> = HashMap::new();
+        for (text, proj) in projected_counts {
+            let committed = committed_counts.get(&text).copied().unwrap_or(0);
+            if proj > committed {
+                extra_projected.insert(text, proj - committed);
+            }
+        }
+        for item in &router_rec.pending_router_followups {
+            let already_committed = router_rec
+                .messages
+                .iter()
+                .any(|m| m.role == Role::User && m.id == item.submission_id);
+            if already_committed {
+                continue;
+            }
+            let key = item.text.trim();
+            if let Some(rem) = extra_projected.get_mut(key)
+                && *rem > 0
+            {
+                *rem -= 1;
+                continue;
+            }
+            rows.push(ChatLine::User {
+                text: item.text.clone(),
+            });
         }
     }
 
@@ -1901,6 +2219,16 @@ impl Harness {
         })
     }
 
+    /// Legacy Standard and Worker sessions pause the entire session while
+    /// waiting on a card; Router sessions scope pending cards per request so
+    /// independent prompts and announcements continue uninterrupted.
+    pub(super) fn is_blocking_waiting_for_user(&self, id: &str) -> bool {
+        if self.session_role(id) == SessionRole::Router {
+            return false;
+        }
+        self.is_session_waiting_for_user(id)
+    }
+
     /// Count of distinct non-Router work sessions currently executing or holding
     /// an unsettled acceptance claim (combining foreground direct Standard
     /// turns, active queue claims, and still-reaping engine turns, while
@@ -2148,6 +2476,45 @@ impl Harness {
         }
         self.state.push_update(AgentUpdate::Sessions);
         Ok(id)
+    }
+}
+
+fn splice_turn_inserts(
+    rows: &mut Vec<ChatLine>,
+    user_positions: &[usize],
+    mut turn_inserts: Vec<Vec<ChatLine>>,
+    tail_inserts: Vec<ChatLine>,
+) {
+    if turn_inserts.iter().any(|bucket| !bucket.is_empty()) {
+        let extra: usize = turn_inserts.iter().map(Vec::len).sum::<usize>()
+            + tail_inserts.len();
+        let existing = std::mem::take(rows);
+        let mut out = Vec::with_capacity(existing.len() + extra);
+        let mut iter = existing.into_iter();
+        let mut emitted = 0_usize;
+        for (turn_idx, bucket) in turn_inserts
+            .iter_mut()
+            .enumerate()
+            .take(user_positions.len())
+        {
+            let end = user_positions
+                .get(turn_idx + 1)
+                .copied()
+                .unwrap_or(usize::MAX);
+            while emitted < end {
+                let Some(row) = iter.next() else {
+                    break;
+                };
+                out.push(row);
+                emitted += 1;
+            }
+            out.append(bucket);
+        }
+        out.extend(iter);
+        out.extend(tail_inserts);
+        *rows = out;
+    } else {
+        rows.extend(tail_inserts);
     }
 }
 

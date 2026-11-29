@@ -1,14 +1,14 @@
 //! Agent startup initialization, skill loading, crash recovery, and session restoration.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
-    AcceptanceQueue, Engine, ReceiptState, SessionRole, TurnObserver,
-    TurnState,
-    types::{CancelToken, MessageSource, Role},
+    AcceptanceQueue, CorrectionStatus, DispatchOrigin, DispatchRecord, Engine,
+    ReceiptState, SessionRole, SubmissionAttribution, TurnObserver, TurnState,
+    types::CancelToken,
 };
 use flowy_skills::{cleanup_staging, load_installed, seed_official};
 
@@ -83,6 +83,7 @@ impl AgentHandle {
         if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
             self.inner.kick_autonomous_drain();
         }
+        self.inner.schedule_pending_card_resolutions();
         self.inner.schedule_pending_router_followups();
         tracing::debug!(
             target: "flowy.boot",
@@ -301,7 +302,9 @@ impl AgentHandle {
             let mut commits = Vec::new();
             let mut recovery_ok = !*lock(&state.history_unavailable);
             for session in engine.sessions() {
-                match store.recover_commits(&session.delivery_commits) {
+                match super::work::recover_session_deliveries(
+                    &engine, &state, store, &session,
+                ) {
                     Ok(()) => {
                         for commit in &session.delivery_commits {
                             confirm_commit_audit(&state.root, store, commit);
@@ -353,6 +356,33 @@ impl AgentHandle {
             );
             state.report_storage_error();
         }
+        for rec in engine.sessions() {
+            let staged_opt = rec
+                .pending_card_resolution
+                .clone()
+                .or_else(|| rec.pending_card_resolutions.first().cloned());
+            if staged_opt.is_some() {
+                let mut candidates = Vec::new();
+                if let Some(single) = rec.pending_card_resolution {
+                    candidates.push(single);
+                }
+                candidates.extend(rec.pending_card_resolutions);
+                let any_blocked = candidates.iter().any(|staged| {
+                    !(config.can_run_turns()
+                        && config.uses_live()
+                        && matches!(
+                            staged.card,
+                            flowy_agent_core::PendingCard::Disambiguation { .. }
+                        )
+                        && !staged.selected_object_ids.is_empty())
+                });
+                if any_blocked
+                    && engine.restore_pending_card_resolution(&rec.id).is_err()
+                {
+                    state.report_storage_error();
+                }
+            }
+        }
         import_engine_sessions(&engine, &state, &deleted_sessions);
         // A crash leaves the old status in the file; persist the repaired view.
         let index_persisted = if persist_index(&state) == Ok(()) {
@@ -376,17 +406,18 @@ impl AgentHandle {
         }
         hydrate_engine(&engine, &state, &config);
         sync_engine_titles(&engine, &state);
+        let mut awaiting_result = BTreeSet::new();
         let mut receipt_updates = reconcile_committed_acceptances(
-            &state.root,
+            &state,
             &engine,
-            state.artifact_store.get(),
             &[],
+            &mut awaiting_result,
         );
         // Desktop is single-instance: any remaining unexpired lease belongs to
         // a crashed predecessor process and must transition immediately to
         // Retrying rather than falsely displaying Running until lease expiry,
         // EXCEPT sessions intentionally parked in WaitingForUser / pending_cards.
-        let waiting_sessions: BTreeSet<String> = engine
+        let mut waiting_sessions: BTreeSet<String> = engine
             .sessions()
             .into_iter()
             .filter(|rec| {
@@ -395,11 +426,116 @@ impl AgentHandle {
             })
             .map(|rec| rec.id)
             .collect();
-        if let Ok(released_ids) = AcceptanceQueue::new(state.root.clone())
+        // Before releasing crashed leases to Retrying, inspect any unfinished
+        // receipt carrying a non-readonly external side effect: verify first, or
+        // quarantine as Dead/needs_verification so cold restarts never blindly
+        // duplicate mutating actions.
+        let boot_queue = AcceptanceQueue::new(state.root.clone());
+        let boot_verifier = lock(&state.external_effect_verifier).clone();
+        if let Ok(all_boot_receipts) = boot_queue.all() {
+            let now = now_ms();
+            for receipt in all_boot_receipts {
+                if receipt.completed_at_ms.is_some()
+                    || receipt.cancelled
+                    || receipt.needs_verification
+                {
+                    continue;
+                }
+                if awaiting_result.contains(&receipt.id) {
+                    if let Some(sid) = receipt.target_session_id {
+                        waiting_sessions.insert(sid);
+                    }
+                    continue;
+                }
+                if receipt.pending_effects.is_empty() {
+                    continue;
+                }
+                match flowy_agent_core::evaluate_retry_safety(
+                    receipt.last_error.as_deref(),
+                    None,
+                    &receipt.pending_effects,
+                    boot_verifier.as_ref(),
+                ) {
+                    flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
+                        ..
+                    } => {
+                        if boot_queue
+                            .resolve_dead_verified_complete(&receipt.id, now)
+                            .unwrap_or(false)
+                        {
+                            receipt_updates
+                                .push((receipt.id, ReceiptState::Completed));
+                        }
+                    }
+                    flowy_agent_core::RetrySafetyDecision::NeedsVerification {
+                        reason,
+                        ..
+                    } => {
+                        if let Some(sid) = receipt
+                            .target_session_id
+                            .as_deref()
+                            .or(receipt.session_hint.as_deref())
+                        {
+                            waiting_sessions.insert(sid.to_owned());
+                        }
+                        if boot_queue
+                            .bury_needs_verification(&receipt.id, &reason, now)
+                            .unwrap_or(false)
+                        {
+                            receipt_updates
+                                .push((receipt.id, ReceiptState::Dead));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Ok(released_ids) = boot_queue
             .release_uncommitted_leases_except(now_ms(), &waiting_sessions)
         {
             for id in released_ids {
                 receipt_updates.push((id, ReceiptState::Retrying));
+            }
+        }
+        // Crash/offline Router recovery: project any committed Worker conclusions
+        // whose queue work settled before announcement/UI index write.
+        {
+            let active_receipt_ids: BTreeSet<String> = boot_queue
+                .all()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| {
+                    r.completed_at_ms.is_none() && !r.cancelled && !r.dead
+                })
+                .map(|r| r.id)
+                .collect();
+            for rec in engine.sessions() {
+                if rec.role != SessionRole::Router
+                    || rec.question_results.is_empty()
+                {
+                    continue;
+                }
+                let keys: Vec<String> = rec
+                    .question_results
+                    .iter()
+                    .filter(|item| {
+                        !item.delivered_via_router_message
+                            && !item.delivered_to_chat
+                            && item.receipt_id.as_deref().is_none_or(|rid| {
+                                !active_receipt_ids.contains(rid)
+                            })
+                    })
+                    .map(|item| item.result_key.clone())
+                    .collect();
+                if !keys.is_empty()
+                    && engine
+                        .mark_question_results_delivered(
+                            &rec.id, &keys, false, None,
+                        )
+                        .is_ok()
+                {
+                    state.stream_changed(&rec.id);
+                }
             }
         }
         // Deterministically clean up any empty Worker left behind by a crash
@@ -416,6 +552,8 @@ impl AgentHandle {
                     && rec.delivery_commits.is_empty()
                     && rec.pending_cards.is_empty()
                     && rec.work_contract.is_none()
+                    && rec.revision_ledger.is_empty()
+                    && rec.active_task_version.is_none()
                 {
                     let has_live_receipt = all_receipts.iter().any(|r| {
                         r.completed_at_ms.is_none()
@@ -436,77 +574,191 @@ impl AgentHandle {
                         lock(&state.live).remove(&rec.id);
                         removed_any = true;
                     }
-                } else if rec.role == SessionRole::Router
-                    && !rec.pending_router_followups.is_empty()
-                    && let Some(live) = lock(&state.live).get_mut(&rec.id)
-                {
-                    // Reconcile pending follow-ups against both committed
-                    // `rec.messages` and already-persisted `live.projection`:
-                    // normal restart already has the bubbles in `index.json`,
-                    // whereas a crash before `persist_index` (or corrupt index
-                    // rebuild) lacks them. Counting surplus projected bubbles
-                    // per text preserves two identical follow-ups without
-                    // ever duplicating them on clean restart.
-                    let mut committed_counts: HashMap<String, usize> =
-                        HashMap::new();
-                    for msg in &rec.messages {
-                        if msg.role == Role::User
-                            && !matches!(
-                                msg.source,
-                                MessageSource::SystemEvent { .. }
-                            )
-                        {
-                            let fallback = msg.text();
-                            let label = msg
-                                .display_text
-                                .as_deref()
-                                .unwrap_or(fallback.as_str())
-                                .trim();
-                            if !label.is_empty() {
-                                *committed_counts
-                                    .entry(label.to_owned())
-                                    .or_insert(0) += 1;
-                            }
-                        }
-                    }
-                    let mut projected_counts: HashMap<String, usize> =
-                        HashMap::new();
-                    for line in &live.projection.lines {
-                        if let ChatLine::User { text } = line {
-                            *projected_counts
-                                .entry(text.trim().to_owned())
-                                .or_insert(0) += 1;
-                        }
-                    }
-                    let mut extra_projected: HashMap<String, usize> =
-                        HashMap::new();
-                    for (text, proj) in projected_counts {
-                        let committed =
-                            committed_counts.get(&text).copied().unwrap_or(0);
-                        if proj > committed {
-                            extra_projected.insert(text, proj - committed);
-                        }
-                    }
-                    for item in &rec.pending_router_followups {
-                        let already_committed = rec.messages.iter().any(|m| {
-                            m.role == Role::User && m.id == item.submission_id
-                        });
-                        if already_committed {
-                            continue;
-                        }
-                        let key = item.text.trim();
-                        if let Some(rem) = extra_projected.get_mut(key)
-                            && *rem > 0
-                        {
-                            *rem -= 1;
-                            continue;
-                        }
-                        live.projection.push_user(&item.text);
-                    }
                 }
             }
             if removed_any {
                 let _ = persist_index(&state);
+            }
+            // Recover any durably registered task corrections interrupted
+            // between cancellation and receipt enqueue BEFORE drain starts, and
+            // warm up `state.worker_task_versions`.
+            let mut recovered_receipts = all_receipts;
+            let worker_sessions: Vec<_> = engine
+                .sessions()
+                .into_iter()
+                .filter(|rec| rec.role == SessionRole::Worker)
+                .collect();
+            {
+                let mut versions = lock(&state.worker_task_versions);
+                for rec in &worker_sessions {
+                    let ver = rec.current_task_version();
+                    if ver > 0 {
+                        versions.insert(rec.id.clone(), ver);
+                    }
+                }
+            }
+            {
+                let boot_q = AcceptanceQueue::new(state.root.clone());
+                for rec in worker_sessions {
+                    let ver = rec.current_task_version();
+                    if let Some(pending_corr) = rec
+                        .revision_ledger
+                        .iter()
+                        .rfind(|c| {
+                            c.status == CorrectionStatus::Registered
+                                && c.receipt_id.is_none()
+                                && c.target_version == ver
+                        })
+                        .cloned()
+                    {
+                        let req_id_opt =
+                            (!pending_corr.correction_id.starts_with("corr-"))
+                                .then_some(pending_corr.correction_id.as_str());
+                        let existing_receipt =
+                            recovered_receipts.iter().find(|r| {
+                                r.target_session_id
+                                    .as_deref()
+                                    .or(r.session_hint.as_deref())
+                                    == Some(rec.id.as_str())
+                                    && r.expected_task_version
+                                        == Some(pending_corr.target_version)
+                                    && r.dispatch_request_id
+                                        .as_deref()
+                                        .is_none_or(|id| {
+                                            id == pending_corr.correction_id
+                                        })
+                                    && (r.dispatch_fingerprint.as_deref()
+                                        == Some(
+                                            pending_corr.fingerprint.as_str(),
+                                        )
+                                        || (pending_corr
+                                            .fingerprint
+                                            .is_empty()
+                                            && r.text == pending_corr.brief))
+                            });
+                        if let Some(receipt) = existing_receipt {
+                            if engine
+                                .mark_work_correction_enqueued(
+                                    &rec.id,
+                                    &pending_corr.correction_id,
+                                    &receipt.id,
+                                )
+                                .is_err()
+                            {
+                                state.report_storage_error();
+                            }
+                        } else {
+                            let disp_id =
+                                req_id_opt.map(|r| format!("req:{r}"));
+                            if let Ok(receipt) = boot_q
+                                .accept_strict_with_origin(
+                                    &rec.id,
+                                    &pending_corr.brief,
+                                    req_id_opt,
+                                    DispatchOrigin {
+                                        router_session_id: rec
+                                            .root_session_id
+                                            .clone(),
+                                        origin_message_id: pending_corr
+                                            .origin_message_id
+                                            .clone(),
+                                        dispatch_identity: disp_id,
+                                        dispatch_fingerprint: (!pending_corr
+                                            .fingerprint
+                                            .is_empty())
+                                        .then(|| {
+                                            pending_corr.fingerprint.clone()
+                                        }),
+                                        expected_task_version: Some(
+                                            pending_corr.target_version,
+                                        ),
+                                        dependency: None,
+                                    },
+                                    now_ms(),
+                                )
+                            {
+                                let _ = engine.mark_work_correction_enqueued(
+                                    &rec.id,
+                                    &pending_corr.correction_id,
+                                    &receipt.id,
+                                );
+                                receipt_updates.push((
+                                    receipt.id.clone(),
+                                    ReceiptState::Queued,
+                                ));
+                                recovered_receipts.push(receipt);
+                            }
+                        }
+                    }
+                }
+            }
+            let all_receipts = recovered_receipts;
+            // Reconcile receipt-level origin/dispatch lineage into Router
+            // `dispatch_requests` and Worker `receipt_attributions` so crash
+            // interruption between receipt acceptance and ledger persistence is
+            // healed deterministically at startup before any turn drains.
+            for receipt in &all_receipts {
+                if receipt.cancelled {
+                    continue;
+                }
+                let Some(router_id) = receipt.router_session_id.as_deref()
+                else {
+                    continue;
+                };
+                let Some(worker_id) = receipt
+                    .target_session_id
+                    .as_deref()
+                    .or(receipt.session_hint.as_deref())
+                else {
+                    continue;
+                };
+                let valid_pair = engine
+                    .with_session(router_id, |r| r.role == SessionRole::Router)
+                    .unwrap_or(false)
+                    && engine
+                        .with_session(worker_id, |w| {
+                            w.role == SessionRole::Worker
+                                && w.root_session_id.as_deref()
+                                    == Some(router_id)
+                        })
+                        .unwrap_or(false);
+                if !valid_pair {
+                    continue;
+                }
+                if let Some(req_id) = receipt.dispatch_request_id.as_deref()
+                    && engine
+                        .lookup_dispatch_request(router_id, req_id)
+                        .is_none()
+                    && let Some(fp) = receipt.dispatch_fingerprint.as_deref()
+                {
+                    let _ = engine.record_dispatch_request(
+                        router_id,
+                        DispatchRecord {
+                            request_id: req_id.to_owned(),
+                            fingerprint: fp.to_owned(),
+                            worker_id: worker_id.to_owned(),
+                            receipt_id: receipt.id.clone(),
+                            origin_message_id: receipt
+                                .origin_message_id
+                                .clone(),
+                            dispatch_identity: receipt
+                                .dispatch_identity
+                                .clone(),
+                            created_at_ms: receipt.created_at_ms,
+                        },
+                    );
+                }
+                let _ = engine.record_worker_receipt_attribution(
+                    worker_id,
+                    &receipt.id,
+                    SubmissionAttribution {
+                        router_session_id: Some(router_id.to_owned()),
+                        origin_message_id: receipt.origin_message_id.clone(),
+                        dispatch_identity: receipt.dispatch_identity.clone(),
+                        receipt_id: Some(receipt.id.clone()),
+                        attempt_id: None,
+                    },
+                );
             }
         }
         if let Ok(unresolved) =

@@ -93,6 +93,9 @@ fn dispatch_user_work(
                 target_work_id: None,
                 target_object_ids: Vec::new(),
                 request_id: None,
+                call_id: None,
+                caller_submission_id: None,
+                dependency: None,
             },
         )
         .unwrap()

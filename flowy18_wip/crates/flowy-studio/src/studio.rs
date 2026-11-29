@@ -16,10 +16,14 @@ impl crate::panel::StudioPanel {
             {
                 self.t("chat.pending_here")
             }
-            Some(hint) => self.tf(
-                "chat.pending_other",
-                &[("id", &crate::ports::short_id(hint))],
-            ),
+            Some(hint) => self
+                .agent
+                .list_sessions()
+                .into_iter()
+                .find(|session| session.id == hint)
+                .map(|session| crate::ports::redact_trace_text(&session.title))
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| self.t("chat.bg_tasks_other_chats")),
         }
     }
 
@@ -138,6 +142,17 @@ impl crate::panel::StudioPanel {
                         "bg-tasks-popover",
                         "bg-tasks-trigger",
                         self.router_bg_tasks_popover(cx),
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    ));
+                }
+                ActivePopover::StopTasks => {
+                    column = column.child(theme::popover_above(
+                        "stop-tasks-popover",
+                        "composer-stop-trigger",
+                        self.composer_stop_tasks_popover(cx),
                         &self.ui,
                         window,
                         cx,

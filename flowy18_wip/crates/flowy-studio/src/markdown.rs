@@ -574,8 +574,12 @@ impl Renderer<'_> {
     }
 
     fn blocks_inner(&self, nodes: &[OwnedNode], mut skip_task: bool) -> Div {
-        let mut result =
-            div().flex().flex_col().min_w_0().gap(self.theme.space(8.));
+        let mut result = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(self.theme.space(8.));
         let mut pending = None;
         for (index, node) in nodes.iter().enumerate() {
             match node {
@@ -711,15 +715,20 @@ impl Renderer<'_> {
                     OwnedCodeBlockKind::Indented => "",
                 };
                 div()
+                    .debug_selector(|| "markdown-code-wrap".to_owned())
                     .flex()
                     .flex_col()
+                    .w_full()
                     .min_w_0()
+                    .max_w_full()
                     .rounded_md()
                     .bg(self.theme.soft())
                     .p(self.theme.space(8.))
                     .when(self.interactive || !language.is_empty(), |block| {
                         block.child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .flex()
                                 .justify_between()
                                 .items_center()
@@ -737,25 +746,24 @@ impl Renderer<'_> {
                                 }),
                         )
                     })
-                    .child(if self.interactive {
-                        div()
-                            .id(("markdown-code", self.control()))
-                            .role(gpui::Role::Code)
-                            .aria_label(display.clone())
-                            .overflow_x_scroll()
+                    .child({
+                        let code_el = div()
                             .w_full()
-                            .whitespace_nowrap()
-                            .font_family(mono_font().family)
-                            .child(display)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .w_full()
+                            .min_w_0()
+                            .max_w_full()
                             .overflow_hidden()
                             .whitespace_normal()
                             .font_family(mono_font().family)
-                            .child(display)
-                            .into_any_element()
+                            .child(display.clone());
+                        if self.interactive {
+                            code_el
+                                .id(("markdown-code", self.control()))
+                                .role(gpui::Role::Code)
+                                .aria_label(display)
+                                .into_any_element()
+                        } else {
+                            code_el.into_any_element()
+                        }
                     })
                     .into_any_element()
             }
@@ -975,9 +983,19 @@ pub fn render(source: &str, theme: ResolvedTheme, i18n: &I18n) -> Div {
     let body = if let Some(nodes) = parse_cached(source) {
         renderer.blocks(&nodes)
     } else {
-        div().whitespace_normal().child(source.to_owned())
+        div()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
+            .child(source.to_owned())
     };
-    div().flex().flex_col().min_w_0().text_sm().child(body)
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .text_sm()
+        .child(body)
 }
 
 /// Lightweight streaming Markdown renderer: avoids raw `**` / backtick leakage
@@ -992,6 +1010,7 @@ pub fn render_streaming(
         return div()
             .flex()
             .flex_col()
+            .w_full()
             .min_w_0()
             .text_sm()
             .whitespace_normal()
@@ -1007,9 +1026,19 @@ pub fn render_streaming(
     let body = if let Some(nodes) = parse(&normalized) {
         renderer.blocks(&nodes)
     } else {
-        div().whitespace_normal().child(source.to_owned())
+        div()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
+            .child(source.to_owned())
     };
-    div().flex().flex_col().min_w_0().text_sm().child(body)
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .text_sm()
+        .child(body)
 }
 
 #[cfg(test)]
@@ -1021,6 +1050,7 @@ mod tests {
     };
     use flowy_i18n::{I18n, Locale};
     use flowy_ui::{ResolvedTheme, ThemeMode, ThemeOptions};
+    use gpui::{div, prelude::*};
     use pulldown_cmark::{Alignment, Options, Parser};
     use std::sync::Arc;
 
@@ -1249,5 +1279,113 @@ mod tests {
         plain_text(code, &mut raw);
         assert_eq!(raw, "line1\nline2\n");
         assert_eq!(raw.strip_suffix('\n').unwrap_or(&raw), "line1\nline2");
+    }
+
+    struct NarrowCodeHarness {
+        source: String,
+        streaming: bool,
+        theme: ResolvedTheme,
+        i18n: I18n,
+    }
+
+    impl gpui::Render for NarrowCodeHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<'_, Self>,
+        ) -> impl gpui::IntoElement {
+            let content = if self.streaming {
+                render_streaming(&self.source, self.theme, &self.i18n)
+            } else {
+                render(&self.source, self.theme, &self.i18n)
+            };
+            div()
+                .w(gpui::px(320.))
+                .max_w(gpui::px(320.))
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(content)
+        }
+    }
+
+    #[gpui::test]
+    fn batch1_codeblock_soft_wraps_in_narrow_window_streaming_and_settled(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let i18n = I18n::embedded("Flowy");
+        let unbroken_cmd = format!(
+            "```bash\n    cargo run --token={} --url=https://example.com/{}\n```",
+            "x".repeat(96),
+            "segment/".repeat(14)
+        );
+        let unclosed_stream = format!(
+            "```bash\n    powershell -NoProfile -Command Invoke-WebRequest https://example.com/{}",
+            "0123456789abcdef".repeat(12)
+        );
+
+        let (view, cx) = cx.add_window_view(|_window, _cx| NarrowCodeHarness {
+            source: unclosed_stream.clone(),
+            streaming: true,
+            theme: ResolvedTheme::resolve(
+                ThemeOptions {
+                    mode: ThemeMode::Light,
+                    ..ThemeOptions::default()
+                },
+                false,
+            ),
+            i18n: i18n.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let stream_bounds = cx
+            .debug_bounds("markdown-code-wrap")
+            .expect("streaming unclosed code block must render");
+        assert!(
+            stream_bounds.size.width <= gpui::px(320.),
+            "streaming unbroken codeblock exceeded 320px narrow container: {:?}",
+            stream_bounds.size
+        );
+        assert!(
+            stream_bounds.size.height > gpui::px(36.),
+            "streaming unbroken codeblock should visually wrap onto multiple lines: {:?}",
+            stream_bounds.size
+        );
+
+        view.update(cx, |v, cx| {
+            v.source = unbroken_cmd.clone();
+            v.streaming = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let settled_bounds = cx
+            .debug_bounds("markdown-code-wrap")
+            .expect("settled code block must render");
+        assert!(
+            settled_bounds.size.width <= gpui::px(320.),
+            "settled unbroken codeblock exceeded 320px narrow container: {:?}",
+            settled_bounds.size
+        );
+        assert!(
+            settled_bounds.size.height > gpui::px(36.),
+            "settled unbroken codeblock should visually wrap onto multiple lines: {:?}",
+            settled_bounds.size
+        );
+
+        // Verify copied raw code payload retains leading 4-space indentation and newlines verbatim.
+        let nodes = parse(&unbroken_cmd).expect("parse settled codeblock");
+        let OwnedNode::Element(OwnedTag::CodeBlock(_), children) = &nodes[0]
+        else {
+            panic!("expected CodeBlock AST node");
+        };
+        let mut copied = String::new();
+        plain_text(children, &mut copied);
+        assert!(
+            copied.starts_with("    cargo run --token="),
+            "copy payload must preserve leading indent verbatim: {copied:?}"
+        );
+        assert!(
+            copied.ends_with('\n'),
+            "copy payload must preserve trailing newline verbatim: {copied:?}"
+        );
     }
 }

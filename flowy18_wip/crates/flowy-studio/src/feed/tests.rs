@@ -39,7 +39,7 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
         },
     ]);
     feed.update(cx, |feed, cx| {
-        feed.sync_history(Some("source".into()), ChatHistory { rows, status: TurnStatus::Completed, streaming: None }, cx);
+        feed.sync_history(Some("source".into()), ChatHistory { pending_user_rows: 0, rows, status: TurnStatus::Completed, streaming: None }, cx);
         assert!(feed.focus_artifact("report-id", cx));
         let projected = feed.list.logical_scroll_top().item_ix;
         assert!(matches!(&feed.lines[projected], ChatLine::Artifact { artifact_id } if artifact_id == "report-id"));
@@ -106,6 +106,7 @@ fn folding_a_read_detail_returns_to_its_turn_control(cx: &mut TestAppContext) {
         feed.sync_history(
             Some("fold".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows,
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -394,6 +395,7 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
         feed.sync_history(
             Some("stream-md".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: initial_rows,
                 streaming: Some(tail_ix),
                 status: TurnStatus::Running,
@@ -434,6 +436,7 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
             feed.sync_history(
                 Some("stream-md".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: finished_rows,
                     streaming: None,
                     status: TurnStatus::Idle,
@@ -670,6 +673,7 @@ fn trailing_stopped_row_suppressed_only_when_handoff_manifest_present(
 ) {
     let i18n = I18n::embedded("Flowy");
     let stopped_history = || ChatHistory {
+        pending_user_rows: 0,
         rows: vec![
             ChatLine::User {
                 text: "stop me".into(),
@@ -936,6 +940,7 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
             feed.sync_history(
                 Some("dot-bubbles".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: mid_turn_rows.clone(),
                     streaming: None,
                     status: TurnStatus::Running,
@@ -972,6 +977,7 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
             feed.sync_history(
                 Some("dot-bubbles".into()),
                 ChatHistory {
+                    pending_user_rows: 0,
                     rows: completed_rows.clone(),
                     streaming: None,
                     status: TurnStatus::Completed,
@@ -1036,6 +1042,7 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
         feed.sync_history(
             Some("quote".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: vec![
                     ChatLine::User {
                         text:
@@ -1146,6 +1153,7 @@ fn dot_bubbles_bound_wide_content_inside_narrow_viewport(
         feed.sync_history(
             Some("narrow".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: vec![
                     ChatLine::User {
                         text: format!(
@@ -1416,6 +1424,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
 ) {
     let i18n = I18n::embedded("Flowy");
     let s1_history = ChatHistory {
+        pending_user_rows: 0,
         rows: vec![
             ChatLine::User {
                 text: "Turn 1".into(),
@@ -1453,6 +1462,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
         status: TurnStatus::Completed,
     };
     let s2_history = ChatHistory {
+        pending_user_rows: 0,
         rows: vec![
             ChatLine::User {
                 text: "Clean session".into(),
@@ -1603,6 +1613,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         feed.sync_history(
             Some("s-stream".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: rows.clone(),
                 streaming: Some(3),
                 status: TurnStatus::Running,
@@ -1621,6 +1632,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         feed.sync_history(
             Some("s-stream".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: rows.clone(),
                 streaming: Some(3),
                 status: TurnStatus::Running,
@@ -1650,6 +1662,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         feed.sync_history(
             Some("s-stream".into()),
             ChatHistory {
+                pending_user_rows: 0,
                 rows: rows.clone(),
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -1660,4 +1673,513 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
         assert_eq!(feed.failed_verifications().len(), 1);
         assert!(feed.has_trace_attention());
     });
+}
+
+#[gpui::test]
+fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
+    cx: &mut TestAppContext,
+) {
+    let zh = I18n::embedded("Flowy");
+    let mut en = I18n::embedded("Flowy");
+    en.set_locale(flowy_i18n::Locale::En);
+
+    // Default user-facing tool results & locale strings in both zh-CN and en
+    // must never leak control codes, internal `Worker` role names, or raw keys.
+    for (loc, i18n) in [("zh-CN", &zh), ("en", &en)] {
+        let choice_label = crate::feed::tool_result_display_label(
+            "USER_CHOICE_REQUIRED: awaiting explicit user selection",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !choice_label.contains("USER_CHOICE_REQUIRED")
+                && !choice_label.starts_with("chat."),
+            "[{loc}] USER_CHOICE_REQUIRED must render localized wait text, got {choice_label:?}"
+        );
+        let approval_label = crate::feed::tool_result_display_label(
+            "TOOL_APPROVAL_REQUIRED: awaiting confirmation",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !approval_label.contains("TOOL_APPROVAL_REQUIRED")
+                && !approval_label.starts_with("board."),
+            "[{loc}] TOOL_APPROVAL_REQUIRED must render localized approval text, got {approval_label:?}"
+        );
+        let fallback = i18n.t("chat.bg_task_fallback");
+        assert!(
+            !fallback.is_empty() && !fallback.starts_with("chat."),
+            "[{loc}] chat.bg_task_fallback must be localized, got {fallback:?}"
+        );
+        assert!(
+            !i18n
+                .tf("board.section_delegated_workers", &[("count", "2")])
+                .to_ascii_lowercase()
+                .contains("worker"),
+            "[{loc}] board.section_delegated_workers must not expose Worker"
+        );
+        assert!(
+            !i18n
+                .tf("card.from_work", &[("title", "Weather")])
+                .to_ascii_lowercase()
+                .contains("work:"),
+            "[{loc}] card.from_work must use user-friendly task wording"
+        );
+        let cleaned_bubble = crate::feed::sanitize_user_facing_bubble(
+            "能，我派个后台 Worker (work_id w-1795768112373002) 去抓实时数据。\n```rust\nlet worker = \"w-1795768112373002\";\n```",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !cleaned_bubble.contains("Worker")
+                && !cleaned_bubble.contains("work_id")
+                && cleaned_bubble
+                    .contains("let worker = \"w-1795768112373002\";"),
+            "[{loc}] default bubble must clean prose jargon while keeping fenced code blocks intact: {cleaned_bubble}"
+        );
+        let localized_err_bubble = crate::feed::sanitize_user_facing_bubble(
+            "chat.status_error",
+            &|k| i18n.t(k),
+        );
+        assert!(
+            !localized_err_bubble.starts_with("chat."),
+            "[{loc}] raw chat.status_error bubble key must localize: {localized_err_bubble}"
+        );
+    }
+
+    for dark in [false, true] {
+        let options = theme::ThemeOptions {
+            mode: if dark {
+                theme::ThemeMode::Dark
+            } else {
+                theme::ThemeMode::Light
+            },
+            ..Default::default()
+        };
+        let (feed, cx) = cx.add_window_view(|_, cx| {
+            let ui = UiContext::new(options, dark, cx);
+            ChatFeed::new(ui, zh.clone(), Some("stage5-mono".into()), cx)
+        });
+
+        let frame1 = vec![
+            ChatLine::User {
+                text: "帮我汇总深圳天气".into(),
+            },
+            ChatLine::Assistant {
+                text: "好的，我来为你查一下深圳天气。".into(),
+            },
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "weather".into(),
+                call_id: "c1".into(),
+                running: true,
+            },
+        ];
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("stage5-mono".into()),
+                ChatHistory {
+                    pending_user_rows: 0,
+                    rows: frame1.clone(),
+                    streaming: None,
+                    status: TurnStatus::Running,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("chat-ack-bubble").is_some());
+        assert!(cx.debug_bounds("chat-final-bubble").is_none());
+
+        // Frame 2: tool result + temporary intermediate assistant narration while busy.
+        let mut frame2 = frame1.clone();
+        frame2[2] = ChatLine::ToolCall {
+            name: "dispatch_work".into(),
+            target: "weather".into(),
+            call_id: "c1".into(),
+            running: false,
+        };
+        frame2.push(ChatLine::ToolResult {
+            text: "ok".into(),
+            is_error: false,
+        });
+        frame2.push(ChatLine::Assistant {
+            text: "中间思考：继续核对实时气象台站点".into(),
+        });
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("stage5-mono".into()),
+                ChatHistory {
+                    pending_user_rows: 0,
+                    rows: frame2.clone(),
+                    streaming: Some(4),
+                    status: TurnStatus::Running,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("chat-ack-bubble").is_some(),
+            "ack bubble must stay mounted on Frame 2 (dark={dark})"
+        );
+        assert!(
+            cx.debug_bounds("chat-final-bubble").is_none(),
+            "mid-turn temporary prose must NOT flash as chat-final-bubble (dark={dark})"
+        );
+
+        // Frame 3: turn settles with verified final reply -> renders final bubble once.
+        let mut frame3 = frame2;
+        frame3.push(ChatLine::Assistant {
+            text: "## 深圳天气\n晴转多云，25°C。".into(),
+        });
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("stage5-mono".into()),
+                ChatHistory {
+                    pending_user_rows: 0,
+                    rows: frame3,
+                    streaming: None,
+                    status: TurnStatus::Completed,
+                },
+                cx,
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("chat-ack-bubble").is_some());
+        assert!(cx.debug_bounds("chat-final-bubble").is_some());
+    }
+}
+
+#[test]
+fn batch1_public_progress_error_and_user_code_sanitization_zh_and_en() {
+    let zh = I18n::embedded("Flowy");
+    let mut en = I18n::embedded("Flowy");
+    en.set_locale(flowy_i18n::Locale::En);
+
+    for (loc, i18n) in [("zh-CN", &zh), ("en", &en)] {
+        let search_stage =
+            crate::pending_card::sanitize_public_progress_segment(
+                "grep: report.md",
+                &|k| i18n.t(k),
+            )
+            .expect("grep maps to workspace search progress");
+        assert_eq!(search_stage, i18n.t("chat.progress_searching_workspace"));
+        assert!(!search_stage.to_ascii_lowercase().contains("grep"));
+
+        let web_stage = crate::pending_card::sanitize_public_progress_segment(
+            "powershell -NoProfile -Command Invoke-WebRequest https://example.com",
+            &|k| i18n.t(k),
+        )
+        .expect("web powershell maps to web fetch progress");
+        assert_eq!(web_stage, i18n.t("chat.progress_fetching_web"));
+        assert!(!web_stage.to_ascii_lowercase().contains("powershell"));
+
+        let sandbox_stage =
+            crate::pending_card::sanitize_public_progress_segment(
+                "read_file: sessions/workspaces/w-1795768112373002/report.md",
+                &|k| i18n.t(k),
+            )
+            .expect("read_file maps to workspace search progress");
+        assert_eq!(sandbox_stage, i18n.t("chat.progress_searching_workspace"));
+        assert!(!sandbox_stage.contains("w-1795768112373002"));
+        assert!(!sandbox_stage.contains("sessions/workspaces"));
+
+        let net_err = crate::pending_card::sanitize_public_error_summary(
+            "error sending request for url (https://api.example.com): connection refused",
+            &|k| i18n.t(k),
+        );
+        assert_eq!(net_err, i18n.t("chat.error_retry_network"), "[{loc}]");
+
+        let timeout_err = crate::pending_card::sanitize_public_error_summary(
+            "powershell command timed out after 120s",
+            &|k| i18n.t(k),
+        );
+        assert_eq!(timeout_err, i18n.t("chat.error_retry_timeout"), "[{loc}]");
+
+        let sys_err = crate::pending_card::sanitize_public_error_summary(
+            "powershell exited with exit code 1 at sessions/workspaces/w-1795768112373002",
+            &|k| i18n.t(k),
+        );
+        assert_eq!(sys_err, i18n.t("chat.error_retry_generic"), "[{loc}]");
+
+        // User filenames, valid result URLs, and fenced code remain verbatim.
+        let reply = "已完成 `report.md` 更新，来源 https://quote.example.com/600519 。\n```rust\nlet worker = \"w-1795768112373002\";\n```";
+        let sanitized =
+            crate::feed::sanitize_user_facing_bubble(reply, &|k| i18n.t(k));
+        assert!(sanitized.contains("report.md"), "[{loc}] {sanitized}");
+        assert!(
+            sanitized.contains("https://quote.example.com/600519"),
+            "[{loc}] {sanitized}"
+        );
+        assert!(
+            sanitized.contains("let worker = \"w-1795768112373002\";"),
+            "[{loc}] fenced code must remain verbatim: {sanitized}"
+        );
+    }
+}
+
+#[gpui::test]
+fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
+    cx: &mut TestAppContext,
+) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let gate_pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let reached_a = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let gp = Arc::clone(&gate_pair);
+    let wg = Arc::clone(&worker_gate);
+    let ra = Arc::clone(&reached_a);
+    let st = Arc::clone(&stopped);
+    let srv = std::thread::spawn(move || {
+        while !st.load(Ordering::SeqCst) {
+            let Ok((mut sock, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            let _ = sock.set_nonblocking(false);
+            let gp = Arc::clone(&gp);
+            let wg = Arc::clone(&wg);
+            let ra = Arc::clone(&ra);
+            std::thread::spawn(move || {
+                let _ = sock
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = Vec::new();
+                let mut tmp = [0_u8; 4096];
+                let hdr_end = loop {
+                    if let Some(p) =
+                        buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        break p + 4;
+                    }
+                    let Ok(n) = sock.read(&mut tmp) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                };
+                let hdrs = String::from_utf8_lossy(&buf[..hdr_end]);
+                let clen = hdrs
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < hdr_end + clen {
+                    let Ok(n) = sock.read(&mut tmp) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let Ok(req): Result<serde_json::Value, _> =
+                    serde_json::from_slice(&buf[hdr_end..hdr_end + clen])
+                else {
+                    return;
+                };
+                let tools: Vec<&str> =
+                    req["tools"].as_array().map_or_default(|a| {
+                        a.iter()
+                            .filter_map(|t| t["function"]["name"].as_str())
+                            .collect()
+                    });
+                let is_router = tools.contains(&"query_work_status");
+                let msgs =
+                    req["messages"].as_array().cloned().unwrap_or_default();
+                let last_user = msgs
+                    .iter()
+                    .rev()
+                    .find_map(|m| {
+                        (m["role"].as_str() == Some("user"))
+                            .then(|| m["content"].as_str())
+                            .flatten()
+                    })
+                    .unwrap_or("");
+                let has_tool_res = msgs
+                    .last()
+                    .is_some_and(|m| m["role"].as_str() == Some("tool"));
+
+                let send_text = |s: &mut std::net::TcpStream, txt: &str| {
+                    let c = serde_json::json!({"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":txt},"finish_reason":null}]});
+                    let f = serde_json::json!({"id":"2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {c}\n\ndata: {f}\n\ndata: [DONE]\n\n"
+                    );
+                    let _ = s.flush();
+                };
+
+                if tools.is_empty() {
+                    send_text(&mut sock, "title");
+                    return;
+                }
+                if is_router {
+                    if last_user == "请派发后台任务 A" && !has_tool_res {
+                        ra.store(true, Ordering::SeqCst);
+                        let pre = serde_json::json!({"id":"a1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"正在安排 A：已收到您的请求，正在准备上下文并在后台派发执行任务。"},"finish_reason":null}]});
+                        let _ = write!(
+                            sock,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {pre}\n\n"
+                        );
+                        let _ = sock.flush();
+                        let (lk, cv) = &*gp;
+                        let mut ok = lk.lock().unwrap();
+                        while !*ok {
+                            ok = cv.wait(ok).unwrap();
+                        }
+                        drop(ok);
+                        let ack = serde_json::json!({"id":"a2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"已安排后台执行该命令。"},"finish_reason":null}]});
+                        let tc = serde_json::json!({"id":"a3","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c-feed-a","type":"function","function":{"name":"dispatch_work","arguments":"{\"brief\":\"worker-feed-a\",\"mode\":\"read_only\",\"request_id\":\"req-feed-a\"}"}}]},"finish_reason":null}]});
+                        let fin = serde_json::json!({"id":"a4","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+                        let _ = write!(
+                            sock,
+                            "data: {ack}\n\ndata: {tc}\n\ndata: {fin}\n\ndata: [DONE]\n\n"
+                        );
+                        let _ = sock.flush();
+                        return;
+                    }
+                    if last_user == "不要等待前面任务，直接回复：INPUT_B_OK"
+                        && !has_tool_res
+                    {
+                        send_text(&mut sock, "INPUT_B_OK");
+                        return;
+                    }
+                    if has_tool_res {
+                        send_text(&mut sock, "已安排后台执行该命令。");
+                        return;
+                    }
+                    if last_user.contains("[WorkEventBatch]") {
+                        send_text(&mut sock, "INPUT_A_OK");
+                        return;
+                    }
+                    send_text(&mut sock, "ok");
+                    return;
+                }
+                if last_user.contains("worker-feed-a") {
+                    let (lk, cv) = &*wg;
+                    let mut ok = lk.lock().unwrap();
+                    while !*ok {
+                        ok = cv.wait(ok).unwrap();
+                    }
+                    drop(ok);
+                    send_text(&mut sock, "INPUT_A_OK");
+                    return;
+                }
+                send_text(&mut sock, "worker-ok");
+            });
+        }
+    });
+
+    let root = std::env::temp_dir()
+        .join(format!("flowy-feed-f0-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = flowy_agent::LlmConfig {
+        api_key: Some("tok".into()),
+        provider: "openai".into(),
+        model: "m".into(),
+        base_url: format!("http://{addr}/v1"),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let handle = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    handle.set_autonomous_drain(true);
+    let rid = handle.create_router_session().unwrap();
+
+    handle
+        .submit_router_message(&rid, 50601, "请派发后台任务 A")
+        .unwrap();
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while (!reached_a.load(Ordering::SeqCst)
+        || !handle.chat_history().rows.iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("正在安排 A"))
+        }))
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    handle
+        .submit_router_message(
+            &rid,
+            50602,
+            "不要等待前面任务，直接回复：INPUT_B_OK",
+        )
+        .unwrap();
+
+    // Release Turn A so ack + dispatch_work settle, then Turn B answers.
+    {
+        let (lk, cv) = &*gate_pair;
+        *lk.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let deadline2 =
+        std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while (!handle.session_lines(&rid).iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("INPUT_B_OK"))
+    }) || handle.session_status(&rid).is_busy())
+        && std::time::Instant::now() < deadline2
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some(rid.clone()), cx)
+    });
+    let h1 = handle.chat_history();
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some(rid.clone()), h1.clone(), cx);
+    });
+    cx.read_entity(&feed, |feed, _| {
+        let pos_a = feed
+            .history
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "请派发后台任务 A"))
+            .expect("Q_A in feed");
+        let pos_b = feed
+            .history
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "不要等待前面任务，直接回复：INPUT_B_OK"))
+            .expect("Q_B in feed");
+        let pos_step = feed
+            .history
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::ToolCall { name, .. } if name == "dispatch_work"))
+            .expect("A's dispatch_work step in feed");
+        assert!(
+            pos_a < pos_step && pos_step < pos_b,
+            "UI ChatFeed must anchor A's steps under Q_A before Q_B: {:?}",
+            feed.history.rows
+        );
+        assert!(
+            !feed.projection.fold_meta.is_empty(),
+            "A's dispatch step must render inside collapsed fold from first frame"
+        );
+        assert!(feed.expanded_rows.is_empty());
+    });
+
+    {
+        let (lk, cv) = &*worker_gate;
+        *lk.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    stopped.store(true, Ordering::SeqCst);
+    let _ = srv.join();
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
 }

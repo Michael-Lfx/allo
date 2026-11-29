@@ -1354,22 +1354,45 @@ where
             crate::pending_card::format_heartbeat_line_localized(hb, localize)
                 .map(|text| redact_trace_text(&text))
         });
-        let (skill_label, step_label, detail) =
-            if let Some((name, target)) = active_tool {
-                (
-                    infer_skill_label(DeliverableFormat::Other, Some(name)),
-                    name.to_owned(),
-                    heartbeat_detail.unwrap_or_else(|| {
-                        redact_trace_text(&display_path_str(target))
-                    }),
-                )
+        let (skill_label, step_label, detail) = if let Some((name, target)) =
+            active_tool
+        {
+            let stage_key = if target.trim().is_empty() {
+                crate::pending_card::public_tool_stage_key(name)
             } else {
-                (
-                    SkillLabel::Key("chat.router_name"),
-                    String::new(),
-                    heartbeat_detail.unwrap_or_else(|| safe_title.clone()),
-                )
+                crate::pending_card::public_tool_stage_key(&format!(
+                    "{name}: {target}"
+                ))
+                .or_else(|| crate::pending_card::public_tool_stage_key(name))
             };
+            let step = stage_key.map_or_else(
+                || localize("chat.progress_running_task"),
+                &localize,
+            );
+            let fallback_detail = if matches!(
+                name.to_ascii_lowercase().as_str(),
+                "powershell" | "bash" | "shell" | "curl"
+            ) {
+                safe_title.clone()
+            } else {
+                crate::pending_card::sanitize_public_progress_segment(
+                    &display_path_str(target),
+                    &localize,
+                )
+                .unwrap_or_else(|| safe_title.clone())
+            };
+            (
+                infer_skill_label(DeliverableFormat::Other, Some(name)),
+                step,
+                heartbeat_detail.unwrap_or(fallback_detail),
+            )
+        } else {
+            (
+                SkillLabel::Key("chat.router_name"),
+                String::new(),
+                heartbeat_detail.unwrap_or_else(|| safe_title.clone()),
+            )
+        };
         let absorbed_work_progress = queued_receipts
             .iter()
             .filter(|(_, state)| *state == ReceiptState::Running)
@@ -1549,8 +1572,13 @@ fn infer_skill_label(
                 SkillLabel::Key("deliverables.kind_file")
             }
             "glob" | "grep" => SkillLabel::Key("dock.search"),
-            "bash" | "shell" => SkillLabel::Key("board.skill_shell"),
-            other => SkillLabel::Literal(other.to_owned()),
+            "powershell" | "bash" | "shell" => {
+                SkillLabel::Key("board.skill_shell")
+            }
+            "curl" | "web_search" | "fetch_url" => {
+                SkillLabel::Key("chat.progress_fetching_web")
+            }
+            _ => SkillLabel::Key("board.skill_work"),
         };
     }
     match format {
@@ -2330,6 +2358,7 @@ mod tests {
                 updated_at: 1_760_000_001_000,
                 contract_revision: Some(1),
                 delivered_artifact_ids: vec!["art-1".into()],
+                verified_passed: false,
                 missing_items: Vec::new(),
                 objects: Vec::new(),
                 last_stop_handoff: None,
@@ -2348,6 +2377,7 @@ mod tests {
                 updated_at: 1_760_000_002_000,
                 contract_revision: Some(1),
                 delivered_artifact_ids: Vec::new(),
+                verified_passed: false,
                 missing_items: Vec::new(),
                 objects: Vec::new(),
                 last_stop_handoff: None,
@@ -2966,6 +2996,7 @@ mod tests {
                 updated_at: now_ms - 5_000,
                 contract_revision: Some(1),
                 delivered_artifact_ids: vec!["art-1".into()],
+                verified_passed: false,
                 missing_items: Vec::new(),
                 objects: Vec::new(),
                 last_stop_handoff: None,
@@ -2984,6 +3015,7 @@ mod tests {
                 updated_at: now_ms - 2_000,
                 contract_revision: Some(1),
                 delivered_artifact_ids: Vec::new(),
+                verified_passed: false,
                 missing_items: Vec::new(),
                 objects: Vec::new(),
                 last_stop_handoff: None,

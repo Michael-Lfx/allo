@@ -5,7 +5,7 @@
 //! [`Message`] values, including raw tool-call argument strings and tool-result
 //! pairing, so a restored session can be sent to a model unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -49,12 +49,25 @@ pub struct DeliveryCommit {
     pub origin: SessionOrigin,
     #[serde(default)]
     pub origin_title_snapshot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<DeliveryDependency>,
+}
+
+/// Predecessor version selected for the attempt that prepared this group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryDependency {
+    pub spec: WorkDependencySpec,
+    pub version: u32,
 }
 
 /// Host callback that makes a prepared delivery group visible in its
 /// independent artifact store. Implementations must be idempotent.
 #[async_trait::async_trait]
 pub trait DeliveryCommitter: Send + Sync {
+    fn dependency(&self) -> Option<DeliveryDependency> {
+        None
+    }
+
     async fn commit(&self, commit: &DeliveryCommit) -> Result<(), String>;
 }
 
@@ -202,6 +215,51 @@ impl PendingCard {
             | Self::ToolApproval { card_id, .. } => card_id,
         }
     }
+}
+
+/// Verified regular workspace file candidate discovered during read-only recon
+/// or pre-dispatch scanning.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTargetCandidate {
+    pub candidate_id: String,
+    pub rel_path: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub byte_len: u64,
+    #[serde(default)]
+    pub modified_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+}
+
+/// Host-enforced single-file edit target binding attached after user
+/// confirmation (or unique workspace target resolution).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopedFileEditLock {
+    pub rel_path: String,
+    pub expected_sha256: String,
+    pub workspace_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+}
+
+/// Staged card resolution saved atomically when removing a pending card
+/// before its [`crate::types::MessageSource::CardResume`] turn commits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingCardResolution {
+    pub card: PendingCard,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_contract: Option<WorkContract>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_object_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_target_lock: Option<ScopedFileEditLock>,
+    #[serde(default)]
+    pub created_at_ms: u64,
 }
 
 /// Five-element handoff manifest recorded once a cancelled turn finishes reaping.
@@ -491,6 +549,34 @@ pub struct PendingRouterFollowup {
     pub created_at_ms: u64,
 }
 
+/// Durable lineage linking one executed `submission_id` (or accepted receipt)
+/// to its originating Router conversation, original user prompt, dispatch/resume
+/// identity, acceptance receipt, and claim attempt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmissionAttribution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+}
+
+impl SubmissionAttribution {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.router_session_id.is_none()
+            && self.origin_message_id.is_none()
+            && self.dispatch_identity.is_none()
+            && self.receipt_id.is_none()
+            && self.attempt_id.is_none()
+    }
+}
+
 /// Durable idempotency record for one Router `dispatch_work` / `revise_work` request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchRecord {
@@ -498,6 +584,10 @@ pub struct DispatchRecord {
     pub fingerprint: String,
     pub worker_id: String,
     pub receipt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
     #[serde(default)]
     pub created_at_ms: u64,
 }
@@ -560,6 +650,176 @@ pub struct SessionRecord {
     /// Idempotency ledger mapping `request_id` to its committed worker dispatch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dispatch_requests: BTreeMap<String, DispatchRecord>,
+    /// Per-submission durable causal lineage (`submission_id` -> attribution).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub submission_attributions: BTreeMap<String, SubmissionAttribution>,
+    /// Per-receipt attribution persisted on the Worker (`receipt_id` -> attribution).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub receipt_attributions: BTreeMap<String, SubmissionAttribution>,
+    /// Originating user prompt id persisted alongside parked cards (`card_id` -> `origin_message_id`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_origins: BTreeMap<String, String>,
+    /// Card resolution staged atomically before `CardResume` commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_card_resolution: Option<PendingCardResolution>,
+    /// Multi-card staged resolutions so Router sessions can resume any card
+    /// concurrently or out of order while sibling cards remain parked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_card_resolutions: Vec<PendingCardResolution>,
+    /// Question-anchored Worker conclusions retained independently of queue compaction
+    /// and UI index rebuilds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub question_results: Vec<QuestionResultRecord>,
+    /// Verified regular workspace candidate files (`candidate_id` -> metadata).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_candidates: BTreeMap<String, WorkspaceTargetCandidate>,
+    /// Single-file edit lock enforced by host tool guards on constrained Workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_target_lock: Option<ScopedFileEditLock>,
+    /// Resolved target locks retained by `card_id` or `origin_message_id` on Router.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_target_locks: BTreeMap<String, ScopedFileEditLock>,
+    /// Durable ledger of already-resolved disambiguation card IDs (prevents duplicate dispatch).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub consumed_card_resolutions: BTreeSet<String>,
+    /// Durable ordered ledger of user-issued task revisions (`Registered` BEFORE
+    /// cancelling old executions, closing the cancel-to-enqueue crash window).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revision_ledger: Vec<CorrectionRecord>,
+    /// Authoritative current host task version for this session (`None` on legacy
+    /// sessions before Round 2 versioning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_task_version: Option<u32>,
+    /// Durable single-predecessor dependency binding for cross-work cascades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<WorkDependencySpec>,
+}
+
+/// How a dependent Worker binds to a predecessor Worker's task version.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyMode {
+    /// Depend on the predecessor's authoritative current valid version.
+    /// When the predecessor revises before commitment, the dependent run
+    /// invalidates stale staged outputs and re-runs against the newest version.
+    #[default]
+    CurrentValid,
+    /// Depend on a caller-specified historical predecessor version `pinned_version`.
+    PinnedVersion,
+}
+
+/// Durable single-predecessor dependency specification persisted on a Worker
+/// and carried across queue receipts.
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+pub struct WorkDependencySpec {
+    pub depends_on_work_id: String,
+    #[serde(default)]
+    pub mode: DependencyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<u32>,
+}
+
+/// Lifecycle state of one durable revision entry in [`SessionRecord::revision_ledger`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CorrectionStatus {
+    #[default]
+    Registered,
+    ReceiptEnqueued,
+    Superseded,
+    Completed,
+}
+
+/// Durable record of a requested task revision persisted BEFORE cancelling prior
+/// receipts or in-flight Worker turns.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionRecord {
+    pub correction_id: String,
+    pub brief: String,
+    pub target_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub status: CorrectionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+impl SessionRecord {
+    /// Highest authoritative task version known for this session across
+    /// `active_task_version`, `work_contract.revision`, `submission_revisions`,
+    /// and `revision_ledger` (returns `0` when unversioned/empty).
+    #[must_use]
+    pub fn current_task_version(&self) -> u32 {
+        let mut ver = self.active_task_version.unwrap_or(0);
+        if let Some(wc) = &self.work_contract {
+            ver = ver.max(wc.revision);
+        }
+        if let Some(&sub_max) = self.submission_revisions.values().max() {
+            ver = ver.max(sub_max);
+        }
+        if let Some(rev_max) =
+            self.revision_ledger.iter().map(|c| c.target_version).max()
+        {
+            ver = ver.max(rev_max);
+        }
+        ver
+    }
+}
+
+/// Durable committed conclusion for one dispatched/revised Worker turn, anchored
+/// to the originating user prompt `Message.id` on the parent Router session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionResultRecord {
+    /// Deterministic idempotency/slot identity (`receipt:<id>`, `sub:<id>`, or legacy key).
+    pub result_key: String,
+    /// Originating Router user `Message.id` (`submission-<hex>`). `None` only when
+    /// legacy records lack trustworthy attribution (`legacy_fallback = true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default)]
+    pub worker_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worker_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+    #[serde(default)]
+    pub contract_revision: u32,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_error: bool,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legacy_fallback: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delivered_to_chat: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delivered_via_router_message: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_router_message_id: Option<String>,
 }
 
 #[expect(

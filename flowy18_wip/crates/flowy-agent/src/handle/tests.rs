@@ -294,6 +294,7 @@ mod background_init_tests {
             committed_at_ms: 1,
             origin: SessionOrigin::Home,
             origin_title_snapshot: "Home".into(),
+            dependency: None,
         });
         engine.insert_session(record).unwrap();
         *lock(&handle.inner.engine) = Some(engine);
@@ -423,6 +424,7 @@ mod background_init_tests {
             committed_at_ms: 1,
             origin: SessionOrigin::Home,
             origin_title_snapshot: "Home".into(),
+            dependency: None,
         };
         store
             .recover_commits(std::slice::from_ref(&delivery))
@@ -529,6 +531,7 @@ mod background_init_tests {
                 committed_at_ms: 1,
                 origin: SessionOrigin::Home,
                 origin_title_snapshot: "Legacy".into(),
+                dependency: None,
             }))
             .unwrap();
         std::fs::write(
@@ -2005,6 +2008,11 @@ mod guard_tests {
         lock(&state.denied_tool_turns)
             .insert(sid.clone(), "user rejected delete".into());
         let hook = super::build_pre_tool_hook(super::PreToolHookSpec {
+            claim: None,
+            submission_id: None,
+            expected_task_version: None,
+            dependency_context: None,
+            staging_output: None,
             session_id: sid,
             cwd: root.clone(),
             origin: flowy_agent_core::SessionOrigin::Home,
@@ -2026,7 +2034,7 @@ mod guard_tests {
         ] {
             assert!(
                 matches!(
-                    hook(blocked_tool, &serde_json::json!({})),
+                    hook("test-call", blocked_tool, &serde_json::json!({})),
                     flowy_agent_core::PreToolDecision::Deny { ref reason }
                         if reason.contains("USER_DENIED")
                 ),
@@ -2044,7 +2052,7 @@ mod guard_tests {
             "verify_artifact",
         ] {
             assert_eq!(
-                hook(allowed_tool, &serde_json::json!({})),
+                hook("test-call", allowed_tool, &serde_json::json!({})),
                 flowy_agent_core::PreToolDecision::Allow,
                 "UserDenied must keep read-only tool {allowed_tool} allowed"
             );

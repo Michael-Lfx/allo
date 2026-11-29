@@ -313,6 +313,7 @@ impl StudioPanel {
                 }
                 if !same {
                     self.sync_quote_session();
+                    self.pending_card_focus = None;
                     // Restore whatever this session had typed before.
                     let draft =
                         self.drafts.get(id).cloned().unwrap_or_default();

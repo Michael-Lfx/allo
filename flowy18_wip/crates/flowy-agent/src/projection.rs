@@ -169,6 +169,8 @@ pub struct ChatHistory {
     pub rows: Vec<ChatLine>,
     pub streaming: Option<usize>,
     pub status: TurnStatus,
+    /// Trailing user rows accepted for later execution, outside the active turn.
+    pub pending_user_rows: usize,
 }
 
 impl ChatProjection {

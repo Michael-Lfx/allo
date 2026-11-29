@@ -53,7 +53,7 @@ impl StudioPanel {
             }
             ReceiptState::Completed => (
                 self.theme.status_verified(),
-                self.t("verify.card.passed"),
+                self.t("chat.status_completed"),
                 false,
             ),
         }

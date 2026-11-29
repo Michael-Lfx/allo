@@ -137,6 +137,7 @@ pub enum ActivePopover {
     EnvStatus,
     AddMenu,
     Credits,
+    StopTasks,
 }
 
 impl ActivePopover {
@@ -151,6 +152,7 @@ impl ActivePopover {
             Self::AddMenu => Some("composer-add-menu"),
             Self::EnvStatus => Some("env-status-popover"),
             Self::BgTasks => Some("bg-tasks-popover"),
+            Self::StopTasks => Some("stop-tasks-popover"),
         }
     }
 }
@@ -211,6 +213,8 @@ pub struct StudioPanel {
         std::collections::HashMap<(String, String), Vec<String>>,
     /// `(session_id, card_id)` keys currently resolving via `CardAction::ResolveCard`.
     pub(crate) resolving_cards: std::collections::HashSet<(String, String)>,
+    /// Card ID focused from a status pill, board, or background-task click.
+    pub(crate) pending_card_focus: Option<String>,
     _composer_sub: gpui::Subscription,
     _feed_sub: gpui::Subscription,
     _reveal_sub: gpui::Subscription,
@@ -321,6 +325,8 @@ pub struct StudioPanel {
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
     pub(crate) active_quote: Option<crate::composer::ActiveQuote>,
+    /// Explicit task-card revision target pinning the next prompt cleanly.
+    pub(crate) revision_target: Option<crate::composer::ActiveRevisionTarget>,
     /// Session id that `active_quote` currently belongs to (`None` for Home draft).
     quote_session: Option<String>,
     /// Per-session quoted reply drafts so switching tasks keeps quotes isolated.
@@ -396,10 +402,12 @@ impl StudioPanel {
         // builder form only exists on the single-line state. Without it the
         // composer renders empty and screen readers get no name.
         let prompt_placeholder = i18n.t("chat.do_anything");
+        let prompt_a11y = prompt_accessibility(&i18n);
         let prompt = cx.new(|cx| {
             let mut state =
                 gpui_kit::base::input::TextareaState::new(window, cx);
             state.set_placeholder(prompt_placeholder, window, cx);
+            state.set_accessibility(prompt_a11y);
             state
         });
         let prompt_sub = cx.subscribe(
@@ -566,6 +574,10 @@ impl StudioPanel {
                         panel.active_quote = None;
                         cx.notify();
                     }
+                    ComposerEvent::ClearRevisionTarget => {
+                        panel.revision_target = None;
+                        cx.notify();
+                    }
                     ComposerEvent::CloudNotReady => {
                         panel.open_popover(ActivePopover::ModelMenu);
                         panel.emit_notice(
@@ -611,6 +623,7 @@ impl StudioPanel {
             overriding_reports: std::collections::HashSet::new(),
             pending_card_selected: std::collections::HashMap::new(),
             resolving_cards: std::collections::HashSet::new(),
+            pending_card_focus: None,
             _composer_sub: composer_sub,
             _feed_sub: feed_sub,
             _reveal_sub: reveal_sub,
@@ -698,6 +711,7 @@ impl StudioPanel {
             dock_visible: true,
             drafts: std::collections::HashMap::new(),
             active_quote: None,
+            revision_target: None,
             quote_session: None,
             draft_quotes: std::collections::HashMap::new(),
             _quote_sub: quote_sub,
@@ -1020,6 +1034,9 @@ impl StudioPanel {
 
     pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n.clone();
+        self.prompt.update(cx, |state, _cx| {
+            state.set_accessibility(prompt_accessibility(&self.i18n));
+        });
         self.composer
             .update(cx, |composer, cx| composer.sync_i18n(i18n.clone(), cx));
         self.feed.update(cx, |feed, cx| feed.sync_i18n(i18n, cx));
@@ -1172,17 +1189,28 @@ impl Render for StudioPanel {
             .selected_skill
             .as_ref()
             .map(|skill| gpui::SharedString::from(skill.title.clone()));
+        let active_sid = self.agent.active_session_id();
+        let stop_targets = active_sid
+            .as_deref()
+            .map_or_default(|sid| self.agent.session_stop_targets(sid));
+        let all_stopping = !self.submission_pending
+            && !stop_targets.is_empty()
+            && stop_targets.iter().all(|t| t.stopping);
         let composer_state = crate::composer::ComposerViewState {
             model: self.model,
             model_menu_open: self.is_model_menu_open(),
-            running: self.submission_pending || self.status.is_busy(),
-            stopping: matches!(self.status, flowy_agent::TurnStatus::Stopping),
+            running: self.submission_pending
+                || self.status.is_busy()
+                || !stop_targets.is_empty(),
+            stopping: matches!(self.status, flowy_agent::TurnStatus::Stopping)
+                || all_stopping,
             model_label: gpui::SharedString::from(model_label),
             cloud_ready: can_submit,
             workspace_label: gpui::SharedString::from(workspace_label),
             workspace_bound,
             skill_label,
             active_quote: self.active_quote.clone(),
+            revision_target: self.revision_target.clone(),
             add_menu_open: self.is_add_menu_open(),
         };
         self.composer.update(cx, |composer, cx| {
@@ -1190,6 +1218,18 @@ impl Render for StudioPanel {
         });
         self.workspace(window, cx)
     }
+}
+
+fn prompt_accessibility(
+    i18n: &I18n,
+) -> gpui_kit::base::input::InputAccessibility {
+    let label = gpui::SharedString::from(i18n.t("chat.do_anything"));
+    gpui_kit::base::input::InputAccessibility::new(Some(
+        gpui::Role::MultilineTextInput,
+    ))
+    .with_label(Some(label.clone()))
+    .with_placeholder(Some(label))
+    .with_accessibility_id(Some("chat-prompt".into()))
 }
 
 #[cfg(test)]

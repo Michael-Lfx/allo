@@ -87,9 +87,10 @@ pub enum PreToolDecision {
     },
 }
 
-/// Host pre-execution hook invoked before each tool call inside `rpi_agent`.
-pub type PreToolHook =
-    Arc<dyn Fn(&str, &serde_json::Value) -> PreToolDecision + Send + Sync>;
+/// Host pre-execution hook receiving the tool call ID, name, and arguments.
+pub type PreToolHook = Arc<
+    dyn Fn(&str, &str, &serde_json::Value) -> PreToolDecision + Send + Sync,
+>;
 
 /// Deterministic canonical JSON representation of `(tool_name, args)`.
 ///
@@ -310,7 +311,7 @@ pub async fn run_turn(
                             })
                         });
                     }
-                    let decision = hook(&ctx.tool_call.name, ctx.args);
+                    let decision = hook(&ctx.tool_call.id, &ctx.tool_call.name, ctx.args);
                     let result = match decision {
                         PreToolDecision::Allow => None,
                         PreToolDecision::Deny { reason } => {
@@ -844,50 +845,7 @@ fn is_readonly_idempotent_tool(tool_name: &str) -> bool {
     )
 }
 
-fn has_transient_http_status(lower: &str) -> bool {
-    const CODES: [&str; 4] = ["429", "502", "503", "504"];
-    CODES.iter().any(|code| {
-        lower.contains(&format!("http {code}"))
-            || lower.contains(&format!("http/{code}"))
-            || lower.contains(&format!("status {code}"))
-            || lower.contains(&format!("status: {code}"))
-            || lower.contains(&format!("status={code}"))
-            || lower.contains(&format!("status code {code}"))
-            || lower.contains(&format!("error {code}"))
-            || lower.contains(&format!("code {code}"))
-            || lower.contains(&format!("code: {code}"))
-            || lower.contains(&format!("code={code}"))
-            || lower.contains(&format!("{code} too many requests"))
-            || lower.contains(&format!("{code} bad gateway"))
-            || lower.contains(&format!("{code} service unavailable"))
-            || lower.contains(&format!("{code} gateway timeout"))
-    })
-}
-
-fn is_transient_tool_error(raw_error: &str) -> bool {
-    let lower = raw_error.to_ascii_lowercase();
-    has_transient_http_status(&lower)
-        || [
-            "timeout",
-            "timed out",
-            "temporarily unavailable",
-            "temporary",
-            "rate limit",
-            "too many requests",
-            "bad gateway",
-            "service unavailable",
-            "gateway timeout",
-            "connection reset",
-            "broken pipe",
-            "sharing violation",
-            "try again",
-            "eagain",
-            "ebusy",
-            "resource busy",
-        ]
-        .iter()
-        .any(|cue| lower.contains(cue))
-}
+use crate::retry_policy::is_transient_tool_error;
 
 fn normalize_signature(raw: &str, max_chars: usize) -> String {
     let collapsed: String = raw

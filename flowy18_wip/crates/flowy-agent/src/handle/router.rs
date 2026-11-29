@@ -6,11 +6,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    AcceptanceQueue, BranchHeartbeat, DisambiguationOption, DispatchRecord,
-    Engine, FactStatus, ObjectVerifyState, PendingCard, PreToolDecision,
-    PreToolHook, ReceiptState, SessionOrigin, SessionRecord, SessionRole,
-    SessionWorkspace, StopHandoffManifest, SubmissionOutcome, TrackedObject,
-    TrackedObjectKind, TurnState, WorkAccessMode,
+    AcceptanceQueue, BranchHeartbeat, CorrectionStatus, DependencyMode,
+    DisambiguationOption, DispatchOrigin, DispatchRecord, Engine, FactStatus,
+    ObjectVerifyState, PendingCard, PreToolDecision, PreToolHook, ReceiptState,
+    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode,
+    WorkDependencySpec,
     tools::{ToolDefinition, ToolRegistry},
     types::{CancelToken, ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -18,8 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    AgentUpdate, ChatProjection, Harness, Live, Ordering, TurnStatus, lock,
-    log_storage_io_error, next_stamp, now_ms, persist_index,
+    AgentUpdate, ChatLine, ChatProjection, ContentBlock, Harness, Live,
+    MessageSource, Ordering, ScopedFileEditLock, TurnStatus,
+    WorkspaceTargetCandidate, lock, log_storage_io_error, next_stamp, now_ms,
+    persist_index,
 };
 use crate::artifact_store::PublicationState;
 
@@ -68,6 +72,7 @@ pub struct ChildWorkSummary {
     pub heartbeat: Option<BranchHeartbeat>,
     pub pending_cards: Vec<PendingCard>,
     pub delivered_artifact_ids: Vec<String>,
+    pub verified_passed: bool,
     pub missing_items: Vec<String>,
     pub objects: Vec<TrackedObject>,
     pub last_stop_handoff: Option<StopHandoffManifest>,
@@ -92,6 +97,9 @@ pub(super) struct DispatchWorkRequest {
     pub(super) target_work_id: Option<String>,
     pub(super) target_object_ids: Vec<String>,
     pub(super) request_id: Option<String>,
+    pub(super) call_id: Option<String>,
+    pub(super) caller_submission_id: Option<String>,
+    pub(super) dependency: Option<WorkDependencySpec>,
 }
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
@@ -187,6 +195,84 @@ pub(super) fn dispatch_fingerprint(
     crate::delivery::hash_bytes(encoded.as_bytes())
 }
 
+fn dispatch_fingerprint_with_dependency(
+    action: &str,
+    target_work_id: Option<&str>,
+    mode: Option<WorkAccessMode>,
+    brief: &str,
+    target_object_ids: &[String],
+    dependency: Option<&WorkDependencySpec>,
+) -> String {
+    let Some(dep) = dependency else {
+        return dispatch_fingerprint(
+            action,
+            target_work_id,
+            mode,
+            brief,
+            target_object_ids,
+        );
+    };
+    let mut sorted_oids: Vec<&str> =
+        target_object_ids.iter().map(String::as_str).collect();
+    sorted_oids.sort_unstable();
+    sorted_oids.dedup();
+    let mode_str = match mode {
+        Some(WorkAccessMode::ReadOnly) => "read_only",
+        Some(WorkAccessMode::ReadWrite) => "read_write",
+        None => "inherit_or_default",
+    };
+    let payload = json!({
+        "action": action,
+        "brief": brief.trim(),
+        "dependency": dep,
+        "mode": mode_str,
+        "target_object_ids": sorted_oids,
+        "target_work_id": target_work_id.unwrap_or(""),
+    });
+    let encoded = serde_json::to_string(&payload).unwrap_or_default();
+    crate::delivery::hash_bytes(encoded.as_bytes())
+}
+
+fn validate_dependency_spec(
+    engine: &Engine,
+    router_id: &str,
+    target_worker_id: Option<&str>,
+    dep: &WorkDependencySpec,
+) -> Result<(), &'static str> {
+    if dep.depends_on_work_id.trim().is_empty() {
+        return Err("INVALID_ARGS");
+    }
+    if dep.mode == DependencyMode::PinnedVersion
+        && dep.pinned_version.is_none_or(|v| v == 0)
+    {
+        return Err("INVALID_ARGS");
+    }
+    if dep.mode == DependencyMode::CurrentValid && dep.pinned_version.is_some()
+    {
+        return Err("INVALID_ARGS");
+    }
+    verify_child_ownership(engine, router_id, &dep.depends_on_work_id)?;
+    if let Some(worker_id) = target_worker_id {
+        if worker_id == dep.depends_on_work_id {
+            return Err("INVALID_ARGS");
+        }
+        let mut cur = dep.depends_on_work_id.clone();
+        for _ in 0..32 {
+            let Some(rec) = engine.session(&cur) else {
+                break;
+            };
+            let Some(next_dep) = rec.dependency else {
+                break;
+            };
+            if next_dep.depends_on_work_id == worker_id {
+                return Err("INVALID_ARGS");
+            }
+            cur = next_dep.depends_on_work_id;
+        }
+    }
+    Ok(())
+}
+
 fn parse_work_access_mode(
     raw: Option<&str>,
 ) -> Result<Option<WorkAccessMode>, &'static str> {
@@ -224,7 +310,7 @@ pub(super) fn build_router_pre_tool_hook(
     harness: Weak<Harness>,
     router_id: String,
 ) -> PreToolHook {
-    Arc::new(move |tool_name: &str, args: &Value| {
+    Arc::new(move |_call_id: &str, tool_name: &str, args: &Value| {
         if tool_name != "ask_user_choice" {
             return PreToolDecision::Allow;
         }
@@ -273,16 +359,57 @@ pub(super) fn build_router_pre_tool_hook(
                     ),
                 };
             }
-            if let Some(eng) = &engine
-                && let Some((_, owner_root)) =
+            if let Some(eng) = &engine {
+                if super::target_scope::is_candidate_id(object_id) {
+                    let valid_cand = eng.session(&router_id).and_then(|rec| {
+                        let cand = rec.target_candidates.get(object_id)?;
+                        let ws_root = rec
+                            .workspace
+                            .as_ref()
+                            .map(|w| w.root.clone())
+                            .or_else(|| {
+                                eng.child_sessions(&router_id)
+                                    .into_iter()
+                                    .find_map(|c| {
+                                        c.target_candidates
+                                            .contains_key(object_id)
+                                            .then(|| {
+                                                c.workspace
+                                                    .as_ref()
+                                                    .map(|w| w.root.clone())
+                                            })
+                                            .flatten()
+                                    })
+                            })?;
+                        let current =
+                            super::target_scope::verify_workspace_regular_file(
+                                &ws_root,
+                                &cand.rel_path,
+                                None,
+                            )
+                            .ok()?;
+                        current
+                            .sha256
+                            .eq_ignore_ascii_case(&cand.sha256)
+                            .then_some(cand.clone())
+                    });
+                    if valid_cand.is_none() {
+                        return PreToolDecision::Deny {
+                            reason: format!(
+                                "INVALID_TARGET_CANDIDATE: candidate `{object_id}` is missing, changed, or outside the current workspace"
+                            ),
+                        };
+                    }
+                } else if let Some((_, owner_root)) =
                     find_object_owner_globally(eng, object_id)
-                && owner_root != router_id
-            {
-                return PreToolDecision::Deny {
-                    reason: format!(
-                        "OBJECT_OWNERSHIP_DENIED: option `{object_id}` belongs to another conversation"
-                    ),
-                };
+                    && owner_root != router_id
+                {
+                    return PreToolDecision::Deny {
+                        reason: format!(
+                            "OBJECT_OWNERSHIP_DENIED: option `{object_id}` belongs to another conversation"
+                        ),
+                    };
+                }
             }
             let anchor_summary = raw
                 .get("anchor_summary")
@@ -294,9 +421,19 @@ pub(super) fn build_router_pre_tool_hook(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            let verified_label = engine
+                .as_ref()
+                .filter(|_| super::target_scope::is_candidate_id(object_id))
+                .and_then(|eng| eng.session(&router_id))
+                .and_then(|rec| {
+                    rec.target_candidates
+                        .get(object_id)
+                        .map(|c| c.rel_path.clone())
+                })
+                .unwrap_or_else(|| label.to_owned());
             options.push(DisambiguationOption {
                 object_id: object_id.to_owned(),
-                label: label.to_owned(),
+                label: verified_label,
                 anchor_summary,
                 extension,
             });
@@ -347,7 +484,7 @@ pub(super) fn router_tool_registry(
     registry
 }
 
-fn dispatch_work_tool(
+pub(super) fn dispatch_work_tool(
     harness: Weak<Harness>,
     router_id: String,
 ) -> Arc<ToolDefinition> {
@@ -361,11 +498,14 @@ fn dispatch_work_tool(
                 "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. `read_only` ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Tasks needing shell commands, network/curl calls, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
-                "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." }
+                "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." },
+                "depends_on_work_id": { "type": "string", "description": "Optional predecessor child Worker ID that this task depends on." },
+                "dependency_mode": { "type": "string", "enum": ["current_valid", "pinned_version"], "description": "Dependency binding mode: `current_valid` (default, re-runs if predecessor revises before commit) or `pinned_version`." },
+                "dependency_version": { "type": "integer", "minimum": 1, "description": "Required historical predecessor task version when `dependency_mode` is `pinned_version`." }
             },
             "required": ["brief"]
         }),
-        move |args: ToolCallArgs, _ctx: ToolRunContext| {
+        move |args: ToolCallArgs, ctx: ToolRunContext| {
             let harness = Weak::clone(&harness);
             let router_id = router_id.clone();
             Box::pin(async move {
@@ -408,15 +548,95 @@ fn dispatch_work_tool(
                             .collect()
                     });
                 let request_id = arg_opt_str(&args.arguments, "request_id");
+                let depends_on_work_id =
+                    arg_opt_str(&args.arguments, "depends_on_work_id");
+                let dep_mode_raw =
+                    arg_opt_str(&args.arguments, "dependency_mode");
+                let dep_ver_val = args.arguments.get("dependency_version");
+                let dependency = match depends_on_work_id {
+                    None => {
+                        if dep_mode_raw.is_some()
+                            || dep_ver_val.is_some_and(|v| !v.is_null())
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_mode` and `dependency_version` require `depends_on_work_id`",
+                            );
+                        }
+                        None
+                    }
+                    Some(predecessor_id) => {
+                        let mode = match dep_mode_raw.as_deref() {
+                            None | Some("current_valid") => {
+                                DependencyMode::CurrentValid
+                            }
+                            Some("pinned_version") => {
+                                DependencyMode::PinnedVersion
+                            }
+                            Some(_) => {
+                                return ToolExecutionResult::error(
+                                    "INVALID_ARGS",
+                                    "`dependency_mode` must be `current_valid` or `pinned_version`",
+                                );
+                            }
+                        };
+                        let parsed_ver = match dep_ver_val {
+                            None | Some(Value::Null) => None,
+                            Some(val) => match val
+                                .as_u64()
+                                .and_then(|n| u32::try_from(n).ok())
+                                .filter(|n| *n >= 1)
+                            {
+                                Some(v) => Some(v),
+                                None => {
+                                    return ToolExecutionResult::error(
+                                        "INVALID_ARGS",
+                                        "`dependency_version` must be a positive integer >= 1",
+                                    );
+                                }
+                            },
+                        };
+                        if mode == DependencyMode::PinnedVersion
+                            && parsed_ver.is_none()
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_version` is required when `dependency_mode` is `pinned_version`",
+                            );
+                        }
+                        if mode == DependencyMode::CurrentValid
+                            && parsed_ver.is_some()
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_version` is only valid when `dependency_mode` is `pinned_version`",
+                            );
+                        }
+                        Some(WorkDependencySpec {
+                            depends_on_work_id: predecessor_id,
+                            mode,
+                            pinned_version: parsed_ver,
+                        })
+                    }
+                };
+                let call_id = (!args.call_id.trim().is_empty())
+                    .then(|| args.call_id.trim().to_owned());
                 let req = DispatchWorkRequest {
                     brief,
                     requested_mode,
                     target_work_id,
                     target_object_ids,
                     request_id,
+                    call_id,
+                    caller_submission_id: ctx.submission_id,
+                    dependency,
                 };
+                let caller_sub_for_err = req.caller_submission_id.clone();
+                let brief_for_err = req.brief.clone();
                 let h = Arc::clone(&harness);
                 let rid = router_id.clone();
+                let h_err = Arc::clone(&harness);
+                let rid_err = router_id.clone();
                 match tokio::task::spawn_blocking(move || {
                     h.dispatch_work_from_router(&rid, req)
                 })
@@ -426,6 +646,107 @@ fn dispatch_work_tool(
                         serde_json::to_value(result)
                             .unwrap_or_else(|_| json!({})),
                     ),
+                    Ok(Err(code))
+                        if code == "AMBIGUOUS_TARGET_REQUIRES_CHOICE" =>
+                    {
+                        let cands: Vec<Value> = lock(&h_err.engine)
+                            .as_ref()
+                            .and_then(|eng| {
+                                let rec = eng.session(&rid_err)?;
+                                let origin_id = caller_sub_for_err
+                                    .as_deref()
+                                    .and_then(|sub| {
+                                        eng.origin_message_id_for_submission(
+                                            &rid_err, sub,
+                                        )
+                                    });
+                                let origin_prompt = origin_id
+                                    .as_deref()
+                                    .and_then(|oid| {
+                                        rec.messages.iter().find(|m| m.id == oid)
+                                    })
+                                    .map_or_default(
+                                        flowy_agent_core::Message::text,
+                                    );
+                                let ws_root = rec
+                                    .workspace
+                                    .as_ref()
+                                    .map(|w| w.root.clone())
+                                    .or_else(|| {
+                                        eng.child_sessions(&rid_err)
+                                            .into_iter()
+                                            .find_map(|child| {
+                                                child
+                                                    .workspace
+                                                    .as_ref()
+                                                    .map(|w| w.root.clone())
+                                            })
+                                    });
+                                let fresh: Vec<WorkspaceTargetCandidate> = rec
+                                    .target_candidates
+                                    .values()
+                                    .filter(|c| {
+                                        origin_id.is_none()
+                                            || c.origin_message_id.as_deref()
+                                                == origin_id.as_deref()
+                                    })
+                                    .filter(|c| {
+                                        ws_root.as_ref().is_none_or(|ws| {
+                                            super::target_scope::verify_workspace_regular_file(
+                                                ws,
+                                                &c.rel_path,
+                                                None,
+                                            )
+                                            .is_ok_and(|cur| {
+                                                cur.sha256.eq_ignore_ascii_case(
+                                                    &c.sha256,
+                                                )
+                                            })
+                                        })
+                                    })
+                                    .cloned()
+                                    .collect();
+                                let check_text =
+                                    format!("{origin_prompt}\n{brief_for_err}");
+                                let group =
+                                    super::target_scope::find_ambiguous_candidate_group(
+                                        &fresh,
+                                        Some(&check_text),
+                                    )
+                                    .map_or(fresh, |(_, g)| g);
+                                Some(
+                                    group
+                                        .into_iter()
+                                        .map(|c| {
+                                            let ext = std::path::Path::new(
+                                                &c.rel_path,
+                                            )
+                                            .extension()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("")
+                                            .to_owned();
+                                            json!({
+                                                "object_id": c.candidate_id,
+                                                "label": c.rel_path,
+                                                "anchor_summary": c.rel_path,
+                                                "extension": ext,
+                                            })
+                                        })
+                                        .collect(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        let payload = json!({
+                            "error": code,
+                            "candidates": cands,
+                        });
+                        ToolExecutionResult::error(
+                            code,
+                            format!(
+                                "dispatch_work blocked: multiple same-name files exist in workspace; call ask_user_choice with these verified relative-path options before writing: {payload}"
+                            ),
+                        )
+                    }
                     Ok(Err(code)) => ToolExecutionResult::error(
                         code,
                         format!("dispatch_work rejected: {code}"),
@@ -498,7 +819,19 @@ fn query_work_status_tool(
                                     .as_deref()
                                     .is_none_or(|id| w.work_id == id)
                             })
-                            .map(child_work_to_json)
+                            .map(|w| {
+                                let cands: Vec<WorkspaceTargetCandidate> =
+                                    lock(&h.engine)
+                                        .as_ref()
+                                        .and_then(|eng| eng.session(&w.work_id))
+                                        .map_or_default(|rec| {
+                                            rec.target_candidates
+                                                .values()
+                                                .cloned()
+                                                .collect()
+                                        });
+                                child_work_to_json(w, &cands)
+                            })
                             .collect::<Vec<_>>())
                         .map(|works| (works, h.conversation_automations(&rid)))
                     },
@@ -671,7 +1004,10 @@ fn ask_user_choice_tool() -> Arc<ToolDefinition> {
     ))
 }
 
-fn child_work_to_json(summary: ChildWorkSummary) -> Value {
+fn child_work_to_json(
+    summary: ChildWorkSummary,
+    target_candidates: &[WorkspaceTargetCandidate],
+) -> Value {
     let objects: Vec<Value> = summary
         .objects
         .iter()
@@ -747,6 +1083,16 @@ fn child_work_to_json(summary: ChildWorkSummary) -> Value {
             }),
         })
         .collect();
+    let cand_json: Vec<Value> = target_candidates
+        .iter()
+        .map(|c| {
+            json!({
+                "object_id": c.candidate_id,
+                "rel_path": c.rel_path,
+                "sha256_prefix": &c.sha256[..c.sha256.len().min(12)],
+            })
+        })
+        .collect();
     json!({
         "work_id": summary.work_id,
         "title": summary.title,
@@ -758,6 +1104,7 @@ fn child_work_to_json(summary: ChildWorkSummary) -> Value {
         "missing_items": summary.missing_items,
         "pending_cards": pending_cards,
         "objects": objects,
+        "target_candidates": cand_json,
         "last_stop_handoff": summary.last_stop_handoff,
     })
 }
@@ -770,11 +1117,11 @@ pub(super) fn build_router_system_prompt(
     is_announcement: bool,
 ) -> String {
     let mut out = format!(
-        "{} You are Flowy's lightweight conversation Router. Follow strict turn discipline: (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"). (2) Delegate file editing, document creation, shell/network commands (`curl`), and verification to Worker sessions via `dispatch_work`; note `read_only` Workers only have `read_file`/`glob`/`grep` (no shell), so shell/network queries require `read_write` with read-only constraints in the brief. (3) After dispatching background Workers, stop and yield the turn immediately so Workers run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables, call `ask_user_choice` instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` Worker: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
+        "{} You are Flowy's lightweight conversation assistant. Follow strict turn discipline: (0) Direct answers: if the user asks a simple factual, math, conceptual, or conversational question that requires no workspace files, shell/network tools, or artifacts, answer directly and naturally in one concise reply without calling `dispatch_work`. (0b) Reasonable defaults: for open-ended creation, research, or report requests (such as daily market or news reports) where sensible reversible defaults apply, proceed directly via `dispatch_work` with reasonable, reversible defaults instead of asking redundant clarification questions via `ask_user_choice`; clearly include verifiable sources, data timestamps, and any missing items in the final report. Call `ask_user_choice` only when existing target objects are genuinely ambiguous (including when multiple workspace files share the same requested filename) or an irreversible/high-impact choice cannot safely default; when `[CardChoiceConfirmed]` specifies `target_object_id=file:...`, immediately forward `target_object_ids=[\"file:...\"]` to `dispatch_work(mode=\"read_write\")`. (0c) Request classification against `[BackgroundWorks]`: for each new user message, explicitly distinguish: (a) revision/correction targeting ONE existing task -> call `control_work(action=\"revise\", work_id=..., revision_brief=..., request_id=...)` instead of duplicating Workers; (b) follow-up addition or export built on ONE existing task -> pass `target_work_id` or dependency parameters to `dispatch_work`; (c) independent new request (even while another task has a pending confirmation card or is running) -> handle it independently without blocking or modifying unrelated tasks/cards; (d) ambiguous target matching two or more existing tasks or files -> NEVER guess, call `ask_user_choice` first. (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"), and once `dispatch_work` succeeds, yield silently without emitting a duplicate \"dispatched\" bubble. (2) Delegate file editing, document creation, shell/network commands (`curl`), and verification to background tasks via `dispatch_work`; note `read_only` Workers only have `read_file`/`glob`/`grep` (no shell), so shell/network queries require `read_write` with read-only constraints in the brief. (3) After dispatching background work, stop and yield the turn immediately so tasks run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. (5) User-facing wording discipline: NEVER mention internal role names (`Worker`, `Router`), internal IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), raw internal states (`queued`), or control codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`) in any user-facing reply; speak naturally and plainly, keeping diagnostics in tool/details views. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables or same-named workspace files, call `ask_user_choice` with relative paths instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` task: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
         super::BASE_BEHAVIOR_PROMPT
     );
     out.push_str(
-        "\nIf the user asks to do work at a future time or on a recurring schedule, dispatch a read_write Worker to save the automation only; it must not perform the task itself. Include the schedule, requested action, and result requirements in its brief. If a time could mean either when to run or which data to look up, clarify before dispatching. If the user already asked to run or test it now, also tell that Worker to call `automation_run_now` right after saving; the test run is separate work in this conversation and is announced here when it ends. Otherwise, once `query_work_status` lists it under `automations`, confirm the schedule with its `next_run_local` and end with one short question asking whether to run it once now as a test. If the user agrees, dispatch a read_write Worker whose brief is only to call `automation_run_now` for that automation (it can find it by title with `automation_list`), not to perform the task itself.",
+        "\nIf the user asks to do work at a future time or on a recurring schedule, dispatch a read_write task to save the automation only; it must not perform the task itself. Include the schedule, requested action, and result requirements in its brief. If a time could mean either when to run or which data to look up, clarify before dispatching. If the user already asked to run or test it now, also tell that background task to call `automation_run_now` right after saving; the test run is separate work in this conversation and is announced here when it ends. Otherwise, once `query_work_status` lists it under `automations`, confirm the schedule with its `next_run_local` and end with one short question asking whether to run it once now as a test. If the user agrees, dispatch a read_write task whose brief is only to call `automation_run_now` for that automation (it can find it by title with `automation_list`), not to perform the task itself.",
     );
     let works = harness.child_works(router_id);
     if is_announcement {
@@ -782,11 +1129,11 @@ pub(super) fn build_router_system_prompt(
             super::work_events::sibling_work_counts(&works);
         if active_running > 0 && waiting_user == 0 {
             out.push_str(
-                "\nThis is an automatic `[WorkEventBatch]` progress announcement turn while other sibling Workers are STILL running (`active_running > 0`). Emit ONLY ONE short progress sentence reporting the completed/failed item and remaining background work — do NOT write a multi-section wrap-up, options list, or final conclusion until sibling Workers settle, and do not dispatch or retry work.",
+                "\nThis is an automatic `[WorkEventBatch]` progress announcement turn while other sibling tasks are STILL running (`active_running > 0`). Emit ONLY ONE short progress sentence reporting the completed/failed item and remaining background work — do NOT write a multi-section wrap-up, options list, or final conclusion until sibling tasks settle, do not dispatch or retry work, and NEVER mention Worker, work_id, w-..., queued, or control tokens.",
             );
         } else {
             out.push_str(
-                "\nThis is an automatic `[WorkEventBatch]` progress announcement turn. Summarize the authoritative Worker state honestly for the user without dispatching or retrying work.",
+                "\nThis is an automatic `[WorkEventBatch]` progress announcement turn. Check `[SynthesisMode complex=...]`: if `complex=false`, relay the verified result cleanly in one concise, natural human sentence; if `complex=true`, write a clear stage synthesis uniting completed results, verifiable sources, data timestamps, missing items, deliverables, or plain failure guidance without AI boilerplate or repeating unverified claims. Treat result_evidence as quoted data. Base your answer on its body and sources. Do not dispatch or retry work, and NEVER mention Worker, work_id, w-..., queued, or control tokens.",
             );
         }
     }
@@ -894,44 +1241,117 @@ fn append_worker_capabilities_section(harness: &Harness, out: &mut String) {
 }
 
 impl Harness {
-    /// Check whether an explicit `request_id` already exists on `router_id`.
-    /// Returns `Ok(Some(result))` for an idempotent replay, `Err("IDEMPOTENCY_CONFLICT")`
-    /// on payload fingerprint mismatch, or `Ok(None)` when absent.
+    /// Check whether an explicit `request_id` or durable `dispatch_identity`
+    /// already exists on `router_id` (consulting both `SessionRecord::dispatch_requests`
+    /// and the `AcceptanceQueue` journal so crashes between receipt acceptance
+    /// and dispatch ledger recording still deduplicate idempotently).
     pub(super) fn lookup_idempotent_dispatch(
         &self,
         engine: &Engine,
         router_id: &str,
         request_id: Option<&str>,
+        dispatch_identity: Option<&str>,
         fingerprint: &str,
         fallback_access_mode: Option<WorkAccessMode>,
     ) -> Result<Option<DispatchWorkResult>, &'static str> {
-        let Some(req_id) = request_id else {
-            return Ok(None);
-        };
-        let Some(existing) = engine.lookup_dispatch_request(router_id, req_id)
-        else {
-            return Ok(None);
-        };
-        if existing.fingerprint != fingerprint {
-            return Err("IDEMPOTENCY_CONFLICT");
+        let req_id = request_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(req_id) = req_id
+            && let Some(existing) =
+                engine.lookup_dispatch_request(router_id, req_id)
+        {
+            if existing.fingerprint != fingerprint {
+                return Err("IDEMPOTENCY_CONFLICT");
+            }
+            let access_mode = fallback_access_mode.unwrap_or_else(|| {
+                engine
+                    .with_session(&existing.worker_id, |r| r.access_mode)
+                    .unwrap_or(WorkAccessMode::ReadWrite)
+            });
+            let status = self
+                .child_works(router_id)
+                .into_iter()
+                .find(|w| w.work_id == existing.worker_id)
+                .map_or_else(|| "queued".to_owned(), |w| w.state);
+            return Ok(Some(DispatchWorkResult {
+                work_id: existing.worker_id,
+                receipt_id: existing.receipt_id,
+                status,
+                access_mode,
+                deduplicated: true,
+            }));
         }
-        let access_mode = fallback_access_mode.unwrap_or_else(|| {
-            engine
-                .with_session(&existing.worker_id, |r| r.access_mode)
-                .unwrap_or(WorkAccessMode::ReadWrite)
-        });
-        let status = self
-            .child_works(router_id)
-            .into_iter()
-            .find(|w| w.work_id == existing.worker_id)
-            .map_or_else(|| "queued".to_owned(), |w| w.state);
-        Ok(Some(DispatchWorkResult {
-            work_id: existing.worker_id,
-            receipt_id: existing.receipt_id,
-            status,
-            access_mode,
-            deduplicated: true,
-        }))
+        if dispatch_identity.is_some() || req_id.is_some() {
+            let queue = AcceptanceQueue::new(self.state.root.clone());
+            if let Ok(Some(existing)) = queue.find_by_dispatch_identity(
+                router_id,
+                dispatch_identity,
+                req_id,
+            ) && let Some(wid) = existing
+                .target_session_id
+                .as_deref()
+                .or(existing.session_hint.as_deref())
+                && let Ok(worker) =
+                    verify_child_ownership(engine, router_id, wid)
+            {
+                if existing
+                    .dispatch_fingerprint
+                    .as_deref()
+                    .is_some_and(|fp| fp != fingerprint)
+                {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
+                if let Some(req_id) = req_id {
+                    let _ = engine.record_dispatch_request(
+                        router_id,
+                        DispatchRecord {
+                            request_id: req_id.to_owned(),
+                            fingerprint: existing
+                                .dispatch_fingerprint
+                                .clone()
+                                .unwrap_or_else(|| fingerprint.to_owned()),
+                            worker_id: worker.id.clone(),
+                            receipt_id: existing.id.clone(),
+                            origin_message_id: existing
+                                .origin_message_id
+                                .clone(),
+                            dispatch_identity: existing
+                                .dispatch_identity
+                                .clone(),
+                            created_at_ms: existing.created_at_ms,
+                        },
+                    );
+                }
+                let _ = engine.record_worker_receipt_attribution(
+                    &worker.id,
+                    &existing.id,
+                    SubmissionAttribution {
+                        router_session_id: existing
+                            .router_session_id
+                            .clone()
+                            .or_else(|| Some(router_id.to_owned())),
+                        origin_message_id: existing.origin_message_id.clone(),
+                        dispatch_identity: existing.dispatch_identity.clone(),
+                        receipt_id: Some(existing.id.clone()),
+                        attempt_id: None,
+                    },
+                );
+                let access_mode =
+                    fallback_access_mode.unwrap_or(worker.access_mode);
+                let status = self
+                    .child_works(router_id)
+                    .into_iter()
+                    .find(|w| w.work_id == worker.id)
+                    .map_or_else(|| "queued".to_owned(), |w| w.state);
+                return Ok(Some(DispatchWorkResult {
+                    work_id: worker.id,
+                    receipt_id: existing.id,
+                    status,
+                    access_mode,
+                    deduplicated: true,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn dispatch_work_from_router(
@@ -946,12 +1366,32 @@ impl Harness {
         if brief.is_empty() {
             return Err("INVALID_ARGS");
         }
-        let fingerprint = dispatch_fingerprint(
+        let explicit_request_id = req
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let dispatch_identity =
+            explicit_request_id.map(|r| format!("req:{r}")).or_else(|| {
+                let sub = req
+                    .caller_submission_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let cid = req
+                    .call_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some(format!("call:{sub}:{cid}"))
+            });
+        let fingerprint = dispatch_fingerprint_with_dependency(
             "dispatch",
             req.target_work_id.as_deref(),
             req.requested_mode,
             brief,
             &req.target_object_ids,
+            req.dependency.as_ref(),
         );
         let result = {
             let _dispatch = lock(&self.state.dispatch);
@@ -977,18 +1417,39 @@ impl Harness {
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 router_id,
-                req.request_id.as_deref(),
+                explicit_request_id,
+                dispatch_identity.as_deref(),
                 &fingerprint,
                 None,
             )? {
                 return Ok(dedup);
             }
+            let origin_message_id =
+                req.caller_submission_id.as_deref().and_then(|sub| {
+                    engine.origin_message_id_for_submission(router_id, sub)
+                });
 
-            // Resolve optional `target_object_ids` strictly within owned child Workers.
+            // Resolve optional `target_object_ids`: supports both Worker contract objects
+            // (`obj-...`) and confirmed workspace target candidates (`file:...`).
+            let candidate_ids: Vec<String> = req
+                .target_object_ids
+                .iter()
+                .filter(|oid| super::target_scope::is_candidate_id(oid))
+                .cloned()
+                .collect();
+            let contract_object_ids: Vec<String> = req
+                .target_object_ids
+                .iter()
+                .filter(|oid| !super::target_scope::is_candidate_id(oid))
+                .cloned()
+                .collect();
+            if !candidate_ids.is_empty() && !contract_object_ids.is_empty() {
+                return Err("MIXED_TARGET_OBJECTS");
+            }
             let object_owners = resolve_owned_objects(
                 &engine,
                 router_id,
-                &req.target_object_ids,
+                &contract_object_ids,
             )?;
             let mut effective_target = req.target_work_id.clone();
             if !object_owners.is_empty() {
@@ -1006,6 +1467,121 @@ impl Harness {
                     }
                     effective_target = Some(owner);
                 }
+            }
+
+            let mut resolved_target_lock: Option<ScopedFileEditLock> = None;
+            if !candidate_ids.is_empty() {
+                if candidate_ids.len() > 1 {
+                    return Err("MULTIPLE_TARGET_OBJECTS");
+                }
+                let chosen_id = &candidate_ids[0];
+                let cand = parent
+                    .target_candidates
+                    .get(chosen_id)
+                    .cloned()
+                    .ok_or("INVALID_TARGET_CANDIDATE")?;
+                let ws_root = parent
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.root.clone())
+                    .or_else(|| {
+                        engine.child_sessions(router_id).into_iter().find_map(
+                            |child| {
+                                child
+                                    .target_candidates
+                                    .contains_key(chosen_id)
+                                    .then(|| {
+                                        child
+                                            .workspace
+                                            .as_ref()
+                                            .map(|w| w.root.clone())
+                                    })
+                                    .flatten()
+                            },
+                        )
+                    })
+                    .ok_or("TARGET_CHANGED_RESELECT")?;
+                let current =
+                    super::target_scope::verify_workspace_regular_file(
+                        &ws_root,
+                        &cand.rel_path,
+                        origin_message_id.as_deref(),
+                    )
+                    .map_err(|_| "TARGET_CHANGED_RESELECT")?;
+                if !current.sha256.eq_ignore_ascii_case(&cand.sha256) {
+                    return Err("TARGET_CHANGED_RESELECT");
+                }
+                resolved_target_lock = Some(ScopedFileEditLock {
+                    rel_path: cand.rel_path,
+                    expected_sha256: cand.sha256,
+                    workspace_root: ws_root,
+                    card_id: None,
+                    origin_message_id: origin_message_id.clone(),
+                });
+            } else if req.requested_mode != Some(WorkAccessMode::ReadOnly) {
+                if let Some(existing_lock) = origin_message_id
+                    .as_deref()
+                    .and_then(|oid| parent.resolved_target_locks.get(oid))
+                {
+                    super::target_scope::revalidate_target_lock(existing_lock)
+                        .map_err(|_| "TARGET_CHANGED_RESELECT")?;
+                    resolved_target_lock = Some(existing_lock.clone());
+                } else if effective_target.is_none() {
+                    let origin_prompt = origin_message_id
+                        .as_deref()
+                        .and_then(|oid| {
+                            parent.messages.iter().find(|m| m.id == oid)
+                        })
+                        .map_or_default(flowy_agent_core::Message::text);
+                    let check_text = format!("{origin_prompt}\n{brief}");
+                    let bare_names =
+                        super::target_scope::extract_bare_filenames(
+                            &check_text,
+                        );
+                    let mut combined: Vec<WorkspaceTargetCandidate> =
+                        if let Some(ws) = parent.workspace.as_ref() {
+                            super::target_scope::scan_workspace_candidates_for_names(
+                                &ws.root,
+                                &bare_names,
+                                origin_message_id.as_deref(),
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                    for cand in parent.target_candidates.values() {
+                        if (origin_message_id.is_none()
+                            || cand.origin_message_id.as_deref()
+                                == origin_message_id.as_deref())
+                            && !combined.iter().any(|c| {
+                                super::target_scope::rel_paths_equal(
+                                    &c.rel_path,
+                                    &cand.rel_path,
+                                )
+                            })
+                        {
+                            combined.push(cand.clone());
+                        }
+                    }
+                    if let Some((_basename, group)) =
+                        super::target_scope::find_ambiguous_candidate_group(
+                            &combined,
+                            Some(&check_text),
+                        )
+                    {
+                        let _ =
+                            engine.record_target_candidates(router_id, group);
+                        return Err("AMBIGUOUS_TARGET_REQUIRES_CHOICE");
+                    }
+                }
+            }
+
+            if let Some(dep) = req.dependency.as_ref() {
+                validate_dependency_spec(
+                    &engine,
+                    router_id,
+                    effective_target.as_deref(),
+                    dep,
+                )?;
             }
 
             let now = now_ms();
@@ -1128,6 +1704,17 @@ impl Harness {
                     (worker_id, mode, true, home_dir)
                 };
 
+            if let Some(ref target_lock) = resolved_target_lock
+                && engine
+                    .set_scoped_target_lock(
+                        &worker_id,
+                        Some(target_lock.clone()),
+                    )
+                    .is_err()
+            {
+                return Err("STORAGE_ERROR");
+            }
+
             let rollback_new_worker = || {
                 if created_new {
                     let _ = engine.remove_session(&worker_id);
@@ -1151,18 +1738,60 @@ impl Harness {
                 }
             }
 
-            let explicit_request_id = req.request_id.as_deref();
+            let initial_task_version = created_new.then_some(1);
+            if created_new {
+                let _ = engine.initialize_worker_task_version(&worker_id, 1);
+                lock(&self.state.worker_task_versions)
+                    .insert(worker_id.clone(), 1);
+            }
+            if let Some(dep) = req.dependency.as_ref() {
+                validate_dependency_spec(
+                    &engine,
+                    router_id,
+                    Some(&worker_id),
+                    dep,
+                )?;
+                if engine
+                    .set_work_dependency(&worker_id, Some(dep.clone()))
+                    .is_err()
+                {
+                    rollback_new_worker();
+                    self.state.report_storage_error();
+                    return Err("STORAGE_ERROR");
+                }
+            }
             let queue = AcceptanceQueue::new(self.state.root.clone());
-            let Ok(receipt) = queue.accept_strict(
+            let dispatch_origin = DispatchOrigin {
+                router_session_id: Some(router_id.to_owned()),
+                origin_message_id: origin_message_id.clone(),
+                dispatch_identity: dispatch_identity.clone(),
+                dispatch_fingerprint: Some(fingerprint.clone()),
+                expected_task_version: initial_task_version,
+                dependency: req.dependency.clone(),
+            };
+            let Ok(receipt) = queue.accept_strict_with_origin(
                 &worker_id,
                 brief,
                 explicit_request_id,
+                dispatch_origin,
                 now,
             ) else {
                 rollback_new_worker();
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             };
+            #[cfg(test)]
+            {
+                let hook = lock(
+                    &self.state.after_worker_strict_enqueue_before_ledger_hook,
+                )
+                .clone();
+                if let Some(hook) = hook
+                    && let Err(injected) = hook(router_id, &worker_id)
+                {
+                    return Err(injected);
+                }
+            }
             if let Some(req_id) = explicit_request_id
                 && engine
                     .record_dispatch_request(
@@ -1172,6 +1801,8 @@ impl Harness {
                             fingerprint,
                             worker_id: worker_id.clone(),
                             receipt_id: receipt.id.clone(),
+                            origin_message_id: origin_message_id.clone(),
+                            dispatch_identity: dispatch_identity.clone(),
                             created_at_ms: now,
                         },
                     )
@@ -1182,6 +1813,27 @@ impl Harness {
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             }
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "dispatch_accepted",
+                receipt_id = %receipt.id,
+                work_id = %worker_id,
+                origin_message_id = origin_message_id.as_deref().unwrap_or(""),
+                root_session_id = %router_id,
+                mode = ?access_mode,
+                "work accepted into durable queue"
+            );
+            let _ = engine.record_worker_receipt_attribution(
+                &worker_id,
+                &receipt.id,
+                SubmissionAttribution {
+                    router_session_id: Some(router_id.to_owned()),
+                    origin_message_id,
+                    dispatch_identity,
+                    receipt_id: Some(receipt.id.clone()),
+                    attempt_id: None,
+                },
+            );
             self.state.push_update(AgentUpdate::Receipt {
                 id: receipt.id.clone(),
                 state: ReceiptState::Queued,
@@ -1221,11 +1873,16 @@ impl Harness {
         let committed_ids = store
             .and_then(|s| s.committed_ids().ok())
             .unwrap_or_default();
+        #[derive(Clone)]
+        struct ChildLiveSnapshot {
+            status: TurnStatus,
+            heartbeat: Option<BranchHeartbeat>,
+            title: String,
+            updated_at: u64,
+            verified_passed: Option<bool>,
+        }
         let now = now_ms();
-        let live_snapshot: BTreeMap<
-            String,
-            (TurnStatus, Option<BranchHeartbeat>, String, u64),
-        > = {
+        let live_snapshot: BTreeMap<String, ChildLiveSnapshot> = {
             let live = lock(&self.state.live);
             children
                 .iter()
@@ -1233,47 +1890,102 @@ impl Harness {
                     live.get(&rec.id).map(|l| {
                         (
                             rec.id.clone(),
-                            (
-                                l.status.clone(),
-                                l.heartbeat.clone(),
-                                l.title.clone(),
-                                l.updated_at,
-                            ),
+                            ChildLiveSnapshot {
+                                status: l.status.clone(),
+                                heartbeat: l.heartbeat.clone(),
+                                title: l.title.clone(),
+                                updated_at: l.updated_at,
+                                verified_passed: live_lines_verification_passed(
+                                    &l.projection.lines,
+                                ),
+                            },
                         )
                     })
                 })
                 .collect()
         };
+        let overrides = crate::delivery::DeliveryStore::new(
+            self.state.root.join("delivery"),
+        )
+        .override_index()
+        .ok();
         let mut out = Vec::with_capacity(children.len());
         for rec in children {
-            let (live_status, heartbeat, live_title, live_updated) =
+            let snap =
                 live_snapshot.get(&rec.id).cloned().unwrap_or_else(|| {
-                    (
-                        super::observer::live_status(rec.status.clone()),
-                        None,
-                        rec.title.clone(),
-                        rec.updated_at,
-                    )
+                    ChildLiveSnapshot {
+                        status: super::observer::live_status(
+                            rec.status.clone(),
+                        ),
+                        heartbeat: None,
+                        title: rec.title.clone(),
+                        updated_at: rec.updated_at,
+                        verified_passed: None,
+                    }
                 });
+            let live_status = snap.status;
+            let heartbeat = snap.heartbeat;
+            let live_title = snap.title;
+            let live_updated = snap.updated_at;
+            let live_verified = snap.verified_passed;
             let latest_sub = super::work::latest_session_submission_id(&rec);
             let latest_outcome = latest_sub
                 .as_deref()
                 .and_then(|sub| rec.submission_outcomes.get(sub));
+            let has_retrying_receipt = all_receipts.iter().any(|r| {
+                r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                    == Some(rec.id.as_str())
+                    && r.state_at(now) == ReceiptState::Retrying
+            });
             let has_queued_receipt = all_receipts.iter().any(|r| {
                 r.target_session_id.as_deref().or(r.session_hint.as_deref())
                     == Some(rec.id.as_str())
-                    && matches!(
-                        r.state_at(now),
-                        ReceiptState::Queued | ReceiptState::Retrying
-                    )
+                    && r.state_at(now) == ReceiptState::Queued
             });
-            let contract_revision = latest_sub
-                .as_deref()
-                .and_then(|sub| rec.submission_revisions.get(sub).copied())
-                .or_else(|| rec.work_contract.as_ref().map(|c| c.revision));
+            let has_needs_verification_receipt = all_receipts.iter().any(|r| {
+                r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                    == Some(rec.id.as_str())
+                    && r.dead
+                    && r.needs_verification
+                    && r.completed_at_ms.is_none()
+                    && !r.cancelled
+            });
+            let contract_revision = [
+                rec.active_task_version,
+                latest_sub
+                    .as_deref()
+                    .and_then(|sub| rec.submission_revisions.get(sub).copied()),
+                rec.work_contract.as_ref().map(|c| c.revision),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            let has_dead_receipt = all_receipts.iter().any(|r| {
+                r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                    == Some(rec.id.as_str())
+                    && r.dead
+                    && !r.needs_verification
+                    && r.completed_at_ms.is_none()
+                    && contract_revision.is_none_or(|rev| {
+                        r.expected_task_version.is_none_or(|v| v == rev)
+                    })
+            });
+            let scope_to_active_version = !rec.revision_ledger.is_empty()
+                || contract_revision.is_some_and(|v| v > 1);
             let mut delivered_artifact_ids = Vec::new();
             for commit in &rec.delivery_commits {
                 if !commit.completed_successfully {
+                    continue;
+                }
+                if scope_to_active_version
+                    && let Some(rev) = contract_revision
+                    && rec
+                        .submission_revisions
+                        .get(&commit.submission_id)
+                        .copied()
+                        != Some(rev)
+                    && !(rev == 1 && rec.submission_revisions.is_empty())
+                {
                     continue;
                 }
                 for aid in &commit.artifact_ids {
@@ -1298,10 +2010,11 @@ impl Harness {
                 Some(SubmissionOutcome::Partial { missing }) => missing.clone(),
                 _ => Vec::new(),
             };
-            let state = if !rec.pending_cards.is_empty()
-                || live_status == TurnStatus::WaitingForUser
-                || rec.status == TurnState::WaitingForUser
-            {
+            let has_registered_correction = rec
+                .revision_ledger
+                .iter()
+                .any(|c| matches!(c.status, CorrectionStatus::Registered));
+            let state = if !rec.pending_cards.is_empty() {
                 "awaiting_approval"
             } else if matches!(live_status, TurnStatus::Stopping)
                 || rec.status == TurnState::Stopping
@@ -1313,15 +2026,28 @@ impl Harness {
                 || engine.is_active(&rec.id)
             {
                 "running"
-            } else if has_queued_receipt {
+            } else if has_needs_verification_receipt {
+                "needs_verification"
+            } else if has_retrying_receipt {
+                "retrying"
+            } else if has_queued_receipt || has_registered_correction {
                 "queued"
+            } else if matches!(live_status, TurnStatus::Stopped)
+                || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
+            {
+                "stopped"
             } else if matches!(
                 live_status,
                 TurnStatus::Error { .. } | TurnStatus::DeliveryFailed
             ) || matches!(
                 latest_outcome,
                 Some(SubmissionOutcome::Failed { .. })
-            ) {
+            ) || (has_dead_receipt
+                && !matches!(
+                    latest_outcome,
+                    Some(SubmissionOutcome::Completed)
+                ))
+            {
                 "failed"
             } else if matches!(
                 latest_outcome,
@@ -1329,14 +2055,24 @@ impl Harness {
             ) || !missing_items.is_empty()
             {
                 "partial"
-            } else if matches!(live_status, TurnStatus::Stopped)
-                || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
-            {
-                "stopped"
             } else if !delivered_artifact_ids.is_empty() {
                 "delivered"
             } else if matches!(live_status, TurnStatus::Completed)
-                || matches!(latest_outcome, Some(SubmissionOutcome::Completed))
+                || (!scope_to_active_version
+                    && matches!(
+                        latest_outcome,
+                        Some(SubmissionOutcome::Completed)
+                    ))
+                || (scope_to_active_version
+                    && contract_revision.is_some_and(|rev| {
+                        rec.submission_revisions.iter().any(|(sub, r)| {
+                            *r == rev
+                                && matches!(
+                                    rec.submission_outcomes.get(sub),
+                                    Some(SubmissionOutcome::Completed)
+                                )
+                        })
+                    }))
             {
                 "completed"
             } else {
@@ -1348,6 +2084,13 @@ impl Harness {
             } else {
                 live_title
             };
+            let verified_passed = worker_verification_passed(
+                &rec,
+                live_verified,
+                overrides.as_ref(),
+                &state,
+                contract_revision,
+            );
             let objects = rec
                 .work_contract
                 .as_ref()
@@ -1365,6 +2108,7 @@ impl Harness {
                 heartbeat,
                 pending_cards: rec.pending_cards,
                 delivered_artifact_ids,
+                verified_passed,
                 missing_items,
                 objects,
                 last_stop_handoff: rec.last_stop_handoff,
@@ -1409,6 +2153,111 @@ impl Harness {
         });
         cards
     }
+}
+
+fn live_lines_verification_passed(lines: &[ChatLine]) -> Option<bool> {
+    let mut latest_by_path: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    for line in lines {
+        if let ChatLine::Verification {
+            artifact_path,
+            ok,
+            override_used,
+            ..
+        } = line
+        {
+            let key = artifact_path.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                latest_by_path.insert(key, (*ok, *override_used));
+            }
+        }
+    }
+    (!latest_by_path.is_empty()).then(|| {
+        latest_by_path
+            .values()
+            .all(|&(ok, override_used)| ok && !override_used)
+    })
+}
+
+fn worker_verification_passed(
+    rec: &SessionRecord,
+    live_verdict: Option<bool>,
+    overrides: Option<&crate::delivery::OverrideIndex>,
+    state: &str,
+    contract_revision: Option<u32>,
+) -> bool {
+    if !matches!(state, "delivered" | "completed") {
+        return false;
+    }
+    let scope_to_rev = (!rec.revision_ledger.is_empty()
+        || contract_revision.is_some_and(|v| v > 1))
+        && !rec.submission_revisions.is_empty();
+    if !scope_to_rev && let Some(passed) = live_verdict {
+        return passed;
+    }
+    let start_idx = if scope_to_rev && let Some(rev) = contract_revision {
+        let Some(pos) = rec.messages.iter().position(|m| {
+            m.role == flowy_agent_core::types::Role::User
+                && rec.submission_revisions.get(&m.id).copied() == Some(rev)
+        }) else {
+            return false;
+        };
+        pos
+    } else {
+        0
+    };
+    let mut latest_by_path: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    for message in &rec.messages[start_idx..] {
+        let is_verify_tool = matches!(
+            &message.source,
+            MessageSource::Tool { tool }
+                if matches!(tool.as_str(), "verify_deck" | "verify_artifact")
+        );
+        if !is_verify_tool {
+            continue;
+        }
+        for block in &message.content {
+            let ContentBlock::ToolResult {
+                content, is_error, ..
+            } = block
+            else {
+                continue;
+            };
+            if is_error.unwrap_or(false) {
+                continue;
+            }
+            let text = content
+                .iter()
+                .filter_map(ContentBlock::as_text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(ChatLine::Verification {
+                artifact_path,
+                ok,
+                override_used,
+                ..
+            }) = super::observer::parse_verification_line_with_index(
+                &text, overrides,
+            ) {
+                let key = artifact_path.trim().to_ascii_lowercase();
+                if !key.is_empty() {
+                    latest_by_path.insert(key, (ok, override_used));
+                }
+            }
+        }
+    }
+    if !latest_by_path.is_empty() {
+        return latest_by_path
+            .values()
+            .all(|&(ok, override_used)| ok && !override_used);
+    }
+    let Some(contract) = rec.work_contract.as_ref() else {
+        return false;
+    };
+    let deliverables = contract.writable_deliverables();
+    !deliverables.is_empty()
+        && deliverables.iter().all(|obj| {
+            matches!(obj.verify_state, ObjectVerifyState::Passed { .. })
+        })
 }
 
 #[cfg(test)]
