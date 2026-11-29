@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button, Empty, Input, Modal, Result, Spin, Tabs, Tag, Typography } from '@arco-design/web-react';
 import { AppMessage as Message } from '@/renderer/components/notifications';
+import { ipcBridge } from '@/common';
 import { useConfig } from '@/renderer/hooks/config/useConfig';
 import { learningApi } from './api';
 import ContentWidthToggle, { useWideContentLayout } from './components/ContentWidthToggle';
@@ -22,7 +23,7 @@ import { contentColumnWidth, STANDARD_LIST_MAX_WIDTH } from './layout';
 import { structureCardLine, structurePillSpec, useStructurePillWatch } from './structurePillWatch';
 import type { StructurePillSpec } from './structurePillWatch';
 import type { CourseDetail, CourseSummary, DueReview, Lesson, LessonStatus, QuestionEntry } from './types';
-import { errorMessage, knowledgeBaseNames, loadStoredReviewFilters } from './utils';
+import { coalesceInFlight, errorMessage, knowledgeBaseNames, loadStoredReviewFilters } from './utils';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -248,6 +249,18 @@ const LearningPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 重连重取（sf4 R-b）：`ws.reconnected` 是桥层合成本地事件——重连成功且有
+  // 投递缺口时发；服务端只做实时扇出、不重放帧，断线期间落地的变更只能靠重取
+  // 追上。走 latestLoadRef 取最新闭包（迟到守卫 ① 的转交目标：路由 / 筛选 /
+  // 限额 / 语言换过之后刷的是当前页面）。失败呈现沿用 load 自己的规则（sf2）：
+  // 从未成功 → 错误卡；有旧数据 → 只 toast、不清场；成功即清错误卡。
+  // 在途合并：重取在途时又重连（抖动）不另起一次，合并成在途落定后的收尾
+  // 一次——load 的单调序号仍按后发者胜，只是不再叠着发。
+  useEffect(() => {
+    const resync = coalesceInFlight(() => latestLoadRef.current());
+    return ipcBridge.conversation.reconnected.on(() => void resync());
+  }, []);
 
   // 筛选变化时持久化，下次打开学习页时复用
   useEffect(() => {

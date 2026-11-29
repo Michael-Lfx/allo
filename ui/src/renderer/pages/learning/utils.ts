@@ -173,6 +173,40 @@ export function isGenerationConflict(error: unknown, keyFragment?: string): bool
   return keyFragment ? message.includes(keyFragment) : true;
 }
 
+/** 在途合并（sf4）：把「同一读数的重取」包成一个入口。在途期间再次调用不另
+ * 起请求，只记一次收尾重跑——在途那次的读数可能早于本次触发（与
+ * useGrowthTaskPills 的 rerun 同一语义），落定后紧接着再取一次，读数才追上
+ * 最后一个触发；在途窗口内的多次触发合并成这一收尾一次。重连抖动（断线 →
+ * 重连 → 又断 → 又连）因此至多「在途一次 + 收尾一次」。run 的失败照常上抛
+ * （有收尾重跑时先重跑）；调用方自带失败处理。 */
+export function coalesceInFlight<T>(run: () => Promise<T>): () => Promise<T> {
+  let inFlight: Promise<T> | null = null;
+  let rerun = false;
+  return () => {
+    if (inFlight) {
+      rerun = true;
+      return inFlight;
+    }
+    const started = (async (): Promise<T> => {
+      for (;;) {
+        rerun = false;
+        try {
+          const result = await run();
+          if (!rerun) return result;
+        } catch (error) {
+          if (!rerun) throw error;
+        }
+      }
+    })();
+    inFlight = started;
+    const release = () => {
+      if (inFlight === started) inFlight = null;
+    };
+    void started.then(release, release);
+    return started;
+  };
+}
+
 /** 题目表单校验；返回 i18n 键，校验通过返回 null */
 export function validateQuestionForm(
   prompt: string,
