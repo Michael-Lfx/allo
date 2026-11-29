@@ -364,9 +364,12 @@ export function QuizSession({
   useEffect(() => {
     setResponse(undefined);
   }, [current?.activity_id]);
-  // 在途请求期不关窗（判分/结算请求面单飞，ReviewSession busyId 同款纪律）
+  // 关闭门（sf1 R-a，取代原「在途请求期不关窗」）：start 在途（loading 相 +
+  // busy）可关——组卷是最多 15 节点串行的变式 LLM 调用，关闭即弃权，迟到的
+  // quizStart 回包由控制器的轮次纪元守卫静默丢弃；判分/结算请求面保持单飞、
+  // 在途不可关（ReviewSession busyId 同款纪律）。
   const cancel = () => {
-    if (state.busy) return;
+    if (state.busy && state.phase !== 'loading') return;
     close();
     onClose();
   };
