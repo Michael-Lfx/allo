@@ -29,10 +29,10 @@ use nomifun_db::sqlx;
 use nomifun_db::{IUserRepository, SqliteProviderModelRepository, SqliteProviderRepository, SqliteUserRepository};
 use nomifun_learning::{
     CourseGenerationMode, CourseKind, GenerateCourseRequest, GenerateLessonRequest,
-    LearningCompleter, LearningService,
+    LearningCompleter, LearningService, RawCallChannel,
 };
 
-use crate::cli::{Cli, LearningSmokeCommand};
+use crate::cli::{Cli, LearningSmokeCommand, PromptReplayChannel};
 
 pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Result<ExitCode> {
     // 冒烟是唯一的无头真机面：门级剪枝/归一/落库失败只走 tracing。不初始化
@@ -148,6 +148,40 @@ pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Res
             }
             None => run_review_replay(cli, db, provider, model, t1).await,
         },
+        LearningSmokeCommand::PromptReplay {
+            replay_archive,
+            rows,
+            channel,
+            system_file,
+            insert_file,
+            insert_before,
+            problems_file,
+            runs,
+            db,
+            provider,
+            model,
+        } => {
+            run_prompt_replay(
+                cli,
+                PromptReplayArgs {
+                    archive: replay_archive,
+                    rows,
+                    channel: channel.map(|channel| match channel {
+                        PromptReplayChannel::Coach => nomifun_learning::RawCallChannel::Coach,
+                        PromptReplayChannel::Review => nomifun_learning::RawCallChannel::Review,
+                    }),
+                    system_file,
+                    insert_file,
+                    insert_before,
+                    problems_file,
+                    runs,
+                    db,
+                    provider,
+                    model,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -5675,12 +5709,15 @@ async fn run_t1_review_replay(
 /// 档案重放每行采样数。
 const ARCHIVE_REVIEW_REPLAY_RUNS: usize = 2;
 
-/// 档案里选中的一行：回放材料只有 user 原文。
+/// 档案里选中的一行：回放材料是 user 原文；system 不取档案（回放时由正式
+/// 代码现生成或 `--system-file` 覆盖），只留作探针判通道的材料（sf24）。
 struct ArchiveReplayRow {
     /// 档案里的 0 基行号（读数行的 `archive_row`）。
     row: usize,
     /// 当时评审实际收到的 user 原文，逐字节重发。
     user: String,
+    /// 档案行当时的 system 原文（没有该字段或不是字符串 = None）。
+    system: Option<String>,
 }
 
 /// 按 0 基行号从调用档案取行。越界、不是合法 JSON、缺 `user` 字段一律报错
@@ -5714,6 +5751,10 @@ fn load_archive_rows(path: &Path, rows: &[usize]) -> Result<Vec<ArchiveReplayRow
             Ok(ArchiveReplayRow {
                 row: *row,
                 user: user.to_owned(),
+                system: record
+                    .get("system")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned),
             })
         })
         .collect()
@@ -5942,6 +5983,1059 @@ async fn run_archive_review_replay(
         selected.len(),
     );
     Ok(exit)
+}
+
+// ── sf24：通用探针 `learning-smoke prompt-replay` ────────────────────────────
+//
+// 模型可见的改动（候选提示词 / 候选反馈文本 / 候选缺口行）在正式实现之前先量
+// 「LLM 对给定输入的实际响应」：把调用档案（calls.jsonl）里选中的行原样重发，
+// 只读模型写的原始回包。与上面档案重放臂的分工：那条臂只回放评审 user、
+// system 不可覆盖、读数是评审结论词；这条是通用探针——教练 / 评审两通道、
+// system 与 user 的三处文件覆盖、原始回包照常落观测档案。读数面非门禁。
+
+/// `prompt-replay` 的参数（cli.rs 解析结果的转储）。
+struct PromptReplayArgs {
+    archive: PathBuf,
+    rows: Vec<usize>,
+    channel: Option<RawCallChannel>,
+    system_file: Option<PathBuf>,
+    insert_file: Option<PathBuf>,
+    insert_before: Option<String>,
+    problems_file: Option<PathBuf>,
+    runs: usize,
+    db: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+/// 选中的一个档案行：通道 + 最终发出的 user 原文（档案 user 经插入 / 替换之后）。
+#[derive(Debug)]
+struct PromptReplayRow {
+    /// 档案里的 0 基行号（读数行的 `archive_row`）。
+    row: usize,
+    channel: RawCallChannel,
+    user: String,
+}
+
+/// 一次探针的发问计划：参数校验、覆盖文件、档案行、通道与锚串全部落定
+/// （开库之前）。
+#[derive(Debug)]
+struct PromptReplayPlan {
+    rows: Vec<PromptReplayRow>,
+    /// `--system-file` 全文（None = 按通道取当前进程开关生成的正式提示词）。
+    system_override: Option<String>,
+    /// `--insert-before` 的锚串（None = 未插入）——首行读数的回印面。
+    insert_anchor: Option<String>,
+    /// 是否套用了 `--problems-file`——首行读数的回印面。
+    problems_replaced: bool,
+}
+
+/// `--problems-file` 替换段的两个锚：教练重裁 user 里打回问题段的段头与下
+/// 一段的段头（模板单源在 `nomifun_learning::redraft_user`）。替换范围从段头
+/// 起、到「【修订纪律】」之前——**含段头本身**，逐字节、不修剪。
+const PROBLEMS_SEGMENT_START: &str = "【打回问题，逐条修复】";
+const PROBLEMS_SEGMENT_END: &str = "【修订纪律】";
+
+/// 档案行 system 头 → 通道（自动判定）：教练提示词以「你是一名学习图教练」
+/// 开头、评审提示词以「你是一名概念评审员」开头。两头都不沾（或档案行没有
+/// system）= 判不出，报错——猜错通道会用错正式提示词与输出上限。
+fn prompt_replay_channel_from_system(system: Option<&str>) -> Result<RawCallChannel, String> {
+    match system {
+        Some(system) if system.contains("你是一名学习图教练") => Ok(RawCallChannel::Coach),
+        Some(system) if system.contains("你是一名概念评审员") => Ok(RawCallChannel::Review),
+        _ => Err(
+            "判不出通道：档案行 system 既不含「你是一名学习图教练」也不含「你是一名概念评审员」\
+             ——请用 --channel coach|review 指明"
+                .to_owned(),
+        ),
+    }
+}
+
+/// 在 `user` 里第一个 `anchor` 之前逐字节插入 `content`。锚串缺席 = 报错
+/// （点名行号与锚串）——静默跳过会让这一行的读数对照错位。
+fn insert_before_anchor(row: usize, user: &str, anchor: &str, content: &str) -> Result<String> {
+    let at = user.find(anchor).with_context(|| {
+        format!(
+            "调用档案第 {row} 行的 user 里找不到 --insert-before 的锚串「{anchor}」——不静默跳过"
+        )
+    })?;
+    Ok(format!("{}{content}{}", &user[..at], &user[at..]))
+}
+
+/// 把 `user` 里从「【打回问题，逐条修复】」起到「【修订纪律】」之前的整段
+/// （含段头）逐字节换成 `replacement`。段头缺席、或段头之后找不到「【修订
+/// 纪律】」= 报错（点名行号）。
+fn replace_problems_segment(row: usize, user: &str, replacement: &str) -> Result<String> {
+    let start = user.find(PROBLEMS_SEGMENT_START).with_context(|| {
+        format!(
+            "调用档案第 {row} 行的 user 里找不到 --problems-file 的段头锚「{PROBLEMS_SEGMENT_START}」——不静默跳过"
+        )
+    })?;
+    let end = user[start..]
+        .find(PROBLEMS_SEGMENT_END)
+        .map(|offset| start + offset)
+        .with_context(|| {
+            format!(
+                "调用档案第 {row} 行的 user 里，段头锚「{PROBLEMS_SEGMENT_START}」之后找不到结束锚「{PROBLEMS_SEGMENT_END}」——不静默跳过"
+            )
+        })?;
+    Ok(format!(
+        "{}{replacement}{}",
+        &user[..start],
+        &user[end..]
+    ))
+}
+
+/// 读一个覆盖文件（UTF-8 全文，逐字节使用——不做任何修剪）。None = 没给。
+fn read_override_file(flag: &str, path: Option<&Path>) -> Result<Option<String>> {
+    path.map(|path| {
+        std::fs::read_to_string(path)
+            .with_context(|| format!("读不了 {flag} {}", path.display()))
+    })
+    .transpose()
+}
+
+/// 开关的短名（臂标签用）：去掉全仓统一的前缀 `NOMI_LEARNING_`。
+fn switch_short_name(env_var: &str) -> &str {
+    env_var.strip_prefix("NOMI_LEARNING_").unwrap_or(env_var)
+}
+
+impl PromptReplayArgs {
+    /// 开库、调模型之前的全部准备（纯文件面，零 DB）：provider/model 成对、
+    /// 采样数、覆盖文件、档案行、通道、锚串——任一处不合法都在这里报错，
+    /// 不花一次模型调用再发现。
+    fn plan(&self) -> Result<PromptReplayPlan> {
+        if self.provider.is_some() != self.model.is_some() {
+            anyhow::bail!("--provider and --model must be provided together");
+        }
+        if self.runs == 0 {
+            anyhow::bail!("--runs must be at least 1（零采样没有读数可言）");
+        }
+        if self.rows.is_empty() {
+            anyhow::bail!("--rows 没有选中任何行（--rows 是 0 基行号）");
+        }
+        let system_override = read_override_file("--system-file", self.system_file.as_deref())?;
+        let insert_content = read_override_file("--insert-file", self.insert_file.as_deref())?;
+        let problems_replacement =
+            read_override_file("--problems-file", self.problems_file.as_deref())?;
+        let archived = load_archive_rows(&self.archive, &self.rows)?;
+        let mut rows = Vec::with_capacity(archived.len());
+        for entry in archived {
+            let channel = match self.channel {
+                Some(channel) => channel,
+                None => prompt_replay_channel_from_system(entry.system.as_deref()).map_err(
+                    |error| {
+                        anyhow::Error::msg(format!(
+                            "调用档案 {} 第 {} 行 {error}",
+                            self.archive.display(),
+                            entry.row
+                        ))
+                    },
+                )?,
+            };
+            let mut user = entry.user;
+            if let (Some(anchor), Some(content)) =
+                (&self.insert_before, insert_content.as_deref())
+            {
+                user = insert_before_anchor(entry.row, &user, anchor, content)?;
+            }
+            if let Some(replacement) = problems_replacement.as_deref() {
+                user = replace_problems_segment(entry.row, &user, replacement)?;
+            }
+            rows.push(PromptReplayRow {
+                row: entry.row,
+                channel,
+                user,
+            });
+        }
+        Ok(PromptReplayPlan {
+            rows,
+            system_override,
+            insert_anchor: self
+                .insert_before
+                .clone()
+                .filter(|_| insert_content.is_some()),
+            problems_replaced: problems_replacement.is_some(),
+        })
+    }
+}
+
+impl PromptReplayPlan {
+    /// 本次涉及的开关：各通道**正式 system 提示词**生成时读取的进程开关
+    /// （教练在前、去重、顺序固定）。
+    fn switch_envs(&self) -> Vec<&'static str> {
+        let mut envs: Vec<&'static str> = Vec::new();
+        for channel in [RawCallChannel::Coach, RawCallChannel::Review] {
+            if !self.rows.iter().any(|row| row.channel == channel) {
+                continue;
+            }
+            for env in channel.system_switch_envs() {
+                if !envs.contains(&env) {
+                    envs.push(env);
+                }
+            }
+        }
+        envs
+    }
+
+    /// 臂标签（读数行 `arm=` 的值，单 token——行内各字段以空格分隔，值里不能
+    /// 有空格）：`<通道>:<开关>=<取值>,…`。通道是本次各行通道的并列；开关取
+    /// 短名（[`switch_short_name`]），未设如实写 `未设`。
+    fn arm_label(&self) -> String {
+        let names: Vec<&str> = [RawCallChannel::Coach, RawCallChannel::Review]
+            .into_iter()
+            .filter(|channel| self.rows.iter().any(|row| row.channel == *channel))
+            .map(|channel| match channel {
+                RawCallChannel::Coach => "coach",
+                RawCallChannel::Review => "review",
+            })
+            .collect();
+        let values: Vec<String> = self
+            .switch_envs()
+            .iter()
+            .map(|env| format!("{}={}", switch_short_name(env), switch_shown(env)))
+            .collect();
+        format!("{}:{}", names.join("+"), values.join(","))
+    }
+
+    /// 首行读数（仿回放臂首行）：臂名、行号、采样数、本次涉及的开关取值
+    /// （全名）、模型名、三处覆盖的来源——分多次进程跑的各臂靠这一行对上。
+    fn first_line(&self, runs: usize, model: &str) -> String {
+        let switches: Vec<String> = self
+            .switch_envs()
+            .iter()
+            .map(|env| format!("{env}={}", switch_shown(env)))
+            .collect();
+        let rows: Vec<String> = self
+            .rows
+            .iter()
+            .map(|row| row.row.to_string())
+            .collect();
+        format!(
+            "[prompt-replay] arm={} rows=[{}] runs={runs} ({}) model={model} system={} insert={} problems={}",
+            self.arm_label(),
+            rows.join(","),
+            switches.join(" "),
+            if self.system_override.is_some() { "file" } else { "process" },
+            self.insert_anchor
+                .as_deref()
+                .map(|anchor| format!("before:「{anchor}」"))
+                .unwrap_or_else(|| "none".to_owned()),
+            if self.problems_replaced { "file" } else { "none" },
+        )
+    }
+}
+
+/// calls.jsonl 增量里的一类 token 读数（`in=` / `out=` / `reasoning=`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CallTokens {
+    input: Option<u64>,
+    output: Option<u64>,
+    reasoning: Option<u64>,
+}
+
+/// calls.jsonl 自 `skip` 行起的增量 token 聚合：三类各自求和；没有任何行上报
+/// 该数字 = `None`（读数写 `absent`，不造数）；absent / error 行如实跳过。
+/// `skip` 原地推进消费行数；文件缺席 / 不可读 / 没给路径 = 全 `None`。
+fn call_tokens_since(path: Option<&Path>, skip: &mut usize) -> CallTokens {
+    fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
+        if let Some(value) = value {
+            *slot = Some(slot.unwrap_or(0) + value);
+        }
+    }
+    let mut tokens = CallTokens::default();
+    let Some(path) = path else {
+        return tokens;
+    };
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return tokens;
+    };
+    let lines: Vec<&str> = log.lines().collect();
+    for line in lines.iter().skip(*skip) {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        sum_into(&mut tokens.input, record["usage"]["input_tokens"].as_u64());
+        sum_into(&mut tokens.output, record["usage"]["output_tokens"].as_u64());
+        sum_into(&mut tokens.reasoning, record["usage"]["reasoning_tokens"].as_u64());
+    }
+    *skip = lines.len();
+    tokens
+}
+
+/// 一次采样的读数（读数行的数据源；EXIT 判定只看 `ok`）。
+#[derive(Debug, Clone)]
+struct PromptReplaySample {
+    /// 档案里的 0 基行号。
+    row: usize,
+    /// 1 基采样序。
+    run: usize,
+    /// 拿到了回包（传输失败 / 超时 = false）。回包内容不参与判定——探针不
+    /// 解析、不过门。
+    ok: bool,
+    elapsed_ms: u128,
+    tokens: CallTokens,
+    error: Option<String>,
+}
+
+impl PromptReplaySample {
+    /// 读数行（**恒为单行**）：`[prompt-replay] arm=<臂> archive_row=N run i/N:
+    /// ok=…` 后接耗时、三类 token（缺席写 absent）、模型名；失败的采样把死因
+    /// 的空白折叠成单行附在行尾。
+    fn readout_row(&self, arm: &str, runs: usize, model: &str) -> String {
+        let shown =
+            |tokens: Option<u64>| tokens.map(|n| n.to_string()).unwrap_or_else(|| "absent".into());
+        let error = self.error.as_deref().map(|error| {
+            let flattened = error.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!(" error={flattened}")
+        });
+        format!(
+            "[prompt-replay] arm={arm} archive_row={} run {}/{}: ok={} elapsed_ms={} in={} out={} reasoning={} model={model}{}",
+            self.row,
+            self.run,
+            runs,
+            self.ok,
+            self.elapsed_ms,
+            shown(self.tokens.input),
+            shown(self.tokens.output),
+            shown(self.tokens.reasoning),
+            error.unwrap_or_default(),
+        )
+    }
+}
+
+/// 探针的采样循环：逐行、逐采样各一行读数，返回逐采样读数（供 EXIT 判定）。
+/// 单次采样失败只记该采样的 `ok=false` 与死因，继续下一采样——不中止整轮。
+/// 每个采样包一层 [`SampleMarker`]（同输入的重复请求否则会被服务端缓存
+/// 命中，见其文档）。`arm` / `model` 只进读数行。
+async fn run_prompt_replay_rows(
+    completer: Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    plan: &PromptReplayPlan,
+    runs: usize,
+    arm: &str,
+    model: &str,
+) -> Vec<PromptReplaySample> {
+    let mut samples = Vec::with_capacity(plan.rows.len() * runs);
+    for (position, row) in plan.rows.iter().enumerate() {
+        for run in 0..runs {
+            // 采样标记同档案重放臂：「行序 × 每行采样数 + 采样序」合成编号，
+            // 整次运行内每个采样的请求互不相同。
+            let sample = position * runs + run;
+            let marked: Arc<dyn nomifun_learning::LearningCompleter> =
+                Arc::new(SampleMarker::new(completer.clone(), sample as u32));
+            // 游标定位到档案当前末尾：只数本采样自己的新增行。
+            let mut consumed_lines = usage_log.map_or(0, archive_cursor_at_end);
+            let started = std::time::Instant::now();
+            let (ok, error) = match nomifun_learning::replay_raw_call(
+                marked.as_ref(),
+                model_override,
+                row.channel,
+                plan.system_override.as_deref(),
+                &row.user,
+            )
+            .await
+            {
+                Ok(_) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            };
+            let sample = PromptReplaySample {
+                row: row.row,
+                run: run + 1,
+                ok,
+                elapsed_ms: started.elapsed().as_millis(),
+                tokens: call_tokens_since(usage_log, &mut consumed_lines),
+                error,
+            };
+            println!("{}", sample.readout_row(arm, runs, model));
+            samples.push(sample);
+        }
+    }
+    samples
+}
+
+/// EXIT（沿回放臂「全灭才 2」）：只要有一次采样拿到回包就成功；全部失败
+/// （0/n）才非零。
+fn prompt_replay_exit_code(samples: &[PromptReplaySample]) -> ExitCode {
+    review_replay_exit_code(!samples.iter().any(|sample| sample.ok))
+}
+
+/// `learning-smoke prompt-replay`（sf24 通用探针）。参数校验、覆盖文件、档案
+/// 行与锚串、通道判定全部在开库、调模型之前；接线同回放臂（临时库 / --db +
+/// Archiving 挂载——原始回包照常落 calls.jsonl）。EXIT 沿「全灭才 2」。
+async fn run_prompt_replay(cli: &Cli, args: PromptReplayArgs) -> Result<ExitCode> {
+    let plan = args.plan()?;
+    let (wiring, archiving, live) =
+        wire(cli, args.db.as_deref(), args.provider.as_deref(), args.model.as_deref(), true)
+            .await?;
+    let model_override = args
+        .provider
+        .as_deref()
+        .zip(args.model.as_deref())
+        .map(|(provider, model)| {
+            (
+                nomifun_common::ProviderId::parse(provider).expect("provider id"),
+                model.to_owned(),
+            )
+        });
+    // 管线 completer（= Archiving 挂载结果；原始回包自动进 calls.jsonl）。
+    let pipeline: Arc<dyn nomifun_learning::LearningCompleter> = archiving
+        .clone()
+        .map(|archiving| archiving as Arc<dyn nomifun_learning::LearningCompleter>)
+        .unwrap_or_else(|| live.clone());
+    let usage_log = archiving
+        .as_ref()
+        .map(|archiving| archiving.run_dir().join("calls.jsonl"));
+    // 读数行的模型名：显式给的照写；没给时按 completer 同一解析取缺省模型名
+    // ——档案不记模型名、缺省模型随库行序变，读数行必须自述用的是哪个模型；
+    // 解不出如实写 unresolved。
+    let model_shown = match args.model.as_deref() {
+        Some(model) => model.to_owned(),
+        None => nomifun_ai_agent::resolve_default_model(
+            &(Arc::new(SqliteProviderRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderRepository>),
+            &(Arc::new(SqliteProviderModelRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderModelRepository>),
+        )
+        .await
+        .map(|(_, model)| model)
+        .unwrap_or_else(|| "unresolved".to_owned()),
+    };
+    let arm = plan.arm_label();
+    println!("{}", plan.first_line(args.runs, &model_shown));
+    let samples = run_prompt_replay_rows(
+        pipeline,
+        model_override
+            .as_ref()
+            .map(|(provider, model)| (provider, model.as_str())),
+        usage_log.as_deref(),
+        &plan,
+        args.runs,
+        &arm,
+        &model_shown,
+    )
+    .await;
+    let exit = prompt_replay_exit_code(&samples);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "prompt-replay: arm={arm} 全部采样都没拿到回包（ok 0/{}）\
+             ——凭据 / 模型可用性先查；逐采样死因见上行",
+            samples.len()
+        );
+        return Ok(exit);
+    }
+    let ok = samples.iter().filter(|sample| sample.ok).count();
+    println!(
+        "OK prompt-replay arm={arm} rows={} runs={} samples={} ok={ok}/{}",
+        plan.rows.len(),
+        args.runs,
+        samples.len(),
+        samples.len()
+    );
+    Ok(exit)
+}
+
+#[cfg(test)]
+mod prompt_replay_tests {
+    use super::*;
+    use nomifun_learning::RawCallChannel;
+    use std::collections::VecDeque;
+    use std::io::Write as _;
+
+    /// 探针测试的 Scripted completer：按调用序弹出预置回包，捕获每次请求的
+    /// system / user / 输出上限——「实际发出的文本」的断言面。
+    #[derive(Default)]
+    struct ScriptedProbe {
+        replies: Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        systems: Mutex<Vec<String>>,
+        users: Mutex<Vec<String>>,
+        max_tokens: Mutex<Vec<u32>>,
+    }
+
+    impl ScriptedProbe {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl nomifun_learning::LearningCompleter for ScriptedProbe {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("探针只走 json+thinking 缝")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            max_tokens: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.systems.lock().unwrap().push(system.to_owned());
+            self.users.lock().unwrap().push(user.to_owned());
+            self.max_tokens.lock().unwrap().push(max_tokens);
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(nomifun_common::AppError::Internal("script exhausted".into()))
+                })
+        }
+    }
+
+    /// 教练 / 评审提示词的开头（档案行 system 头的自动判定依据）。
+    const COACH_SYSTEM_HEAD: &str = "你是一名学习图教练";
+    const REVIEW_SYSTEM_HEAD: &str = "你是一名概念评审员";
+
+    /// 评审行的档案 user（真机形态：多段、带引号与换行）。
+    const REVIEW_USER: &str = "【学习目标】\n系统学习「编程语言」的核心机制族\n\n【待审批次】\n{\"nodes\":[{\"title\":\"类型转换\",\"est\":25}]}\n\n【机械点名清单】\n1. 容器 [definition]";
+
+    /// 教练重裁行的档案 user：上下文 + 上一稿 → 打回问题段 → 修订纪律段。
+    const REDRAFT_PREFIX: &str =
+        "【学习目标】\n学会手冲一杯咖啡\n\n【上一稿（整批被打回、未落库）】\n{\"nodes\":[]}\n\n";
+    const REDRAFT_OLD_PROBLEMS: &str =
+        "【打回问题，逐条修复】\n- [ng.aliases.not_reuse] 别名提名「滤杯」未被裁决为复用\n\n";
+    const REDRAFT_DISCIPLINE: &str = "【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。\n- 重新输出完整批次 JSON。";
+
+    fn write_text(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// 写一份调用档案（行形状同 `ArchivingCompleter`）：每行给定 (system, user)。
+    fn write_probe_archive(rows: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let text = rows
+            .iter()
+            .map(|(system, user)| {
+                serde_json::json!({
+                    "ts": 1,
+                    "method": "complete_json_with_thinking",
+                    "ok": true,
+                    "elapsed_ms": 1,
+                    "system": system,
+                    "user": user,
+                    "response": "{}",
+                })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let path = write_text(dir.path(), "calls.jsonl", &text);
+        (dir, path)
+    }
+
+    fn probe_args(archive: PathBuf, rows: Vec<usize>) -> PromptReplayArgs {
+        PromptReplayArgs {
+            archive,
+            rows,
+            channel: None,
+            system_file: None,
+            insert_file: None,
+            insert_before: None,
+            problems_file: None,
+            runs: 5,
+            db: None,
+            provider: None,
+            model: None,
+        }
+    }
+
+    /// 跑一轮探针，返回逐采样读数（无模型选择、无观测档案）。
+    async fn run_probe(
+        scripted: Arc<ScriptedProbe>,
+        plan: &PromptReplayPlan,
+        runs: usize,
+    ) -> Vec<PromptReplaySample> {
+        run_prompt_replay_rows(scripted, None, None, plan, runs, &plan.arm_label(), "gpt-5").await
+    }
+
+    /// 去掉末尾采样标记后的 system 正文。
+    fn unmarked(system: &str) -> &str {
+        system.split("\n\n（采样编号 ").next().unwrap_or_default()
+    }
+
+    /// user 逐字节透传、每采样一个独立标记、一采样一行读数；通道按档案行
+    /// system 头自动判（评审头 → 评审通道：system 是正式评审提示词、输出上限
+    /// 16384）。只断言与进程开关无关的面（提示词开头、输出上限）。
+    #[tokio::test]
+    async fn prompt_replay_resends_the_archived_user_and_reads_out_one_row_per_sample() {
+        let (_dir, archive) =
+            write_probe_archive(&[("sys", "别的调用"), (REVIEW_SYSTEM_HEAD, REVIEW_USER)]);
+        let plan = probe_args(archive, vec![1]).plan().unwrap();
+        let [row] = plan.rows.as_slice() else {
+            panic!("只取 --rows 点名的行：{:?}", plan.rows);
+        };
+        assert_eq!(row.row, 1, "读数行用档案里的 0 基行号");
+        assert_eq!(row.channel, RawCallChannel::Review, "按 system 头自动判通道");
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![
+            Ok("{\"verdict\":\"pass\"}".into()),
+            // 回包不解析：非 JSON 照样是一次成功采样。
+            Ok("这不是 JSON".into()),
+        ]));
+        let samples = run_probe(scripted.clone(), &plan, 2).await;
+        assert_eq!(samples.len(), 2, "每行每采样一条读数");
+        assert!(samples.iter().all(|sample| sample.ok), "{samples:?}");
+
+        let users = scripted.users.lock().unwrap().clone();
+        assert_eq!(users.len(), 2);
+        for user in &users {
+            assert_eq!(user.as_bytes(), REVIEW_USER.as_bytes(), "user 须与档案行逐字节相同");
+        }
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert_ne!(systems[0], systems[1], "两次采样的请求互不相同（采样标记）");
+        for system in &systems {
+            assert!(
+                unmarked(system).starts_with(REVIEW_SYSTEM_HEAD),
+                "评审通道：system 是正式评审提示词，采样标记只追加在末尾：{system}"
+            );
+        }
+        assert_eq!(
+            *scripted.max_tokens.lock().unwrap(),
+            vec![16384, 16384],
+            "评审通道的输出上限"
+        );
+
+        let rows: Vec<String> = samples
+            .iter()
+            .map(|sample| sample.readout_row(&plan.arm_label(), 2, "gpt-5"))
+            .collect();
+        assert!(
+            rows[0].starts_with("[prompt-replay] arm=review:") && rows[0].contains(" archive_row=1 run 1/2: ok=true "),
+            "读数行：{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].contains(" archive_row=1 run 2/2: ok=true "),
+            "读数行：{}",
+            rows[1]
+        );
+    }
+
+    /// `--system-file`：候选提示词全文逐字节替换正式 system（采样标记仍只
+    /// 追加在末尾）；user 不受影响。
+    #[tokio::test]
+    async fn prompt_replay_system_file_replaces_the_official_system_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let candidate = "候选评审提示词\n1. 只输出 JSON 对象\n2. 逐词落行，给出出处判定。\n";
+        let system_file = write_text(dir.path(), "review-system.txt", candidate);
+        let (_archive_dir, archive) = write_probe_archive(&[(REVIEW_SYSTEM_HEAD, REVIEW_USER)]);
+        let mut args = probe_args(archive, vec![0]);
+        args.system_file = Some(system_file);
+        let plan = args.plan().unwrap();
+        assert_eq!(plan.system_override.as_deref(), Some(candidate));
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into()), Ok("{}".into())]));
+        let samples = run_probe(scripted.clone(), &plan, 2).await;
+        assert!(samples.iter().all(|sample| sample.ok), "{samples:?}");
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert_eq!(systems.len(), 2);
+        for system in &systems {
+            assert_eq!(
+                unmarked(system),
+                candidate,
+                "实际发出的 system 正文 = 候选提示词文件全文（逐字节）"
+            );
+            assert!(system.ends_with("无需处理、不要提及。）"), "采样标记在末尾：{system}");
+        }
+        for user in scripted.users.lock().unwrap().iter() {
+            assert_eq!(user.as_bytes(), REVIEW_USER.as_bytes());
+        }
+    }
+
+    /// `--insert-file` + `--insert-before`：文件内容逐字节插在 user 里第一个
+    /// 锚串之前，其余一字不动——实际发出的 user 就是插入后的文本。
+    #[tokio::test]
+    async fn prompt_replay_insert_file_lands_byte_for_byte_before_the_first_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let gap_block = "\n【未处置概念缺口（评审留痕）】\n- 已教概念账中未见「容器」（建议：后续批次先补教）\n";
+        let insert_file = write_text(dir.path(), "gap-block.txt", gap_block);
+        let before = "【学习目标】\n学会手冲一杯咖啡\n\n【已教概念账（跨课程全局：含学习者在其他课程所学）】\n水温@会用\n\n";
+        let after = "【概念登记表（邻近切片，铸名前先查撞名）】\n水温｜水的口感与萃取\n";
+        let (_archive_dir, archive) =
+            write_probe_archive(&[(COACH_SYSTEM_HEAD, &format!("{before}{after}"))]);
+        let mut args = probe_args(archive, vec![0]);
+        args.insert_file = Some(insert_file);
+        args.insert_before = Some("【概念登记表".into());
+        let plan = args.plan().unwrap();
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        let users = scripted.users.lock().unwrap().clone();
+        assert_eq!(users, vec![format!("{before}{gap_block}{after}")], "实际发出的 user");
+        assert_eq!(
+            *scripted.max_tokens.lock().unwrap(),
+            vec![32768],
+            "教练头的行走教练通道（输出上限）"
+        );
+    }
+
+    /// `--problems-file`：从「【打回问题，逐条修复】」起到「【修订纪律】」之前
+    /// 的整段（含段头）被文件内容整体替换，其前其后一字不动。
+    #[tokio::test]
+    async fn prompt_replay_problems_file_replaces_the_whole_problems_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let replacement = "【打回问题，逐条修复】\n- [ng.aliases.not_reuse]（带近邻）别名提名「滤杯」未被裁决为复用——近邻：手冲器具功能（已教）、咖啡器具（已教）\n";
+        let problems_file = write_text(dir.path(), "feedback.txt", replacement);
+        let (_archive_dir, archive) = write_probe_archive(&[(
+            COACH_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_OLD_PROBLEMS}{REDRAFT_DISCIPLINE}"),
+        )]);
+        let mut args = probe_args(archive, vec![0]);
+        args.problems_file = Some(problems_file);
+        let plan = args.plan().unwrap();
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        assert_eq!(
+            *scripted.users.lock().unwrap(),
+            vec![format!("{REDRAFT_PREFIX}{replacement}{REDRAFT_DISCIPLINE}")],
+            "实际发出的 user：只换掉打回问题段"
+        );
+        assert!(
+            !scripted.users.lock().unwrap()[0].contains("未被裁决为复用\n\n【修订纪律】"),
+            "旧的打回问题段不得残留"
+        );
+    }
+
+    /// 锚串缺失一律报错退出、不静默跳过：错误点名档案行号与缺失的锚串；
+    /// 「【修订纪律】」在「【打回问题，逐条修复】」之前（次序颠倒）同样报错。
+    #[test]
+    fn prompt_replay_missing_anchors_are_errors_not_silent_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let insert_file = write_text(dir.path(), "gap-block.txt", "插入内容\n");
+        let problems_file = write_text(dir.path(), "feedback.txt", "【打回问题，逐条修复】\n- 新问题\n\n");
+
+        let (_dir, archive) = write_probe_archive(&[(COACH_SYSTEM_HEAD, REDRAFT_PREFIX)]);
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.insert_file = Some(insert_file.clone());
+        args.insert_before = Some("【概念登记表".into());
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("【概念登记表") && error.contains("--insert-before"),
+            "插入锚串缺席：{error}"
+        );
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.problems_file = Some(problems_file.clone());
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("【打回问题，逐条修复】"),
+            "没有段头锚：{error}"
+        );
+
+        let (_dir, archive) = write_probe_archive(&[(
+            COACH_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_OLD_PROBLEMS}"),
+        )]);
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.problems_file = Some(problems_file.clone());
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("【修订纪律】"),
+            "没有结束锚：{error}"
+        );
+
+        let (_dir, archive) = write_probe_archive(&[(
+            COACH_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_DISCIPLINE}\n\n{REDRAFT_OLD_PROBLEMS}"),
+        )]);
+        let mut args = probe_args(archive, vec![0]);
+        args.problems_file = Some(problems_file);
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("之后找不到结束锚「【修订纪律】」"),
+            "结束锚在段头锚之前 = 段头之后没有结束锚：{error}"
+        );
+    }
+
+    /// 通道判定：不给 `--channel` 时逐行按 system 头判（教练头 → 教练通道、
+    /// 评审头 → 评审通道；两头都不沾 = 报错退出）；给了 `--channel` 就以它为
+    /// 准、不看档案行 system 头。通道落实到实际发出的 system 开头与输出上限。
+    #[tokio::test]
+    async fn prompt_replay_detects_the_channel_from_the_system_header_unless_told() {
+        let (_dir, archive) = write_probe_archive(&[
+            (COACH_SYSTEM_HEAD, REVIEW_USER),
+            (REVIEW_SYSTEM_HEAD, REVIEW_USER),
+            ("sys", REVIEW_USER),
+        ]);
+
+        let error = probe_args(archive.clone(), vec![0, 1, 2])
+            .plan()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("第 2 行") && error.contains("--channel"),
+            "判不出通道的行报错并指向 --channel：{error}"
+        );
+
+        let plan = probe_args(archive.clone(), vec![0, 1]).plan().unwrap();
+        let channels: Vec<RawCallChannel> = plan.rows.iter().map(|row| row.channel).collect();
+        assert_eq!(channels, [RawCallChannel::Coach, RawCallChannel::Review]);
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into()), Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert!(unmarked(&systems[0]).starts_with(COACH_SYSTEM_HEAD), "{}", systems[0]);
+        assert!(unmarked(&systems[1]).starts_with(REVIEW_SYSTEM_HEAD), "{}", systems[1]);
+        assert_eq!(*scripted.max_tokens.lock().unwrap(), vec![32768, 16384]);
+
+        let mut args = probe_args(archive.clone(), vec![2]);
+        args.channel = Some(RawCallChannel::Coach);
+        let plan = args.plan().unwrap();
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert!(unmarked(&systems[0]).starts_with(COACH_SYSTEM_HEAD), "{}", systems[0]);
+        assert_eq!(*scripted.max_tokens.lock().unwrap(), vec![32768]);
+
+        // 显式通道优先于档案行 system 头。
+        let mut args = probe_args(archive, vec![0]);
+        args.channel = Some(RawCallChannel::Review);
+        let plan = args.plan().unwrap();
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        assert_eq!(*scripted.max_tokens.lock().unwrap(), vec![16384]);
+    }
+
+    /// 读数行的逐字形状：`ok=` / `error=`、耗时、三类 token（缺席写 absent）、
+    /// 模型名。期望值是字面量——多一个字段、换个顺序都红。
+    #[test]
+    fn prompt_replay_readout_row_spells_outcome_timing_tokens_and_model() {
+        let arm = "review:REVIEW_V2=未设";
+        let ok = PromptReplaySample {
+            row: 2,
+            run: 1,
+            ok: true,
+            elapsed_ms: 49295,
+            tokens: CallTokens {
+                input: Some(9500),
+                output: Some(31000),
+                reasoning: Some(30000),
+            },
+            error: None,
+        };
+        assert_eq!(
+            ok.readout_row(arm, 5, "gpt-5"),
+            "[prompt-replay] arm=review:REVIEW_V2=未设 archive_row=2 run 1/5: ok=true elapsed_ms=49295 in=9500 out=31000 reasoning=30000 model=gpt-5"
+        );
+
+        let usage_absent = PromptReplaySample {
+            tokens: CallTokens::default(),
+            ..ok.clone()
+        };
+        assert!(
+            usage_absent
+                .readout_row(arm, 5, "gpt-5")
+                .contains("ok=true elapsed_ms=49295 in=absent out=absent reasoning=absent model=gpt-5"),
+            "usage 缺席如实写 absent：{}",
+            usage_absent.readout_row(arm, 5, "gpt-5")
+        );
+
+        let failed = PromptReplaySample {
+            ok: false,
+            elapsed_ms: 600_000,
+            error: Some("json coach call exceeded   600s\n".into()),
+            ..ok.clone()
+        };
+        assert_eq!(
+            failed.readout_row(arm, 5, "gpt-5"),
+            "[prompt-replay] arm=review:REVIEW_V2=未设 archive_row=2 run 1/5: ok=false elapsed_ms=600000 in=9500 out=31000 reasoning=30000 model=gpt-5 error=json coach call exceeded 600s",
+            "失败的采样：ok=false，死因压成单行附在行尾"
+        );
+    }
+
+    /// calls.jsonl 增量 token 聚合：三类各自求和；没有任何行上报该数字 =
+    /// `None`（不造数）；absent / error 行如实跳过；`skip` 推进后增量为零；
+    /// 文件缺席 = 全 `None`。
+    #[test]
+    fn call_tokens_since_sums_each_kind_and_treats_absent_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        std::fs::write(
+            &log,
+            concat!(
+                r#"{"usage":{"input_tokens":10,"output_tokens":100,"reasoning_tokens":9561}}"#,
+                "\n",
+                r#"{"usage":"absent"}"#,
+                "\n",
+                r#"{"ok":false,"error":"boom"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut skip = 0usize;
+        assert_eq!(
+            call_tokens_since(Some(&log), &mut skip),
+            CallTokens {
+                input: Some(10),
+                output: Some(100),
+                reasoning: Some(9561),
+            }
+        );
+        // skip 已推进：无新行 = 全 None。
+        assert_eq!(call_tokens_since(Some(&log), &mut skip), CallTokens::default());
+        // 追加一行只报 reasoning 的调用：增量只有它。
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(b"{\"usage\":{\"reasoning_tokens\":28579}}\n")
+            .unwrap();
+        assert_eq!(
+            call_tokens_since(Some(&log), &mut skip),
+            CallTokens {
+                input: None,
+                output: None,
+                reasoning: Some(28579),
+            }
+        );
+        // 文件缺席臂。
+        let mut skip = 0usize;
+        assert_eq!(
+            call_tokens_since(Some(&dir.path().join("missing.jsonl")), &mut skip),
+            CallTokens::default()
+        );
+        assert_eq!(call_tokens_since(None, &mut skip), CallTokens::default());
+    }
+
+    /// EXIT 沿回放臂「全灭才 2」：只要有一次采样拿到回包就成功（回包内容不
+    /// 进 EXIT——探针不判内容）；全部失败才非零。
+    #[test]
+    fn prompt_replay_exit_code_is_non_zero_only_when_every_sample_failed() {
+        let sample = |ok| PromptReplaySample {
+            row: 0,
+            run: 1,
+            ok,
+            elapsed_ms: 1,
+            tokens: CallTokens::default(),
+            error: None,
+        };
+        assert_eq!(
+            prompt_replay_exit_code(&[sample(true), sample(true)]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            prompt_replay_exit_code(&[sample(false), sample(true), sample(false)]),
+            ExitCode::SUCCESS,
+            "部分失败照记，不改 EXIT"
+        );
+        assert_eq!(
+            prompt_replay_exit_code(&[sample(false), sample(false)]),
+            ExitCode::from(2),
+            "全灭才 2"
+        );
+    }
+
+    /// 臂标签与首行读数（仿回放臂首行）：读数行的 `arm=` 是单 token——通道 +
+    /// 各通道正式 system 提示词读取的开关（名字去掉 `NOMI_LEARNING_` 前缀，
+    /// 未设如实写 `未设`）；首行用全名回印这些开关、模型名与三处覆盖的来源。
+    /// env 是进程全局态：`#[serial]` + 守卫。
+    #[test]
+    #[serial_test::serial]
+    fn prompt_replay_arm_and_first_line_echo_switches_model_and_overrides() {
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            None,
+        );
+        let _context = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_CONTEXT_V2_SWITCH_ENV,
+            None,
+        );
+        let _v2 = nomifun_learning::switch_env_guard("NOMI_LEARNING_REVIEW_V2", None);
+        let _ready_target = nomifun_learning::switch_env_guard("NOMI_LEARNING_READY_TARGET", None);
+        let _anti_loop = nomifun_learning::switch_env_guard(
+            nomifun_learning::ANTI_LOOP_SWITCH_ENV,
+            None,
+        );
+
+        let review_arm = "review:REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设";
+        let review_switches = "(NOMI_LEARNING_REVIEW_PROVENANCE=off NOMI_LEARNING_REVIEW_V2=未设 NOMI_LEARNING_REVIEW_FRAGMENTS=未设 NOMI_LEARNING_REVIEW_CONTEXT_V2=未设)";
+        let dir = tempfile::tempdir().unwrap();
+        let system_file = write_text(dir.path(), "review-system.txt", "候选提示词\n");
+        let problems_file = write_text(dir.path(), "feedback.txt", "【打回问题，逐条修复】\n- 新问题\n\n");
+        let (_archive_dir, archive) = write_probe_archive(&[(
+            REVIEW_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_OLD_PROBLEMS}{REDRAFT_DISCIPLINE}"),
+        )]);
+        let mut args = probe_args(archive, vec![0]);
+        args.system_file = Some(system_file);
+        args.problems_file = Some(problems_file);
+        let plan = args.plan().unwrap();
+        assert_eq!(plan.arm_label(), review_arm);
+        assert_eq!(
+            plan.first_line(5, "AIPC-deepseek-v4-flash"),
+            format!(
+                "[prompt-replay] arm={review_arm} rows=[0] runs=5 {review_switches} model=AIPC-deepseek-v4-flash system=file insert=none problems=file"
+            )
+        );
+
+        let coach_arm = "coach:READY_TARGET=未设,ANTI_LOOP=未设";
+        let (_archive_dir, archive) = write_probe_archive(&[(COACH_SYSTEM_HEAD, REVIEW_USER)]);
+        let plan = probe_args(archive, vec![0]).plan().unwrap();
+        assert_eq!(plan.arm_label(), coach_arm);
+        assert_eq!(
+            plan.first_line(3, "default"),
+            format!(
+                "[prompt-replay] arm={coach_arm} rows=[0] runs=3 (NOMI_LEARNING_READY_TARGET=未设 NOMI_LEARNING_ANTI_LOOP=未设) model=default system=process insert=none problems=none"
+            )
+        );
+
+        // 教练行与评审行同批：通道并列、开关取并集（教练在前，去重）。
+        let (_archive_dir, archive) = write_probe_archive(&[
+            (REVIEW_SYSTEM_HEAD, REVIEW_USER),
+            (COACH_SYSTEM_HEAD, REVIEW_USER),
+        ]);
+        let plan = probe_args(archive, vec![0, 1]).plan().unwrap();
+        assert_eq!(
+            plan.arm_label(),
+            "coach+review:READY_TARGET=未设,ANTI_LOOP=未设,REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设"
+        );
+    }
+
+    /// 参数面（开库、调模型之前）：`--provider` 与 `--model` 必须成对（沿既有
+    /// 校验）；`--runs` 至少 1；`--rows` 至少选中一行。
+    #[test]
+    fn prompt_replay_plan_rejects_half_model_pairs_and_empty_selections() {
+        let (_dir, archive) = write_probe_archive(&[(REVIEW_SYSTEM_HEAD, REVIEW_USER)]);
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.provider = Some("openai".into());
+        let error = args.plan().unwrap_err().to_string();
+        assert_eq!(error, "--provider and --model must be provided together");
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.model = Some("gpt-5".into());
+        assert_eq!(
+            args.plan().unwrap_err().to_string(),
+            "--provider and --model must be provided together"
+        );
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.runs = 0;
+        let error = args.plan().unwrap_err().to_string();
+        assert!(error.contains("--runs"), "零采样没有读数可言：{error}");
+
+        let error = probe_args(archive, Vec::new()).plan().unwrap_err().to_string();
+        assert!(error.contains("--rows"), "一行都没选中：{error}");
+    }
 }
 
 #[cfg(test)]
