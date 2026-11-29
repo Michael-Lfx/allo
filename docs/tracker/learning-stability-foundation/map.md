@@ -339,3 +339,13 @@ sf16 的提示词与注入面）先测 LLM 对新输入的实际响应，再实�
     意图态按路由 id 对账（到站意图）、有未交卷作答关闭先确认；R-b 按 R7
     未做；16 例红→绿；学习页 576 / 0。取代 u3 R4 的「在途不关窗」（u3 票面
     已追加注记）。
+  - **sf24 关闭**（合并 `f2c72c91c`）：`replay_raw_call` 回放缝 +
+    `learning-smoke prompt-replay` 子命令；两处纯函数提取逐字节相等；红→绿
+    22 条；learning 1165 / 0。探针二进制冻结在
+    `sf-probe/bin/nomicore-sf24.exe`。真模型验证待凭据。
+  - **间歇失败根因勘误（2026-11-30）**：`growth_auto_triggers_on_lesson_
+    completion` 的偶发失败**不是**等待时长问题（sf17-R1 放宽上限无效），而是
+    进程级 env `NOMI_LEARNING_READY_TARGET` 竞争——串行的
+    `ready_target_switch_*` 测试把触发线降到 1 时，未串行的该测试恰在窗口内
+    触发钩子，判定不生长。合并验证现场（5 跑 1 红）紧邻失败测试之前完成的
+    正是那条串行测试。处置改为给受影响的测试加串行标注（并入 sf5）。
