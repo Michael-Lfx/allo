@@ -915,6 +915,7 @@ impl ChatComposer {
                     cx.emit(ComposerEvent::Send);
                 }),
             )
+            .debug_selector(|| "chat-send".to_owned())
             .w(send_size)
             .h(send_size)
             .rounded_full()

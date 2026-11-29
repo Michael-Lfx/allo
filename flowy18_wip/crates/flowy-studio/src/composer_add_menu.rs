@@ -73,7 +73,11 @@ impl StudioPanel {
     ) -> impl IntoElement {
         let subtitle = subtitle.filter(|s| !s.is_empty());
         let has_subtitle = subtitle.is_some();
-        theme::interactive(id, title.clone(), &self.theme)
+        let a11y_label = match subtitle.as_deref() {
+            Some(sub) => format!("{title} \u{00b7} {sub}"),
+            None => title.clone(),
+        };
+        theme::interactive(id, a11y_label, &self.theme)
             .w_full()
             .px(self.theme.space(8.))
             .py(px(6.))

@@ -402,10 +402,12 @@ impl StudioPanel {
         // builder form only exists on the single-line state. Without it the
         // composer renders empty and screen readers get no name.
         let prompt_placeholder = i18n.t("chat.do_anything");
+        let prompt_a11y = prompt_accessibility(&i18n);
         let prompt = cx.new(|cx| {
             let mut state =
                 gpui_kit::base::input::TextareaState::new(window, cx);
             state.set_placeholder(prompt_placeholder, window, cx);
+            state.set_accessibility(prompt_a11y);
             state
         });
         let prompt_sub = cx.subscribe(
@@ -1032,6 +1034,9 @@ impl StudioPanel {
 
     pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n.clone();
+        self.prompt.update(cx, |state, _cx| {
+            state.set_accessibility(prompt_accessibility(&self.i18n));
+        });
         self.composer
             .update(cx, |composer, cx| composer.sync_i18n(i18n.clone(), cx));
         self.feed.update(cx, |feed, cx| feed.sync_i18n(i18n, cx));
@@ -1213,6 +1218,18 @@ impl Render for StudioPanel {
         });
         self.workspace(window, cx)
     }
+}
+
+fn prompt_accessibility(
+    i18n: &I18n,
+) -> gpui_kit::base::input::InputAccessibility {
+    let label = gpui::SharedString::from(i18n.t("chat.do_anything"));
+    gpui_kit::base::input::InputAccessibility::new(Some(
+        gpui::Role::MultilineTextInput,
+    ))
+    .with_label(Some(label.clone()))
+    .with_placeholder(Some(label))
+    .with_accessibility_id(Some("chat-prompt".into()))
 }
 
 #[cfg(test)]

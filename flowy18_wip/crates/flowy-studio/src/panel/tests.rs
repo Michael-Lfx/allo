@@ -4441,3 +4441,105 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
         assert_ne!(d_deliv.status_hint, d_ver.status_hint);
     }
 }
+
+#[gpui::test]
+fn unfocused_prompt_accepts_replace_all_and_submits_via_send_button(
+    cx: &mut TestAppContext,
+) {
+    use gpui::Focusable as _;
+
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-uia-prompt-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        let mut panel = StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+            },
+            ui,
+            window,
+            cx,
+        );
+        panel.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            ..Default::default()
+        }]);
+        panel.cloud_ready = true;
+        panel
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Locale refresh updates prompt accessibility metadata without requiring focus,
+    // and programmatic replacement (matching UIA SetValue -> replace_all) enables
+    // chat-send and submits the text cleanly without OS focus on the textarea.
+    let prompt_entity = cx.read_entity(&panel, |panel, _| panel.prompt.clone());
+    panel.update(cx, |panel, cx| {
+        let mut en = I18n::embedded("Flowy");
+        en.set_locale(flowy_i18n::Locale::En);
+        panel.sync_i18n(en, cx);
+    });
+    let empty_send_btn = cx
+        .debug_bounds("chat-send")
+        .expect("disabled chat-send button rendered on empty draft");
+    cx.simulate_click(empty_send_btn.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, _| {
+        assert!(
+            panel.agent.chat_history().rows.is_empty(),
+            "disabled chat-send must not submit when draft is empty"
+        );
+    });
+
+    cx.update(|window, cx| {
+        prompt_entity.update(cx, |state, cx| {
+            assert!(!state.focus_handle(cx).is_focused(window));
+            state.replace_all("自动化消息 A\n第二行".to_owned(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.read_entity(&panel, |panel, cx| {
+        assert_eq!(visible_prompt(panel, cx), "自动化消息 A\n第二行");
+    });
+
+    let send_btn = cx
+        .debug_bounds("chat-send")
+        .expect("chat-send button rendered after draft change");
+    cx.simulate_click(send_btn.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    cx.read_entity(&panel, |panel, cx| {
+        assert_eq!(visible_prompt(panel, cx), "");
+        assert!(
+            panel.agent.chat_history().rows.iter().any(|row| {
+                matches!(
+                    row,
+                    flowy_agent::ChatLine::User { text }
+                        if text == "自动化消息 A\n第二行"
+                )
+            }),
+            "expected unfocused SetValue text to submit into chat history"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
