@@ -625,3 +625,161 @@ describe('LearningPage 课程级状态隔离（sf3）', () => {
     expect(container.textContent).toContain('状态读取失败');
   });
 });
+
+describe('LearningPage 迟到 load 守卫（sf3 R-c）', () => {
+  test('课时生成轮询结束后的刷新迟到（A 课发起，用户已切到 B）：刷新落在当前课程，页面不翻回 A', async () => {
+    const tasks = deferred<LearningGenerationTaskView[]>();
+    const getCourseCalls: string[] = [];
+    stubPageApi({
+      generationTasks: () => tasks.promise,
+      getCourse: async (id) => {
+        getCourseCalls.push(id);
+        return details[id] ?? null;
+      },
+    });
+    details[COURSE_A] = graphDetail(COURSE_A, TITLE_A, [lesson('l1', '节点甲', false)]);
+    // generateLesson 的模型门：未选模型直接拦截、不会走到轮询后的刷新。
+    configService.setLocal('learning.autogenModel', {
+      provider_id: 'provider-1' as ProviderId,
+      model: 'model-1',
+    });
+    await mountPage();
+    const generate = buttonWithText('生成内容');
+    expect(generate).not.toBeNull();
+    await click(generate!);
+    await flush(2);
+
+    // 轮询在途时切到 B。
+    await switchToCourseB();
+    expectStaysOnCourseB();
+    expect(getCourseCalls).toEqual([COURSE_A, COURSE_B]);
+    // 终态到达 → A 课渲染时捕获的 load 迟到。
+    await act(async () => {
+      tasks.resolve([lessonTask('done')]);
+    });
+    await flush();
+    expectStaysOnCourseB();
+    // 迟到的刷新转交给最新闭包：刷的是当前课程（B），旧 id 不再取数。
+    expect(getCourseCalls).toEqual([COURSE_A, COURSE_B, COURSE_B]);
+  });
+
+  test('补充节点完成后的刷新迟到（A 课发起，用户已切到 B）：页面不翻回 A', async () => {
+    const grow = deferred<{ kicked: boolean }>();
+    stubPageApi({ growGraph: () => grow.promise });
+    await mountPage();
+    const start = buttonWithText('补充节点');
+    expect(start).not.toBeNull();
+    await click(start!);
+    await flush(2);
+
+    await switchToCourseB();
+    expectStaysOnCourseB();
+    // 生长回合结束 → onRefresh 携 A 课的 load 迟到。
+    await act(async () => {
+      grow.resolve({ kicked: true });
+    });
+    await flush();
+    expectStaysOnCourseB();
+  });
+
+  test('已会声明完成后的刷新迟到（A 课发起，用户已切到 B）：页面不翻回 A', async () => {
+    const declaration = deferred<DeclarationResultView>();
+    stubPageApi({ declareBasis: () => declaration.promise });
+    await mountPage();
+    await click(doorCheckbox('G1')!);
+    await click(buttonWithText('声明已会（')!);
+    await confirmDeclare();
+    await flush(2);
+
+    await switchToCourseB();
+    expectStaysOnCourseB();
+    // 声明回合结束 → onRefresh 携 A 课的 load 迟到。
+    await act(async () => {
+      declaration.resolve(declarationResult(COURSE_A, ['G1']));
+    });
+    await flush();
+    expectStaysOnCourseB();
+  });
+
+  test('并发重叠：A 课详情先发后到，不覆盖已切换的 B 课', async () => {
+    const slowA = deferred<CourseDetail>();
+    stubPageApi({
+      getCourse: (id) => (id === COURSE_A ? slowA.promise : Promise.resolve(details[id] ?? null)),
+    });
+    await mountPage();
+    // A 课首载在途（全屏加载态）时切到 B。
+    await switchToCourseB();
+    expectStaysOnCourseB();
+
+    await act(async () => {
+      slowA.resolve(details[COURSE_A]);
+    });
+    await flush();
+    expectStaysOnCourseB();
+  });
+
+  test('两次首载重叠：先发者落败后不提前结束加载态，也不串课', async () => {
+    const slowA = deferred<CourseDetail>();
+    const slowB = deferred<CourseDetail>();
+    stubPageApi({
+      getCourse: (id) => (id === COURSE_A ? slowA.promise : slowB.promise),
+    });
+    // A、B 两课的首载都在途。
+    await mountPage();
+    await switchToCourseB();
+
+    await act(async () => {
+      slowA.resolve(details[COURSE_A]);
+    });
+    await flush();
+    // A 落败：页面仍停在全屏加载态——既不显示 A，也不闪出空课程列表。
+    expect(container.querySelector('.arco-spin')).not.toBeNull();
+    expect(container.textContent).not.toContain(TITLE_A);
+    expect(container.textContent).not.toContain('还没有课程');
+
+    await act(async () => {
+      slowB.resolve(details[COURSE_B]);
+    });
+    await flush();
+    expectStaysOnCourseB();
+  });
+
+  test('先发请求迟到的失败不弹错：落败请求与当前页面无关', async () => {
+    const slowA = deferred<CourseDetail>();
+    stubPageApi({
+      getCourse: (id) => (id === COURSE_A ? slowA.promise : Promise.resolve(details[id] ?? null)),
+    });
+    await mountPage();
+    await switchToCourseB();
+    expectStaysOnCourseB();
+    const toastsBefore = notificationStore.getSnapshot().length;
+
+    await act(async () => {
+      slowA.reject(new Error('backend unreachable (test fixture)'));
+    });
+    await flush();
+    expectStaysOnCourseB();
+    expect(notificationStore.getSnapshot().length).toBe(toastsBefore);
+  });
+
+  test('参数已变的旧 load 先发后到：不覆盖后发结果（复习限额变更）', async () => {
+    const slowOld = deferred<DueReview[]>();
+    stubPageApi({
+      listDueReviews: (limit) => (limit === undefined ? slowOld.promise : Promise.resolve([reviewCard('r1'), reviewCard('r2')])),
+    });
+    await mountPage('/learn');
+    // 旧限额（未设置）的首载在途时变更限额 → load 换代重取。
+    await act(async () => {
+      configService.setLocal('learning.reviewSessionLimit', 20);
+    });
+    await flush();
+    expect(container.textContent).toContain('当前有 2 张到期卡片');
+
+    await act(async () => {
+      slowOld.resolve([reviewCard('r0')]);
+    });
+    await flush();
+    expect(container.textContent).toContain('当前有 2 张到期卡片');
+    expect(container.textContent).not.toContain('当前有 1 张到期卡片');
+  });
+});
