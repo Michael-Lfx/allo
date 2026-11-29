@@ -721,3 +721,52 @@ describe('LearningPage 有旧数据时重取失败不清场（sf2 R-c / R8）', 
     expect(toastTexts()).toEqual([NETWORK_HINT]);
   });
 });
+
+describe('LearningPage 空态只在列表取到之后渲染（sf2 R-a）', () => {
+  /** 课程位错误态（详情与列表都没取到）点「返回课程列表」，列表首取停在
+   * 路上——观察在途窗口里列表页的渲染面。 */
+  const goBackFromCourseErrorWithListPending = async () => {
+    const pending = deferred<CourseSummary[]>();
+    let listAttempts = 0;
+    stubPageApi({
+      listCourses: () => {
+        listAttempts += 1;
+        return listAttempts === 1 ? Promise.reject(networkFailure()) : pending.promise;
+      },
+      getCourse: async () => {
+        throw networkFailure();
+      },
+    });
+    await mountPage(`/learn/${COURSE_A}`);
+    expect(errorCardText()).toContain(COURSE_LOAD_FAILED_TITLE);
+    await click(buttonWithText(BACK_TO_LIST)!);
+    await flush(2);
+    expect(currentPathname).toBe('/learn');
+    expect(listAttempts).toBe(2);
+    // 列表页壳在场，但列表还没取到：绝不能把空数组说成「还没有课程」。
+    expect(container.textContent).toContain(LIST_SUBTITLE);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+    return pending;
+  };
+
+  test('在途窗口不出空态；列表取到后正常渲染课程', async () => {
+    const pending = await goBackFromCourseErrorWithListPending();
+    await act(async () => {
+      pending.resolve([summary(COURSE_A, TITLE_A), summary(COURSE_B, TITLE_B)]);
+    });
+    await flush();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).toContain(TITLE_B);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+  });
+
+  test('在途窗口不出空态；列表又失败则出整页错误卡', async () => {
+    const pending = await goBackFromCourseErrorWithListPending();
+    await act(async () => {
+      pending.reject(networkFailure());
+    });
+    await flush();
+    expect(errorCardText()).toContain(PAGE_LOAD_FAILED_TITLE);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+  });
+});
