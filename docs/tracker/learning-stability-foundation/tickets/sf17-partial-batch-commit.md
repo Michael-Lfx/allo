@@ -79,3 +79,55 @@ part_of: map.md
 
 - R-1 无回退面（只过滤本不该入册的铸名）。
 - R-4 隐式放行致质量回归 → 关开关。
+
+## Resolution（R-1，2026-11-30；R-2 / R-3 / R-4 后置，票保持 open）
+
+**结论速览（R-1）**：孤儿铸名过滤已落（票分支 `468869526`，合并 `70e06e52f`）。
+`apply_batch` 在事务开始之前按「存活节点引用集」过滤 mints / new_aliases，
+三条摘节点路径（t9 / 门级兄弟剪枝 / 标题重复摘除）同时受益；孤儿跳过并
+`tracing::warn` 留痕（无现成计数位，未加读数）；零迁移。红→绿 7 例，全量
+`cargo test -p nomifun-learning` **1157 / 0**（基线 1151 + 6 新例），合并后
+主仓三次连跑 22–26s 全绿。
+
+- **引用键**：存活节点 teaches **∪ assumes** 名（trim + 小写），命中 mint 的
+  canonical ∪ 别名、或 new_aliases 的提名名才算被引用。
+- **偏离 ①（已裁决接受）——并入 assumes**：只认 teaches 会把「存活节点只
+  假定、没人教」的铸名当孤儿跳过 → assumes 落库解析失败、本可落位的批整批
+  失败，违反 map §七。第 7 例
+  `mint_referenced_only_by_a_surviving_nodes_assumes_still_lands` 钉住。
+- **偏离 ②（已裁决接受）——口径是「存活节点引用」而非「被摘节点独有」**：
+  这正是票面 R-1 的字面写法；没有任何节点引用的纸面提名同样跳过，即使本批
+  没有摘节点——所以「无摘节点的批逐字节不变」在这一角不成立（pg0 读数
+  0/64 次评审，正常批无可见变化）。严格版要把被摘节点的引用经三条摘除路径
+  带到落位点（含改 `validate_batch` 签名），超出单点纯计算的设计，未做。
+  第 6 例 `mint_no_node_references_is_not_registered_even_without_removal`
+  显式钉住，可按裁决翻转。
+- **索引核实**：`rulings`（评审复用裁决）按提名名键控、不过滤——存活铸名的
+  复用裁决照常生效（第 5 例）；`nominations` 按位置对齐 mints，只经评审消费、
+  先于本步结束，故不改写 `batch.mints` / `batch.new_aliases`。
+- **红→绿 7 例**（对未修实现 6 红；第 7 例在只按 teaches 过滤时红）：
+  `review_removal_advice_drops_the_node_instead_of_redrafting`（t9 例加登记表
+  断言）、`sibling_pruned_node_leaves_no_orphan_mint_in_the_registry`、
+  `title_pruned_node_leaves_no_orphan_mint_in_the_registry`、
+  `review_removal_leaves_no_orphan_new_alias_in_the_registry`、
+  `review_removal_keeps_the_reuse_ruling_on_the_surviving_mint`、
+  `mint_no_node_references_is_not_registered_even_without_removal`、
+  `mint_referenced_only_by_a_surviving_nodes_assumes_still_lands`。
+
+**随行测试基建小修**（票分支 `f94c6ffd4`）：`service/mod.rs` 的
+`wait_for_growth_batch` 上限 2.5s → 10s（500 → 2000 次 × 5ms），零生产代码。
+起因 = sf7 合并后首跑的一次间歇失败（见 sf7 Resolution）。落地后票分支 3 跑
++ 合并后主仓 3 跑共 6 次全绿，未复现——**未复现不等于已消除**（这 6 次都
+不在合并后首次冷启动的条件下）。
+
+**票外发现（未动）**：
+- `wait_for_batch_status` 与 `growth_idle_batch_leaves_no_batch_row` 的内联
+  轮询同为 2.5s 上限——同类隐患。
+- 门级兄弟剪枝此前没有任何服务级用例，第 2 例是它第一条端到端覆盖。
+- `validate_batch` 的批内重名分支经服务路径不可达——形状契约
+  `ng.title.batch_unique` 先拒。
+- 教练提示词仍写「铸名≠教」，与偏离 ② 有措辞张力（模型可见改动，归 sf14
+  的开关实验，不在本票动）。
+
+**后置**：R-2（终局留痕）/ R-3（读数）排在后端链 sf18 之后；R-4（拆分）
+数据闸，默认不做。
