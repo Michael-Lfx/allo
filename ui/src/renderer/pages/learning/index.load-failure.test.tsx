@@ -26,7 +26,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
-import { BackendRequestError } from '@/common/adapter/httpBridge';
+import { BackendHttpError, BackendRequestError } from '@/common/adapter/httpBridge';
 import commonZh from '@/renderer/services/i18n/locales/zh-CN/common.json';
 import learningZh from '@/renderer/services/i18n/locales/zh-CN/learning.json';
 import { AppMessage, notificationStore } from '@/renderer/components/notifications';
@@ -136,6 +136,8 @@ const initTestI18n = async () => {
 const EMPTY_HINT = '还没有课程';
 /** 传输层故障的词典映射句（learning.networkUnstable，errorMessage 单源）。 */
 const NETWORK_HINT = '网络不稳定，请稍后再试';
+/** 5xx 的词典映射句（learning.serviceUnavailable）。 */
+const SERVICE_HINT = '服务暂时不可用，请稍后再试';
 /** 列表路由首载失败的错误卡标题。 */
 const PAGE_LOAD_FAILED_TITLE = '学习页加载失败';
 /** 课程位错误态标题（learning.courseInfoLoadFailed，o1 既有键）。 */
@@ -369,5 +371,82 @@ describe('LearningPage 列表首载失败错误态（sf2 R-a）', () => {
     expect(toastTexts()).toEqual([]);
     // state 分支而非重挂：页面实例不变。
     expect(pageMounts).toBe(1);
+  });
+
+  test('点重试、请求成功：错误卡退场，课程列表正常渲染', async () => {
+    let attempts = 0;
+    stubPageApi({
+      listCourses: async () => {
+        attempts += 1;
+        if (attempts === 1) throw networkFailure();
+        return [summary(COURSE_A, TITLE_A), summary(COURSE_B, TITLE_B)];
+      },
+    });
+    await mountPage('/learn');
+    expect(errorCardText()).toContain(PAGE_LOAD_FAILED_TITLE);
+    await click(buttonWithText(RETRY)!);
+    await flush();
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).toContain(TITLE_B);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+    expect(pageMounts).toBe(1);
+  });
+
+  test('重试在途：错误卡留在原位（不闪全屏加载态、不闪空态），重试钮进入加载态', async () => {
+    const pending = deferred<CourseSummary[]>();
+    let attempts = 0;
+    stubPageApi({
+      listCourses: () => {
+        attempts += 1;
+        if (attempts === 1) return Promise.reject(networkFailure());
+        return pending.promise;
+      },
+    });
+    await mountPage('/learn');
+    const retry = buttonWithText(RETRY)!;
+    await click(retry);
+    await flush(2);
+    expect(attempts).toBe(2);
+    // 请求在途：仍是错误卡——没有全屏 Spin、没有「还没有课程」。
+    expect(errorCardText()).toContain(PAGE_LOAD_FAILED_TITLE);
+    expect(container.querySelector('.arco-spin')).toBeNull();
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+    expect(retry.classList.contains('arco-btn-loading')).toBe(true);
+
+    await act(async () => {
+      pending.resolve([summary(COURSE_A, TITLE_A), summary(COURSE_B, TITLE_B)]);
+    });
+    await flush();
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(pageMounts).toBe(1);
+  });
+
+  test('重试再次失败：错误卡保留并换成新的映射句，仍不出空态', async () => {
+    let attempts = 0;
+    stubPageApi({
+      listCourses: async () => {
+        attempts += 1;
+        if (attempts === 1) throw networkFailure();
+        throw new BackendHttpError({
+          method: 'GET',
+          path: '/api/learning/courses',
+          status: 503,
+          body: { error: 'raw backend detail', code: 'X' },
+        });
+      },
+    });
+    await mountPage('/learn');
+    expect(errorCardText()).toContain(NETWORK_HINT);
+    await click(buttonWithText(RETRY)!);
+    await flush();
+    expect(attempts).toBe(2);
+    expect(errorCardText()).toContain(PAGE_LOAD_FAILED_TITLE);
+    expect(errorCardText()).not.toContain(NETWORK_HINT);
+    expect(errorCardText()).toContain(SERVICE_HINT);
+    expect(container.textContent).not.toContain(RAW_TRANSPORT_DETAIL);
+    expect(container.textContent).not.toContain('raw backend detail');
+    expect(container.textContent).not.toContain(EMPTY_HINT);
   });
 });

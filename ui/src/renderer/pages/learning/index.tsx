@@ -72,6 +72,9 @@ const LearningPage: React.FC = () => {
   // 错误卡；成功过（哪怕结果为空）之后的重取失败保留旧值、只 toast——
   // 「成功且为空」不会被翻成错误态。
   const coursesLoadedRef = useRef(false);
+  // 取数在途标志（sf2）：只驱动错误卡上重试钮的加载态。它与首载的全屏
+  // loading 无关——那个会卸载整棵子树（含复习弹窗），重试不得再置。
+  const [loadInFlight, setLoadInFlight] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [importVisible, setImportVisible] = useState(false);
   const [packJson, setPackJson] = useState(EMPTY_PACK);
@@ -118,6 +121,7 @@ const LearningPage: React.FC = () => {
     const wins = () => seq === loadSeqRef.current;
     // 只有首次加载才进入全屏加载态，避免刷新时卸载重建整棵页面子树（包括复习弹窗）
     if (!initialLoaded.current) setLoading(true);
+    setLoadInFlight(true);
     try {
       const isOrphan = reviewCourseFilter.includes(ORPHAN_COURSE_FILTER);
       const courseIds = reviewCourseFilter.filter((value) => value !== ORPHAN_COURSE_FILTER);
@@ -168,6 +172,7 @@ const LearningPage: React.FC = () => {
       if (wins()) {
         initialLoaded.current = true;
         setLoading(false);
+        setLoadInFlight(false);
       }
     }
   }, [id, reviewCourseFilter, reviewTagFilter, reviewSessionLimit, t]);
@@ -376,7 +381,7 @@ const LearningPage: React.FC = () => {
           title={t('learning.pageLoadFailed')}
           subTitle={loadError.message}
           extra={
-            <Button type='primary' onClick={() => void load()}>
+            <Button type='primary' loading={loadInFlight} onClick={() => void load()}>
               {t('common.retry')}
             </Button>
           }
