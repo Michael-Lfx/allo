@@ -654,10 +654,19 @@ mod tests {
         );
 
         let verified =
-            verify_workspace_regular_file(&ws, "docs\\report.md", Some("m-1"))
+            verify_workspace_regular_file(&ws, "docs/report.md", Some("m-1"))
                 .expect("relative regular workspace file");
         assert_eq!(verified.rel_path, "docs/report.md");
         assert!(is_candidate_id(&verified.candidate_id));
+
+        #[cfg(windows)]
+        {
+            let with_backslash =
+                verify_workspace_regular_file(&ws, "docs\\report.md", None)
+                    .expect("Windows path with backslash separator");
+            assert_eq!(with_backslash.rel_path, verified.rel_path);
+            assert_eq!(with_backslash.sha256, verified.sha256);
+        }
 
         let lock = ScopedFileEditLock {
             rel_path: verified.rel_path,

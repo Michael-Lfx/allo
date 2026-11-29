@@ -8648,6 +8648,7 @@ fn batch2_dispatch_gate_stale_target_crash_recovery_and_unique_target_continues(
     std::fs::write(&old_plan, "plan p1\n").unwrap();
     std::fs::write(&unique_note, "status: pending\n").unwrap();
 
+    let shell_tool_name = if cfg!(windows) { "powershell" } else { "bash" };
     let gate = PromptGate::new();
     let spec_worker_execs = Arc::new(AtomicUsize::new(0));
     let spec_worker_execs_c = Arc::clone(&spec_worker_execs);
@@ -8802,7 +8803,7 @@ fn batch2_dispatch_gate_stale_target_crash_recovery_and_unique_target_continues(
 
             // Workers
             if req.last_user.contains("unique_note.md") {
-                if req.tool_names.iter().any(|t| t == "powershell") {
+                if req.tool_names.iter().any(|t| t == shell_tool_name) {
                     unique_had_shell_c.store(true, Ordering::SeqCst);
                 }
                 if req.last_tool_result.is_none() {
