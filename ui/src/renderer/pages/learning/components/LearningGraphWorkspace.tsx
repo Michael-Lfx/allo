@@ -25,6 +25,7 @@ import { BackendHttpError } from '@/common/adapter/httpBridge';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import NomiCollapse from '@/renderer/components/base/NomiCollapse';
 import { lessonStatusTagColors } from '../model';
+import { PHASE } from '../phaseMeta';
 import { batchStatusMeta, buildSystemActionRows } from '../systemActions';
 import { overloadedBadgeCount } from '../capacityFeedback';
 import { contentColumnWidth, STANDARD_GRAPH_MAX_WIDTH } from '../layout';
@@ -94,6 +95,34 @@ const STRUCTURE_ROUND_TERMINAL_FRAMES: ReadonlySet<string> = new Set([
   'structure_mount_cancelled',
 ]);
 
+/** 课时通道的终态帧（sf4 R-a）：课时生成在跑时离开再返回，挂载时按注册表
+ * 记为忙；任务落定后只有这一路通知到达（轮询随页面卸载已不在）——听到即重算
+ * 任务门，否则失败 / 取消后按钮一直转圈到重挂。终态只由注册表快照落定，帧
+ * 只是「该重算了」的通知。cancelled 一并纳入：后端有 `phase::CANCELLED`
+ * （events.rs），前端相位单源同列；课时流今天是否真发未核实，接上不亏。 */
+const LESSON_TERMINAL_PHASES: ReadonlySet<string> = new Set([
+  PHASE.completed,
+  PHASE.failed,
+  PHASE.cancelled,
+]);
+
+/** 终态帧后的注册表再核节拍与上限（sf4 R-a）：后端先广播终态帧、后写注册表
+ * 终态行（lesson.rs：emit 在 run 内，finish 在 run 返回之后；completed 与 finish
+ * 之间还隔着落盘），紧随帧的那次快照可能仍读到在途。仍报在途就隔一拍再核，
+ * 有限次——再核期间真有新一轮在跑（快照如实报 running）则按上限停手，读数
+ * 保持「在途」不说谎。 */
+const REGISTRY_SETTLE_DELAY_MS = 500;
+const REGISTRY_SETTLE_RECHECKS = 3;
+
+/** 任务门读数：注册表快照行 ∪ 会话级在途标记（d6/d7）。 */
+type RegistryBusy = {
+  basis: boolean;
+  structure: boolean;
+  mount: boolean;
+  repair: boolean;
+  lessons: Set<string>;
+};
+
 /** 顶条在跑态徽章（o6 顶条单一状态；F7 去重）：同一枚 processing Tag 渲染
  * 结构生成（v2 实时读数徽章）/ 生长 / 自动准备三种态——文案由调用方渲染，
  * 数据源（structureBadge 等）留在调用处，徽章只负责外观。 */
@@ -157,6 +186,11 @@ const LearningGraphWorkspace: React.FC<{
     () => new Map(lessons.map((lesson) => [lesson.id, lesson])),
     [lessons]
   );
+  // 最新节点集（sf4）：课时通道订阅只按课程 id 建一次，帧到来时经 ref 判
+  // 「这个课时属不属于本课」——页面每次刷新 detail 都会换一张新 Map，放进
+  // 订阅的依赖里会让再核循环随刷新中途失效。
+  const lessonsByIdRef = React.useRef(lessonsById);
+  lessonsByIdRef.current = lessonsById;
   // 零节点 = 首批未生长（e3 声明窗分支；原读点在早退之后，f3 因检测区
   // 渲染门与检测读数拉取都挂在它上，上提到 hooks 区——hooks 不可跨早退）。
   const zeroNodes = lessons.length === 0;
@@ -523,33 +557,35 @@ const LearningGraphWorkspace: React.FC<{
   // 任务注册表快照）∪ 会话级 pending 标记取并集，挂载与课程事件帧时重算。
   // 声明（d6 起 basis_declare 也进注册表）/挂载/修补按 course 匹配，课时内容
   // 生成按 node_id（= lessonId）匹配。
-  const [registryBusy, setRegistryBusy] = useState<{
-    basis: boolean;
-    structure: boolean;
-    mount: boolean;
-    repair: boolean;
-    lessons: Set<string>;
-  }>({ basis: false, structure: false, mount: false, repair: false, lessons: new Set() });
-  const refreshRegistryBusy = useCallback(async () => {
+  const [registryBusy, setRegistryBusy] = useState<RegistryBusy>({
+    basis: false,
+    structure: false,
+    mount: false,
+    repair: false,
+    lessons: new Set(),
+  });
+  // 落定后返回读数：终态帧后的再核要判「这个课时是否仍在途」（见下方订阅）。
+  const refreshRegistryBusy = useCallback(async (): Promise<RegistryBusy> => {
     const courseId = detail.course.id;
     const sessionBasis = isInFlight(`basis:${courseId}`);
     const sessionMount = isInFlight(`mount:${courseId}`);
     const sessionRepair = isInFlight(`repair:${courseId}`);
     const sessionLessons = inFlightIdsWithPrefix(`lesson:${courseId}:`);
-    setRegistryBusy({
+    const sessionOnly: RegistryBusy = {
       basis: sessionBasis,
       structure: false,
       mount: sessionMount,
       repair: sessionRepair,
       lessons: sessionLessons,
-    });
+    };
+    setRegistryBusy(sessionOnly);
     try {
       const tasks = await learningApi.generationTasks();
       const active = tasks.filter(
         (task) =>
           task.course_id === courseId && (task.state === 'running' || task.state === 'queued')
       );
-      setRegistryBusy({
+      const settled: RegistryBusy = {
         basis: sessionBasis || active.some((task) => task.kind === 'basis_declare'),
         // structure 类补位（G3 失忆面）：d7 的 active 过滤四类恰好漏了本尊
         // ——刷新后结构明明在跑却呈现「尚未生成 + 可点生成按钮（点了才
@@ -563,14 +599,51 @@ const LearningGraphWorkspace: React.FC<{
             .filter((task) => task.kind === 'lesson' && task.node_id)
             .map((task) => task.node_id as string),
         ]),
-      });
+      };
+      setRegistryBusy(settled);
+      return settled;
     } catch {
       // 快照不可达：保留会话级 pending（上方已先按 session 置位）。
+      return sessionOnly;
     }
   }, [detail.course.id]);
+  // 最新重算函数（sf4）：订阅型 effect（只依赖课程 id 的 basis 读数那一处、下方
+  // 终态帧 / 重连订阅）都经它调——直接闭包捕获的话，日后给 refreshRegistryBusy
+  // 加依赖，这些 effect 读到的就是换代前的旧函数。
+  const refreshRegistryBusyRef = React.useRef(refreshRegistryBusy);
+  refreshRegistryBusyRef.current = refreshRegistryBusy;
   useEffect(() => {
     void refreshRegistryBusy();
   }, [refreshRegistryBusy]);
+  // 课时通道终态帧 → 重算 + 注册表落定前的有限再核（sf4 R-a）。
+  useEffect(() => {
+    let disposed = false;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    const resyncLesson = async (lessonId: string): Promise<void> => {
+      for (let check = 0; check <= REGISTRY_SETTLE_RECHECKS; check += 1) {
+        if (check > 0) {
+          await new Promise<void>((resolve) => {
+            settleTimer = setTimeout(resolve, REGISTRY_SETTLE_DELAY_MS);
+          });
+          if (disposed) return;
+        }
+        const busy = await refreshRegistryBusyRef.current();
+        if (disposed || !busy.lessons.has(lessonId)) return;
+      }
+    };
+    const off = ipcBridge.learning.lessonGeneration.on((event) => {
+      if (!LESSON_TERMINAL_PHASES.has(event.phase)) return;
+      const lessonId = event.lesson_id;
+      // 课时帧不带 course_id：按本课节点集归属过滤，别的课的终态帧不重算。
+      if (lessonId === undefined || !lessonsByIdRef.current.has(lessonId)) return;
+      void resyncLesson(lessonId);
+    });
+    return () => {
+      disposed = true;
+      off();
+      if (settleTimer !== null) clearTimeout(settleTimer);
+    };
+  }, [detail.course.id]);
 
   // structureRunning 三源并集（G3）：WS 旗（不重放，刷新即丢）∪ 注册表快照
   // 行（上字段补位）。既有 load() 消解不动（投影非空才清 WS 旗）；快照源
@@ -637,8 +710,8 @@ const LearningGraphWorkspace: React.FC<{
       if (event.course_id === detail.course.id) {
         load();
         // 任一课程帧都可能改变注册表在途面（basis_declared / mount/repair
-        // 终态帧等）——重算派生（d6/d7）。
-        void refreshRegistryBusy();
+        // 终态帧等）——重算派生（d6/d7）。经 ref 取最新重算函数（sf4）。
+        void refreshRegistryBusyRef.current();
       }
     });
     return () => {
