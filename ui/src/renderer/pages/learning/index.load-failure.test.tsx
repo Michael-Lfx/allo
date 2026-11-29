@@ -4,10 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/** 学习页错误态（sf2）：首载失败不再伪装成「还没有课程」。后端不可达或断网
- * 时，`load()` 失败只弹 toast、四片 state 仍空，列表分支把空数组渲染成「还没有
- * 课程」——用户会以为数据丢失；带 id 进入而 getCourse 失败则落回课程列表分支
- * （URL 仍是 /learn/:id）。
+/** 学习页错误态（sf2）：首载失败不得伪装成「还没有课程」。缺陷形态：后端
+ * 不可达或断网时 `load()` 失败只弹 toast、四片 state 仍空，列表分支把空数组
+ * 渲染成「还没有课程」——用户会以为数据丢失；带 id 进入而 getCourse 失败则
+ * 落回课程列表分支（URL 仍是 /learn/:id）。
+ * 契约（map §十 R8 裁决）：
+ * - 「主片失败 ∧ 本路由目标从未成功」才出错误态：列表路由 = 整页错误卡 +
+ *   重试；课程路由 = 课程位错误态 + 重试 + 返回课程列表，不落列表分支。主片 =
+ *   路由目标本身（课程列表 / 当前课程详情），错误卡只挂在它失败的那条路由上。
+ * - 重试 = 再次 load()；在途不进首载的全屏加载态（它会卸载复习弹窗）。
+ * - 逐请求落定：次片失败保留旧值、只 toast；有旧数据时主片重取失败同样只
+ *   toast；「成功且为空」之后的失败保留空态。
+ * - 错误卡文案走词典（errorMessage 单源映射句），后端原文不上屏（o1）。
  * 挂真实 LearningPage（页面级 seam：路由 → 渲染面 → HTTP 边界），同
  * index.course-switch.test 的装置仪式：jsdom 宿主、HTTP 边界 learningApi 逐用例
  * 打补丁并还原（afterEach 统一）、WebSocket 换哑插座。
@@ -156,7 +164,7 @@ const COURSE_A = 'course-a';
 const COURSE_B = 'course-b';
 const TITLE_A = '课程甲';
 const TITLE_B = '课程乙';
-/** 列表页副标题：列表分支在场时的唯一证据（课程位错误态不得出现）。 */
+/** 列表页副标题：列表分支在场的证据之一（课程位错误态不得出现）。 */
 const LIST_SUBTITLE = learningZh.subtitle;
 
 const summary = (id: string, title: string): CourseSummary => ({
@@ -349,9 +357,11 @@ const buttonWithText = (text: string): HTMLButtonElement | null => {
   return buttons.find((button) => (button.textContent ?? '').includes(text)) ?? null;
 };
 
-/** 错误卡（role=alert）内的全部可见文字；没有错误卡时为 null。 */
+/** 错误卡（Arco Result，挂在 role=alert 的错误页容器里）内的全部可见文字；
+ * 没有错误卡时为 null。限定到 Result：工作区里的常驻 Alert 同样是
+ * role=alert，不混为一谈。 */
 const errorCardText = (): string | null =>
-  container.querySelector('[role="alert"]')?.textContent ?? null;
+  container.querySelector('[role="alert"] .arco-result')?.textContent ?? null;
 
 /** 当前在场的 toast 文案（errorMessage 单源映射句）。只数 active 记录：
  * afterEach 的 clear() 让上一例的 toast 进入 120ms 的退场期，退场中的记录

@@ -480,9 +480,11 @@ const LearningPage: React.FC = () => {
   if (shownLoadError !== null) {
     const courseSlot = Boolean(id);
     return (
-      <div className='app-page-shell w-full min-h-full box-border overflow-y-auto flex items-center justify-center'>
+      <div
+        role='alert'
+        className='app-page-shell w-full min-h-full box-border overflow-y-auto flex items-center justify-center'
+      >
         <Result
-          role='alert'
           status='error'
           title={courseSlot ? t('learning.courseInfoLoadFailed') : t('learning.pageLoadFailed')}
           subTitle={shownLoadError.message}
