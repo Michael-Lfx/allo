@@ -24,7 +24,7 @@ import { ipcBridge } from '@/common';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import NomiCollapse from '@/renderer/components/base/NomiCollapse';
 import { lessonStatusTagColors } from '../model';
-import { PHASE } from '../phaseMeta';
+import { TERMINAL_PHASES } from '../phaseMeta';
 import { batchStatusMeta, buildSystemActionRows } from '../systemActions';
 import { overloadedBadgeCount } from '../capacityFeedback';
 import { contentColumnWidth, STANDARD_GRAPH_MAX_WIDTH } from '../layout';
@@ -94,16 +94,11 @@ const STRUCTURE_ROUND_TERMINAL_FRAMES: ReadonlySet<string> = new Set([
   'structure_mount_cancelled',
 ]);
 
-/** 课时通道的终态帧（sf4 R-a）：课时生成在跑时离开再返回，挂载时按注册表
- * 记为忙；任务落定后只有这一路通知到达（轮询随页面卸载已不在）——听到即重算
- * 任务门，否则失败 / 取消后按钮一直转圈到重挂。终态只由注册表快照落定，帧
- * 只是「该重算了」的通知。cancelled 一并纳入：后端有 `phase::CANCELLED`
- * （events.rs），前端相位单源同列；课时流今天是否真发未核实，接上不亏。 */
-const LESSON_TERMINAL_PHASES: ReadonlySet<string> = new Set([
-  PHASE.completed,
-  PHASE.failed,
-  PHASE.cancelled,
-]);
+/** 课时通道终态帧触发任务门重算（sf4 R-a）：课时生成在跑时离开再返回，挂载
+ * 时按注册表记为忙；任务落定后只有这一路通知到达（轮询随页面卸载已不在）——
+ * 听到即重算，否则失败 / 取消后按钮一直转圈到重挂。终态集 = 相位单源的核心
+ * 终态三态（TERMINAL_PHASES，含 cancelled）；终态只由注册表快照落定，帧只是
+ * 「该重算了」的通知。 */
 
 /** 终态帧后的注册表再核节拍与上限（sf4 R-a）：后端先广播终态帧、后写注册表
  * 终态行（lesson.rs：emit 在 run 内，finish 在 run 返回之后；completed 与 finish
@@ -674,7 +669,7 @@ const LearningGraphWorkspace: React.FC<{
       }
     };
     const off = ipcBridge.learning.lessonGeneration.on((event) => {
-      if (!LESSON_TERMINAL_PHASES.has(event.phase)) return;
+      if (!TERMINAL_PHASES.has(event.phase)) return;
       const lessonId = event.lesson_id;
       // 课时帧不带 course_id：按本课节点集归属过滤，别的课的终态帧不重算。
       if (lessonId === undefined || !lessonsByIdRef.current.has(lessonId)) return;
