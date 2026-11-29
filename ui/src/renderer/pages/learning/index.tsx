@@ -394,11 +394,17 @@ const LearningPage: React.FC = () => {
   if (detail) {
     // 学习图课程走图工作区（DAG + 就绪集推荐 + 节点抽屉）；
     // 传统课程维持大纲导航工作区。
+    // 课程级重挂（sf3 R-a）：/learn/:id 换参不重挂页面（RouteFallback 对组件
+    // 不加 key），工作区按课程 id 重建——勾选集 / 结构图 / 页签 / 选中节点 /
+    // 呈现 ref 等课程级状态随课程走，不跨课残留。工作区内订阅 cleanup 全齐、
+    // 挂载请求本就按课程 id 重建，重挂不增加请求；页签与滚动复位属预期。
+    // 复习弹窗与测验容器挂在工作区之外，不受影响。
     if (detail.graph) {
       return (
         <>
           <Suspense fallback={<div className='flex h-full items-center justify-center'><Spin /></div>}>
             <LearningGraphWorkspace
+              key={detail.course.id}
               detail={detail}
               busyId={busyId}
               attemptResults={courseLearning.attemptResults}
@@ -422,6 +428,7 @@ const LearningPage: React.FC = () => {
     return (
       <>
         <CourseWorkspace
+            key={detail.course.id}
             detail={detail}
             busyId={busyId}
             attemptResults={courseLearning.attemptResults}
