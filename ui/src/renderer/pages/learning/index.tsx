@@ -127,10 +127,30 @@ const LearningPage: React.FC = () => {
     // 只有首次加载才进入全屏加载态，避免刷新时卸载重建整棵页面子树（包括复习弹窗）
     if (!initialLoaded.current) setLoading(true);
     setLoadInFlight(true);
+    const courseId = id || undefined;
+    // 主片失败的呈现（sf2）：主片 = 路由目标本身（列表路由是课程列表，课程
+    // 路由是当前课程详情）。主片失败且本路由目标从未成功 = 页面位上没有任何
+    // 东西可显示——列表路由会渲染成「还没有课程」（用户以为数据丢失，R-a），
+    // 课程路由会落回列表分支而 URL 仍是 /learn/:id、或拿上一课的详情顶着
+    // （R-b）——改出错误态。本路由目标已有旧值时算「有旧数据」：重取失败保留、
+    // 只 toast（R-c）；上一课的详情对本课不算旧数据。判据是「失败 ∧ 从未
+    // 成功」而不管失败以哪种形式冒出来（逐片落定 or 同步段就抛）。
+    const surfacePrimaryFailure = (reason: unknown): void => {
+      const neverLoaded =
+        courseId !== undefined
+          ? loadedDetailRef.current?.course.id !== courseId
+          : !coursesLoadedRef.current;
+      if (neverLoaded) {
+        setLoadError({ scope: courseId ?? null, message: errorMessage(t, reason) });
+        return;
+      }
+      // o1/o6：有旧数据时走非阻塞 toast（errorMessage 单源映射句），原始报文
+      // 不进人面。
+      Message.error(errorMessage(t, reason));
+    };
     try {
       const isOrphan = reviewCourseFilter.includes(ORPHAN_COURSE_FILTER);
       const courseIds = reviewCourseFilter.filter((value) => value !== ORPHAN_COURSE_FILTER);
-      const courseId = id || undefined;
       // 逐请求落定（sf2 R-b）：Promise.all 全有全无——到期队列或标签任何一片
       // 拒绝都会让整次加载作废，还分不清是课程详情失败还是次片失败。
       const [coursesOutcome, reviewsOutcome, detailOutcome, tagsOutcome] = await Promise.allSettled([
@@ -145,25 +165,16 @@ const LearningPage: React.FC = () => {
       ]);
       if (!wins()) return;
 
-      // 主片 = 路由目标本身：列表路由是课程列表，课程路由是当前课程详情。
       const primaryOutcome = courseId !== undefined ? detailOutcome : coursesOutcome;
-      const primaryFailed = primaryOutcome.status === 'rejected';
-      // 主片失败且本路由目标从未成功 = 页面位上没有任何东西可显示：列表路由
-      // 会渲染成「还没有课程」（用户以为数据丢失，sf2 R-a），课程路由会落回
-      // 列表分支而 URL 仍是 /learn/:id、或拿上一课的详情顶着（sf2 R-b）——
-      // 改出错误态。本课已有旧详情时算「有旧数据」：重取失败保留、只 toast
-      // （sf2 R-c）；上一课的详情对本课不算旧数据。
-      const primaryNeverLoaded =
-        courseId !== undefined
-          ? loadedDetailRef.current?.course.id !== courseId
-          : !coursesLoadedRef.current;
-      const shownAsError = primaryFailed && primaryNeverLoaded;
-      if (primaryFailed) {
-        if (shownAsError) {
-          setLoadError({ scope: courseId ?? null, message: errorMessage(t, primaryOutcome.reason) });
-        }
+      if (primaryOutcome.status === 'rejected') {
+        surfacePrimaryFailure(primaryOutcome.reason);
       } else {
         setLoadError(null);
+        // 次片失败不清场：保留旧值，只 toast 一条（主片排最前报的是它自己）。
+        const failedSlice = [coursesOutcome, reviewsOutcome, detailOutcome, tagsOutcome].find(
+          (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+        );
+        if (failedSlice !== undefined) Message.error(errorMessage(t, failedSlice.reason));
       }
 
       // 逐片落位：取到的片写入，失败的片保留旧值（sf2 R-c：有旧数据不清场）。
@@ -197,15 +208,10 @@ const LearningPage: React.FC = () => {
           setReviewTagFilter(nextTagFilter);
         }
       }
-      // o1/o6：没出错误态的失败走非阻塞 toast（errorMessage 单源映射句），
-      // 原始报文不进人面；主片排最前，toast 报的是它的映射句。
-      const rejected = [primaryOutcome, coursesOutcome, reviewsOutcome, detailOutcome, tagsOutcome].filter(
-        (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
-      );
-      if (rejected.length > 0 && !shownAsError) Message.error(errorMessage(t, rejected[0].reason));
     } catch (failure) {
-      // 请求已逐片落定，这里只剩落位逻辑自身的意外错误：同样不把原文上屏。
-      if (wins()) Message.error(errorMessage(t, failure));
+      // 请求还没落位就抛了（边界在同步段抛出，或落位逻辑自身的意外错误）：
+      // 同一条规则——从未成功出错误态，有旧数据只 toast；原文同样不上屏。
+      if (wins()) surfacePrimaryFailure(failure);
     } finally {
       if (wins()) {
         initialLoaded.current = true;
