@@ -649,6 +649,10 @@ pub struct SessionRecord {
     /// Card resolution staged atomically before `CardResume` commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_card_resolution: Option<PendingCardResolution>,
+    /// Multi-card staged resolutions so Router sessions can resume any card
+    /// concurrently or out of order while sibling cards remain parked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_card_resolutions: Vec<PendingCardResolution>,
     /// Question-anchored Worker conclusions retained independently of queue compaction
     /// and UI index rebuilds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -665,6 +669,99 @@ pub struct SessionRecord {
     /// Durable ledger of already-resolved disambiguation card IDs (prevents duplicate dispatch).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub consumed_card_resolutions: BTreeSet<String>,
+    /// Durable ordered ledger of user-issued task revisions (`Registered` BEFORE
+    /// cancelling old executions, closing the cancel-to-enqueue crash window).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revision_ledger: Vec<CorrectionRecord>,
+    /// Authoritative current host task version for this session (`None` on legacy
+    /// sessions before Round 2 versioning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_task_version: Option<u32>,
+    /// Durable single-predecessor dependency binding for cross-work cascades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<WorkDependencySpec>,
+}
+
+/// How a dependent Worker binds to a predecessor Worker's task version.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyMode {
+    /// Depend on the predecessor's authoritative current valid version.
+    /// When the predecessor revises before commitment, the dependent run
+    /// invalidates stale staged outputs and re-runs against the newest version.
+    #[default]
+    CurrentValid,
+    /// Depend on a caller-specified historical predecessor version `pinned_version`.
+    PinnedVersion,
+}
+
+/// Durable single-predecessor dependency specification persisted on a Worker
+/// and carried across queue receipts.
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+pub struct WorkDependencySpec {
+    pub depends_on_work_id: String,
+    #[serde(default)]
+    pub mode: DependencyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<u32>,
+}
+
+/// Lifecycle state of one durable revision entry in [`SessionRecord::revision_ledger`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CorrectionStatus {
+    #[default]
+    Registered,
+    ReceiptEnqueued,
+    Superseded,
+    Completed,
+}
+
+/// Durable record of a requested task revision persisted BEFORE cancelling prior
+/// receipts or in-flight Worker turns.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionRecord {
+    pub correction_id: String,
+    pub brief: String,
+    pub target_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub status: CorrectionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+impl SessionRecord {
+    /// Highest authoritative task version known for this session across
+    /// `active_task_version`, `work_contract.revision`, `submission_revisions`,
+    /// and `revision_ledger` (returns `0` when unversioned/empty).
+    #[must_use]
+    pub fn current_task_version(&self) -> u32 {
+        let mut ver = self.active_task_version.unwrap_or(0);
+        if let Some(wc) = &self.work_contract {
+            ver = ver.max(wc.revision);
+        }
+        if let Some(&sub_max) = self.submission_revisions.values().max() {
+            ver = ver.max(sub_max);
+        }
+        if let Some(rev_max) =
+            self.revision_ledger.iter().map(|c| c.target_version).max()
+        {
+            ver = ver.max(rev_max);
+        }
+        ver
+    }
 }
 
 /// Durable committed conclusion for one dispatched/revised Worker turn, anchored

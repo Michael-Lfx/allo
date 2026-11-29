@@ -2006,6 +2006,9 @@ mod guard_tests {
             .insert(sid.clone(), "user rejected delete".into());
         let hook = super::build_pre_tool_hook(super::PreToolHookSpec {
             claim: None,
+            submission_id: None,
+            expected_task_version: None,
+            dependency_context: None,
             session_id: sid,
             cwd: root.clone(),
             origin: flowy_agent_core::SessionOrigin::Home,

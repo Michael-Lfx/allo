@@ -132,6 +132,35 @@ impl StudioPanel {
         }
     }
 
+    /// Arms explicit composer revision targeting an owned child Worker from
+    /// a background task row without relying on free-text target guessing.
+    pub(crate) fn begin_work_revision(
+        &mut self,
+        root_session_id: &str,
+        work_id: &str,
+        title: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        if self.agent.active_session_id().as_deref() != Some(root_session_id)
+            || self.surface != StudioSurface::Chat
+        {
+            self.open_session(root_session_id, cx);
+        }
+        let cleaned = crate::ports::redact_trace_text(title.trim());
+        let label = if cleaned.is_empty() {
+            self.t("chat.bg_task_fallback")
+        } else {
+            cleaned
+        };
+        self.revision_target = Some(crate::composer::ActiveRevisionTarget {
+            root_session_id: root_session_id.to_owned(),
+            work_id: work_id.to_owned(),
+            label,
+        });
+        cx.notify();
+    }
+
     pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
         if self.submission_pending {
             return;
@@ -179,16 +208,56 @@ impl StudioPanel {
             active_role == Some(flowy_agent::SessionRole::Standard);
         let use_router_path = !is_legacy_standard;
 
-        // Only pause sending when the active conversation ITSELF has a pending
-        // card (Router's own disambiguation card or Standard's card). Child
-        // Worker approval cards never block the main Router conversation (Q4).
-        let has_own_pending_card =
-            matches!(self.status, flowy_agent::TurnStatus::WaitingForUser)
+        // Legacy Standard sessions still pause the whole conversation for a
+        // pending confirmation card; Router conversations keep cards
+        // request-scoped so independent prompts and revisions proceed freely.
+        let has_own_pending_card = is_legacy_standard
+            && (matches!(self.status, flowy_agent::TurnStatus::WaitingForUser)
                 || active_session.as_deref().is_some_and(|sid| {
                     !self.agent.session_pending_cards(sid).is_empty()
-                });
+                }));
         if has_own_pending_card {
             self.emit_notice(Some("notice.card_pending"), cx);
+            return;
+        }
+        if use_router_path && let Some(target) = self.revision_target.clone() {
+            let rev_brief = text.trim().to_owned();
+            if rev_brief.is_empty() {
+                self.emit_notice(Some("notice.prompt_empty"), cx);
+                return;
+            }
+            let req_id = format!("ui-rev-{:032x}", new_submission_id());
+            self.revision_target = None;
+            self.set_prompt_text("", cx);
+            let agent = self.agent.clone();
+            let job = cx.background_executor().spawn(async move {
+                agent.revise_work(
+                    &target.root_session_id,
+                    &target.work_id,
+                    &rev_brief,
+                    &req_id,
+                )
+            });
+            cx.spawn(async move |weak, cx| {
+                let outcome = job.await;
+                let _ = weak.update(cx, |panel, cx| {
+                    match outcome {
+                        Ok(_) => {
+                            panel.sync_receipts();
+                            panel.refresh_board_snapshot();
+                            panel.emit_notice(None, cx);
+                            cx.emit(StudioEvent::SessionsChanged);
+                        }
+                        Err(code) => {
+                            panel.emit_notice(Some(code), cx);
+                        }
+                    }
+                    panel.refresh_working(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
             return;
         }
         let running = self.status.is_busy();

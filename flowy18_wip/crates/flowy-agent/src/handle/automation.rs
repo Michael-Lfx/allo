@@ -112,6 +112,7 @@ impl Harness {
                 request_id: Some(format!("{RUN_REQUEST_PREFIX}{run_id}")),
                 call_id: None,
                 caller_submission_id: None,
+                dependency: None,
             },
         )
         .map(|result| result.work_id)

@@ -151,6 +151,30 @@ impl TurnObserver for UiObserver {
     }
 
     fn delivery_failed(&self, commit: &DeliveryCommit, error: &str) {
+        if error.starts_with("DEPENDENCY_SUPERSEDED:") {
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "dependency_commit_superseded",
+                session = %commit.session_id,
+                submission = %commit.submission_id,
+                reason = %error,
+                "blocked stale dependent commit before ArtifactStore marker; scheduling clean re-run"
+            );
+            self.state.mark_dependency_requeue(
+                &commit.session_id,
+                &commit.submission_id,
+            );
+            lock(&self.state.dependency_requeue_sessions)
+                .insert(commit.session_id.clone());
+            if let Some(session) =
+                lock(&self.state.live).get_mut(&commit.session_id)
+            {
+                session.status = TurnStatus::Stopped;
+                session.turn_started_at = None;
+            }
+            self.state.stream_changed(&commit.session_id);
+            return;
+        }
         tracing::error!(
             target: "flowy.storage",
             operation = "commit delivered artifacts",
@@ -465,6 +489,8 @@ impl TurnObserver for UiObserver {
     }
 
     fn finished(&self, session: &str, outcome: LoopOutcome) {
+        let suppressed_dep_requeue = outcome == LoopOutcome::Failed
+            && lock(&self.state.dependency_requeue_sessions).remove(session);
         let next_status = {
             let mut live = lock(&self.state.live);
             live.get_mut(session).map(|live| {
@@ -475,7 +501,9 @@ impl TurnObserver for UiObserver {
                 let prev_status = live.active_turn_prev_status.take();
                 let suppress_internal_error =
                     was_internal && outcome == LoopOutcome::Failed;
-                let next_status = if suppress_internal_error {
+                let next_status = if suppressed_dep_requeue {
+                    TurnStatus::Stopped
+                } else if suppress_internal_error {
                     tracing::warn!(
                         target: "flowy.prompt",
                         stage = "UiObserver::finished",
@@ -507,7 +535,9 @@ impl TurnObserver for UiObserver {
                         },
                     }
                 };
-                if outcome != LoopOutcome::Completed && !suppress_internal_error
+                if outcome != LoopOutcome::Completed
+                    && !suppress_internal_error
+                    && !suppressed_dep_requeue
                 {
                     live.projection.lines.push(ChatLine::Status {
                         text: next_status.key().into(),

@@ -32,6 +32,8 @@ pub use local_path::{
     display_path, display_path_str, is_link_or_unsafe_reparse,
     open_safe_local_regular_file, resolve_safe_local_file,
 };
+#[cfg(test)]
+pub(crate) use router_projection::project_router_children;
 pub use trace::{
     RedactedTraceEntry, TraceLevel, collect_session_traces,
     format_traces_jsonl, redact_trace_text,

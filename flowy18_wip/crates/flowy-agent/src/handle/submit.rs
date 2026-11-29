@@ -262,12 +262,21 @@ impl Harness {
             state.report_storage_error();
         }
         let core_session = engine.session(&id).ok_or("notice.agent_failed")?;
+        if let Some(expected_ver) =
+            pending_claim.as_ref().and_then(|c| c.expected_task_version)
+        {
+            let cur_ver = core_session.current_task_version();
+            if cur_ver > 0 && expected_ver < cur_ver {
+                return Err(RECEIPT_SUPERSEDED_ERR);
+            }
+        }
         let is_resumed = resumed.is_some();
         let is_card_resume = resumed.as_ref().is_some_and(|item| {
             matches!(item.prompt_source, MessageSource::CardResume)
                 || item.contract.is_some()
         });
         if !is_card_resume
+            && core_session.role != SessionRole::Router
             && (!core_session.pending_cards.is_empty()
                 || core_session.status == TurnState::WaitingForUser
                 || lock(&state.live).get(&id).is_some_and(|session| {
@@ -328,7 +337,6 @@ impl Harness {
                     {
                         let mut live = lock(&state.live);
                         if let Some(session) = live.get_mut(&id) {
-                            session.projection.push_user(text);
                             session.updated_at = now_ms();
                         }
                     }
@@ -478,6 +486,23 @@ impl Harness {
                     .retain(|(sid, _), _| sid != &id);
             }
         }
+        let mut effective_dep_ctx = pending_claim
+            .as_ref()
+            .and_then(|claim| claim.dependency_context.clone());
+        if effective_dep_ctx.is_none()
+            && core_session.role == SessionRole::Worker
+            && let Some(dep) = core_session.dependency.as_ref()
+        {
+            let dep_queue = AcceptanceQueue::new(state.root.clone());
+            let dep_store = self.state.artifact_store.get();
+            if let super::work::PredecessorReadiness::Ready(ctx) =
+                super::work::evaluate_predecessor(
+                    &engine, state, &dep_queue, dep_store, dep, None,
+                )
+            {
+                effective_dep_ctx = Some(ctx);
+            }
+        }
         let mut run_config = engine_config(&config, &cwd, &state.root);
         let mut staged_intents_for_turn: Option<
             crate::publish_tool::StagedIntentLog,
@@ -594,15 +619,22 @@ impl Harness {
                 let delivery = crate::delivery::DeliveryStore::new(
                     state.root.join("delivery"),
                 );
+                let pinned_task_version = pending_claim
+                    .as_ref()
+                    .and_then(|claim| claim.expected_task_version);
                 if core_session.work_contract.is_some() || !contract.is_empty()
                 {
-                    run_config.work_contract =
-                        Some(contract.to_work_contract());
+                    let mut wc = contract.to_work_contract();
+                    if let Some(pinned) = pinned_task_version {
+                        wc.revision = pinned.max(1);
+                    }
+                    run_config.work_contract = Some(wc);
                 }
                 let expected_revision = run_config
                     .work_contract
                     .as_ref()
-                    .map(|wc| wc.revision.max(1));
+                    .map(|wc| wc.revision.max(1))
+                    .or_else(|| pinned_task_version.map(|v| v.max(1)));
                 let semantic_brief = compose_semantic_brief(
                     &core_session.messages,
                     if skip_contract_evolve { "" } else { text },
@@ -649,7 +681,22 @@ impl Harness {
                         Some(staged_log),
                     ),
                 );
-                run_config.delivery_committer = Some(Arc::new(store));
+                let committer: Arc<dyn flowy_agent_core::DeliveryCommitter> =
+                    if effective_dep_ctx.is_some() {
+                        Arc::new(
+                            super::work::DependencyValidatingCommitter::new(
+                                store,
+                                Arc::clone(&engine),
+                                Arc::clone(state),
+                                id.clone(),
+                                submission_id.clone(),
+                                effective_dep_ctx.clone(),
+                            ),
+                        )
+                    } else {
+                        Arc::new(store)
+                    };
+                run_config.delivery_committer = Some(committer);
                 let empty_hint = if !core_session.messages.is_empty()
                     || workspace_has_user_files(&cwd, &submission_id)
                 {
@@ -747,12 +794,31 @@ impl Harness {
                     target_lock.rel_path,
                 );
             }
+            let pinned_task_version = pending_claim
+                .as_ref()
+                .and_then(|claim| claim.expected_task_version)
+                .or_else(|| {
+                    run_config
+                        .work_contract
+                        .as_ref()
+                        .filter(|wc| wc.revision > 0)
+                        .map(|wc| {
+                            wc.revision.max(
+                                core_session.active_task_version.unwrap_or(0),
+                            )
+                        })
+                })
+                .or(core_session.active_task_version);
             run_config.pre_tool_hook =
                 Some(build_pre_tool_hook(PreToolHookSpec {
                     session_id: id.clone(),
+                    submission_id: submission
+                        .map(|s| format!("submission-{s:032x}")),
                     claim: pending_claim.as_ref().map(|claim| {
                         (claim.receipt_id.clone(), claim.attempt_id.clone())
                     }),
+                    expected_task_version: pinned_task_version,
+                    dependency_context: effective_dep_ctx.clone(),
                     cwd: cwd.clone(),
                     origin: core_session.origin.clone(),
                     state: Arc::clone(state),
@@ -762,6 +828,11 @@ impl Harness {
                     process_nonce: self.process_nonce.clone(),
                     force_reconfirm_tools,
                 }));
+        }
+        if core_session.role == SessionRole::Worker
+            && let Some(dep_ctx) = effective_dep_ctx.as_ref()
+        {
+            run_config.system.push_str(&dep_ctx.prompt_block());
         }
         if core_session.scoped_target_lock.is_none()
             && let Some((service, conversation)) =
@@ -795,10 +866,16 @@ impl Harness {
             base_url = %config.base_url,
             "→ Engine::start_with_config"
         );
+        let pinned_fallback_rev = pending_claim
+            .as_ref()
+            .and_then(|claim| claim.expected_task_version);
         let worker_fallback_revision = (core_session.role
             == SessionRole::Worker
             && run_config.work_contract.is_none())
         .then(|| {
+            if let Some(pinned) = pinned_fallback_rev {
+                return pinned.max(1);
+            }
             let base_max = core_session
                 .submission_revisions
                 .values()
@@ -814,6 +891,12 @@ impl Harness {
                 base_max + 1
             }
         });
+        let evolved_worker_ver = run_config
+            .work_contract
+            .as_ref()
+            .filter(|_| core_session.role == SessionRole::Worker)
+            .map(|wc| wc.revision)
+            .or(worker_fallback_revision);
         let turn = engine
             .start_with_config(
                 id.clone(),
@@ -841,6 +924,12 @@ impl Harness {
         {
             let sub_id = format!("submission-{sub_val:032x}");
             let _ = engine.record_submission_revision(&id, &sub_id, rev);
+        }
+        if let Some(ver) = evolved_worker_ver.filter(|&v| v > 0) {
+            lock(&state.worker_task_versions)
+                .entry(id.clone())
+                .and_modify(|cur| *cur = (*cur).max(ver))
+                .or_insert(ver);
         }
         let (fallback_title, title_signal) = {
             let mut live = lock(&state.live);
@@ -942,6 +1031,7 @@ impl Harness {
         let origin_message_id_for_post =
             turn_attribution.origin_message_id.clone();
         let session_root_id = core_session.root_session_id;
+        let dep_ctx_for_post = effective_dep_ctx;
         self.runtime.spawn(async move {
             let outcome = turn.await;
             if let Some(signal) = turn_done_signal {
@@ -980,7 +1070,61 @@ impl Harness {
                     );
                 }
             }
-            if matches!(outcome, Ok(LoopOutcome::Completed)) {
+            let expected_sub =
+                completed_submission.map(|s| format!("submission-{s:032x}"));
+            let marked_dep_requeue = expected_sub
+                .as_deref()
+                .is_some_and(|sub| state.take_dependency_requeue(&id, sub));
+            let moved_dep_mid_turn = !matches!(outcome, Ok(LoopOutcome::Aborted))
+                && session_role == SessionRole::Worker
+                && dep_ctx_for_post.as_ref().is_some_and(|dep_ctx| {
+                    dep_ctx.spec.mode
+                        == flowy_agent_core::DependencyMode::CurrentValid
+                        && !matches!(
+                            super::work::evaluate_predecessor(
+                                &engine,
+                                &state,
+                                &AcceptanceQueue::new(state.root.clone()),
+                                state.artifact_store.get(),
+                                &dep_ctx.spec,
+                                Some(dep_ctx.bound_version),
+                            ),
+                            super::work::PredecessorReadiness::Ready(_)
+                        )
+                });
+            let dep_superseded = marked_dep_requeue || moved_dep_mid_turn;
+            if dep_superseded {
+                if let Some(sub) = expected_sub.as_deref() {
+                    let _ = engine.discard_uncommitted_delivery_commit(&id, sub);
+                }
+                if let Some(staged_log) = staged_intents_for_turn {
+                    let pending = std::mem::take(
+                        &mut *staged_log.lock().unwrap_or_else(
+                            std::sync::PoisonError::into_inner,
+                        ),
+                    );
+                    if !pending.is_empty() {
+                        let gate = crate::delivery::DeliveryStore::new(
+                            state.root.join("delivery"),
+                        );
+                        let now = now_ms();
+                        for (delivery_id, artifact_path, sha256) in pending {
+                            let _ = gate.abort_intent(
+                                &delivery_id,
+                                &artifact_path,
+                                &sha256,
+                                "dependency_superseded",
+                                now,
+                            );
+                        }
+                    }
+                }
+                if let Some(live) = lock(&state.live).get_mut(&id) {
+                    live.status = TurnStatus::Stopped;
+                    live.turn_started_at = None;
+                }
+                state.push_update(AgentUpdate::Session { id: id.clone() });
+            } else if matches!(outcome, Ok(LoopOutcome::Completed)) {
                 capture_turn_artifacts(
                     &engine,
                     &state,
@@ -1015,10 +1159,12 @@ impl Harness {
                         }
                     }
                 }
-            } else if matches!(
-                outcome,
-                Ok(LoopOutcome::Aborted | LoopOutcome::WaitingForUser)
-            ) && let Some(staged_log) = staged_intents_for_turn
+            } else if !dep_superseded
+                && matches!(
+                    outcome,
+                    Ok(LoopOutcome::Aborted | LoopOutcome::WaitingForUser)
+                )
+                && let Some(staged_log) = staged_intents_for_turn
             {
                 let pending = std::mem::take(
                     &mut *staged_log
@@ -1026,8 +1172,6 @@ impl Harness {
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
                 if !pending.is_empty() {
-                    let expected_sub = completed_submission
-                        .map(|s| format!("submission-{s:032x}"));
                     let live_delivery_failed =
                         lock(&state.live).get(&id).is_some_and(|session| {
                             matches!(session.status, TurnStatus::DeliveryFailed)
@@ -1070,9 +1214,8 @@ impl Harness {
             if let Some(lease) = workspace_lease.as_mut() {
                 lease.release();
             }
-            let expected_sub =
-                completed_submission.map(|s| format!("submission-{s:032x}"));
-            let saved_result = if session_role == SessionRole::Worker
+            let saved_result = if !dep_superseded
+                && session_role == SessionRole::Worker
                 && matches!(outcome, Ok(LoopOutcome::Completed))
                 && let Some(root_id) = session_root_id.as_deref()
                 && root_id != id
@@ -1149,14 +1292,18 @@ impl Harness {
                                     .any(|commit| commit.submission_id == sub)
                             })
                         });
-                    let completed =
-                        matches!(outcome, Ok(LoopOutcome::Completed))
+                    let completed = !dep_superseded
+                        && (matches!(outcome, Ok(LoopOutcome::Completed))
                             || live_delivery_failed
                             || (matches!(outcome, Err(RunError::Storage(_)))
-                                && has_durable_commit);
-                    let error_hint = match &outcome {
-                        Err(err) => Some(format!("{err}")),
-                        _ => None,
+                                && has_durable_commit));
+                    let error_hint = if dep_superseded {
+                        Some("DEPENDENCY_SUPERSEDED".to_owned())
+                    } else {
+                        match &outcome {
+                            Err(err) => Some(format!("{err}")),
+                            _ => None,
+                        }
                     };
                     let h = Arc::clone(&harness);
                     let claim_sid = id.clone();
@@ -1174,7 +1321,8 @@ impl Harness {
                 harness.kick_autonomous_drain();
                 drop(harness);
             }
-            if session_role == SessionRole::Worker
+            if !dep_superseded
+                && session_role == SessionRole::Worker
                 && let Some(root_id) = session_root_id
                 && root_id != id
             {
@@ -1263,6 +1411,22 @@ impl Harness {
                             &state, &id,
                         ),
                     }
+                }
+                if !matches!(outcome, Ok(LoopOutcome::WaitingForUser))
+                    && engine
+                        .with_session(&id, |rec| {
+                            !rec.pending_cards.is_empty()
+                                && rec.status == TurnState::WaitingForUser
+                        })
+                        .unwrap_or(false)
+                {
+                    if let Some(live) = lock(&state.live).get_mut(&id)
+                        && !live.status.is_busy()
+                    {
+                        live.status = TurnStatus::WaitingForUser;
+                    }
+                    state.push_update(AgentUpdate::Session { id: id.clone() });
+                    state.push_update(AgentUpdate::Sessions);
                 }
                 if let Some(harness) = harness {
                     work_events::schedule_router_inbox_flush(&harness, &id);

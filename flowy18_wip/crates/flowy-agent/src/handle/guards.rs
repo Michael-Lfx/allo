@@ -175,7 +175,10 @@ fn record_dispatched_mutating_effect(
 /// Parameters bundled for [`build_pre_tool_hook`] to keep hook wiring explicit.
 pub(super) struct PreToolHookSpec {
     pub(super) session_id: String,
+    pub(super) submission_id: Option<String>,
     pub(super) claim: Option<(String, String)>,
+    pub(super) expected_task_version: Option<u32>,
+    pub(super) dependency_context: Option<super::work::DependencyContext>,
     pub(super) cwd: PathBuf,
     pub(super) origin: SessionOrigin,
     pub(super) state: Arc<super::UiState>,
@@ -430,7 +433,10 @@ pub(super) fn build_pre_tool_hook(
 ) -> flowy_agent_core::PreToolHook {
     let PreToolHookSpec {
         session_id,
+        submission_id,
         claim,
+        expected_task_version,
+        dependency_context,
         cwd,
         origin,
         state,
@@ -444,6 +450,39 @@ pub(super) fn build_pre_tool_hook(
     Arc::new(move |call_id: &str, tool_name: &str, args| {
         let is_read_only = READ_ONLY_TOOLS.contains(&tool_name)
             || registry.is_read_only(tool_name);
+        if !is_read_only
+            && !flowy_agent_core::is_host_orchestration_tool(tool_name)
+            && let Some(expected_ver) = expected_task_version
+            && let Some(cur_ver) =
+                lock(&state.worker_task_versions).get(&session_id).copied()
+            && cur_ver > expected_ver
+        {
+            return flowy_agent_core::PreToolDecision::Deny {
+                reason: format!(
+                    "STALE_REVISION: task has moved to v{cur_ver} (execution bound to v{expected_ver}); stop without further writes"
+                ),
+            };
+        }
+        if !is_read_only
+            && !flowy_agent_core::is_host_orchestration_tool(tool_name)
+            && let Some(dep_ctx) = dependency_context.as_ref()
+            && dep_ctx.spec.mode
+                == flowy_agent_core::DependencyMode::CurrentValid
+            && let Some(cur_pred_ver) = lock(&state.worker_task_versions)
+                .get(&dep_ctx.spec.depends_on_work_id)
+                .copied()
+            && cur_pred_ver > dep_ctx.bound_version
+        {
+            if let Some(sub) = submission_id.as_deref() {
+                state.mark_dependency_requeue(&session_id, sub);
+            }
+            return flowy_agent_core::PreToolDecision::Deny {
+                reason: format!(
+                    "DEPENDENCY_SUPERSEDED: predecessor {} moved from v{} to v{cur_pred_ver}; re-queueing against latest valid output",
+                    dep_ctx.spec.depends_on_work_id, dep_ctx.bound_version
+                ),
+            };
+        }
         let allow = |decision| {
             if decision == flowy_agent_core::PreToolDecision::Allow
                 && !is_read_only

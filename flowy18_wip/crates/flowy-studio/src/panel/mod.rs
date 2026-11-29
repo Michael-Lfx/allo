@@ -325,6 +325,8 @@ pub struct StudioPanel {
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
     pub(crate) active_quote: Option<crate::composer::ActiveQuote>,
+    /// Explicit task-card revision target pinning the next prompt cleanly.
+    pub(crate) revision_target: Option<crate::composer::ActiveRevisionTarget>,
     /// Session id that `active_quote` currently belongs to (`None` for Home draft).
     quote_session: Option<String>,
     /// Per-session quoted reply drafts so switching tasks keeps quotes isolated.
@@ -570,6 +572,10 @@ impl StudioPanel {
                         panel.active_quote = None;
                         cx.notify();
                     }
+                    ComposerEvent::ClearRevisionTarget => {
+                        panel.revision_target = None;
+                        cx.notify();
+                    }
                     ComposerEvent::CloudNotReady => {
                         panel.open_popover(ActivePopover::ModelMenu);
                         panel.emit_notice(
@@ -703,6 +709,7 @@ impl StudioPanel {
             dock_visible: true,
             drafts: std::collections::HashMap::new(),
             active_quote: None,
+            revision_target: None,
             quote_session: None,
             draft_quotes: std::collections::HashMap::new(),
             _quote_sub: quote_sub,
@@ -1198,6 +1205,7 @@ impl Render for StudioPanel {
             workspace_bound,
             skill_label,
             active_quote: self.active_quote.clone(),
+            revision_target: self.revision_target.clone(),
             add_menu_open: self.is_add_menu_open(),
         };
         self.composer.update(cx, |composer, cx| {

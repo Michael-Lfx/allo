@@ -354,6 +354,8 @@ struct AcceptedClaim {
     session_id: String,
     submission_id: String,
     attempts: u32,
+    expected_task_version: Option<u32>,
+    dependency_context: Option<work::DependencyContext>,
     attribution: SubmissionAttribution,
     heartbeat_cancel: CancelToken,
 }
@@ -400,6 +402,16 @@ struct UiState {
     /// Epoch ms deadline of the currently scheduled drain backoff sleep (`0` = none).
     drain_sleep_until_ms: AtomicU64,
     drain_cancel: CancelToken,
+    /// Latest registered task version per Worker (`work_id` -> `version`)
+    /// consulted by `PreToolHook` before mutating tools run. Strict leaf lock.
+    worker_task_versions: Mutex<HashMap<String, u32>>,
+    /// Worker `(session_id, submission_id)` runs invalidated by predecessor
+    /// revision before commit; consumed post-turn to re-queue cleanly without
+    /// surfacing `DeliveryFailed` or emitting stale Worker events.
+    dependency_requeues: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Sessions currently unwinding from `DEPENDENCY_SUPERSEDED` at commit
+    /// time so `observer::finished` suppresses error banners before post-turn cleanup.
+    dependency_requeue_sessions: Mutex<std::collections::HashSet<String>>,
     #[cfg(test)]
     before_accepted_bind_hook: Mutex<Option<AcceptedSubmitHook>>,
     #[cfg(test)]
@@ -409,6 +421,8 @@ struct UiState {
     #[cfg(test)]
     after_worker_strict_enqueue_before_ledger_hook:
         Mutex<Option<WorkerFaultHook>>,
+    #[cfg(test)]
+    before_revise_enqueue_hook: Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
     before_card_resume_submit_hook: Mutex<Option<WorkerFaultHook>>,
     #[cfg(test)]
@@ -472,6 +486,11 @@ impl UiState {
             drain_wakeup_scheduled: AtomicBool::new(false),
             drain_sleep_until_ms: AtomicU64::new(0),
             drain_cancel: CancelToken::new(),
+            worker_task_versions: Mutex::new(HashMap::new()),
+            dependency_requeues: Mutex::new(std::collections::HashSet::new()),
+            dependency_requeue_sessions: Mutex::new(
+                std::collections::HashSet::new(),
+            ),
             #[cfg(test)]
             before_accepted_bind_hook: Mutex::new(None),
             #[cfg(test)]
@@ -480,6 +499,8 @@ impl UiState {
             before_worker_strict_enqueue_hook: Mutex::new(None),
             #[cfg(test)]
             after_worker_strict_enqueue_before_ledger_hook: Mutex::new(None),
+            #[cfg(test)]
+            before_revise_enqueue_hook: Mutex::new(None),
             #[cfg(test)]
             before_card_resume_submit_hook: Mutex::new(None),
             #[cfg(test)]
@@ -502,6 +523,24 @@ impl UiState {
             dispatch: Mutex::new(()),
             index_write: Mutex::new(()),
         }
+    }
+
+    pub(super) fn mark_dependency_requeue(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) {
+        lock(&self.dependency_requeues)
+            .insert((session_id.to_owned(), submission_id.to_owned()));
+    }
+
+    pub(super) fn take_dependency_requeue(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) -> bool {
+        lock(&self.dependency_requeues)
+            .remove(&(session_id.to_owned(), submission_id.to_owned()))
     }
 
     fn push_update(&self, update: AgentUpdate) {
@@ -989,6 +1028,7 @@ impl AgentHandle {
         };
         if role == SessionRole::Router {
             self.append_projected_question_results(session_id, &mut rows);
+            self.append_pending_router_followups(session_id, &mut rows);
         }
         rows
     }
@@ -1266,6 +1306,14 @@ impl AgentHandle {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_before_revise_enqueue_hook(
+        &self,
+        hook: Option<WorkerFaultHook>,
+    ) {
+        *lock(&self.inner.state.before_revise_enqueue_hook) = hook;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_before_card_resume_submit_hook(
         &self,
         hook: Option<WorkerFaultHook>,
@@ -1357,8 +1405,28 @@ impl AgentHandle {
             return ChatHistory::default();
         };
         if role == SessionRole::Router {
+            let stream_snapshot =
+                streaming.and_then(|idx| rows.get(idx).cloned());
             self.append_projected_question_results(&active_id, &mut rows);
             self.append_projected_child_cards(&active_id, &mut rows);
+            let shifted_streaming = match (streaming, stream_snapshot.as_ref())
+            {
+                (Some(idx), Some(target)) => {
+                    let floor = idx.min(rows.len());
+                    rows[floor..]
+                        .iter()
+                        .rposition(|line| line == target)
+                        .map(|rel| floor + rel)
+                        .or(Some(idx))
+                }
+                _ => streaming,
+            };
+            self.append_pending_router_followups(&active_id, &mut rows);
+            return ChatHistory {
+                rows,
+                streaming: shifted_streaming,
+                status,
+            };
         }
         ChatHistory {
             rows,
@@ -1629,6 +1697,72 @@ impl AgentHandle {
         }
         drop(live);
         splice_turn_inserts(rows, &user_positions, turn_inserts, tail_inserts);
+    }
+
+    /// Project queued FIFO Router follow-up user messages strictly at the end
+    /// of the timeline without prematurely closing or interleaving an active
+    /// streaming turn in `live.projection`.
+    fn append_pending_router_followups(
+        &self,
+        router_id: &str,
+        rows: &mut Vec<ChatLine>,
+    ) {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return;
+        };
+        let Some(router_rec) = engine.session(router_id) else {
+            return;
+        };
+        if router_rec.pending_router_followups.is_empty() {
+            return;
+        }
+        let mut committed_counts: HashMap<String, usize> = HashMap::new();
+        for msg in &router_rec.messages {
+            if work_events::is_visible_user_prompt(msg) {
+                let fallback = msg.text();
+                let label = msg
+                    .display_text
+                    .as_deref()
+                    .unwrap_or(fallback.as_str())
+                    .trim();
+                if !label.is_empty() {
+                    *committed_counts.entry(label.to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut projected_counts: HashMap<String, usize> = HashMap::new();
+        for line in rows.iter() {
+            if let ChatLine::User { text } = line {
+                *projected_counts.entry(text.trim().to_owned()).or_insert(0) +=
+                    1;
+            }
+        }
+        let mut extra_projected: HashMap<String, usize> = HashMap::new();
+        for (text, proj) in projected_counts {
+            let committed = committed_counts.get(&text).copied().unwrap_or(0);
+            if proj > committed {
+                extra_projected.insert(text, proj - committed);
+            }
+        }
+        for item in &router_rec.pending_router_followups {
+            let already_committed = router_rec
+                .messages
+                .iter()
+                .any(|m| m.role == Role::User && m.id == item.submission_id);
+            if already_committed {
+                continue;
+            }
+            let key = item.text.trim();
+            if let Some(rem) = extra_projected.get_mut(key)
+                && *rem > 0
+            {
+                *rem -= 1;
+                continue;
+            }
+            rows.push(ChatLine::User {
+                text: item.text.clone(),
+            });
+        }
     }
 
     pub fn turn_status(&self) -> TurnStatus {
@@ -2080,6 +2214,16 @@ impl Harness {
                 })
                 .unwrap_or(false)
         })
+    }
+
+    /// Legacy Standard and Worker sessions pause the entire session while
+    /// waiting on a card; Router sessions scope pending cards per request so
+    /// independent prompts and announcements continue uninterrupted.
+    pub(super) fn is_blocking_waiting_for_user(&self, id: &str) -> bool {
+        if self.session_role(id) == SessionRole::Router {
+            return false;
+        }
+        self.is_session_waiting_for_user(id)
     }
 
     /// Count of distinct non-Router work sessions currently executing or holding

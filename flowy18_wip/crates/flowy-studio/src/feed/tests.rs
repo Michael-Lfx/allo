@@ -1899,3 +1899,271 @@ fn batch1_public_progress_error_and_user_code_sanitization_zh_and_en() {
         );
     }
 }
+
+#[gpui::test]
+fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
+    cx: &mut TestAppContext,
+) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let gate_pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let reached_a = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let gp = Arc::clone(&gate_pair);
+    let wg = Arc::clone(&worker_gate);
+    let ra = Arc::clone(&reached_a);
+    let st = Arc::clone(&stopped);
+    let srv = std::thread::spawn(move || {
+        while !st.load(Ordering::SeqCst) {
+            let Ok((mut sock, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            let _ = sock.set_nonblocking(false);
+            let gp = Arc::clone(&gp);
+            let wg = Arc::clone(&wg);
+            let ra = Arc::clone(&ra);
+            std::thread::spawn(move || {
+                let _ = sock
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = Vec::new();
+                let mut tmp = [0_u8; 4096];
+                let hdr_end = loop {
+                    if let Some(p) =
+                        buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        break p + 4;
+                    }
+                    let Ok(n) = sock.read(&mut tmp) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                };
+                let hdrs = String::from_utf8_lossy(&buf[..hdr_end]);
+                let clen = hdrs
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < hdr_end + clen {
+                    let Ok(n) = sock.read(&mut tmp) else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let Ok(req): Result<serde_json::Value, _> =
+                    serde_json::from_slice(&buf[hdr_end..hdr_end + clen])
+                else {
+                    return;
+                };
+                let tools: Vec<&str> =
+                    req["tools"].as_array().map_or_default(|a| {
+                        a.iter()
+                            .filter_map(|t| t["function"]["name"].as_str())
+                            .collect()
+                    });
+                let is_router = tools.contains(&"query_work_status");
+                let msgs =
+                    req["messages"].as_array().cloned().unwrap_or_default();
+                let last_user = msgs
+                    .iter()
+                    .rev()
+                    .find_map(|m| {
+                        (m["role"].as_str() == Some("user"))
+                            .then(|| m["content"].as_str())
+                            .flatten()
+                    })
+                    .unwrap_or("");
+                let has_tool_res = msgs
+                    .last()
+                    .is_some_and(|m| m["role"].as_str() == Some("tool"));
+
+                let send_text = |s: &mut std::net::TcpStream, txt: &str| {
+                    let c = serde_json::json!({"id":"1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":txt},"finish_reason":null}]});
+                    let f = serde_json::json!({"id":"2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {c}\n\ndata: {f}\n\ndata: [DONE]\n\n"
+                    );
+                    let _ = s.flush();
+                };
+
+                if tools.is_empty() {
+                    send_text(&mut sock, "title");
+                    return;
+                }
+                if is_router {
+                    if last_user == "请派发后台任务 A" && !has_tool_res {
+                        ra.store(true, Ordering::SeqCst);
+                        let pre = serde_json::json!({"id":"a1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"正在安排 A：已收到您的请求，正在准备上下文并在后台派发执行任务。"},"finish_reason":null}]});
+                        let _ = write!(
+                            sock,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {pre}\n\n"
+                        );
+                        let _ = sock.flush();
+                        let (lk, cv) = &*gp;
+                        let mut ok = lk.lock().unwrap();
+                        while !*ok {
+                            ok = cv.wait(ok).unwrap();
+                        }
+                        drop(ok);
+                        let ack = serde_json::json!({"id":"a2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"已安排后台执行该命令。"},"finish_reason":null}]});
+                        let tc = serde_json::json!({"id":"a3","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c-feed-a","type":"function","function":{"name":"dispatch_work","arguments":"{\"brief\":\"worker-feed-a\",\"mode\":\"read_only\",\"request_id\":\"req-feed-a\"}"}}]},"finish_reason":null}]});
+                        let fin = serde_json::json!({"id":"a4","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+                        let _ = write!(
+                            sock,
+                            "data: {ack}\n\ndata: {tc}\n\ndata: {fin}\n\ndata: [DONE]\n\n"
+                        );
+                        let _ = sock.flush();
+                        return;
+                    }
+                    if last_user == "不要等待前面任务，直接回复：INPUT_B_OK"
+                        && !has_tool_res
+                    {
+                        send_text(&mut sock, "INPUT_B_OK");
+                        return;
+                    }
+                    if has_tool_res {
+                        send_text(&mut sock, "已安排后台执行该命令。");
+                        return;
+                    }
+                    if last_user.contains("[WorkEventBatch]") {
+                        send_text(&mut sock, "INPUT_A_OK");
+                        return;
+                    }
+                    send_text(&mut sock, "ok");
+                    return;
+                }
+                if last_user.contains("worker-feed-a") {
+                    let (lk, cv) = &*wg;
+                    let mut ok = lk.lock().unwrap();
+                    while !*ok {
+                        ok = cv.wait(ok).unwrap();
+                    }
+                    drop(ok);
+                    send_text(&mut sock, "INPUT_A_OK");
+                    return;
+                }
+                send_text(&mut sock, "worker-ok");
+            });
+        }
+    });
+
+    let root = std::env::temp_dir()
+        .join(format!("flowy-feed-f0-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = flowy_agent::LlmConfig {
+        api_key: Some("tok".into()),
+        provider: "openai".into(),
+        model: "m".into(),
+        base_url: format!("http://{addr}/v1"),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let handle = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    handle.set_autonomous_drain(true);
+    let rid = handle.create_router_session().unwrap();
+
+    handle
+        .submit_router_message(&rid, 50601, "请派发后台任务 A")
+        .unwrap();
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while (!reached_a.load(Ordering::SeqCst)
+        || !handle.chat_history().rows.iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("正在安排 A"))
+        }))
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    handle
+        .submit_router_message(
+            &rid,
+            50602,
+            "不要等待前面任务，直接回复：INPUT_B_OK",
+        )
+        .unwrap();
+
+    // Release Turn A so ack + dispatch_work settle, then Turn B answers.
+    {
+        let (lk, cv) = &*gate_pair;
+        *lk.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let deadline2 =
+        std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while (!handle.session_lines(&rid).iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("INPUT_B_OK"))
+    }) || handle.session_status(&rid).is_busy())
+        && std::time::Instant::now() < deadline2
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some(rid.clone()), cx)
+    });
+    let h1 = handle.chat_history();
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some(rid.clone()), h1.clone(), cx);
+    });
+    cx.read_entity(&feed, |feed, _| {
+        let pos_a = feed
+            .history
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "请派发后台任务 A"))
+            .expect("Q_A in feed");
+        let pos_b = feed
+            .history
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "不要等待前面任务，直接回复：INPUT_B_OK"))
+            .expect("Q_B in feed");
+        let pos_step = feed
+            .history
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::ToolCall { name, .. } if name == "dispatch_work"))
+            .expect("A's dispatch_work step in feed");
+        assert!(
+            pos_a < pos_step && pos_step < pos_b,
+            "UI ChatFeed must anchor A's steps under Q_A before Q_B: {:?}",
+            feed.history.rows
+        );
+        assert!(
+            !feed.projection.fold_meta.is_empty(),
+            "A's dispatch step must render inside collapsed fold from first frame"
+        );
+        assert!(feed.expanded_rows.is_empty());
+    });
+
+    {
+        let (lk, cv) = &*worker_gate;
+        *lk.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    stopped.store(true, Ordering::SeqCst);
+    let _ = srv.join();
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}

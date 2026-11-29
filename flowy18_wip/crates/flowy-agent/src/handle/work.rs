@@ -1,11 +1,13 @@
 //! Work-level status reconciliation, UI-decoupled cancellation, card actions, and graceful shutdown.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use flowy_agent_core::{
+    CorrectionStatus, DeliveryCommit, DeliveryCommitter, DependencyMode,
     DispatchOrigin, DispatchRecord, SessionRole, SubmissionAttribution,
     ToolProviderContext, ToolRegistry, TrackedObjectKind, WorkContract,
+    WorkDependencySpec,
 };
 
 use super::guards::{
@@ -22,7 +24,7 @@ use super::{
     CardActionOutcome, CardSelection, ChatLine, Engine, Harness, MessageSource,
     Ordering, PendingCard, ProviderApprovalBinding, ReceiptState,
     ResumedSubmission, Role, ScopedFileEditLock, SessionRecord,
-    SubmissionOutcome, TaskTarget, TurnState, TurnStatus, WorkStatus,
+    SubmissionOutcome, TaskTarget, TurnState, TurnStatus, UiState, WorkStatus,
     WorkspaceTargetCandidate, clear_live_heartbeat, lock, log_storage_io_error,
     now_ms, persist_index,
 };
@@ -1020,13 +1022,13 @@ impl AgentHandle {
         if self.is_initializing() {
             return Err("library.loading");
         }
-        if self.inner.is_session_busy_or_active(session_id) {
-            return Err("notice.agent_busy");
-        }
         let engine = lock(&self.inner.engine)
             .clone()
             .ok_or("notice.agent_failed")?;
         let record = engine.session(session_id).ok_or("notice.agent_failed")?;
+        if record.consumed_card_resolutions.contains(card_id) {
+            return Err("notice.card_not_found");
+        }
         let Some(card) = record
             .pending_cards
             .iter()
@@ -1035,6 +1037,11 @@ impl AgentHandle {
         else {
             return Err("notice.card_not_found");
         };
+        if record.role != SessionRole::Router
+            && self.inner.is_session_busy_or_active(session_id)
+        {
+            return Err("notice.agent_busy");
+        }
         let card_origin = engine.card_origin_message_id(session_id, card_id);
         let resume_identity = Some(format!("resume:{card_id}"));
         match (card, selection) {
@@ -1414,7 +1421,10 @@ impl Harness {
         let staged_sessions: Vec<String> = engine
             .sessions()
             .into_iter()
-            .filter(|rec| rec.pending_card_resolution.is_some())
+            .filter(|rec| {
+                rec.pending_card_resolution.is_some()
+                    || !rec.pending_card_resolutions.is_empty()
+            })
             .map(|rec| rec.id)
             .collect();
         for session_id in staged_sessions {
@@ -1426,6 +1436,20 @@ impl Harness {
                 harness.resume_staged_card_resolution(&session_id);
             });
         }
+    }
+
+    pub(super) fn schedule_staged_card_resolution_for(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) {
+        let weak = Arc::downgrade(self);
+        let sid = session_id.to_owned();
+        self.runtime.spawn(async move {
+            let Some(harness) = weak.upgrade() else {
+                return;
+            };
+            harness.resume_staged_card_resolution(&sid);
+        });
     }
 
     fn resume_staged_card_resolution(self: &Arc<Self>, session_id: &str) {
@@ -1443,7 +1467,12 @@ impl Harness {
         let Some(record) = engine.session(session_id) else {
             return;
         };
-        let Some(staged) = record.pending_card_resolution.clone() else {
+        let Some(staged) = record
+            .pending_card_resolutions
+            .first()
+            .cloned()
+            .or_else(|| record.pending_card_resolution.clone())
+        else {
             return;
         };
         let restore_fallback = |harness: &Self, eng: &Engine, sid: &str| {
@@ -1511,10 +1540,13 @@ impl Harness {
             restored_pending_binding,
             denial_rollback,
         } = spec;
+        let is_router = engine
+            .with_session(session_id, |rec| rec.role == SessionRole::Router)
+            .unwrap_or(false);
         let has_remaining_cards = engine
             .with_session(session_id, |rec| !rec.pending_cards.is_empty())
             .unwrap_or(false);
-        if has_remaining_cards {
+        if !is_router && has_remaining_cards {
             if let Some(session) = lock(&self.state.live).get_mut(session_id) {
                 session.status = TurnStatus::WaitingForUser;
                 session.updated_at = now_ms();
@@ -1531,17 +1563,33 @@ impl Harness {
                 resumed: false,
             });
         }
+        if is_router && self.is_session_busy_or_active(session_id) {
+            if persist_index(&self.state).is_err() {
+                self.state.report_storage_error();
+            }
+            self.state.push_update(AgentUpdate::Session {
+                id: session_id.to_owned(),
+            });
+            self.state.push_update(AgentUpdate::Sessions);
+            self.schedule_staged_card_resolution_for(session_id);
+            return Ok(CardActionOutcome::CardResolved {
+                card_id: card_id.to_owned(),
+                resumed: true,
+            });
+        }
         {
             let mut live = lock(&self.state.live);
             if let Some(session) = live.get_mut(session_id) {
                 session.status = TurnStatus::Idle;
-                session.projection.lines.retain(|line| {
-                    !matches!(
-                        line,
-                        ChatLine::Status { text }
-                            if text == TurnStatus::WaitingForUser.key()
-                    )
-                });
+                if !has_remaining_cards {
+                    session.projection.lines.retain(|line| {
+                        !matches!(
+                            line,
+                            ChatLine::Status { text }
+                                if text == TurnStatus::WaitingForUser.key()
+                        )
+                    });
+                }
             }
         }
         #[cfg(test)]
@@ -1667,7 +1715,9 @@ impl AgentHandle {
         }
         let mut wait_list = Vec::new();
         for session_id in to_wait {
-            if self.inner.is_session_waiting_for_user(&session_id) {
+            if !self.inner.is_session_busy_or_active(&session_id)
+                && self.inner.is_session_waiting_for_user(&session_id)
+            {
                 continue;
             }
             match self.cancel_task(TaskTarget::Session(session_id.clone())) {
@@ -1916,7 +1966,19 @@ impl Harness {
         }
         let fingerprint =
             dispatch_fingerprint("revise", Some(worker_id), None, brief, &[]);
-        let (engine, worker_mode, reap_wait) = {
+        let now = now_ms();
+        let corr_id = req_id.map_or_else(
+            || format!("corr-{now}-{}", super::next_stamp()),
+            str::to_owned,
+        );
+        let (
+            engine,
+            worker_mode,
+            reap_wait,
+            target_version,
+            origin_message_id,
+            already_enqueued,
+        ) = {
             let _dispatch = lock(&self.state.dispatch);
             let engine =
                 lock(&self.engine).clone().ok_or("notice.agent_failed")?;
@@ -1932,36 +1994,93 @@ impl Harness {
             )? {
                 return Ok(dedup);
             }
+            if let Some(req_id) = req_id
+                && let Some(existing) = worker
+                    .revision_ledger
+                    .iter()
+                    .find(|c| c.correction_id == req_id)
+            {
+                if existing.fingerprint != fingerprint {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
+                if let Some(ref rid) = existing.receipt_id {
+                    let status = self
+                        .child_works(root_session_id)
+                        .into_iter()
+                        .find(|w| w.work_id == worker_id)
+                        .map_or_else(|| "queued".to_owned(), |w| w.state);
+                    return Ok(DispatchWorkResult {
+                        work_id: worker_id.to_owned(),
+                        receipt_id: rid.clone(),
+                        status,
+                        access_mode: worker.access_mode,
+                        deduplicated: true,
+                    });
+                }
+            }
+            let origin_message_id = latest_session_submission_id(&worker)
+                .and_then(|sub| {
+                    worker
+                        .submission_attributions
+                        .get(&sub)
+                        .and_then(|a| a.origin_message_id.clone())
+                })
+                .or_else(|| {
+                    worker
+                        .receipt_attributions
+                        .values()
+                        .rfind(|a| a.origin_message_id.is_some())
+                        .and_then(|a| a.origin_message_id.clone())
+                })
+                .or_else(|| {
+                    worker
+                        .revision_ledger
+                        .iter()
+                        .rev()
+                        .find_map(|c| c.origin_message_id.clone())
+                });
+            // Persist `CorrectionRecord` BEFORE cancelling prior receipts or active
+            // turns, closing the cancel-to-enqueue crash window deterministically.
+            let target_version = engine
+                .register_work_correction(
+                    worker_id,
+                    &corr_id,
+                    brief,
+                    origin_message_id.clone(),
+                    &fingerprint,
+                    now,
+                )
+                .map_err(|_| {
+                    self.state.report_storage_error();
+                    "notice.session_storage_failed"
+                })?;
+            lock(&self.state.worker_task_versions)
+                .insert(worker_id.to_owned(), target_version);
             let _ = super::observer::cancel_receipts_for_sessions(
                 &self.state,
                 std::iter::once(worker_id),
             );
-            // If the old turn is already inside atomic `Finalizing`, let it
-            // finish committing cleanly and wait for idle below before
-            // enqueuing the revision (only `cancel_work` fails closed with
-            // `finalizing_not_cancellable`).
             let (_cancel_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
-            (engine, worker.access_mode, reap_wait)
+            self.state.push_update(AgentUpdate::Session {
+                id: root_session_id.to_owned(),
+            });
+            self.state.push_update(AgentUpdate::Sessions);
+            (
+                engine,
+                worker.access_mode,
+                reap_wait,
+                target_version,
+                origin_message_id,
+                false,
+            )
         };
+        let _ = already_enqueued;
 
-        // Wait outside `_dispatch` for the old Worker turn and its workspace
-        // lease to settle before enqueuing strictly one revised receipt.
+        // Allow fast async aborts to unwind briefly outside `_dispatch` without
+        // blocking or aborting when an active step takes longer to reap (strict
+        // `expected_task_version` receipts cleanly await idle claim in queue).
         self.await_fast_cancel_settle(reap_wait);
-        if engine.is_active(worker_id)
-            && !engine.wait_until_idle(worker_id, Duration::from_secs(3))
-        {
-            return Err("notice.agent_busy");
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while self.is_session_busy_or_active(worker_id)
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if self.is_session_busy_or_active(worker_id) {
-            return Err("notice.agent_busy");
-        }
 
         let dispatched = {
             let _dispatch = lock(&self.state.dispatch);
@@ -1980,24 +2099,22 @@ impl Harness {
             )? {
                 return Ok(dedup);
             }
-            let origin_message_id = latest_session_submission_id(&worker)
-                .and_then(|sub| {
-                    worker
-                        .submission_attributions
-                        .get(&sub)
-                        .and_then(|a| a.origin_message_id.clone())
-                })
-                .or_else(|| {
-                    worker
-                        .receipt_attributions
-                        .values()
-                        .rfind(|a| a.origin_message_id.is_some())
-                        .and_then(|a| a.origin_message_id.clone())
+            if worker.current_task_version() > target_version {
+                return Ok(DispatchWorkResult {
+                    work_id: worker_id.to_owned(),
+                    receipt_id: worker
+                        .revision_ledger
+                        .iter()
+                        .rfind(|c| {
+                            c.status == CorrectionStatus::ReceiptEnqueued
+                        })
+                        .and_then(|c| c.receipt_id.clone())
+                        .unwrap_or_default(),
+                    status: "queued".to_owned(),
+                    access_mode: worker_mode,
+                    deduplicated: false,
                 });
-            let _ = super::observer::cancel_receipts_for_sessions(
-                &self.state,
-                std::iter::once(worker_id),
-            );
+            }
             if !worker.pending_cards.is_empty()
                 || worker.status == TurnState::WaitingForUser
             {
@@ -2007,6 +2124,15 @@ impl Harness {
                     live.updated_at = now_ms();
                 }
                 let _ = persist_index(&self.state);
+            }
+            #[cfg(test)]
+            {
+                let hook = lock(&self.state.before_revise_enqueue_hook).clone();
+                if let Some(hook) = hook
+                    && let Err(injected) = hook(worker_id, &corr_id)
+                {
+                    return Err(injected);
+                }
             }
             let now = now_ms();
             let queue = AcceptanceQueue::new(self.state.root.clone());
@@ -2020,6 +2146,8 @@ impl Harness {
                         origin_message_id: origin_message_id.clone(),
                         dispatch_identity: dispatch_identity.clone(),
                         dispatch_fingerprint: Some(fingerprint.clone()),
+                        expected_task_version: Some(target_version),
+                        dependency: None,
                     },
                     now,
                 )
@@ -2027,6 +2155,11 @@ impl Harness {
                     self.state.report_storage_error();
                     "notice.session_storage_failed"
                 })?;
+            let _ = engine.mark_work_correction_enqueued(
+                worker_id,
+                &corr_id,
+                &receipt.id,
+            );
             if let Some(explicit_id) = req_id
                 && engine
                     .record_dispatch_request(
@@ -2508,10 +2641,16 @@ where
     let mut outcome = None;
     let mut missing_items = Vec::new();
     if let Some(rec) = record {
-        contract_revision = submission_id
-            .as_deref()
-            .and_then(|sub| rec.submission_revisions.get(sub).copied())
-            .or_else(|| rec.work_contract.as_ref().map(|c| c.revision));
+        contract_revision = [
+            rec.active_task_version,
+            submission_id
+                .as_deref()
+                .and_then(|sub| rec.submission_revisions.get(sub).copied()),
+            rec.work_contract.as_ref().map(|c| c.revision),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
         required_items = rec
             .work_contract
             .as_ref()
@@ -2580,5 +2719,432 @@ where
         required_items,
         delivered_artifact_ids,
         missing_items,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DependencyDeliverable {
+    pub(super) artifact_id: String,
+    pub(super) display_name: String,
+    pub(super) delivery_key: String,
+    pub(super) sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DependencyContext {
+    pub(super) spec: WorkDependencySpec,
+    pub(super) bound_version: u32,
+    pub(super) deliverables: Vec<DependencyDeliverable>,
+    pub(super) summary_excerpt: Option<String>,
+}
+
+impl DependencyContext {
+    pub(super) fn prompt_block(&self) -> String {
+        let mut out = String::from("\n\n[DependencyContext]");
+        let mode_str = match self.spec.mode {
+            DependencyMode::CurrentValid => "current_valid",
+            DependencyMode::PinnedVersion => "pinned_version",
+        };
+        let _ = write!(
+            out,
+            "\ndepends_on_work_id: {}\nmode: {mode_str}\nbound_version: v{}",
+            self.spec.depends_on_work_id, self.bound_version
+        );
+        if self.deliverables.is_empty() {
+            out.push_str("\npredecessor_deliverables: (none)");
+        } else {
+            out.push_str("\npredecessor_deliverables:");
+            for item in &self.deliverables {
+                let _ = write!(
+                    out,
+                    "\n- {} (delivery_key={}, artifact_id={}, sha256={})",
+                    item.display_name,
+                    item.delivery_key,
+                    item.artifact_id,
+                    item.sha256
+                );
+            }
+        }
+        if let Some(summary) = self
+            .summary_excerpt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str("\npredecessor_summary: ");
+            out.push_str(summary);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PredecessorReadiness {
+    Waiting,
+    Ready(DependencyContext),
+    Invalid(String),
+}
+
+pub(super) fn effective_receipt_dependency(
+    engine: &Engine,
+    receipt: &AcceptedMessage,
+) -> Option<WorkDependencySpec> {
+    if let Some(dep) = receipt.dependency.clone() {
+        return Some(dep);
+    }
+    let target = receipt
+        .target_session_id
+        .as_deref()
+        .or(receipt.session_hint.as_deref())?;
+    engine.session(target).and_then(|rec| rec.dependency)
+}
+
+fn collect_predecessor_version_evidence(
+    rec: &SessionRecord,
+    store: Option<&ArtifactStore>,
+    version: u32,
+) -> (Vec<DependencyDeliverable>, bool, Option<String>) {
+    let mut matching_subs: Vec<String> = Vec::new();
+    for (sub_id, rev) in &rec.submission_revisions {
+        if *rev == version && !matching_subs.contains(sub_id) {
+            matching_subs.push(sub_id.clone());
+        }
+    }
+    let legacy_v1 = version == 1 && rec.submission_revisions.is_empty();
+    let mut had_commit_for_ver = false;
+    let mut artifact_ids_for_ver: Vec<String> = Vec::new();
+    for commit in &rec.delivery_commits {
+        let belongs = matching_subs.iter().any(|s| s == &commit.submission_id)
+            || (legacy_v1
+                && !rec
+                    .submission_revisions
+                    .contains_key(&commit.submission_id));
+        if belongs {
+            had_commit_for_ver = true;
+            if !matching_subs.contains(&commit.submission_id) {
+                matching_subs.push(commit.submission_id.clone());
+            }
+            for aid in &commit.artifact_ids {
+                if !artifact_ids_for_ver.contains(aid) {
+                    artifact_ids_for_ver.push(aid.clone());
+                }
+            }
+        }
+    }
+    let mut deliverables = Vec::new();
+    if let Some(store) = store
+        && !artifact_ids_for_ver.is_empty()
+        && let Ok(records) = store.list()
+    {
+        for artifact_id in &artifact_ids_for_ver {
+            if let Some(art) = records.iter().find(|r| {
+                r.manifest.receipt.artifact_id == *artifact_id
+                    && r.manifest.publication_state
+                        == PublicationState::Committed
+                    && !r.manifest.superseded
+            }) {
+                deliverables.push(DependencyDeliverable {
+                    artifact_id: art.manifest.receipt.artifact_id.clone(),
+                    display_name: art.manifest.receipt.display_name.clone(),
+                    delivery_key: art.manifest.receipt.delivery_key.clone(),
+                    sha256: art.manifest.receipt.sha256.clone(),
+                });
+            }
+        }
+    }
+    let mut summary_excerpt: Option<String> = None;
+    for sub_id in matching_subs.iter().rev() {
+        if let Some((text, _)) =
+            super::work_events::extract_worker_submission_output(
+                rec,
+                None,
+                Some(sub_id.as_str()),
+            )
+            && !text.trim().is_empty()
+        {
+            summary_excerpt =
+                Some(flowy_agent_core::log_preview(text.trim(), 600));
+            break;
+        }
+    }
+    if summary_excerpt.is_none()
+        && matching_subs.is_empty()
+        && let Some((text, _)) =
+            super::work_events::extract_worker_submission_output(
+                rec, None, None,
+            )
+        && !text.trim().is_empty()
+    {
+        summary_excerpt = Some(flowy_agent_core::log_preview(text.trim(), 600));
+    }
+    (deliverables, had_commit_for_ver, summary_excerpt)
+}
+
+pub(super) fn evaluate_predecessor(
+    engine: &Engine,
+    state: &UiState,
+    queue: &AcceptanceQueue,
+    store: Option<&ArtifactStore>,
+    spec: &WorkDependencySpec,
+    expected_bound_version: Option<u32>,
+) -> PredecessorReadiness {
+    let Some(pred) = engine.session(&spec.depends_on_work_id) else {
+        return PredecessorReadiness::Invalid(
+            "DEPENDENCY_SUPERSEDED: predecessor work no longer exists"
+                .to_owned(),
+        );
+    };
+    if pred.role != SessionRole::Worker {
+        return PredecessorReadiness::Invalid(
+            "DEPENDENCY_INVALID_TARGET: predecessor is not a background work"
+                .to_owned(),
+        );
+    }
+    let pred_current_version = pred.current_task_version().max(1);
+    let pred_live_busy = lock(&state.live).get(&pred.id).is_some_and(|l| {
+        matches!(
+            l.status,
+            super::TurnStatus::Running
+                | super::TurnStatus::Stopping
+                | super::TurnStatus::WaitingForUser
+        )
+    });
+    let pred_registered_corr = pred
+        .revision_ledger
+        .iter()
+        .any(|c| matches!(c.status, CorrectionStatus::Registered));
+    let pred_receipts: Vec<AcceptedMessage> = queue
+        .all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| {
+            r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                == Some(pred.id.as_str())
+        })
+        .collect();
+    let pred_has_live_receipt = pred_receipts
+        .iter()
+        .any(|r| !r.cancelled && !r.dead && r.completed_at_ms.is_none());
+    let pred_is_busy = pred_live_busy
+        || pred_registered_corr
+        || pred_has_live_receipt
+        || !pred.pending_cards.is_empty()
+        || matches!(
+            pred.status,
+            flowy_agent_core::TurnState::Running
+                | flowy_agent_core::TurnState::Stopping
+                | flowy_agent_core::TurnState::WaitingForUser
+        );
+
+    match spec.mode {
+        DependencyMode::CurrentValid => {
+            if let Some(expected) = expected_bound_version
+                && pred_current_version != expected
+            {
+                return PredecessorReadiness::Invalid(format!(
+                    "DEPENDENCY_SUPERSEDED: predecessor {} moved from v{expected} to v{pred_current_version}",
+                    pred.id
+                ));
+            }
+            if pred_is_busy {
+                return if expected_bound_version.is_some() {
+                    PredecessorReadiness::Invalid(format!(
+                        "DEPENDENCY_SUPERSEDED: predecessor {} is actively updating",
+                        pred.id
+                    ))
+                } else {
+                    PredecessorReadiness::Waiting
+                };
+            }
+            let (deliverables, had_commit, summary_excerpt) =
+                collect_predecessor_version_evidence(
+                    &pred,
+                    store,
+                    pred_current_version,
+                );
+            let latest_receipt_failed_or_cancelled = pred_receipts
+                .iter()
+                .rev()
+                .find(|r| {
+                    r.expected_task_version
+                        .is_none_or(|v| v == pred_current_version)
+                })
+                .is_some_and(|r| r.dead || r.cancelled);
+            let has_completed_outcome =
+                pred.submission_revisions.iter().any(|(sub_id, ver)| {
+                    *ver == pred_current_version
+                        && matches!(
+                            pred.submission_outcomes.get(sub_id),
+                            Some(
+                                flowy_agent_core::SubmissionOutcome::Completed
+                            )
+                        )
+                }) || (pred_current_version == 1
+                    && pred.submission_revisions.is_empty()
+                    && pred.status == flowy_agent_core::TurnState::Completed);
+
+            if had_commit && deliverables.is_empty() {
+                return PredecessorReadiness::Invalid(
+                    "DEPENDENCY_DELIVERABLES_MISSING: predecessor artifacts were deleted"
+                        .to_owned(),
+                );
+            }
+            if matches!(
+                pred.status,
+                flowy_agent_core::TurnState::Error { .. }
+                    | flowy_agent_core::TurnState::Stopped
+            ) || (latest_receipt_failed_or_cancelled
+                && deliverables.is_empty())
+            {
+                return PredecessorReadiness::Invalid(
+                    "DEPENDENCY_PREDECESSOR_FAILED_OR_CANCELLED".to_owned(),
+                );
+            }
+            if deliverables.is_empty()
+                && !has_completed_outcome
+                && pred.status == flowy_agent_core::TurnState::Idle
+            {
+                return PredecessorReadiness::Waiting;
+            }
+            PredecessorReadiness::Ready(DependencyContext {
+                spec: spec.clone(),
+                bound_version: pred_current_version,
+                deliverables,
+                summary_excerpt,
+            })
+        }
+        DependencyMode::PinnedVersion => {
+            let target_ver = spec.pinned_version.unwrap_or(1).max(1);
+            if pred_current_version < target_ver
+                || (pred_current_version == target_ver && pred_is_busy)
+            {
+                return if pred_is_busy {
+                    PredecessorReadiness::Waiting
+                } else {
+                    PredecessorReadiness::Invalid(format!(
+                        "DEPENDENCY_PINNED_VERSION_NOT_FOUND: {} has no v{target_ver}",
+                        pred.id
+                    ))
+                };
+            }
+            let (deliverables, had_commit, summary_excerpt) =
+                collect_predecessor_version_evidence(&pred, store, target_ver);
+            if had_commit && deliverables.is_empty() {
+                return PredecessorReadiness::Invalid(format!(
+                    "DEPENDENCY_PINNED_ARTIFACTS_DELETED: {} v{target_ver} artifacts were deleted",
+                    pred.id
+                ));
+            }
+            let has_completed_outcome =
+                pred.submission_revisions.iter().any(|(sub_id, ver)| {
+                    *ver == target_ver
+                        && matches!(
+                            pred.submission_outcomes.get(sub_id),
+                            Some(
+                                flowy_agent_core::SubmissionOutcome::Completed
+                            )
+                        )
+                }) || (!had_commit && summary_excerpt.is_some());
+            if deliverables.is_empty() && !has_completed_outcome {
+                return PredecessorReadiness::Invalid(format!(
+                    "DEPENDENCY_PINNED_VERSION_UNAVAILABLE: {} v{target_ver} produced no deliverable",
+                    pred.id
+                ));
+            }
+            PredecessorReadiness::Ready(DependencyContext {
+                spec: spec.clone(),
+                bound_version: target_ver,
+                deliverables,
+                summary_excerpt,
+            })
+        }
+    }
+}
+
+pub(super) struct DependencyValidatingCommitter {
+    store: ArtifactStore,
+    engine: Arc<Engine>,
+    state: Arc<super::UiState>,
+    session_id: String,
+    submission_id: String,
+    dep_context: Option<DependencyContext>,
+}
+
+impl DependencyValidatingCommitter {
+    pub(super) const fn new(
+        store: ArtifactStore,
+        engine: Arc<Engine>,
+        state: Arc<super::UiState>,
+        session_id: String,
+        submission_id: String,
+        dep_context: Option<DependencyContext>,
+    ) -> Self {
+        Self {
+            store,
+            engine,
+            state,
+            session_id,
+            submission_id,
+            dep_context,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl DeliveryCommitter for DependencyValidatingCommitter {
+    async fn commit(&self, commit: &DeliveryCommit) -> Result<(), String> {
+        if let Some(dep_ctx) = &self.dep_context {
+            let store = self.store.clone();
+            let engine = Arc::clone(&self.engine);
+            let state = Arc::clone(&self.state);
+            let dep_mode = dep_ctx.spec.mode;
+            let dep_ctx = dep_ctx.clone();
+            let sid = self.session_id.clone();
+            let sub_id = self.submission_id.clone();
+            let sid_for_err = sid.clone();
+            let sub_for_err = sub_id.clone();
+            let check = tokio::task::spawn_blocking(move || {
+                let queue = AcceptanceQueue::new(state.root.clone());
+                evaluate_predecessor(
+                    &engine,
+                    &state,
+                    &queue,
+                    Some(&store),
+                    &dep_ctx.spec,
+                    Some(dep_ctx.bound_version),
+                )
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+            match check {
+                PredecessorReadiness::Ready(_) => {}
+                PredecessorReadiness::Waiting => {
+                    if dep_mode == DependencyMode::CurrentValid {
+                        self.state.mark_dependency_requeue(
+                            &sid_for_err,
+                            &sub_for_err,
+                        );
+                        return Err(
+                            "DEPENDENCY_SUPERSEDED: predecessor is still running"
+                                .to_owned(),
+                        );
+                    }
+                    return Err(
+                        "DEPENDENCY_WAITING: pinned predecessor version is still running"
+                            .to_owned(),
+                    );
+                }
+                PredecessorReadiness::Invalid(reason) => {
+                    if reason.starts_with("DEPENDENCY_SUPERSEDED:") {
+                        self.state.mark_dependency_requeue(
+                            &sid_for_err,
+                            &sub_for_err,
+                        );
+                    }
+                    return Err(reason);
+                }
+            }
+        }
+        self.store.commit(commit).await
     }
 }

@@ -1,14 +1,14 @@
 //! Agent startup initialization, skill loading, crash recovery, and session restoration.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use flowy_agent_core::{
-    AcceptanceQueue, DispatchRecord, Engine, ReceiptState, SessionRole,
-    SubmissionAttribution, TurnObserver, TurnState,
-    types::{CancelToken, MessageSource, Role},
+    AcceptanceQueue, CorrectionStatus, DispatchOrigin, DispatchRecord, Engine,
+    ReceiptState, SessionRole, SubmissionAttribution, TurnObserver, TurnState,
+    types::CancelToken,
 };
 use flowy_skills::{cleanup_staging, load_installed, seed_official};
 
@@ -355,15 +355,26 @@ impl AgentHandle {
             state.report_storage_error();
         }
         for rec in engine.sessions() {
-            if let Some(staged) = rec.pending_card_resolution {
-                let can_auto_resume = config.can_run_turns()
-                    && config.uses_live()
-                    && matches!(
-                        staged.card,
-                        flowy_agent_core::PendingCard::Disambiguation { .. }
-                    )
-                    && !staged.selected_object_ids.is_empty();
-                if !can_auto_resume
+            let staged_opt = rec
+                .pending_card_resolution
+                .clone()
+                .or_else(|| rec.pending_card_resolutions.first().cloned());
+            if staged_opt.is_some() {
+                let mut candidates = Vec::new();
+                if let Some(single) = rec.pending_card_resolution {
+                    candidates.push(single);
+                }
+                candidates.extend(rec.pending_card_resolutions);
+                let any_blocked = candidates.iter().any(|staged| {
+                    !(config.can_run_turns()
+                        && config.uses_live()
+                        && matches!(
+                            staged.card,
+                            flowy_agent_core::PendingCard::Disambiguation { .. }
+                        )
+                        && !staged.selected_object_ids.is_empty())
+                });
+                if any_blocked
                     && engine.restore_pending_card_resolution(&rec.id).is_err()
                 {
                     state.report_storage_error();
@@ -539,6 +550,8 @@ impl AgentHandle {
                     && rec.delivery_commits.is_empty()
                     && rec.pending_cards.is_empty()
                     && rec.work_contract.is_none()
+                    && rec.revision_ledger.is_empty()
+                    && rec.active_task_version.is_none()
                 {
                     let has_live_receipt = all_receipts.iter().any(|r| {
                         r.completed_at_ms.is_none()
@@ -559,78 +572,105 @@ impl AgentHandle {
                         lock(&state.live).remove(&rec.id);
                         removed_any = true;
                     }
-                } else if rec.role == SessionRole::Router
-                    && !rec.pending_router_followups.is_empty()
-                    && let Some(live) = lock(&state.live).get_mut(&rec.id)
-                {
-                    // Reconcile pending follow-ups against both committed
-                    // `rec.messages` and already-persisted `live.projection`:
-                    // normal restart already has the bubbles in `index.json`,
-                    // whereas a crash before `persist_index` (or corrupt index
-                    // rebuild) lacks them. Counting surplus projected bubbles
-                    // per text preserves two identical follow-ups without
-                    // ever duplicating them on clean restart.
-                    let mut committed_counts: HashMap<String, usize> =
-                        HashMap::new();
-                    for msg in &rec.messages {
-                        if msg.role == Role::User
-                            && !matches!(
-                                msg.source,
-                                MessageSource::SystemEvent { .. }
-                            )
-                        {
-                            let fallback = msg.text();
-                            let label = msg
-                                .display_text
-                                .as_deref()
-                                .unwrap_or(fallback.as_str())
-                                .trim();
-                            if !label.is_empty() {
-                                *committed_counts
-                                    .entry(label.to_owned())
-                                    .or_insert(0) += 1;
-                            }
-                        }
-                    }
-                    let mut projected_counts: HashMap<String, usize> =
-                        HashMap::new();
-                    for line in &live.projection.lines {
-                        if let ChatLine::User { text } = line {
-                            *projected_counts
-                                .entry(text.trim().to_owned())
-                                .or_insert(0) += 1;
-                        }
-                    }
-                    let mut extra_projected: HashMap<String, usize> =
-                        HashMap::new();
-                    for (text, proj) in projected_counts {
-                        let committed =
-                            committed_counts.get(&text).copied().unwrap_or(0);
-                        if proj > committed {
-                            extra_projected.insert(text, proj - committed);
-                        }
-                    }
-                    for item in &rec.pending_router_followups {
-                        let already_committed = rec.messages.iter().any(|m| {
-                            m.role == Role::User && m.id == item.submission_id
-                        });
-                        if already_committed {
-                            continue;
-                        }
-                        let key = item.text.trim();
-                        if let Some(rem) = extra_projected.get_mut(key)
-                            && *rem > 0
-                        {
-                            *rem -= 1;
-                            continue;
-                        }
-                        live.projection.push_user(&item.text);
-                    }
                 }
             }
             if removed_any {
                 let _ = persist_index(&state);
             }
+            // Recover any durably registered task corrections interrupted
+            // between cancellation and receipt enqueue BEFORE drain starts, and
+            // warm up `state.worker_task_versions`.
+            let mut recovered_receipts = all_receipts;
+            let worker_sessions: Vec<_> = engine
+                .sessions()
+                .into_iter()
+                .filter(|rec| rec.role == SessionRole::Worker)
+                .collect();
+            {
+                let mut versions = lock(&state.worker_task_versions);
+                for rec in &worker_sessions {
+                    let ver = rec.current_task_version();
+                    if ver > 0 {
+                        versions.insert(rec.id.clone(), ver);
+                    }
+                }
+            }
+            {
+                let boot_q = AcceptanceQueue::new(state.root.clone());
+                for rec in worker_sessions {
+                    let ver = rec.current_task_version();
+                    if let Some(pending_corr) = rec
+                        .revision_ledger
+                        .iter()
+                        .rfind(|c| {
+                            c.status == CorrectionStatus::Registered
+                                && c.receipt_id.is_none()
+                                && c.target_version == ver
+                        })
+                        .cloned()
+                    {
+                        let already_queued =
+                            recovered_receipts.iter().any(|r| {
+                                r.completed_at_ms.is_none()
+                                    && !r.cancelled
+                                    && !r.dead
+                                    && r.target_session_id
+                                        .as_deref()
+                                        .or(r.session_hint.as_deref())
+                                        == Some(rec.id.as_str())
+                                    && r.expected_task_version
+                                        == Some(pending_corr.target_version)
+                            });
+                        if !already_queued {
+                            let req_id_opt = (!pending_corr
+                                .correction_id
+                                .starts_with("corr-"))
+                            .then_some(pending_corr.correction_id.as_str());
+                            let disp_id =
+                                req_id_opt.map(|r| format!("req:{r}"));
+                            if let Ok(receipt) = boot_q
+                                .accept_strict_with_origin(
+                                    &rec.id,
+                                    &pending_corr.brief,
+                                    req_id_opt,
+                                    DispatchOrigin {
+                                        router_session_id: rec
+                                            .root_session_id
+                                            .clone(),
+                                        origin_message_id: pending_corr
+                                            .origin_message_id
+                                            .clone(),
+                                        dispatch_identity: disp_id,
+                                        dispatch_fingerprint: (!pending_corr
+                                            .fingerprint
+                                            .is_empty())
+                                        .then(|| {
+                                            pending_corr.fingerprint.clone()
+                                        }),
+                                        expected_task_version: Some(
+                                            pending_corr.target_version,
+                                        ),
+                                        dependency: None,
+                                    },
+                                    now_ms(),
+                                )
+                            {
+                                let _ = engine.mark_work_correction_enqueued(
+                                    &rec.id,
+                                    &pending_corr.correction_id,
+                                    &receipt.id,
+                                );
+                                receipt_updates.push((
+                                    receipt.id.clone(),
+                                    ReceiptState::Queued,
+                                ));
+                                recovered_receipts.push(receipt);
+                            }
+                        }
+                    }
+                }
+            }
+            let all_receipts = recovered_receipts;
             // Reconcile receipt-level origin/dispatch lineage into Router
             // `dispatch_requests` and Worker `receipt_attributions` so crash
             // interruption between receipt acceptance and ledger persistence is

@@ -6,12 +6,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    AcceptanceQueue, BranchHeartbeat, DisambiguationOption, DispatchOrigin,
-    DispatchRecord, Engine, FactStatus, ObjectVerifyState, PendingCard,
-    PreToolDecision, PreToolHook, ReceiptState, SessionOrigin, SessionRecord,
-    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
-    WorkAccessMode,
+    AcceptanceQueue, BranchHeartbeat, CorrectionStatus, DependencyMode,
+    DisambiguationOption, DispatchOrigin, DispatchRecord, Engine, FactStatus,
+    ObjectVerifyState, PendingCard, PreToolDecision, PreToolHook, ReceiptState,
+    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode,
+    WorkDependencySpec,
     tools::{ToolDefinition, ToolRegistry},
     types::{CancelToken, ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -98,6 +99,7 @@ pub(super) struct DispatchWorkRequest {
     pub(super) request_id: Option<String>,
     pub(super) call_id: Option<String>,
     pub(super) caller_submission_id: Option<String>,
+    pub(super) dependency: Option<WorkDependencySpec>,
 }
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
@@ -191,6 +193,84 @@ pub(super) fn dispatch_fingerprint(
     });
     let encoded = serde_json::to_string(&payload).unwrap_or_default();
     crate::delivery::hash_bytes(encoded.as_bytes())
+}
+
+fn dispatch_fingerprint_with_dependency(
+    action: &str,
+    target_work_id: Option<&str>,
+    mode: Option<WorkAccessMode>,
+    brief: &str,
+    target_object_ids: &[String],
+    dependency: Option<&WorkDependencySpec>,
+) -> String {
+    let Some(dep) = dependency else {
+        return dispatch_fingerprint(
+            action,
+            target_work_id,
+            mode,
+            brief,
+            target_object_ids,
+        );
+    };
+    let mut sorted_oids: Vec<&str> =
+        target_object_ids.iter().map(String::as_str).collect();
+    sorted_oids.sort_unstable();
+    sorted_oids.dedup();
+    let mode_str = match mode {
+        Some(WorkAccessMode::ReadOnly) => "read_only",
+        Some(WorkAccessMode::ReadWrite) => "read_write",
+        None => "inherit_or_default",
+    };
+    let payload = json!({
+        "action": action,
+        "brief": brief.trim(),
+        "dependency": dep,
+        "mode": mode_str,
+        "target_object_ids": sorted_oids,
+        "target_work_id": target_work_id.unwrap_or(""),
+    });
+    let encoded = serde_json::to_string(&payload).unwrap_or_default();
+    crate::delivery::hash_bytes(encoded.as_bytes())
+}
+
+fn validate_dependency_spec(
+    engine: &Engine,
+    router_id: &str,
+    target_worker_id: Option<&str>,
+    dep: &WorkDependencySpec,
+) -> Result<(), &'static str> {
+    if dep.depends_on_work_id.trim().is_empty() {
+        return Err("INVALID_ARGS");
+    }
+    if dep.mode == DependencyMode::PinnedVersion
+        && dep.pinned_version.is_none_or(|v| v == 0)
+    {
+        return Err("INVALID_ARGS");
+    }
+    if dep.mode == DependencyMode::CurrentValid && dep.pinned_version.is_some()
+    {
+        return Err("INVALID_ARGS");
+    }
+    verify_child_ownership(engine, router_id, &dep.depends_on_work_id)?;
+    if let Some(worker_id) = target_worker_id {
+        if worker_id == dep.depends_on_work_id {
+            return Err("INVALID_ARGS");
+        }
+        let mut cur = dep.depends_on_work_id.clone();
+        for _ in 0..32 {
+            let Some(rec) = engine.session(&cur) else {
+                break;
+            };
+            let Some(next_dep) = rec.dependency else {
+                break;
+            };
+            if next_dep.depends_on_work_id == worker_id {
+                return Err("INVALID_ARGS");
+            }
+            cur = next_dep.depends_on_work_id;
+        }
+    }
+    Ok(())
 }
 
 fn parse_work_access_mode(
@@ -418,7 +498,10 @@ pub(super) fn dispatch_work_tool(
                 "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. `read_only` ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Tasks needing shell commands, network/curl calls, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
-                "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." }
+                "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." },
+                "depends_on_work_id": { "type": "string", "description": "Optional predecessor child Worker ID that this task depends on." },
+                "dependency_mode": { "type": "string", "enum": ["current_valid", "pinned_version"], "description": "Dependency binding mode: `current_valid` (default, re-runs if predecessor revises before commit) or `pinned_version`." },
+                "dependency_version": { "type": "integer", "minimum": 1, "description": "Required historical predecessor task version when `dependency_mode` is `pinned_version`." }
             },
             "required": ["brief"]
         }),
@@ -465,6 +548,77 @@ pub(super) fn dispatch_work_tool(
                             .collect()
                     });
                 let request_id = arg_opt_str(&args.arguments, "request_id");
+                let depends_on_work_id =
+                    arg_opt_str(&args.arguments, "depends_on_work_id");
+                let dep_mode_raw =
+                    arg_opt_str(&args.arguments, "dependency_mode");
+                let dep_ver_val = args.arguments.get("dependency_version");
+                let dependency = match depends_on_work_id {
+                    None => {
+                        if dep_mode_raw.is_some()
+                            || dep_ver_val.is_some_and(|v| !v.is_null())
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_mode` and `dependency_version` require `depends_on_work_id`",
+                            );
+                        }
+                        None
+                    }
+                    Some(predecessor_id) => {
+                        let mode = match dep_mode_raw.as_deref() {
+                            None | Some("current_valid") => {
+                                DependencyMode::CurrentValid
+                            }
+                            Some("pinned_version") => {
+                                DependencyMode::PinnedVersion
+                            }
+                            Some(_) => {
+                                return ToolExecutionResult::error(
+                                    "INVALID_ARGS",
+                                    "`dependency_mode` must be `current_valid` or `pinned_version`",
+                                );
+                            }
+                        };
+                        let parsed_ver = match dep_ver_val {
+                            None | Some(Value::Null) => None,
+                            Some(val) => match val
+                                .as_u64()
+                                .and_then(|n| u32::try_from(n).ok())
+                                .filter(|n| *n >= 1)
+                            {
+                                Some(v) => Some(v),
+                                None => {
+                                    return ToolExecutionResult::error(
+                                        "INVALID_ARGS",
+                                        "`dependency_version` must be a positive integer >= 1",
+                                    );
+                                }
+                            },
+                        };
+                        if mode == DependencyMode::PinnedVersion
+                            && parsed_ver.is_none()
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_version` is required when `dependency_mode` is `pinned_version`",
+                            );
+                        }
+                        if mode == DependencyMode::CurrentValid
+                            && parsed_ver.is_some()
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_version` is only valid when `dependency_mode` is `pinned_version`",
+                            );
+                        }
+                        Some(WorkDependencySpec {
+                            depends_on_work_id: predecessor_id,
+                            mode,
+                            pinned_version: parsed_ver,
+                        })
+                    }
+                };
                 let call_id = (!args.call_id.trim().is_empty())
                     .then(|| args.call_id.trim().to_owned());
                 let req = DispatchWorkRequest {
@@ -475,6 +629,7 @@ pub(super) fn dispatch_work_tool(
                     request_id,
                     call_id,
                     caller_submission_id: ctx.submission_id,
+                    dependency,
                 };
                 let caller_sub_for_err = req.caller_submission_id.clone();
                 let brief_for_err = req.brief.clone();
@@ -962,7 +1117,7 @@ pub(super) fn build_router_system_prompt(
     is_announcement: bool,
 ) -> String {
     let mut out = format!(
-        "{} You are Flowy's lightweight conversation assistant. Follow strict turn discipline: (0) Direct answers: if the user asks a simple factual, math, conceptual, or conversational question that requires no workspace files, shell/network tools, or artifacts, answer directly and naturally in one concise reply without calling `dispatch_work`. (0b) Reasonable defaults: for open-ended creation, research, or report requests (such as daily market or news reports) where sensible reversible defaults apply, proceed directly via `dispatch_work` with reasonable, reversible defaults instead of asking redundant clarification questions via `ask_user_choice`; clearly include verifiable sources, data timestamps, and any missing items in the final report. Call `ask_user_choice` only when existing target objects are genuinely ambiguous (including when multiple workspace files share the same requested filename) or an irreversible/high-impact choice cannot safely default; when `[CardChoiceConfirmed]` specifies `target_object_id=file:...`, immediately forward `target_object_ids=[\"file:...\"]` to `dispatch_work(mode=\"read_write\")`. (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"), and once `dispatch_work` succeeds, yield silently without emitting a duplicate \"dispatched\" bubble. (2) Delegate file editing, document creation, shell/network commands (`curl`), and verification to background tasks via `dispatch_work`; note `read_only` Workers only have `read_file`/`glob`/`grep` (no shell), so shell/network queries require `read_write` with read-only constraints in the brief. (3) After dispatching background work, stop and yield the turn immediately so tasks run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. (5) User-facing wording discipline: NEVER mention internal role names (`Worker`, `Router`), internal IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), raw internal states (`queued`), or control codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`) in any user-facing reply; speak naturally and plainly, keeping diagnostics in tool/details views. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables or same-named workspace files, call `ask_user_choice` with relative paths instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` task: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
+        "{} You are Flowy's lightweight conversation assistant. Follow strict turn discipline: (0) Direct answers: if the user asks a simple factual, math, conceptual, or conversational question that requires no workspace files, shell/network tools, or artifacts, answer directly and naturally in one concise reply without calling `dispatch_work`. (0b) Reasonable defaults: for open-ended creation, research, or report requests (such as daily market or news reports) where sensible reversible defaults apply, proceed directly via `dispatch_work` with reasonable, reversible defaults instead of asking redundant clarification questions via `ask_user_choice`; clearly include verifiable sources, data timestamps, and any missing items in the final report. Call `ask_user_choice` only when existing target objects are genuinely ambiguous (including when multiple workspace files share the same requested filename) or an irreversible/high-impact choice cannot safely default; when `[CardChoiceConfirmed]` specifies `target_object_id=file:...`, immediately forward `target_object_ids=[\"file:...\"]` to `dispatch_work(mode=\"read_write\")`. (0c) Request classification against `[BackgroundWorks]`: for each new user message, explicitly distinguish: (a) revision/correction targeting ONE existing task -> call `control_work(action=\"revise\", work_id=..., revision_brief=..., request_id=...)` instead of duplicating Workers; (b) follow-up addition or export built on ONE existing task -> pass `target_work_id` or dependency parameters to `dispatch_work`; (c) independent new request (even while another task has a pending confirmation card or is running) -> handle it independently without blocking or modifying unrelated tasks/cards; (d) ambiguous target matching two or more existing tasks or files -> NEVER guess, call `ask_user_choice` first. (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"), and once `dispatch_work` succeeds, yield silently without emitting a duplicate \"dispatched\" bubble. (2) Delegate file editing, document creation, shell/network commands (`curl`), and verification to background tasks via `dispatch_work`; note `read_only` Workers only have `read_file`/`glob`/`grep` (no shell), so shell/network queries require `read_write` with read-only constraints in the brief. (3) After dispatching background work, stop and yield the turn immediately so tasks run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. (5) User-facing wording discipline: NEVER mention internal role names (`Worker`, `Router`), internal IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), raw internal states (`queued`), or control codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`) in any user-facing reply; speak naturally and plainly, keeping diagnostics in tool/details views. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables or same-named workspace files, call `ask_user_choice` with relative paths instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` task: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
         super::BASE_BEHAVIOR_PROMPT
     );
     out.push_str(
@@ -1230,12 +1385,13 @@ impl Harness {
                     .filter(|s| !s.is_empty())?;
                 Some(format!("call:{sub}:{cid}"))
             });
-        let fingerprint = dispatch_fingerprint(
+        let fingerprint = dispatch_fingerprint_with_dependency(
             "dispatch",
             req.target_work_id.as_deref(),
             req.requested_mode,
             brief,
             &req.target_object_ids,
+            req.dependency.as_ref(),
         );
         let result = {
             let _dispatch = lock(&self.state.dispatch);
@@ -1419,6 +1575,15 @@ impl Harness {
                 }
             }
 
+            if let Some(dep) = req.dependency.as_ref() {
+                validate_dependency_spec(
+                    &engine,
+                    router_id,
+                    effective_target.as_deref(),
+                    dep,
+                )?;
+            }
+
             let now = now_ms();
             let (worker_id, access_mode, created_new, created_home_workspace) =
                 if let Some(target_id) = effective_target {
@@ -1573,12 +1738,36 @@ impl Harness {
                 }
             }
 
+            let initial_task_version = created_new.then_some(1);
+            if created_new {
+                let _ = engine.initialize_worker_task_version(&worker_id, 1);
+                lock(&self.state.worker_task_versions)
+                    .insert(worker_id.clone(), 1);
+            }
+            if let Some(dep) = req.dependency.as_ref() {
+                validate_dependency_spec(
+                    &engine,
+                    router_id,
+                    Some(&worker_id),
+                    dep,
+                )?;
+                if engine
+                    .set_work_dependency(&worker_id, Some(dep.clone()))
+                    .is_err()
+                {
+                    rollback_new_worker();
+                    self.state.report_storage_error();
+                    return Err("STORAGE_ERROR");
+                }
+            }
             let queue = AcceptanceQueue::new(self.state.root.clone());
             let dispatch_origin = DispatchOrigin {
                 router_session_id: Some(router_id.to_owned()),
                 origin_message_id: origin_message_id.clone(),
                 dispatch_identity: dispatch_identity.clone(),
                 dispatch_fingerprint: Some(fingerprint.clone()),
+                expected_task_version: initial_task_version,
+                dependency: req.dependency.clone(),
             };
             let Ok(receipt) = queue.accept_strict_with_origin(
                 &worker_id,
@@ -1761,13 +1950,42 @@ impl Harness {
                     && r.completed_at_ms.is_none()
                     && !r.cancelled
             });
-            let contract_revision = latest_sub
-                .as_deref()
-                .and_then(|sub| rec.submission_revisions.get(sub).copied())
-                .or_else(|| rec.work_contract.as_ref().map(|c| c.revision));
+            let contract_revision = [
+                rec.active_task_version,
+                latest_sub
+                    .as_deref()
+                    .and_then(|sub| rec.submission_revisions.get(sub).copied()),
+                rec.work_contract.as_ref().map(|c| c.revision),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            let has_dead_receipt = all_receipts.iter().any(|r| {
+                r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                    == Some(rec.id.as_str())
+                    && r.dead
+                    && !r.needs_verification
+                    && r.completed_at_ms.is_none()
+                    && contract_revision.is_none_or(|rev| {
+                        r.expected_task_version.is_none_or(|v| v == rev)
+                    })
+            });
+            let scope_to_active_version = !rec.revision_ledger.is_empty()
+                || contract_revision.is_some_and(|v| v > 1);
             let mut delivered_artifact_ids = Vec::new();
             for commit in &rec.delivery_commits {
                 if !commit.completed_successfully {
+                    continue;
+                }
+                if scope_to_active_version
+                    && let Some(rev) = contract_revision
+                    && rec
+                        .submission_revisions
+                        .get(&commit.submission_id)
+                        .copied()
+                        != Some(rev)
+                    && !(rev == 1 && rec.submission_revisions.is_empty())
+                {
                     continue;
                 }
                 for aid in &commit.artifact_ids {
@@ -1792,6 +2010,10 @@ impl Harness {
                 Some(SubmissionOutcome::Partial { missing }) => missing.clone(),
                 _ => Vec::new(),
             };
+            let has_registered_correction = rec
+                .revision_ledger
+                .iter()
+                .any(|c| matches!(c.status, CorrectionStatus::Registered));
             let state = if !rec.pending_cards.is_empty() {
                 "awaiting_approval"
             } else if matches!(live_status, TurnStatus::Stopping)
@@ -1808,7 +2030,7 @@ impl Harness {
                 "needs_verification"
             } else if has_retrying_receipt {
                 "retrying"
-            } else if has_queued_receipt {
+            } else if has_queued_receipt || has_registered_correction {
                 "queued"
             } else if matches!(live_status, TurnStatus::Stopped)
                 || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
@@ -1820,7 +2042,12 @@ impl Harness {
             ) || matches!(
                 latest_outcome,
                 Some(SubmissionOutcome::Failed { .. })
-            ) {
+            ) || (has_dead_receipt
+                && !matches!(
+                    latest_outcome,
+                    Some(SubmissionOutcome::Completed)
+                ))
+            {
                 "failed"
             } else if matches!(
                 latest_outcome,
@@ -1831,7 +2058,21 @@ impl Harness {
             } else if !delivered_artifact_ids.is_empty() {
                 "delivered"
             } else if matches!(live_status, TurnStatus::Completed)
-                || matches!(latest_outcome, Some(SubmissionOutcome::Completed))
+                || (!scope_to_active_version
+                    && matches!(
+                        latest_outcome,
+                        Some(SubmissionOutcome::Completed)
+                    ))
+                || (scope_to_active_version
+                    && contract_revision.is_some_and(|rev| {
+                        rec.submission_revisions.iter().any(|(sub, r)| {
+                            *r == rev
+                                && matches!(
+                                    rec.submission_outcomes.get(sub),
+                                    Some(SubmissionOutcome::Completed)
+                                )
+                        })
+                    }))
             {
                 "completed"
             } else {
@@ -1848,6 +2089,7 @@ impl Harness {
                 live_verified,
                 overrides.as_ref(),
                 &state,
+                contract_revision,
             );
             let objects = rec
                 .work_contract
@@ -1941,15 +2183,30 @@ fn worker_verification_passed(
     live_verdict: Option<bool>,
     overrides: Option<&crate::delivery::OverrideIndex>,
     state: &str,
+    contract_revision: Option<u32>,
 ) -> bool {
     if !matches!(state, "delivered" | "completed") {
         return false;
     }
-    if let Some(passed) = live_verdict {
+    let scope_to_rev = (!rec.revision_ledger.is_empty()
+        || contract_revision.is_some_and(|v| v > 1))
+        && !rec.submission_revisions.is_empty();
+    if !scope_to_rev && let Some(passed) = live_verdict {
         return passed;
     }
+    let start_idx = if scope_to_rev && let Some(rev) = contract_revision {
+        let Some(pos) = rec.messages.iter().position(|m| {
+            m.role == flowy_agent_core::types::Role::User
+                && rec.submission_revisions.get(&m.id).copied() == Some(rev)
+        }) else {
+            return false;
+        };
+        pos
+    } else {
+        0
+    };
     let mut latest_by_path: BTreeMap<String, (bool, bool)> = BTreeMap::new();
-    for message in &rec.messages {
+    for message in &rec.messages[start_idx..] {
         let is_verify_tool = matches!(
             &message.source,
             MessageSource::Tool { tool }

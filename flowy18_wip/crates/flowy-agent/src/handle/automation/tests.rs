@@ -95,6 +95,7 @@ fn dispatch_user_work(
                 request_id: None,
                 call_id: None,
                 caller_submission_id: None,
+                dependency: None,
             },
         )
         .unwrap()

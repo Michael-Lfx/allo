@@ -1068,5 +1068,8 @@
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
-  "notice.target_scope_too_broad": "This task requires shell access or multi-file edits; please reconfirm the scope."
+  "notice.target_scope_too_broad": "This task requires shell access or multi-file edits; please reconfirm the scope.",
+  "chat.bg_work_revise": "Revise",
+  "chat.revising_target_label": "Revising task",
+  "composer.revision_clear": "Cancel revision"
 }

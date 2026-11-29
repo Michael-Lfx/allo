@@ -1068,5 +1068,8 @@
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "対象ファイルの位置または内容が変更されたため、再度確認してください。",
-  "notice.target_scope_too_broad": "コマンド実行または複数ファイルの編集が必要なため、範囲を再確認してください。"
+  "notice.target_scope_too_broad": "コマンド実行または複数ファイルの編集が必要なため、範囲を再確認してください。",
+  "chat.bg_work_revise": "Revise",
+  "chat.revising_target_label": "Revising task",
+  "composer.revision_clear": "Cancel revision"
 }

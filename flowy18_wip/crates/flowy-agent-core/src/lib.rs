@@ -34,13 +34,15 @@ pub use retry_policy::{
 };
 pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{
-    BranchHeartbeat, DeliveryCommit, DeliveryCommitter, DisambiguationOption,
-    DispatchRecord, FactEntry, FactStatus, ObjectVerifyState, PendingCard,
+    BranchHeartbeat, CorrectionRecord, CorrectionStatus, DeliveryCommit,
+    DeliveryCommitter, DependencyMode, DisambiguationOption, DispatchRecord,
+    FactEntry, FactStatus, ObjectVerifyState, PendingCard,
     PendingCardResolution, PendingRouterFollowup, QuestionResultRecord,
     RequiredDeliverable, ScopedFileEditLock, SessionIndex, SessionOrigin,
     SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
     SubmissionAttribution, SubmissionOutcome, TrackedObject, TrackedObjectKind,
-    TurnState, WorkAccessMode, WorkContract, WorkspaceTargetCandidate,
+    TurnState, WorkAccessMode, WorkContract, WorkDependencySpec,
+    WorkspaceTargetCandidate,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,
@@ -546,6 +548,7 @@ mod router_core_tests {
             origin_message_id: Some("submission-0001".into()),
             dispatch_identity: Some("req:req-origin".into()),
             dispatch_fingerprint: Some("fp-origin".into()),
+            ..DispatchOrigin::default()
         };
         let accepted = queue
             .accept_strict_with_origin(

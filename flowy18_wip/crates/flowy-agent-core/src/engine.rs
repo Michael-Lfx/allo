@@ -1098,6 +1098,7 @@ impl Engine {
         let prev_status = record.status.clone();
         let prev_updated = record.updated_at;
         let prev_resolution = record.pending_card_resolution.clone();
+        let prev_resolutions = record.pending_card_resolutions.clone();
         let prev_consumed = record.consumed_card_resolutions.clone();
         let prev_locks = record.resolved_target_locks.clone();
         let removed = record.pending_cards.remove(pos);
@@ -1114,15 +1115,20 @@ impl Engine {
                     .insert(origin.clone(), lock.clone());
             }
         }
+        let staged = PendingCardResolution {
+            card: removed.clone(),
+            previous_contract: prev_contract.clone(),
+            selected_object_ids,
+            origin_message_id,
+            scoped_target_lock,
+            created_at_ms: now,
+        };
+        record
+            .pending_card_resolutions
+            .retain(|item| item.card.card_id() != card_id);
+        record.pending_card_resolutions.push(staged.clone());
         if record.pending_cards.is_empty() {
-            record.pending_card_resolution = Some(PendingCardResolution {
-                card: removed.clone(),
-                previous_contract: prev_contract.clone(),
-                selected_object_ids,
-                origin_message_id,
-                scoped_target_lock,
-                created_at_ms: now,
-            });
+            record.pending_card_resolution = Some(staged);
             record.status = next_status;
         }
         if let Some(contract) = updated_contract {
@@ -1136,6 +1142,7 @@ impl Engine {
                 record.status = prev_status;
                 record.updated_at = prev_updated;
                 record.pending_card_resolution = prev_resolution;
+                record.pending_card_resolutions = prev_resolutions;
                 record.consumed_card_resolutions = prev_consumed;
                 record.resolved_target_locks = prev_locks;
             }
@@ -1166,14 +1173,31 @@ impl Engine {
         let prev_status = record.status.clone();
         let prev_updated = record.updated_at;
         let prev_resolution = record.pending_card_resolution.clone();
+        let prev_resolutions = record.pending_card_resolutions.clone();
         let prev_consumed = record.consumed_card_resolutions.clone();
         let prev_locks = record.resolved_target_locks.clone();
         let cid = card.card_id().to_owned();
         record.consumed_card_resolutions.remove(&cid);
         record.resolved_target_locks.remove(&cid);
-        if let Some(staged) = record.pending_card_resolution.take()
-            && let Some(origin) = staged.origin_message_id
+        let removed_multi_origin = record
+            .pending_card_resolutions
+            .iter()
+            .position(|item| item.card.card_id() == cid)
+            .map(|pos| record.pending_card_resolutions.remove(pos))
+            .and_then(|item| item.origin_message_id);
+        let removed_single_origin = if record
+            .pending_card_resolution
+            .as_ref()
+            .is_some_and(|item| item.card.card_id() == cid)
         {
+            record
+                .pending_card_resolution
+                .take()
+                .and_then(|item| item.origin_message_id)
+        } else {
+            None
+        };
+        if let Some(origin) = removed_multi_origin.or(removed_single_origin) {
             record.resolved_target_locks.remove(&origin);
             record.card_origins.entry(cid).or_insert(origin);
         }
@@ -1194,6 +1218,7 @@ impl Engine {
                 record.status = prev_status;
                 record.updated_at = prev_updated;
                 record.pending_card_resolution = prev_resolution;
+                record.pending_card_resolutions = prev_resolutions;
                 record.consumed_card_resolutions = prev_consumed;
                 record.resolved_target_locks = prev_locks;
             }
@@ -1203,7 +1228,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Restore an interrupted staged card resolution back into `pending_cards`
+    /// Restore interrupted staged card resolutions back into `pending_cards`
     /// (`WaitingForUser`) when auto-resume is inapplicable or unsafe.
     pub fn restore_pending_card_resolution(
         &self,
@@ -1216,7 +1241,19 @@ impl Engine {
                 format!("session {id} not found"),
             )
         })?;
-        let Some(staged) = record.pending_card_resolution.clone() else {
+        let mut staged_list = Vec::new();
+        if let Some(single) = record.pending_card_resolution.clone() {
+            staged_list.push(single);
+        }
+        for entry in &record.pending_card_resolutions {
+            if !staged_list
+                .iter()
+                .any(|s| s.card.card_id() == entry.card.card_id())
+            {
+                staged_list.push(entry.clone());
+            }
+        }
+        let Some(first_staged) = staged_list.first().cloned() else {
             return Ok(None);
         };
         let prev_cards = record.pending_cards.clone();
@@ -1224,25 +1261,30 @@ impl Engine {
         let prev_contract = record.work_contract.clone();
         let prev_status = record.status.clone();
         let prev_updated = record.updated_at;
+        let prev_single = record.pending_card_resolution.clone();
+        let prev_resolutions = record.pending_card_resolutions.clone();
         let prev_consumed = record.consumed_card_resolutions.clone();
         let prev_locks = record.resolved_target_locks.clone();
         record.pending_card_resolution = None;
-        let cid = staged.card.card_id().to_owned();
-        record.consumed_card_resolutions.remove(&cid);
-        record.resolved_target_locks.remove(&cid);
-        if let Some(origin) = &staged.origin_message_id {
-            record.resolved_target_locks.remove(origin);
+        record.pending_card_resolutions.clear();
+        for staged in &staged_list {
+            let cid = staged.card.card_id().to_owned();
+            record.consumed_card_resolutions.remove(&cid);
+            record.resolved_target_locks.remove(&cid);
+            if let Some(origin) = &staged.origin_message_id {
+                record.resolved_target_locks.remove(origin);
+                record
+                    .card_origins
+                    .entry(cid)
+                    .or_insert_with(|| origin.clone());
+            }
             record
-                .card_origins
-                .entry(cid)
-                .or_insert_with(|| origin.clone());
-        }
-        record
-            .pending_cards
-            .retain(|existing| existing.card_id() != staged.card.card_id());
-        record.pending_cards.push(staged.card.clone());
-        if let Some(contract) = &staged.previous_contract {
-            record.work_contract = Some(contract.clone());
+                .pending_cards
+                .retain(|existing| existing.card_id() != staged.card.card_id());
+            record.pending_cards.push(staged.card.clone());
+            if let Some(contract) = &staged.previous_contract {
+                record.work_contract = Some(contract.clone());
+            }
         }
         record.status = TurnState::WaitingForUser;
         record.updated_at = now_ms();
@@ -1253,14 +1295,15 @@ impl Engine {
                 record.work_contract = prev_contract;
                 record.status = prev_status;
                 record.updated_at = prev_updated;
-                record.pending_card_resolution = Some(staged);
+                record.pending_card_resolution = prev_single;
+                record.pending_card_resolutions = prev_resolutions;
                 record.consumed_card_resolutions = prev_consumed;
                 record.resolved_target_locks = prev_locks;
             }
             return Err(error);
         }
         drop(inner);
-        Ok(Some(staged))
+        Ok(Some(first_staged))
     }
 
     /// Persist verified workspace regular-file candidates (`candidate_id` -> entry)
@@ -1314,6 +1357,214 @@ impl Engine {
         if let Err(error) = inner.index.save(&self.root) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.scoped_target_lock = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Persist initial task version (`v1` or normalized) on a newly created Worker.
+    pub fn initialize_worker_task_version(
+        &self,
+        worker_id: &str,
+        version: u32,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(worker_id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {worker_id} not found"),
+            )
+        })?;
+        let prev = record.active_task_version;
+        record.active_task_version = Some(version.max(1));
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(worker_id) {
+                record.active_task_version = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Persist or update single-predecessor dependency metadata on a Worker.
+    pub fn set_work_dependency(
+        &self,
+        worker_id: &str,
+        dependency: Option<crate::WorkDependencySpec>,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(worker_id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {worker_id} not found"),
+            )
+        })?;
+        let prev = record.dependency.clone();
+        record.dependency = dependency;
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(worker_id) {
+                record.dependency = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Roll back an uncommitted per-turn delivery commit and clear transient
+    /// completion/error state when pre-commit dependency validation triggers
+    /// a clean host re-run against a newer predecessor version.
+    pub fn discard_uncommitted_delivery_commit(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(session_id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {session_id} not found"),
+            )
+        })?;
+        let prev_commits = record.delivery_commits.clone();
+        let prev_outcomes = record.submission_outcomes.clone();
+        let prev_status = record.status.clone();
+        record
+            .delivery_commits
+            .retain(|c| c.submission_id != submission_id);
+        record.submission_outcomes.remove(submission_id);
+        if matches!(
+            record.status,
+            TurnState::Completed | TurnState::Error { .. }
+        ) {
+            record.status = TurnState::Idle;
+        }
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(session_id) {
+                record.delivery_commits = prev_commits;
+                record.submission_outcomes = prev_outcomes;
+                record.status = prev_status;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+    #[must_use]
+    pub fn current_task_version(&self, session_id: &str) -> Option<u32> {
+        self.with_session(session_id, |rec| {
+            let v = rec.current_task_version();
+            (v > 0).then_some(v)
+        })
+        .flatten()
+    }
+
+    /// Atomically persist a durable `CorrectionRecord` BEFORE cancelling prior
+    /// queued/running Worker attempts so crashes between cancel and enqueue
+    /// deterministically recover the revised instruction and target version.
+    pub fn register_work_correction(
+        &self,
+        worker_id: &str,
+        correction_id: &str,
+        brief: &str,
+        origin_message_id: Option<String>,
+        fingerprint: &str,
+        now_ms: u64,
+    ) -> std::io::Result<u32> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(worker_id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {worker_id} not found"),
+            )
+        })?;
+        let prev_ledger = record.revision_ledger.clone();
+        let prev_active = record.active_task_version;
+        let prev_contract = record.work_contract.clone();
+        let prev_updated = record.updated_at;
+        let target_version =
+            record.current_task_version().max(1).saturating_add(1);
+        for entry in &mut record.revision_ledger {
+            if matches!(
+                entry.status,
+                crate::CorrectionStatus::Registered
+                    | crate::CorrectionStatus::ReceiptEnqueued
+            ) {
+                entry.status = crate::CorrectionStatus::Superseded;
+            }
+        }
+        record.revision_ledger.push(crate::CorrectionRecord {
+            correction_id: correction_id.to_owned(),
+            brief: brief.to_owned(),
+            target_version,
+            origin_message_id,
+            fingerprint: fingerprint.to_owned(),
+            status: crate::CorrectionStatus::Registered,
+            receipt_id: None,
+            created_at_ms: now_ms,
+        });
+        record.active_task_version = Some(target_version);
+        if let Some(ref mut wc) = record.work_contract {
+            wc.revision = target_version;
+        }
+        record.updated_at = now_ms;
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(worker_id) {
+                record.revision_ledger = prev_ledger;
+                record.active_task_version = prev_active;
+                record.work_contract = prev_contract;
+                record.updated_at = prev_updated;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(target_version)
+    }
+
+    /// Link a registered correction record to its queued strict receipt (or mark
+    /// stale entries superseded cleanly on boot recovery).
+    pub fn mark_work_correction_enqueued(
+        &self,
+        worker_id: &str,
+        correction_id: &str,
+        receipt_id: &str,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(worker_id) else {
+            return Ok(());
+        };
+        let prev_ledger = record.revision_ledger.clone();
+        let mut changed = false;
+        let mut target_ver = 0_u32;
+        for entry in &mut record.revision_ledger {
+            if entry.correction_id == correction_id {
+                entry.status = crate::CorrectionStatus::ReceiptEnqueued;
+                entry.receipt_id = Some(receipt_id.to_owned());
+                target_ver = entry.target_version;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        for entry in &mut record.revision_ledger {
+            if entry.correction_id != correction_id
+                && entry.target_version < target_ver
+                && matches!(
+                    entry.status,
+                    crate::CorrectionStatus::Registered
+                        | crate::CorrectionStatus::ReceiptEnqueued
+                )
+            {
+                entry.status = crate::CorrectionStatus::Superseded;
+            }
+        }
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(worker_id) {
+                record.revision_ledger = prev_ledger;
             }
             return Err(error);
         }
@@ -1865,6 +2116,8 @@ impl Engine {
                     workspace.root.join("outputs").join(submission)
                 })
             });
+            let previous_resolutions = record.pending_card_resolutions.clone();
+            let previous_active_task_version = record.active_task_version;
             let previous = (
                 record.status.clone(),
                 record.updated_at,
@@ -1874,21 +2127,47 @@ impl Engine {
                 record.submission_attributions.clone(),
                 record.pending_card_resolution.clone(),
             );
-            if prompt.source == MessageSource::CardResume
-                || (record.pending_cards.is_empty()
-                    && record.pending_card_resolution.is_some()
-                    && !matches!(
-                        prompt.source,
-                        MessageSource::SystemEvent { .. }
-                    ))
+            if prompt.source == MessageSource::CardResume {
+                let resumed_card_id = prompt
+                    .attribution
+                    .as_ref()
+                    .and_then(|a| a.dispatch_identity.as_deref())
+                    .and_then(|id| id.strip_prefix("resume:"));
+                if let Some(cid) = resumed_card_id {
+                    record
+                        .pending_card_resolutions
+                        .retain(|item| item.card.card_id() != cid);
+                    if record
+                        .pending_card_resolution
+                        .as_ref()
+                        .is_some_and(|item| item.card.card_id() == cid)
+                    {
+                        record.pending_card_resolution = None;
+                    }
+                } else {
+                    record.pending_card_resolution = None;
+                    record.pending_card_resolutions.clear();
+                }
+            } else if record.pending_cards.is_empty()
+                && record.pending_card_resolutions.is_empty()
+                && record.pending_card_resolution.is_some()
+                && !matches!(prompt.source, MessageSource::SystemEvent { .. })
             {
                 record.pending_card_resolution = None;
+                record.pending_card_resolutions.clear();
             }
             if let Some(contract) = &config.work_contract {
                 if let Some(sub_id) = submission_id.as_deref() {
                     record
                         .submission_revisions
                         .insert(sub_id.to_owned(), contract.revision);
+                }
+                if record.role == SessionRole::Worker && contract.revision > 0 {
+                    let evolved = record
+                        .active_task_version
+                        .unwrap_or(0)
+                        .max(contract.revision);
+                    record.active_task_version = Some(evolved);
                 }
                 record.work_contract = Some(contract.clone());
             }
@@ -1963,6 +2242,8 @@ impl Engine {
                     record.submission_attributions,
                     record.pending_card_resolution,
                 ) = previous;
+                record.pending_card_resolutions = previous_resolutions;
+                record.active_task_version = previous_active_task_version;
                 ticket.finish();
                 drop(inner);
                 return Err(RunError::Storage(error));
@@ -2167,7 +2448,9 @@ impl Engine {
                     let effective_outcome = if result.outcome
                         != LoopOutcome::Aborted
                         && commit.is_none()
-                        && !record.pending_cards.is_empty()
+                        && (pending_approval.is_some()
+                            || (record.role != SessionRole::Router
+                                && !record.pending_cards.is_empty()))
                     {
                         LoopOutcome::WaitingForUser
                     } else {
@@ -2175,8 +2458,16 @@ impl Engine {
                     };
                     let effective_card = pending_approval
                         .or_else(|| record.pending_cards.first().cloned());
-                    record.status =
-                        status_for(effective_outcome, error.as_deref());
+                    record.status = if record.role == SessionRole::Router
+                        && !record.pending_cards.is_empty()
+                        && matches!(
+                            effective_outcome,
+                            LoopOutcome::Completed | LoopOutcome::Aborted
+                        ) {
+                        TurnState::WaitingForUser
+                    } else {
+                        status_for(effective_outcome, error.as_deref())
+                    };
                     if let Some(sub_id) = submission_id.as_ref() {
                         match effective_outcome {
                             LoopOutcome::Completed => {

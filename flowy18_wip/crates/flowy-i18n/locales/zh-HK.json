@@ -1068,5 +1068,8 @@
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "目標檔案位置或內容已變更，請重新確認後再修改。",
-  "notice.target_scope_too_broad": "此任務需要命令或跨檔案修改，請重新確認範圍。"
+  "notice.target_scope_too_broad": "此任務需要命令或跨檔案修改，請重新確認範圍。",
+  "chat.bg_work_revise": "更改",
+  "chat.revising_target_label": "更改任務",
+  "composer.revision_clear": "取消更改"
 }

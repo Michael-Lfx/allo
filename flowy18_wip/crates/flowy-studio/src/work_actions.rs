@@ -92,6 +92,7 @@ impl StudioPanel {
         self.pending_card_selected.clear();
         self.resolving_cards.clear();
         self.retrying_delivery = None;
+        self.revision_target = None;
         self.close_all_popovers();
         self.board_inspector.reset();
         self.clear_right_sheet();
@@ -141,6 +142,7 @@ impl StudioPanel {
         }
         let clear_error = self.agent.clear_active().err();
         self.invalidate_submission(cx);
+        self.revision_target = None;
         self.clear_right_sheet();
         self.apply_draft_project(None);
         if self.surface == StudioSurface::Chat {

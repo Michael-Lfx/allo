@@ -4090,3 +4090,347 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn round2_t01_f2_studio_send_unblocked_for_independent_b_while_card_waits(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-studio-r2-f2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ws = root.join("proj-ws");
+    std::fs::create_dir_all(ws.join("docs")).unwrap();
+    std::fs::create_dir_all(ws.join("archive")).unwrap();
+    std::fs::write(ws.join("docs/report.md"), "9月\n").unwrap();
+    std::fs::write(ws.join("archive/report.md"), "9月\n").unwrap();
+
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("history.json"),
+        serde_json::json!({
+            "active": "r-f2",
+            "sessions": [{
+                "id": "r-f2",
+                "title": "同名文档澄清对话",
+                "titled": true,
+                "updated_at": 100,
+                "role": "router",
+                "workspace": { "root": ws },
+                "origin": { "kind": "project", "project_id": "proj-f2" },
+                "status": { "kind": "waiting_for_user" },
+                "card_origins": { "card-f2-studio": "submission-a" },
+                "pending_cards": [{
+                    "kind": "disambiguation",
+                    "card_id": "card-f2-studio",
+                    "created_at_ms": 100,
+                    "prompt": "把 report.md 改成 10 月",
+                    "impact_boundary": "仅修改所选文件",
+                    "options": [
+                        {
+                            "object_id": "file:1111111111111111",
+                            "label": "docs/report.md",
+                            "anchor_summary": "docs/report.md",
+                            "extension": "md"
+                        },
+                        {
+                            "object_id": "file:2222222222222222",
+                            "label": "archive/report.md",
+                            "anchor_summary": "archive/report.md",
+                            "extension": "md"
+                        }
+                    ],
+                    "allow_multi": false
+                }],
+                "messages": [{
+                    "id": "submission-a",
+                    "role": "user",
+                    "content": [{ "type": "text", "text": "把 report.md 改成 10 月" }],
+                    "source": { "kind": "user" }
+                }]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    panel.update(cx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panel.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            ..Default::default()
+        }]);
+        panel.cloud_ready = true;
+        panel.open_session("r-f2", cx);
+        panel.fill_prompt("查今天成都天气", cx);
+        panel.send_prompt(cx);
+    });
+    cx.run_until_parked();
+
+    cx.read_entity(&panel, |panel, cx| {
+        assert_ne!(
+            panel.notice,
+            Some("notice.card_pending"),
+            "Studio send_prompt must NOT reject independent B with notice.card_pending while A waits on disambiguation card"
+        );
+        assert_eq!(visible_prompt(panel, cx), "");
+        assert_eq!(
+            panel.agent.session_pending_cards("r-f2").len(),
+            1,
+            "original disambiguation card for A must remain intact"
+        );
+        let lines = panel.agent.session_lines("r-f2");
+        assert!(
+            lines.iter().any(|l| matches!(
+                l,
+                flowy_agent::ChatLine::User { text } if text == "查今天成都天气"
+            )),
+            "independent B must be accepted and projected into session lines: {lines:?}"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn round2_t02_studio_task_row_revise_entry_arms_and_clears_target(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-studio-r2-t02-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("history.json"),
+        serde_json::json!({
+            "active": "r-rev",
+            "sessions": [
+                {
+                    "id": "r-rev",
+                    "title": "主对话",
+                    "titled": true,
+                    "role": "router",
+                    "messages": [{
+                        "id": "submission-1",
+                        "role": "user",
+                        "content": [{ "type": "text", "text": "写报告" }],
+                        "source": { "kind": "user" }
+                    }]
+                },
+                {
+                    "id": "w-rev-1",
+                    "title": "撰写初稿报告",
+                    "titled": true,
+                    "role": "worker",
+                    "root_session_id": "r-rev",
+                    "access_mode": "read_write",
+                    "status": { "kind": "completed" },
+                    "messages": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    panel.update(cx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panel.open_session("r-rev", cx);
+        panel.begin_work_revision(
+            "r-rev",
+            "w-rev-1",
+            "撰写初稿报告".into(),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    cx.read_entity(&panel, |panel, _| {
+        let target = panel
+            .revision_target
+            .as_ref()
+            .expect("revision_target must be armed");
+        assert_eq!(target.root_session_id, "r-rev");
+        assert_eq!(target.work_id, "w-rev-1");
+        assert_eq!(target.label, "撰写初稿报告");
+    });
+
+    panel.update(cx, |panel, cx| {
+        panel.composer.update(cx, |_, cx| {
+            cx.emit(crate::composer::ComposerEvent::ClearRevisionTarget);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.read_entity(&panel, |panel, _| {
+        assert!(panel.revision_target.is_none());
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
+    use flowy_agent::{
+        ChildWorkSummary, SessionSummary, TurnStatus, WorkAccessMode,
+    };
+    use std::collections::BTreeSet;
+
+    let parent = SessionSummary {
+        id: "r-t06".into(),
+        title: "Round2 T06 Router".into(),
+        updated_at: 1_760_000_000_000,
+        project_id: None,
+        pinned: false,
+        archived: false,
+    };
+    let make_work = |id: &str,
+                     state: &str,
+                     rev: u32,
+                     deliv: Vec<String>,
+                     verified: bool,
+                     turn: TurnStatus| ChildWorkSummary {
+        work_id: id.into(),
+        root_session_id: parent.id.clone(),
+        title: format!("Work {id}"),
+        state: state.into(),
+        access_mode: WorkAccessMode::ReadWrite,
+        origin: flowy_agent::SessionOrigin::Home,
+        workspace_root: None,
+        turn_status: turn,
+        updated_at: 1_760_000_001_000,
+        contract_revision: Some(rev),
+        delivered_artifact_ids: deliv,
+        verified_passed: verified,
+        missing_items: Vec::new(),
+        objects: Vec::new(),
+        last_stop_handoff: None,
+        heartbeat: None,
+        pending_cards: Vec::new(),
+    };
+    let w_v2_failed = make_work(
+        "w-v2-failed",
+        "failed",
+        2,
+        Vec::new(),
+        false,
+        TurnStatus::Error {
+            message: "chat.status_error".into(),
+        },
+    );
+    let w_v3_delivered = make_work(
+        "w-v3-deliv",
+        "delivered",
+        3,
+        vec!["art-v3".into()],
+        false,
+        TurnStatus::Completed,
+    );
+    let w_v4_verified = make_work(
+        "w-v4-ver",
+        "delivered",
+        4,
+        vec!["art-v4".into()],
+        true,
+        TurnStatus::Completed,
+    );
+
+    // Drawer badge keys align strictly with verified_passed vs delivered vs failed.
+    assert_eq!(
+        crate::router_works::work_row_badge_key(&w_v2_failed),
+        "chat.status_error"
+    );
+    assert_eq!(
+        crate::router_works::work_row_badge_key(&w_v3_delivered),
+        "chat.status_delivered"
+    );
+    assert_eq!(
+        crate::router_works::work_row_badge_key(&w_v4_verified),
+        "verify.card.passed"
+    );
+
+    let works = [w_v2_failed, w_v3_delivered, w_v4_verified];
+    for locale in [flowy_i18n::Locale::ZhCn, flowy_i18n::Locale::En] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let localize = |key: &str| i18n.t(key);
+        let (_branches, delegations) = crate::ports::project_router_children(
+            &parent,
+            &works,
+            &BTreeSet::new(),
+            &localize,
+            |_| Vec::new(),
+            |_| Vec::new(),
+            |_| None,
+        );
+        assert_eq!(delegations.len(), 3);
+        let d_failed = delegations
+            .iter()
+            .find(|d| d.session_id == "w-v2-failed")
+            .unwrap();
+        let d_deliv = delegations
+            .iter()
+            .find(|d| d.session_id == "w-v3-deliv")
+            .unwrap();
+        let d_ver = delegations
+            .iter()
+            .find(|d| d.session_id == "w-v4-ver")
+            .unwrap();
+        assert_eq!(d_failed.status_hint, i18n.t("chat.status_error"));
+        assert_eq!(d_deliv.status_hint, i18n.t("chat.status_delivered"));
+        assert_eq!(d_ver.status_hint, i18n.t("verify.card.passed"));
+        assert_ne!(d_deliv.status_hint, d_ver.status_hint);
+    }
+}

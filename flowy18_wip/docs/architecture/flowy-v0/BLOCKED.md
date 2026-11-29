@@ -129,3 +129,11 @@ cd flowy18_wip
 
 - **原因**：对外发送（SMTP / Webhook / 企业微信 / 飞书 / Discord）属于**不可撤回的单向门动作**，涉及真实外部通道选择、凭据存储位置（系统凭据库 vs 环境变量）、收件人白名单与 `submitted / failed / bounced / no_bounce` 四态回执接法（`最终方案.md` §8.5–§8.6）。
 - **纪律**：在需求方明确拍板通道类型、测试沙箱与凭据方案前，**停在任务 18（本地交付门 + override UI + 核验结论卡 + L3 提示），一行外发代码不写**。
+
+---
+
+## 6. ℹ️ 第二轮 T01–T07 独立专项保留与执行边界（2026-11-29）
+
+- **当前无硬阻塞**：第二轮开发与集成固定在 `.agents/worktrees/fix-flowy-v0-round2`（`fix/flowy-v0-round2-integration` @ `94045ce4c`）。
+- **独立专项暂不并入本轮改动（发现线索即留证）**：① 联网慢专项（已有 `8aab97618` 时延归因）；② 通用运行中指令注入（与本轮任务纠正/插队机制分开治理）；③ 列表内代码围栏样式/空框渲染；④ 既有 `V6` 与 `persona.rs` 暂缓策略保持不变。
+- **T07 桌面 E2E 暂缓说明 & 线索留证（2026-11-29）**：按用户明确指示「不要开始e2e，代码写完我交给隔壁去审查修复再说」，本轮止于全量单元/契约门禁/桌面编译全绿并本地提交，`ui-shot.ps1` 与 EXE 打包验签暂不执行；另记录 `handle::router_tests::step5_slow_network_correlated_timeline_and_timeout_isolation` 曾在高压串跑时偶发本地 `powershell` 5s 超时（单独复跑与最终 `338 passed` 全量均通过），留作联网慢/Windows 进程冷启动余量参考。

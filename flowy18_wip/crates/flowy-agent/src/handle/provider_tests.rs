@@ -810,6 +810,9 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
     let hook =
         super::guards::build_pre_tool_hook(super::guards::PreToolHookSpec {
             claim: None,
+            submission_id: None,
+            expected_task_version: None,
+            dependency_context: None,
             session_id: sid.clone(),
             cwd: dir.0.clone(),
             origin: SessionOrigin::Home,

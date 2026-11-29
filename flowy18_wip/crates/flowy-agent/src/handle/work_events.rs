@@ -1005,6 +1005,13 @@ fn reconcile_successful_announcement(
         {
             continue;
         }
+        if ev.contract_revision.is_some_and(|ev_ver| {
+            engine
+                .current_task_version(&ev.worker_id)
+                .is_some_and(|cur| ev_ver < cur)
+        }) {
+            continue;
+        }
         let matching = result_for_event(&router_rec, ev);
         let Some(rec) = matching else {
             continue;
@@ -1310,8 +1317,24 @@ pub(super) fn schedule_router_inbox_flush(
             return;
         }
         if harness.is_session_busy_or_active(&router_id)
-            || harness.is_session_waiting_for_user(&router_id)
+            || harness.is_blocking_waiting_for_user(&router_id)
         {
+            return;
+        }
+        let has_staged_card_resume = lock(&harness.engine)
+            .clone()
+            .and_then(|eng| {
+                eng.with_session(&router_id, |rec| {
+                    rec.pending_card_resolution.is_some()
+                        || !rec.pending_card_resolutions.is_empty()
+                })
+            })
+            .unwrap_or(false);
+        if has_staged_card_resume
+            && harness.can_run_turns()
+            && lock(&harness.config).uses_live()
+        {
+            harness.schedule_staged_card_resolution_for(&router_id);
             return;
         }
 
@@ -1331,7 +1354,7 @@ pub(super) fn schedule_router_inbox_flush(
                 followup.reply_to_object_id.as_deref(),
                 Some(ResumedSubmission {
                     skip_contract_evolve: true,
-                    skip_push_user_line: true,
+                    skip_push_user_line: false,
                     bypass_busy_queue: true,
                     ..ResumedSubmission::default()
                 }),
@@ -1443,17 +1466,22 @@ fn try_park_readonly_file_disambiguation(
     let Some(engine) = lock(&harness.engine).clone() else {
         return false;
     };
-    let Some(router) = engine.session(router_id) else {
-        return false;
-    };
-    if !router.pending_cards.is_empty() {
-        return false;
-    }
-
+    let mut parked_any = false;
+    let mut keys_to_mark: Vec<String> = Vec::new();
     for event in drained {
         if event.kind != WorkEventKind::Completed {
             continue;
         }
+        if event.contract_revision.is_some_and(|ev_ver| {
+            engine
+                .current_task_version(&event.worker_id)
+                .is_some_and(|cur| ev_ver < cur)
+        }) {
+            continue;
+        }
+        let Some(router) = engine.session(router_id) else {
+            break;
+        };
         let Some(worker) = engine.session(&event.worker_id) else {
             continue;
         };
@@ -1474,7 +1502,11 @@ fn try_park_readonly_file_disambiguation(
                     .and_then(|a| a.origin_message_id.clone())
             });
         if let Some(ref oid) = origin_id
-            && router.resolved_target_locks.contains_key(oid)
+            && (router.resolved_target_locks.contains_key(oid)
+                || router.pending_cards.iter().any(|card| {
+                    router.card_origins.get(card.card_id()).map(String::as_str)
+                        == Some(oid.as_str())
+                }))
         {
             continue;
         }
@@ -1539,47 +1571,50 @@ fn try_park_readonly_file_disambiguation(
             .park_pending_card_with_origin(router_id, card, None, origin_id)
             .is_err()
         {
-            return false;
+            continue;
         }
-        let keys_to_mark: Vec<String> = drained
-            .iter()
-            .filter_map(|ev| ev.result_key.clone())
-            .collect();
-        if !keys_to_mark.is_empty() {
-            let _ = engine.mark_question_results_delivered(
-                router_id,
-                &keys_to_mark,
-                false,
-                None,
-            );
+        if let Some(key) = event.result_key.clone() {
+            keys_to_mark.push(key);
         }
-        if let Some(live) = lock(&harness.state.live).get_mut(router_id) {
-            live.status = super::TurnStatus::WaitingForUser;
-            live.updated_at = now;
-            let already_waiting = matches!(
-                live.projection.lines.last(),
-                Some(ChatLine::Status { text })
-                    if text == super::TurnStatus::WaitingForUser.key()
-            );
-            if !already_waiting {
-                live.projection.lines.push(ChatLine::Status {
-                    text: super::TurnStatus::WaitingForUser.key().into(),
-                });
-            }
-        }
-        let _ = persist_index(&harness.state);
-        {
-            let mut inboxes = lock(&harness.state.router_inboxes);
-            if let Some(inbox) = inboxes.get_mut(router_id) {
-                inbox.announcement_in_flight = false;
-                inbox.in_flight.clear();
-            }
-        }
-        harness.state.push_update(super::AgentUpdate::Session {
-            id: router_id.to_owned(),
-        });
-        harness.state.push_update(super::AgentUpdate::Sessions);
-        return true;
+        parked_any = true;
     }
-    false
+    if !parked_any {
+        return false;
+    }
+    let now = now_ms();
+    if !keys_to_mark.is_empty() {
+        let _ = engine.mark_question_results_delivered(
+            router_id,
+            &keys_to_mark,
+            false,
+            None,
+        );
+    }
+    if let Some(live) = lock(&harness.state.live).get_mut(router_id) {
+        live.status = super::TurnStatus::WaitingForUser;
+        live.updated_at = now;
+        let already_waiting = matches!(
+            live.projection.lines.last(),
+            Some(ChatLine::Status { text })
+                if text == super::TurnStatus::WaitingForUser.key()
+        );
+        if !already_waiting {
+            live.projection.lines.push(ChatLine::Status {
+                text: super::TurnStatus::WaitingForUser.key().into(),
+            });
+        }
+    }
+    let _ = persist_index(&harness.state);
+    {
+        let mut inboxes = lock(&harness.state.router_inboxes);
+        if let Some(inbox) = inboxes.get_mut(router_id) {
+            inbox.announcement_in_flight = false;
+            inbox.in_flight.clear();
+        }
+    }
+    harness.state.push_update(super::AgentUpdate::Session {
+        id: router_id.to_owned(),
+    });
+    harness.state.push_update(super::AgentUpdate::Sessions);
+    true
 }

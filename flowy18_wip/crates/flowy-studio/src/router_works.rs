@@ -102,7 +102,7 @@ pub fn work_state_badge_key(state: &str) -> &'static str {
     }
 }
 
-fn work_row_badge_key(work: &ChildWorkSummary) -> &'static str {
+pub fn work_row_badge_key(work: &ChildWorkSummary) -> &'static str {
     if work.verified_passed
         && matches!(work.state.as_str(), "delivered" | "completed")
     {
@@ -1175,6 +1175,18 @@ impl StudioPanel {
         let root_open = work.root_session_id.clone();
         let wid_open = work.work_id.clone();
         let title_open = title.clone();
+        let root_rev = work.root_session_id.clone();
+        let wid_rev = work.work_id.clone();
+        let title_rev = title.clone();
+        let can_revise =
+            work.work_id != work.root_session_id && work.state != "stopping";
+        let revise_text = self.t("chat.bg_work_revise");
+        let revise_a11y = self.tf(
+            "a11y.task_action_titled",
+            &[("action", revise_text.as_str()), ("title", title.as_str())],
+        );
+        let revise_btn_id =
+            SharedString::from(format!("{}-revise-{}", id.0, id.1));
         let root_stop = work.root_session_id.clone();
         let wid_stop = work.work_id.clone();
         let stop_btn_id = SharedString::from(format!("{}-stop-{}", id.0, id.1));
@@ -1250,6 +1262,25 @@ impl StudioPanel {
                     },
                 )),
             )
+            .when(can_revise, |row| {
+                row.child(
+                    theme::Button::new(revise_btn_id, revise_text)
+                        .a11y_label(revise_a11y)
+                        .variant(theme::ControlVariant::Ghost)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.begin_work_revision(
+                                    &root_rev,
+                                    &wid_rev,
+                                    title_rev.clone(),
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+            })
             .when(cancellable, |row| {
                 row.child(
                     theme::Button::new(stop_btn_id, action_text)

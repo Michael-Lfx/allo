@@ -411,6 +411,25 @@ impl Harness {
         engine.is_some_and(|eng| eng.session(sid).is_none())
     }
 
+    fn receipt_version_stale(&self, receipt: &AcceptedMessage) -> bool {
+        let Some(expected) = receipt.expected_task_version else {
+            return false;
+        };
+        let Some(target) = receipt
+            .target_session_id
+            .as_deref()
+            .or(receipt.session_hint.as_deref())
+        else {
+            return false;
+        };
+        let Some(engine) = lock(&self.engine).clone() else {
+            return false;
+        };
+        engine
+            .current_task_version(target)
+            .is_some_and(|cur| expected < cur)
+    }
+
     pub(super) fn run_accepted_once(
         self: &Arc<Self>,
     ) -> Result<Option<AcceptedRun>, &'static str> {
@@ -450,6 +469,8 @@ impl Harness {
         let pending = queue
             .pending()
             .map_err(|_| "notice.session_storage_failed")?;
+        let engine = lock(&self.engine).clone();
+        let store = state.artifact_store.get();
         let mut selected: Option<AcceptedMessage> = None;
         for receipt in pending {
             if active_claim_ids.contains(&receipt.id)
@@ -457,7 +478,9 @@ impl Harness {
             {
                 continue;
             }
-            if self.strict_target_missing(&receipt) {
+            if self.strict_target_missing(&receipt)
+                || self.receipt_version_stale(&receipt)
+            {
                 if queue.cancel(&receipt.id, now_ms()).unwrap_or(false) {
                     state.push_update(AgentUpdate::Receipt {
                         id: receipt.id,
@@ -481,11 +504,25 @@ impl Harness {
                 // inflating its attempt count or blocking free peers.
                 Some(sid) => {
                     !self.is_session_busy_or_active(sid)
-                        && !self.is_session_waiting_for_user(sid)
+                        && !self.is_blocking_waiting_for_user(sid)
                         && !self.is_receipt_workspace_locked(&receipt)
                 }
                 None => true,
             };
+            let ready = ready
+                && engine.as_ref().is_none_or(|eng| {
+                    let Some(dep) = super::work::effective_receipt_dependency(
+                        eng, &receipt,
+                    ) else {
+                        return true;
+                    };
+                    !matches!(
+                        super::work::evaluate_predecessor(
+                            eng, state, &queue, store, &dep, None,
+                        ),
+                        super::work::PredecessorReadiness::Waiting
+                    )
+                });
             if ready {
                 selected = Some(receipt);
             }
@@ -506,7 +543,9 @@ impl Harness {
         else {
             return Ok(None);
         };
-        if self.strict_target_missing(&claimed) {
+        if self.strict_target_missing(&claimed)
+            || self.receipt_version_stale(&claimed)
+        {
             if queue.cancel(&claimed.id, now_ms()).unwrap_or(false) {
                 state.push_update(AgentUpdate::Receipt {
                     id: claimed.id,
@@ -515,6 +554,43 @@ impl Harness {
             }
             return Ok(None);
         }
+        let mut claimed_dependency_context: Option<
+            super::work::DependencyContext,
+        > = None;
+        if let Some(eng) = &engine
+            && let Some(dep) =
+                super::work::effective_receipt_dependency(eng, &claimed)
+        {
+            match super::work::evaluate_predecessor(
+                eng, state, &queue, store, &dep, None,
+            ) {
+                super::work::PredecessorReadiness::Ready(ctx) => {
+                    claimed_dependency_context = Some(ctx);
+                }
+                super::work::PredecessorReadiness::Waiting => {
+                    if queue
+                        .release(&claimed.id, &attempt_id, now_ms(), 0)
+                        .unwrap_or(false)
+                    {
+                        state.push_update(AgentUpdate::Receipt {
+                            id: claimed.id,
+                            state: ReceiptState::Queued,
+                        });
+                    }
+                    return Ok(None);
+                }
+                super::work::PredecessorReadiness::Invalid(reason) => {
+                    self.fail_dependency_receipt_at_claim(
+                        &queue,
+                        eng,
+                        &claimed,
+                        &attempt_id,
+                        &reason,
+                    );
+                    return Ok(None);
+                }
+            }
+        }
         let session = match claimed
             .target_session_id
             .as_deref()
@@ -522,7 +598,7 @@ impl Harness {
         {
             Some(target) if lock(&state.live).contains_key(target) => {
                 if self.is_session_busy_or_active(target)
-                    || self.is_session_waiting_for_user(target)
+                    || self.is_blocking_waiting_for_user(target)
                     || self.is_receipt_workspace_locked(&claimed)
                 {
                     // Lost the race after selection: wait with 0 ms backoff,
@@ -653,6 +729,8 @@ impl Harness {
             session_id: session.clone(),
             submission_id: submission_id.clone(),
             attempts: claimed.attempts,
+            expected_task_version: claimed.expected_task_version,
+            dependency_context: claimed_dependency_context,
             attribution: claim_attribution,
             heartbeat_cancel: heartbeat_cancel.clone(),
         };
@@ -866,7 +944,11 @@ impl Harness {
                 receipt_on_disk.as_ref().and_then(|r| r.last_error.clone())
             });
         let verifier = lock(&self.state.external_effect_verifier).clone();
-        let decision = if completed {
+        let dependency_superseded = !completed
+            && effective_error
+                .as_deref()
+                .is_some_and(|err| err.starts_with("DEPENDENCY_SUPERSEDED"));
+        let decision = if completed || dependency_superseded {
             flowy_agent_core::RetrySafetyDecision::SafeRetry
         } else {
             flowy_agent_core::evaluate_retry_safety(
@@ -877,7 +959,18 @@ impl Harness {
             )
         };
         let (settled_completed, gave_up, block_note, verified_settled) =
-            if completed {
+            if dependency_superseded {
+                let exhausted =
+                    claim.attempts >= ACCEPTED_MAX_ATTEMPTS.saturating_add(4);
+                let note =
+                    exhausted.then(|| flowy_agent_core::RetryBlockNote {
+                        failure_class:
+                            flowy_agent_core::FailureClass::Deterministic,
+                        needs_verification: false,
+                        error: effective_error.clone().unwrap_or_default(),
+                    });
+                (false, exhausted, note, false)
+            } else if completed {
                 (true, false, None, false)
             } else {
                 match &decision {
@@ -946,11 +1039,12 @@ impl Harness {
                 None
             }
         };
-        let backoff_ms = if settled_completed || gave_up {
-            0
-        } else {
-            release_backoff(claim.attempts)
-        };
+        let backoff_ms =
+            if settled_completed || gave_up || dependency_superseded {
+                0
+            } else {
+                release_backoff(claim.attempts)
+            };
         let retry_class = retry_class_label(&decision);
         let result = if settled_completed {
             queue.complete(&claim.receipt_id, &claim.attempt_id, now)
@@ -1175,8 +1269,9 @@ impl Harness {
             lock(&self.state.active_claims).keys().cloned().collect();
         let has_workspace_locks = !self.state.workspace_locks.is_empty();
         let now = now_ms();
-        let receipts =
-            AcceptanceQueue::new(self.state.root.clone()).all().ok()?;
+        let queue_for_wakeup = AcceptanceQueue::new(self.state.root.clone());
+        let store_for_wakeup = self.state.artifact_store.get();
+        let receipts = queue_for_wakeup.all().ok()?;
         let mut any_reaping_target = false;
         let next_ready = receipts
             .into_iter()
@@ -1194,7 +1289,7 @@ impl Harness {
                     .as_deref()
                     .or(r.session_hint.as_deref());
                 if let Some(sid) = target {
-                    if self.is_session_waiting_for_user(sid) {
+                    if self.is_blocking_waiting_for_user(sid) {
                         return false;
                     }
                     let live_busy = lock(&self.state.live)
@@ -1213,6 +1308,31 @@ impl Harness {
                     // Directory write lock is held by a running turn; its drop
                     // calls `kick_autonomous_drain` immediately.
                     return false;
+                }
+                if let Some(eng) = &engine
+                    && let Some(dep) =
+                        super::work::effective_receipt_dependency(eng, r)
+                    && matches!(
+                        super::work::evaluate_predecessor(
+                            eng,
+                            &self.state,
+                            &queue_for_wakeup,
+                            store_for_wakeup,
+                            &dep,
+                            None,
+                        ),
+                        super::work::PredecessorReadiness::Waiting
+                    )
+                {
+                    let pred_live_busy = lock(&self.state.live)
+                        .get(&dep.depends_on_work_id)
+                        .is_some_and(|s| s.status.is_busy());
+                    if pred_live_busy {
+                        // Predecessor's completion kicks autonomous drain.
+                        return false;
+                    }
+                    any_reaping_target = true;
+                    return true;
                 }
                 true
             })
@@ -1239,6 +1359,75 @@ impl Harness {
             Some(30)
         } else {
             Some(next_ready.saturating_sub(now).clamp(20, 30_000))
+        }
+    }
+
+    fn fail_dependency_receipt_at_claim(
+        self: &Arc<Self>,
+        queue: &AcceptanceQueue,
+        engine: &Engine,
+        claimed: &AcceptedMessage,
+        attempt_id: &str,
+        reason: &str,
+    ) {
+        let now = now_ms();
+        let note = flowy_agent_core::RetryBlockNote {
+            failure_class: flowy_agent_core::FailureClass::Deterministic,
+            needs_verification: false,
+            error: reason.to_owned(),
+        };
+        let buried = queue
+            .give_up_with_note(&claimed.id, attempt_id, note, now)
+            .unwrap_or(false);
+        if buried {
+            self.state.push_update(AgentUpdate::Receipt {
+                id: claimed.id.clone(),
+                state: ReceiptState::Dead,
+            });
+        }
+        let target_session = claimed
+            .target_session_id
+            .as_deref()
+            .or(claimed.session_hint.as_deref());
+        let Some(sid) = target_session else {
+            return;
+        };
+        let root_id = claimed
+            .router_session_id
+            .clone()
+            .or_else(|| engine.session(sid).and_then(|s| s.root_session_id));
+        if let Some(live) = lock(&self.state.live).get_mut(sid) {
+            live.status = TurnStatus::Error {
+                message: "chat.status_error".into(),
+            };
+            live.turn_started_at = None;
+            live.updated_at = now;
+            let status_line = crate::projection::ChatLine::Status {
+                text: "chat.status_error".into(),
+            };
+            if live.projection.lines.last() != Some(&status_line) {
+                live.projection.lines.push(status_line);
+            }
+        }
+        self.state
+            .push_update(AgentUpdate::Session { id: sid.to_owned() });
+        if let Some(root_id) = root_id
+            && root_id != sid
+        {
+            super::work_events::push_work_event(
+                &self.state,
+                &root_id,
+                super::work_events::WorkEvent {
+                    worker_id: sid.to_owned(),
+                    submission_id: None,
+                    contract_revision: engine.current_task_version(sid),
+                    origin_message_id: claimed.origin_message_id.clone(),
+                    result_key: None,
+                    kind: super::work_events::WorkEventKind::Failed,
+                    observed_at_ms: now,
+                },
+            );
+            super::work_events::schedule_router_inbox_flush(self, &root_id);
         }
     }
 }
@@ -1611,6 +1800,8 @@ mod tests {
                 session_id,
                 submission_id: "submission-live".into(),
                 attempts: 1,
+                expected_task_version: None,
+                dependency_context: None,
                 attribution: SubmissionAttribution::default(),
                 heartbeat_cancel: CancelToken::new(),
             },
