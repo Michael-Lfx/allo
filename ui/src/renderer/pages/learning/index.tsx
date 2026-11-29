@@ -72,6 +72,9 @@ const LearningPage: React.FC = () => {
   // 错误卡；成功过（哪怕结果为空）之后的重取失败保留旧值、只 toast——
   // 「成功且为空」不会被翻成错误态。
   const coursesLoadedRef = useRef(false);
+  // 最新落位的课程详情（与 setDetail 同步写）：load 判「本课是否已有旧值」
+  // 用。不能把 detail 本身放进 load 的依赖——每次落位都会让 load 换代重取。
+  const loadedDetailRef = useRef<CourseDetail | null>(null);
   // 取数在途标志（sf2）：只驱动错误卡上重试钮的加载态。它与首载的全屏
   // loading 无关——那个会卸载整棵子树（含复习弹窗），重试不得再置。
   const [loadInFlight, setLoadInFlight] = useState(false);
@@ -143,10 +146,15 @@ const LearningPage: React.FC = () => {
       // 主片 = 路由目标本身：列表路由是课程列表，课程路由是当前课程详情。
       const primaryOutcome = courseId !== undefined ? detailOutcome : coursesOutcome;
       const primaryFailed = primaryOutcome.status === 'rejected';
-      // 主片失败且从未成功 = 页面位上没有任何东西可显示：列表路由会渲染成
-      // 「还没有课程」（用户以为数据丢失，sf2 R-a），课程路由会落回列表分支
-      // 而 URL 仍是 /learn/:id（sf2 R-b）——改出错误态。
-      const primaryNeverLoaded = courseId !== undefined || !coursesLoadedRef.current;
+      // 主片失败且本路由目标从未成功 = 页面位上没有任何东西可显示：列表路由
+      // 会渲染成「还没有课程」（用户以为数据丢失，sf2 R-a），课程路由会落回
+      // 列表分支而 URL 仍是 /learn/:id、或拿上一课的详情顶着（sf2 R-b）——
+      // 改出错误态。本课已有旧详情时算「有旧数据」：重取失败保留、只 toast
+      // （sf2 R-c）；上一课的详情对本课不算旧数据。
+      const primaryNeverLoaded =
+        courseId !== undefined
+          ? loadedDetailRef.current?.course.id !== courseId
+          : !coursesLoadedRef.current;
       const shownAsError = primaryFailed && primaryNeverLoaded;
       if (primaryFailed) {
         if (shownAsError) {
@@ -162,7 +170,10 @@ const LearningPage: React.FC = () => {
         setCourses(coursesOutcome.value);
       }
       if (reviewsOutcome.status === 'fulfilled') setReviews(reviewsOutcome.value);
-      if (detailOutcome.status === 'fulfilled') setDetail(detailOutcome.value);
+      if (detailOutcome.status === 'fulfilled') {
+        loadedDetailRef.current = detailOutcome.value;
+        setDetail(detailOutcome.value);
+      }
       if (tagsOutcome.status === 'fulfilled') setAllTags(tagsOutcome.value);
       // 持久化的筛选可能引用已删除的课程/标签，加载到最新列表后剔除失效值
       // （“其它”孤立问题选项不依赖具体课程，始终保留）。修正后的筛选会

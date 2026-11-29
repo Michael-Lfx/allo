@@ -353,9 +353,14 @@ const buttonWithText = (text: string): HTMLButtonElement | null => {
 const errorCardText = (): string | null =>
   container.querySelector('[role="alert"]')?.textContent ?? null;
 
-/** 当前在场的 toast 文案（errorMessage 单源映射句）。 */
+/** 当前在场的 toast 文案（errorMessage 单源映射句）。只数 active 记录：
+ * afterEach 的 clear() 让上一例的 toast 进入 120ms 的退场期，退场中的记录
+ * 仍留在快照里，按整张快照数会在相邻用例间偶发多出一条。 */
 const toastTexts = () =>
-  notificationStore.getSnapshot().map((record) => String(record.content));
+  notificationStore
+    .getSnapshot()
+    .filter((record) => record.status === 'active')
+    .map((record) => String(record.content));
 
 /** 变更复习限额 → load 换代重取（页面既有的重取入口之一）。 */
 const triggerRefetch = async () => {
@@ -629,6 +634,90 @@ describe('LearningPage 逐请求落定（sf2 R-b：分不清哪一片失败）',
     await mountPage(`/learn/${COURSE_A}`);
     expect(errorCardText()).toBeNull();
     expect(container.textContent).toContain(TITLE_A);
+    expect(toastTexts()).toEqual([NETWORK_HINT]);
+  });
+
+  test('列表首载失败后经历史导航进入课程：错误卡退场，课程照常渲染', async () => {
+    stubPageApi({
+      listCourses: async () => {
+        throw networkFailure();
+      },
+    });
+    await mountPage('/learn');
+    expect(errorCardText()).toContain(PAGE_LOAD_FAILED_TITLE);
+    // 错误卡只挂在列表路由上：课程详情取得到就照常进课（列表片失败只 toast）。
+    await act(async () => {
+      navigateTo(`/learn/${COURSE_A}`);
+    });
+    await flush();
+    expect(currentPathname).toBe(`/learn/${COURSE_A}`);
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(toastTexts()).toEqual([NETWORK_HINT]);
+  });
+});
+
+describe('LearningPage 有旧数据时重取失败不清场（sf2 R-c / R8）', () => {
+  test('课程列表成功且为空，之后重取失败：保留空态，不翻成错误态', async () => {
+    let attempts = 0;
+    stubPageApi({
+      listCourses: async () => {
+        attempts += 1;
+        if (attempts === 1) return [];
+        throw networkFailure();
+      },
+    });
+    await mountPage('/learn');
+    expect(container.textContent).toContain(EMPTY_HINT);
+    expect(errorCardText()).toBeNull();
+
+    await triggerRefetch();
+    expect(attempts).toBe(2);
+    expect(container.textContent).toContain(EMPTY_HINT);
+    expect(errorCardText()).toBeNull();
+    expect(toastTexts()).toEqual([NETWORK_HINT]);
+  });
+
+  test('已有课程列表时重取失败：保留旧课程，只 toast', async () => {
+    let attempts = 0;
+    stubPageApi({
+      listCourses: async () => {
+        attempts += 1;
+        if (attempts === 1) return [summary(COURSE_A, TITLE_A), summary(COURSE_B, TITLE_B)];
+        throw networkFailure();
+      },
+    });
+    await mountPage('/learn');
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).toContain(TITLE_B);
+
+    await triggerRefetch();
+    expect(attempts).toBe(2);
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).toContain(TITLE_B);
+    expect(container.textContent).not.toContain(EMPTY_HINT);
+    expect(errorCardText()).toBeNull();
+    expect(toastTexts()).toEqual([NETWORK_HINT]);
+  });
+
+  test('同一课程已有详情时重取失败：保留课程，只 toast', async () => {
+    let attempts = 0;
+    stubPageApi({
+      getCourse: async () => {
+        attempts += 1;
+        if (attempts === 1) return details[COURSE_A];
+        throw networkFailure();
+      },
+    });
+    await mountPage(`/learn/${COURSE_A}`);
+    expect(container.textContent).toContain(TITLE_A);
+    expect(errorCardText()).toBeNull();
+
+    await triggerRefetch();
+    expect(attempts).toBe(2);
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).not.toContain(LIST_SUBTITLE);
+    expect(errorCardText()).toBeNull();
     expect(toastTexts()).toEqual([NETWORK_HINT]);
   });
 });
