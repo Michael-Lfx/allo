@@ -6559,4 +6559,93 @@ mod tests {
             }
         }
     }
+
+    // ── sf24：探针回放缝（prompt-replay）与两处纯函数提取的逐字节钉 ──────────
+    //
+    // R-b 把 `coach_redraft` 的 user 模板提取成 `redraft_user`、把教练面的概念
+    // 缺口块提取成 `concept_gap_block`。提取是零行为改动——本节第一条是
+    // **提取之前**对同一输入抄下的全文钉（字节数 + sha256），提取落地后原样
+    // 不动；缺口块的全文钉是既有的
+    // `coach_render_carries_the_concept_gap_block_and_the_review_render_does_not`
+    // （块头 + 框架语 + 行的整块字面量，同样不动）。
+
+    /// 测试面的 sha256（十六进制）。
+    fn sha256_hex(text: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        let mut hex = String::with_capacity(64);
+        for byte in hasher.finalize() {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// sf24 R-b 提取前的全文钉：`coach_redraft` 实际发出的 user 在固定输入下
+    /// 的字节数与 sha256。期望值是在提取 `redraft_user` **之前**对同一输入抄
+    /// 下的已知值——模板多一字节、少一字节、换个标点都红。env 是进程全局态：
+    /// `#[serial]` + 守卫钉两个相关开关（回填句未设 = 缺省 on；就绪目标未设
+    /// = 5，进教练面渲染）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn coach_redraft_user_text_stays_pinned_byte_for_byte() {
+        let context = CoachContext {
+            goal: "学会手冲一杯咖啡".into(),
+            taught_summary: "水温@会用".into(),
+            ..Default::default()
+        };
+        let previous = batch_of(vec![node(
+            "用定义计算水温",
+            vec![reference("水温", ConceptTier::Know)],
+            vec![],
+        )]);
+        let problems = "- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let cases: [(Option<&str>, &str, usize, &str); 2] = [
+            // (回填开关, 前轮评审意见, 字节数, sha256)
+            (
+                None,
+                "第 1 轮评审打回：\n- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）",
+                3445,
+                "953ee0fe9c90e82b2d6301ccc19740da77c46960fb0c1f2ecdd376af52d1e016",
+            ),
+            (
+                Some("off"),
+                "",
+                2845,
+                "d970aa0605351253f956b53eb7612aeed52a64640aec78d98a1c9cedb522a593",
+            ),
+        ];
+        for (splice, prior_review, expected_bytes, expected_sha256) in cases {
+            let _ready_target =
+                crate::switches::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _splice = crate::switch_env_guard(REDRAFT_SPLICE_SWITCH_ENV, splice);
+            // 回包无所谓（解析必败）——captured prompt 才是断言对象。
+            let completer = ScriptedReview(std::sync::Mutex::new((
+                vec!["not json".to_owned()].into_iter(),
+                Vec::new(),
+            )));
+            let _ = coach_redraft(
+                &completer,
+                None,
+                &context,
+                &previous,
+                problems,
+                prior_review,
+            )
+            .await;
+            let prompts = completer.0.lock().unwrap().1.clone();
+            assert_eq!(prompts.len(), 1, "恰一次捕获");
+            let user = prompts[0]
+                .split('\x1f')
+                .nth(1)
+                .expect("captured system\\x1fuser")
+                .to_owned();
+            assert_eq!(
+                (user.len(), sha256_hex(&user)),
+                (expected_bytes, expected_sha256.to_owned()),
+                "REDRAFT_SPLICE={splice:?} prior_review={prior_review:?}：user 全文的 (字节数, sha256)"
+            );
+        }
+    }
 }
