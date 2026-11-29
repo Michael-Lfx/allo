@@ -60,6 +60,10 @@
 | [sf21](tickets/sf21-vocabulary-gate.md) | 学习域全词典词表闸 + 残余清零 | G20 | #273 | 低 | 小到中 |
 | [sf22](tickets/sf22-empty-state-and-identifiers.md) | 空态分叉 + 时长轻注 + 机器标识清尾 | G21 | #264 #266 #272 | 低 | 小 |
 | [sf23](tickets/sf23-ticket-corrections.md) | 票面校正：rs9 规格参照 / Ready 词条措辞 / 口径注记 | 报告 §5 | — | 零 | 纯文档 |
+| [sf24](tickets/sf24-prompt-replay-probe.md) | 探针工具 `prompt-replay`：模型可见改动在实现前测候选文本 | 用户施工纪律 | — | 低 | 小 |
+
+**sf24 是 sf14 / sf15 / sf16 候选臂的前置**（立票于 2026-11-30，探查
+`llm-probe-infrastructure.md` 后）。
 
 每张票面末尾都有「影响面复核订正（2026-11-29）」节——施工前必读，那里
 的约束优先于票面正文。sf10 / sf13 / sf17 是整体重写，订正已融入正文。
