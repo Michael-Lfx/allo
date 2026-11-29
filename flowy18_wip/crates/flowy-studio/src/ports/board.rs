@@ -593,6 +593,8 @@ pub struct WorkBoardSnapshot {
     pub generated_at_ms: u64,
     pub tz_offset_secs: i32,
     pub generation: u64,
+    pub session_attentions:
+        std::collections::HashMap<String, Vec<flowy_agent::AttentionItem>>,
 }
 
 /// Abstraction for board data sources so future kernel snapshots can plug in
@@ -787,6 +789,7 @@ impl BoardDataSource for AgentHandle {
         localize: &dyn Fn(&str) -> String,
     ) -> WorkBoardSnapshot {
         let sessions = self.list_sessions();
+        let session_attentions = self.session_attention_map();
         let busy_ids: HashSet<String> =
             self.busy_session_ids().into_iter().collect();
         let overridden_hashes = self.overridden_artifact_hashes();
@@ -899,7 +902,7 @@ impl BoardDataSource for AgentHandle {
             };
 
             let raw_preview = self.session_preview(&summary.id);
-            groups.push(finalize_session_group(
+            let mut group = finalize_session_group(
                 summary,
                 &lines,
                 all_branches,
@@ -910,7 +913,23 @@ impl BoardDataSource for AgentHandle {
                 raw_preview,
                 project,
                 default_space_label,
-            ));
+            );
+            let active_attns = session_attentions
+                .get(&summary.id)
+                .map_or(&[][..], Vec::as_slice);
+            if active_attns.is_empty() {
+                let has_pending_approval = group.branches.iter().any(|b| {
+                    matches!(b.phase, BranchPhase::NeedsApproval { .. })
+                });
+                if !has_pending_approval {
+                    group.has_blocker = false;
+                    group.is_active = group.is_running;
+                }
+            } else {
+                group.has_blocker = true;
+                group.is_active = true;
+            }
+            groups.push(group);
         }
 
         // Surface all remaining unassigned or orphaned receipts (no session
@@ -1018,6 +1037,7 @@ impl BoardDataSource for AgentHandle {
             generated_at_ms,
             tz_offset_secs,
             generation,
+            session_attentions,
         }
     }
 }

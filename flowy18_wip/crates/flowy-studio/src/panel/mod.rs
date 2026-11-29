@@ -5,8 +5,8 @@ mod submit;
 use crate::composer::{ChatComposer, ComposerEvent};
 use crate::drawer_preview::DrawerPreviewState;
 use crate::feed::{
-    ArtifactAction, ChatFeed, OpenDeliverables, OpenTask, QuoteMessage,
-    RevealFile, WorkingIndicator, WorkingIndicatorEvent,
+    ArtifactAction, ChatFeed, OpenAttention, OpenDeliverables, OpenTask,
+    QuoteMessage, RevealFile, WorkingIndicator, WorkingIndicatorEvent,
 };
 use flowy_agent::{
     AgentHandle, LlmConfig, Model, Plan, ProviderCatalog, ReceiptState,
@@ -215,8 +215,30 @@ pub struct StudioPanel {
     pub(crate) resolving_cards: std::collections::HashSet<(String, String)>,
     /// Card ID focused from a status pill, board, or background-task click.
     pub(crate) pending_card_focus: Option<String>,
+    /// Persisted scroll handle for `pending-cards-stack` so overflowing target cards scroll into view.
+    pub(crate) pending_cards_scroll: gpui::ScrollHandle,
+    /// Per-card focus handles keyed by `card_id` for keyboard + UIA targeting.
+    pub(crate) pending_card_focus_handles:
+        std::collections::HashMap<String, gpui::FocusHandle>,
+    /// Card ID awaiting scroll alignment once `pending-cards-stack` mounts.
+    pub(crate) pending_card_scroll_target: Option<String>,
+    /// Card ID awaiting keyboard focus once scrolled into viewport.
+    pub(crate) pending_card_focus_target: Option<String>,
+    /// Active (undismissed) unified attention items for the active conversation.
+    pub(crate) active_attentions: Vec<flowy_agent::AttentionItem>,
+    /// Snapshot of active unified attention items across all conversations (`root_session_id` -> items).
+    pub(crate) all_attentions_map:
+        std::collections::HashMap<String, Vec<flowy_agent::AttentionItem>>,
+    /// Event keys currently executing `dismiss_attention` to guard repeat clicks.
+    pub(crate) dismissing_attentions: std::collections::HashSet<String>,
+    /// Cardless/stale target explanation banner when a clicked card/task is no longer actionable.
+    pub(crate) stale_attention_notice:
+        Option<crate::work_actions::StaleAttentionNotice>,
+    /// Event keys whose cardless `查看原因` details are expanded inline.
+    pub(crate) expanded_reason_keys: std::collections::HashSet<String>,
     _composer_sub: gpui::Subscription,
     _feed_sub: gpui::Subscription,
+    _open_attention_sub: gpui::Subscription,
     _reveal_sub: gpui::Subscription,
     _deliverables_sub: gpui::Subscription,
     _artifact_sub: gpui::Subscription,
@@ -478,8 +500,12 @@ impl StudioPanel {
             },
         );
         let feed_sub = cx.subscribe(&feed, |panel, _, event: &OpenTask, cx| {
-            panel.open_session(&event.0, cx);
+            panel.open_task_target(&event.0, cx);
         });
+        let open_attention_sub =
+            cx.subscribe(&feed, |panel, _, event: &OpenAttention, cx| {
+                panel.open_attention_target(event.0.clone(), cx);
+            });
         let quote_sub =
             cx.subscribe(&feed, |panel, _, event: &QuoteMessage, cx| {
                 panel.set_active_quote(event.role, &event.text, cx);
@@ -624,8 +650,18 @@ impl StudioPanel {
             pending_card_selected: std::collections::HashMap::new(),
             resolving_cards: std::collections::HashSet::new(),
             pending_card_focus: None,
+            pending_cards_scroll: gpui::ScrollHandle::new(),
+            pending_card_focus_handles: std::collections::HashMap::new(),
+            pending_card_scroll_target: None,
+            pending_card_focus_target: None,
+            active_attentions: Vec::new(),
+            all_attentions_map: agent.session_attention_map(),
+            dismissing_attentions: std::collections::HashSet::new(),
+            stale_attention_notice: None,
+            expanded_reason_keys: std::collections::HashSet::new(),
             _composer_sub: composer_sub,
             _feed_sub: feed_sub,
+            _open_attention_sub: open_attention_sub,
             _reveal_sub: reveal_sub,
             _deliverables_sub: deliverables_sub,
             _artifact_sub: artifact_sub,
@@ -963,8 +999,21 @@ impl StudioPanel {
             .is_some_and(|manifest| {
                 crate::pending_card::stop_handoff_has_details(&manifest)
             });
+        let session_for_attn = session.clone();
+        let (turn_attentions, active_attentions) =
+            session_for_attn.as_deref().map_or_else(
+                || (Vec::new(), Vec::new()),
+                |sid| {
+                    (
+                        self.agent.session_turn_attentions(sid),
+                        self.agent.session_attention_items(sid),
+                    )
+                },
+            );
+        self.active_attentions = active_attentions;
         self.feed.update(cx, |feed, cx| {
             feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
+            feed.set_turn_attentions(turn_attentions, cx);
             feed.sync_history(session, history, cx);
         });
         self.sync_right_drawer_deliverables(cx);
@@ -1165,6 +1214,7 @@ impl Render for StudioPanel {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         self.apply_prompt_pending(window, cx);
+        self.apply_pending_card_scroll_and_focus(window, cx);
         if self.surface == StudioSurface::Automation {
             let placeholder = self.t("auto.prompt_placeholder");
             self.automation.sync_editor(

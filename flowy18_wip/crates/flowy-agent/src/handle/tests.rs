@@ -3352,4 +3352,324 @@ mod s4_concurrency_tests {
         drop(server);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn ux07_unified_attention_dismiss_persistence_host_guards_and_zero_counter_deltas()
+     {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-ux07-attn-{}", next_stamp()));
+        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        std::fs::write(
+            root.join("sessions").join("history.json"),
+            serde_json::json!({
+                "active": "r-mix",
+                "sessions": [
+                    {
+                        "id": "r-mix",
+                        "title": "混合待处理会话",
+                        "titled": true,
+                        "updated_at": 300,
+                        "role": "router",
+                        "status": {"kind": "idle"},
+                        "messages": [{
+                            "id": "u-mix-1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "帮我搜集并生成简报"}],
+                            "source": {"kind": "user"}
+                        }]
+                    },
+                    {
+                        "id": "w-nv",
+                        "title": "搜集今日新闻要闻",
+                        "titled": true,
+                        "updated_at": 310,
+                        "role": "worker",
+                        "root_session_id": "r-mix",
+                        "status": {"kind": "idle"},
+                        "submission_outcomes": {
+                            "sub-nv": {"kind": "partial", "missing": ["新闻来源校验", "发布时间"]}
+                        },
+                        "messages": [{
+                            "id": "sub-nv",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "抓取今日新闻"}],
+                            "source": {"kind": "user"}
+                        }]
+                    },
+                    {
+                        "id": "w-det",
+                        "title": "鉴权失败分支",
+                        "titled": true,
+                        "updated_at": 305,
+                        "role": "worker",
+                        "root_session_id": "r-mix",
+                        "status": {"kind": "error", "message": "401 unauthorized api key invalid"},
+                        "submission_outcomes": {
+                            "sub-det": {"kind": "failed", "message": "401 unauthorized api key invalid"}
+                        },
+                        "messages": [{
+                            "id": "sub-det",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "读取受限源"}],
+                            "source": {"kind": "user"}
+                        }]
+                    },
+                    {
+                        "id": "w-ret",
+                        "title": "瞬时网关失败分支",
+                        "titled": true,
+                        "updated_at": 302,
+                        "role": "worker",
+                        "root_session_id": "r-mix",
+                        "status": {"kind": "error", "message": "upstream 502 bad gateway"},
+                        "submission_outcomes": {
+                            "sub-ret": {"kind": "failed", "message": "upstream 502 bad gateway"}
+                        },
+                        "messages": [{
+                            "id": "sub-ret",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "拉取行情"}],
+                            "source": {"kind": "user"}
+                        }]
+                    },
+                    {
+                        "id": "r-legacy",
+                        "title": "旧版无卡等待会话",
+                        "titled": true,
+                        "updated_at": 200,
+                        "role": "router",
+                        "status": {"kind": "waiting_for_user"},
+                        "messages": [{
+                            "id": "u-legacy",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "旧版等待中任务"}],
+                            "source": {"kind": "user"}
+                        }]
+                    },
+                    {
+                        "id": "r-card",
+                        "title": "有效卡会话",
+                        "titled": true,
+                        "updated_at": 150,
+                        "role": "router",
+                        "status": {"kind": "idle"},
+                        "messages": [{
+                            "id": "u-card",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "选定简报文件"}],
+                            "source": {"kind": "user"}
+                        }]
+                    },
+                    {
+                        "id": "w-card",
+                        "title": "文件消歧",
+                        "titled": true,
+                        "updated_at": 155,
+                        "role": "worker",
+                        "root_session_id": "r-card",
+                        "status": {"kind": "waiting_for_user"},
+                        "pending_cards": [{
+                            "kind": "disambiguation",
+                            "card_id": "card-keep",
+                            "created_at_ms": 155,
+                            "prompt": "请选择要导出的文件",
+                            "impact_boundary": "只影响当前简报",
+                            "allow_multi": false,
+                            "options": [{
+                                "object_id": "opt-1",
+                                "label": "简报-A.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "reports/简报-A.md"
+                            }]
+                        }],
+                        "messages": [{
+                            "id": "sub-card",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "导出简报"}],
+                            "source": {"kind": "user"}
+                        }]
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let queue = AcceptanceQueue::new(root.clone());
+        let now = 1_760_000_000_000_u64;
+        let nv_rcpt = queue
+            .accept_strict("w-nv", "抓取今日新闻", Some("req-nv-1"), now)
+            .unwrap();
+        queue
+            .take(&nv_rcpt.id, "att-nv-1", now, 60_000)
+            .unwrap()
+            .unwrap();
+        queue
+            .bury_needs_verification(&nv_rcpt.id, "写入中断，结果未知", now + 1)
+            .unwrap();
+
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let items = handle.session_attention_items("r-mix");
+        let nv = items
+            .iter()
+            .find(|i| i.kind == super::AttentionKind::NeedsVerification)
+            .expect("needs_verification item");
+        assert!(!nv.capabilities.can_revise);
+        assert!(!nv.capabilities.can_retry_receipt);
+        assert!(!nv.capabilities.can_retry_delivery);
+        assert!(nv.capabilities.can_inspect_reason);
+        assert!(nv.capabilities.can_dismiss);
+        assert_eq!(
+            nv.capabilities.retry_blocked_reason,
+            Some("notice.retry_needs_verification")
+        );
+
+        let det = items
+            .iter()
+            .find(|i| i.owner_session_id == "w-det")
+            .expect("deterministic failed item");
+        assert_eq!(det.severity, super::AttentionSeverity::Error);
+        assert!(!det.capabilities.can_revise);
+        assert_eq!(
+            det.capabilities.retry_blocked_reason,
+            Some("notice.retry_deterministic_blocked")
+        );
+
+        let ret = items
+            .iter()
+            .find(|i| i.owner_session_id == "w-ret")
+            .expect("transient failed item");
+        assert_eq!(ret.severity, super::AttentionSeverity::Error);
+        assert!(ret.capabilities.can_revise);
+        assert_eq!(ret.capabilities.retry_blocked_reason, None);
+
+        let legacy = handle.session_attention_items("r-legacy");
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].kind, super::AttentionKind::LegacyCardlessWaiting);
+        assert!(!legacy[0].capabilities.can_revise);
+        assert!(legacy[0].capabilities.can_inspect_reason);
+        assert!(legacy[0].capabilities.can_dismiss);
+
+        let card_items = handle.session_attention_items("r-card");
+        assert_eq!(card_items.len(), 1);
+        assert!(!card_items[0].capabilities.can_dismiss);
+
+        // Counter baseline before host actions / dismiss.
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        let msg_count_before = engine.session("w-nv").unwrap().messages.len();
+        let deliv_count_before =
+            engine.session("w-nv").unwrap().delivery_commits.len();
+        let rev_count_before =
+            engine.session("w-nv").unwrap().submission_revisions.len();
+        let queue_snapshot_before: Vec<(String, u32, bool, bool)> = queue
+            .all()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.id, r.attempts, r.dead, r.cancelled))
+            .collect();
+
+        // Host must block revise_work override on NeedsVerification.
+        assert_eq!(
+            handle.revise_work("r-mix", "w-nv", "尝试绕过核实", "req-nv-rev"),
+            Err("notice.retry_needs_verification")
+        );
+
+        // Host must refuse dismissing an active PendingCard.
+        assert_eq!(
+            handle.apply_card_action(super::CardAction::DismissAttention {
+                session_id: "w-card".into(),
+                event_key: card_items[0].event_key.clone(),
+            }),
+            Err("notice.card_pending")
+        );
+        assert_eq!(handle.session_attention_items("r-card").len(), 1);
+
+        // Dismiss ONLY NeedsVerification on w-nv -> zero counter increments, siblings preserved.
+        let nv_key = nv.event_key.clone();
+        assert_eq!(
+            handle.apply_card_action(super::CardAction::DismissAttention {
+                session_id: "w-nv".into(),
+                event_key: nv_key.clone(),
+            }),
+            Ok(super::CardActionOutcome::AttentionDismissed {
+                event_key: nv_key.clone(),
+                changed: true,
+            })
+        );
+        let rec_after = engine.session("w-nv").unwrap();
+        assert_eq!(rec_after.messages.len(), msg_count_before);
+        assert_eq!(rec_after.delivery_commits.len(), deliv_count_before);
+        assert_eq!(rec_after.submission_revisions.len(), rev_count_before);
+        let queue_snapshot_after: Vec<(String, u32, bool, bool)> = queue
+            .all()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.id, r.attempts, r.dead, r.cancelled))
+            .collect();
+        assert_eq!(queue_snapshot_after, queue_snapshot_before);
+        drop(handle);
+
+        // Cold restart: dismissed alert stays quiet, siblings & legacy & active card intact.
+        let reopened = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let active_after_restart = reopened.session_attention_items("r-mix");
+        assert!(
+            active_after_restart.iter().all(|i| i.event_key != nv_key),
+            "dismissed event must remain dismissed after restart"
+        );
+        assert!(
+            active_after_restart
+                .iter()
+                .any(|i| i.owner_session_id == "w-det")
+        );
+        assert!(
+            active_after_restart
+                .iter()
+                .any(|i| i.owner_session_id == "w-ret")
+        );
+        assert!(
+            reopened
+                .session_all_attention_items("r-mix")
+                .iter()
+                .any(|(i, dismissed)| i.event_key == nv_key && *dismissed)
+        );
+        assert_eq!(reopened.session_attention_items("r-legacy").len(), 1);
+        assert_eq!(reopened.session_attention_items("r-card").len(), 1);
+
+        // A brand-new failure/receipt event on w-nv re-lights the dot immediately.
+        let nv_rcpt_2 = queue
+            .accept_strict("w-nv", "再次抓取", Some("req-nv-2"), now + 10)
+            .unwrap();
+        queue
+            .take(&nv_rcpt_2.id, "att-nv-2", now + 10, 60_000)
+            .unwrap()
+            .unwrap();
+        queue
+            .bury_needs_verification(&nv_rcpt_2.id, "第二次写入中断", now + 11)
+            .unwrap();
+        let relit = reopened.session_attention_items("r-mix");
+        assert!(
+            relit.iter().any(|i| {
+                i.owner_session_id == "w-nv"
+                    && i.kind == super::AttentionKind::NeedsVerification
+                    && i.event_key != nv_key
+            }),
+            "new failure/version must generate a fresh key and re-highlight"
+        );
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -4,7 +4,7 @@ use flowy_agent::ChatLine;
 use flowy_ui as theme;
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
 
-use super::{ChatFeed, OpenTask, QuoteMessage};
+use super::{ChatFeed, OpenAttention, OpenTask, QuoteMessage};
 use crate::markdown;
 
 impl ChatFeed {
@@ -361,6 +361,114 @@ impl ChatFeed {
                 } else {
                     body.clone()
                 };
+                let origin_pills: Vec<_> = self
+                    .user_turn_ordinals
+                    .get(&index)
+                    .and_then(|turn| self.turn_attentions.get(turn))
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, item)| {
+                        let is_err = item.severity
+                            == flowy_agent::AttentionSeverity::Error;
+                        let (dot_fg, pill_bg, pill_border, pill_fg) =
+                            if is_err {
+                                (
+                                    self.theme.danger(),
+                                    self.theme.danger_bg(),
+                                    self.theme.danger().opacity(0.45),
+                                    self.theme.danger(),
+                                )
+                            } else {
+                                (
+                                    self.theme.status_attention(),
+                                    self.theme.status_attention_bg(),
+                                    self.theme.status_attention().opacity(0.45),
+                                    self.theme.status_attention(),
+                                )
+                            };
+                        let state_key = match item.kind {
+                            flowy_agent::AttentionKind::PendingCard => {
+                                "board.state_needs_approval"
+                            }
+                            flowy_agent::AttentionKind::NeedsVerification => {
+                                "chat.status_needs_verification"
+                            }
+                            flowy_agent::AttentionKind::DeliveryFailed => {
+                                "chat.status_delivery_failed"
+                            }
+                            flowy_agent::AttentionKind::Partial => {
+                                "chat.status_partial"
+                            }
+                            flowy_agent::AttentionKind::LegacyCardlessWaiting => {
+                                "notice.legacy_waiting_no_card"
+                            }
+                            flowy_agent::AttentionKind::Failed
+                            | flowy_agent::AttentionKind::VerificationFailed => {
+                                "chat.status_error"
+                            }
+                        };
+                        let state_text = self.t(state_key);
+                        let clean_title = crate::ports::redact_trace_text(
+                            item.title.trim(),
+                        );
+                        let summary = if clean_title.is_empty() {
+                            state_text
+                        } else {
+                            format!("{state_text} · {clean_title}")
+                        };
+                        let a11y = self.i18n.tf(
+                            "a11y.attention_target_titled",
+                            &[("title", summary.as_str())],
+                        );
+                        let nav_target =
+                            crate::work_actions::AttentionNavTarget::from_item(
+                                item,
+                            );
+                        theme::interactive(
+                            ("chat-origin-attn", row_id * 31 + ix as u64),
+                            a11y,
+                            &self.theme,
+                        )
+                        .debug_selector(|| {
+                            "chat-origin-attention-pill".to_owned()
+                        })
+                        .max_w(px(560.))
+                        .px(self.theme.space(10.))
+                        .py(px(3.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(pill_border)
+                        .bg(pill_bg)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .flex()
+                        .items_center()
+                        .gap(self.theme.space(6.))
+                        .child(
+                            div()
+                                .size(px(6.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(dot_fg),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pill_fg)
+                                .child(summary),
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(OpenAttention(nav_target.clone()));
+                        }))
+                        .into_any_element()
+                    })
+                    .collect();
                 div()
                     .id(("chat-user", row_id))
                     .group(hover_group.clone())
@@ -456,6 +564,17 @@ impl ChatFeed {
                                     ),
                             ),
                     )
+                    .when(!origin_pills.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .max_w_full()
+                                .flex()
+                                .flex_wrap()
+                                .justify_end()
+                                .gap(px(6.))
+                                .children(origin_pills),
+                        )
+                    })
                     .child(self.bubble_action_bar(
                         row_id,
                         hover_group,

@@ -2,7 +2,8 @@ use super::submit::format_skill_prompt;
 use super::*;
 use crate::drawer_preview::DrawerPreviewBody;
 use flowy_agent::{AgentWorkspace, FileEntry};
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
+use gpui_kit::test::TestQueryExt;
 use std::sync::atomic::Ordering;
 use std::{cell::RefCell, rc::Rc};
 
@@ -4540,6 +4541,1126 @@ fn unfocused_prompt_accepts_replace_all_and_submits_via_send_button(
         );
     });
 
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn s0_repro_cardless_needs_verification_and_cross_session_failure_attention(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-s0-repro-nv-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r1",
+            "sessions": [
+                {
+                    "id": "r1",
+                    "title": "搜索深圳天气",
+                    "titled": true,
+                    "updated_at": 200,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [{
+                        "id": "u-r1-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "今天的新闻要闻"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-nv",
+                    "title": "搜集今日新闻要闻",
+                    "titled": true,
+                    "updated_at": 210,
+                    "role": "worker",
+                    "root_session_id": "r1",
+                    "status": {"kind": "idle"},
+                    "submission_outcomes": {
+                        "sub-nv": {"kind": "partial", "missing": ["新闻来源校验", "发布时间"]}
+                    },
+                    "messages": [{
+                        "id": "sub-nv",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "抓取今日新闻"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "r2",
+                    "title": "Acknowledge",
+                    "titled": true,
+                    "updated_at": 150,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [{
+                        "id": "u-r2-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "整理今日要闻简报"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-fail",
+                    "title": "整理今日要闻简报任务",
+                    "titled": true,
+                    "updated_at": 160,
+                    "role": "worker",
+                    "root_session_id": "r2",
+                    "status": {"kind": "error", "message": "upstream 502"},
+                    "submission_outcomes": {
+                        "sub-fail": {"kind": "failed", "message": "upstream 502"}
+                    },
+                    "messages": [{
+                        "id": "sub-fail",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "整理今日要闻简报"}],
+                        "source": {"kind": "user"}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let nv_rcpt = queue
+        .accept_strict("w-nv", "抓取今日新闻", Some("req-nv"), now)
+        .expect("accept w-nv");
+    queue
+        .take(&nv_rcpt.id, "att-nv-1", now, 60_000)
+        .expect("take w-nv")
+        .expect("claimed w-nv");
+    queue
+        .bury_needs_verification(
+            &nv_rcpt.id,
+            "抓取公开新闻源中途中断，外部写入状态未知",
+            now + 1,
+        )
+        .expect("bury needs_verification");
+
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updates = panel.agent.drain_updates();
+        if !updates.is_empty() {
+            panel.process_agent_updates(updates, cx);
+        }
+        panel.open_session("r1", cx);
+        panel.refresh_popover_works();
+        panel.refresh_board_snapshot();
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    panel.update(vcx, |panel, _cx| {
+        assert!(
+            panel.agent.root_pending_cards("r1").is_empty(),
+            "fixture invariant: r1 has no PendingCard"
+        );
+        // S0 Baseline defect 1: cardless needs_verification makes pill blue Active
+        // instead of Attention, even though user sees yellow state.
+        let pill = panel
+            .router_bg_pill_summary()
+            .expect("pill present for active needs_verification work");
+        assert_eq!(
+            pill.tone,
+            crate::router_works::BgPillTone::Attention,
+            "baseline bug: cardless needs_verification pill falls back to Active instead of Attention: {pill:?}"
+        );
+        // S0 Baseline defect 2: session_needs_attention misses dead needs_verification
+        // receipt when live TurnStatus is Idle.
+        assert!(
+            panel.agent.session_needs_attention("r1"),
+            "baseline bug: r1 with unsettled needs_verification must report needs_attention"
+        );
+        // S0 Baseline defect 3: board blocker KPI disagrees across cardless
+        // needs_verification and cross-session worker failure.
+        assert_eq!(
+            panel.board_blocker_count(),
+            2,
+            "baseline bug: board blocker count should include both r1 (needs_verification) and r2 (failed): {}",
+            panel.board_blocker_count()
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn s0_repro_two_pending_cards_targets_second_card_and_scrolls_into_view(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-s0-repro-2cards-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    let long_cmd = (0..18)
+        .map(|i| format!("echo step-{i}-preparing-report-bundle-and-verifying"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-cards",
+            "sessions": [
+                {
+                    "id": "r-cards",
+                    "title": "并行两张待确认卡会话",
+                    "titled": true,
+                    "updated_at": 300,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [
+                        {
+                            "id": "u-a",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "帮我检查脚本并执行"}],
+                            "source": {"kind": "user"}
+                        },
+                        {
+                            "id": "u-b",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "帮我导出第二份季度文件"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                },
+                {
+                    "id": "w-c1",
+                    "title": "请求A命令审批",
+                    "titled": true,
+                    "updated_at": 310,
+                    "role": "worker",
+                    "root_session_id": "r-cards",
+                    "status": {"kind": "waiting_for_user"},
+                    "pending_cards": [{
+                        "kind": "tool_approval",
+                        "card_id": "card-first",
+                        "created_at_ms": 100,
+                        "call_id": "call-first",
+                        "tool_name": "powershell",
+                        "target_summary": "在工作区执行打包检查命令（请求A）",
+                        "args_hash": "hash-first",
+                        "risk_reason": "该命令会在工作区运行多步构建与打包脚本，请确认命令内容与风险边界后再放行执行。",
+                        "command_preview": long_cmd
+                    }],
+                    "messages": [{
+                        "id": "sub-c1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "检查脚本"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-c2",
+                    "title": "请求B目标文件选择",
+                    "titled": true,
+                    "updated_at": 320,
+                    "role": "worker",
+                    "root_session_id": "r-cards",
+                    "status": {"kind": "waiting_for_user"},
+                    "pending_cards": [{
+                        "kind": "disambiguation",
+                        "card_id": "card-second",
+                        "created_at_ms": 200,
+                        "prompt": "请选择请求B要导出的目标简报版本",
+                        "impact_boundary": "仅写入所选简报文件，不影响请求A",
+                        "allow_multi": false,
+                        "options": [
+                            {
+                                "object_id": "opt-q1",
+                                "label": "季度简报-正式版.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "reports/季度简报-正式版.md"
+                            },
+                            {
+                                "object_id": "opt-q2",
+                                "label": "季度简报-修订版.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "reports/季度简报-修订版.md"
+                            }
+                        ]
+                    }],
+                    "messages": [{
+                        "id": "sub-c2",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "导出季度文件"}],
+                        "source": {"kind": "user"}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updates = panel.agent.drain_updates();
+        if !updates.is_empty() {
+            panel.process_agent_updates(updates, cx);
+        }
+        panel.open_session("r-cards", cx);
+        panel.refresh_popover_works();
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Confirm fixture baseline: card #2 is overflowing below the 320px stack.
+    let stack_before = vcx
+        .debug_bounds("pending-cards-stack")
+        .expect("pending-cards-stack bounds");
+    let second_before = vcx
+        .debug_bounds("chat-pending-disambig-card")
+        .expect("second card bounds before click");
+    assert!(
+        second_before.bottom() > stack_before.bottom(),
+        "fixture invariant: card #2 must overflow below viewport before focusing (second={second_before:?}, stack={stack_before:?})"
+    );
+
+    // Click / open Worker w-c2 in parent conversation.
+    panel.update(vcx, |panel, cx| {
+        panel.open_child_work_in_parent(
+            "r-cards",
+            "w-c2",
+            "请求B目标文件选择".into(),
+            cx,
+        );
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    vcx.read_entity(&panel, |panel, _| {
+        assert_eq!(
+            panel.pending_card_focus.as_deref(),
+            Some("card-second"),
+            "baseline bug: clicking Worker #2 must focus card-second, not card-first"
+        );
+    });
+    let stack_after = vcx
+        .debug_bounds("pending-cards-stack")
+        .expect("pending-cards-stack bounds after click");
+    let second_after = vcx
+        .debug_bounds("chat-pending-disambig-card")
+        .expect("second card bounds after click");
+    assert!(
+        second_after.top() >= stack_after.top()
+            && second_after.bottom() <= stack_after.bottom() + gpui::px(2.),
+        "baseline bug: card #2 must be scrolled into viewport after targeting Worker #2 (second={second_after:?}, stack={stack_after:?})"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and_independent_b(
+    cx: &mut TestAppContext,
+) {
+    let draw = |vcx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        vcx.run_until_parked();
+    };
+    let assert_card2_visible_and_focused =
+        |panel: &Entity<StudioPanel>,
+         vcx: &mut VisualTestContext,
+         ctx: &str| {
+            let stack = vcx
+                .debug_bounds("pending-cards-stack")
+                .expect("pending-cards-stack bounds");
+            let card2 = vcx
+                .debug_bounds("chat-pending-disambig-card")
+                .expect("second card bounds");
+            assert!(
+                card2.top() >= stack.top()
+                    && card2.bottom() <= stack.bottom() + gpui::px(2.),
+                "{ctx}: card #2 must fit inside stack viewport (card2={card2:?}, stack={stack:?})"
+            );
+            vcx.update(|window, cx| {
+                let p = panel.read(cx);
+                assert_eq!(
+                    p.pending_card_focus.as_deref(),
+                    Some("card-second"),
+                    "{ctx}: card #2 must be active focus target"
+                );
+                let h2 = p
+                    .pending_card_focus_handles
+                    .get("card-second")
+                    .expect("card-second focus handle");
+                assert!(
+                    h2.is_focused(window),
+                    "{ctx}: card-second must hold GPUI focus"
+                );
+                if let Some(h1) = p.pending_card_focus_handles.get("card-first")
+                {
+                    assert!(
+                        !h1.is_focused(window),
+                        "{ctx}: card-first must not hold focus"
+                    );
+                }
+            });
+        };
+
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-ux06-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    let long_cmd = (0..18)
+        .map(|i| format!("echo step-{i}-preparing-report-bundle-and-verifying"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-ux06",
+            "sessions": [
+                {
+                    "id": "r-ux06",
+                    "title": "并行两张待确认卡会话",
+                    "titled": true,
+                    "updated_at": 300,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "card_origins": {"card-first": "u-a", "card-second": "u-b"},
+                    "messages": [
+                        {
+                            "id": "u-a",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "帮我检查脚本并执行"}],
+                            "source": {"kind": "user"}
+                        },
+                        {
+                            "id": "u-b",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "帮我导出第二份季度文件"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                },
+                {
+                    "id": "w-c1",
+                    "title": "请求A命令审批",
+                    "titled": true,
+                    "updated_at": 310,
+                    "role": "worker",
+                    "root_session_id": "r-ux06",
+                    "status": {"kind": "waiting_for_user"},
+                    "card_origins": {"card-first": "u-a"},
+                    "pending_cards": [{
+                        "kind": "tool_approval",
+                        "card_id": "card-first",
+                        "created_at_ms": 100,
+                        "call_id": "call-first",
+                        "tool_name": "powershell",
+                        "target_summary": "在工作区执行打包检查命令",
+                        "args_hash": "hash-first",
+                        "risk_reason": "该命令会在工作区运行多步构建脚本",
+                        "command_preview": long_cmd
+                    }],
+                    "messages": [{
+                        "id": "sub-c1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "检查脚本"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-c2",
+                    "title": "请求B目标文件选择",
+                    "titled": true,
+                    "updated_at": 320,
+                    "role": "worker",
+                    "root_session_id": "r-ux06",
+                    "status": {"kind": "waiting_for_user"},
+                    "card_origins": {"card-second": "u-b"},
+                    "work_contract": {
+                        "revision": 1,
+                        "objects": [
+                            {
+                                "object_id": "opt-q1",
+                                "filename": "季度简报-正式版.md",
+                                "extension": "md",
+                                "anchor_summary": "reports/季度简报-正式版.md"
+                            },
+                            {
+                                "object_id": "opt-q2",
+                                "filename": "季度简报-修订版.md",
+                                "extension": "md",
+                                "anchor_summary": "reports/季度简报-修订版.md"
+                            }
+                        ]
+                    },
+                    "pending_cards": [{
+                        "kind": "disambiguation",
+                        "card_id": "card-second",
+                        "created_at_ms": 200,
+                        "prompt": "请选择请求B要导出的目标简报版本",
+                        "impact_boundary": "仅写入所选简报文件，不影响请求A",
+                        "allow_multi": false,
+                        "options": [
+                            {
+                                "object_id": "opt-q1",
+                                "label": "季度简报-正式版.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "reports/季度简报-正式版.md"
+                            },
+                            {
+                                "object_id": "opt-q2",
+                                "label": "季度简报-修订版.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "reports/季度简报-修订版.md"
+                            }
+                        ]
+                    }],
+                    "messages": [{
+                        "id": "sub-c2",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "导出季度文件"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "r-indep",
+                    "title": "独立请求 B 会话",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        let mut p = StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        );
+        p.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            ..Default::default()
+        }]);
+        p.cloud_ready = true;
+        p
+    });
+    panel.update(vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updates = panel.agent.drain_updates();
+        if !updates.is_empty() {
+            panel.process_agent_updates(updates, cx);
+        }
+        panel.open_session("r-ux06", cx);
+        panel.refresh_popover_works();
+        panel.refresh_board_snapshot();
+        cx.notify();
+    });
+    draw(vcx);
+
+    let (origin_pill_a11y, board_chip_a11y) =
+        vcx.read_entity(&panel, |p, _| {
+            let card2_label = format!(
+                "{} · {}",
+                p.t("board.state_needs_approval"),
+                "请求B目标文件选择"
+            );
+            (
+                p.tf(
+                    "a11y.attention_target_titled",
+                    &[("title", card2_label.as_str())],
+                ),
+                p.tf(
+                    "a11y.attention_target_titled",
+                    &[("title", "请求B目标文件选择")],
+                ),
+            )
+        });
+
+    // Entry 1: click originating user message pill in chat feed.
+    let origin_btn = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&origin_pill_a11y)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("origin attention pill for 请求B目标文件选择")
+            .bounds()
+    });
+    vcx.simulate_click(origin_btn.center(), gpui::Modifiers::none());
+    draw(vcx);
+    assert_card2_visible_and_focused(&panel, vcx, "origin-pill");
+
+    // Reset viewport scroll back to top card #1 before testing Entry 2.
+    panel.update(vcx, |panel, cx| {
+        panel.pending_cards_scroll.scroll_to_item(0);
+        panel.pending_card_focus = Some("card-first".into());
+        cx.notify();
+    });
+    draw(vcx);
+    panel.update(vcx, super::StudioPanel::toggle_bg_tasks);
+    draw(vcx);
+
+    // Entry 2: click Worker #2 row in Background Tasks popover.
+    let bg_row_btn = vcx.update(|window, _| {
+        window
+            .find_all_by_label("请求B目标文件选择")
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("bg-tasks row for 请求B目标文件选择")
+            .bounds()
+    });
+    vcx.simulate_click(bg_row_btn.center(), gpui::Modifiers::none());
+    draw(vcx);
+    assert_card2_visible_and_focused(&panel, vcx, "bg-tasks-popover");
+
+    // Entry 3: open Progress Board on another surface, click chip -> switch + mount + scroll + focus.
+    panel.update(vcx, |panel, cx| {
+        panel.set_surface(StudioSurface::Board, cx);
+        panel.refresh_board_snapshot();
+        cx.notify();
+    });
+    draw(vcx);
+    let board_btn = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&board_chip_a11y)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("board attention chip for 请求B目标文件选择")
+            .bounds()
+    });
+    vcx.simulate_click(board_btn.center(), gpui::Modifiers::none());
+    draw(vcx);
+    assert_card2_visible_and_focused(&panel, vcx, "progress-board-chip");
+
+    // Resolve card #2 twice concurrently: at most 1 execution, card #1 remains intact.
+    panel.update(vcx, |panel, cx| {
+        panel.resolve_pending_card(
+            "w-c2".into(),
+            "r-ux06".into(),
+            "card-second".into(),
+            flowy_agent::CardSelection::Disambiguate {
+                object_ids: vec!["opt-q1".into()],
+            },
+            cx,
+        );
+        panel.resolve_pending_card(
+            "w-c2".into(),
+            "r-ux06".into(),
+            "card-second".into(),
+            flowy_agent::CardSelection::Disambiguate {
+                object_ids: vec!["opt-q1".into()],
+            },
+            cx,
+        );
+    });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        vcx.run_until_parked();
+        let done = vcx.read_entity(&panel, |panel, _| {
+            panel.agent.session_pending_cards("w-c2").is_empty()
+        });
+        if done || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    draw(vcx);
+    vcx.read_entity(&panel, |panel, _| {
+        let remaining = panel.agent.root_pending_cards("r-ux06");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].card.card_id(), "card-first");
+        assert_eq!(
+            panel.agent.apply_card_action(
+                flowy_agent::CardAction::ResolveCard {
+                    session_id: "w-c2".into(),
+                    card_id: "card-second".into(),
+                    selection: flowy_agent::CardSelection::Disambiguate {
+                        object_ids: vec!["opt-q2".into()],
+                    },
+                }
+            ),
+            Err("notice.card_not_found")
+        );
+    });
+
+    // Stale click for already-resolved card-second must explain unavailability & never focus card-first.
+    panel.update(vcx, |panel, cx| {
+        panel.open_attention_target(
+            crate::work_actions::AttentionNavTarget {
+                root_session_id: "r-ux06".into(),
+                owner_session_id: Some("w-c2".into()),
+                card_id: Some("card-second".into()),
+                receipt_id: None,
+                event_key: Some("card:w-c2:card-second".into()),
+                fallback_title: Some("请求B目标文件选择".into()),
+            },
+            cx,
+        );
+    });
+    draw(vcx);
+    vcx.update(|window, cx| {
+        let p = panel.read(cx);
+        assert!(p.stale_attention_notice.is_some());
+        assert_eq!(p.pending_card_focus_target, None);
+        assert_eq!(p.pending_card_focus, None);
+        if let Some(h1) = p.pending_card_focus_handles.get("card-first") {
+            assert!(
+                !h1.is_focused(window),
+                "stale target must not fall back to card-first"
+            );
+        }
+    });
+    assert!(
+        vcx.debug_bounds("chat-stale-target-banner").is_some(),
+        "stale attention banner must render"
+    );
+
+    // Independent request B submits cleanly while r-ux06/w-c1 still holds card-first.
+    panel.update(vcx, |panel, cx| {
+        panel.open_session("r-indep", cx);
+    });
+    draw(vcx);
+    vcx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            let prompt = panel.prompt.clone();
+            prompt.update(cx, |state, cx| {
+                state.replace_all("独立请求 B 内容", window, cx);
+            });
+            panel.send_prompt(cx);
+        });
+    });
+    let b_deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        vcx.run_until_parked();
+        let ready =
+            vcx.read_entity(&panel, |panel, _| !panel.submission_pending);
+        if ready || std::time::Instant::now() >= b_deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    draw(vcx);
+    vcx.read_entity(&panel, |panel, _| {
+        assert_eq!(panel.agent.root_pending_cards("r-ux06").len(), 1);
+        assert!(
+            panel.agent.chat_history().rows.iter().any(|row| matches!(
+                row,
+                flowy_agent::ChatLine::User { text } if text == "独立请求 B 内容"
+            )),
+            "independent request B must accept and record without blocking on pending card A (notice={:?})",
+            panel.notice
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
+    cx: &TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-ux07-ux08-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-mixed",
+            "sessions": [
+                {
+                    "id": "r-mixed",
+                    "title": "混合恢复与无卡待处理会话",
+                    "titled": true,
+                    "updated_at": 400,
+                    "role": "router",
+                    "status": {"kind": "waiting_for_user"},
+                    "messages": [{
+                        "id": "u-m-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "帮我同步新闻并生成日报"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-nv-m",
+                    "title": "待核实采集分支",
+                    "titled": true,
+                    "updated_at": 410,
+                    "role": "worker",
+                    "root_session_id": "r-mixed",
+                    "status": {"kind": "idle"},
+                    "submission_outcomes": {
+                        "sub-nv-m": {"kind": "partial", "missing": ["来源核对", "发布时间"]}
+                    },
+                    "messages": [{
+                        "id": "sub-nv-m",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "采集公开新闻"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-det-m",
+                    "title": "鉴权失败分支",
+                    "titled": true,
+                    "updated_at": 405,
+                    "role": "worker",
+                    "root_session_id": "r-mixed",
+                    "status": {"kind": "error", "message": "401 unauthorized invalid token"},
+                    "submission_outcomes": {
+                        "sub-det-m": {"kind": "failed", "message": "401 unauthorized invalid token"}
+                    },
+                    "messages": [{
+                        "id": "sub-det-m",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "读取私有接口"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-ret-m",
+                    "title": "瞬时超时分支",
+                    "titled": true,
+                    "updated_at": 402,
+                    "role": "worker",
+                    "root_session_id": "r-mixed",
+                    "status": {"kind": "error", "message": "upstream 502 bad gateway"},
+                    "submission_outcomes": {
+                        "sub-ret-m": {"kind": "failed", "message": "upstream 502 bad gateway"}
+                    },
+                    "messages": [{
+                        "id": "sub-ret-m",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "重试拉取数据"}],
+                        "source": {"kind": "user"}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+    let now = 1_760_000_000_000_u64;
+    let nv_rcpt = queue
+        .accept_strict("w-nv-m", "采集公开新闻", Some("req-nvm-1"), now)
+        .expect("accept");
+    queue
+        .take(&nv_rcpt.id, "att-nvm-1", now, 60_000)
+        .expect("take")
+        .expect("claimed");
+    queue
+        .bury_needs_verification(&nv_rcpt.id, "采集途中中断，写入未知", now + 1)
+        .expect("bury");
+
+    let mut window_slot = None;
+    let ui = cx.update(|cx| {
+        UiContext::new(
+            flowy_ui::ThemeOptions {
+                mode: flowy_ui::ThemeMode::Light,
+                ..flowy_ui::ThemeOptions::default()
+            },
+            false,
+            cx,
+        )
+    });
+    let theme_entity = ui.theme.clone();
+    let mut panel_slot = None;
+    cx.update(|cx| {
+        let slot = &mut panel_slot;
+        let root_panel = root.clone();
+        let bounds = gpui::Bounds::centered(
+            None,
+            gpui::size(gpui::px(900.), gpui::px(640.)),
+            cx,
+        );
+        let handle = cx
+            .open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    ..gpui::WindowOptions::default()
+                },
+                move |window, cx| {
+                    let built = cx.new(|cx| {
+                        StudioPanel::new(
+                            StudioConfig {
+                                product: "Flowy",
+                                i18n: I18n::embedded("Flowy"),
+                                model: Model::Lite,
+                                plan: Plan::Free,
+                                model_info_version: String::new(),
+                                model_info_open: false,
+                                store_root: root_panel,
+                                llm: LlmConfig::default(),
+                            },
+                            ui,
+                            window,
+                            cx,
+                        )
+                    });
+                    *slot = Some(built.clone());
+                    built
+                },
+            )
+            .expect("narrow 900x640 window");
+        window_slot = Some(handle);
+    });
+    let panel = panel_slot.expect("panel created");
+    let handle = window_slot.expect("window created");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    let draw = |vcx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        vcx.run_until_parked();
+    };
+
+    panel.update(&mut vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updates = panel.agent.drain_updates();
+        if !updates.is_empty() {
+            panel.process_agent_updates(updates, cx);
+        }
+        panel.open_session("r-mixed", cx);
+        panel.refresh_popover_works();
+        panel.refresh_board_snapshot();
+        cx.notify();
+    });
+    draw(&mut vcx);
+
+    // Light theme + 900x640 narrow layout + Role::Alert + legacy waiting + cardless stack.
+    let stack_light = vcx
+        .debug_bounds("chat-cardless-attention-stack")
+        .expect("cardless stack in Light theme");
+    assert!(
+        stack_light.right() <= gpui::px(900.),
+        "cardless stack must not overflow 900px narrow window: {stack_light:?}"
+    );
+    vcx.update(|window, cx| {
+        let p = panel.read(cx);
+        assert_eq!(p.active_attentions.len(), 4);
+        assert!(p.active_attentions.iter().any(|i| {
+            i.kind == flowy_agent::AttentionKind::LegacyCardlessWaiting
+        }));
+        let nv_btn_label = p.tf(
+            "a11y.attention_reason_titled",
+            &[("title", &format!("{} · 待核实采集分支", p.t("chat.status_needs_verification")))],
+        );
+        let hits = window.find_all_by_label(&nv_btn_label);
+        assert!(
+            hits.iter().any(gpui_kit::test::ElementSnapshot::visible),
+            "a11y reason button must be exposed for needs_verification: {nv_btn_label}"
+        );
+    });
+
+    // Click "查看原因" on NeedsVerification & Transient Failed; expand details cleanly.
+    let (
+        nv_reason_bounds,
+        ret_reason_bounds,
+        blocked_hint,
+        revise_label,
+        retry_receipt_label,
+    ) = vcx.read_entity(&panel, |p, _| {
+        let nv_btn = p.tf(
+            "a11y.attention_reason_titled",
+            &[(
+                "title",
+                &format!(
+                    "{} · 待核实采集分支",
+                    p.t("chat.status_needs_verification")
+                ),
+            )],
+        );
+        let ret_btn = p.tf(
+            "a11y.attention_reason_titled",
+            &[(
+                "title",
+                &format!("{} · 瞬时超时分支", p.t("chat.status_error")),
+            )],
+        );
+        (
+            nv_btn,
+            ret_btn,
+            p.t("chat.attention_blocked_hint"),
+            p.t("chat.bg_work_revise"),
+            p.t("board.retry_dead_receipt"),
+        )
+    });
+    let nv_rect = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&nv_reason_bounds)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("nv reason button bounds")
+            .bounds()
+    });
+    vcx.simulate_click(nv_rect.center(), gpui::Modifiers::none());
+    draw(&mut vcx);
+
+    // Switch to Dark theme at 900x640, verify layout & expand transient error reason too.
+    cx.update(|cx| {
+        theme_entity.update(cx, |theme, cx| {
+            theme.update(
+                flowy_ui::ThemeOptions {
+                    mode: flowy_ui::ThemeMode::Dark,
+                    ..flowy_ui::ThemeOptions::default()
+                },
+                false,
+                cx,
+            );
+        });
+    });
+    draw(&mut vcx);
+    let ret_rect = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&ret_reason_bounds)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("ret reason button bounds")
+            .bounds()
+    });
+    vcx.simulate_click(ret_rect.center(), gpui::Modifiers::none());
+    draw(&mut vcx);
+
+    let stack_dark = vcx
+        .debug_bounds("chat-cardless-attention-stack")
+        .expect("cardless stack in Dark theme");
+    assert!(stack_dark.right() <= gpui::px(900.));
+    vcx.update(|window, cx| {
+        let p = panel.read(cx);
+        assert!(p.theme.dark);
+        assert_ne!(blocked_hint, "");
+        // Only the transient failure exposes host-allowed 更改 (never NeedsVerification or Deterministic).
+        let revise_hits = window
+            .find_all_by_label(&revise_label)
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .count();
+        assert_eq!(
+            revise_hits, 1,
+            "only transient failed worker allows revise"
+        );
+        let retry_hits = window
+            .find_all_by_label(&retry_receipt_label)
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .count();
+        assert_eq!(retry_hits, 0);
+        window.focus_next(cx);
+    });
+    draw(&mut vcx);
+
+    drop(vcx);
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

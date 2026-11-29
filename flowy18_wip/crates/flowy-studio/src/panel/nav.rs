@@ -293,6 +293,15 @@ impl StudioPanel {
     }
 
     pub fn open_session(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        self.open_session_with_focus_policy(id, false, cx);
+    }
+
+    pub(crate) fn open_session_with_focus_policy(
+        &mut self,
+        id: &str,
+        preserve_card_focus: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.session_opened_by_user = true;
         // Reopening the current session must not round-trip its own draft.
         let same = self.agent.active_session_id().as_deref() == Some(id);
@@ -313,7 +322,12 @@ impl StudioPanel {
                 }
                 if !same {
                     self.sync_quote_session();
-                    self.pending_card_focus = None;
+                    if !preserve_card_focus {
+                        self.pending_card_focus = None;
+                        self.pending_card_scroll_target = None;
+                        self.pending_card_focus_target = None;
+                        self.stale_attention_notice = None;
+                    }
                     // Restore whatever this session had typed before.
                     let draft =
                         self.drafts.get(id).cloned().unwrap_or_default();
@@ -328,7 +342,10 @@ impl StudioPanel {
                 let workspace = self.agent.active_workspace();
                 self.active_project_id =
                     workspace.as_ref().map(|value| value.project_id.clone());
-                self.surface = if self.agent.has_messages() {
+                self.surface = if self.agent.has_messages()
+                    || !self.agent.root_pending_cards(id).is_empty()
+                    || !self.agent.session_attention_items(id).is_empty()
+                {
                     StudioSurface::Chat
                 } else {
                     StudioSurface::Home

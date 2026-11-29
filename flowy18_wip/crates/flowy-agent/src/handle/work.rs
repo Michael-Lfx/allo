@@ -1002,6 +1002,14 @@ impl AgentHandle {
                 card_id,
                 selection,
             } => self.resolve_card_action(&session_id, &card_id, selection),
+            CardAction::DismissAttention {
+                session_id,
+                event_key,
+            } => {
+                let changed =
+                    self.dismiss_attention(&session_id, &event_key)?;
+                Ok(CardActionOutcome::AttentionDismissed { event_key, changed })
+            }
         }
     }
 
@@ -1984,6 +1992,12 @@ impl Harness {
                 lock(&self.engine).clone().ok_or("notice.agent_failed")?;
             let worker =
                 verify_child_ownership(&engine, root_session_id, worker_id)?;
+            if super::attention::has_unsettled_needs_verification_receipt(
+                &self.state.root,
+                worker_id,
+            ) {
+                return Err("notice.retry_needs_verification");
+            }
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 root_session_id,

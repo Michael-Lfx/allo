@@ -586,6 +586,22 @@ impl StudioPanel {
     ) -> AnyElement {
         let is_running = self.agent.busy_session_ids().iter().any(|s| s == id);
         let has_pending_cards = self.agent.session_has_pending_cards(id);
+        let root_id = self.agent.root_session_id(id);
+        let session_attns: Vec<(flowy_agent::AttentionItem, bool)> = self
+            .agent
+            .session_all_attention_items(id)
+            .into_iter()
+            .filter(|(item, _)| item.owner_session_id == id)
+            .collect();
+        let active_nv = session_attns.iter().any(|(item, dismissed)| {
+            !*dismissed
+                && matches!(
+                    item.kind,
+                    flowy_agent::AttentionKind::NeedsVerification
+                        | flowy_agent::AttentionKind::LegacyCardlessWaiting
+                        | flowy_agent::AttentionKind::Partial
+                )
+        });
         let needs_attention = self.agent.session_needs_attention(id);
         let lines = self.agent.session_lines(id);
         let turn_status = self.agent.session_status(id);
@@ -625,16 +641,36 @@ impl StudioPanel {
         let stop_id = id.to_owned();
 
         let (badge_kind, badge_key) =
-            Self::session_inspector_badge_spec_key(InspectorBadgeInput {
-                is_running,
-                has_pending_cards,
-                needs_attention: needs_attention || has_override_or_failure,
-                receipt_state,
-                turn_status: &turn_status,
-                has_verified_pass: has_verified_pass
-                    && !has_override_or_failure,
-                has_deliverables,
-            });
+            if !is_running && !has_pending_cards && active_nv {
+                let nv_key = session_attns
+                    .iter()
+                    .find(|(_, dismissed)| !*dismissed)
+                    .map_or("chat.status_needs_verification", |(item, _)| {
+                        match item
+                    .kind
+                {
+                    flowy_agent::AttentionKind::LegacyCardlessWaiting => {
+                        "notice.legacy_waiting_no_card"
+                    }
+                    flowy_agent::AttentionKind::Partial => {
+                        "chat.status_partial"
+                    }
+                    _ => "chat.status_needs_verification",
+                }
+                    });
+                ("retrying", nv_key)
+            } else {
+                Self::session_inspector_badge_spec_key(InspectorBadgeInput {
+                    is_running,
+                    has_pending_cards,
+                    needs_attention: needs_attention || has_override_or_failure,
+                    receipt_state,
+                    turn_status: &turn_status,
+                    has_verified_pass: has_verified_pass
+                        && !has_override_or_failure,
+                    has_deliverables,
+                })
+            };
         let status_badge = match badge_kind {
             "running" => status_pill(
                 self.theme.status_active_bg(),
@@ -677,6 +713,7 @@ impl StudioPanel {
                 None,
             ),
         };
+        let root_for_locate = root_id;
 
         let steps_col =
             self.structured_steps_view(id, &lines, is_running, window, cx);
@@ -746,17 +783,32 @@ impl StudioPanel {
                                                     &self.theme,
                                                     cx.listener(
                                                         move |panel, _, _, cx| {
-                                                            let root_id = panel
+                                                            let card_id = panel
                                                                 .agent
-                                                                .root_session_id(
-                                                                    &locate_id,
-                                                                );
-                                                            panel
-                                                                .focus_pending_card(
-                                                                    &root_id,
-                                                                    None,
-                                                                    cx,
-                                                                );
+                                                                .root_pending_cards(
+                                                                    &root_for_locate,
+                                                                )
+                                                                .into_iter()
+                                                                .find(|r| {
+                                                                    r.owner_session_id
+                                                                        == locate_id
+                                                                })
+                                                                .map(|r| {
+                                                                    r.card
+                                                                        .card_id()
+                                                                        .to_owned()
+                                                                });
+                                                            panel.open_attention_target(
+                                                                crate::work_actions::AttentionNavTarget {
+                                                                    root_session_id: root_for_locate.clone(),
+                                                                    owner_session_id: Some(locate_id.clone()),
+                                                                    card_id,
+                                                                    receipt_id: None,
+                                                                    event_key: None,
+                                                                    fallback_title: None,
+                                                                },
+                                                                cx,
+                                                            );
                                                         },
                                                     ),
                                                 ),
@@ -818,7 +870,231 @@ impl StudioPanel {
                         )
                     }),
             )
+            .children(
+                session_attns
+                    .into_iter()
+                    .filter(|(item, _)| {
+                        item.kind != flowy_agent::AttentionKind::PendingCard
+                    })
+                    .enumerate()
+                    .map(|(idx, (item, dismissed))| {
+                        self.inspector_attention_detail_card(
+                            ("work-inspector-attn", idx as u64),
+                            &item,
+                            dismissed,
+                            cx,
+                        )
+                    }),
+            )
             .child(steps_col)
+            .into_any_element()
+    }
+
+    pub(crate) fn inspector_attention_detail_card(
+        &self,
+        id: (&'static str, u64),
+        item: &flowy_agent::AttentionItem,
+        dismissed: bool,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let is_err = item.severity == flowy_agent::AttentionSeverity::Error;
+        let fg = if is_err {
+            self.theme.danger()
+        } else {
+            self.theme.status_attention()
+        };
+        let reason_text = if item.reason.trim().starts_with("notice.")
+            || item.reason.trim().starts_with("chat.")
+            || item.reason.trim().starts_with("verify.")
+        {
+            self.t(item.reason.trim())
+        } else {
+            crate::ports::redact_trace_text(item.reason.trim())
+        };
+        let hint_text = match item.kind {
+            flowy_agent::AttentionKind::NeedsVerification => {
+                Some(self.t("chat.attention_blocked_hint"))
+            }
+            flowy_agent::AttentionKind::LegacyCardlessWaiting => {
+                Some(self.t("notice.legacy_waiting_detail"))
+            }
+            _ if item.capabilities.retry_blocked_reason
+                == Some("notice.retry_deterministic_blocked") =>
+            {
+                Some(self.t("chat.attention_deterministic_hint"))
+            }
+            _ => None,
+        };
+        let dismiss_sid = item.owner_session_id.clone();
+        let dismiss_key = item.event_key.clone();
+        let dismiss_busy = self.dismissing_attentions.contains(&item.event_key);
+        let retry_rid = item.receipt_id.clone();
+        let retry_deliv_sid = item.owner_session_id.clone();
+        let revise_root = item.root_session_id.clone();
+        let revise_wid = item.owner_session_id.clone();
+        let revise_title = crate::ports::redact_trace_text(item.title.trim());
+
+        div()
+            .id(id)
+            .debug_selector(|| "work-inspector-reason-card".to_owned())
+            .w_full()
+            .p(self.theme.space(12.))
+            .rounded_xl()
+            .border_1()
+            .border_color(fg.opacity(0.45))
+            .bg(self.theme.canvas())
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child(self.t("drawer.reason_title")),
+            )
+            .when(!reason_text.is_empty(), |card| {
+                card.child(
+                    div()
+                        .text_xs()
+                        .text_color(self.theme.ink())
+                        .whitespace_normal()
+                        .child(reason_text),
+                )
+            })
+            .when_some(hint_text, |card, hint| {
+                card.child(
+                    div()
+                        .text_xs()
+                        .text_color(fg)
+                        .whitespace_normal()
+                        .child(hint),
+                )
+            })
+            .when(!item.known_results.is_empty(), |card| {
+                let text = item
+                    .known_results
+                    .iter()
+                    .map(|s| crate::ports::redact_trace_text(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                card.child(
+                    div()
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .whitespace_normal()
+                        .child(format!(
+                            "{}: {text}",
+                            self.t("chat.attention_known_results")
+                        )),
+                )
+            })
+            .when(!item.missing_items.is_empty(), |card| {
+                let text = item
+                    .missing_items
+                    .iter()
+                    .map(|s| crate::ports::redact_trace_text(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                card.child(
+                    div()
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .whitespace_normal()
+                        .child(format!(
+                            "{}: {text}",
+                            self.t("chat.attention_missing_items")
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(item.capabilities.can_retry_delivery, |row| {
+                        row.child(
+                            theme::Button::new(
+                                ("wi-retry-deliv", id.1),
+                                self.t("chat.attention_retry_delivery"),
+                            )
+                            .variant(theme::ControlVariant::Primary)
+                            .size(theme::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.retry_delivery_for_session(
+                                        &retry_deliv_sid,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    })
+                    .when_some(
+                        retry_rid
+                            .filter(|_| item.capabilities.can_retry_receipt),
+                        |row, rid| {
+                            row.child(
+                                theme::Button::new(
+                                    ("wi-retry-rcpt", id.1),
+                                    self.t("board.retry_dead_receipt"),
+                                )
+                                .variant(theme::ControlVariant::Primary)
+                                .size(theme::ControlSize::Small)
+                                .render(
+                                    &self.theme,
+                                    cx.listener(move |panel, _, _, cx| {
+                                        panel.retry_dead_receipt(&rid, cx);
+                                    }),
+                                ),
+                            )
+                        },
+                    )
+                    .when(item.capabilities.can_revise, |row| {
+                        row.child(
+                            theme::Button::new(
+                                ("wi-revise", id.1),
+                                self.t("chat.bg_work_revise"),
+                            )
+                            .variant(theme::ControlVariant::Secondary)
+                            .size(theme::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.begin_work_revision(
+                                        &revise_root,
+                                        &revise_wid,
+                                        revise_title.clone(),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    })
+                    .when(!dismissed && item.capabilities.can_dismiss, |row| {
+                        row.child(
+                            theme::Button::new(
+                                ("wi-dismiss", id.1),
+                                self.t("chat.attention_dismiss"),
+                            )
+                            .variant(theme::ControlVariant::Ghost)
+                            .size(theme::ControlSize::Small)
+                            .disabled(dismiss_busy)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.dismiss_attention(
+                                        dismiss_sid.clone(),
+                                        dismiss_key.clone(),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 

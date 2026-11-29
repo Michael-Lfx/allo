@@ -1528,3 +1528,284 @@ fn receive_invite_code_on_login_defers_dialog_until_main(
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_updates_dot(
+    cx: &mut TestAppContext,
+) {
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    let root = test_root();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+    let long_cmd = (0..18)
+        .map(|i| format!("echo step-{i}-preparing-report-bundle-and-verifying"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-cards",
+            "sessions": [
+                {
+                    "id": "r-cards",
+                    "title": "并行两张待确认卡会话",
+                    "titled": true,
+                    "updated_at": 300,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [
+                        {
+                            "id": "u-a",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "检查脚本"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                },
+                {
+                    "id": "w-c1",
+                    "title": "请求A命令审批",
+                    "titled": true,
+                    "updated_at": 310,
+                    "role": "worker",
+                    "root_session_id": "r-cards",
+                    "status": {"kind": "waiting_for_user"},
+                    "pending_cards": [{
+                        "kind": "tool_approval",
+                        "card_id": "card-first",
+                        "created_at_ms": 100,
+                        "call_id": "call-first",
+                        "tool_name": "powershell",
+                        "target_summary": "运行脚本",
+                        "args_hash": "hash-first",
+                        "risk_reason": "检查并执行命令",
+                        "command_preview": long_cmd
+                    }],
+                    "messages": [{
+                        "id": "sub-c1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "检查脚本"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-c2",
+                    "title": "请求B目标文件选择",
+                    "titled": true,
+                    "updated_at": 320,
+                    "role": "worker",
+                    "root_session_id": "r-cards",
+                    "status": {"kind": "waiting_for_user"},
+                    "pending_cards": [{
+                        "kind": "disambiguation",
+                        "card_id": "card-second",
+                        "created_at_ms": 200,
+                        "prompt": "请选择目标简报文件",
+                        "impact_boundary": "仅写入所选文件",
+                        "allow_multi": false,
+                        "options": [
+                            {
+                                "object_id": "opt-q1",
+                                "label": "季度简报-正式版.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "reports/季度简报-正式版.md"
+                            }
+                        ]
+                    }],
+                    "messages": [{
+                        "id": "sub-c2",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "导出简报"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "r-err",
+                    "title": "失败提醒会话",
+                    "titled": true,
+                    "updated_at": 200,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [{
+                        "id": "u-err",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "整理简报"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-err",
+                    "title": "错误分支",
+                    "titled": true,
+                    "updated_at": 205,
+                    "role": "worker",
+                    "root_session_id": "r-err",
+                    "status": {"kind": "error", "message": "upstream 502 bad gateway"},
+                    "submission_outcomes": {
+                        "sub-err": {"kind": "failed", "message": "upstream 502 bad gateway"}
+                    },
+                    "messages": [{
+                        "id": "sub-err",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "整理简报"}],
+                        "source": {"kind": "user"}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app =
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.screen = Screen::Main;
+        app.section = Section::Studio;
+        app.ota.checked = true;
+        app
+    });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        draw(cx);
+        let ready = cx.read_entity(&app, |app, cx| {
+            let panel = app.studio.read(cx);
+            !panel.agent.is_initializing()
+                && panel.session_attention_map().contains_key("r-err")
+                && panel.session_attention_map().contains_key("r-cards")
+        });
+        if ready || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    draw(cx);
+
+    let (card2_subrow_label, err_subrow_label, err_key) =
+        cx.read_entity(&app, |app, cx| {
+            let panel = app.studio.read(cx);
+            let c2 = format!(
+                "{} · 请求B目标文件选择",
+                app.t("board.state_needs_approval")
+            );
+            let er = format!("{} · 错误分支", app.t("chat.status_error"));
+            let key = panel
+                .session_attention_map()
+                .get("r-err")
+                .and_then(|list| list.first())
+                .map(|item| item.event_key.clone())
+                .expect("r-err attention item");
+            (
+                app.tf(
+                    "a11y.attention_target_titled",
+                    &[("title", c2.as_str())],
+                ),
+                app.tf(
+                    "a11y.attention_target_titled",
+                    &[("title", er.as_str())],
+                ),
+                key,
+            )
+        });
+
+    // Entry 4: click sidebar subrow for card-second from Home screen -> jumps to Studio Chat + scrolls + focuses card-second.
+    let subrow_bounds = cx.update(|window, _| {
+        window
+            .find_all_by_label(&card2_subrow_label)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("sidebar dock-attention-item for card-second")
+            .bounds()
+    });
+    cx.simulate_click(subrow_bounds.center(), gpui::Modifiers::none());
+    draw(cx);
+
+    cx.update(|window, cx| {
+        let app_ref = app.read(cx);
+        assert_eq!(app_ref.section, Section::Studio);
+        let studio = app_ref.studio.read(cx);
+        assert_eq!(studio.surface, flowy_studio::StudioSurface::Chat);
+        assert_eq!(studio.pending_card_focus_id(), Some("card-second"));
+        assert!(studio.is_pending_card_focused("card-second", window));
+        assert!(!studio.is_pending_card_focused("card-first", window));
+    });
+    let stack = cx
+        .debug_bounds("pending-cards-stack")
+        .expect("pending-cards-stack in app");
+    let card2 = cx
+        .debug_bounds("chat-pending-disambig-card")
+        .expect("card-second in app");
+    assert!(
+        card2.top() >= stack.top()
+            && card2.bottom() <= stack.bottom() + gpui::px(2.),
+        "sidebar entry must scroll card-second into viewport (card2={card2:?}, stack={stack:?})"
+    );
+
+    // Dismiss w-err alert -> disappears from sidebar while r-cards stays highlighted.
+    app.update(cx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            panel.dismiss_attention("w-err".into(), err_key, cx);
+        });
+    });
+    let dismiss_deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        draw(cx);
+        let dismissed = cx.read_entity(&app, |app, cx| {
+            app.studio
+                .read(cx)
+                .session_attention_map()
+                .get("r-err")
+                .is_none_or(Vec::is_empty)
+        });
+        if dismissed || std::time::Instant::now() >= dismiss_deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    draw(cx);
+
+    cx.update(|window, cx| {
+        let panel = app.read(cx).studio.read(cx);
+        assert!(
+            panel
+                .session_attention_map()
+                .get("r-err")
+                .is_none_or(Vec::is_empty)
+        );
+        assert!(
+            panel
+                .session_attention_map()
+                .get("r-cards")
+                .is_some_and(|v| v.len() == 2)
+        );
+        assert!(
+            window
+                .find_all_by_label(&err_subrow_label)
+                .into_iter()
+                .all(|n| !n.visible()),
+            "dismissed error subrow must disappear from sidebar"
+        );
+        assert!(
+            window
+                .find_all_by_label(&card2_subrow_label)
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible),
+            "unrelated pending card subrow must remain visible in sidebar"
+        );
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

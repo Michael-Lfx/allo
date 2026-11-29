@@ -42,6 +42,9 @@ enum StickyFooterAction {
     },
     OpenApprovalChat {
         open_sid: String,
+        owner_sid: Option<String>,
+        card_id: Option<String>,
+        event_key: Option<String>,
     },
 }
 
@@ -59,7 +62,13 @@ impl StudioPanel {
             return self.inspector_empty_state(is_narrow_drawer, cx);
         };
         let active_branch = self.selected_board_branch(group);
-        let sticky_action = Self::sticky_footer_action(group, active_branch);
+        let group_attns = self
+            .board_snapshot
+            .session_attentions
+            .get(&group.session_id)
+            .map_or(&[][..], Vec::as_slice);
+        let sticky_action =
+            Self::sticky_footer_action(group, active_branch, group_attns);
 
         let body: AnyElement = match self.board_inspector.tab {
             BoardInspectorTab::Overview => {
@@ -158,6 +167,7 @@ impl StudioPanel {
     fn sticky_footer_action(
         group: &SessionBoardGroup,
         selected_branch: Option<&WorkBranchSummary>,
+        attns: &[flowy_agent::AttentionItem],
     ) -> Option<StickyFooterAction> {
         let approval = selected_branch
             .filter(|b| matches!(b.phase, BranchPhase::NeedsApproval { .. }))
@@ -184,8 +194,25 @@ impl StudioPanel {
                     artifact_path: artifact_path.clone(),
                 });
             }
+            let matched_card = attns
+                .iter()
+                .find(|item| {
+                    item.kind == flowy_agent::AttentionKind::PendingCard
+                        && item.owner_session_id == action_sid
+                })
+                .or_else(|| {
+                    attns.iter().find(|item| {
+                        item.kind == flowy_agent::AttentionKind::PendingCard
+                    })
+                });
             return Some(StickyFooterAction::OpenApprovalChat {
                 open_sid: group.session_id.clone(),
+                owner_sid: Some(
+                    matched_card
+                        .map_or(action_sid, |i| i.owner_session_id.clone()),
+                ),
+                card_id: matched_card.and_then(|i| i.card_id.clone()),
+                event_key: matched_card.map(|i| i.event_key.clone()),
             });
         }
 
@@ -669,6 +696,76 @@ impl StudioPanel {
             }
         }
 
+        if let Some(attns) = self
+            .board_snapshot
+            .session_attentions
+            .get(&group.session_id)
+        {
+            for (ix, item) in attns.iter().enumerate() {
+                if item.kind == flowy_agent::AttentionKind::PendingCard {
+                    let nav =
+                        crate::work_actions::AttentionNavTarget::from_item(
+                            item,
+                        );
+                    let title = if item.title.trim().is_empty() {
+                        self.t("board.state_needs_approval")
+                    } else {
+                        crate::ports::redact_trace_text(item.title.trim())
+                    };
+                    let mut card_row = div()
+                        .id(("bi-pending-card-jump", ix as u64))
+                        .w_full()
+                        .p(self.theme.space(10.))
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(
+                            self.theme.status_attention().opacity(0.45),
+                        )
+                        .bg(self.theme.canvas())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(self.theme.space(8.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(self.theme.ink())
+                                .whitespace_normal()
+                                .child(title),
+                        )
+                        .child(
+                            theme::Button::new(
+                                ("bi-locate-pending-card", ix as u64),
+                                self.t("drawer.locate_card"),
+                            )
+                            .variant(theme::ControlVariant::Secondary)
+                            .size(theme::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.close_board_drawer(cx);
+                                    panel
+                                        .open_attention_target(nav.clone(), cx);
+                                }),
+                            ),
+                        );
+                    let _ = active_branch;
+                    let _ = &mut card_row;
+                    cards.push(card_row.into_any_element());
+                } else {
+                    cards.push(self.inspector_attention_detail_card(
+                        ("bi-attn-detail", ix as u64),
+                        item,
+                        false,
+                        cx,
+                    ));
+                }
+            }
+        }
+
         if cards.is_empty()
             && let Some(prog) = group.session_contract.as_ref()
         {
@@ -930,6 +1027,16 @@ impl StudioPanel {
                 | ReceiptState::Quarantined
         );
         let is_dead = state == ReceiptState::Dead;
+        let can_retry_dead = is_dead
+            && self
+                .visible_receipts
+                .iter()
+                .find(|(r, _)| r.id == receipt_id)
+                .is_some_and(|(r, _)| {
+                    !r.needs_verification
+                        && r.failure_class
+                            != Some(flowy_agent::FailureClass::Deterministic)
+                });
         let retrying = self.retrying_receipts.contains(receipt_id);
         div()
             .w_full()
@@ -975,13 +1082,13 @@ impl StudioPanel {
             .when_some(branch.work_progress.as_ref(), |card, prog| {
                 card.child(self.contract_progress_checklist(prog))
             })
-            .when(can_cancel || is_dead, |card| {
+            .when(can_cancel || can_retry_dead, |card| {
                 card.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(self.theme.space(8.))
-                        .when(is_dead, |row| {
+                        .when(can_retry_dead, |row| {
                             row.child(
                                 theme::Button::new(
                                     SharedString::from(format!(
@@ -1681,7 +1788,12 @@ impl StudioPanel {
                     )
                     .into_any_element()
             }
-            StickyFooterAction::OpenApprovalChat { open_sid } => footer
+            StickyFooterAction::OpenApprovalChat {
+                open_sid,
+                owner_sid,
+                card_id,
+                event_key,
+            } => footer
                 .child(
                     div()
                         .text_xs()
@@ -1700,7 +1812,17 @@ impl StudioPanel {
                         &self.theme,
                         cx.listener(move |panel, _, _, cx| {
                             panel.close_board_drawer(cx);
-                            panel.open_session(&open_sid, cx);
+                            panel.open_attention_target(
+                                crate::work_actions::AttentionNavTarget {
+                                    root_session_id: open_sid.clone(),
+                                    owner_session_id: owner_sid.clone(),
+                                    card_id: card_id.clone(),
+                                    receipt_id: None,
+                                    event_key: event_key.clone(),
+                                    fallback_title: None,
+                                },
+                                cx,
+                            );
                         }),
                     ),
                 )

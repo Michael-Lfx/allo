@@ -34,7 +34,7 @@ pub use panel::{
 };
 pub use ports::{SkillChip, WorkBoardSnapshot};
 pub use projects::Project;
-pub use work_actions::open_safe_local_file;
+pub use work_actions::{AttentionNavTarget, open_safe_local_file};
 
 pub use credits::{CreditsViewState, grouped as grouped_credits};
 

@@ -48,7 +48,8 @@ struct DockSessionSnapshot {
     projects: Vec<flowy_studio::Project>,
     active_session: Option<String>,
     busy_ids: Vec<String>,
-    attention_ids: std::collections::HashSet<String>,
+    session_attentions:
+        std::collections::HashMap<String, Vec<flowy_agent::AttentionItem>>,
 }
 
 impl FlowyApp {
@@ -104,11 +105,7 @@ impl FlowyApp {
                 })
                 .and_then(|session| studio.agent.session_preview(&session.id))
                 .map(|text| flowy_studio::ports::redact_trace_text(&text));
-            let attention_ids: std::collections::HashSet<String> = sessions
-                .iter()
-                .filter(|s| studio.agent.session_needs_attention(&s.id))
-                .map(|s| s.id.clone())
-                .collect();
+            let session_attentions = studio.session_attention_map().clone();
             let mut busy_ids = studio.agent.busy_session_ids();
             let mut busy_roots: Vec<String> = busy_ids
                 .iter()
@@ -122,7 +119,7 @@ impl FlowyApp {
                 projects: studio.projects.clone(),
                 active_session: studio.agent.active_session_id(),
                 busy_ids,
-                attention_ids,
+                session_attentions,
             };
             (
                 studio.total_active_work_count(),
@@ -574,7 +571,6 @@ impl FlowyApp {
         let sessions = &snapshot.sessions;
         let active_session = &snapshot.active_session;
         let busy_ids = &snapshot.busy_ids;
-        let attention_ids = &snapshot.attention_ids;
         projects.sort_by_key(|project| !project.pinned);
         let project_ids: Vec<String> =
             projects.iter().map(|project| project.id.clone()).collect();
@@ -595,14 +591,28 @@ impl FlowyApp {
                         == Some(project_id.as_str())
                     && busy_ids.contains(&session.id)
             });
-            // Never mask a pending approval / failed verification behind another
-            // running session in the same project.
-            let project_attention = sessions.iter().any(|session| {
-                !session.archived
-                    && session.project_id.as_deref()
-                        == Some(project_id.as_str())
-                    && attention_ids.contains(&session.id)
-            });
+            let project_attention_severity = {
+                let mut sev: Option<flowy_agent::AttentionSeverity> = None;
+                for session in sessions.iter().filter(|session| {
+                    !session.archived
+                        && session.project_id.as_deref()
+                            == Some(project_id.as_str())
+                }) {
+                    let items = snapshot
+                        .session_attentions
+                        .get(&session.id)
+                        .map_or(&[][..], Vec::as_slice);
+                    match (sev, attention_severity_for(items)) {
+                        (_, Some(flowy_agent::AttentionSeverity::Error)) => {
+                            sev = Some(flowy_agent::AttentionSeverity::Error);
+                            break;
+                        }
+                        (None, Some(s)) => sev = Some(s),
+                        _ => {}
+                    }
+                }
+                sev
+            };
             let flip_offset = flip.read(cx).offset_for(&project_id);
             let toggle_label = if expanded {
                 self.tf("project.collapse", &[("name", &project.name)])
@@ -710,9 +720,12 @@ impl FlowyApp {
                                 .text_size(self.theme.body_size())
                                 .child(project.name.clone()),
                         )
-                        .when(project_attention, |row| {
-                            row.child(attention_dot(self.theme))
-                        })
+                        .when_some(
+                            project_attention_severity,
+                            |row, severity| {
+                                row.child(attention_dot(self.theme, severity))
+                            },
+                        )
                         .when(project_busy, |row| {
                             row.child(running_dot(
                                 SharedString::from(format!(
@@ -759,8 +772,12 @@ impl FlowyApp {
                         && session.project_id.as_deref()
                             == Some(project_id.as_str())
                 }) {
+                    let items = snapshot
+                        .session_attentions
+                        .get(&session.id)
+                        .map_or(&[][..], Vec::as_slice);
                     let busy = busy_ids.contains(&session.id);
-                    let attention = attention_ids.contains(&session.id);
+                    let severity = attention_severity_for(items);
                     rows = rows.child(self.conversation_row(
                         window,
                         cx,
@@ -774,10 +791,17 @@ impl FlowyApp {
                         active_session.as_deref() == Some(session.id.as_str()),
                         session.pinned,
                         busy,
-                        attention,
+                        severity,
                         div().w(px(16.)).h(px(16.)).flex_shrink_0(),
                         "project-task-row",
                     ));
+                    if !items.is_empty() {
+                        rows = rows.child(self.dock_attention_subrows(
+                            &session.id,
+                            items,
+                            cx,
+                        ));
+                    }
                 }
             }
         }
@@ -849,7 +873,6 @@ impl FlowyApp {
     /// fill and lines up with the project's edit button.
     #[expect(
         clippy::too_many_arguments,
-        clippy::fn_params_excessive_bools,
         reason = "one row reads better than a struct built at each call site"
     )]
     fn conversation_row(
@@ -862,7 +885,7 @@ impl FlowyApp {
         selected: bool,
         pinned: bool,
         busy: bool,
-        attention: bool,
+        attention: Option<flowy_agent::AttentionSeverity>,
         leading: impl IntoElement,
         selector: &'static str,
     ) -> impl IntoElement {
@@ -930,7 +953,9 @@ impl FlowyApp {
                         .text_color(self.theme.muted()),
                 )
             })
-            .when(attention, |row| row.child(attention_dot(self.theme)))
+            .when_some(attention, |row, severity| {
+                row.child(attention_dot(self.theme, severity))
+            })
             .when(busy, |row| {
                 row.child(running_dot(
                     SharedString::from(format!("dock-running-{session_id}")),
@@ -955,10 +980,92 @@ impl FlowyApp {
                 app.user_menu = false;
                 app.push_section(Section::Studio, cx);
                 app.studio.update(cx, |panel, cx| {
-                    panel.open_session(&open_id, cx);
+                    panel.open_session_focusing_attention(&open_id, cx);
                 });
                 cx.notify();
             }))
+    }
+
+    fn dock_attention_subrows(
+        &self,
+        session_id: &str,
+        items: &[flowy_agent::AttentionItem],
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let mut col = div().ml_6().mr_2().mb_1().flex().flex_col().gap(px(2.));
+        for (ix, item) in items.iter().take(4).enumerate() {
+            let state_key = match item.kind {
+                flowy_agent::AttentionKind::PendingCard => {
+                    "board.state_needs_approval"
+                }
+                flowy_agent::AttentionKind::NeedsVerification => {
+                    "chat.status_needs_verification"
+                }
+                flowy_agent::AttentionKind::DeliveryFailed => {
+                    "chat.status_delivery_failed"
+                }
+                flowy_agent::AttentionKind::Partial => "chat.status_partial",
+                flowy_agent::AttentionKind::LegacyCardlessWaiting => {
+                    "notice.legacy_waiting_no_card"
+                }
+                flowy_agent::AttentionKind::Failed
+                | flowy_agent::AttentionKind::VerificationFailed => {
+                    "chat.status_error"
+                }
+            };
+            let title_clean =
+                flowy_studio::ports::redact_trace_text(item.title.trim());
+            let label = if title_clean.is_empty() {
+                self.t(state_key)
+            } else {
+                format!("{} · {title_clean}", self.t(state_key))
+            };
+            let nav_target = flowy_studio::AttentionNavTarget::from_item(item);
+            let dot = attention_dot(self.theme, item.severity);
+            let a11y = self.tf(
+                "a11y.attention_target_titled",
+                &[("title", label.as_str())],
+            );
+            col = col.child(
+                theme::interactive(
+                    SharedString::from(format!("dock-attn-{session_id}-{ix}")),
+                    a11y,
+                    &self.theme,
+                )
+                .debug_selector(|| "dock-attention-item".to_owned())
+                .w_full()
+                .min_w_0()
+                .px(self.theme.space(6.))
+                .py(px(2.))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|row| row.bg(self.theme.dock_hover()))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(dot)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(self.theme.caption_size())
+                        .text_color(self.theme.muted())
+                        .child(label),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.user_menu = false;
+                    app.push_section(Section::Studio, cx);
+                    app.studio.update(cx, |panel, cx| {
+                        panel.open_attention_target(nav_target.clone(), cx);
+                    });
+                    cx.notify();
+                })),
+            );
+        }
+        col
     }
 
     /// The conversation's only right-hand button. It sits in the same slot as
@@ -1021,7 +1128,6 @@ impl FlowyApp {
             .collect();
         let active = &snapshot.active_session;
         let busy_ids = &snapshot.busy_ids;
-        let attention_ids = &snapshot.attention_ids;
         if sessions.is_empty() {
             return div()
                 .px_4()
@@ -1049,7 +1155,11 @@ impl FlowyApp {
             let selected = active.as_deref() == Some(session_id.as_str());
             let pinned = session.pinned;
             let busy = busy_ids.contains(&session_id);
-            let attention = attention_ids.contains(&session_id);
+            let items = snapshot
+                .session_attentions
+                .get(&session_id)
+                .map_or(&[][..], Vec::as_slice);
+            let severity = attention_severity_for(items);
             let flip_offset = flip.read(cx).offset_for(&session_id);
             let row = self.conversation_row(
                 window,
@@ -1060,9 +1170,19 @@ impl FlowyApp {
                 selected,
                 pinned,
                 busy,
-                attention,
+                severity,
                 DockIcon::Task.render(),
                 "task-row",
+            );
+            let row_with_sub = div().flex().flex_col().child(row).when(
+                !items.is_empty(),
+                |col| {
+                    col.child(self.dock_attention_subrows(
+                        &session_id,
+                        items,
+                        cx,
+                    ))
+                },
             );
             let row_el = theme::motion::flip_row(
                 SharedString::from(format!(
@@ -1071,7 +1191,7 @@ impl FlowyApp {
                 )),
                 flip_offset,
                 policy,
-                row,
+                row_with_sub,
             );
             rows = rows.child(row_el);
         }
@@ -1786,10 +1906,28 @@ fn running_dot(
     theme::motion::live_dot(id, theme.status_active(), theme.motion_policy())
 }
 
-fn attention_dot(theme: theme::ResolvedTheme) -> impl IntoElement {
-    div()
-        .size(px(6.))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(theme.status_attention())
+fn attention_severity_for(
+    items: &[flowy_agent::AttentionItem],
+) -> Option<flowy_agent::AttentionSeverity> {
+    if items
+        .iter()
+        .any(|i| i.severity == flowy_agent::AttentionSeverity::Error)
+    {
+        Some(flowy_agent::AttentionSeverity::Error)
+    } else if !items.is_empty() {
+        Some(flowy_agent::AttentionSeverity::Warning)
+    } else {
+        None
+    }
+}
+
+fn attention_dot(
+    theme: theme::ResolvedTheme,
+    severity: flowy_agent::AttentionSeverity,
+) -> impl IntoElement {
+    let color = match severity {
+        flowy_agent::AttentionSeverity::Error => theme.danger(),
+        flowy_agent::AttentionSeverity::Warning => theme.status_attention(),
+    };
+    div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)
 }
