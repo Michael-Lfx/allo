@@ -806,10 +806,7 @@ impl CoachContext {
         // 事实——评审面不渲染这一块：评审不得把自己的往批留痕当事实源（那会
         // 动打回率）。空 = 整块连同前导换行一并省略（off 臂零字节）。
         if surface == RenderSurface::Coach && !self.concept_gaps.is_empty() {
-            text.push_str(&format!(
-                "\n【未处置概念缺口（评审留痕）】\n{CONCEPT_GAP_FRAMING}\n{}\n",
-                self.concept_gaps
-            ));
+            text.push_str(&concept_gap_block(&self.concept_gaps));
         }
         // 块 7：覆盖读数（纯展示；本课程存量口径，与全局账数字无关）。
         if !self.coverage_gauge.is_empty() {
@@ -825,6 +822,15 @@ impl CoachContext {
         }
         text
     }
+}
+
+/// 概念缺口块（sf24 R-b：自 [`CoachContext::render_on`] 提取的纯函数，零行为
+/// 变化）：块头 + 框架语（[`CONCEPT_GAP_FRAMING`]）+ 缺口行，前导与收尾各
+/// 一个换行——教练面在已教概念账块之后拼接（评审面不渲染；空缺口不调用 =
+/// 零字节）。公开给探针（`learning-smoke prompt-replay --insert-file` 的材料
+/// 由实验侧经本函数包好）——与生产块同源，不另抄一份。
+pub fn concept_gap_block(lines: &str) -> String {
+    format!("\n【未处置概念缺口（评审留痕）】\n{CONCEPT_GAP_FRAMING}\n{lines}\n")
 }
 
 /// Parse a coach reply into a proposed batch, strictly (g4: 容错 deserializer
@@ -949,10 +955,12 @@ pub(crate) async fn coach_redraft(
     } else {
         ""
     };
-    let user = format!(
-        "{}\n\n【上一稿（整批被打回、未落库：其 mints 也未进登记表，本稿要引用就得随批重新铸名）】\n{previous_json}\n\n【打回问题，逐条修复】\n{problems}{}\n\n【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。{splice_sentence}\n- 点名集怎么算：点名集 = 打回问题清单各条的 node 字段（评审问题清单以各条的 node 字段为准——批级意见不点名任何节点，问题文字里提到的其它节点名不构成点名），照改必撞机械比对；批级问题只许改随批 mints / new_aliases 提名自身。\n- 打回问题让你补充的每个新概念：进本批某节点的 teaches 就随批 mints 铸名；要被 assume 的只有已教账里已有的才合法——既往批次没教过的，把依赖它的节点移出本批（留到下一批），本批改长教它的铺垫节点。\n- 拆分产物不要再造新并列：拆分产物的新显示名避免引入原条目没有的并列词（你拆的是合装，不是把合装换个位置重写）；确属对照/对比型连接的合法保留（「分辨 A 与 B」类）；被拆条目的 intent/scope 照各自那一半的实际内容逐半重写，禁止照抄原条目。\n- 这批修不动就缩小它：减少节点数，先教最缺的台阶——缩小比重写更可能过门。\n- 重新输出完整批次 JSON。",
-        context.render(),
-        prior_review_section(prior_review)
+    let user = redraft_user(
+        &context.render(),
+        &previous_json,
+        problems,
+        prior_review,
+        splice_sentence,
     );
     let raw = crate::generation::complete_json_coach(
         completer,
@@ -965,6 +973,26 @@ pub(crate) async fn coach_redraft(
     )
     .await?;
     parse_coach_reply(&raw)
+}
+
+/// 重裁 user 全文（sf24 R-b：自 [`coach_redraft`] 提取的纯函数，零行为变化）：
+/// `rendered_context` = 教练面渲染上下文（[`CoachContext::render`]）；
+/// `previous_json` = 上一稿的 pretty JSON；`problems` = 打回问题清单；
+/// `prior_review` = 前轮评审意见（空 = 零注入，见 [`prior_review_section`]）；
+/// `splice_sentence` = 回填句（u01 on 臂的句子；off 臂空串）。公开给探针
+/// （`learning-smoke prompt-replay`）与实验侧离线装配合成输入——与生产模板
+/// 同源，不另抄一份。
+pub fn redraft_user(
+    rendered_context: &str,
+    previous_json: &str,
+    problems: &str,
+    prior_review: &str,
+    splice_sentence: &str,
+) -> String {
+    format!(
+        "{rendered_context}\n\n【上一稿（整批被打回、未落库：其 mints 也未进登记表，本稿要引用就得随批重新铸名）】\n{previous_json}\n\n【打回问题，逐条修复】\n{problems}{}\n\n【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。{splice_sentence}\n- 点名集怎么算：点名集 = 打回问题清单各条的 node 字段（评审问题清单以各条的 node 字段为准——批级意见不点名任何节点，问题文字里提到的其它节点名不构成点名），照改必撞机械比对；批级问题只许改随批 mints / new_aliases 提名自身。\n- 打回问题让你补充的每个新概念：进本批某节点的 teaches 就随批 mints 铸名；要被 assume 的只有已教账里已有的才合法——既往批次没教过的，把依赖它的节点移出本批（留到下一批），本批改长教它的铺垫节点。\n- 拆分产物不要再造新并列：拆分产物的新显示名避免引入原条目没有的并列词（你拆的是合装，不是把合装换个位置重写）；确属对照/对比型连接的合法保留（「分辨 A 与 B」类）；被拆条目的 intent/scope 照各自那一半的实际内容逐半重写，禁止照抄原条目。\n- 这批修不动就缩小它：减少节点数，先教最缺的台阶——缩小比重写更可能过门。\n- 重新输出完整批次 JSON。",
+        prior_review_section(prior_review)
+    )
 }
 
 /// 反乒乓纪律句（单源）：前轮评审意见的两个注入面——重排提示词的独立段
@@ -6647,5 +6675,100 @@ mod tests {
                 "REDRAFT_SPLICE={splice:?} prior_review={prior_review:?}：user 全文的 (字节数, sha256)"
             );
         }
+    }
+
+    /// sf24 R-b：`coach_redraft` 实际发出的 user 全文 == `redraft_user(...)` 的
+    /// 产物，逐字节（回填开关三臂 × 前轮意见空/非空）。回填句用字面量喂给
+    /// 纯函数——不经生产的开关判定：纯函数的参数面（渲染上下文 / 上一稿
+    /// JSON / 打回问题 / 前轮意见 / 回填句）由此钉死，生产判定只决定第五个
+    /// 参数给什么。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn coach_redraft_sends_exactly_what_redraft_user_renders() {
+        const SPLICE_SENTENCE: &str =
+            "\n- 未点名节点由系统按上一稿原样回填，你对它们的改动不会生效；只需认真改被点名的部分。";
+        let context = gapless_context();
+        let previous = batch_of(vec![node(
+            "用定义计算水温",
+            vec![reference("水温", ConceptTier::Know)],
+            vec![],
+        )]);
+        let previous_json = serde_json::to_string_pretty(&previous).unwrap();
+        let problems = "- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let history = "第 1 轮评审打回：\n- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let cases: [(Option<&str>, &str, &str); 5] = [
+            // (回填开关, 喂给纯函数的回填句, 前轮评审意见)
+            (None, SPLICE_SENTENCE, ""),
+            (None, SPLICE_SENTENCE, history),
+            (Some("on"), SPLICE_SENTENCE, history),
+            (Some("off"), "", history),
+            (Some("off"), "", ""),
+        ];
+        for (splice, splice_sentence, prior_review) in cases {
+            let _ready_target =
+                crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _splice = crate::switch_env_guard(REDRAFT_SPLICE_SWITCH_ENV, splice);
+            // 回包无所谓（解析必败）——captured prompt 才是断言对象。
+            let completer = ScriptedReview(std::sync::Mutex::new((
+                vec!["not json".to_owned()].into_iter(),
+                Vec::new(),
+            )));
+            let _ = coach_redraft(
+                &completer,
+                None,
+                &context,
+                &previous,
+                problems,
+                prior_review,
+            )
+            .await;
+            let prompts = completer.0.lock().unwrap().1.clone();
+            assert_eq!(prompts.len(), 1, "恰一次捕获");
+            let sent = prompts[0]
+                .split('\x1f')
+                .nth(1)
+                .expect("captured system\\x1fuser");
+            assert_eq!(
+                sent,
+                redraft_user(
+                    &context.render(),
+                    &previous_json,
+                    problems,
+                    prior_review,
+                    splice_sentence,
+                ),
+                "REDRAFT_SPLICE={splice:?} prior_review={prior_review:?}：生产发出的 user 须与 redraft_user 逐字节相同"
+            );
+        }
+    }
+
+    /// sf24 R-b：带缺口的教练面渲染 == 无缺口渲染在【覆盖读数】块前恰插入
+    /// 一个 `concept_gap_block(lines)` 的产物——块只出现一次、位置不变。块内
+    /// 文字（块头 + 框架语 + 行）的逐字节钉在既有的
+    /// `coach_render_carries_the_concept_gap_block_and_the_review_render_does_not`。
+    #[test]
+    #[serial_test::serial]
+    fn coach_render_carries_exactly_what_concept_gap_block_renders() {
+        let _ready_target =
+            crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+        let lines = "- 已教概念账中未见「容器」，本批节点直接依赖它（建议：后续批次先补教）\n\
+                     - 「死锁」在已教账中没出现，本批 intent 以它为内容依赖";
+        let gapless = gapless_context().render();
+        let block = concept_gap_block(lines);
+        let coach = CoachContext {
+            concept_gaps: lines.to_owned(),
+            ..gapless_context()
+        }
+        .render();
+        assert_eq!(
+            coach,
+            gapless.replace("\n【覆盖读数", &format!("{block}\n【覆盖读数")),
+            "带缺口的教练面 = 无缺口渲染在覆盖读数块前恰插入一个 concept_gap_block"
+        );
+        assert_eq!(
+            coach.matches("【未处置概念缺口").count(),
+            1,
+            "缺口块恰出现一次：{coach}"
+        );
     }
 }
