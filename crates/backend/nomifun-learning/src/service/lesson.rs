@@ -2390,6 +2390,21 @@ impl LearningService {
         .await
         .map_err(internal)?;
 
+        // pf5 注册表派生（消费点⑥ 同裁决）：deprecated 题型（review_eligible
+        // =false，首例 matching）不即时种卡——该卡永远不被抽队，而 due_today
+        // 徽标直数 review_items 行，种了 = 徽标虚高 + 死卡。活动本身照常创
+        // 建（自拟题型不受废弃约束）。
+        let seeds_review_item = completed.is_some()
+            && request.kind != ActivityKind::Reflection
+            && request.kind.review_eligible();
+        // 时区读取必须在 begin 之前（sf7）：事务内经 `&self.pool` 再取一条
+        // 连接——单连接池会空等 acquire_timeout（默认 30s）后被
+        // `tz_offset_minutes` 吞掉回默认值。
+        let tz_offset_minutes = if seeds_review_item {
+            Some(self.tz_offset_minutes().await)
+        } else {
+            None
+        };
         let activity_id = LearningActivityId::new();
         let mut transaction = self.pool.begin().await.map_err(internal)?;
         sqlx::query(
@@ -2406,21 +2421,12 @@ impl LearningService {
         .execute(&mut *transaction)
         .await
         .map_err(internal)?;
-        // pf5 注册表派生（消费点⑥ 同裁决）：deprecated 题型（review_eligible
-        // =false，首例 matching）不即时种卡——该卡永远不被抽队，而 due_today
-        // 徽标直数 review_items 行，种了 = 徽标虚高 + 死卡。活动本身照常创
-        // 建（自拟题型不受废弃约束）。
-        if completed.is_some()
-            && request.kind != ActivityKind::Reflection
-            && request.kind.review_eligible()
-        {
-            let now = now_ms();
-            let tz_offset_minutes = self.tz_offset_minutes().await;
+        if let Some(tz_offset_minutes) = tz_offset_minutes {
             ensure_review_item(
                 &mut transaction,
                 &enrollment,
                 activity_id.as_str(),
-                now,
+                now_ms(),
                 tz_offset_minutes,
             )
             .await?;

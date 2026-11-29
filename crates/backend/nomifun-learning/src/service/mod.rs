@@ -731,3 +731,4 @@ mod tests;
 use self::course::CourseKbSources;
 use self::lesson::validate_question_payload;
 use self::progress::{ensure_review_item, evaluate, update_mastery_and_review};
+use self::xp::{SettlementOutcome, settlement_db_error};

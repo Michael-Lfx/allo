@@ -9,9 +9,10 @@
 //!    `plan_json`（DB 即服务端，两者同纪律）——start 投影判底零字段，判底
 //!    只随 [`quiz_grade`] 的反馈下发（判分已定，揭示不破红线）。
 //! 2. **首写为终**：completed 是单向转移（`UPDATE … WHERE status =
-//!    'active'` 兜并发——后到者的结算被 XP 账本 anchor 吸收，回合行不被
-//!    折叠后事实改写）；被新回合取代的 active 回合标 abandoned（learnhub
-//!    内存会话簿「重启即弃」的落表显式化）。
+//!    'active'` 兜并发——落败方的整笔事务回滚：账本零残留、不过桥，回合行
+//!    不被折叠后事实改写）；被新回合取代的 active 回合标 abandoned（learnhub
+//!    内存会话簿「重启即弃」的落表显式化）。逐节点落账与回合行同一事务
+//!    （sf7 R-b），过桥在 commit 之后。
 //! 3. **同日折叠**（learnhub `quiz_settled_on_day` 语义）：同课程同节点同
 //!    学习日只结算一笔（anchor = `quiz:{course}:{node}:{day}`）——coverage
 //!    保持、earned 空，不重复计薪；判据 = 账本 anchor 存在性。
@@ -535,8 +536,9 @@ impl LearningService {
 
     /// 全卷结算（q2 收口 + q3 校准）：逐覆盖节点 `settle_quiz` → 一笔
     /// `quiz-completed` 落 `learning_xp_events`（anchor 幂等 + 同日折叠）→
-    /// 逐题校准点与回合行落盘（首写为终）。作答必满（quiz 必作答，测量
-    /// 语义）。
+    /// 逐题校准点与回合行落盘（首写为终）。逐节点账与回合行同一事务，
+    /// companion 桥在 commit 之后逐笔兑现（sf7）。作答必满（quiz 必作答，
+    /// 测量语义）。
     pub async fn quiz_complete(
         &self,
         user_id: &UserId,
@@ -616,27 +618,27 @@ impl LearningService {
         }
 
         // 逐覆盖节点结算：同日折叠（anchor 在场 = coverage 保持不重复计薪）。
+        // 时区读取在任何事务之前（sf7：事务内不走 pool）。
         let tz_offset_minutes = self.tz_offset_minutes().await;
         let day = review_day_number(now, tz_offset_minutes);
+        // 逐节点落账与回合行同一事务（sf7 R-b）：此前逐节点各自提交、最后才
+        // 改回合行——中途失败留半卷账（触发计数按最后一次检测事件清零，
+        // 未覆盖节点不再进候选）。现在任一笔账或回合行写失败则整卷回滚；
+        // 「新入账还是被锚吸收」以 INSERT OR IGNORE 的 rows_affected 为唯一
+        // 判据。首句即写（INSERT OR IGNORE 也是写语句），deferred 事务不经历
+        // 先读后写的快照升级。
+        let mut transaction = self.pool.begin().await.map_err(internal)?;
         let mut covered = Vec::new();
         let mut earned_total = 0i64;
+        let mut grants = Vec::new();
         for node in &order {
             let agg = &by_node[node];
             let anchor = format!("quiz:{}:{node}:{day}", course_id.as_str());
-            let settled: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM learning_xp_events WHERE user_id = ? AND anchor = ?",
-            )
-            .bind(user_id.as_str())
-            .bind(&anchor)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(internal)?;
-            let earned_xp = if settled > 0 {
-                None
-            } else {
-                let settlement = Settlement::settle_quiz(&agg.kinds, agg.correct, agg.answered)
-                    .map_err(|message| AppError::Internal(format!("quiz settlement: {message}")))?;
-                self.record_settlement(
+            let settlement = Settlement::settle_quiz(&agg.kinds, agg.correct, agg.answered)
+                .map_err(|message| AppError::Internal(format!("quiz settlement: {message}")))?;
+            let outcome = self
+                .record_settlement(
+                    &mut *transaction,
                     user_id,
                     course_id.as_str(),
                     Some(node),
@@ -647,7 +649,13 @@ impl LearningService {
                     now,
                 )
                 .await?;
-                Some(settlement.earned_xp)
+            let earned_xp = match outcome {
+                // 折叠：coverage 保持、earned 空（不重复计薪）。
+                SettlementOutcome::Absorbed => None,
+                SettlementOutcome::Recorded { earned_xp, grant } => {
+                    grants.extend(grant);
+                    Some(earned_xp)
+                }
             };
             earned_total += earned_xp.unwrap_or(0);
             covered.push(QuizRoundNodeReport {
@@ -661,7 +669,7 @@ impl LearningService {
         }
 
         // 首写为终：只有 active → completed 的单向转移；并发落败方拿
-        // Conflict（其结算已被 anchor 吸收，账本仍一致）。
+        // Conflict，其整笔事务随 Drop 回滚（账本零残留、不过桥）。
         let report_json = serde_json::to_string(&covered)
             .map_err(|error| AppError::Internal(format!("quiz report: {error}")))?;
         let answers_json = serde_json::to_string(answers)
@@ -683,13 +691,19 @@ impl LearningService {
         .bind(&report_json)
         .bind(earned_total)
         .bind(round_id)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
-        .map_err(internal)?;
+        .map_err(settlement_db_error)?;
         if result.rows_affected() == 0 {
             return Err(AppError::Conflict(format!(
                 "quiz round {round_id} is already completed (first write wins)"
             )));
+        }
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        for grant in &grants {
+            self.bridge_grant(grant).await;
         }
         Ok(QuizRoundReport {
             round_id: round_id.to_owned(),

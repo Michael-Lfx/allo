@@ -135,6 +135,20 @@ impl LearningService {
             LessonStatus::Skipped => (existing_started, None),
         };
         validate_progress_shape(status, started_at, completed_at)?;
+        // 时区读取必须在 begin 之前（sf7）：事务内经 `&self.pool` 再取一条
+        // 连接——单连接池会空等 acquire_timeout（默认 30s）后被
+        // `tz_offset_minutes` 吞掉回默认值；生产 5 连接读旧快照无害，但
+        // 事务内不走 pool 是硬规矩。
+        let completing = status == LessonStatus::Completed;
+        let tz_offset_minutes = if completing {
+            Some(self.tz_offset_minutes().await)
+        } else {
+            None
+        };
+        // 课时完成三段——进度行、种卡、教新线账本——同一事务（sf7 R-a）：
+        // 任一段失败三段皆不落（此前三段分立，中途失败留「已完成但无卡无
+        // XP」半态）。首句即写，deferred 事务不经历先读后写的快照升级。
+        let mut transaction = self.pool.begin().await.map_err(internal)?;
         sqlx::query(
             "INSERT INTO learning_lesson_progress \
              (enrollment_id, lesson_id, status, started_at, completed_at, updated_at) \
@@ -149,28 +163,35 @@ impl LearningService {
         .bind(started_at)
         .bind(completed_at)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(internal)?;
-        if status == LessonStatus::Completed {
-            // Completing a lesson admits its objective questions into the
-            // review queue: seed one item per question due on the next review
-            // day (idempotent).
-            let enrollment = parse_id::<LearningEnrollmentId>(enrollment_id.clone())?;
-            let mut transaction = self.pool.begin().await.map_err(internal)?;
-            let tz_offset_minutes = self.tz_offset_minutes().await;
-            seed_lesson_review_items(
-                &mut transaction,
-                &enrollment,
-                lesson_id,
-                now,
-                tz_offset_minutes,
-            )
-            .await?;
-            transaction.commit().await.map_err(internal)?;
-            // 教新线 XP 结算（j05，幂等锚 = 节点一次性）：完成即按 est 计价
-            // 入 `learning_xp_events`，重复完成被锚吸收（不重复结算）。
-            self.settle_node_completed(user_id, lesson_id, now).await?;
+        let pending_grant = match tz_offset_minutes {
+            Some(tz_offset_minutes) => {
+                // Completing a lesson admits its objective questions into the
+                // review queue: seed one item per question due on the next review
+                // day (idempotent).
+                let enrollment = parse_id::<LearningEnrollmentId>(enrollment_id.clone())?;
+                seed_lesson_review_items(
+                    &mut transaction,
+                    &enrollment,
+                    lesson_id,
+                    now,
+                    tz_offset_minutes,
+                )
+                .await?;
+                // 教新线 XP 结算（j05，幂等锚 = 节点一次性）：完成即按 est 计价
+                // 入 `learning_xp_events`，重复完成被锚吸收（不重复结算）。
+                self.settle_node_completed(user_id, lesson_id, now, &mut transaction)
+                    .await?
+            }
+            None => None,
+        };
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。锚吸收 / 0 值 = 无过桥义务。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
         }
         // 生长钩子（best-effort，ADR-0009 Amendment 1）：完成与跳过同为
         // satisfied，都会使就绪存量 −1——水位降到触发线以下就在后台补货。
