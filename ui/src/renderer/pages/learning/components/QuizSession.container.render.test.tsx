@@ -15,12 +15,14 @@
  * - R3：异常回合（completed/abandoned）不进作答流——error 相如实呈现
  *   quizRoundNotActive 专用文案 + 重试/关闭按钮（出口 = onClose）。
  * - sf1 R-a：loading 相（组卷在途）可关——关闭即弃权，迟到的 quizStart
- *   回包（成功/409）静默：不弹 toast、不触发 onConflict/onClose；判分在途
- *   仍不可关（请求面单飞）。
+ *   回包静默：不弹 toast、不触发 onConflict/onClose（容器面钉 409 路径；
+ *   成功 / 网络失败的迟到回包与 StrictMode 双挂载在 useQuizSession.test）；
+ *   判分在途仍不可关（请求面单飞）。
  * - sf1 R-d：有作答（已判分或当前题有草稿）关闭先确认；report 相（已
  *   交卷）与无作答直接关；有作答期间挂 beforeunload。
  * 开测/判分/结算数据源经 learningApi 逐用例打补丁并还原（HTTP 边界，
- * useCourseLearning.test 同纪律）；提示经 notificationStore 快照求差观察。 */
+ * useCourseLearning.test 同纪律）；提示经 notificationStore 快照求差观察。
+ * 确认框是 Arco 的独立 React root（Modal.confirm）：出场 / 离场按真钟表走。 */
 import * as bunTest from 'bun:test';
 const { afterEach, describe, expect, test } = bunTest;
 // The pinned bun-types in this checkout predate the afterAll declaration
@@ -86,6 +88,8 @@ let root: Root | null = null;
 const container = win.document.getElementById('root') as HTMLElement;
 
 afterAll(async () => {
+  // 确认框的收尾还要用 window / document：先等它离场，再拆宿主。
+  await waitForConfirmToLeave();
   if (root) {
     await act(async () => {
       root!.unmount();
@@ -156,6 +160,8 @@ type QuizApiPatch = Partial<
 
 /** 关闭确认框标题（learning.quizAbandonConfirmTitle，sf1 R-d）。 */
 const ABANDON_CONFIRM_TITLE = '要放弃本次作答吗？';
+
+// ── 夹具 ──────────────────────────────────────────────────────────────────
 
 /** 手动放行的延期 promise：让一次请求停在路上，观察在途期间的渲染面。 */
 const deferred = <T,>() => {
