@@ -2356,6 +2356,81 @@ pub async fn replay_review_with_raw_user(
     Ok(read_raw_review_reply(&raw))
 }
 
+/// 探针回放缝的通道（sf24）：决定正式 system 提示词取哪一份、输出上限用哪
+/// 一个——Coach = 教练（起草 / 重裁同一份 system），Review = 概念评审。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawCallChannel {
+    Coach,
+    Review,
+}
+
+impl RawCallChannel {
+    /// 该通道**正式 system 提示词**生成时读取的进程开关（环境变量名），探针
+    /// 读数的回印面。清单与 [`coach_system`] / [`concept_review_system`] 实际
+    /// 读的开关一一对应：正式提示词新读一个开关时同步加到这里，否则探针读数
+    /// 回印不到它。
+    pub fn system_switch_envs(self) -> &'static [&'static str] {
+        match self {
+            RawCallChannel::Coach => {
+                &[crate::switches::READY_TARGET_SWITCH_ENV, ANTI_LOOP_SWITCH_ENV]
+            }
+            RawCallChannel::Review => &[
+                REVIEW_PROVENANCE_SWITCH_ENV,
+                REVIEW_V2_SWITCH_ENV,
+                REVIEW_FRAGMENTS_SWITCH_ENV,
+                REVIEW_CONTEXT_V2_SWITCH_ENV,
+            ],
+        }
+    }
+
+    /// 该通道的输出上限（与生产调用点同一常量）。
+    fn max_tokens(self) -> u32 {
+        match self {
+            RawCallChannel::Coach => crate::generation::COACH_MAX_TOKENS,
+            RawCallChannel::Review => crate::generation::CONCEPT_REVIEW_MAX_TOKENS,
+        }
+    }
+}
+
+/// 录制输入的原样重发（sf24 探针 `learning-smoke prompt-replay` 的回放缝）：
+/// `raw_user` 逐字节作为 user 发出，**不渲染、不装配**；system 取
+/// `system_override`（给了就逐字节用），没给按通道取**当前进程开关**生成的
+/// 正式提示词（Coach = [`coach_system`]，Review = [`concept_review_system`]）。
+/// 只调一次、返回回包原文——不解析、不过机械门、不重试、不降级：校验与重试
+/// 会把「模型写了什么」和「机器怎么处置」混在一起，探针只看前者。调用面与
+/// [`replay_review_with_raw_user`] 同缝（json + thinking、同一超时）；输出
+/// 上限 Coach 用 `COACH_MAX_TOKENS`、Review 用 `CONCEPT_REVIEW_MAX_TOKENS`。
+pub async fn replay_raw_call(
+    completer: &dyn LearningCompleter,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    channel: RawCallChannel,
+    system_override: Option<&str>,
+    raw_user: &str,
+) -> Result<String, nomifun_common::AppError> {
+    let system = match system_override {
+        Some(override_text) => override_text.to_owned(),
+        // 没给覆盖：按通道取正式提示词——按调用时刻的开关现取（与生产循环
+        // 内每轮现取同款）。
+        None => match channel {
+            RawCallChannel::Coach => coach_system(),
+            RawCallChannel::Review => concept_review_system(),
+        },
+    };
+    crate::generation::complete_json_coach(
+        completer,
+        model_override,
+        match channel {
+            RawCallChannel::Coach => "prompt_replay_coach",
+            RawCallChannel::Review => "prompt_replay_review",
+        },
+        &system,
+        raw_user,
+        channel.max_tokens(),
+        None,
+    )
+    .await
+}
+
 /// 回包 → 原始读数。**严格**解析：整份回包（去首尾空白）必须就是单个 JSON
 /// 对象。评审主路的 `parse_json_object` 会容忍围栏与散文包裹、修转义与尾
 /// 逗号、并给截断的回包补全括号——那些都是机器替模型补出来的结论，这里一
@@ -6769,6 +6844,221 @@ mod tests {
             coach.matches("【未处置概念缺口").count(),
             1,
             "缺口块恰出现一次：{coach}"
+        );
+    }
+
+    // ── sf24 R-a：通用探针回放缝 `replay_raw_call` ─────────────────────────────
+
+    /// 探针回放缝的捕获型替身：记录每次调用的 (model_override, system, user,
+    /// 输出上限)，按序弹出预置回包（脚本用尽 = Err）。
+    struct CapturingRawCall {
+        calls: std::sync::Mutex<Vec<(Option<(String, String)>, String, String, u32)>>,
+        replies: std::sync::Mutex<
+            std::collections::VecDeque<Result<String, nomifun_common::AppError>>,
+        >,
+    }
+
+    impl CapturingRawCall {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                replies: std::sync::Mutex::new(replies.into()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LearningCompleter for CapturingRawCall {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("探针回放缝只走 json+thinking 缝")
+        }
+        async fn complete_json_with_thinking(
+            &self,
+            model_override: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            max_tokens: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.calls.lock().unwrap().push((
+                model_override.map(|(id, model)| (id.to_owned(), model.to_owned())),
+                system.to_owned(),
+                user.to_owned(),
+                max_tokens,
+            ));
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(nomifun_common::AppError::Internal("script exhausted".into()))
+                })
+        }
+    }
+
+    /// sf24 R-a：通道 → 正式 system 提示词实际读取的进程开关清单（探针首行
+    /// 回印面）。期望值是环境变量名的字面量——清单漏一个，读数就回印不到
+    /// 那个开关。
+    #[test]
+    fn raw_call_channel_lists_the_switches_its_official_system_reads() {
+        assert_eq!(
+            RawCallChannel::Coach.system_switch_envs(),
+            ["NOMI_LEARNING_READY_TARGET", "NOMI_LEARNING_ANTI_LOOP"].as_slice()
+        );
+        assert_eq!(
+            RawCallChannel::Review.system_switch_envs(),
+            [
+                "NOMI_LEARNING_REVIEW_PROVENANCE",
+                "NOMI_LEARNING_REVIEW_V2",
+                "NOMI_LEARNING_REVIEW_FRAGMENTS",
+                "NOMI_LEARNING_REVIEW_CONTEXT_V2",
+            ]
+            .as_slice()
+        );
+    }
+
+    /// sf24 R-a：评审通道、不给 system 覆盖——发出的 system 就是当前进程开关
+    /// 下 `concept_review_system()` 的正式提示词（on/off 两臂各取一次：开关变
+    /// 了 system 跟着变，不是缓存的一份常量）；user 逐字节原样；输出上限 =
+    /// 评审上限；回包原文返回、不解析（非 JSON 的回包照样原样返回）。env 是
+    /// 进程全局态：`#[serial]` + 守卫钉四个评审开关。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn replay_raw_call_review_channel_sends_the_official_system_and_returns_the_raw_reply() {
+        const RAW_USER: &str = "【学习目标】\n系统学习「编程语言」的核心机制族\n\n【待审批次】\n{\"nodes\":[{\"title\":\"类型转换\",\"est\":25}]}\n";
+        const REPLY: &str = "这不是 JSON——回包原文返回，不解析";
+        let official = |provenance: Option<&'static str>| async move {
+            let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, provenance);
+            let _v2 = crate::switch_env_guard(REVIEW_V2_SWITCH_ENV, None);
+            let _fragments = crate::switch_env_guard(REVIEW_FRAGMENTS_SWITCH_ENV, None);
+            let _context = crate::switch_env_guard(REVIEW_CONTEXT_V2_SWITCH_ENV, None);
+            let completer = CapturingRawCall::new(vec![Ok(REPLY.to_owned())]);
+            let reply =
+                replay_raw_call(&completer, None, RawCallChannel::Review, None, RAW_USER).await;
+            let calls = completer.calls.lock().unwrap().clone();
+            (reply, calls, concept_review_system())
+        };
+
+        let (reply, calls, system_on) = official(None).await;
+        assert_eq!(reply.unwrap(), REPLY, "回包原文返回");
+        let [(model, system, user, max_tokens)] = calls.as_slice() else {
+            panic!("恰一次调用：{calls:?}");
+        };
+        assert!(model.is_none(), "不带模型选择就原样传 None");
+        assert_eq!(system, &system_on, "system = 当前开关下的正式评审提示词");
+        assert!(system.contains("term_provenance"), "on 臂（未设 = 开）");
+        assert_eq!(user, RAW_USER, "user 逐字节原样");
+        assert_eq!(*max_tokens, 16384, "评审输出上限");
+
+        let (_, calls_off, system_off) = official(Some("off")).await;
+        let [(_, system, _, _)] = calls_off.as_slice() else {
+            panic!("恰一次调用：{calls_off:?}");
+        };
+        assert_eq!(system, &system_off, "off 臂：system 随进程开关变");
+        assert_ne!(system, &system_on, "开关变了 system 必须跟着变");
+        assert!(!system.contains("term_provenance"), "off 臂不含挂号表输出契约");
+    }
+
+    /// sf24 R-a：教练通道——system 是 `coach_system()` 的正式提示词（随教练面
+    /// 开关变）、输出上限 = 教练上限、user 逐字节原样。env 是进程全局态：
+    /// `#[serial]` + 守卫钉两个教练面开关。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn replay_raw_call_coach_channel_sends_the_official_system_with_the_coach_token_budget() {
+        const RAW_USER: &str = "【学习目标】\n学会手冲一杯咖啡\n\n【上一稿（整批被打回）】\n{\"nodes\":[]}\n";
+        let official = |anti_loop: Option<&'static str>| async move {
+            let _ready_target =
+                crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _anti_loop = crate::switch_env_guard(ANTI_LOOP_SWITCH_ENV, anti_loop);
+            let completer = CapturingRawCall::new(vec![Ok("{}".to_owned())]);
+            let reply =
+                replay_raw_call(&completer, None, RawCallChannel::Coach, None, RAW_USER).await;
+            let calls = completer.calls.lock().unwrap().clone();
+            (reply, calls, coach_system())
+        };
+
+        let (reply, calls, system_on) = official(None).await;
+        assert_eq!(reply.unwrap(), "{}");
+        let [(model, system, user, max_tokens)] = calls.as_slice() else {
+            panic!("恰一次调用：{calls:?}");
+        };
+        assert!(model.is_none());
+        assert_eq!(system, &system_on, "system = 当前开关下的正式教练提示词");
+        assert!(system.contains("边界只写一次"), "on 臂（未设 = 开）");
+        assert_eq!(user, RAW_USER, "user 逐字节原样");
+        assert_eq!(*max_tokens, 32768, "教练输出上限");
+
+        let (_, calls_off, system_off) = official(Some("off")).await;
+        let [(_, system, _, _)] = calls_off.as_slice() else {
+            panic!("恰一次调用：{calls_off:?}");
+        };
+        assert_eq!(system, &system_off, "off 臂：system 随进程开关变");
+        assert_ne!(system, &system_on);
+        assert!(!system.contains("边界只写一次"), "off 臂不含边界去重条款");
+    }
+
+    /// sf24 R-a：给了 system 覆盖就逐字节用覆盖的，正式提示词不参与（两通道
+    /// 同理）；`model_override` 原样透传给 completer。
+    #[tokio::test]
+    async fn replay_raw_call_uses_the_system_override_verbatim_and_passes_the_model_pick_through() {
+        let candidate = "候选评审提示词\n1. 只输出 JSON 对象\n";
+        let provider = nomifun_common::ProviderId::new();
+        for channel in [RawCallChannel::Coach, RawCallChannel::Review] {
+            let completer = CapturingRawCall::new(vec![Ok("{}".to_owned())]);
+            let reply = replay_raw_call(
+                &completer,
+                Some((&provider, "AIPC-deepseek-v4-flash")),
+                channel,
+                Some(candidate),
+                "user 原文",
+            )
+            .await;
+            assert_eq!(reply.unwrap(), "{}");
+            let calls = completer.calls.lock().unwrap().clone();
+            let [(model, system, user, _)] = calls.as_slice() else {
+                panic!("恰一次调用");
+            };
+            assert_eq!(
+                model.as_ref(),
+                Some(&(provider.as_str().to_owned(), "AIPC-deepseek-v4-flash".to_owned())),
+                "模型选择原样透传"
+            );
+            assert_eq!(system, candidate, "{channel:?}：system 覆盖逐字节生效");
+            assert_eq!(user, "user 原文");
+        }
+    }
+
+    /// sf24 R-a：只调一次、不重试——传输失败原样上抛（恰一次调用）；不过门、
+    /// 不解析——违反评审契约的回包照样原样返回。
+    #[tokio::test]
+    async fn replay_raw_call_makes_a_single_attempt_and_never_retries_or_gates() {
+        let completer = CapturingRawCall::new(vec![Err(nomifun_common::AppError::Timeout(
+            "coach call timed out".into(),
+        ))]);
+        let reply = replay_raw_call(&completer, None, RawCallChannel::Review, Some("sys"), "user").await;
+        assert!(
+            matches!(reply, Err(nomifun_common::AppError::Timeout(_))),
+            "传输失败原样上抛：{reply:?}"
+        );
+        assert_eq!(
+            completer.calls.lock().unwrap().len(),
+            1,
+            "不重试：恰一次调用"
+        );
+
+        let contract_breaking = "{\"verdict\":\"maybe\",\"problems\":\"not-an-array\"}";
+        let completer = CapturingRawCall::new(vec![Ok(contract_breaking.to_owned())]);
+        let reply = replay_raw_call(&completer, None, RawCallChannel::Review, Some("sys"), "user").await;
+        assert_eq!(
+            reply.unwrap(),
+            contract_breaking,
+            "不过门、不解析：违约回包原样返回"
         );
     }
 }
