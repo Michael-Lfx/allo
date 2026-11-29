@@ -104,7 +104,29 @@ const LearningPage: React.FC = () => {
   // bump quizProgressToken 让入口卡重拉 N/K（进度刷新不轮询的另一半）；
   // u5 R2：会话内 start 409 走 onConflict 同款 bump（入口卡重拉归零读数）
   // + onClose 卸载。
+  // 语义（sf1 R-c）：这是「在课程 X 的路由上打开 X 的检测」的意图，只允许在
+  // 它所属课程的路由上存活——对账见下方 effect 与挂载前的渲染门。
   const [quizSessionCourseId, setQuizSessionCourseId] = useState<string | null>(null);
+  // 首页横幅「直开检测」的到站意图：行点击只记下目标课程并导航，意图等
+  // 路由到站（id === 目标课程）那一帧才落成 quizSessionCourseId。不能在点击
+  // 当下直接置位——HashRouter 的 location 更新走 startTransition（React
+  // Router 7 缺省），会先提交一帧「意图已置、路由未到」，对账会把这次合法
+  // 开测当成残留清掉（横幅入口从此打不开检测）。
+  const pendingQuizOpenRef = useRef<string | null>(null);
+  // 意图态对账（sf1 R-c）：残留形态 = 横幅点击后详情加载失败或用户提前离开，
+  // 意图无人清除，之后打开任意课程都会对「旧」课程自动开测并支付组卷成本
+  // （变式 LLM 调用）。规则：意图课程 ≠ 路由 id 即清位（不是 detail.course.id
+  // ——详情加载失败时 detail 不到达，按它对账意图仍残留）。到站的横幅意图
+  // 在这里落位；未到站（导航被打断）的意图随之作废。
+  // useEffect必要性：清位是提交后的状态迁移；渲染期的拦截由挂载前的门负责。
+  useEffect(() => {
+    const arrived = pendingQuizOpenRef.current;
+    if (arrived !== null) {
+      pendingQuizOpenRef.current = null;
+      if (arrived === (id ?? null)) setQuizSessionCourseId(arrived);
+    }
+    setQuizSessionCourseId((intent) => (intent !== null && intent !== (id ?? null) ? null : intent));
+  }, [id, quizSessionCourseId]);
   const [quizProgressToken, setQuizProgressToken] = useState(0);
   // 学习页统一的 AI 模型偏好：反思题评分、课程生成、任务重试均使用该选择
   const learningModel = useLearningAutogenModel();
@@ -440,6 +462,15 @@ const LearningPage: React.FC = () => {
       }}
     />
   );
+  // 挂载门（sf1 R-c 意图态对账的渲染面）：意图课程 ≠ 路由 id 的那一帧不挂载。
+  // 对账 effect 在提交之后才清位——只靠它的话，意图与路由不一致的那一帧里
+  // 容器仍会挂载，而挂载即 quizStart（组卷成本照付）。会走到这一帧的情形：
+  // 换课在途窗口里上一课的详情还顶着显示，用户点了它的「开始检测」；以及
+  // 检测开着时换课 / 离开课程页，旧课程的检测不多挂一帧。
+  const quizSession =
+    quizSessionCourseId !== null && quizSessionCourseId === id
+      ? renderQuizSession(quizSessionCourseId)
+      : null;
 
   // 复习会话容器（u9 R3 起三分支共用）：此前只挂列表分支——软闸/报告的
   // scoped 会话在课程详情分支内开启，容器必须随行。状态与动作回调同一组
@@ -542,7 +573,7 @@ const LearningPage: React.FC = () => {
               onRefresh={() => void load()}
             />
           </Suspense>
-          {quizSessionCourseId && renderQuizSession(quizSessionCourseId)}
+          {quizSession}
           {renderReviewSession()}
         </>
       );
@@ -562,7 +593,7 @@ const LearningPage: React.FC = () => {
             onStartQuiz={() => setQuizSessionCourseId(detail.course.id)}
             onRefresh={() => void load()}
         />
-        {quizSessionCourseId && renderQuizSession(quizSessionCourseId)}
+        {quizSession}
         {renderReviewSession()}
       </>
     );
@@ -620,13 +651,15 @@ const LearningPage: React.FC = () => {
 
         {/* 检测感知横幅（u7）：有 due 课程才渲染（无 due 整块缺席——与复习
             横幅常驻策略刻意不同，组件头注释）。行点击 = 直开该课程检测会话
-            （u10 R2）：置 quizSessionCourseId + 跳课程页——QuizSession 经
-            既有 renderQuizSession 在工作区上立即挂载（传统/图分支共用同一
-            状态位，天然生效）；409 竞态由 QuizSession 既有 onConflict 通道
-            兜（零新逻辑）。 */}
+            （u10 R2）：记下到站意图 + 跳课程页——路由到站后意图落位，
+            QuizSession 经既有 renderQuizSession 在工作区上挂载（传统/图分支
+            共用同一状态位，天然生效）；详情加载失败或提前离开时意图随对账
+            清位（sf1 R-c，见 pendingQuizOpenRef 注释），不会在别的课程页上
+            对旧课程自动开测；409 竞态由 QuizSession 既有 onConflict 通道兜
+            （零新逻辑）。 */}
         <QuizOverviewBanner
           onOpenCourse={(courseId) => {
-            setQuizSessionCourseId(courseId);
+            pendingQuizOpenRef.current = courseId;
             navigate(`/learn/${courseId}`);
           }}
         />
