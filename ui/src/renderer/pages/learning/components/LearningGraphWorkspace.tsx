@@ -94,12 +94,6 @@ const STRUCTURE_ROUND_TERMINAL_FRAMES: ReadonlySet<string> = new Set([
   'structure_mount_cancelled',
 ]);
 
-/** 课时通道终态帧触发任务门重算（sf4 R-a）：课时生成在跑时离开再返回，挂载
- * 时按注册表记为忙；任务落定后只有这一路通知到达（轮询随页面卸载已不在）——
- * 听到即重算，否则失败 / 取消后按钮一直转圈到重挂。终态集 = 相位单源的核心
- * 终态三态（TERMINAL_PHASES，含 cancelled）；终态只由注册表快照落定，帧只是
- * 「该重算了」的通知。 */
-
 /** 终态帧后的注册表再核节拍与上限（sf4 R-a）：后端先广播终态帧、后写注册表
  * 终态行（lesson.rs：emit 在 run 内，finish 在 run 返回之后；completed 与 finish
  * 之间还隔着落盘），紧随帧的那次快照可能仍读到在途。仍报在途就隔一拍再核，
@@ -389,17 +383,22 @@ const LearningGraphWorkspace: React.FC<{
   // 快照轮询终态的接棒柄：指向下方 WS 效应内的 load 闭包（保留课程切换的
   // cancelled 守卫——装载路径只此一份，快照终态面不另写第二条）。
   const structureLoadRef = React.useRef<() => void>(() => undefined);
-  // 任务门重算入口的最新函数（sf4）：重算体定义在下方「在途恢复」段，而结构
-  // 生成 / 挂载 / 修补三个动作写在它前面、都要在吃到 409 后调它。经 ref 取：
-  // 不受声明先后限制，也不把这些回调与订阅的依赖绑到重算体的换代上——只依赖
-  // 课程 id 的 effect 若直接闭包捕获，日后重算体加了依赖，读到的就是旧函数。
-  const refreshRegistryBusyRef = React.useRef<() => Promise<RegistryBusy>>(async () => ({
+  // 任务门重算入口（sf4）：身份恒定，多路触发——挂载 / 课程帧 / 课时终态帧再核 /
+  // 快照终态 / 409 / 重连——都走它，并在途合并：在途时来的触发不另起请求，合并
+  // 成收尾一次，免得同刻重复请求、也免得先发后到的旧快照盖掉新读数。真正的
+  // 落定体定义在下方「在途恢复」段，经 ref 取最新：写在它前面的结构生成 / 挂载
+  // / 修补三个回调，与只依赖课程 id 的订阅 effect，闭包里捕获的永远是这个恒定
+  // 入口——落定体加了依赖，它们也不会读到旧闭包。
+  const commitRegistryBusyRef = React.useRef<() => Promise<RegistryBusy>>(async () => ({
     basis: false,
     structure: false,
     mount: false,
     repair: false,
     lessons: new Set(),
   }));
+  const [refreshRegistryBusy] = useState(
+    () => coalesceInFlight((): Promise<RegistryBusy> => commitRegistryBusyRef.current())
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -471,7 +470,7 @@ const LearningGraphWorkspace: React.FC<{
         // 任一 409 之后重算任务门（sf4 R-a）：挡回的真相多半是结构任务已在
         // 跑（别的页签 / 断线窗口里开的）——注册表行跟上，徽章回到「生成中」，
         // 而不是留着「尚未生成 + 可点」等人再点一次。
-        void refreshRegistryBusyRef.current();
+        void refreshRegistryBusy();
       } else {
         // F2：失败 toast 带各自动作标题（notify 面原生 title 两行），不再
         // 五处同文分不清哪个动作失败；正文仍是 errorMessage 单源映射句。
@@ -548,8 +547,8 @@ const LearningGraphWorkspace: React.FC<{
       clearInFlight(`mount:${detail.course.id}`);
       setMounting(false);
     }
-    if (slotConflict) void refreshRegistryBusyRef.current();
-  }, [detail.course.id, refetchStructure, t]);
+    if (slotConflict) void refreshRegistryBusy();
+  }, [detail.course.id, refetchStructure, refreshRegistryBusy, t]);
 
   // 结构修补回合（j09）：按留痕与观察修补结构；皆空时后端如实 skipped。
   const repairStructure = useCallback(async () => {
@@ -580,8 +579,8 @@ const LearningGraphWorkspace: React.FC<{
       clearInFlight(`repair:${detail.course.id}`);
       setRepairing(false);
     }
-    if (slotConflict) void refreshRegistryBusyRef.current();
-  }, [detail.course.id, refetchStructure, t]);
+    if (slotConflict) void refreshRegistryBusy();
+  }, [detail.course.id, refetchStructure, refreshRegistryBusy, t]);
 
   // ── 在途恢复（d6/d7）：组件本地在途态随路由卸载即丢——服务端真相（生成
   // 任务注册表快照）∪ 会话级 pending 标记取并集，挂载与课程事件帧时重算。
@@ -638,21 +637,19 @@ const LearningGraphWorkspace: React.FC<{
       return sessionOnly;
     }
   }, [detail.course.id]);
-  // 重算入口（sf4）：多路触发（挂载 / 课程帧 / 课时终态帧再核 / 快照终态 / 409 /
-  // 重连）走同一在途窗口——在途时来的触发不另起请求，合并成收尾一次，免得同刻
-  // 重复请求、也免得先发后到的旧快照盖掉新读数。入口身份恒定、经 ref 取最新
-  // 的落定体：落定体加了依赖也不会让订阅读到旧闭包。
-  const commitRegistryBusyRef = React.useRef(commitRegistryBusy);
+  // 落定体交给恒定入口（定义见上方 refreshRegistryBusy 处）。
   commitRegistryBusyRef.current = commitRegistryBusy;
-  const [registrySync] = useState(() => coalesceInFlight(() => commitRegistryBusyRef.current()));
-  const refreshRegistryBusy = useCallback((): Promise<RegistryBusy> => registrySync(), [registrySync]);
-  refreshRegistryBusyRef.current = refreshRegistryBusy;
   // 挂载即重算；令牌 bump（课时生成吃到 409）同样重算（sf4 R-a）。
   useEffect(() => {
     void refreshRegistryBusy();
   }, [refreshRegistryBusy, taskGateResyncToken]);
-  // 任务门重同步订阅（sf4 R-a / R-b）：课时通道终态帧 → 重算 + 注册表落定前的
-  // 有限再核；重连成功 → 重算（断线期间的帧不重放，注册表行只能重取追上）。
+  // 任务门重同步订阅（sf4 R-a / R-b）：
+  // - 课时通道终态帧 → 重算 + 注册表落定前的有限再核。课时生成在跑时离开再返
+  //   回，挂载时按注册表记为忙；任务落定后只有这一路通知到达（轮询随页面卸载
+  //   已不在）——听到即重算，否则失败 / 取消后按钮一直转圈到重挂。终态集 = 相位
+  //   单源的核心终态三态（TERMINAL_PHASES，含 cancelled）；终态只由注册表快照
+  //   落定，帧只是「该重算了」的通知。
+  // - 重连成功 → 重算：断线期间的帧不重放，注册表行只能重取追上。
   useEffect(() => {
     let disposed = false;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -664,7 +661,7 @@ const LearningGraphWorkspace: React.FC<{
           });
           if (disposed) return;
         }
-        const busy = await refreshRegistryBusyRef.current();
+        const busy = await refreshRegistryBusy();
         if (disposed || !busy.lessons.has(lessonId)) return;
       }
     };
@@ -676,7 +673,7 @@ const LearningGraphWorkspace: React.FC<{
       void resyncLesson(lessonId);
     });
     const offReconnected = ipcBridge.conversation.reconnected.on(() => {
-      void refreshRegistryBusyRef.current();
+      void refreshRegistryBusy();
     });
     return () => {
       disposed = true;
@@ -684,7 +681,7 @@ const LearningGraphWorkspace: React.FC<{
       offReconnected();
       if (settleTimer !== null) clearTimeout(settleTimer);
     };
-  }, [detail.course.id]);
+  }, [detail.course.id, refreshRegistryBusy]);
 
   // structureRunning 三源并集（G3）：WS 旗（不重放，刷新即丢）∪ 注册表快照
   // 行（上字段补位）。既有 load() 消解不动（投影非空才清 WS 旗）；快照源
@@ -750,9 +747,9 @@ const LearningGraphWorkspace: React.FC<{
       if (event.course_id === detail.course.id) {
         load();
         // 任一课程帧都可能改变注册表在途面（basis_declared / mount/repair
-        // 终态帧等）——重算派生（d6/d7）。经 ref 取最新入口（见其定义处）：
+        // 终态帧等）——重算派生（d6/d7）。重算入口身份恒定（见其定义处）：
         // 本 effect 只随课程 id 重建，不会读到旧闭包。
-        void refreshRegistryBusyRef.current();
+        void refreshRegistryBusy();
       }
     });
     // 重连重取（sf4 R-b）：同上，声明 / 撤销若落在断线窗口里只能重读追上
@@ -764,7 +761,7 @@ const LearningGraphWorkspace: React.FC<{
       off();
       offReconnected();
     };
-  }, [detail.course.id]);
+  }, [detail.course.id, refreshRegistryBusy]);
 
   const declareBasis = useCallback(
     async (doors: string[]) => {
