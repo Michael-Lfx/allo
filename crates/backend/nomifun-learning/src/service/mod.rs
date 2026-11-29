@@ -698,9 +698,17 @@ pub(crate) use generation_tasks::{
 /// utility，同 [`LearningService::pool_for_tests`] 惯例住本模块——跨测试
 /// 模块不互引，双方各经父模块取用）。只等 applied 批：pending 行在生长
 /// 开始即落库，等它会抢在落库前返回。
+///
+/// 上限 10s（2000 次 × 5ms 轮询）。原上限 2.5s（500 次）在并行全量的冷启动
+/// 下偏紧：sf7 合并后的全量首跑出现过一次
+/// `service::tests::growth_auto_triggers_on_lesson_completion`
+/// 「growth batch did not land in time」。读数：并行全量 11 跑 1 红（唯一
+/// 一次红是合并后首次冷启动）；单线程全量 1151/0；该用例单跑 15/15。归因
+/// = 冷启动抖动而非逻辑缺陷，故只放宽上限：间隔不变，正常落库仍在首次
+/// 命中时立即返回，放宽不拖慢绿跑；调用点不动。
 #[cfg(test)]
 async fn wait_for_growth_batch(service: &LearningService, course_id: &str) {
-    for _ in 0..500 {
+    for _ in 0..2000 {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM learning_growth_batches \
              WHERE course_id = ? AND status = 'applied'",
