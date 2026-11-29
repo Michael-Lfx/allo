@@ -95,7 +95,18 @@ const LearningPage: React.FC = () => {
   const { wide: wideContent } = useWideContentLayout();
 
   const initialLoaded = useRef(false);
+  // 迟到守卫（sf3 R-c）：单调序号「后发者胜」。load 随 id / 筛选 / 限额 / 语言
+  // 逐次重建，而各处回调（课时生成轮询后的刷新、生长与声明完成后的 onRefresh、
+  // 复习会话收尾……）在异步链尾调用它——那一刻手里可能是切课前捕获的旧闭包。
+  // 两条规则：
+  // ① 旧闭包迟到 → 转交最新闭包：旧 id / 旧筛选不再回写页面，刷新意图不丢；
+  // ② 等待期间有更新的调用发起 → 本次落败：不写 state、不弹错、不动加载态。
+  const loadSeqRef = useRef(0);
+  const latestLoadRef = useRef<() => Promise<void>>(async () => undefined);
   const load = useCallback(async () => {
+    if (latestLoadRef.current !== load) return latestLoadRef.current();
+    const seq = ++loadSeqRef.current;
+    const wins = () => seq === loadSeqRef.current;
     // 只有首次加载才进入全屏加载态，避免刷新时卸载重建整棵页面子树（包括复习弹窗）
     if (!initialLoaded.current) setLoading(true);
     try {
@@ -111,6 +122,7 @@ const LearningPage: React.FC = () => {
         id ? learningApi.getCourse(id) : Promise.resolve(null),
         learningApi.listTags(),
       ]);
+      if (!wins()) return;
       setCourses(nextCourses);
       setReviews(nextReviews);
       setDetail(nextDetail);
@@ -132,12 +144,16 @@ const LearningPage: React.FC = () => {
     } catch (loadError) {
       // o1/o6：加载失败走非阻塞 toast（errorMessage 单源映射句），不再以
       // 常驻 Alert 占学习页顶区——原始报文不进人面。
-      Message.error(errorMessage(t, loadError));
+      if (wins()) Message.error(errorMessage(t, loadError));
     } finally {
-      initialLoaded.current = true;
-      setLoading(false);
+      if (wins()) {
+        initialLoaded.current = true;
+        setLoading(false);
+      }
     }
   }, [id, reviewCourseFilter, reviewTagFilter, reviewSessionLimit, t]);
+  // 每次渲染指向最新闭包：迟到守卫 ① 的转交目标（同 useAutoRefill 的 ref 模式）。
+  latestLoadRef.current = load;
 
   useEffect(() => {
     void load();
@@ -394,11 +410,17 @@ const LearningPage: React.FC = () => {
   if (detail) {
     // 学习图课程走图工作区（DAG + 就绪集推荐 + 节点抽屉）；
     // 传统课程维持大纲导航工作区。
+    // 课程级重挂（sf3 R-a）：/learn/:id 换参不重挂页面（RouteFallback 对组件
+    // 不加 key），工作区按课程 id 重建——勾选集 / 结构图 / 页签 / 选中节点 /
+    // 呈现 ref 等课程级状态随课程走，不跨课残留。工作区内订阅 cleanup 全齐、
+    // 挂载请求本就按课程 id 重建，重挂不增加请求；页签与滚动复位属预期。
+    // 复习弹窗与测验容器挂在工作区之外，不受影响。
     if (detail.graph) {
       return (
         <>
           <Suspense fallback={<div className='flex h-full items-center justify-center'><Spin /></div>}>
             <LearningGraphWorkspace
+              key={detail.course.id}
               detail={detail}
               busyId={busyId}
               attemptResults={courseLearning.attemptResults}
@@ -422,6 +444,7 @@ const LearningPage: React.FC = () => {
     return (
       <>
         <CourseWorkspace
+            key={detail.course.id}
             detail={detail}
             busyId={busyId}
             attemptResults={courseLearning.attemptResults}
