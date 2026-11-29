@@ -3493,6 +3493,7 @@ export type I18nKey =
   | 'learning.addQuestionAi'
   | 'learning.addQuestionManual'
   | 'learning.back'
+  | 'learning.backToCourseList'
   | 'learning.capacityFeedbackAccept'
   | 'learning.capacityFeedbackError'
   | 'learning.capacityFeedbackExtend'

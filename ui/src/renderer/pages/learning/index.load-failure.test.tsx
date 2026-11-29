@@ -39,7 +39,7 @@ import '@arco-design/web-react/lib/_util/react-19-adapter';
 import { CloudAuthProvider } from '@/renderer/hooks/context/CloudAuthContext';
 import { configService } from '@/common/config/configService';
 import { learningApi } from './api';
-import type { CourseDetail, CourseSummary } from './types';
+import type { CourseDetail, CourseSummary, DueReview } from './types';
 import LearningPage from './index';
 
 // ── jsdom 宿主（index.course-switch.test 同仪式） ──────────────────────────
@@ -198,6 +198,26 @@ const details: Record<string, CourseDetail> = {
   [COURSE_A]: traditionalDetail(COURSE_A, TITLE_A),
   [COURSE_B]: traditionalDetail(COURSE_B, TITLE_B),
 };
+
+const reviewCard = (id: string): DueReview =>
+  ({
+    id,
+    source: 'course',
+    enrollment_id: null,
+    course_id: COURSE_A,
+    course_title: TITLE_A,
+    module_title: null,
+    lesson_title: null,
+    question: { activity_id: `act-${id}`, kind: 'single_choice', prompt: 'P?', options: [], matches: [] },
+    due_at: 1,
+    stability_days: 1,
+    difficulty: 5,
+    review_count: 1,
+    lapse_count: 0,
+    r: 0.6,
+    edit_pending: false,
+    edit_note: null,
+  }) as unknown as DueReview;
 
 // ── HTTP 边界替身 ──────────────────────────────────────────────────────────
 
@@ -448,5 +468,126 @@ describe('LearningPage 列表首载失败错误态（sf2 R-a）', () => {
     expect(container.textContent).not.toContain(RAW_TRANSPORT_DETAIL);
     expect(container.textContent).not.toContain('raw backend detail');
     expect(container.textContent).not.toContain(EMPTY_HINT);
+  });
+});
+
+describe('LearningPage 课程位错误态（sf2 R-b）', () => {
+  /** 课程位错误态的共同断言：标题 + 映射句 + 两个钮，原始报文不上屏。 */
+  const expectCourseSlotError = () => {
+    expect(errorCardText()).toContain(COURSE_LOAD_FAILED_TITLE);
+    expect(errorCardText()).toContain(NETWORK_HINT);
+    expect(container.textContent).not.toContain(RAW_TRANSPORT_DETAIL);
+    expect(buttonWithText(RETRY)).not.toBeNull();
+    expect(buttonWithText(BACK_TO_LIST)).not.toBeNull();
+    // 不落列表分支：列表页副标题与课程卡片都不在场。
+    expect(container.textContent).not.toContain(LIST_SUBTITLE);
+    expect(container.textContent).not.toContain(TITLE_B);
+    // 错误卡是常驻提示，不叠 toast。
+    expect(toastTexts()).toEqual([]);
+    expect(pageMounts).toBe(1);
+  };
+
+  test('带 id 进入而课程详情取数失败：课程位显示错误态与「返回课程列表」，不落课程列表', async () => {
+    stubPageApi({ getCourse: async () => {
+      throw networkFailure();
+    } });
+    await mountPage(`/learn/${COURSE_A}`);
+    expectCourseSlotError();
+    expect(container.textContent).not.toContain(TITLE_A);
+    expect(currentPathname).toBe(`/learn/${COURSE_A}`);
+  });
+
+  test('点「返回课程列表」回到列表：课程列表正常显示', async () => {
+    stubPageApi({ getCourse: async () => {
+      throw networkFailure();
+    } });
+    await mountPage(`/learn/${COURSE_A}`);
+    expectCourseSlotError();
+    await click(buttonWithText(BACK_TO_LIST)!);
+    await flush();
+    expect(currentPathname).toBe('/learn');
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(LIST_SUBTITLE);
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).toContain(TITLE_B);
+    expect(pageMounts).toBe(1);
+  });
+
+  test('课程位错误态点重试成功：课程工作区正常渲染', async () => {
+    const pending = deferred<CourseDetail>();
+    let attempts = 0;
+    stubPageApi({
+      getCourse: () => {
+        attempts += 1;
+        if (attempts === 1) return Promise.reject(networkFailure());
+        return pending.promise;
+      },
+    });
+    await mountPage(`/learn/${COURSE_A}`);
+    const retry = buttonWithText(RETRY)!;
+    await click(retry);
+    await flush(2);
+    // 在途：仍是课程位错误卡，重试钮加载态，不闪列表。
+    expect(errorCardText()).toContain(COURSE_LOAD_FAILED_TITLE);
+    expect(retry.classList.contains('arco-btn-loading')).toBe(true);
+    expect(container.textContent).not.toContain(LIST_SUBTITLE);
+
+    await act(async () => {
+      pending.resolve(details[COURSE_A]);
+    });
+    await flush();
+    expect(errorCardText()).toBeNull();
+    expect(container.textContent).toContain(TITLE_A);
+    expect(container.textContent).not.toContain(LIST_SUBTITLE);
+    expect(buttonWithText('返回课程')).not.toBeNull();
+    expect(pageMounts).toBe(1);
+  });
+
+  test('从课程 A 切到课程 B 而 B 的详情取数失败：课程位显示错误态，不停留在 A 也不落列表', async () => {
+    stubPageApi({
+      getCourse: async (id) => {
+        if (id === COURSE_B) throw networkFailure();
+        return details[id] ?? null;
+      },
+    });
+    await mountPage(`/learn/${COURSE_A}`);
+    expect(container.textContent).toContain(TITLE_A);
+    expect(errorCardText()).toBeNull();
+
+    await act(async () => {
+      navigateTo(`/learn/${COURSE_B}`);
+    });
+    await flush();
+    expect(currentPathname).toBe(`/learn/${COURSE_B}`);
+    expectCourseSlotError();
+    // URL 已是 B：不能拿 A 的详情顶着显示。
+    expect(container.textContent).not.toContain(TITLE_A);
+  });
+
+  test('复习会话开着时切到取数失败的课程：课程位出错误态，复习弹窗不被卸掉', async () => {
+    stubPageApi({
+      // 横幅的重取传课程 id 数组；课程复习会话传单个课程 id（字符串）。
+      listDueReviews: async (_limit, courseId) =>
+        typeof courseId === 'string' ? [reviewCard('r1')] : [],
+      getCourse: async (id) => {
+        if (id === COURSE_B) throw networkFailure();
+        return details[id] ?? null;
+      },
+    });
+    await mountPage('/learn');
+    const review = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === '复习课程'
+    )!;
+    await click(review);
+    await flush();
+    const reviewModal = () => win.document.body.querySelector('.arco-modal');
+    expect(reviewModal()).not.toBeNull();
+
+    await act(async () => {
+      navigateTo(`/learn/${COURSE_B}`);
+    });
+    await flush();
+    expect(errorCardText()).toContain(COURSE_LOAD_FAILED_TITLE);
+    expect(reviewModal()).not.toBeNull();
   });
 });
