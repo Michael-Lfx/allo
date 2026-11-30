@@ -2437,7 +2437,7 @@ impl LearningService {
         .await
         .map_err(internal)?;
         if let Some(tz_offset_minutes) = tz_offset_minutes {
-            ensure_review_item(
+            let _ = ensure_review_item(
                 &mut transaction,
                 &enrollment,
                 activity_id.as_str(),
