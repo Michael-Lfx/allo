@@ -524,15 +524,13 @@ const LearningGraphWorkspace: React.FC<{
   const mountStructure = useCallback(async () => {
     setMounting(true);
     markInFlight(`mount:${detail.course.id}`);
-    // 吃到 409 后重算任务门（sf4 R-a）：重算读的是会话级在途标记 ∪ 注册表
-    // 行，标记清掉之后才算得准——记旗，挪到 finally 之后调。
-    let slotConflict = false;
     try {
       await learningApi.mountStructure(detail.course.id);
       await refetchStructure();
     } catch (actionError) {
       if (isGenerationConflict(actionError, `learning-mount-${detail.course.id}`)) {
-        slotConflict = true;
+        // 槽锁 409（sf4 R-a）：挡回的真相是挂载任务已在跑——非阻塞提示 +
+        // 重拉投影，注册表读数由下方 finally 的落定重算跟上。
         Message.info(t('learning.inflightTaskToast'));
         await refetchStructure();
       } else {
@@ -546,16 +544,18 @@ const LearningGraphWorkspace: React.FC<{
     } finally {
       clearInFlight(`mount:${detail.course.id}`);
       setMounting(false);
+      // 落定重算（sf4 并入 sf6，declareBasis 同款收尾）：终态帧可能先于本
+      // 响应到达——帧触发的重算读到未清的会话在途标记，把 registryBusy.mount
+      // 钉在「在途」；这里清标记后补一次重算，否则按钮转圈到重挂。409 臂的
+      // 重算需求也由它覆盖（标记已清，注册表行照常并入）。
+      void refreshRegistryBusy();
     }
-    if (slotConflict) void refreshRegistryBusy();
   }, [detail.course.id, refetchStructure, refreshRegistryBusy, t]);
 
   // 结构修补回合（j09）：按留痕与观察修补结构；皆空时后端如实 skipped。
   const repairStructure = useCallback(async () => {
     setRepairing(true);
     markInFlight(`repair:${detail.course.id}`);
-    // 同挂载：409 后的任务门重算挪到会话标记清除之后（sf4 R-a）。
-    let slotConflict = false;
     try {
       const summary = await learningApi.repairStructure(detail.course.id);
       if (summary.status === 'noop') {
@@ -564,7 +564,7 @@ const LearningGraphWorkspace: React.FC<{
       await refetchStructure();
     } catch (actionError) {
       if (isGenerationConflict(actionError, `learning-repair-${detail.course.id}`)) {
-        slotConflict = true;
+        // 槽锁 409（sf4 R-a）：同挂载——提示 + 重拉投影，读数由 finally 跟上。
         Message.info(t('learning.inflightTaskToast'));
         await refetchStructure();
       } else {
@@ -578,8 +578,10 @@ const LearningGraphWorkspace: React.FC<{
     } finally {
       clearInFlight(`repair:${detail.course.id}`);
       setRepairing(false);
+      // 落定重算（sf4 并入 sf6）：同挂载——终态帧先到时帧触发的重算读到
+      // 未清的会话标记，这里清标记后补算一次。
+      void refreshRegistryBusy();
     }
-    if (slotConflict) void refreshRegistryBusy();
   }, [detail.course.id, refetchStructure, refreshRegistryBusy, t]);
 
   // ── 在途恢复（d6/d7）：组件本地在途态随路由卸载即丢——服务端真相（生成

@@ -1008,3 +1008,63 @@ describe('LearningPage 任务门重同步：任一 409 之后（sf4 R-a）', () 
     expect(container.textContent).toContain('生成中');
   });
 });
+
+describe('LearningPage 任务门重同步：会话动作落定后的重算（sf4 并入 sf6）', () => {
+  const loading = (text: string): boolean =>
+    buttonWithText(text)?.classList.contains('arco-btn-loading') ?? false;
+
+  /** 课程生成通道的裸帧派发（不经 act——本用例在 click 的 act 栈内从 api
+   *  stub 里调它；挂载 / 修补回合没有 lesson_id 载荷，走 course 通道）。 */
+  const dispatchCourseFrame = (event: string) => {
+    latestSocket().dispatch(
+      'message',
+      {
+        data: JSON.stringify({
+          name: 'learning.course-generation',
+          data: { course_id: COURSE, phase: event, event },
+        }),
+      }
+    );
+  };
+
+  for (const action of [
+    {
+      label: '挂载',
+      api: 'mountStructure',
+      button: '重新检查',
+      frame: 'structure_mount_completed',
+    },
+    {
+      label: '修补',
+      api: 'repairStructure',
+      button: '运行修补',
+      frame: 'structure_repair_completed',
+    },
+  ] as const) {
+    test(`${action.label}成功但终态帧先于 HTTP 响应：落定清标记后重算任务门，${action.label}钮不卡转圈`, async () => {
+      // 病灶（sf4 合并验证带回，临时测试证实）：终态帧先于 HTTP 响应到达，
+      // 帧触发的任务门重算读到**未清的会话在途标记**（isInFlight），把
+      // registryBusy.<mount|repair> 钉在「在途」；HTTP finally 清掉标记后
+      // 无人再算——注册表读数停在「在途」，按钮转圈到重挂。
+      let snapshot: LearningGenerationTaskView[] = [];
+      stubPageApi({
+        graphStructure: async () => structureProjection(true),
+        generationTasks: async () => snapshot,
+        [action.api]: async () => {
+          dispatchCourseFrame(action.frame);
+        },
+      });
+      await mountPage();
+      await clickTab('结构图');
+      expect(loading(action.button)).toBe(false);
+      const registryReads = countCalls('generationTasks');
+
+      snapshot = [];
+      await click(buttonWithText(action.button)!);
+
+      // finally 清标记后必须重算（declareBasis 同款收尾）：读数跟上、钮停转。
+      expect(registryReads()).toBeGreaterThanOrEqual(2);
+      expect(loading(action.button)).toBe(false);
+    });
+  }
+});
