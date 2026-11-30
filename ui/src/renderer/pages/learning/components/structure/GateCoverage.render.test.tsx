@@ -134,9 +134,11 @@ describe('GateCoverage render (o4)', () => {
     expect(html).toContain('能独立完成从零搭建并运行一个完整项目的全…');
     expect(html).not.toContain('>G1<');
     expect(html).toContain('硬前置');
-    // id 保留在 aria（可访问性面不丢机器键）。
+    // sf22 R-c：aria 同步摘要句口径——机器 id 连诊断通道一起退场，判据全句
+    // 进 aria（可访问性面读人话）。
     expect(html).toContain('aria-label');
-    expect(html).toContain('G1');
+    expect(html).toContain(LONG_CRITERION_ZH);
+    expect(html).not.toContain(': G1');
   });
 
   test('en 同口径：判据摘要上屏，id 不直出', async () => {
@@ -147,6 +149,11 @@ describe('GateCoverage render (o4)', () => {
     });
     expect(html).toContain('Can set up and run a…');
     expect(html).not.toContain('>G1<');
+  });
+
+  test('sf22 R-c：门口 Tooltip 改摘要句——源面不再以裸 id 作 Tooltip 内容', () => {
+    const source = readFileSync(new URL('./GateCoverage.tsx', import.meta.url), 'utf8');
+    expect(source).not.toContain('content={door.id}');
   });
 
   test('已声明门口行只报数量：不再拼接 id 串（zh）', async () => {

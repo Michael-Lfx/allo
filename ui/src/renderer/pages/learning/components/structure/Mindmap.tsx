@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BlockView, StructureView } from '../../types';
+import type { BlockView, StructureView, TerrainView } from '../../types';
 import { BlockDetail } from './BlockDetail';
 import {
   BLOCK_H,
@@ -19,7 +19,14 @@ import { buildGroupPalette } from './palette';
  * 布局几何由 mindmapLayout.ts 纯函数产出（两翼以 CENTER_X 中心对称，
  * 全部节点落画布内——单测锁死）。
  */
-export function Mindmap({ structure }: { structure: StructureView }) {
+export function Mindmap({
+  structure,
+  terrain = null,
+}: {
+  structure: StructureView;
+  /** sf22 R-c：门口判据映射源（BlockDetail door id → 摘要句）；可缺席。 */
+  terrain?: TerrainView | null;
+}) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<BlockView | null>(null);
   const colorFor = useMemo(
@@ -158,7 +165,12 @@ export function Mindmap({ structure }: { structure: StructureView }) {
         })}
       </span>
       {selected && (
-        <BlockDetail block={selected} structure={structure} onClose={() => setSelected(null)} />
+        <BlockDetail
+          block={selected}
+          structure={structure}
+          terrain={terrain}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );
