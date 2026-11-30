@@ -1,5 +1,5 @@
-//! Unified `+` composer menu: Working Folder, Installed Skills, Connectors,
-//! and Preferences (replacing 3 noisy composer chrome chips with one calm menu).
+//! Unified `+` composer menu: Installed Skills, Connectors, and Preferences.
+//! Local folder binding lives directly beside `+` in the Home composer bar.
 
 use flowy_ui as theme;
 use gpui::{
@@ -28,7 +28,6 @@ impl StudioPanel {
                     .viewport_style(move |s| {
                         s.p(pad).flex().flex_col().gap(px(4.))
                     })
-                    .child(self.workspace_section(cx))
                     .child(self.skills_section(cx))
                     .child(self.connectors_section())
                     .child(self.preferences_section(cx)),
@@ -135,45 +134,9 @@ impl StudioPanel {
             .on_click(on_click)
     }
 
-    fn workspace_section(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let mut section =
-            self.add_menu_section("composer.add_workspace_heading", false);
-
-        section = section.child(self.add_menu_choice_row(
-            "workspace-opt-default",
-            theme::icons::folder(),
-            self.t("composer.workspace_default"),
-            None,
-            self.active_project_id.is_none(),
-            cx.listener(|panel, _, _, cx| {
-                panel.close_all_popovers();
-                panel.bind_default_workspace(cx);
-            }),
-        ));
-
-        for (idx, project) in self.projects.iter().enumerate() {
-            let pid = project.id.clone();
-            let selected =
-                self.active_project_id.as_deref() == Some(pid.as_str());
-            let path_label = crate::ports::display_path(&project.root);
-            section = section.child(self.add_menu_choice_row(
-                ("workspace-opt-proj", idx as u64),
-                theme::icons::folder_open(),
-                project.name.clone(),
-                Some(path_label),
-                selected,
-                cx.listener(move |panel, _, _, cx| {
-                    panel.close_all_popovers();
-                    let _ = panel.open_project(&pid, cx);
-                }),
-            ));
-        }
-        section
-    }
-
     fn skills_section(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let mut section =
-            self.add_menu_section("composer.add_skills_heading", true);
+            self.add_menu_section("composer.add_skills_heading", false);
 
         if self.selected_skill.is_some() {
             section = section.child(

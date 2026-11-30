@@ -138,6 +138,7 @@ mod tests {
             title: "Renamed conversation".into(),
             updated_at: 1,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };

@@ -675,17 +675,19 @@ impl Harness {
                 let (target_origin, target_workspace, target_role) =
                     match claimed.draft_target.as_deref() {
                         Some(draft) => {
-                            let ws = draft.workspace.as_ref().map(|ws| {
-                                AgentWorkspace {
-                                    project_id: match &draft.origin {
-                                        SessionOrigin::Project {
-                                            project_id: Some(pid),
-                                        } => pid.clone(),
-                                        _ => String::new(),
-                                    },
-                                    root: ws.root.clone(),
-                                }
-                            });
+                            let ws = match &draft.origin {
+                                SessionOrigin::Project { project_id } => draft
+                                    .workspace
+                                    .as_ref()
+                                    .map(|ws| AgentWorkspace {
+                                        project_id: project_id
+                                            .clone()
+                                            .unwrap_or_default(),
+                                        root: ws.root.clone(),
+                                    }),
+                                SessionOrigin::Home
+                                | SessionOrigin::Unknown => None,
+                            };
                             (draft.origin.clone(), ws, draft.role)
                         }
                         None => {

@@ -605,7 +605,10 @@ impl AgentHandle {
             .ok_or("notice.agent_failed")?;
         let core_session =
             engine.session(session_id).ok_or("chat.publish.context")?;
-        if core_session.origin != SessionOrigin::Home {
+        if !matches!(
+            core_session.origin,
+            SessionOrigin::Home | SessionOrigin::Project { .. }
+        ) {
             return Err("chat.publish.home_only");
         }
         let session_workspace = core_session
@@ -625,10 +628,9 @@ impl AgentHandle {
         } else {
             session_workspace.root.join(artifact_path)
         };
-        let source_root = full_path
-            .parent()
-            .ok_or("chat.publish.failed")?
-            .to_path_buf();
+        let source_root = crate::conversation_artifacts::strip_verbatim_prefix(
+            full_path.parent().ok_or("chat.publish.failed")?,
+        );
         let file_name = full_path
             .file_name()
             .and_then(|name| name.to_str())
@@ -723,7 +725,7 @@ impl AgentHandle {
             tool_call_id: format!("override-call-{stamp}"),
             delivery_key,
             display_name: None,
-            origin: SessionOrigin::Home,
+            origin: core_session.origin.clone(),
         };
         let result = gate
             .stage_override_for_report_with_revision(
@@ -804,7 +806,7 @@ impl AgentHandle {
             artifact_ids: vec![receipt.artifact_id.clone()],
             completed_successfully: true,
             committed_at_ms: now,
-            origin: SessionOrigin::Home,
+            origin: core_session.origin.clone(),
             origin_title_snapshot,
             dependency: None,
         };

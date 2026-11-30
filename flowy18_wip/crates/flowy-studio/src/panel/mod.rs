@@ -76,6 +76,9 @@ pub enum StudioEvent {
         session_id: String,
         artifact_id: String,
     },
+    /// Requests the host to open the OS folder picker and bind the selected
+    /// local directory to the current Home draft task.
+    PickDraftWorkspace,
     /// Requests the host's unified session context menu at an explicit pointer
     /// position (right-click on Progress Board session rows).
     OpenSessionMenu {
@@ -136,6 +139,7 @@ pub enum ActivePopover {
     BgTasks,
     EnvStatus,
     AddMenu,
+    WorkspacePicker,
     Credits,
     StopTasks,
     /// The scheduled-task list of the open conversation.
@@ -152,6 +156,7 @@ impl ActivePopover {
             Self::ModelMenu => Some("model-list"),
             Self::ModelInfo => Some("model-info"),
             Self::AddMenu => Some("composer-add-menu"),
+            Self::WorkspacePicker => Some("composer-workspace-picker"),
             Self::EnvStatus => Some("env-status-popover"),
             Self::BgTasks => Some("bg-tasks-popover"),
             Self::StopTasks => Some("stop-tasks-popover"),
@@ -265,9 +270,11 @@ pub struct StudioPanel {
     last_drain_check: Option<std::time::Instant>,
     _theme_sub: gpui::Subscription,
     _overlay_sub: gpui::Subscription,
-    pub projects: Vec<crate::projects::Project>,
-    pub active_project_id: Option<String>,
-    project_store_failed: bool,
+    pub recent_workspaces: Vec<crate::workspaces::RecentWorkspace>,
+    pub draft_workspace: Option<PathBuf>,
+    recent_workspace_store_failed: bool,
+    pub(crate) active_workspace_status: Option<(String, bool)>,
+    pub(crate) recent_workspace_unavailable: std::collections::HashSet<String>,
     pub document: DocumentSession,
     pub agent: AgentHandle,
     pub credits: crate::CreditsViewState,
@@ -279,7 +286,6 @@ pub struct StudioPanel {
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,
     pub(crate) local_env: crate::ports::LocalEnvSnapshot,
     pub(crate) board_filter: crate::overview::BoardFilter,
-    pub(crate) board_project_filter: Option<String>,
     pub(crate) board_day_filter: Option<crate::ports::LocalDateKey>,
     pub(crate) board_format_filter: Option<crate::ports::DeliverableFormat>,
     pub(crate) board_older_expanded: bool,
@@ -339,8 +345,6 @@ pub struct StudioPanel {
     /// Background-probed local file sizes keyed by canonical path.
     pub(crate) deliverable_sizes:
         std::collections::HashMap<String, Option<u64>>,
-    /// Safe non-overlapping parent folder candidate eligible for "Save as project".
-    pub(crate) promote_project_candidate: Option<String>,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
     /// Per-session overrides flipping default expand state for step turn groups.
@@ -598,6 +602,10 @@ impl StudioPanel {
                         panel.open_popover(ActivePopover::AddMenu);
                         cx.notify();
                     }
+                    ComposerEvent::WorkspaceMenu => {
+                        panel.toggle_popover(ActivePopover::WorkspacePicker);
+                        cx.notify();
+                    }
                     ComposerEvent::ClearWorkspace => {
                         panel.close_all_popovers();
                         panel.bind_default_workspace(cx);
@@ -624,24 +632,13 @@ impl StudioPanel {
                 }
             });
         let status = agent.turn_status();
-        let project_load = crate::projects::load(&store_root);
-        let (projects, project_store_failed) = match project_load {
-            Ok(projects) => (projects, false),
-            Err(_) => (Vec::new(), true),
-        };
-        let active_workspace = agent.active_workspace();
-        let active_project_id = active_workspace
-            .as_ref()
-            .map(|workspace| workspace.project_id.clone());
-        let initial_notice = if project_store_failed {
-            Some("project.storage_error")
-        } else if active_workspace.as_ref().is_some_and(|workspace| {
-            !crate::projects::root_available(&workspace.root)
-        }) {
-            Some("project.folder_unavailable")
-        } else {
-            None
-        };
+        let (recent_workspaces, recent_workspace_store_failed) =
+            match crate::workspaces::load_or_migrate(&store_root) {
+                Ok(workspaces) => (workspaces, false),
+                Err(_) => (Vec::new(), true),
+            };
+        let initial_notice =
+            recent_workspace_store_failed.then_some("project.storage_error");
         // Read the journal up front: an accepted message outlives the process,
         // so it must be visible again before anything is submitted this run.
         let pending_receipts = agent.pending_acceptances();
@@ -691,9 +688,11 @@ impl StudioPanel {
             _theme_sub: theme_sub,
             _overlay_sub: overlay_sub,
             prompt,
-            projects,
-            active_project_id,
-            project_store_failed,
+            recent_workspaces,
+            draft_workspace: None,
+            recent_workspace_store_failed,
+            active_workspace_status: None,
+            recent_workspace_unavailable: std::collections::HashSet::new(),
             document: DocumentSession::new(product),
             agent,
             credits: crate::CreditsViewState::Unavailable,
@@ -707,7 +706,6 @@ impl StudioPanel {
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
             local_env: crate::ports::LocalEnvSnapshot::default(),
             board_filter: crate::overview::BoardFilter::All,
-            board_project_filter: None,
             board_day_filter: None,
             board_format_filter: None,
             board_older_expanded: false,
@@ -750,7 +748,6 @@ impl StudioPanel {
                 crate::deliverables::DeliverablesViewScope::Latest,
             drawer_wide: false,
             deliverable_sizes: std::collections::HashMap::new(),
-            promote_project_candidate: None,
             drawer_meta_generation: 0,
             drawer_meta_task: None,
             step_turn_toggled: std::collections::HashMap::new(),
@@ -832,10 +829,6 @@ impl StudioPanel {
         });
         if initialized {
             self.initialized = true;
-            self.active_project_id = self
-                .agent
-                .active_workspace()
-                .map(|workspace| workspace.project_id);
             // Startup always lands on Home: an existing history must not pull
             // the app back into the last thread. A session the user opened in
             // this run may restore into Chat, and an emptied conversation
@@ -856,10 +849,18 @@ impl StudioPanel {
             {
                 self.surface = StudioSurface::Home;
             }
-            if self.agent.active_session_id().is_none() {
-                self.agent.set_workspace_for_new_sessions(None);
-                self.agent.set_origin_for_new_sessions(SessionOrigin::Home);
+            if self.surface == StudioSurface::Home
+                && let Some(pending_draft) = self.draft_workspace.clone()
+            {
+                if self.agent.active_session_id().is_some() {
+                    let _ = self.agent.clear_active();
+                    self.sync_quote_session();
+                }
+                self.apply_draft_workspace(Some(pending_draft));
+            } else if self.agent.active_session_id().is_none() {
+                self.apply_draft_workspace(None);
             }
+            self.refresh_active_workspace_availability();
             if self.notice == Some("library.loading") {
                 self.emit_notice(None, cx);
             }
@@ -1012,6 +1013,18 @@ impl StudioPanel {
         refresh_attention: bool,
     ) {
         self.sync_quote_session();
+        let current_ws_key = self
+            .agent
+            .active_bound_workspace()
+            .map(|root| crate::workspaces::lexical_path_key(&root));
+        if current_ws_key.as_deref()
+            != self
+                .active_workspace_status
+                .as_ref()
+                .map(|(key, _)| key.as_str())
+        {
+            self.refresh_active_workspace_availability();
+        }
         let session = self.agent.active_session_id();
         let history = self.agent.chat_history();
         let status = history.status.clone();
@@ -1143,7 +1156,8 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let notice = notice.or_else(|| {
-            self.project_store_failed.then_some("project.storage_error")
+            self.recent_workspace_store_failed
+                .then_some("project.storage_error")
         });
         if self.notice != notice {
             self.notice = notice;
@@ -1203,7 +1217,8 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let notice = notice.or_else(|| {
-            self.project_store_failed.then_some("project.storage_error")
+            self.recent_workspace_store_failed
+                .then_some("project.storage_error")
         });
         self.notice = notice;
         cx.emit(StudioEvent::Notice(notice));
@@ -1256,20 +1271,21 @@ impl Render for StudioPanel {
         }
         let model_label = self.model_label();
         let can_submit = self.can_submit_prompt();
-        let workspace_label = self
-            .active_project_id
-            .as_deref()
-            .and_then(|id| self.projects.iter().find(|p| p.id == id))
-            .map_or_else(
-                || self.t("composer.workspace_default"),
-                |project| project.name.clone(),
-            );
-        let workspace_bound = self.active_project_id.is_some();
+        let active_sid = self.agent.active_session_id();
+        let show_workspace_picker = self.surface == StudioSurface::Home;
+        let bound_draft = self.draft_workspace.as_deref();
+        let workspace_label = bound_draft.map_or_else(
+            || self.t("composer.workspace_default"),
+            crate::workspaces::folder_basename,
+        );
+        let workspace_full_path = bound_draft.map(|root| {
+            gpui::SharedString::from(crate::ports::display_path(root))
+        });
+        let workspace_bound = bound_draft.is_some();
         let skill_label = self
             .selected_skill
             .as_ref()
             .map(|skill| gpui::SharedString::from(skill.title.clone()));
-        let active_sid = self.agent.active_session_id();
         let stop_targets = active_sid
             .as_deref()
             .map_or_default(|sid| self.agent.session_stop_targets(sid));
@@ -1286,7 +1302,10 @@ impl Render for StudioPanel {
                 || all_stopping,
             model_label: gpui::SharedString::from(model_label),
             cloud_ready: can_submit,
+            show_workspace_picker,
+            workspace_menu_open: self.is_workspace_menu_open(),
             workspace_label: gpui::SharedString::from(workspace_label),
+            workspace_full_path,
             workspace_bound,
             skill_label,
             active_quote: self.active_quote.clone(),

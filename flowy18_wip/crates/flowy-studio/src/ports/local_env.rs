@@ -1,7 +1,7 @@
 //! Read-only local environment health snapshot (OS folders + L3 semantic toggle).
 
 use super::SkillChip;
-use crate::projects::{self, Project};
+use crate::workspaces::{self, RecentWorkspace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnvSeverity {
@@ -53,31 +53,33 @@ impl Default for LocalEnvSnapshot {
 /// state files. Call on state changes or popover open — never per render frame.
 #[must_use]
 pub fn probe_local_env(
-    projects: &[Project],
+    recent_workspaces: &[RecentWorkspace],
     installed_skills: &[SkillChip],
     cloud_ready: bool,
     semantic_verify_enabled: bool,
 ) -> LocalEnvSnapshot {
-    let unavailable_projects = projects
+    let unavailable_workspaces = recent_workspaces
         .iter()
-        .filter(|project| !projects::root_available(&project.root))
+        .filter(|workspace| !workspaces::root_available(&workspace.root))
         .count();
 
     let mut checks = Vec::with_capacity(4);
     checks.push(LocalEnvCheck {
         label_key: "env.check_projects",
-        severity: if unavailable_projects == 0 {
+        severity: if unavailable_workspaces == 0 {
             EnvSeverity::Ready
         } else {
             EnvSeverity::Warning
         },
-        detail: LocalEnvDetail::Literal(if unavailable_projects == 0 {
-            format!("{}/{}", projects.len(), projects.len())
+        detail: LocalEnvDetail::Literal(if unavailable_workspaces == 0 {
+            format!("{}/{}", recent_workspaces.len(), recent_workspaces.len())
         } else {
             format!(
-                "{}/{} ({unavailable_projects}!)",
-                projects.len().saturating_sub(unavailable_projects),
-                projects.len()
+                "{}/{} ({unavailable_workspaces}!)",
+                recent_workspaces
+                    .len()
+                    .saturating_sub(unavailable_workspaces),
+                recent_workspaces.len()
             )
         }),
     });
@@ -109,7 +111,7 @@ pub fn probe_local_env(
         }),
     });
 
-    let overall = if unavailable_projects > 0 || !cloud_ready {
+    let overall = if unavailable_workspaces > 0 || !cloud_ready {
         EnvSeverity::Warning
     } else {
         EnvSeverity::Ready

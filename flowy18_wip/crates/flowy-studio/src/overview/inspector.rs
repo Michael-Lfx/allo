@@ -362,12 +362,12 @@ impl StudioPanel {
                             .items_center()
                             .gap(self.theme.space(6.))
                             .when_some(
-                                group.project_name.clone(),
-                                |row, proj| {
+                                group.workspace_name.clone(),
+                                |row, workspace| {
                                     row.child(status_pill(
                                         self.theme.soft(),
                                         self.theme.muted(),
-                                        proj,
+                                        workspace,
                                         None,
                                     ))
                                 },

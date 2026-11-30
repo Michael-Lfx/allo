@@ -1764,30 +1764,6 @@ impl StudioPanel {
             );
         }
 
-        if self.active_project_id.is_none()
-            && let Some(promote_path) = self.promote_project_candidate.clone()
-        {
-            section = section.child(
-                div().w_full().pt(self.theme.space(4.)).child(
-                    theme::Button::new(
-                        "deliverables-promote-project",
-                        self.t("deliverables.promote_project"),
-                    )
-                    .variant(theme::ControlVariant::Secondary)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.register_deliverable_folder_as_project(
-                                &promote_path,
-                                cx,
-                            );
-                        }),
-                    ),
-                ),
-            );
-        }
-
         section.into_any_element()
     }
 

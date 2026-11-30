@@ -11,11 +11,24 @@ use flowy_agent_core::{
     SessionOrigin, SessionRole, SessionWorkspace, WorkAccessMode,
 };
 
-/// A project workspace attached to a chat session.
+/// An external local workspace attached to a chat session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentWorkspace {
+    #[serde(default)]
     pub project_id: String,
     pub root: PathBuf,
+}
+
+impl AgentWorkspace {
+    /// Construct a session-attached workspace bound directly to `root`
+    /// without requiring a legacy named project identifier.
+    #[must_use]
+    pub const fn for_root(root: PathBuf) -> Self {
+        Self {
+            project_id: String::new(),
+            root,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

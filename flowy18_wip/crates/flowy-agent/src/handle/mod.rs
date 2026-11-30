@@ -103,6 +103,9 @@ pub struct SessionSummary {
     pub title: String,
     pub updated_at: u64,
     pub project_id: Option<String>,
+    /// External local folder explicitly bound to this session. Always `None`
+    /// for managed `SessionOrigin::Home` sandboxes.
+    pub workspace_root: Option<PathBuf>,
     pub pinned: bool,
     pub archived: bool,
 }
@@ -113,6 +116,8 @@ pub struct SessionSearchHit {
     pub session_id: String,
     pub title: String,
     pub project_id: Option<String>,
+    /// External local folder explicitly bound to this session, if any.
+    pub workspace_root: Option<PathBuf>,
     pub updated_at: u64,
     pub pinned: bool,
     pub archived: bool,
@@ -267,6 +272,34 @@ struct Live {
     card_receipts: BTreeMap<String, String>,
     /// Dispatch `receipt_id` for the currently active (or latest) Worker dispatch cycle.
     active_dispatch_receipt_id: Option<String>,
+}
+
+impl Live {
+    /// External local workspace root explicitly bound to this session.
+    /// Managed `SessionOrigin::Home` sandboxes always return `None` so
+    /// internal `sessions/workspaces/<id>` paths never leak into UI surfaces.
+    pub(super) fn bound_workspace_root(&self) -> Option<PathBuf> {
+        match &self.origin {
+            SessionOrigin::Home => None,
+            SessionOrigin::Project { .. } => self
+                .workspace
+                .as_ref()
+                .map(|ws| ws.root.clone())
+                .or_else(|| {
+                    self.session_workspace.as_ref().map(|ws| ws.root.clone())
+                }),
+            SessionOrigin::Unknown => {
+                self.workspace.as_ref().map(|ws| ws.root.clone())
+            }
+        }
+    }
+
+    pub(super) fn legacy_project_id(&self) -> Option<String> {
+        self.workspace
+            .as_ref()
+            .map(|ws| ws.project_id.clone())
+            .filter(|id| !id.trim().is_empty())
+    }
 }
 
 struct ResumedSubmission {
@@ -1071,7 +1104,8 @@ impl AgentHandle {
         workspace: AgentWorkspace,
     ) -> Result<String, &'static str> {
         let origin = SessionOrigin::Project {
-            project_id: Some(workspace.project_id.clone()),
+            project_id: (!workspace.project_id.trim().is_empty())
+                .then(|| workspace.project_id.clone()),
         };
         let id = self.inner.create_session_with_role_inner(
             origin.clone(),
@@ -1174,7 +1208,8 @@ impl AgentHandle {
         }
         let origin = match &expected_workspace {
             Some(ws) => SessionOrigin::Project {
-                project_id: Some(ws.project_id.clone()),
+                project_id: (!ws.project_id.trim().is_empty())
+                    .then(|| ws.project_id.clone()),
             },
             None => SessionOrigin::Home,
         };
@@ -1316,6 +1351,31 @@ impl AgentHandle {
                 .and_then(|session| session.workspace.clone());
         }
         lock(&self.inner.state.workspace_for_new_sessions).clone()
+    }
+
+    /// Return the external local folder bound to the active session, or the
+    /// draft folder configured for the next new session when none is active.
+    /// Managed `SessionOrigin::Home` sandboxes always return `None`.
+    #[must_use]
+    pub fn active_bound_workspace(&self) -> Option<PathBuf> {
+        let active = lock(&self.inner.state.active).clone();
+        if let Some(id) = active {
+            return lock(&self.inner.state.live)
+                .get(&id)
+                .and_then(Live::bound_workspace_root);
+        }
+        lock(&self.inner.state.workspace_for_new_sessions)
+            .as_ref()
+            .map(|ws| ws.root.clone())
+    }
+
+    /// Return the external local folder explicitly bound to `session_id`, if
+    /// any. Managed `SessionOrigin::Home` sandboxes always return `None`.
+    #[must_use]
+    pub fn session_bound_workspace(&self, session_id: &str) -> Option<PathBuf> {
+        lock(&self.inner.state.live)
+            .get(session_id)
+            .and_then(Live::bound_workspace_root)
     }
 
     pub fn has_messages(&self) -> bool {

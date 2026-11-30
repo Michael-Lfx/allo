@@ -22,10 +22,8 @@ impl AgentHandle {
                 id: id.clone(),
                 title: session.title.clone(),
                 updated_at: session.updated_at,
-                project_id: session
-                    .workspace
-                    .as_ref()
-                    .map(|workspace| workspace.project_id.clone()),
+                project_id: session.legacy_project_id(),
+                workspace_root: session.bound_workspace_root(),
                 pinned: session.pinned,
                 archived: session.archived,
             })
@@ -332,10 +330,8 @@ impl AgentHandle {
                     session.role != SessionRole::Worker && !session.archived
                 })
                 .map(|(id, session)| {
-                    let project_id = session
-                        .workspace
-                        .as_ref()
-                        .map(|ws| ws.project_id.clone());
+                    let project_id = session.legacy_project_id();
+                    let workspace_root = session.bound_workspace_root();
                     let safe_title = title::redact_search_text(&session.title);
                     let score = if session.pinned { 20 } else { 10 };
                     let safe_preview =
@@ -345,6 +341,7 @@ impl AgentHandle {
                         session_id: id.clone(),
                         title: safe_title,
                         project_id,
+                        workspace_root,
                         updated_at: session.updated_at,
                         pinned: session.pinned,
                         archived: session.archived,
@@ -363,6 +360,10 @@ impl AgentHandle {
             return hits;
         }
 
+        let path_tokens: Vec<String> =
+            tokens.iter().map(|tok| tok.replace('\\', "/")).collect();
+        let path_full_query = full_query.replace('\\', "/");
+
         // `(hit, has_matched_snippet)` keyed by top-level session ID.
         let mut by_root: HashMap<String, (SessionSearchHit, bool)> =
             HashMap::new();
@@ -372,8 +373,8 @@ impl AgentHandle {
             if session.role == SessionRole::Worker {
                 continue;
             }
-            let project_id =
-                session.workspace.as_ref().map(|ws| ws.project_id.clone());
+            let project_id = session.legacy_project_id();
+            let workspace_root = session.bound_workspace_root();
             let safe_title = title::redact_search_text(&session.title);
             let title_lower = safe_title.to_lowercase();
             let mut best_score = score_text_match(
@@ -385,6 +386,39 @@ impl AgentHandle {
                 75,
                 45,
             );
+            if let Some(root) = workspace_root.as_deref() {
+                let clean_root =
+                    crate::conversation_artifacts::strip_verbatim_prefix(root);
+                let ws_path_lower = clean_root
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase();
+                let ws_path_score = score_text_match(
+                    &ws_path_lower,
+                    &path_tokens,
+                    &path_full_query,
+                    95,
+                    80,
+                    65,
+                    35,
+                );
+                let ws_leaf_score = clean_root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_lowercase)
+                    .map_or(0, |leaf| {
+                        score_text_match(
+                            &leaf,
+                            &path_tokens,
+                            &path_full_query,
+                            110,
+                            90,
+                            70,
+                            40,
+                        )
+                    });
+                best_score = best_score.max(ws_path_score).max(ws_leaf_score);
+            }
             let (body_score, body_snippet) = score_projected_lines(
                 &session.projection.lines,
                 &title_lower,
@@ -413,6 +447,7 @@ impl AgentHandle {
                         session_id: id.clone(),
                         title: safe_title,
                         project_id,
+                        workspace_root,
                         updated_at: session.updated_at,
                         pinned: session.pinned,
                         archived: session.archived,
@@ -470,8 +505,8 @@ impl AgentHandle {
                 existing.updated_at =
                     existing.updated_at.max(session.updated_at);
             } else {
-                let project_id =
-                    parent.workspace.as_ref().map(|ws| ws.project_id.clone());
+                let project_id = parent.legacy_project_id();
+                let workspace_root = parent.bound_workspace_root();
                 let snippet = body_snippet.or_else(|| {
                     extract_session_preview(&parent.projection.lines)
                         .map(|text| title::redact_search_text(&text))
@@ -483,6 +518,7 @@ impl AgentHandle {
                             session_id: root_id.to_owned(),
                             title: parent_safe_title,
                             project_id,
+                            workspace_root,
                             updated_at: parent
                                 .updated_at
                                 .max(session.updated_at),

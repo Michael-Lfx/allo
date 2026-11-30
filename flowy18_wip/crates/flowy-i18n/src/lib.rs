@@ -567,7 +567,7 @@ mod tests {
             "a11y.scroll_personalization",
             "a11y.scroll_import_memory",
             "a11y.scroll_add_knowledge",
-            "a11y.scroll_project_dialog",
+            "a11y.scroll_workspace_picker",
             "a11y.scroll_settings_nav",
             "a11y.scroll_language_menu",
             "a11y.scroll_settings_account",

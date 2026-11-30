@@ -587,11 +587,125 @@ fn background_initialized_event_keeps_home_and_preserves_unsent_draft(
 }
 
 #[gpui::test]
-fn creating_a_project_persists_and_opens_its_workspace(
+fn startup_home_with_existing_history_protects_early_draft_bind_and_caches_missing_workspace(
     cx: &mut TestAppContext,
 ) {
     let root = std::env::temp_dir().join(format!(
-        "flowy-studio-project-{}-{}",
+        "flowy-studio-init-bind-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    let missing_dir = root.join("deleted-workspace");
+    let fresh_dir = root.join("fresh-workspace");
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+    std::fs::create_dir_all(&fresh_dir).unwrap();
+    std::fs::write(
+        root.join("sessions/index.json"),
+        serde_json::json!({
+            "active": "restored",
+            "sessions": [{
+                "id": "restored",
+                "title": "Old bound task",
+                "updated_at": 1,
+                "lines": [
+                    {"kind": "user", "text": "old request"},
+                    {"kind": "assistant", "text": "old answer"}
+                ],
+                "status": {"kind": "completed"},
+                "origin": {"kind": "project"},
+                "workspace": {"root": missing_dir}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new_background(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    // Clean Startup Home must not flash a stale warning for an unopened
+    // session's deleted workspace.
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(panel.surface, StudioSurface::Home);
+        assert_eq!(panel.notice, None);
+    });
+
+    // Bind a fresh draft workspace BEFORE background `Initialized` is applied.
+    let bound = panel
+        .update(cx, |panel, cx| panel.bind_draft_workspace(&fresh_dir, cx))
+        .unwrap();
+
+    let agent = cx.read_entity(&panel, |panel, _| panel.agent.clone());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut updates = Vec::new();
+    loop {
+        updates.extend(agent.drain_updates());
+        if !agent.is_initializing()
+            && updates.iter().any(|update| {
+                matches!(update, flowy_agent::AgentUpdate::Initialized)
+            })
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background session initialization did not finish in time"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    panel.update(cx, |panel, cx| {
+        panel.process_agent_updates(updates, cx);
+        assert_eq!(panel.surface, StudioSurface::Home);
+        assert_eq!(panel.notice, None);
+        assert!(
+            panel.agent.active_session_id().is_none(),
+            "Initialized must not let restored session hijack an early bound draft"
+        );
+        assert_eq!(panel.draft_workspace.as_deref(), Some(bound.as_path()));
+        assert_eq!(
+            panel.agent.active_workspace(),
+            Some(flowy_agent::AgentWorkspace::for_root(bound.clone()))
+        );
+
+        // Opening the old session updates cached availability without render I/O.
+        panel.open_session("restored", cx);
+        assert!(!panel.is_bound_workspace_available(&missing_dir));
+    });
+
+    drop(panel);
+    drop(agent);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn binding_a_draft_workspace_persists_recent_list_and_binds_new_sessions(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-workspace-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -624,21 +738,20 @@ fn creating_a_project_persists_and_opens_its_workspace(
             cx,
         )
     });
-    let created = panel
-        .update(cx, |panel, cx| panel.create_project("Client", &folder, cx))
+    let bound_root = panel
+        .update(cx, |panel, cx| panel.bind_draft_workspace(&folder, cx))
         .unwrap();
-    assert_eq!(crate::projects::load(&root).unwrap(), vec![created.clone()]);
+    let saved = crate::workspaces::load(&root).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].root, bound_root);
     cx.read_entity(&panel, |panel, _| {
         assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(created.id.as_str())
+            panel.draft_workspace.as_deref(),
+            Some(bound_root.as_path())
         );
         assert_eq!(
             panel.agent.active_workspace(),
-            Some(flowy_agent::AgentWorkspace {
-                project_id: created.id.clone(),
-                root: created.root.clone(),
-            })
+            Some(flowy_agent::AgentWorkspace::for_root(bound_root.clone()))
         );
     });
 
@@ -646,17 +759,10 @@ fn creating_a_project_persists_and_opens_its_workspace(
         .read_entity(&panel, |panel, _| panel.agent.create_session().unwrap());
     panel.update(cx, |panel, cx| panel.open_session(&session, cx));
     cx.read_entity(&panel, |panel, _| {
+        assert!(panel.draft_workspace.is_none());
         assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(created.id.as_str())
-        );
-        assert_eq!(
-            panel
-                .agent
-                .active_workspace()
-                .as_ref()
-                .map(|value| &value.root),
-            Some(&created.root)
+            panel.agent.active_bound_workspace().as_deref(),
+            Some(bound_root.as_path())
         );
     });
     drop(panel);
@@ -1407,15 +1513,20 @@ fn bind_default_workspace_preserves_prompt_draft(cx: &mut TestAppContext) {
     let project_dir = root.join("alpha-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     panel.update(cx, |panel, cx| {
+        panel.fill_prompt("draft must survive workspace bind", cx);
         panel
-            .create_project("Alpha", &project_dir, cx)
-            .expect("create project");
-        assert!(panel.active_project_id.is_some());
+            .bind_draft_workspace(&project_dir, cx)
+            .expect("bind draft workspace");
+        assert!(panel.draft_workspace.is_some());
+        assert_eq!(
+            visible_prompt(panel, cx),
+            "draft must survive workspace bind"
+        );
 
         panel.fill_prompt("draft must survive workspace unbind", cx);
         panel.bind_default_workspace(cx);
 
-        assert!(panel.active_project_id.is_none());
+        assert!(panel.draft_workspace.is_none());
         assert!(panel.agent.active_workspace().is_none());
         assert_eq!(
             visible_prompt(panel, cx),
@@ -1504,8 +1615,7 @@ fn active_popover_enforces_mutual_exclusion_and_overlay_dismissal(
             .push(crate::ports::SessionBoardGroup {
                 session_id: "s-demo".into(),
                 title: "Demo".into(),
-                project_id: None,
-                project_name: None,
+                workspace_name: None,
                 workspace_display: String::new(),
                 updated_at: 0,
                 pinned: false,
@@ -1570,7 +1680,7 @@ fn format_skill_prompt_uses_real_slash_skill_protocol() {
 }
 
 #[gpui::test]
-fn pr2b_entry_three_paths_create_zero_empty_sessions_and_inherit_project_or_unbind(
+fn pr2b_entry_paths_create_zero_empty_sessions_and_new_task_resets_workspace(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = submission_panel(cx, "pr2b-entry-zero");
@@ -1581,40 +1691,34 @@ fn pr2b_entry_three_paths_create_zero_empty_sessions_and_inherit_project_or_unbi
         panel.new_task(cx);
         panel.new_task(cx);
         assert_eq!(panel.agent.list_sessions().len(), 0);
-        assert!(panel.active_project_id.is_none());
+        assert!(panel.draft_workspace.is_none());
 
-        // Create & open Project A -> `new_task` inherits Project A without creating an empty session.
-        let proj_a = panel
-            .create_project("Alpha", &dir_a, cx)
-            .expect("create project A");
-        assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(proj_a.id.as_str())
-        );
+        // Bind workspace A -> `new_task` resets draft_workspace to None without creating an empty session.
+        let bound_a = panel
+            .bind_draft_workspace(&dir_a, cx)
+            .expect("bind workspace A");
+        assert_eq!(panel.draft_workspace.as_deref(), Some(bound_a.as_path()));
         panel.new_task(cx);
-        assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(proj_a.id.as_str()),
-            "new_task from a Project view must inherit active_project_id"
+        assert!(
+            panel.draft_workspace.is_none(),
+            "new_task must reset draft_workspace instead of inheriting previous folder"
         );
-        assert_eq!(
-            panel.agent.active_workspace().map(|w| w.project_id),
-            Some(proj_a.id.clone())
-        );
-        assert_eq!(panel.agent.list_sessions().len(), 0);
-
-        // Project capsule `×` (`bind_default_workspace`) unbinds ONLY the draft, keeping text!
-        panel.fill_prompt("draft survives project unbind", cx);
-        panel.bind_default_workspace(cx);
-        assert!(panel.active_project_id.is_none());
         assert!(panel.agent.active_workspace().is_none());
-        assert_eq!(visible_prompt(panel, cx), "draft survives project unbind");
         assert_eq!(panel.agent.list_sessions().len(), 0);
 
-        // Opening Chief Assistant from a project returns cleanly to Home with 0 empty sessions.
-        panel.open_project(&proj_a.id, cx).unwrap();
+        // Workspace capsule `×` (`bind_default_workspace`) unbinds ONLY the draft, keeping text!
+        panel.bind_draft_workspace(&dir_a, cx).unwrap();
+        panel.fill_prompt("draft survives workspace unbind", cx);
+        panel.bind_default_workspace(cx);
+        assert!(panel.draft_workspace.is_none());
+        assert!(panel.agent.active_workspace().is_none());
+        assert_eq!(visible_prompt(panel, cx), "draft survives workspace unbind");
+        assert_eq!(panel.agent.list_sessions().len(), 0);
+
+        // Opening Chief Assistant returns cleanly to Home with 0 empty sessions.
+        panel.bind_draft_workspace(&dir_a, cx).unwrap();
         panel.open_chief_assistant(cx);
-        assert!(panel.active_project_id.is_none());
+        assert!(panel.draft_workspace.is_none());
         assert!(panel.agent.active_workspace().is_none());
         assert_eq!(panel.agent.list_sessions().len(), 0);
     });
@@ -1623,7 +1727,7 @@ fn pr2b_entry_three_paths_create_zero_empty_sessions_and_inherit_project_or_unbi
 }
 
 #[gpui::test]
-fn pr2b_first_send_project_a_then_switch_to_project_b_preserves_b_draft_and_routes_to_a(
+fn pr2b_first_send_workspace_a_then_switch_to_workspace_b_preserves_b_draft_and_routes_to_a(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = submission_panel(cx, "pr2b-switch-ab");
@@ -1631,31 +1735,30 @@ fn pr2b_first_send_project_a_then_switch_to_project_b_preserves_b_draft_and_rout
     let dir_b = root.join("proj-b");
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
-    let (proj_a_id, proj_b_id) = panel.update(cx, |panel, cx| {
-        let a = panel.create_project("ProjA", &dir_a, cx).unwrap();
-        let b = panel.create_project("ProjB", &dir_b, cx).unwrap();
-        panel.open_project(&a.id, cx).unwrap();
+    let (bound_a, bound_b) = panel.update(cx, |panel, cx| {
+        let a = panel.bind_draft_workspace(&dir_a, cx).unwrap();
         panel.fill_prompt("message strictly for A", cx);
         panel.send_prompt(cx);
         assert!(panel.submission_pending);
 
-        // Mid-send switch to Project B and type a new draft for B.
-        panel.open_project(&b.id, cx).unwrap();
+        // Mid-send switch to Workspace B and type a new draft for B.
+        let b = panel.bind_draft_workspace(&dir_b, cx).unwrap();
         panel.fill_prompt("unsent draft for B", cx);
-        (a.id, b.id)
+        (a, b)
     });
     cx.run_until_parked();
     cx.read_entity(&panel, |panel, cx| {
-        // Project B stays selected and its draft is completely untouched.
-        assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(proj_b_id.as_str())
-        );
+        // Workspace B stays selected and its draft is completely untouched.
+        assert_eq!(panel.draft_workspace.as_deref(), Some(bound_b.as_path()));
         assert_eq!(visible_prompt(panel, cx), "unsent draft for B");
-        // Exactly 1 Router session exists, belonging strictly to Project A (0 for B).
+        // Exactly 1 Router session exists, belonging strictly to Workspace A (0 for B).
         let sessions = panel.agent.list_sessions();
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].project_id.as_deref(), Some(proj_a_id.as_str()));
+        assert_eq!(sessions[0].project_id, None);
+        assert_eq!(
+            sessions[0].workspace_root.as_deref(),
+            Some(bound_a.as_path())
+        );
         assert_eq!(
             panel.agent.session_role(&sessions[0].id),
             flowy_agent::SessionRole::Router
@@ -1832,7 +1935,7 @@ fn open_cold_panel(
 }
 
 #[gpui::test]
-fn cold_start_project_a_draft_switch_to_b_creates_single_project_a_router_and_preserves_b_draft(
+fn cold_start_workspace_a_draft_switch_to_b_creates_single_workspace_a_router_and_preserves_b_draft(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = open_cold_panel(cx, "cold-proj");
@@ -1840,27 +1943,16 @@ fn cold_start_project_a_draft_switch_to_b_creates_single_project_a_router_and_pr
     let proj_b_dir = root.join("proj-b");
     std::fs::create_dir_all(&proj_a_dir).unwrap();
     std::fs::create_dir_all(&proj_b_dir).unwrap();
-    let proj_a_id = Rc::new(RefCell::new(String::new()));
-    let proj_b_id = Rc::new(RefCell::new(String::new()));
+    let bound_a = Rc::new(RefCell::new(std::path::PathBuf::new()));
+    let bound_b = Rc::new(RefCell::new(std::path::PathBuf::new()));
     panel.update(cx, |panel, cx| {
-        panel
-            .create_project("Alpha", &proj_a_dir, cx)
-            .expect("create project A");
-        *proj_a_id.borrow_mut() =
-            panel.active_project_id.clone().expect("A active");
-        panel
-            .create_project("Beta", &proj_b_dir, cx)
-            .expect("create project B");
-        *proj_b_id.borrow_mut() =
-            panel.active_project_id.clone().expect("B active");
-
-        panel
-            .open_project(&proj_a_id.borrow(), cx)
-            .expect("open project A draft");
+        *bound_a.borrow_mut() = panel
+            .bind_draft_workspace(&proj_a_dir, cx)
+            .expect("bind workspace A");
         panel.catalog_loading = true;
         panel.cloud_ready = false;
         panel.initialized = true;
-        panel.fill_prompt("first cold task for project A", cx);
+        panel.fill_prompt("first cold task for workspace A", cx);
         panel.send_prompt(cx);
         assert_eq!(panel.notice, None);
         assert_eq!(visible_prompt(panel, cx), "");
@@ -1874,23 +1966,25 @@ fn cold_start_project_a_draft_switch_to_b_creates_single_project_a_router_and_pr
         assert_eq!(draft.role, flowy_agent::SessionRole::Router);
         assert_eq!(
             draft.origin,
-            flowy_agent::SessionOrigin::Project {
-                project_id: Some(proj_a_id.borrow().clone()),
-            }
+            flowy_agent::SessionOrigin::Project { project_id: None }
+        );
+        assert_eq!(
+            draft.workspace.as_ref().map(|w| w.root.as_path()),
+            Some(bound_a.borrow().as_path())
         );
 
-        // Switch to Project B draft before catalog finishes loading.
-        panel
-            .open_project(&proj_b_id.borrow(), cx)
-            .expect("open project B draft");
-        panel.fill_prompt("keep project B draft", cx);
+        // Switch to Workspace B draft before catalog finishes loading.
+        *bound_b.borrow_mut() = panel
+            .bind_draft_workspace(&proj_b_dir, cx)
+            .expect("bind workspace B");
+        panel.fill_prompt("keep workspace B draft", cx);
         assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(proj_b_id.borrow().as_str())
+            panel.draft_workspace.as_deref(),
+            Some(bound_b.borrow().as_path())
         );
 
         // Model catalog finishes loading with local echo runner enabled:
-        // drain the queued Project A receipt without hijacking Project B.
+        // drain the queued Workspace A receipt without hijacking Workspace B.
         panel.agent.apply_config(LlmConfig::default()).unwrap();
         panel.catalog_loading = false;
         panel.cloud_ready = true;
@@ -1911,27 +2005,28 @@ fn cold_start_project_a_draft_switch_to_b_creates_single_project_a_router_and_pr
         assert_eq!(
             sessions.len(),
             1,
-            "cold-start Project A drain must create strictly one Router session"
+            "cold-start Workspace A drain must create strictly one Router session"
         );
         assert_eq!(
             panel.agent.session_role(&sessions[0].id),
             flowy_agent::SessionRole::Router
         );
+        assert_eq!(sessions[0].project_id, None);
         assert_eq!(
-            sessions[0].project_id.as_deref(),
-            Some(proj_a_id.borrow().as_str())
+            sessions[0].workspace_root.as_deref(),
+            Some(bound_a.borrow().as_path())
         );
         assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(proj_b_id.borrow().as_str()),
-            "Project B selection must stay intact"
+            panel.draft_workspace.as_deref(),
+            Some(bound_b.borrow().as_path()),
+            "Workspace B selection must stay intact"
         );
         assert_eq!(
             panel.agent.active_session_id(),
             None,
-            "background drain must not steal Project B draft focus"
+            "background drain must not steal Workspace B draft focus"
         );
-        assert_eq!(visible_prompt(panel, cx), "keep project B draft");
+        assert_eq!(visible_prompt(panel, cx), "keep workspace B draft");
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
@@ -2250,16 +2345,16 @@ fn quote_session_sync_covers_home_project_and_artifact_transitions(
             "failed open_artifact_source rollback restores A's quote"
         );
 
-        // Opening a project stashes A's quote cleanly without double-stashing.
+        // Binding a draft workspace from an active session stashes A's quote cleanly.
         panel
-            .create_project("Quote Proj", &proj_dir, cx)
-            .expect("create and open project");
+            .bind_draft_workspace(&proj_dir, cx)
+            .expect("bind draft workspace");
         assert!(panel.active_quote.is_none());
         panel.open_session(&a, cx);
         assert_eq!(
             panel.active_quote.as_ref().map(|q| q.excerpt.as_str()),
             Some("会话 A 的待保留引用"),
-            "open_project must preserve session A draft quote"
+            "bind_draft_workspace must preserve session A draft quote"
         );
 
         // clear_thread discards the active session's quote permanently.
@@ -2949,8 +3044,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
             vec![crate::ports::SessionBoardGroup {
                 session_id: "s-board".into(),
                 title: "Board Session".into(),
-                project_id: None,
-                project_name: None,
+                workspace_name: None,
                 workspace_display: String::new(),
                 updated_at: 1_700_000_000_000,
                 pinned: false,
@@ -4341,6 +4435,7 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
         title: "Round2 T06 Router".into(),
         updated_at: 1_760_000_000_000,
         project_id: None,
+        workspace_root: None,
         pinned: false,
         archived: false,
     };

@@ -1467,15 +1467,14 @@ pub(super) fn import_engine_sessions(
                 updated_at: record.updated_at,
                 turn_started_at: None,
                 workspace: match &record.origin {
-                    SessionOrigin::Project {
-                        project_id: Some(project_id),
-                    } => record.workspace.as_ref().map(|workspace| {
-                        AgentWorkspace {
-                            project_id: project_id.clone(),
+                    SessionOrigin::Project { project_id } => record
+                        .workspace
+                        .as_ref()
+                        .map(|workspace| AgentWorkspace {
+                            project_id: project_id.clone().unwrap_or_default(),
                             root: workspace.root.clone(),
-                        }
-                    }),
-                    _ => None,
+                        }),
+                    SessionOrigin::Home | SessionOrigin::Unknown => None,
                 },
                 origin: record.origin,
                 session_workspace: record.workspace,

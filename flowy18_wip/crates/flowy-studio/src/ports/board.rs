@@ -14,7 +14,6 @@ use super::{
     basename, clip_label, display_path, display_path_str, redact_trace_text,
     short_id,
 };
-use crate::projects::Project;
 
 /// Synthetic session group id used to surface unassigned queued/failed receipts.
 pub const UNASSIGNED_QUEUE_SESSION_ID: &str = "unassigned-queue";
@@ -361,8 +360,7 @@ pub struct WorkBranchSummary {
 pub struct SessionBoardGroup {
     pub session_id: String,
     pub title: String,
-    pub project_id: Option<String>,
-    pub project_name: Option<String>,
+    pub workspace_name: Option<String>,
     pub workspace_display: String,
     pub updated_at: u64,
     pub pinned: bool,
@@ -602,7 +600,6 @@ pub struct WorkBoardSnapshot {
 pub trait BoardDataSource {
     fn build_board_snapshot(
         &self,
-        projects: &[Project],
         visible_receipts: &[(AcceptedMessage, ReceiptState)],
         default_space_label: &str,
         unassigned_queue_title: &str,
@@ -689,7 +686,6 @@ fn finalize_session_group(
     is_busy: bool,
     session_contract: Option<WorkContractProgress>,
     raw_preview: Option<String>,
-    project: Option<&Project>,
     default_space_label: &str,
 ) -> SessionBoardGroup {
     if !child_works.is_empty() {
@@ -746,18 +742,21 @@ fn finalize_session_group(
         .map(|text| clip_label(&redact_trace_text(&text), 72))
         .filter(|text| !text.is_empty() && !is_redundant_preview(&title, text));
     let assistant_summary = extract_assistant_summary(lines);
-    let workspace_display = project.map_or_else(
-        || default_space_label.to_owned(),
-        |proj| display_path(&proj.root),
-    );
+    let workspace_name = summary
+        .workspace_root
+        .as_deref()
+        .map(crate::workspaces::folder_basename);
+    let workspace_display = summary
+        .workspace_root
+        .as_deref()
+        .map_or_else(|| default_space_label.to_owned(), display_path);
     let latest_updated_at =
         fold_group_updated_at(summary.updated_at, child_works);
 
     SessionBoardGroup {
         session_id: summary.id.clone(),
         title,
-        project_id: summary.project_id.clone(),
-        project_name: project.map(|proj| proj.name.clone()),
+        workspace_name,
         workspace_display,
         updated_at: latest_updated_at,
         pinned: summary.pinned,
@@ -781,7 +780,6 @@ fn finalize_session_group(
 impl BoardDataSource for AgentHandle {
     fn build_board_snapshot(
         &self,
-        projects: &[Project],
         visible_receipts: &[(AcceptedMessage, ReceiptState)],
         default_space_label: &str,
         unassigned_queue_title: &str,
@@ -795,10 +793,6 @@ impl BoardDataSource for AgentHandle {
         let overridden_hashes = self.overridden_artifact_hashes();
         let (mut session_contracts, work_contracts) =
             self.board_work_contracts(visible_receipts);
-        let project_map: HashMap<&str, &Project> = projects
-            .iter()
-            .map(|project| (project.id.as_str(), project))
-            .collect();
 
         // Group all non-terminal visible receipts (`Queued`/`Running`/`Retrying`/
         // `Quarantined`/`Dead`) by optional session owner without re-reading disk.
@@ -855,11 +849,6 @@ impl BoardDataSource for AgentHandle {
                 .remove(&summary.id)
                 .and_then(|status| WorkContractProgress::from_status(&status));
 
-            let project = summary
-                .project_id
-                .as_deref()
-                .and_then(|id| project_map.get(id).copied());
-
             let mut all_branches = project_session_branches(
                 summary,
                 &lines,
@@ -914,7 +903,6 @@ impl BoardDataSource for AgentHandle {
                 is_busy,
                 session_contract,
                 raw_preview,
-                project,
                 default_space_label,
             );
             let active_attns = session_attentions
@@ -983,8 +971,7 @@ impl BoardDataSource for AgentHandle {
                 SessionBoardGroup {
                     session_id: UNASSIGNED_QUEUE_SESSION_ID.to_owned(),
                     title: unassigned_queue_title.to_owned(),
-                    project_id: None,
-                    project_name: None,
+                    workspace_name: None,
                     workspace_display: default_space_label.to_owned(),
                     updated_at: unassigned
                         .iter()
@@ -1629,6 +1616,7 @@ mod tests {
             title: "Q3 Report".into(),
             updated_at: 42,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -1767,6 +1755,7 @@ mod tests {
             title: "Pure Q&A".into(),
             updated_at: 100,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -1822,7 +1811,6 @@ mod tests {
             (unowned, ReceiptState::Dead),
         ];
         let snap = handle.build_board_snapshot(
-            &[],
             &visible,
             "Default space",
             "Background tasks",
@@ -1858,6 +1846,7 @@ mod tests {
             title: "Bulk Deliverables".into(),
             updated_at: 200,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -1906,7 +1895,6 @@ mod tests {
             false,
             None,
             None,
-            None,
             "Default",
         );
 
@@ -1950,6 +1938,7 @@ mod tests {
             title: "check api_key=sk-secret-do-not-leak".into(),
             updated_at: 42,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2088,8 +2077,7 @@ mod tests {
                 SessionBoardGroup {
                     session_id: id.into(),
                     title: id.into(),
-                    project_id: None,
-                    project_name: None,
+                    workspace_name: None,
                     workspace_display: String::new(),
                     updated_at,
                     pinned: false,
@@ -2142,6 +2130,7 @@ mod tests {
             title: "Portfolio Site".into(),
             updated_at: 1_760_000_000_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2276,8 +2265,7 @@ mod tests {
             |id: &str, updated_at: u64, active: bool| SessionBoardGroup {
                 session_id: id.into(),
                 title: id.into(),
-                project_id: None,
-                project_name: None,
+                workspace_name: None,
                 workspace_display: String::new(),
                 updated_at,
                 pinned: false,
@@ -2362,6 +2350,7 @@ mod tests {
             title: "Qinghe Router".into(),
             updated_at: 1_760_000_000_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2534,8 +2523,7 @@ mod tests {
         let group = SessionBoardGroup {
             session_id: parent.id,
             title: parent.title,
-            project_id: None,
-            project_name: None,
+            workspace_name: None,
             workspace_display: String::new(),
             updated_at: folded_ts,
             pinned: false,
@@ -2623,6 +2611,7 @@ mod tests {
             title: "Busy Task".into(),
             updated_at: 400,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2707,6 +2696,7 @@ mod tests {
             title: "Q4 Financials".into(),
             updated_at: 1_760_000_000_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2807,7 +2797,6 @@ mod tests {
             false,
             Some(contract),
             None,
-            None,
             "Default",
         );
 
@@ -2886,7 +2875,6 @@ mod tests {
             false,
             None,
             None,
-            None,
             "Default",
         );
         assert_eq!(scratch_group.workspace_changes.len(), 1);
@@ -2938,8 +2926,7 @@ mod tests {
         let mut group = SessionBoardGroup {
             session_id: "s-settled".into(),
             title: "Brief".into(),
-            project_id: None,
-            project_name: None,
+            workspace_name: None,
             workspace_display: String::new(),
             updated_at: 1_760_000_000_000,
             pinned: false,
@@ -2985,6 +2972,7 @@ mod tests {
             title: "Q4 Dispatch".into(),
             updated_at: now_ms - 10_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -3101,7 +3089,6 @@ mod tests {
             false,
             None,
             None,
-            None,
             "Default",
         );
 
@@ -3148,6 +3135,7 @@ mod tests {
             title: "Done Today".into(),
             updated_at: now_ms - 30_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -3177,7 +3165,6 @@ mod tests {
             &[],
             Vec::new(),
             false,
-            None,
             None,
             None,
             "Default",

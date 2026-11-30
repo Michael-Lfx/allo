@@ -477,25 +477,6 @@ pub fn resolve_safe_parent_dir(file_path: &str) -> Option<PathBuf> {
     resolve_safe_local_dir(parent)
 }
 
-/// Returns `true` when `candidate` is equal to, nested inside, or an ancestor
-/// of `protected`.
-#[must_use]
-pub fn is_same_or_overlapping_dir(candidate: &Path, protected: &Path) -> bool {
-    let norm = |p: &Path| {
-        let canon =
-            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let clean = display_path(&canon);
-        if cfg!(windows) {
-            PathBuf::from(clean.to_ascii_lowercase())
-        } else {
-            PathBuf::from(clean)
-        }
-    };
-    let a = norm(candidate);
-    let b = norm(protected);
-    a.starts_with(&b) || b.starts_with(&a)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

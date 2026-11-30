@@ -65,26 +65,23 @@ impl StudioPanel {
             || !self.agent.requires_cloud_ready()
     }
 
-    /// Binds (or clears) the pending draft project workspace and origin for
-    /// lazily created Router sessions (Q1).
-    pub(crate) fn apply_draft_project(
+    /// Binds (or clears) the pending draft local workspace folder for lazily
+    /// created Router sessions without touching the user's typed prompt draft.
+    pub(crate) fn apply_draft_workspace(
         &mut self,
-        project: Option<&crate::projects::Project>,
+        root: Option<std::path::PathBuf>,
     ) {
-        if let Some(project) = project {
-            let project_id = project.id.clone();
-            self.active_project_id = Some(project_id.clone());
-            self.agent
-                .set_workspace_for_new_sessions(Some(AgentWorkspace {
-                    project_id: project.id.clone(),
-                    root: project.root.clone(),
-                }));
+        if let Some(root) = root {
+            self.draft_workspace = Some(root.clone());
+            self.agent.set_workspace_for_new_sessions(Some(
+                AgentWorkspace::for_root(root),
+            ));
             self.agent
                 .set_origin_for_new_sessions(SessionOrigin::Project {
-                    project_id: Some(project_id),
+                    project_id: None,
                 });
         } else {
-            self.active_project_id = None;
+            self.draft_workspace = None;
             self.agent.set_workspace_for_new_sessions(None);
             self.agent.set_origin_for_new_sessions(SessionOrigin::Home);
         }
@@ -119,17 +116,10 @@ impl StudioPanel {
     }
 
     fn draft_workspace(&self) -> Option<AgentWorkspace> {
-        if let Some(pid) = self.active_project_id.as_deref() {
-            self.projects
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| AgentWorkspace {
-                    project_id: p.id.clone(),
-                    root: p.root.clone(),
-                })
-        } else {
-            self.agent.active_workspace()
+        if let Some(root) = self.draft_workspace.as_ref() {
+            return Some(AgentWorkspace::for_root(root.clone()));
         }
+        self.agent.active_workspace()
     }
 
     /// Arms explicit composer revision targeting an owned child Worker from
@@ -283,7 +273,8 @@ impl StudioPanel {
             } else {
                 let draft_origin = match &draft_workspace {
                     Some(ws) => flowy_agent::SessionOrigin::Project {
-                        project_id: Some(ws.project_id.clone()),
+                        project_id: (!ws.project_id.trim().is_empty())
+                            .then(|| ws.project_id.clone()),
                     },
                     None => flowy_agent::SessionOrigin::Home,
                 };
@@ -351,7 +342,7 @@ impl StudioPanel {
             let result = if worker_stop.load(Ordering::Acquire) {
                 Err("notice.agent_busy")
             } else if expected_workspace.as_ref().is_some_and(|workspace| {
-                !crate::projects::root_available(&workspace.root)
+                !crate::workspaces::root_available(&workspace.root)
             }) {
                 Err("project.folder_unavailable")
             } else if use_router_path {
@@ -435,6 +426,7 @@ impl StudioPanel {
                             panel.draft_quotes.remove(&session_id);
                         }
                         panel.session_opened_by_user = true;
+                        panel.draft_workspace = None;
                         panel.surface = StudioSurface::Chat;
                         panel.refresh_chat(cx);
                         panel.refresh_board_snapshot();

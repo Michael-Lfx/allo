@@ -45,7 +45,6 @@ const NAV: &[(&str, &str, Section, DockIcon)] = &[
 /// sections never re-scan `AgentHandle::list_sessions()` multiple times per frame.
 struct DockSessionSnapshot {
     sessions: Vec<flowy_agent::SessionSummary>,
-    projects: Vec<flowy_studio::Project>,
     active_session: Option<String>,
     busy_ids: Vec<String>,
     session_attentions:
@@ -100,9 +99,7 @@ impl FlowyApp {
             let sessions = studio.agent.list_sessions();
             let default_preview = sessions
                 .iter()
-                .find(|session| {
-                    session.project_id.is_none() && !session.archived
-                })
+                .find(|session| !session.archived)
                 .and_then(|session| studio.agent.session_preview(&session.id))
                 .map(|text| flowy_studio::ports::redact_trace_text(&text));
             let session_attentions = studio.session_attention_map().clone();
@@ -116,7 +113,6 @@ impl FlowyApp {
             busy_ids.dedup();
             let snapshot = DockSessionSnapshot {
                 sessions,
-                projects: studio.projects.clone(),
                 active_session: studio.agent.active_session_id(),
                 busy_ids,
                 session_attentions,
@@ -127,7 +123,7 @@ impl FlowyApp {
                 studio.board_active_count(),
                 self.section == Section::Board
                     && studio.surface == flowy_studio::StudioSurface::Board,
-                in_chat && studio.active_project_id.is_none(),
+                in_chat,
                 self.section == Section::Studio && !in_chat,
                 default_preview,
                 snapshot,
@@ -256,7 +252,6 @@ impl FlowyApp {
                 cx,
             ))
             .child(navigation)
-            .child(self.project_section(&snapshot, window, cx))
             .child(self.task_section(&snapshot, window, cx))
             .child(secondary)
     }
@@ -561,316 +556,6 @@ impl FlowyApp {
         self.push_section(section, cx);
     }
 
-    fn project_rows(
-        &self,
-        snapshot: &DockSessionSnapshot,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let mut projects = snapshot.projects.clone();
-        let sessions = &snapshot.sessions;
-        let active_session = &snapshot.active_session;
-        let busy_ids = &snapshot.busy_ids;
-        projects.sort_by_key(|project| !project.pinned);
-        let project_ids: Vec<String> =
-            projects.iter().map(|project| project.id.clone()).collect();
-        let flip = window.use_keyed_state("dock-project-flip", cx, |_, _| {
-            theme::motion::FlipState::default()
-        });
-        flip.update(cx, |state, _| state.reconcile(&project_ids, 36.0));
-        let policy = self.theme.motion_policy();
-        let mut rows = div().mt(px(2.)).flex().flex_col().gap(px(2.));
-        for project in projects {
-            let project_id = project.id.clone();
-            let expanded = self.expanded_projects.contains(&project_id);
-            let menu_open =
-                self.project_menu.as_deref() == Some(project_id.as_str());
-            let project_busy = sessions.iter().any(|session| {
-                !session.archived
-                    && session.project_id.as_deref()
-                        == Some(project_id.as_str())
-                    && busy_ids.contains(&session.id)
-            });
-            let project_attention_severity = {
-                let mut sev: Option<flowy_agent::AttentionSeverity> = None;
-                for session in sessions.iter().filter(|session| {
-                    !session.archived
-                        && session.project_id.as_deref()
-                            == Some(project_id.as_str())
-                }) {
-                    let items = snapshot
-                        .session_attentions
-                        .get(&session.id)
-                        .map_or(&[][..], Vec::as_slice);
-                    match (sev, attention_severity_for(items)) {
-                        (_, Some(flowy_agent::AttentionSeverity::Error)) => {
-                            sev = Some(flowy_agent::AttentionSeverity::Error);
-                            break;
-                        }
-                        (None, Some(s)) => sev = Some(s),
-                        _ => {}
-                    }
-                }
-                sev
-            };
-            let flip_offset = flip.read(cx).offset_for(&project_id);
-            let toggle_label = if expanded {
-                self.tf("project.collapse", &[("name", &project.name)])
-            } else {
-                self.tf("project.expand", &[("name", &project.name)])
-            };
-            let hovered = window.use_keyed_state(
-                SharedString::from(format!("project-row-hovered-{project_id}")),
-                cx,
-                |_, _| false,
-            );
-            let row_hovered = *hovered.read(cx);
-            let show_actions = row_hovered || menu_open;
-            let monogram = project.name.trim().chars().next().map_or_else(
-                || "S".to_owned(),
-                |c| c.to_uppercase().to_string(),
-            );
-            // The monogram emblem stays put at rest and swaps cleanly to the
-            // disclosure chevron on hover, keeping exact row dimensions.
-            let toggle_icon = if row_hovered {
-                if expanded {
-                    theme::icons::chevron_down()
-                        .size(px(13.))
-                        .text_color(self.theme.muted())
-                        .into_any_element()
-                } else {
-                    theme::icons::chevron_right()
-                        .size(px(13.))
-                        .text_color(self.theme.muted())
-                        .into_any_element()
-                }
-            } else {
-                div()
-                    .size(px(18.))
-                    .rounded(px(5.))
-                    .bg(self.theme.soft())
-                    .border_1()
-                    .border_color(self.theme.line())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(self.theme.ink())
-                    .child(monogram)
-                    .into_any_element()
-            };
-            let row =
-                dock_nav_row(&self.theme, format!("project-row-{project_id}"))
-                    .bg(self.theme.dock())
-                    .when(show_actions, |row| {
-                        row.bg(self.theme.dock_selected())
-                    })
-                    .hover(|row| row.bg(self.theme.dock_selected()))
-                    .on_hover({
-                        let hovered = hovered;
-                        move |active, window, cx| {
-                            let changed = hovered.update(cx, |state, cx| {
-                                if *state == *active {
-                                    return false;
-                                }
-                                *state = *active;
-                                cx.notify();
-                                true
-                            });
-                            if changed {
-                                window.refresh();
-                            }
-                        }
-                    })
-                    .debug_selector(|| "project-row".into())
-                    .child(project_folder_toggle(
-                        window,
-                        &self.theme,
-                        format!("project-expand-{project_id}"),
-                        toggle_label,
-                        toggle_icon,
-                        cx.listener({
-                            let id = project_id.clone();
-                            move |app, _event, _window, cx| {
-                                app.toggle_project_expanded(&id, cx);
-                            }
-                        }),
-                    ))
-                    .child(
-                        theme::interactive(
-                            format!("project-name-{project_id}"),
-                            project.name.clone(),
-                            &self.theme,
-                        )
-                        .border_0()
-                        .h_full()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .whitespace_nowrap()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(self.theme.body_size())
-                                .child(project.name.clone()),
-                        )
-                        .when_some(
-                            project_attention_severity,
-                            |row, severity| {
-                                row.child(attention_dot(self.theme, severity))
-                            },
-                        )
-                        .when(project_busy, |row| {
-                            row.child(running_dot(
-                                SharedString::from(format!(
-                                    "dock-project-running-{project_id}"
-                                )),
-                                self.theme,
-                            ))
-                        })
-                        .when(project.pinned, |row| {
-                            row.child(
-                                theme::icons::pin()
-                                    .text_color(self.theme.muted()),
-                            )
-                        })
-                        .on_click(cx.listener({
-                            let id = project_id.clone();
-                            move |app, _event, _window, cx| {
-                                app.user_menu = false;
-                                app.toggle_project_expanded(&id, cx);
-                            }
-                        })),
-                    )
-                    .when(show_actions, |row| {
-                        row.child(self.project_row_actions(
-                            window,
-                            cx,
-                            &project_id,
-                        ))
-                    });
-            let row_el = theme::motion::flip_row(
-                SharedString::from(format!(
-                    "project-flip-{project_id}-{}",
-                    flip_offset.map_or(0, |(epoch, _)| epoch)
-                )),
-                flip_offset,
-                policy,
-                row,
-            );
-            rows = rows.child(row_el);
-
-            if expanded {
-                for session in sessions.iter().filter(|session| {
-                    !session.archived
-                        && session.project_id.as_deref()
-                            == Some(project_id.as_str())
-                }) {
-                    let items = snapshot
-                        .session_attentions
-                        .get(&session.id)
-                        .map_or(&[][..], Vec::as_slice);
-                    let busy = busy_ids.contains(&session.id);
-                    let severity = attention_severity_for(items);
-                    rows = rows.child(self.conversation_row(
-                        window,
-                        cx,
-                        format!("project-task-{}", session.id),
-                        session.id.clone(),
-                        if session.title.is_empty() {
-                            self.t("dock.new_task")
-                        } else {
-                            session.title.clone()
-                        },
-                        active_session.as_deref() == Some(session.id.as_str()),
-                        session.pinned,
-                        busy,
-                        severity,
-                        div().w(px(16.)).h(px(16.)).flex_shrink_0(),
-                        "project-task-row",
-                    ));
-                    if !items.is_empty() {
-                        rows = rows.child(self.dock_attention_subrows(
-                            &session.id,
-                            items,
-                            cx,
-                        ));
-                    }
-                }
-            }
-        }
-        rows
-    }
-
-    fn project_row_actions(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-        project_id: &str,
-    ) -> impl IntoElement {
-        let menu_anchor = format!("project-menu-trigger-{project_id}");
-        div()
-            .id(format!("project-actions-{project_id}"))
-            .flex()
-            .items_center()
-            .debug_selector(|| "project-actions".into())
-            .child(theme::anchor_trigger(
-                dock_icon_button(
-                    format!("project-menu-button-hit-{project_id}"),
-                    theme::IconButton::new(
-                        format!("project-menu-button-{project_id}"),
-                        self.t("project.menu"),
-                        theme::icons::ellipsis(),
-                    ),
-                    &self.theme,
-                    window,
-                    cx.listener({
-                        let id = project_id.to_owned();
-                        move |app, _event, _window, cx| {
-                            app.toggle_project_menu(&id, cx);
-                        }
-                    }),
-                ),
-                menu_anchor,
-                &self.ui,
-            ))
-            .child(
-                theme::tooltip_trigger(
-                    format!("project-new-task-tip-{project_id}"),
-                    dock_icon_button(
-                        format!("project-new-task-hit-{project_id}"),
-                        theme::IconButton::new(
-                            format!("project-new-task-{project_id}"),
-                            self.t("project.new_task"),
-                            theme::icons::square_pen(),
-                        ),
-                        &self.theme,
-                        window,
-                        cx.listener({
-                            let id = project_id.to_owned();
-                            move |app, _event, window, cx| {
-                                app.project_new_task(&id, window, cx);
-                            }
-                        }),
-                    ),
-                    self.t("project.new_task"),
-                    &self.ui,
-                    window,
-                    cx,
-                    self.i18n.locale().is_rtl(),
-                )
-                .debug_selector(|| "project-edit".into()),
-            )
-    }
-
-    /// Same chrome as a project row, so the more button sits inside the hover
-    /// fill and lines up with the project's edit button.
     #[expect(
         clippy::too_many_arguments,
         reason = "one row reads better than a struct built at each call site"
@@ -1115,15 +800,7 @@ impl FlowyApp {
         let sessions: Vec<_> = snapshot
             .sessions
             .iter()
-            .filter(|session| {
-                !session.archived
-                    && session.project_id.as_ref().is_none_or(|project_id| {
-                        !snapshot
-                            .projects
-                            .iter()
-                            .any(|project| &project.id == project_id)
-                    })
-            })
+            .filter(|session| !session.archived)
             .cloned()
             .collect();
         let active = &snapshot.active_session;
@@ -1161,6 +838,11 @@ impl FlowyApp {
                 .map_or(&[][..], Vec::as_slice);
             let severity = attention_severity_for(items);
             let flip_offset = flip.read(cx).offset_for(&session_id);
+            let leading = if session.workspace_root.is_some() {
+                theme::icons::folder()
+            } else {
+                DockIcon::Task.render()
+            };
             let row = self.conversation_row(
                 window,
                 cx,
@@ -1171,7 +853,7 @@ impl FlowyApp {
                 pinned,
                 busy,
                 severity,
-                DockIcon::Task.render(),
+                leading,
                 "task-row",
             );
             let row_with_sub = div().flex().flex_col().child(row).when(
@@ -1198,32 +880,6 @@ impl FlowyApp {
         rows
     }
 
-    fn project_section(
-        &self,
-        snapshot: &DockSessionSnapshot,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let open = self.projects_open;
-        let toggle =
-            cx.listener(|app, _event: &gpui::ClickEvent, _window, cx| {
-                app.toggle_projects_section(cx);
-            });
-        let mut section = div().child(self.section_header(
-            window,
-            cx,
-            "project-group-header",
-            "dock.projects",
-            open,
-            true,
-            toggle,
-        ));
-        if open {
-            section = section.child(self.project_rows(snapshot, window, cx));
-        }
-        section
-    }
-
     fn task_section(
         &self,
         snapshot: &DockSessionSnapshot,
@@ -1241,7 +897,6 @@ impl FlowyApp {
             "task-group-header",
             "dock.tasks",
             open,
-            false,
             toggle,
         ));
         if open {
@@ -1250,10 +905,6 @@ impl FlowyApp {
         section
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one row reads better than a struct built at each call site"
-    )]
     fn section_header(
         &self,
         window: &mut Window,
@@ -1261,7 +912,6 @@ impl FlowyApp {
         id: &'static str,
         title_key: &'static str,
         open: bool,
-        add_project: bool,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {
         let hovered = window.use_keyed_state(
@@ -1270,7 +920,6 @@ impl FlowyApp {
             |_, _| false,
         );
         let row_hovered = *hovered.read(cx);
-        let show_add = add_project && row_hovered;
         let line = body_line_height(&self.theme, window);
         let title = self.t(title_key);
         let toggle_label = self.tf(
@@ -1336,34 +985,8 @@ impl FlowyApp {
                                 .text_color(self.theme.muted()),
                         )
                     }),
-            )
-            .when(show_add, |row| {
-                row.child(dock_icon_button(
-                    "new-project-hit",
-                    theme::IconButton::new(
-                        "new-project",
-                        self.t("dock.new_project"),
-                        theme::icons::plus(),
-                    ),
-                    &self.theme,
-                    window,
-                    cx.listener(|app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.user_menu = false;
-                        app.open_project_create(cx);
-                    }),
-                ))
-            });
+            );
         div().pt_4().child(header)
-    }
-
-    pub(super) fn toggle_projects_section(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.user_menu = false;
-        self.projects_open = !self.projects_open;
-        cx.notify();
     }
 
     pub(super) fn toggle_tasks_section(&mut self, cx: &mut Context<'_, Self>) {
@@ -1433,7 +1056,6 @@ impl FlowyApp {
             cx.notify();
         });
         self.task_menu = None;
-        self.project_menu = None;
         self.ui
             .overlays
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
@@ -1749,28 +1371,6 @@ impl FlowyApp {
     }
 }
 
-/// Same inset, padding, border, and radius as a dock navigation row.
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "every theme helper in this dock module takes the theme by reference"
-)]
-fn dock_nav_row(
-    theme: &flowy_ui::ResolvedTheme,
-    id: impl Into<gpui::ElementId>,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .border_2()
-        .border_color(theme.line().opacity(0.))
-        .mx_2()
-        .px(theme.space(8.))
-        .py(theme.space(4.))
-        .rounded_md()
-        .flex()
-        .items_center()
-        .gap_2()
-}
-
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "every theme helper in this dock module takes the theme by reference"
@@ -1809,34 +1409,6 @@ fn dock_icon_button(
             .extent(body_line_height(theme, window))
             .render(theme, on_click),
     )
-}
-
-/// Project folder toggle. Same hit target as the other dock icons, with no
-/// fill of its own, so hovering it stays on the row background.
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "every theme helper in this dock module takes the theme by reference"
-)]
-fn project_folder_toggle(
-    window: &Window,
-    theme: &flowy_ui::ResolvedTheme,
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    icon: impl IntoElement,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> flowy_ui::InteractiveDiv {
-    let line = body_line_height(theme, window);
-    theme::interactive(id, label, theme)
-        .w(line)
-        .h(line)
-        .min_w(line)
-        .min_h(line)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(on_click)
-        .child(icon)
 }
 
 fn quiet_row(

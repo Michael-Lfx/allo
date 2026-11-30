@@ -15,7 +15,6 @@ mod login;
 mod login_flow;
 mod more;
 mod ota;
-mod projects;
 mod quick_search;
 mod settings;
 mod skills;
@@ -30,7 +29,7 @@ pub use bootstrap::{default_store_root, open_main_window, run};
 use flowy_studio::library::{LibraryEvent, LibraryPanel};
 use flowy_studio::{StudioEvent, StudioPanel, StudioSurface};
 use gpui::{
-    Context, Entity, SharedString, Subscription, Task, Window,
+    Context, Entity, Focusable, SharedString, Subscription, Task, Window,
     WindowAppearance, actions, div, prelude::*, px,
 };
 use gpui_kit::base::input::{
@@ -40,7 +39,6 @@ use state::{
     AppearanceChrome, AuthState, FlexState, GalleryState, InviteState,
     LoginPhase, LoginStep, PersonaState, SettingsState, SkillsState,
 };
-use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -115,10 +113,6 @@ pub struct FlowyApp {
     pub ota: ota::OtaController,
     pub(crate) settings: SettingsState,
     pub(crate) invite: InviteState,
-    pub(crate) project_create: state::ProjectCreateState,
-    pub(crate) project_menu: Option<String>,
-    pub(crate) expanded_projects: HashSet<String>,
-    pub(crate) projects_open: bool,
     pub(crate) tasks_open: bool,
     pub(crate) persona: PersonaState,
     pub(crate) appearance: AppearanceChrome,
@@ -128,6 +122,7 @@ pub struct FlowyApp {
     pub i18n: I18n,
     catalog_task: Option<Task<()>>,
     catalog_generation: u64,
+    workspace_picker_generation: u64,
     catalog_loading: bool,
     /// Highest unexpired plan tier from the cloud catalog (`effectiveModelTier`).
     effective_tier: u8,
@@ -182,9 +177,6 @@ impl FlowyApp {
             }
             "user-menu" => {
                 self.close_user_menu(cx);
-            }
-            "project-menu" => {
-                self.project_menu = None;
             }
             "task-menu" => {
                 self.task_menu = None;
@@ -269,15 +261,6 @@ impl FlowyApp {
         let code = input_field(window, cx);
         let settings_query = input_field(window, cx);
         let invite_email = input_field(window, cx);
-        let project_create = state::ProjectCreateState {
-            name: input_field(window, cx),
-            folder: None,
-            status: None,
-            title_key: "project.create_title",
-            picker_generation: 0,
-            editing_project_id: None,
-            deleting_project_id: None,
-        };
         let invite_book = invite::load(store.root());
         let saved = crate::persona::load(store.root());
         let nickname = input_field(window, cx);
@@ -395,10 +378,6 @@ impl FlowyApp {
             cx.subscribe(&invite_email, |_, _, _: &InputEvent, cx| {
                 cx.notify();
             }),
-            cx.subscribe(&project_create.name, |app, _, _: &InputEvent, cx| {
-                app.project_create.status = None;
-                cx.notify();
-            }),
             cx.subscribe(&nickname, |app, _, _: &InputEvent, cx| {
                 app.touch_profile(cx);
             }),
@@ -513,8 +492,6 @@ impl FlowyApp {
                 app.on_studio_event(event, cx);
             }),
         ];
-        let expanded_projects =
-            studio.read(cx).active_project_id.iter().cloned().collect();
         let initial_installed_skills = studio.read(cx).skill_catalog();
         let mut app = Self {
             active_dialog: state::ActiveDialog::None,
@@ -604,10 +581,6 @@ impl FlowyApp {
                 emails: invite_book.emails,
                 email: invite_email,
             },
-            project_create,
-            project_menu: None,
-            expanded_projects,
-            projects_open: true,
             tasks_open: true,
             persona: PersonaState {
                 tab: more::Tab::Profile,
@@ -639,6 +612,7 @@ impl FlowyApp {
             i18n,
             catalog_task: None,
             catalog_generation: 0,
+            workspace_picker_generation: 0,
             catalog_loading: false,
             effective_tier: 0,
             applied_tier: None,
@@ -774,21 +748,6 @@ impl FlowyApp {
     ) {
         self.studio
             .update(cx, |panel, cx| panel.fill_prompt_key(key, cx));
-    }
-
-    pub(super) fn open_project_board(
-        &mut self,
-        project_id: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.project_menu = None;
-        self.user_menu = false;
-        self.push_section(Section::Board, cx);
-        let pid = project_id.to_owned();
-        self.studio.update(cx, |panel, cx| {
-            panel.open_board_for_project(Some(pid), cx);
-        });
-        cx.notify();
     }
 
     pub fn open_thread(&mut self, title: String, cx: &mut Context<'_, Self>) {
@@ -986,10 +945,76 @@ impl FlowyApp {
                     cx,
                 );
             }
+            StudioEvent::PickDraftWorkspace => {
+                self.pick_draft_workspace_folder(cx);
+            }
         }
         if section_synced {
             cx.notify();
         }
+    }
+
+    fn pick_draft_workspace_folder(&mut self, cx: &Context<'_, Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.t("project.folder").into()),
+        });
+        self.workspace_picker_generation =
+            self.workspace_picker_generation.wrapping_add(1);
+        let generation = self.workspace_picker_generation;
+        cx.spawn(async move |weak, cx| {
+            let result = picked.await;
+            let prompt_focus = weak
+                .update(cx, |app, cx| {
+                    if app.workspace_picker_generation != generation
+                        || app.section != Section::Studio
+                        || app.studio.read(cx).surface != StudioSurface::Home
+                    {
+                        return None;
+                    }
+                    let mut focus = None;
+                    match result {
+                        Ok(Ok(Some(mut paths))) => {
+                            if let Some(folder) = paths.pop() {
+                                let bound =
+                                    app.studio.update(cx, |panel, cx| {
+                                        panel.bind_draft_workspace(&folder, cx)
+                                    });
+                                if bound.is_ok() {
+                                    focus = Some(
+                                        app.studio
+                                            .read(cx)
+                                            .prompt
+                                            .read(cx)
+                                            .focus_handle(cx),
+                                    );
+                                }
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        _ => {
+                            app.studio.update(cx, |panel, cx| {
+                                panel.note("project.invalid_folder", cx);
+                            });
+                        }
+                    }
+                    cx.notify();
+                    focus
+                })
+                .ok()
+                .flatten();
+            if let Some(focus) = prompt_focus {
+                let window = cx.update(|cx| cx.active_window());
+                if let Some(window) = window {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.focus(&focus, cx);
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn main_canvas(
@@ -1074,9 +1099,6 @@ impl Render for FlowyApp {
                 Some("flex-provider-menu")
             }
             settings::Picker::None if self.user_menu => Some("user-menu"),
-            settings::Picker::None if self.project_menu.is_some() => {
-                Some("project-menu")
-            }
             settings::Picker::None if self.task_menu.is_some() => {
                 Some("task-menu")
             }
@@ -1234,12 +1256,6 @@ impl Render for FlowyApp {
             state::ActiveDialog::Invite => {
                 root.child(self.invite_layer(window, cx))
             }
-            state::ActiveDialog::ProjectCreate => {
-                root.child(self.projects_layer(window, cx))
-            }
-            state::ActiveDialog::ProjectDelete => {
-                root.child(self.project_delete_layer(window, cx))
-            }
             state::ActiveDialog::Flex => root.child(self.flex_layer(cx)),
             state::ActiveDialog::Import | state::ActiveDialog::Knowledge => {
                 root.child(self.more_layer(window, cx))
@@ -1311,18 +1327,6 @@ impl Render for FlowyApp {
                 )
             };
             root = root.child(popover);
-        }
-        if let Some(project_id) = &self.project_menu {
-            let anchor = format!("project-menu-trigger-{project_id}");
-            root = root.child(flowy_ui::popover(
-                "project-menu",
-                anchor,
-                self.project_menu_content(project_id, window, cx),
-                &self.ui,
-                window,
-                cx,
-                self.i18n.locale().is_rtl(),
-            ));
         }
         if let Some(menu) = &self.task_menu {
             root = root.child(flowy_ui::popover(
