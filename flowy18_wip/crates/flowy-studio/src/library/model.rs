@@ -198,14 +198,6 @@ pub struct LibraryGroup {
     pub items: Vec<LibraryItem>,
 }
 
-/// Extra disk use the library can still act on: staged deliveries and
-/// external viewing copies. Committed files are the library itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LibraryUsage {
-    pub staging_bytes: u64,
-    pub view_bytes: u64,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct LibraryModel {
     pub items: Vec<LibraryItem>,

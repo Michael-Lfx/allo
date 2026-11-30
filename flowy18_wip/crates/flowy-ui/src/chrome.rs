@@ -121,6 +121,7 @@ pub struct FilterTabs {
     id: ElementId,
     label: SharedString,
     children: Vec<gpui::AnyElement>,
+    single_row: bool,
 }
 
 impl FilterTabs {
@@ -132,6 +133,7 @@ impl FilterTabs {
             id: id.into(),
             label: label.into(),
             children: Vec::new(),
+            single_row: false,
         }
     }
 
@@ -140,17 +142,26 @@ impl FilterTabs {
         self
     }
 
+    /// Keeps every tab on one row at its natural width, so a host can wrap
+    /// the tab list in a horizontal scroll area instead of growing taller.
+    pub const fn single_row(mut self) -> Self {
+        self.single_row = true;
+        self
+    }
+
     pub fn render(self) -> Stateful<Div> {
-        div()
+        let tabs = div()
             .id(self.id)
             .role(Role::TabList)
             .aria_label(self.label)
-            .w_full()
             .flex()
             .items_center()
-            .flex_wrap()
-            .gap(px(4.))
-            .children(self.children)
+            .gap(px(4.));
+        if self.single_row {
+            tabs.flex_none().children(self.children)
+        } else {
+            tabs.w_full().flex_wrap().children(self.children)
+        }
     }
 }
 

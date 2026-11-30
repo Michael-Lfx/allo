@@ -1,5 +1,5 @@
 use super::{FlowyApp, Section};
-use flowy_studio::library::{LibraryEvent, LibraryUsage};
+use flowy_studio::library::LibraryEvent;
 use gpui::Context;
 use std::collections::HashSet;
 use std::io;
@@ -16,8 +16,12 @@ impl FlowyApp {
         self.library_generation = self.library_generation.wrapping_add(1);
         let generation = self.library_generation;
         let agent = self.studio.read(cx).agent.clone();
-        self.library
-            .update(cx, |panel, cx| panel.set_loading(true, cx));
+        // Only show the loading skeleton when there is nothing to display;
+        // background reloads keep the current list in place.
+        self.library.update(cx, |panel, cx| {
+            let empty = panel.items().is_empty();
+            panel.set_loading(empty, cx);
+        });
         if agent.is_initializing() {
             return;
         }
@@ -56,14 +60,10 @@ impl FlowyApp {
                     unavailable.contains(&item.source_session_id);
                 item.override_used |= overridden_ids.contains(&item.id);
             }
-            let usage = store.usage().ok().map(|usage| LibraryUsage {
-                staging_bytes: usage.staging_bytes,
-                view_bytes: usage.view_bytes,
-            });
             let has_diagnostics = store
                 .diagnostics()
                 .map_or(true, |issues| !issues.is_empty());
-            Ok::<_, &'static str>((items, usage, has_diagnostics))
+            Ok::<_, &'static str>((items, has_diagnostics))
         });
         cx.spawn(async move |weak, cx| {
             let result = job.await;
@@ -71,7 +71,7 @@ impl FlowyApp {
                 if generation != app.library_generation {
                     return;
                 }
-                if let Ok((items, _, _)) = &result {
+                if let Ok((items, _)) = &result {
                     app.studio.update(cx, |panel, cx| {
                         panel.set_artifacts(items.clone(), cx);
                     });
@@ -80,11 +80,8 @@ impl FlowyApp {
                 app.library.update(cx, |panel, cx| {
                     panel.set_loading(false, cx);
                     match result {
-                        Ok((items, usage, issues)) => {
+                        Ok((items, issues)) => {
                             panel.set_items(items, cx);
-                            if let Some(usage) = usage {
-                                panel.set_usage(usage, cx);
-                            }
                             panel.set_status(
                                 issues.then_some("library.error.catalog"),
                                 cx,
@@ -152,9 +149,7 @@ impl FlowyApp {
                 self.start_library_conversation(cx);
             }
             LibraryEvent::ClearFiltersRequested => {}
-            LibraryEvent::CleanViewCopiesRequested => {
-                self.request_artifact_cleanup(cx);
-            }
+            LibraryEvent::RetryLoadRequested => self.load_library(cx),
         }
     }
 

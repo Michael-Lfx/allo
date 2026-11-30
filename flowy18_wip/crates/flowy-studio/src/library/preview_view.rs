@@ -584,21 +584,45 @@ impl Render for PreviewPanel {
                 cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::OpenDefault)),
             ),
         );
-        let save_as = super::test_control(
-            "preview-save-as",
-            ui::Button::new("preview-save-as", self.t("library.save_as"))
-                .size(ui::ControlSize::Small)
-                .icon(ui::icons::download())
-                .disabled(
-                    self.item.availability != ArtifactAvailability::Available,
+        // One primary action: "open with default app" when the format allows
+        // it, otherwise "save as". The other becomes an icon-only control.
+        let open_is_primary = self.item.default_open_supported();
+        let save_unavailable =
+            self.item.availability != ArtifactAvailability::Available;
+        let save_as = if open_is_primary {
+            super::test_control(
+                "preview-save-as",
+                ui::IconButton::new(
+                    "preview-save-as",
+                    self.t("library.save_as"),
+                    ui::icons::download(),
                 )
+                .disabled(save_unavailable)
                 .render(
                     &t,
                     cx.listener(|this, _, _, cx| {
                         cx.emit(PreviewEvent::SaveAs(this.item.id.clone()));
                     }),
                 ),
-        );
+            )
+            .into_any_element()
+        } else {
+            super::test_control(
+                "preview-save-as",
+                ui::Button::new("preview-save-as", self.t("library.save_as"))
+                    .size(ui::ControlSize::Small)
+                    .variant(ui::ControlVariant::Primary)
+                    .icon(ui::icons::download())
+                    .disabled(save_unavailable)
+                    .render(
+                        &t,
+                        cx.listener(|this, _, _, cx| {
+                            cx.emit(PreviewEvent::SaveAs(this.item.id.clone()));
+                        }),
+                    ),
+            )
+            .into_any_element()
+        };
         let close = ui::IconButton::new(
             "library-close-preview",
             self.t("library.close"),
@@ -612,13 +636,20 @@ impl Render for PreviewPanel {
             .map(|doc| doc.file_size)
             .or(self.item.size_bytes)
             .map(|bytes| {
-                self.i18n.tf(
-                    "library.preview.file_info",
-                    &[
-                        ("format", &format),
-                        ("size", &format!("{:.1}", bytes as f64 / 1024.)),
-                    ],
-                )
+                if bytes < 1024 {
+                    self.i18n.tf(
+                        "library.preview.file_info_bytes",
+                        &[("format", &format), ("size", &bytes.to_string())],
+                    )
+                } else {
+                    self.i18n.tf(
+                        "library.preview.file_info",
+                        &[
+                            ("format", &format),
+                            ("size", &format!("{:.1}", bytes as f64 / 1024.)),
+                        ],
+                    )
+                }
             });
         let source_label = if self.item.source_deleted {
             self.t("library.source.deleted")
@@ -629,49 +660,23 @@ impl Render for PreviewPanel {
         } else {
             self.item.source_title.clone()
         };
-        let mut header = div()
+        // Row 1: title block with the close button pinned to the right edge.
+        // Row 2: actions, which wrap instead of squeezing the title.
+        let mut actions = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(10.))
-            .px(px(16.))
-            .py(px(12.))
-            .rounded_t(t.modal_radius())
-            .bg(t.card())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        ui::Title::new(
-                            ui::TitleLevel::Card,
-                            self.item.title.clone(),
-                        )
-                        .truncate()
-                        .render(&t),
-                    )
-                    .child(
-                        ui::Text::new(ui::TextRole::Meta, source_label)
-                            .truncate()
-                            .render(&t),
-                    )
-                    .when_some(file_info, |col, info| {
-                        col.child(
-                            ui::Text::new(ui::TextRole::Meta, info).render(&t),
-                        )
-                    }),
-            )
+            .gap(px(8.))
             .when(!self.item.id.is_empty(), |row| row.child(save_as));
-        if self.item.default_open_supported() {
-            header = header.child(open);
+        let mut has_actions = open_is_primary || !self.item.id.is_empty();
+        if open_is_primary {
+            actions = actions.child(open);
         }
         if !self.item.source_deleted
             && !self.item.source_unavailable
             && !self.item.source_session_id.is_empty()
         {
-            header = header.child(
+            actions = actions.child(
                 ui::IconButton::new(
                     "preview-locate-source",
                     self.t("library.locate_task"),
@@ -687,8 +692,51 @@ impl Render for PreviewPanel {
                     }),
                 ),
             );
+            has_actions = true;
         }
-        header = header.child(close);
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(12.))
+            .rounded_t(t.modal_radius())
+            .bg(t.card())
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                ui::Title::new(
+                                    ui::TitleLevel::Card,
+                                    self.item.title.clone(),
+                                )
+                                .truncate()
+                                .render(&t),
+                            )
+                            .child(
+                                ui::Text::new(ui::TextRole::Meta, source_label)
+                                    .truncate()
+                                    .render(&t),
+                            )
+                            .when_some(file_info, |col, info| {
+                                col.child(
+                                    ui::Text::new(ui::TextRole::Meta, info)
+                                        .render(&t),
+                                )
+                            }),
+                    )
+                    .child(div().flex_none().child(close)),
+            )
+            .when(has_actions, |header| header.child(actions));
         let mut body = ui::scroll_area("preview-scroll", &t)
             .both_axes()
             .track_scroll(&self.scroll)

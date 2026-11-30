@@ -1,6 +1,6 @@
 use super::model::{
     ArtifactAvailability, Category, LibraryItem, LibraryModel, LibrarySort,
-    LibraryUsage, LibraryView,
+    LibraryView,
 };
 use super::preview_view::{PreviewEvent, PreviewPanel};
 use super::test_control;
@@ -31,7 +31,8 @@ pub enum LibraryEvent {
     },
     StartConversationRequested,
     ClearFiltersRequested,
-    CleanViewCopiesRequested,
+    /// Re-run the host catalogue load after a failed first load or refresh.
+    RetryLoadRequested,
 }
 
 impl gpui::EventEmitter<LibraryEvent> for LibraryPanel {}
@@ -154,9 +155,11 @@ pub struct LibraryPanel {
     preview_request_id: u64,
     focus: FocusHandle,
     scroll: gpui::ScrollHandle,
-    usage: Option<LibraryUsage>,
     category_focus: Vec<FocusHandle>,
     item_focus: std::collections::HashMap<String, FocusHandle>,
+    /// Artifacts whose favorite change was sent to the host and is not yet
+    /// confirmed. Cleared when the host reloads items or reports a status.
+    favorite_pending: std::collections::HashSet<String>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -224,12 +227,12 @@ impl LibraryPanel {
             preview_request_id: 0,
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
-            usage: None,
             category_focus: Category::ALL
                 .iter()
                 .map(|_| cx.focus_handle())
                 .collect(),
             item_focus,
+            favorite_pending: std::collections::HashSet::new(),
             subscriptions,
         }
     }
@@ -282,6 +285,7 @@ impl LibraryPanel {
                 .or_insert_with(|| cx.focus_handle());
         }
         self.model.items = items;
+        self.favorite_pending.clear();
         if let Some(Popup::Item { id, .. }) = &self.popup
             && !self.model.items.iter().any(|item| &item.id == id)
         {
@@ -302,15 +306,6 @@ impl LibraryPanel {
 
     pub fn set_loading(&mut self, loading: bool, cx: &mut Context<'_, Self>) {
         self.loading = loading;
-        cx.notify();
-    }
-
-    pub fn set_usage(
-        &mut self,
-        usage: LibraryUsage,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.usage = Some(usage);
         cx.notify();
     }
 
@@ -357,6 +352,8 @@ impl LibraryPanel {
             view.update(cx, |view, cx| view.set_status(status, cx));
         }
         self.status = status;
+        // A reported status means the host finished (or failed) the request.
+        self.favorite_pending.clear();
         cx.notify();
     }
 
@@ -563,6 +560,7 @@ impl LibraryPanel {
             theme::ControlVariant::Ghost
         })
         .icon(theme::icons::star())
+        .toggled(self.model.favorites_only)
         .render(
             &t,
             cx.listener(|panel, _, _, cx| {
@@ -727,7 +725,226 @@ impl LibraryPanel {
                 )),
             );
         }
-        filters.render()
+        // One row of chips that scrolls sideways on narrow windows instead of
+        // wrapping into several rows and pushing the file list down.
+        theme::scroll_area("library-filters-scroll", &t)
+            .horizontal()
+            .a11y_label(self.t("library.categories"))
+            .w_full()
+            .viewport_style(|style| style.pb(px(10.)))
+            .child(filters.single_row().render())
+    }
+
+    /// Spinner plus placeholder rows so loading and retrying show progress.
+    fn loading_state(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+        let t = self.theme(cx);
+        let mut rows = div().w_full().flex().flex_col().gap(px(8.));
+        for _ in 0..5 {
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .h(px(LIST_ROW_HEIGHT - 8.))
+                    .rounded(px(12.))
+                    .bg(t.soft()),
+            );
+        }
+        div()
+            .id("library-loading")
+            .debug_selector(|| "library-loading".to_owned())
+            .role(gpui::Role::Status)
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .py(px(24.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(
+                        theme::icons::loader_circle()
+                            .spinning(t.motion_policy()),
+                    )
+                    .child(
+                        theme::Text::new(
+                            theme::TextRole::Body,
+                            self.t("library.loading"),
+                        )
+                        .render(&t),
+                    ),
+            )
+            .child(rows)
+            .into_any_element()
+    }
+
+    /// Full-content error with an explicit recovery action.
+    fn load_error_state(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+        let t = self.theme(cx);
+        let key = self.status.unwrap_or("library.error.catalog");
+        div()
+            .id("library-load-error")
+            .debug_selector(|| "library-load-error".to_owned())
+            .role(gpui::Role::Alert)
+            .py(px(72.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.))
+            .child(
+                theme::EmptyState::new(
+                    self.t("library.error.load.title"),
+                    self.t(key),
+                )
+                .icon(theme::icons::circle_alert().size(px(28.)))
+                .render(&t),
+            )
+            .child(test_control(
+                "library-retry",
+                theme::Button::new("library-retry", self.t("library.retry"))
+                    .variant(theme::ControlVariant::Primary)
+                    .icon(theme::icons::refresh_cw().size(px(14.)))
+                    .render(
+                        &t,
+                        cx.listener(|_, _, _, cx| {
+                            cx.emit(LibraryEvent::RetryLoadRequested);
+                        }),
+                    ),
+            ))
+            .into_any_element()
+    }
+
+    /// Non-blocking notice shown above existing content, so a failed refresh
+    /// never makes the list look cleared.
+    fn status_banner(
+        &self,
+        key: &'static str,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme(cx);
+        let retryable =
+            matches!(key, "library.error.catalog" | "library.error.source");
+        div()
+            .id("library-status")
+            .debug_selector(|| "library-status".to_owned())
+            .role(gpui::Role::Status)
+            .w_full()
+            .max_w(px(960.))
+            .mx_auto()
+            .px(px(24.))
+            .py(px(8.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .bg(t.soft())
+                    .child(
+                        theme::icons::circle_alert()
+                            .size(px(14.))
+                            .flex_shrink_0()
+                            .text_color(t.status_attention()),
+                    )
+                    .child(
+                        theme::Text::new(theme::TextRole::Body, self.t(key))
+                            .render(&t)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal(),
+                    )
+                    .when(retryable, |row| {
+                        row.child(test_control(
+                            "library-retry",
+                            theme::Button::new(
+                                "library-retry",
+                                self.t("library.retry"),
+                            )
+                            .size(theme::ControlSize::Small)
+                            .variant(theme::ControlVariant::Ghost)
+                            .icon(theme::icons::refresh_cw().size(px(12.)))
+                            .render(
+                                &t,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(LibraryEvent::RetryLoadRequested);
+                                }),
+                            ),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Result count plus the active filters, with a dedicated clear-search
+    /// button, so a narrowed list never looks like a failed load.
+    fn result_summary(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        // Keep the bar while a background reload runs so the list does not
+        // jump up and down on every refresh.
+        if self.model.items.is_empty() {
+            return None;
+        }
+        let t = self.theme(cx);
+        let query = self.query_state().read(cx).value().to_string();
+        let query = query.trim().to_owned();
+        let count = self.model.filtered(&query).len().to_string();
+        let mut filters = vec![self.t(self.model.category.key())];
+        if self.model.favorites_only {
+            filters.push(self.t("library.favorite_only"));
+        }
+        if !query.is_empty() {
+            filters.push(format!("\u{201c}{query}\u{201d}"));
+        }
+        let summary = self.i18n.tf(
+            "library.result_summary",
+            &[("filters", &filters.join(" \u{00b7} ")), ("count", &count)],
+        );
+        Some(
+            div()
+                .id("library-result-summary")
+                .debug_selector(|| "library-result-summary".to_owned())
+                .role(gpui::Role::Status)
+                .w_full()
+                .min_h(px(28.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    theme::Text::new(theme::TextRole::Meta, summary)
+                        .render(&t)
+                        .min_w_0()
+                        .whitespace_normal(),
+                )
+                .when(!query.is_empty(), |row| {
+                    row.child(test_control(
+                        "library-clear-search",
+                        theme::Button::new(
+                            "library-clear-search",
+                            self.t("library.clear_search"),
+                        )
+                        .size(theme::ControlSize::Small)
+                        .variant(theme::ControlVariant::Ghost)
+                        .icon(theme::icons::x().size(px(12.)))
+                        .render(
+                            &t,
+                            cx.listener(|panel, _, window, cx| {
+                                panel.query_state().update(cx, |state, cx| {
+                                    state.set_value("", window, cx);
+                                });
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                })
+                .into_any_element(),
+        )
     }
 
     fn content(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -736,24 +953,34 @@ impl LibraryPanel {
         let groups = self.model.groups(&query);
         let mut column = div().w_full().flex().flex_col().gap(px(24.));
         if groups.is_empty() {
-            if self.status.is_some() && self.model.items.is_empty() {
-                return column;
-            }
+            // A first load or a retry shows progress, never a blank column.
             if self.loading {
-                return column.child(
-                    div().py(px(72.)).flex().justify_center().child(
-                        theme::Text::new(
-                            theme::TextRole::Body,
-                            self.t("library.loading"),
-                        )
-                        .render(&t),
-                    ),
-                );
+                return column.child(self.loading_state(cx));
+            }
+            // A failed first load keeps the retry path inside the content area.
+            if self.status.is_some() && self.model.items.is_empty() {
+                return column.child(self.load_error_state(cx));
             }
             let is_true_empty = self.model.items.is_empty()
                 && query.trim().is_empty()
                 && self.model.category == Category::All
                 && !self.model.favorites_only;
+            // Only the favorites filter is on and nothing else narrows the
+            // list: say there are no favorites instead of "no match".
+            let no_favorites = !is_true_empty
+                && self.model.favorites_only
+                && query.trim().is_empty()
+                && self.model.category == Category::All;
+            let (title_key, body_key) = if is_true_empty {
+                ("library.empty.true.title", "library.empty.true.body")
+            } else if no_favorites {
+                (
+                    "library.empty.favorites.title",
+                    "library.empty.favorites.body",
+                )
+            } else {
+                ("library.empty.search.title", "library.empty.search.body")
+            };
             let mut empty = div()
                 .py(px(72.))
                 .flex()
@@ -761,24 +988,15 @@ impl LibraryPanel {
                 .items_center()
                 .gap(px(14.));
             empty = empty.child(
-                theme::EmptyState::new(
-                    self.t(if is_true_empty {
-                        "library.empty.true.title"
+                theme::EmptyState::new(self.t(title_key), self.t(body_key))
+                    .icon(if is_true_empty {
+                        theme::icons::folder_open().size(px(28.))
+                    } else if no_favorites {
+                        theme::icons::star().size(px(28.))
                     } else {
-                        "library.empty.search.title"
-                    }),
-                    self.t(if is_true_empty {
-                        "library.empty.true.body"
-                    } else {
-                        "library.empty.search.body"
-                    }),
-                )
-                .icon(if is_true_empty {
-                    theme::icons::folder_open().size(px(28.))
-                } else {
-                    theme::icons::search().size(px(28.))
-                })
-                .render(&t),
+                        theme::icons::search().size(px(28.))
+                    })
+                    .render(&t),
             );
             if is_true_empty {
                 empty = empty.child(test_control(
@@ -834,63 +1052,6 @@ impl LibraryPanel {
         column
     }
 
-    fn usage_status(&self, cx: &Context<'_, Self>) -> Option<gpui::AnyElement> {
-        let usage = self.usage.as_ref()?;
-        if usage.staging_bytes == 0 && usage.view_bytes == 0 {
-            return None;
-        }
-        let t = self.theme(cx);
-        let mut details = Vec::new();
-        for (bytes, key) in [
-            (usage.staging_bytes, "library.storage.staging"),
-            (usage.view_bytes, "library.storage.views"),
-        ] {
-            if bytes > 0 {
-                details
-                    .push(self.i18n.tf(key, &[("size", &format_bytes(bytes))]));
-            }
-        }
-        Some(
-            div()
-                .w_full()
-                .max_w(px(960.))
-                .mx_auto()
-                .px(px(24.))
-                .pb(px(8.))
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .when(!details.is_empty(), |line| {
-                    line.child(
-                        theme::Text::new(
-                            theme::TextRole::Meta,
-                            details.join(" · "),
-                        )
-                        .render(&t)
-                        .whitespace_normal(),
-                    )
-                })
-                .when(usage.view_bytes > 0, |line| {
-                    line.child(test_control(
-                        "library-clean-view-copies",
-                        theme::Button::new(
-                            "library-clean-view-copies",
-                            self.t("library.storage.clean_views"),
-                        )
-                        .size(theme::ControlSize::Small)
-                        .variant(theme::ControlVariant::Ghost)
-                        .render(
-                            &t,
-                            cx.listener(|_, _, _, cx| {
-                                cx.emit(LibraryEvent::CleanViewCopiesRequested);
-                            }),
-                        ),
-                    ))
-                })
-                .into_any_element(),
-        )
-    }
-
     fn group_body(
         &self,
         entries: &[LibraryItem],
@@ -927,33 +1088,48 @@ impl LibraryPanel {
             .tf("library.date", &[("month", month), ("day", day)])
     }
 
+    /// Format plus size; files under 1 KiB show exact bytes, not `0.0 KiB`.
+    fn file_info(&self, format: &str, bytes: u64) -> String {
+        if bytes < 1024 {
+            self.i18n.tf(
+                "library.preview.file_info_bytes",
+                &[("format", format), ("size", &bytes.to_string())],
+            )
+        } else {
+            self.i18n.tf(
+                "library.preview.file_info",
+                &[
+                    ("format", format),
+                    ("size", &format!("{:.1}", bytes as f64 / 1024.)),
+                ],
+            )
+        }
+    }
+
     fn item_description(&self, item: &LibraryItem) -> String {
         let format = if item.extension.is_empty() {
             self.t(item.category.key())
         } else {
             item.extension.trim_start_matches('.').to_uppercase()
         };
-        let mut details = match item.size_bytes {
-            Some(bytes) => self.i18n.tf(
-                "library.preview.file_info",
-                &[
-                    ("format", &format),
-                    ("size", &format!("{:.1}", bytes as f64 / 1024.)),
-                ],
-            ),
+        match item.size_bytes {
+            Some(bytes) => self.file_info(&format, bytes),
             None => format,
-        };
-        if item.source_deleted {
-            details.push_str(" · ");
-            details.push_str(&self.t("library.source.deleted"));
-        } else if item.source_unavailable {
-            details.push_str(" · ");
-            details.push_str(&self.t("library.source.unavailable"));
-        } else if !item.source_title.is_empty() {
-            details.push_str(" · ");
-            details.push_str(&item.source_title);
         }
-        details
+    }
+
+    /// Source title or source status, kept separate from format and size so
+    /// a long source name truncates without pushing the size out of view.
+    fn item_source_label(&self, item: &LibraryItem) -> Option<String> {
+        if item.source_deleted {
+            Some(self.t("library.source.deleted"))
+        } else if item.source_unavailable {
+            Some(self.t("library.source.unavailable"))
+        } else if !item.source_title.is_empty() {
+            Some(item.source_title.clone())
+        } else {
+            None
+        }
     }
 
     fn item_status_pills(
@@ -1073,22 +1249,47 @@ impl LibraryPanel {
                             )
                         })
                         .children(status_pills)
-                        .when(item.pending, |title| {
-                            title.child(
-                                theme::icons::loader_circle()
-                                    .size(px(8.))
-                                    .flex_shrink_0()
-                                    .text_color(t.library_muted()),
-                            )
-                        }),
+                        .when(
+                            item.pending
+                                || self.favorite_pending.contains(&item.id),
+                            |title| {
+                                title.child(
+                                    theme::icons::loader_circle()
+                                        .size(px(8.))
+                                        .flex_shrink_0()
+                                        .text_color(t.library_muted()),
+                                )
+                            },
+                        ),
                 )
                 .child(
-                    theme::Text::new(
-                        theme::TextRole::Meta,
-                        self.item_description(item),
-                    )
-                    .truncate()
-                    .render(&t),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            theme::Text::new(
+                                theme::TextRole::Meta,
+                                self.item_description(item),
+                            )
+                            .render(&t)
+                            .flex_shrink_0(),
+                        )
+                        .when_some(
+                            self.item_source_label(item),
+                            |meta, source| {
+                                meta.child(
+                                    theme::Text::new(
+                                        theme::TextRole::Meta,
+                                        source,
+                                    )
+                                    .truncate()
+                                    .render(&t)
+                                    .min_w_0(),
+                                )
+                            },
+                        ),
                 ),
         )
         .child(
@@ -1212,8 +1413,11 @@ impl LibraryPanel {
             move || selector
         })
         .relative()
-        .min_w(px(CARD_MIN_WIDTH))
-        .flex_1()
+        // Fixed width so a card looks the same whether its date group has
+        // one item or many; only shrink when the container is narrower.
+        .w(px(CARD_MIN_WIDTH))
+        .max_w_full()
+        .flex_none()
         .min_h(px(176.))
         .rounded(px(12.))
         .border_1()
@@ -1254,7 +1458,15 @@ impl LibraryPanel {
                             .text_color(t.status_attention()),
                     )
                 })
-                .children(status_pills),
+                .children(status_pills)
+                .when(self.favorite_pending.contains(&item.id), |row| {
+                    row.child(
+                        theme::icons::loader_circle()
+                            .size(px(10.))
+                            .flex_shrink_0()
+                            .text_color(t.library_muted()),
+                    )
+                }),
         )
         .child(
             theme::Title::new(theme::TitleLevel::Card, item.title.clone())
@@ -1269,6 +1481,13 @@ impl LibraryPanel {
             .render(&t)
             .whitespace_normal(),
         )
+        .when_some(self.item_source_label(item), |card, source| {
+            card.child(
+                theme::Text::new(theme::TextRole::Meta, source)
+                    .truncate()
+                    .render(&t),
+            )
+        })
         .child(
             theme::Text::new(
                 theme::TextRole::Meta,
@@ -1478,10 +1697,13 @@ impl LibraryPanel {
                     theme::icons::star().size(px(16.)),
                     t,
                     cx.listener(move |panel, _, _, cx| {
-                        cx.emit(LibraryEvent::SetFavoriteRequested {
-                            artifact_id: favorite_id.clone(),
-                            favorite: next_favorite,
-                        });
+                        // Ignore repeat clicks while the host is still working.
+                        if panel.favorite_pending.insert(favorite_id.clone()) {
+                            cx.emit(LibraryEvent::SetFavoriteRequested {
+                                artifact_id: favorite_id.clone(),
+                                favorite: next_favorite,
+                            });
+                        }
                         panel.popup = None;
                         cx.notify();
                     }),
@@ -1548,24 +1770,12 @@ impl Render for LibraryPanel {
             .flex()
             .flex_col()
             .child(self.toolbar(window, cx))
-            .when_some(self.usage_status(cx), gpui::ParentElement::child)
-            .when_some(self.status, |root, key| {
-                root.child(
-                    div()
-                        .id("library-status")
-                        .px(px(24.))
-                        .py(px(8.))
-                        .role(gpui::Role::Status)
-                        .child(
-                            theme::Text::new(
-                                theme::TextRole::Body,
-                                self.t(key),
-                            )
-                            .render(&t)
-                            .whitespace_normal(),
-                        ),
-                )
-            })
+            // With no items the content area owns the error and its retry;
+            // with items kept, a failed refresh is a non-blocking banner.
+            .when_some(
+                self.status.filter(|_| !self.model.items.is_empty()),
+                |root, key| root.child(self.status_banner(key, cx)),
+            )
             .child(
                 theme::scroll_area("library-scroll", &t)
                     .track_scroll(&self.scroll)
@@ -1575,6 +1785,11 @@ impl Render for LibraryPanel {
                     .child(
                         theme::PageColumn::new()
                             .child(self.filters(cx))
+                            .child(
+                                self.result_summary(cx).unwrap_or_else(|| {
+                                    gpui::Empty.into_any_element()
+                                }),
+                            )
                             .child(self.content(cx))
                             .render(window),
                     ),
@@ -1586,16 +1801,6 @@ impl Render for LibraryPanel {
             root = root.child(preview);
         }
         root
-    }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 * 1024 {
-        format!("{:.1} GiB", bytes as f64 / (1024. * 1024. * 1024.))
-    } else if bytes >= 1024 * 1024 {
-        format!("{:.1} MiB", bytes as f64 / (1024. * 1024.))
-    } else {
-        format!("{:.1} KiB", bytes as f64 / 1024.)
     }
 }
 
@@ -1668,6 +1873,9 @@ mod tests {
                                 panel
                                     .model
                                     .set_favorite(artifact_id, *favorite);
+                                // Mirror the real host: confirming the change
+                                // ends the pending state.
+                                panel.set_status(None, cx);
                                 cx.notify();
                             });
                         }
@@ -1950,7 +2158,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn viewing_copy_cleanup_is_requested_explicitly_without_touching_files(
+    fn load_states_show_skeleton_retry_and_non_blocking_refresh_notice(
         cx: &mut TestAppContext,
     ) {
         let (host, cx) = cx.add_window_view(|_, cx| LibraryHarness::new(cx));
@@ -1962,23 +2170,50 @@ mod tests {
                 captured.lock().unwrap().push(event.clone());
             })
         });
-        let mut usage = LibraryUsage {
-            staging_bytes: 0,
-            view_bytes: 4096,
-        };
-        panel.update(cx, |panel, cx| panel.set_usage(usage.clone(), cx));
-        activate(cx, "library-clean-view-copies");
+        let first_row = "library-row-1104-byd-presentation";
+
+        // First load in progress: skeleton, no error, no first-run state.
+        panel.update(cx, |panel, cx| {
+            panel.set_items(Vec::new(), cx);
+            panel.set_loading(true, cx);
+        });
+        draw(cx);
+        assert!(painted(cx, "library-loading"));
+        assert!(!painted(cx, "library-load-error"));
+        assert!(!painted(cx, "library-start-conversation"));
+
+        // First load failed: the content area owns the error and its retry.
+        panel.update(cx, |panel, cx| {
+            panel.set_loading(false, cx);
+            panel.set_status(Some("library.error.catalog"), cx);
+        });
+        draw(cx);
+        assert!(painted(cx, "library-load-error"));
+        assert!(painted(cx, "library-retry"));
+        assert!(!painted(cx, "library-status"));
+        activate(cx, "library-retry");
         assert_eq!(
             events.lock().unwrap().as_slice(),
-            &[LibraryEvent::CleanViewCopiesRequested]
+            &[LibraryEvent::RetryLoadRequested]
         );
-        usage.view_bytes = 0;
-        panel.update(cx, |panel, cx| panel.set_usage(usage, cx));
+
+        // A failed refresh keeps the existing list and shows a banner.
+        let items: Vec<LibraryItem> = serde_json::from_str(include_str!(
+            "../../examples/fixtures/library.json"
+        ))
+        .expect("the isolated library fixture must parse");
+        panel.update(cx, |panel, cx| {
+            panel.set_items(items, cx);
+            panel.set_status(Some("library.error.catalog"), cx);
+        });
         draw(cx);
+        assert!(painted(cx, "library-status"));
+        assert!(painted(cx, "library-retry"));
         assert!(
-            !painted(cx, "library-clean-view-copies"),
-            "the cleanup affordance disappears once no viewing copies remain"
+            !painted(cx, "library-load-error"),
+            "a refresh failure must not replace the existing list"
         );
+        assert!(painted(cx, first_row), "existing rows stay visible");
     }
 
     #[gpui::test]
