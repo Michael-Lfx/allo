@@ -20726,3 +20726,244 @@ async fn sf9_bridge_grant_logs_post_commit_phase_for_ok_and_failure() {
         assert!(warn_lines[0].contains(&expected), "桥失败行缺 {expected}：\n{}", warn_lines[0]);
     }
 }
+
+/// sf9 Slice 2：quiz 开测（not-due 门 warn + 出口 info）、放弃写口
+/// （scope + rows_affected）、全卷结算出口（nodes/recorded/absorbed/
+/// earned_total）、首写为终败方 warn；同日折叠逐节点 absorbed info。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_quiz_mouths_log_entry_exit_abandon_and_settlement_counts() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+
+    // 未到期开测 = 失败出口 warn 带 sf5 原因码。
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let failed = matching_log_lines(&captured, "WARN", "quiz round start failed");
+    assert_eq!(failed.len(), 1, "not-due 出口走 warn：\n{captured}");
+    assert!(failed[0].contains("details.kind=\"quiz.not_due\""), "{}", failed[0]);
+    assert!(failed[0].contains("elapsed_ms="), "{}", failed[0]);
+
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+
+    // 首场开测：入口/出口 info + 放弃行（scope="user"、rows_affected=0）。
+    let (buffer, _logs) = capture_thread_logs();
+    let round_1 = service.quiz_start(&user_id, &course).await.unwrap();
+    assert_eq!(round_1.questions.len(), 6);
+    let captured = captured_log_text(&buffer);
+    let enter = matching_log_lines(&captured, "INFO", "quiz round start start");
+    assert_eq!(enter.len(), 1, "开测入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("course=\"{course_id}\"")), "{}", enter[0]);
+    let started = matching_log_lines(&captured, "INFO", "quiz round started");
+    assert_eq!(started.len(), 1, "开测出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round_1.round_id),
+        "questions=6".to_owned(),
+        "variants=0".to_owned(),
+        "superseded=0".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(started[0].contains(&expected), "开测出口缺 {expected}：\n{}", started[0]);
+    }
+    let abandoned = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(abandoned.len(), 1, "放弃写口一行：\n{captured}");
+    assert!(abandoned[0].contains("scope=\"user\""), "{}", abandoned[0]);
+    assert!(abandoned[0].contains("rows_affected=0"), "{}", abandoned[0]);
+
+    // 第二场开测取代首场：放弃行 rows_affected=1 + 出口 superseded=1。
+    let (buffer, _logs) = capture_thread_logs();
+    let round_2 = service.quiz_start(&user_id, &course).await.unwrap();
+    let captured = captured_log_text(&buffer);
+    let started = matching_log_lines(&captured, "INFO", "quiz round started");
+    assert_eq!(started.len(), 1, "{captured}");
+    assert!(started[0].contains("superseded=1"), "{}", started[0]);
+    let abandoned = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(abandoned.len(), 1, "{captured}");
+    assert!(abandoned[0].contains("rows_affected=1"), "{}", abandoned[0]);
+
+    // 被取代回合交卷 = 首写为终败方：失败出口 warn 带原因码。
+    let mut answers = HashMap::new();
+    for activity in &activities {
+        answers.insert(activity.clone(), json!("B"));
+    }
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service
+        .quiz_complete(&user_id, &course, &round_1.round_id, &answers)
+        .await
+        .unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round settlement failed");
+    assert_eq!(failed.len(), 1, "败方出口走 warn：\n{captured}");
+    assert!(failed[0].contains("details.kind=\"quiz.round_superseded\""), "{}", failed[0]);
+
+    // 在簿回合交卷：逐节点入账 enter/recorded 成对 + 结算出口读数。
+    let (buffer, _logs) = capture_thread_logs();
+    let report = service
+        .quiz_complete(&user_id, &course, &round_2.round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.covered.len(), 6);
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement start").len(),
+        6,
+        "六节点各一行结算入口：\n{captured}"
+    );
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished")
+            .iter()
+            .filter(|line| line.contains("result=\"recorded\""))
+            .count(),
+        6,
+        "六节点各一行入账：\n{captured}"
+    );
+    let enter = matching_log_lines(&captured, "INFO", "quiz round settlement start");
+    assert_eq!(enter.len(), 1, "结算入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("course=\"{course_id}\"")), "{}", enter[0]);
+    let finished = matching_log_lines(&captured, "INFO", "quiz round settlement finished");
+    assert_eq!(finished.len(), 1, "结算出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round_2.round_id),
+        "nodes=6".to_owned(),
+        "recorded=6".to_owned(),
+        "absorbed=0".to_owned(),
+        format!("earned_total={}", report.earned_xp),
+        "transition=\"active->completed\"".to_owned(),
+        "phase=\"post_commit\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(finished[0].contains(&expected), "结算出口缺 {expected}：\n{}", finished[0]);
+    }
+
+    // 同日直插回合再交卷 = 逐节点折叠：absorbed info 行 + absorbed=2 出口。
+    let (round_3, answers_3) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let (buffer, _logs) = capture_thread_logs();
+    let report_3 = service
+        .quiz_complete(&user_id, &course, &round_3, &answers_3)
+        .await
+        .unwrap();
+    assert_eq!(report_3.earned_xp, 0, "同日折叠零计薪");
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished")
+            .iter()
+            .filter(|line| line.contains("result=\"absorbed\""))
+            .count(),
+        2,
+        "两节点逐笔锚吸收 info：\n{captured}"
+    );
+    let finished = matching_log_lines(&captured, "INFO", "quiz round settlement finished");
+    assert_eq!(finished.len(), 1, "{captured}");
+    for expected in ["nodes=2", "recorded=0", "absorbed=2", "earned_total=0"] {
+        assert!(finished[0].contains(expected), "折叠出口缺 {expected}：\n{}", finished[0]);
+    }
+
+    // 删课收尾调用 abandon_active_rounds：scope="course"、rows_affected=1。
+    let (_round_4, _answers_4) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let (buffer, _logs) = capture_thread_logs();
+    service.delete_course(&course, &user_id).await.unwrap();
+    let captured = captured_log_text(&buffer);
+    let course_abandon = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(course_abandon.len(), 1, "删课放弃一行：\n{captured}");
+    assert!(course_abandon[0].contains("scope=\"course\""), "{}", course_abandon[0]);
+    assert!(course_abandon[0].contains("rows_affected=1"), "{}", course_abandon[0]);
+}
+
+/// sf9 Slice 2b：quiz 判分是纯读零落账——每题一行 `debug`（INFO 捕获看不见，
+/// debug 档捕获可见；两行 = 两题）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_quiz_grade_logs_one_debug_line_per_question() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+
+    // INFO 捕获：判分行不可见（纯读判分定为 debug 级）。
+    let (buffer, _logs) = capture_thread_logs();
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap();
+    assert!(feedback.correct);
+    let captured = captured_log_text(&buffer);
+    assert!(
+        matching_log_lines(&captured, "INFO", "quiz round graded").is_empty(),
+        "判分行不得为 info：\n{captured}"
+    );
+
+    // DEBUG 捕获：每题一行 debug。
+    let (buffer, _logs) = capture_thread_logs_at(tracing::Level::DEBUG);
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap();
+    assert!(feedback.correct);
+    let captured = captured_log_text(&buffer);
+    let graded = matching_log_lines(&captured, "DEBUG", "quiz round graded");
+    assert_eq!(graded.len(), 1, "答对恰一行 debug：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round.round_id),
+        format!("activity=\"{}\"", activities[0]),
+        "correct=true".to_owned(),
+    ] {
+        assert!(graded[0].contains(&expected), "判分行缺 {expected}：\n{}", graded[0]);
+    }
+
+    // 答错同一题：correct=false 一行，两行 = 两题。
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("A"))
+        .await
+        .unwrap();
+    assert!(!feedback.correct);
+    let captured = captured_log_text(&buffer);
+    let graded = matching_log_lines(&captured, "DEBUG", "quiz round graded");
+    assert_eq!(graded.len(), 2, "每题一行（两题两行）：\n{captured}");
+    assert!(
+        graded[1].contains("correct=false"),
+        "第二行如实记错：\n{}",
+        graded[1]
+    );
+
+    // 判分失败出口（不在计划内的题 / 已终态回合）：走 warn，终态带 details.kind。
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .quiz_grade(&user_id, &course, &round.round_id, "not-in-plan", &json!("B"))
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round grade failed");
+    assert_eq!(failed.len(), 1, "判分失败走 warn：\n{captured}");
+    let _superseding = service.quiz_start(&user_id, &course).await.unwrap();
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round grade failed");
+    assert_eq!(failed.len(), 1, "终态回合判分失败走 warn：\n{captured}");
+    assert!(
+        failed[0].contains("details.kind=\"quiz.round_superseded\""),
+        "{}",
+        failed[0]
+    );
+}
