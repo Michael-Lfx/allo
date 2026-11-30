@@ -634,12 +634,13 @@ impl LearningService {
         request: &GenerateLessonRequest,
     ) -> Result<LessonGenerationAccepted, AppError> {
         let target = self.load_lesson_generation_target(lesson_id).await?;
-        let task_key = self.generation_tasks.pre_register(
+        let registration = self.generation_tasks.pre_register(
             crate::service::KIND_LESSON,
             target.course_id.as_str(),
             Some(lesson_id.as_str()),
             &format!("课时内容 · {}", target.lesson_title),
         )?;
+        let task_key = registration.key().to_owned();
         // 登记时点的状态快照（queued | running）进 202 体；此后以轮询为准。
         let state = self
             .generation_tasks
@@ -653,9 +654,12 @@ impl LearningService {
         let owner = user_id.clone();
         let lid = lesson_id.clone();
         let req = request.clone();
-        let admission_key = task_key.clone();
         tokio::spawn(async move {
-            match service.generation_tasks.begin_registered(admission_key).await {
+            match service
+                .generation_tasks
+                .begin_registered(registration)
+                .await
+            {
                 Ok(task) => {
                     let _ = service
                         .run_lesson_generation_with_task(&owner, &lid, &req, task, target)
