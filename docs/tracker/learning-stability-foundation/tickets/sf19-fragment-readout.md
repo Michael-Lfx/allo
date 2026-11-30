@@ -2,8 +2,8 @@
 id: sf19
 title: 碎片裁决读数扩列——三值分布、分源计数、名词臂覆盖核放宽
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -61,3 +61,29 @@ issue 与片段或治理行互含（`:296-310`），缺上游 #234 的「与任�
   （`:1283/:1309/:1326/:1337`）。需新增正例「射线张开」被「射线」覆盖；反例
   三条——部分重叠不算、独立点名的「边」不被「内角和」覆盖、pass 臂不动
   （上游 #234 裁决 2）。
+
+## Resolution
+
+**结论速览**：R-a / R-b 按订正节收窄落地（集成分支合并提交 `b5821d6e9`；
+票提交 `0175e8568` 探针、`d2fc4dbc8` R-a、`796ec2ce4` R-b、`315ea6483`
+GrowthRunStats + smoke 行，5 文件 +446/−41）。红→绿 6 例 + 三条护栏恒绿；
+合并后主仓验证：learning 两跑 **1209 / 0**（基线 1203 + 6）、
+`cargo test -p nomifun-app --lib learning_smoke::` **37 / 0**（读数行段
+扩列）。rs6 golden 与既有钉全绿；**无 reject→pass 翻转**（回退条件不触发）。
+
+- **R-a 读数扩列**：`FragmentReadout` 增 `verdicts`（noise / noun /
+  out_of_scope 三值分布）与 `by_source` 分源计数；`ReplayFragmentReadout`
+  逐字段跟进；`GrowthRunStats` 扩列；smoke 行段抽 `fragments_readout_
+  segment` 单源 helper 作可测缝。
+- **口径裁决（已钉文档）**：`by_source` = 机械清单跨源全行（和 = 清单行
+  数）；`verdicts` = 被接受结论的裁决行（和 = rows）。
+- **R-b 名词臂覆盖核放宽（上游 #234 裁决 2）**：与任一已被指名的清单片段
+  互含即算被覆盖——正例「射线张开」被「射线」覆盖不再打回；护栏三条恒绿
+  （部分重叠不算、独立点名的「边」不被「内角和」覆盖、pass 臂不动）。
+- **实现注**：4 处端到端断言填精确期望值而非 `..Default::default()`（避免
+  掩盖新桶语义）；票面 7 处行号漂移已逐一按语义核实（实际
+  `mod.rs:5193/5401/5797/5846`、拷贝点 `:2329`）。
+- **R-c 未做**（`single_char_filtered` 要改 `derive_naming_list` 返回形状、
+  13 处调用点——留待后续小票）。
+- 零用户可见变更；金样 / 文档 / 快照零改动；读数行无逐字解析方受影响。
+- **计量**：首编 1m53s；磁盘 59G 持平。
