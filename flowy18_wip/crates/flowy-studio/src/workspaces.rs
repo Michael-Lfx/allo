@@ -141,13 +141,52 @@ pub fn load(root: &Path) -> io::Result<Vec<RecentWorkspace>> {
     Ok(file.workspaces)
 }
 
+const LEGACY_PROJECTS_FORMAT: &str = "flowy.projects";
+const LEGACY_PROJECTS_VERSION: u32 = 1;
+const LEGACY_PROJECTS_FILE_NAME: &str = "projects.json";
+
+#[derive(Deserialize)]
+struct LegacyProjectRecord {
+    root: PathBuf,
+    #[serde(default)]
+    pinned: bool,
+}
+
+#[derive(Deserialize)]
+struct LegacyProjectFile {
+    format: String,
+    version: u32,
+    projects: Vec<LegacyProjectRecord>,
+}
+
+fn load_legacy_projects(root: &Path) -> io::Result<Vec<LegacyProjectRecord>> {
+    let bytes = match fs::read(root.join(LEGACY_PROJECTS_FILE_NAME)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let file: LegacyProjectFile = serde_json::from_slice(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if file.format != LEGACY_PROJECTS_FORMAT
+        || file.version != LEGACY_PROJECTS_VERSION
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported legacy project registry format",
+        ));
+    }
+    Ok(file.projects)
+}
+
 /// Load `recent_workspaces.json`, migrating entries read-only from legacy
 /// `projects.json` when `recent_workspaces.json` does not exist yet.
 pub fn load_or_migrate(root: &Path) -> io::Result<Vec<RecentWorkspace>> {
     if path(root).exists() {
         return load(root);
     }
-    let legacy = match crate::projects::load(root) {
+    let legacy = match load_legacy_projects(root) {
         Ok(projects) => projects,
         Err(_) => return Ok(Vec::new()),
     };
@@ -282,9 +321,10 @@ pub fn compact_workspace_path(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        RecentWorkspace, compact_workspace_path, folder_basename, load,
-        load_or_migrate, normalize_bound_folder, path, record_recent,
-        remove_recent,
+        LEGACY_PROJECTS_FILE_NAME, LEGACY_PROJECTS_FORMAT,
+        LEGACY_PROJECTS_VERSION, RecentWorkspace, compact_workspace_path,
+        folder_basename, load, load_or_migrate, normalize_bound_folder, path,
+        record_recent, remove_recent,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -354,11 +394,18 @@ mod tests {
         let scratch = Scratch::new("migrate");
         let folder = scratch.0.join("legacy-repo");
         fs::create_dir_all(&folder).unwrap();
-        let mut legacy = Vec::new();
-        let proj =
-            crate::projects::create(&scratch.0, &mut legacy, "Legacy", &folder)
-                .unwrap();
-        crate::projects::set_pinned(&scratch.0, &mut legacy, &proj.id, true)
+        let legacy_path = scratch.0.join(LEGACY_PROJECTS_FILE_NAME);
+        let payload = serde_json::json!({
+            "format": LEGACY_PROJECTS_FORMAT,
+            "version": LEGACY_PROJECTS_VERSION,
+            "projects": [{
+                "id": "proj-1",
+                "name": "Legacy",
+                "root": folder,
+                "pinned": true
+            }]
+        });
+        fs::write(&legacy_path, serde_json::to_vec_pretty(&payload).unwrap())
             .unwrap();
 
         let migrated = load_or_migrate(&scratch.0).unwrap();
@@ -366,7 +413,7 @@ mod tests {
         assert!(migrated[0].pinned);
         assert_eq!(folder_basename(&migrated[0].root), "legacy-repo");
         assert!(
-            crate::projects::path(&scratch.0).is_file(),
+            legacy_path.is_file(),
             "read-only migration must leave legacy projects.json intact"
         );
     }

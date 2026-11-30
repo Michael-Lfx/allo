@@ -137,7 +137,6 @@ impl StudioPanel {
         self.plan = flowy_agent::Plan::Free;
         self.credits = crate::CreditsViewState::Unavailable;
         self.selected_skill = None;
-        self.board_project_filter = None;
         self.board_day_filter = None;
         self.board_format_filter = None;
         self.retrying_receipts.clear();
@@ -191,7 +190,6 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         if self.draft_workspace.is_none()
-            && self.active_project_id.is_none()
             && self.agent.active_session_id().is_none()
         {
             self.apply_draft_workspace(None);
@@ -897,7 +895,6 @@ impl StudioPanel {
         let unassigned_title = self.t("chat.bg_tasks_title");
         let i18n = self.i18n.clone();
         self.board_snapshot = self.agent.build_board_snapshot(
-            &self.projects,
             &self.visible_receipts,
             &default_label,
             &unassigned_title,
@@ -963,12 +960,8 @@ impl StudioPanel {
         {
             return;
         }
-        let proj_filter = self.board_project_filter.as_deref();
-        let next = pick_default_board_session(
-            &self.board_snapshot.sessions,
-            proj_filter,
-        )
-        .map(str::to_owned);
+        let next = pick_default_board_session(&self.board_snapshot.sessions)
+            .map(str::to_owned);
         self.board_inspector.session = next;
         self.board_inspector.branch = None;
         self.board_inspector.worker_session = None;
@@ -982,7 +975,7 @@ impl StudioPanel {
         let model_ready = self.agent.can_run_turns()
             && (self.cloud_ready || !self.agent.requires_cloud_ready());
         self.local_env = crate::ports::probe_local_env(
-            &self.projects,
+            &self.recent_workspaces,
             &self.installed_skills,
             model_ready,
             self.agent.semantic_verify_enabled(),
@@ -997,7 +990,6 @@ impl StudioPanel {
 
     /// Opens the Global Visual Board (`StudioSurface::Board`).
     pub fn open_board(&mut self, cx: &mut Context<'_, Self>) {
-        self.board_project_filter = None;
         self.board_day_filter = None;
         self.board_format_filter = None;
         self.board_inspector.close_drawer();
@@ -1006,21 +998,6 @@ impl StudioPanel {
         self.close_all_popovers();
         self.surface = StudioSurface::Board;
         self.refresh_board_snapshot();
-        self.ensure_board_selection();
-        self.refresh_board_lines_cache();
-        self.refresh_trace_cache();
-        cx.notify();
-    }
-
-    /// Opens the Global Visual Board pre-filtered to one local project.
-    pub fn open_board_for_project(
-        &mut self,
-        project_id: Option<String>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.open_board(cx);
-        self.board_project_filter = project_id;
-        self.board_inspector.session = None;
         self.ensure_board_selection();
         self.refresh_board_lines_cache();
         self.refresh_trace_cache();
@@ -1142,18 +1119,11 @@ impl StudioPanel {
         open_drawer: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let proj_filter = self.board_project_filter.as_deref();
         let found = self
             .board_snapshot
             .sessions
             .iter()
-            .filter(|group| {
-                !group.archived
-                    && group.has_blocker
-                    && proj_filter.is_none_or(|pid| {
-                        group.project_id.as_deref() == Some(pid)
-                    })
-            })
+            .filter(|group| !group.archived && group.has_blocker)
             .map(|group| {
                 let bid = group
                     .branches
@@ -1270,56 +1240,14 @@ impl StudioPanel {
         self.refresh_local_env();
         cx.notify();
     }
-
-    /// Registers the parent directory of a delivered file as a persistent local
-    /// project in the sidebar (rejecting internal `store_root` directories,
-    /// filesystem roots, UNC shares, and symlinks / NTFS reparse points).
-    pub(crate) fn register_deliverable_folder_as_project(
-        &mut self,
-        file_path: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(parent) = crate::ports::resolve_safe_parent_dir(file_path)
-        else {
-            self.emit_notice(Some("project.invalid_folder"), cx);
-            return;
-        };
-        if parent.parent().is_none()
-            || crate::ports::is_same_or_overlapping_dir(
-                &parent,
-                &self.store_root,
-            )
-        {
-            self.emit_notice(Some("project.invalid_folder"), cx);
-            return;
-        }
-        let name = parent
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Flowy")
-            .to_owned();
-        match self.create_project(&name, &parent, cx) {
-            Ok(_) => {
-                self.refresh_board_snapshot();
-                self.emit_notice(Some("deliverables.promoted_project"), cx);
-            }
-            Err(key) => self.emit_notice(Some(key), cx),
-        }
-    }
 }
 
 /// Picks the default selected session in the Board Master-Detail Inspector,
 /// preferring the first non-synthetic blocker at the top of the action queue.
-fn pick_default_board_session<'a>(
-    sessions: &'a [crate::ports::SessionBoardGroup],
-    project_filter: Option<&str>,
-) -> Option<&'a str> {
-    let matches_scope = |g: &&crate::ports::SessionBoardGroup| {
-        !g.archived
-            && project_filter
-                .is_none_or(|pid| g.project_id.as_deref() == Some(pid))
-    };
+fn pick_default_board_session(
+    sessions: &[crate::ports::SessionBoardGroup],
+) -> Option<&str> {
+    let matches_scope = |g: &&crate::ports::SessionBoardGroup| !g.archived;
     let preds: [fn(&crate::ports::SessionBoardGroup) -> bool; 4] = [
         |g| !g.is_synthetic() && g.has_blocker,
         |g| g.has_blocker,
@@ -1346,8 +1274,7 @@ mod board_selection_tests {
         SessionBoardGroup {
             session_id: id.into(),
             title: id.into(),
-            project_id: None,
-            project_name: None,
+            workspace_name: None,
             workspace_display: String::new(),
             updated_at: 1_700_000_000_000,
             pinned: false,
@@ -1376,7 +1303,7 @@ mod board_selection_tests {
             group("s-second-blocker", true, false),
         ];
         assert_eq!(
-            pick_default_board_session(&sessions, None),
+            pick_default_board_session(&sessions),
             Some("s-first-blocker")
         );
     }

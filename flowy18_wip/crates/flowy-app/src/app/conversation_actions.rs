@@ -2,12 +2,38 @@ use super::{FlowyApp, Section, state::ActiveDialog};
 use flowy_ui as ui;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, ParentElement,
-    Pixels, Point, Task, Window, div, prelude::*, px,
+    Pixels, Point, Task, TextRun, Window, div, prelude::*, px,
 };
 use gpui_kit::base::input::InputState;
 use std::time::Duration;
 
 const ARCHIVE_UNDO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Width of a context menu so every label fits on one line.
+fn context_menu_width(
+    window: &Window,
+    labels: &[&str],
+    font_size: Pixels,
+) -> Pixels {
+    let font = ui::ui_font();
+    let text = labels
+        .iter()
+        .map(|label| {
+            let run = TextRun {
+                len: label.len(),
+                font: font.clone(),
+                ..Default::default()
+            };
+            window
+                .text_system()
+                .layout_line(*label, font_size, &[run], None)
+                .width
+        })
+        .max()
+        .unwrap_or(px(0.));
+    let rem = window.rem_size();
+    text + px(30.) + rem * 2.
+}
 
 struct ArchiveUndoEntry {
     session_id: String,
@@ -159,7 +185,6 @@ impl FlowyApp {
         }
         let id = session_id.to_owned();
         self.user_menu = false;
-        self.project_menu = None;
         self.ui
             .overlays
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
@@ -187,7 +212,6 @@ impl FlowyApp {
         let id = session_id.to_owned();
         let anchor_id = format!("task-menu-point-{id}");
         self.user_menu = false;
-        self.project_menu = None;
         self.ui.overlays.update(cx, |host, cx| {
             host.set_point_anchor(anchor_id.clone(), position, cx);
         });
@@ -227,7 +251,7 @@ impl FlowyApp {
             "chat.archive"
         });
         let delete_label = self.t("chat.delete");
-        let width = super::projects::project_menu_width(
+        let width = context_menu_width(
             window,
             &[
                 pin_label.as_str(),
@@ -250,7 +274,7 @@ impl FlowyApp {
         .on_click(
             cx.listener(|_app, _event, _window, cx| cx.stop_propagation()),
         )
-        .child(self.project_menu_row(
+        .child(self.context_menu_row(
             "pin-conversation",
             ui::icons::pin(),
             pin_label,
@@ -258,7 +282,7 @@ impl FlowyApp {
             cx,
             move |app, cx| app.toggle_session_pinned(&pin_id, !pinned, cx),
         ))
-        .child(self.project_menu_row(
+        .child(self.context_menu_row(
             "rename-conversation",
             ui::icons::square_pen(),
             rename_label,
@@ -266,7 +290,7 @@ impl FlowyApp {
             cx,
             move |app, cx| app.open_conversation_rename(&rename_id, cx),
         ))
-        .child(self.project_menu_row(
+        .child(self.context_menu_row(
             "archive-conversation",
             ui::icons::archive(),
             archive_label,
@@ -277,7 +301,7 @@ impl FlowyApp {
             },
         ))
         .child(div().my(px(2.)).h(px(1.)).w_full().bg(self.theme.line()))
-        .child(self.project_menu_row(
+        .child(self.context_menu_row(
             "delete-conversation",
             ui::icons::trash(),
             delete_label,
@@ -291,6 +315,48 @@ impl FlowyApp {
                 app.activate_dialog(ActiveDialog::ConversationDelete, cx);
             },
         ))
+    }
+
+    fn context_menu_row(
+        &self,
+        id: &'static str,
+        icon: ui::icons::Icon,
+        label: String,
+        danger: bool,
+        cx: &Context<'_, Self>,
+        action: impl Fn(&mut Self, &mut Context<'_, Self>) + 'static,
+    ) -> impl IntoElement {
+        ui::interactive(id, label.clone(), &self.theme)
+            .w_full()
+            .min_h(px(32.))
+            .rounded_md()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .hover(|row| row.bg(self.theme.account_menu_hover()))
+            .child(icon)
+            .text_color(if danger {
+                self.theme.danger()
+            } else {
+                self.theme.ink()
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(self.theme.body_size())
+                    .text_color(if danger {
+                        self.theme.danger()
+                    } else {
+                        self.theme.ink()
+                    })
+                    .child(label),
+            )
+            .on_click(cx.listener(move |app, _event, _window, cx| {
+                cx.stop_propagation();
+                action(app, cx);
+            }))
     }
 
     pub(super) fn toggle_session_pinned(

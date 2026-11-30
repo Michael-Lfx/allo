@@ -24,7 +24,6 @@ mod overview;
 mod panel;
 mod pending_card;
 pub mod ports;
-mod projects;
 mod router_works;
 mod starter;
 mod studio;
@@ -37,7 +36,6 @@ pub use panel::{
     StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
 };
 pub use ports::{SkillChip, WorkBoardSnapshot};
-pub use projects::Project;
 pub use work_actions::{AttentionNavTarget, open_safe_local_file};
 pub use workspaces::{RecentWorkspace, WorkspaceError};
 

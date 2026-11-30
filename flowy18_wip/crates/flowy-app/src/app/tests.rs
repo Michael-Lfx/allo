@@ -176,176 +176,6 @@ fn skills_and_personalization_are_direct_navigation_items(
 }
 
 #[gpui::test]
-fn project_group_header_hover_covers_label_space_and_add_button(
-    cx: &mut TestAppContext,
-) {
-    fn draw(cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-    }
-
-    fn has_header_fill(
-        cx: &mut VisualTestContext,
-        sample: gpui::Point<gpui::Pixels>,
-        color: gpui::Rgba,
-    ) -> bool {
-        cx.update(|window, _| {
-            let sample = sample.scale(window.scale_factor());
-            window.painted_quads().iter().any(|quad| {
-                quad.bounds.contains(&sample)
-                    && quad.background == gpui::Background::from(color)
-            })
-        })
-    }
-
-    fn new_project_bounds(
-        cx: &mut VisualTestContext,
-        label: &str,
-    ) -> Option<gpui::Bounds<gpui::Pixels>> {
-        cx.update(|window, _| {
-            window
-                .find_all_by_label(label)
-                .into_iter()
-                .find(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                })
-                .map(|node| node.bounds())
-        })
-    }
-
-    for dark in [false, true] {
-        let root = test_root();
-        let folder = root.join("workspace");
-        std::fs::create_dir_all(&folder).unwrap();
-        let (app, cx) = cx.add_window_view(|window, cx| {
-            let mut app = FlowyApp::new(
-                SessionStore::new(root.clone()),
-                dark,
-                window,
-                cx,
-            );
-            app.screen = Screen::Main;
-            app.ota.checked = true;
-            app
-        });
-        app.update(cx, |app, cx| {
-            app.studio.update(cx, |panel, cx| {
-                panel.create_project("Client", &folder, cx).unwrap();
-            });
-            let id = app.studio.read(cx).projects[0].id.clone();
-            app.expanded_projects.insert(id);
-            cx.notify();
-        });
-        for _ in 0..4 {
-            draw(cx);
-        }
-        let (add_label, hover) = cx.read_entity(&app, |app, _| {
-            (app.t("dock.new_project"), app.theme.dock_selected())
-        });
-        let header_bounds = cx
-            .debug_bounds("project-group-header")
-            .expect("project group header bounds");
-        let project_bounds =
-            cx.debug_bounds("project-row").expect("project row bounds");
-        let nav_bounds = cx
-            .debug_bounds("dock-nav-item")
-            .expect("dock nav item bounds");
-        assert_eq!(header_bounds.size, nav_bounds.size);
-        assert_eq!(project_bounds.size, nav_bounds.size);
-        assert_eq!(
-            project_bounds.origin.y
-                - (header_bounds.origin.y + header_bounds.size.height),
-            px(2.)
-        );
-        let sample = gpui::point(px(130.), header_bounds.center().y);
-        let project_sample = project_bounds.center();
-        let outside = gpui::point(px(300.), px(80.));
-        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-        draw(cx);
-        assert!(!has_header_fill(cx, sample, hover));
-        assert!(
-            !has_header_fill(cx, project_sample, hover),
-            "an expanded project row must not stay highlighted: dark={dark}"
-        );
-        assert!(
-            cx.debug_bounds("project-actions").is_none(),
-            "project actions stay hidden until hover: dark={dark}"
-        );
-        assert!(
-            new_project_bounds(cx, &add_label).is_none(),
-            "new project button stays hidden until the heading is hovered: dark={dark}"
-        );
-        cx.simulate_mouse_move(
-            project_sample,
-            None,
-            gpui::Modifiers::default(),
-        );
-        draw(cx);
-        assert!(
-            has_header_fill(cx, project_sample, hover),
-            "project row must highlight while hovered: dark={dark}"
-        );
-        let actions_bounds = cx
-            .debug_bounds("project-actions")
-            .expect("hovered project actions bounds");
-        assert!(
-            actions_bounds.size.width > px(0.),
-            "project actions appear on hover: dark={dark}, bounds={actions_bounds:?}"
-        );
-        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-        draw(cx);
-        assert!(!has_header_fill(cx, project_sample, hover));
-
-        cx.simulate_mouse_move(sample, None, gpui::Modifiers::default());
-        draw(cx);
-        assert!(
-            has_header_fill(cx, sample, hover),
-            "project heading must highlight while hovered: dark={dark}"
-        );
-        let add_bounds = new_project_bounds(cx, &add_label)
-            .expect("new project button appears when the heading is hovered");
-        // The retired fork centered the add button exactly on the header row. Under
-        // gpui-pre the row is 34.5px tall while the small icon button stays
-        // 28px and sits ~3px below the centerline, so an exact equality no
-        // longer holds. Keep the "same row" intent with a tolerance rather
-        // than deleting the check.
-        assert!(
-            (add_bounds.center().y - header_bounds.center().y).abs() < px(4.),
-            "the add button must sit on the header row: \
-             add={add_bounds:?} header={header_bounds:?}"
-        );
-        for pointer in
-            [gpui::point(px(24.), sample.y), sample, add_bounds.center()]
-        {
-            cx.simulate_mouse_move(pointer, None, gpui::Modifiers::default());
-            draw(cx);
-            assert!(
-                has_header_fill(cx, sample, hover),
-                "project heading must highlight across its entire row: dark={dark}, pointer={pointer:?}"
-            );
-            assert!(
-                new_project_bounds(cx, &add_label).is_some(),
-                "new project button stays visible across the heading: dark={dark}, pointer={pointer:?}"
-            );
-        }
-        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-        draw(cx);
-        assert!(!has_header_fill(cx, sample, hover));
-        assert!(
-            new_project_bounds(cx, &add_label).is_none(),
-            "new project button hides when the pointer leaves the heading: dark={dark}"
-        );
-        drop(app);
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-#[gpui::test]
 fn conversation_more_button_appears_only_while_its_row_is_hovered(
     cx: &mut TestAppContext,
 ) {
@@ -401,17 +231,24 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
     });
     app.update(cx, |app, cx| {
         app.studio.update(cx, |panel, cx| {
-            panel.create_project("Client", &folder, cx).unwrap();
+            panel.bind_draft_workspace(&folder, cx).unwrap();
             panel.agent.create_session().unwrap();
-            panel.agent.set_workspace_for_new_sessions(None);
+            panel.new_task(cx);
             panel.agent.create_session().unwrap();
         });
-        let id = app.studio.read(cx).projects[0].id.clone();
-        app.expanded_projects.insert(id);
         cx.notify();
     });
     let more = cx.read_entity(&app, |app, _| app.t("library.more"));
     draw(cx);
+
+    assert!(
+        cx.debug_bounds("project-group-header").is_none(),
+        "sidebar must not render legacy project section"
+    );
+    assert!(
+        cx.debug_bounds("project-row").is_none(),
+        "sidebar must not render legacy project rows"
+    );
 
     let outside = gpui::point(px(300.), px(80.));
     cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
@@ -421,22 +258,6 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
         "conversation more button stays hidden until the row is hovered"
     );
     assert!(button_bounds(cx, &more).is_none());
-
-    let project = cx.debug_bounds("project-row").expect("project row");
-    cx.simulate_mouse_move(project.center(), None, gpui::Modifiers::default());
-    draw(cx);
-    let project_actions = cx
-        .debug_bounds("project-actions")
-        .expect("project more button appears on hover");
-    let project_edit = cx
-        .debug_bounds("project-edit")
-        .expect("project edit button appears on hover");
-    assert!(
-        contains_box(project, project_actions),
-        "project hover fill must contain its more button: row={project:?} actions={project_actions:?}"
-    );
-    cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-    draw(cx);
 
     let row = cx.debug_bounds("task-row").expect("conversation row");
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
@@ -448,45 +269,11 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
         contains_box(row, actions),
         "conversation hover fill must contain its more button: row={row:?} actions={actions:?}"
     );
-    assert!(
-        (actions.origin.x - project_edit.origin.x).abs() < px(1.)
-            && (actions.size.width - project_edit.size.width).abs() < px(1.),
-        "conversation more button must line up with the project edit button: conversation={actions:?} edit={project_edit:?}"
-    );
     cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
     draw(cx);
     assert!(
         cx.debug_bounds("task-actions").is_none(),
         "conversation more button hides when the pointer leaves the row"
-    );
-
-    let project_task = cx
-        .debug_bounds("project-task-row")
-        .expect("project conversation row");
-    cx.simulate_mouse_move(
-        project_task.center(),
-        None,
-        gpui::Modifiers::default(),
-    );
-    draw(cx);
-    let nested_actions = cx
-        .debug_bounds("task-actions")
-        .expect("project conversation more button appears on hover");
-    assert!(
-        contains_box(project_task, nested_actions),
-        "project conversation hover fill must contain its more button"
-    );
-    assert!(
-        (nested_actions.origin.x - project_edit.origin.x).abs() < px(1.)
-            && (nested_actions.size.width - project_edit.size.width).abs()
-                < px(1.),
-        "nested conversation more button must line up with the project edit button: nested={nested_actions:?} edit={project_edit:?}"
-    );
-    cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-    draw(cx);
-    assert!(
-        cx.debug_bounds("task-actions").is_none(),
-        "project conversation more button hides when the pointer leaves"
     );
 
     let row = cx.debug_bounds("task-row").expect("conversation row");
@@ -512,7 +299,9 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
 }
 
 #[gpui::test]
-fn project_and_task_sections_collapse_and_expand(cx: &mut TestAppContext) {
+fn flat_task_section_lists_bound_and_default_sessions_and_collapses_cleanly(
+    cx: &mut TestAppContext,
+) {
     fn draw(cx: &mut VisualTestContext) {
         for _ in 0..4 {
             cx.run_until_parked();
@@ -540,21 +329,16 @@ fn project_and_task_sections_collapse_and_expand(cx: &mut TestAppContext) {
         draw(cx);
     }
 
-    fn button_count(cx: &mut VisualTestContext, label: &str) -> usize {
+    fn has_button(cx: &mut VisualTestContext, label: &str) -> bool {
         cx.update(|window, _| {
-            window
-                .find_all_by_label(label)
-                .iter()
-                .filter(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                })
-                .count()
+            window.find_all_by_label(label).iter().any(|node| {
+                node.role() == Some(accesskit::Role::Button) && node.visible()
+            })
         })
     }
 
     let root = test_root();
-    let folder = root.join("workspace");
+    let folder = root.join("client-repo");
     std::fs::create_dir_all(&folder).unwrap();
     let (app, cx) = cx.add_window_view(|window, cx| {
         let mut app =
@@ -565,71 +349,54 @@ fn project_and_task_sections_collapse_and_expand(cx: &mut TestAppContext) {
     });
     app.update(cx, |app, cx| {
         app.studio.update(cx, |panel, cx| {
-            panel.create_project("Client", &folder, cx).unwrap();
-            panel.agent.set_workspace_for_new_sessions(None);
-            panel.agent.create_session().unwrap();
+            panel.bind_draft_workspace(&folder, cx).unwrap();
+            let bound_id = panel.agent.create_session().unwrap();
+            panel.agent.rename_session(&bound_id, "Repo Task").unwrap();
+            panel.new_task(cx);
+            let default_id = panel.agent.create_session().unwrap();
+            panel
+                .agent
+                .rename_session(&default_id, "General Task")
+                .unwrap();
         });
         cx.notify();
     });
     draw(cx);
 
-    let (
-        collapse_projects,
-        expand_projects,
-        collapse_tasks,
-        expand_tasks,
-        task_label,
-    ) = cx.read_entity(&app, |app, _| {
-        let projects = app.t("dock.projects");
+    let (collapse_tasks, expand_tasks) = cx.read_entity(&app, |app, _| {
         let tasks = app.t("dock.tasks");
         (
-            app.tf("dock.collapse", &[("name", &projects)]),
-            app.tf("dock.expand", &[("name", &projects)]),
             app.tf("dock.collapse", &[("name", &tasks)]),
             app.tf("dock.expand", &[("name", &tasks)]),
-            app.t("dock.new_task"),
         )
     });
-    assert!(cx.debug_bounds("project-row").is_some());
-    let tasks_open = button_count(cx, &task_label);
-    assert!(
-        tasks_open > 1,
-        "a loose task should render under the tasks heading"
-    );
-
-    click(cx, &collapse_projects);
-    cx.read_entity(&app, |app, _| {
-        assert!(!app.projects_open);
-        assert!(app.tasks_open);
-    });
+    assert!(cx.debug_bounds("project-group-header").is_none());
     assert!(cx.debug_bounds("project-row").is_none());
-    assert_eq!(button_count(cx, &task_label), tasks_open);
-
-    click(cx, &expand_projects);
-    cx.read_entity(&app, |app, _| assert!(app.projects_open));
-    assert!(cx.debug_bounds("project-row").is_some());
+    assert!(
+        has_button(cx, "Repo Task"),
+        "workspace-bound session must appear flat inside the Tasks list"
+    );
+    assert!(
+        has_button(cx, "General Task"),
+        "default session must appear flat inside the Tasks list"
+    );
 
     click(cx, &collapse_tasks);
-    cx.read_entity(&app, |app, _| {
-        assert!(app.projects_open);
-        assert!(!app.tasks_open);
-    });
-    assert!(cx.debug_bounds("project-row").is_some());
-    assert!(
-        button_count(cx, &task_label) < tasks_open,
-        "collapsing tasks hides the loose task row"
-    );
+    cx.read_entity(&app, |app, _| assert!(!app.tasks_open));
+    assert!(!has_button(cx, "Repo Task"));
+    assert!(!has_button(cx, "General Task"));
 
     click(cx, &expand_tasks);
     cx.read_entity(&app, |app, _| assert!(app.tasks_open));
-    assert_eq!(button_count(cx, &task_label), tasks_open);
+    assert!(has_button(cx, "Repo Task"));
+    assert!(has_button(cx, "General Task"));
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
 
 #[gpui::test]
-fn project_create_dialog_exposes_fields_and_cancel_keeps_registry_empty(
+fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
     cx: &mut TestAppContext,
 ) {
     fn draw(cx: &mut VisualTestContext) {
@@ -643,116 +410,124 @@ fn project_create_dialog_exposes_fields_and_cancel_keeps_registry_empty(
         cx.run_until_parked();
     }
 
-    fn click(cx: &mut VisualTestContext, label: &str) {
-        let bounds = cx.update(|window, _| {
-            window
-                .find_all_by_label(label)
-                .into_iter()
-                .find(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                })
-                .unwrap_or_else(|| panic!("missing button {label:?}"))
-                .bounds()
-        });
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
-        draw(cx);
-    }
-
-    let root = test_root();
-    let (app, cx) = cx.add_window_view(|window, cx| {
-        let mut app =
-            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
-        app.screen = Screen::Main;
-        app.ota.checked = true;
-        app
-    });
-    let (new_project, name, choose_folder, create, cancel) =
-        cx.read_entity(&app, |app, _| {
-            (
-                app.t("dock.new_project"),
-                app.t("project.name"),
-                app.t("project.folder"),
-                app.t("project.create"),
-                app.t("more.cancel"),
-            )
-        });
-    draw(cx);
-    let header = cx
-        .debug_bounds("project-group-header")
-        .expect("project group header bounds");
-    cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::default());
-    draw(cx);
-    click(cx, &new_project);
-    cx.read_entity(&app, |app, _| {
-        assert_eq!(app.active_dialog, state::ActiveDialog::ProjectCreate);
-    });
-    cx.update(|window, _| {
-        // The retired fork exposed the text editor as an `accesskit::Role::TextInput`
-        // node. The gpui-kit `Input` behind `theme::TextField` registers the
-        // field frame with its accessible name but no role, and no
-        // `TextInput` role exists anywhere in the tree, so the role half of
-        // the original assertion is no longer expressible. Assert the
-        // labelled, laid-out field instead.
-        assert!(
-            window.find_all_by_label(&name).iter().any(|node| {
-                node.visible() && node.bounds().size.width > px(0.)
-            }),
-            "missing project dialog name field"
-        );
-        for label in [&choose_folder, &create, &cancel] {
-            assert!(
-                window.find_all_by_label(label).iter().any(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                }),
-                "missing project dialog control {label:?}"
+    for dark in [false, true] {
+        let root = test_root();
+        let folder = root.join("demo-workspace");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (app, cx) = cx.add_window_view(|window, cx| {
+            let mut app = FlowyApp::new(
+                SessionStore::new(root.clone()),
+                dark,
+                window,
+                cx,
             );
-        }
-    });
-    click(cx, &cancel);
-    cx.read_entity(&app, |app, cx| {
-        assert_eq!(app.active_dialog, state::ActiveDialog::None);
-        assert_eq!(app.studio.read(cx).projects, []);
-    });
-    assert!(!root.join("projects.json").exists());
-    drop(app);
-    let _ = std::fs::remove_dir_all(root);
+            app.screen = Screen::Main;
+            app.ota.checked = true;
+            app
+        });
+        draw(cx);
+
+        // 1. Blank Home renders the unbound workspace trigger next to `+`.
+        assert!(
+            cx.debug_bounds("composer-workspace-trigger").is_some(),
+            "Home composer must show workspace picker trigger: dark={dark}"
+        );
+        assert!(
+            cx.debug_bounds("chat-workspace-path").is_none(),
+            "Home top bar must not show a chat workspace path: dark={dark}"
+        );
+
+        // 2. Binding a folder preserves draft text and swaps to the bound pill.
+        app.update(cx, |app, cx| {
+            app.studio.update(cx, |panel, cx| {
+                panel.fill_prompt("draft survives bind", cx);
+                panel.bind_draft_workspace(&folder, cx).unwrap();
+            });
+            cx.notify();
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("composer-workspace-pill").is_some(),
+            "Bound Home draft must show active workspace pill: dark={dark}"
+        );
+        cx.read_entity(&app, |app, cx| {
+            let panel = app.studio.read(cx);
+            assert_eq!(panel.prompt.read(cx).value(), "draft survives bind");
+            assert!(panel.draft_workspace.is_some());
+        });
+
+        // 3. Starting a new task resets draft_workspace (no inheritance).
+        app.update(cx, |app, cx| {
+            app.studio.update(cx, |panel, cx| panel.new_task(cx));
+            cx.notify();
+        });
+        draw(cx);
+        cx.read_entity(&app, |app, cx| {
+            assert!(app.studio.read(cx).draft_workspace.is_none());
+        });
+        assert!(cx.debug_bounds("composer-workspace-trigger").is_some());
+
+        // 4. Opening a bound Chat session shows `chat-workspace-path` next to
+        //    the session title and hides the Home composer workspace trigger.
+        let (bound_sid, home_sid) = app.update(cx, |app, cx| {
+            app.studio.update(cx, |panel, cx| {
+                panel.bind_draft_workspace(&folder, cx).unwrap();
+                let bound_sid = panel.agent.create_session().unwrap();
+                panel
+                    .agent
+                    .rename_session(&bound_sid, "Bound Task")
+                    .unwrap();
+                panel.new_task(cx);
+                let home_sid = panel.agent.create_session().unwrap();
+                panel
+                    .agent
+                    .rename_session(&home_sid, "Default Task")
+                    .unwrap();
+                panel.open_session(&bound_sid, cx);
+                panel.surface = StudioSurface::Chat;
+                cx.notify();
+                (bound_sid, home_sid)
+            })
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("chat-workspace-path").is_some(),
+            "Bound Chat session must display workspace path beside title: dark={dark}"
+        );
+        assert!(
+            cx.debug_bounds("composer-workspace-trigger").is_none()
+                && cx.debug_bounds("composer-workspace-pill").is_none(),
+            "Chat composer must hide workspace picker trigger once locked: dark={dark}"
+        );
+
+        // 5. Opening a default Home Chat session never shows `chat-workspace-path`
+        //    (internal managed sandbox path must never leak).
+        app.update(cx, |app, cx| {
+            app.studio.update(cx, |panel, cx| {
+                panel.open_session(&home_sid, cx);
+                panel.surface = StudioSurface::Chat;
+                cx.notify();
+            });
+            cx.notify();
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("chat-workspace-path").is_none(),
+            "Default Home session must never display internal sandbox path: dark={dark}"
+        );
+        let _ = bound_sid;
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[gpui::test]
-fn project_row_menu_pins_and_unregisters_without_deleting_folder(
+fn quick_search_matches_bound_session_by_folder_name_without_projects_scope(
     cx: &mut TestAppContext,
 ) {
-    fn draw(cx: &mut VisualTestContext) {
-        for _ in 0..4 {
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            });
-        }
-        cx.run_until_parked();
-    }
-
-    fn click(cx: &mut VisualTestContext, label: &str) {
-        let bounds = cx.update(|window, _| {
-            window
-                .find_all_by_label(label)
-                .into_iter()
-                .find(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                })
-                .unwrap_or_else(|| panic!("missing button {label:?}"))
-                .bounds()
-        });
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
-        draw(cx);
-    }
-
     let root = test_root();
-    let folder = root.join("workspace");
+    let folder = root.join("acme-billing-repo");
     std::fs::create_dir_all(&folder).unwrap();
     let (app, cx) = cx.add_window_view(|window, cx| {
         let mut app =
@@ -761,344 +536,42 @@ fn project_row_menu_pins_and_unregisters_without_deleting_folder(
         app.ota.checked = true;
         app
     });
-    let project = app.update(cx, |app, cx| {
-        app.studio.update(cx, |panel, cx| {
-            panel.create_project("Client", &folder, cx).unwrap()
-        })
-    });
-    let _project_session = cx.read_entity(&app, |app, cx| {
-        app.studio.read(cx).agent.create_session().unwrap()
-    });
-    cx.update(|_, cx| {
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.expanded_projects.insert(project.id.clone());
-            cx.notify();
-        });
-    });
-    draw(cx);
-    fn hover_row(cx: &mut VisualTestContext) {
-        let center = cx.update(|window, _| {
-            window
-                .find_all_by_label("Client")
-                .into_iter()
-                .find(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                })
-                .expect("project name")
-                .bounds()
-                .center()
-        });
-        cx.simulate_mouse_move(center, None, gpui::Modifiers::default());
-        draw(cx);
-    }
-    hover_row(cx);
-
-    let (options, pin, expand, new_task) = cx.read_entity(&app, |app, _| {
-        (
-            app.t("project.menu"),
-            app.t("project.pin"),
-            app.tf("project.collapse", &[("name", "Client")]),
-            app.t("project.new_task"),
-        )
-    });
-    for label in [&options, &expand, &new_task] {
-        cx.update(|window, _| {
-            assert!(
-                window.find_all_by_label(label).iter().any(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                }),
-                "missing project row control {label:?}"
-            );
-        });
-    }
-    let nested_task = cx.read_entity(&app, |app, _| app.t("dock.new_task"));
-    cx.update(|window, _| {
-        assert!(
-            window.find_all_by_label(&nested_task).iter().any(|node| {
-                node.role() == Some(accesskit::Role::Button) && node.visible()
-            }),
-            "the project's session should render inside its expanded group"
-        );
-    });
-
-    click(cx, &options);
-    cx.update(|window, _| {
-        assert!(window.find_all_by_label(&pin).iter().any(|node| {
-            node.role() == Some(accesskit::Role::Button) && node.visible()
-        }));
-    });
-    click(cx, &pin);
-    cx.read_entity(&app, |app, cx| {
-        assert!(app.studio.read(cx).projects[0].pinned);
-    });
-
-    hover_row(cx);
-    click(cx, &options);
-    let delete = cx.read_entity(&app, |app, _| app.t("project.delete"));
-    click(cx, &delete);
-    cx.read_entity(&app, |app, _| {
-        assert_eq!(app.active_dialog, state::ActiveDialog::ProjectDelete);
-    });
-    let cancel = cx.read_entity(&app, |app, _| app.t("more.cancel"));
-    click(cx, &cancel);
-    hover_row(cx);
-    click(cx, &options);
-    click(cx, &delete);
-    click(cx, &delete);
-    cx.read_entity(&app, |app, cx| {
-        assert_eq!(app.studio.read(cx).projects, []);
-    });
-    assert!(folder.is_dir(), "project removal must preserve local files");
-    drop(app);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[gpui::test]
-fn project_new_task_click_adds_a_blank_task(cx: &mut TestAppContext) {
-    fn draw(cx: &mut VisualTestContext) {
-        for _ in 0..4 {
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
+            app.studio.update(cx, |panel, cx| {
+                panel.bind_draft_workspace(&folder, cx).unwrap();
+                let sid = panel.agent.create_session().unwrap();
+                panel.agent.rename_session(&sid, "Invoice Audit").unwrap();
+                panel.new_task(cx);
+                let sid2 = panel.agent.create_session().unwrap();
+                panel.agent.rename_session(&sid2, "Weekend Trip").unwrap();
             });
-        }
-        cx.run_until_parked();
-    }
-
-    let root = test_root();
-    let folder = root.join("workspace");
-    std::fs::create_dir_all(&folder).unwrap();
-    let (app, cx) = cx.add_window_view(|window, cx| {
-        let mut app =
-            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
-        app.screen = Screen::Main;
-        app.ota.checked = true;
-        app
-    });
-    let project_id = app.update(cx, |app, cx| {
-        app.studio.update(cx, |panel, cx| {
-            panel
-                .create_project("Client", &folder, cx)
-                .expect("project")
-                .id
-        })
-    });
-    cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
-            app.expanded_projects.insert(project_id.clone());
-            cx.notify();
+            app.open_search(window, cx);
+            let query = app.quick_search.query.clone();
+            app.set_input_text(&query, "acme-billing", cx);
         });
+        window.draw(cx).clear(cx);
     });
-    draw(cx);
+    cx.run_until_parked();
 
-    let name = cx.update(|window, _| {
-        window
-            .find_all_by_label("Client")
-            .into_iter()
-            .find(|node| {
-                node.role() == Some(accesskit::Role::Button) && node.visible()
-            })
-            .expect("project name")
-            .bounds()
-            .center()
-    });
-    let modifiers = gpui::Modifiers::default();
-    cx.simulate_mouse_move(name, None, modifiers);
-    draw(cx);
-
-    let label = cx.read_entity(&app, |app, _| app.t("project.new_task"));
-    let button = cx.update(|window, _| {
-        window
-            .find_all_by_label(&label)
-            .into_iter()
-            .filter(|node| {
-                node.role() == Some(accesskit::Role::Button) && node.visible()
-            })
-            .map(|node| node.bounds())
-            .min_by(|left, right| {
-                left.size
-                    .width
-                    .partial_cmp(&right.size.width)
-                    .expect("button width")
-            })
-            .expect("project new task button")
-            .center()
-    });
-    cx.simulate_mouse_move(button, None, modifiers);
-    draw(cx);
-    cx.simulate_mouse_down(button, gpui::MouseButton::Left, modifiers);
-    cx.simulate_mouse_up(button, gpui::MouseButton::Left, modifiers);
-    draw(cx);
-
-    cx.read_entity(&app, |app, cx| {
-        let panel = app.studio.read(cx);
-        let sessions = panel.agent.list_sessions();
-        assert_eq!(
-            sessions.len(),
-            0,
-            "clicking project + must defer Router creation until first send (0 empty sessions)"
-        );
-        assert!(panel.agent.active_session_id().is_none());
-        assert_eq!(
-            panel.active_project_id.as_deref(),
-            Some(project_id.as_str())
-        );
-        assert_eq!(
-            panel
-                .agent
-                .active_workspace()
-                .map(|ws| ws.project_id),
-            Some(project_id.clone())
-        );
-        assert_eq!(panel.surface, StudioSurface::Home);
-        assert_eq!(app.section, Section::Studio);
-        assert!(app.expanded_projects.contains(&project_id));
-    });
-    // Clicking project `+` a second time still creates zero empty sessions.
-    cx.simulate_mouse_down(button, gpui::MouseButton::Left, modifiers);
-    cx.simulate_mouse_up(button, gpui::MouseButton::Left, modifiers);
-    draw(cx);
-    cx.read_entity(&app, |app, cx| {
-        assert_eq!(
-            app.studio.read(cx).agent.list_sessions().len(),
-            0,
-            "repeated project + clicks must never leave empty sessions"
-        );
-    });
-    let focused = cx.update(|window, cx| {
-        let handle = app
-            .read(cx)
-            .studio
-            .read(cx)
-            .prompt
-            .read(cx)
-            .focus_handle(cx);
-        handle.is_focused(window)
-    });
-    assert!(focused, "the composer should take focus");
-    // Once a task actually starts in the project, its sidebar row aligns
-    // cleanly with the dock navigation row's left edge.
-    app.update(cx, |app, cx| {
-        app.studio.update(cx, |panel, cx| {
-            let project = panel
-                .projects
+    cx.update(|_window, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(quick_search::SearchScope::ALL.len(), 4);
+            let rows = app.quick_search_results(cx);
+            let matched = rows
                 .iter()
-                .find(|p| p.id == project_id)
-                .cloned()
-                .expect("created project exists");
-            let sid = panel
-                .agent
-                .create_router_project_session(flowy_agent::AgentWorkspace {
-                    project_id: project.id,
-                    root: project.root,
-                })
-                .expect("create project router task");
-            panel.open_session(&sid, cx);
+                .find(|row| row.title == "Invoice Audit")
+                .expect("bound session should match by workspace folder name");
+            assert_eq!(matched.section_key, "search.group_sessions");
+            assert_eq!(matched.badge.as_deref(), Some("acme-billing-repo"));
+            assert!(
+                rows.iter().all(|row| row.title != "Weekend Trip"),
+                "unrelated session should not match workspace folder query"
+            );
         });
     });
-    draw(cx);
-    let task_label = cx.read_entity(&app, |app, _| app.t("dock.new_task"));
-    let (nav_left, task_left) = cx.update(|window, _| {
-        let mut rows: Vec<_> = window
-            .find_all_by_label(&task_label)
-            .into_iter()
-            .filter(|node| {
-                node.role() == Some(accesskit::Role::Button) && node.visible()
-            })
-            .map(|node| node.bounds())
-            .collect();
-        rows.sort_by(|left, right| {
-            left.origin.y.partial_cmp(&right.origin.y).expect("row y")
-        });
-        assert!(
-            rows.len() >= 2,
-            "the dock and the project should each show the new task"
-        );
-        (rows[0].left(), rows[rows.len() - 1].left())
-    });
-    assert!(
-        (nav_left - task_left).abs() < gpui::px(1.),
-        "project task highlight should share the dock row's left edge"
-    );
-    drop(app);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[gpui::test]
-fn project_name_and_icon_toggle_expansion(cx: &mut TestAppContext) {
-    fn draw(cx: &mut VisualTestContext) {
-        for _ in 0..4 {
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            });
-        }
-        cx.run_until_parked();
-    }
-
-    fn click(cx: &mut VisualTestContext, label: &str) {
-        let bounds = cx.update(|window, _| {
-            window
-                .find_all_by_label(label)
-                .into_iter()
-                .find(|node| {
-                    node.role() == Some(accesskit::Role::Button)
-                        && node.visible()
-                })
-                .unwrap_or_else(|| panic!("missing button {label:?}"))
-                .bounds()
-        });
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
-        draw(cx);
-    }
-
-    let root = test_root();
-    let folder = root.join("workspace");
-    std::fs::create_dir_all(&folder).unwrap();
-    let (app, cx) = cx.add_window_view(|window, cx| {
-        let mut app =
-            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
-        app.screen = Screen::Main;
-        app.ota.checked = true;
-        app
-    });
-    let project_id = app.update(cx, |app, cx| {
-        app.studio.update(cx, |panel, cx| {
-            panel
-                .create_project("Client", &folder, cx)
-                .expect("project")
-                .id
-        })
-    });
-    draw(cx);
-
-    let name = "Client";
-    let expanded = |cx: &mut VisualTestContext| {
-        cx.read_entity(&app, |app, _| {
-            app.expanded_projects.contains(&project_id)
-        })
-    };
-    assert!(!expanded(cx), "a new project starts collapsed");
-
-    click(cx, name);
-    assert!(expanded(cx), "the project name expands its tasks");
-    click(cx, name);
-    assert!(!expanded(cx), "the project name collapses its tasks");
-
-    let expand = cx.read_entity(&app, |app, _| {
-        app.tf("project.expand", &[("name", name)])
-    });
-    click(cx, &expand);
-    assert!(expanded(cx), "the folder icon expands its tasks");
-    let collapse = cx.read_entity(&app, |app, _| {
-        app.tf("project.collapse", &[("name", name)])
-    });
-    click(cx, &collapse);
-    assert!(!expanded(cx), "the folder icon collapses its tasks");
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);

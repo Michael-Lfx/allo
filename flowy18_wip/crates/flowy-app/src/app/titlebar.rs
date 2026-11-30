@@ -288,7 +288,6 @@ impl FlowyApp {
         self.section = section;
         self.user_menu = false;
         self.task_menu = None;
-        self.project_menu = None;
         if section == Section::Studio {
             self.notice = None;
         }

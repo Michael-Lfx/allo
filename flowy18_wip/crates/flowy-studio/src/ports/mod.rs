@@ -2,7 +2,7 @@
 //! environment checks, path safety guards, and redacted trace projections.
 //!
 //! Boundary invariant: this module only reads through `flowy_agent::AgentHandle`
-//! public APIs and `crate::projects::Project`. It never modifies kernel crates
+//! public APIs and `crate::workspaces::RecentWorkspace`. It never modifies kernel crates
 //! or parses kernel disk files (`sessions/*.json`, `delivery/*.jsonl`,
 //! `acceptance/journal.jsonl`) directly.
 
@@ -25,8 +25,8 @@ pub use local_env::{
     probe_local_env,
 };
 pub(crate) use local_path::{
-    canonical_path_key, is_same_or_overlapping_dir, is_unsafe_local_path,
-    resolve_safe_local_dir, resolve_safe_parent_dir,
+    canonical_path_key, is_unsafe_local_path, resolve_safe_local_dir,
+    resolve_safe_parent_dir,
 };
 pub use local_path::{
     display_path, display_path_str, is_link_or_unsafe_reparse,

@@ -270,9 +270,6 @@ pub struct StudioPanel {
     last_drain_check: Option<std::time::Instant>,
     _theme_sub: gpui::Subscription,
     _overlay_sub: gpui::Subscription,
-    pub projects: Vec<crate::projects::Project>,
-    pub active_project_id: Option<String>,
-    project_store_failed: bool,
     pub recent_workspaces: Vec<crate::workspaces::RecentWorkspace>,
     pub draft_workspace: Option<PathBuf>,
     recent_workspace_store_failed: bool,
@@ -287,7 +284,6 @@ pub struct StudioPanel {
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,
     pub(crate) local_env: crate::ports::LocalEnvSnapshot,
     pub(crate) board_filter: crate::overview::BoardFilter,
-    pub(crate) board_project_filter: Option<String>,
     pub(crate) board_day_filter: Option<crate::ports::LocalDateKey>,
     pub(crate) board_format_filter: Option<crate::ports::DeliverableFormat>,
     pub(crate) board_older_expanded: bool,
@@ -347,8 +343,6 @@ pub struct StudioPanel {
     /// Background-probed local file sizes keyed by canonical path.
     pub(crate) deliverable_sizes:
         std::collections::HashMap<String, Option<u64>>,
-    /// Safe non-overlapping parent folder candidate eligible for "Save as project".
-    pub(crate) promote_project_candidate: Option<String>,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
     /// Per-session overrides flipping default expand state for step turn groups.
@@ -636,26 +630,18 @@ impl StudioPanel {
                 }
             });
         let status = agent.turn_status();
-        let project_load = crate::projects::load(&store_root);
-        let (projects, project_store_failed) = match project_load {
-            Ok(projects) => (projects, false),
-            Err(_) => (Vec::new(), true),
-        };
         let (recent_workspaces, recent_workspace_store_failed) =
             match crate::workspaces::load_or_migrate(&store_root) {
                 Ok(workspaces) => (workspaces, false),
                 Err(_) => (Vec::new(), true),
             };
-        let active_workspace = agent.active_workspace();
-        let active_project_id = active_workspace
-            .as_ref()
-            .map(|workspace| workspace.project_id.clone())
-            .filter(|id| !id.is_empty());
+        let active_bound_workspace = agent.active_bound_workspace();
         let initial_notice = if recent_workspace_store_failed {
             Some("project.storage_error")
-        } else if active_workspace.as_ref().is_some_and(|workspace| {
-            !crate::workspaces::root_available(&workspace.root)
-        }) {
+        } else if active_bound_workspace
+            .as_ref()
+            .is_some_and(|root| !crate::workspaces::root_available(root))
+        {
             Some("project.folder_unavailable")
         } else {
             None
@@ -709,9 +695,6 @@ impl StudioPanel {
             _theme_sub: theme_sub,
             _overlay_sub: overlay_sub,
             prompt,
-            projects,
-            active_project_id,
-            project_store_failed,
             recent_workspaces,
             draft_workspace: None,
             recent_workspace_store_failed,
@@ -728,7 +711,6 @@ impl StudioPanel {
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
             local_env: crate::ports::LocalEnvSnapshot::default(),
             board_filter: crate::overview::BoardFilter::All,
-            board_project_filter: None,
             board_day_filter: None,
             board_format_filter: None,
             board_older_expanded: false,
@@ -771,7 +753,6 @@ impl StudioPanel {
                 crate::deliverables::DeliverablesViewScope::Latest,
             drawer_wide: false,
             deliverable_sizes: std::collections::HashMap::new(),
-            promote_project_candidate: None,
             drawer_meta_generation: 0,
             drawer_meta_task: None,
             step_turn_toggled: std::collections::HashMap::new(),
@@ -853,10 +834,6 @@ impl StudioPanel {
         });
         if initialized {
             self.initialized = true;
-            self.active_project_id = self
-                .agent
-                .active_workspace()
-                .map(|workspace| workspace.project_id);
             // Startup always lands on Home: an existing history must not pull
             // the app back into the last thread. A session the user opened in
             // this run may restore into Chat, and an emptied conversation
@@ -1164,7 +1141,8 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let notice = notice.or_else(|| {
-            self.project_store_failed.then_some("project.storage_error")
+            self.recent_workspace_store_failed
+                .then_some("project.storage_error")
         });
         if self.notice != notice {
             self.notice = notice;
@@ -1224,7 +1202,8 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let notice = notice.or_else(|| {
-            self.project_store_failed.then_some("project.storage_error")
+            self.recent_workspace_store_failed
+                .then_some("project.storage_error")
         });
         self.notice = notice;
         cx.emit(StudioEvent::Notice(notice));

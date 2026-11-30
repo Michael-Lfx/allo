@@ -14,7 +14,6 @@ impl StudioPanel {
             self.drawer_meta_generation.wrapping_add(1);
         self.drawer_meta_task = None;
         self.deliverable_sizes.clear();
-        self.promote_project_candidate = None;
         self.refresh_trace_cache();
     }
 
@@ -497,12 +496,9 @@ impl StudioPanel {
             items.into_iter().map(|item| item.entry.path).collect();
         if paths.is_empty() {
             self.deliverable_sizes.clear();
-            self.promote_project_candidate = None;
             self.drawer_meta_task = None;
             return;
         }
-        let check_promote = self.active_project_id.is_none();
-        let store_root = self.store_root.clone();
         let job = cx.background_executor().spawn(async move {
             let mut sizes =
                 std::collections::HashMap::with_capacity(paths.len());
@@ -521,34 +517,15 @@ impl StudioPanel {
                     .map(|(_, meta)| meta.len());
                 sizes.insert(key, size);
             }
-            let promote_candidate = if check_promote {
-                paths.first().and_then(|first| {
-                    let parent_dir =
-                        crate::ports::resolve_safe_parent_dir(first)?;
-                    if parent_dir.parent().is_some()
-                        && !crate::ports::is_same_or_overlapping_dir(
-                            &parent_dir,
-                            &store_root,
-                        )
-                    {
-                        Some(first.clone())
-                    } else {
-                        None
-                    }
-                })
-            } else {
-                None
-            };
-            (sizes, promote_candidate)
+            sizes
         });
         self.drawer_meta_task = Some(cx.spawn(async move |weak, cx| {
-            let (sizes, promote_candidate) = job.await;
+            let sizes = job.await;
             let _ = weak.update(cx, |panel, cx| {
                 if panel.drawer_meta_generation != generation {
                     return;
                 }
                 panel.deliverable_sizes = sizes;
-                panel.promote_project_candidate = promote_candidate;
                 panel.drawer_meta_task = None;
                 cx.notify();
             });

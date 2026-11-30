@@ -71,7 +71,6 @@ impl StudioPanel {
         &mut self,
         root: Option<std::path::PathBuf>,
     ) {
-        self.active_project_id = None;
         if let Some(root) = root {
             self.draft_workspace = Some(root.clone());
             self.agent.set_workspace_for_new_sessions(Some(
@@ -85,30 +84,6 @@ impl StudioPanel {
             self.draft_workspace = None;
             self.agent.set_workspace_for_new_sessions(None);
             self.agent.set_origin_for_new_sessions(SessionOrigin::Home);
-        }
-    }
-
-    /// Binds (or clears) the pending draft project workspace and origin for
-    /// lazily created Router sessions (Q1).
-    pub(crate) fn apply_draft_project(
-        &mut self,
-        project: Option<&crate::projects::Project>,
-    ) {
-        if let Some(project) = project {
-            let project_id = project.id.clone();
-            self.active_project_id = Some(project_id.clone());
-            self.draft_workspace = Some(project.root.clone());
-            self.agent
-                .set_workspace_for_new_sessions(Some(AgentWorkspace {
-                    project_id: project.id.clone(),
-                    root: project.root.clone(),
-                }));
-            self.agent
-                .set_origin_for_new_sessions(SessionOrigin::Project {
-                    project_id: Some(project_id),
-                });
-        } else {
-            self.apply_draft_workspace(None);
         }
     }
 
@@ -142,23 +117,9 @@ impl StudioPanel {
 
     fn draft_workspace(&self) -> Option<AgentWorkspace> {
         if let Some(root) = self.draft_workspace.as_ref() {
-            let project_id = self.active_project_id.clone().unwrap_or_default();
-            return Some(AgentWorkspace {
-                project_id,
-                root: root.clone(),
-            });
+            return Some(AgentWorkspace::for_root(root.clone()));
         }
-        if let Some(pid) = self.active_project_id.as_deref() {
-            self.projects
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| AgentWorkspace {
-                    project_id: p.id.clone(),
-                    root: p.root.clone(),
-                })
-        } else {
-            self.agent.active_workspace()
-        }
+        self.agent.active_workspace()
     }
 
     /// Arms explicit composer revision targeting an owned child Worker from

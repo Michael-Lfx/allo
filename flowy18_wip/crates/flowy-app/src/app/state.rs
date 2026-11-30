@@ -8,7 +8,6 @@ use crate::session::Session;
 use gpui::{Entity, ScrollHandle, Task, WindowAppearance};
 use gpui_kit::base::input::{InputState, TextareaState};
 use std::cell::Cell;
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginStep {
@@ -109,16 +108,6 @@ pub struct SettingsState {
     pub(super) query: Entity<InputState>,
 }
 
-pub struct ProjectCreateState {
-    pub(super) name: Entity<InputState>,
-    pub(super) folder: Option<PathBuf>,
-    pub(super) status: Option<&'static str>,
-    pub(super) title_key: &'static str,
-    pub(super) picker_generation: u64,
-    pub(super) editing_project_id: Option<String>,
-    pub(super) deleting_project_id: Option<String>,
-}
-
 pub struct InviteState {
     pub(super) panel: invite::Panel,
     pub(super) status: Option<&'static str>,
@@ -173,8 +162,6 @@ pub(super) enum ActiveDialog {
     SkillScriptConfirm,
     RemoteSkill,
     Invite,
-    ProjectCreate,
-    ProjectDelete,
     ArtifactPreview,
     ConversationDelete,
     ConversationRename,
@@ -198,8 +185,6 @@ impl ActiveDialog {
             Self::SkillScriptConfirm => Some("skill-script-confirm"),
             Self::RemoteSkill => Some("skill-shelf"),
             Self::Invite => Some("invite"),
-            Self::ProjectCreate => Some("project-create"),
-            Self::ProjectDelete => Some("project-delete"),
             Self::ArtifactPreview => Some("artifact-preview"),
             Self::ConversationDelete => Some("conversation-delete"),
             Self::ConversationRename => Some("conversation-rename"),

@@ -1,11 +1,10 @@
 //! Zero-dependency global Quick Search modal (`Ctrl+K` / `Ctrl+Shift+F`).
 //!
 //! Searches exclusively across host-owned in-memory projections (< 1ms):
-//! 1. Sessions (titles + stripped-Markdown message snippets via `AgentHandle::search_sessions`)
+//! 1. Sessions (titles + bound workspace folder names/paths + message snippets via `AgentHandle::search_sessions`)
 //! 2. Library deliverables (display title, original filename, source session)
-//! 3. Registered project spaces (name + folder path)
-//! 4. Installed `ClawHub` skills (name, slug, description)
-//! 5. Empty-query quick jumps (recent active sessions + core destinations)
+//! 3. Installed `ClawHub` skills (name, slug, description)
+//! 4. Empty-query quick jumps (recent active sessions + core destinations)
 
 use super::{FlowyApp, Section, state::ActiveDialog};
 use flowy_ui as ui;
@@ -18,7 +17,6 @@ use gpui_kit::base::input::InputState;
 
 const MAX_SESSION_HITS: usize = 6;
 const MAX_LIBRARY_HITS: usize = 5;
-const MAX_PROJECT_HITS: usize = 4;
 const MAX_SKILL_HITS: usize = 4;
 const MAX_SCOPED_HITS: usize = 15;
 
@@ -28,25 +26,18 @@ pub(super) enum SearchScope {
     All,
     Sessions,
     Library,
-    Projects,
     Skills,
 }
 
 impl SearchScope {
-    pub(super) const ALL: [Self; 5] = [
-        Self::All,
-        Self::Sessions,
-        Self::Library,
-        Self::Projects,
-        Self::Skills,
-    ];
+    pub(super) const ALL: [Self; 4] =
+        [Self::All, Self::Sessions, Self::Library, Self::Skills];
 
     pub(super) const fn label_key(self) -> &'static str {
         match self {
             Self::All => "search.scope_all",
             Self::Sessions => "search.group_sessions",
             Self::Library => "search.group_library",
-            Self::Projects => "search.group_projects",
             Self::Skills => "search.group_skills",
         }
     }
@@ -57,8 +48,7 @@ impl SearchScope {
             Self::All => 0,
             Self::Sessions => 1,
             Self::Library => 2,
-            Self::Projects => 3,
-            Self::Skills => 4,
+            Self::Skills => 3,
         };
         let next = (idx + delta).rem_euclid(len).cast_unsigned();
         Self::ALL[next]
@@ -218,7 +208,6 @@ fn highlighted_text(
 pub(super) enum SearchTarget {
     Session(String),
     Artifact(String),
-    Project(String),
     Skill,
     NavigateBoard,
     NavigateLibrary,
@@ -389,17 +378,6 @@ impl FlowyApp {
                 self.push_section(Section::Library, cx);
                 self.open_artifact_preview(&artifact_id, cx);
             }
-            SearchTarget::Project(project_id) => {
-                self.projects_open = true;
-                self.expanded_projects.insert(project_id.clone());
-                self.push_section(Section::Studio, cx);
-                let result = self.studio.update(cx, |panel, cx| {
-                    panel.open_project(&project_id, cx)
-                });
-                if let Err(key) = result {
-                    self.studio.update(cx, |panel, cx| panel.note(key, cx));
-                }
-            }
             SearchTarget::Skill => {
                 self.push_section(Section::Skills, cx);
             }
@@ -479,17 +457,6 @@ impl FlowyApp {
                         rows.push(Self::library_hit_row(item, 10));
                     }
                 }
-                SearchScope::Projects => {
-                    let mut projects: Vec<_> = studio.projects.iter().collect();
-                    projects.sort_by(|a, b| {
-                        b.pinned
-                            .cmp(&a.pinned)
-                            .then_with(|| a.name.cmp(&b.name))
-                    });
-                    for proj in projects.into_iter().take(10) {
-                        rows.push(self.project_hit_row(proj, 10));
-                    }
-                }
                 SearchScope::Skills => {
                     for skill in self.skills.installed.iter().take(10) {
                         rows.push(Self::skill_hit_row(skill, 10));
@@ -545,29 +512,7 @@ impl FlowyApp {
             rows.extend(lib_hits);
         }
 
-        // 3. Projects
-        if matches!(scope, SearchScope::All | SearchScope::Projects) {
-            let cap = if scope == SearchScope::Projects {
-                MAX_SCOPED_HITS
-            } else {
-                MAX_PROJECT_HITS
-            };
-            let mut proj_hits: Vec<QuickSearchRow> = studio
-                .projects
-                .iter()
-                .filter_map(|proj| {
-                    let path_str = proj.root.to_string_lossy();
-                    let score =
-                        score_fields(&query, &[proj.name.as_str(), &path_str]);
-                    (score > 0).then(|| self.project_hit_row(proj, score))
-                })
-                .collect();
-            proj_hits.sort_by_key(|a| std::cmp::Reverse(a.score));
-            proj_hits.truncate(cap);
-            rows.extend(proj_hits);
-        }
-
-        // 4. Installed skills
+        // 3. Installed skills
         if matches!(scope, SearchScope::All | SearchScope::Skills) {
             let cap = if scope == SearchScope::Skills {
                 MAX_SCOPED_HITS
@@ -617,22 +562,6 @@ impl FlowyApp {
         }
     }
 
-    fn project_hit_row(
-        &self,
-        proj: &flowy_studio::Project,
-        score: u32,
-    ) -> QuickSearchRow {
-        let path_str = proj.root.to_string_lossy();
-        QuickSearchRow {
-            section_key: "search.group_projects",
-            title: proj.name.clone(),
-            subtitle: Some(flowy_studio::ports::redact_trace_text(&path_str)),
-            badge: proj.pinned.then(|| self.t("chat.pinned_badge")),
-            target: SearchTarget::Project(proj.id.clone()),
-            score,
-        }
-    }
-
     fn skill_hit_row(
         skill: &flowy_agent::InstalledSkill,
         score: u32,
@@ -665,16 +594,27 @@ impl FlowyApp {
         } else {
             flowy_studio::ports::redact_trace_text(&hit.title)
         };
+        let workspace_name = hit
+            .workspace_root
+            .as_deref()
+            .map(flowy_studio::workspaces::folder_basename);
         let subtitle = hit
             .snippet
             .as_deref()
-            .map(flowy_studio::ports::redact_trace_text);
+            .map(flowy_studio::ports::redact_trace_text)
+            .or_else(|| {
+                hit.workspace_root.as_deref().map(|root| {
+                    let compact =
+                        flowy_studio::workspaces::compact_workspace_path(root);
+                    flowy_studio::ports::redact_trace_text(&compact)
+                })
+            });
         let badge = if include_archived_badge && hit.archived {
             Some(self.t("chat.archived_badge"))
         } else if hit.pinned {
             Some(self.t("chat.pinned_badge"))
         } else {
-            None
+            workspace_name
         };
         QuickSearchRow {
             section_key,
@@ -986,7 +926,6 @@ fn search_row_icon(
     let icon = match target {
         SearchTarget::Session(_) => ui::icons::list_check(),
         SearchTarget::Artifact(_) => ui::icons::file_text(),
-        SearchTarget::Project(_) => ui::icons::folder(),
         SearchTarget::Skill => ui::icons::sparkles(),
         SearchTarget::NavigateBoard => ui::icons::layout_grid(),
         SearchTarget::NavigateLibrary => ui::icons::library(),

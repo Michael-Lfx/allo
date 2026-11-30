@@ -1,5 +1,5 @@
 use super::{ActivePopover, StudioEvent, StudioPanel, StudioSurface};
-use flowy_agent::{AgentWorkspace, CardAction, ReceiptState};
+use flowy_agent::{CardAction, ReceiptState};
 use flowy_core::DocumentSession;
 use gpui::Context;
 
@@ -84,6 +84,7 @@ impl StudioPanel {
         })?;
         if self.agent.active_session_id().is_some() {
             let _ = self.agent.clear_active();
+            self.sync_quote_session();
             self.invalidate_submission(cx);
             self.revision_target = None;
             self.clear_right_sheet();
@@ -145,7 +146,6 @@ impl StudioPanel {
         self.close_all_popovers();
         self.board_inspector.close_drawer();
         self.clear_right_sheet();
-        self.active_project_id = None;
         self.draft_workspace = None;
         self.document = DocumentSession::new(self.product);
         self.submission = None;
@@ -404,13 +404,8 @@ impl StudioPanel {
                 // strip can never show a state older than the click that
                 // brought the user here.
                 self.sync_receipts();
-                let workspace = self.agent.active_workspace();
                 let bound_root = self.agent.active_bound_workspace();
                 self.draft_workspace = None;
-                self.active_project_id = workspace
-                    .as_ref()
-                    .map(|value| value.project_id.clone())
-                    .filter(|id| !id.is_empty());
                 self.surface = if self.agent.has_messages()
                     || !self.agent.root_pending_cards(id).is_empty()
                     || !self.agent.session_attention_items(id).is_empty()
@@ -594,10 +589,7 @@ impl StudioPanel {
             self.refresh_chat(cx);
             return Err("library.source.unavailable");
         }
-        self.active_project_id = self
-            .agent
-            .active_workspace()
-            .map(|workspace| workspace.project_id);
+        self.draft_workspace = None;
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.board_inspector.close_drawer();
@@ -621,10 +613,7 @@ impl StudioPanel {
         if !self.focus_artifact(artifact_id, cx) {
             return Err("library.source.unavailable");
         }
-        self.active_project_id = self
-            .agent
-            .active_workspace()
-            .map(|workspace| workspace.project_id);
+        self.draft_workspace = None;
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.board_inspector.close_drawer();
@@ -640,162 +629,6 @@ impl StudioPanel {
     /// this to keep launch on Home while still restoring an opened session.
     pub const fn session_opened_by_user(&self) -> bool {
         self.session_opened_by_user
-    }
-
-    pub fn create_project(
-        &mut self,
-        name: &str,
-        folder: &std::path::Path,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<crate::projects::Project, &'static str> {
-        if self.project_store_failed {
-            return Err("project.storage_error");
-        }
-        let project = crate::projects::create(
-            &self.store_root,
-            &mut self.projects,
-            name,
-            folder,
-        )
-        .map_err(|error| error.notice_key())?;
-        self.open_project(&project.id, cx)?;
-        self.refresh_board_snapshot();
-        self.refresh_local_env();
-        Ok(project)
-    }
-
-    pub fn update_project(
-        &mut self,
-        id: &str,
-        name: &str,
-        folder: &std::path::Path,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), &'static str> {
-        if self.project_store_failed {
-            return Err("project.storage_error");
-        }
-        let project = crate::projects::update(
-            &self.store_root,
-            &mut self.projects,
-            id,
-            name,
-            folder,
-        )
-        .map_err(|error| error.notice_key())?;
-        if self.active_project_id.as_deref() == Some(id) {
-            self.agent
-                .set_workspace_for_new_sessions(Some(AgentWorkspace {
-                    project_id: project.id,
-                    root: project.root,
-                }));
-        }
-        self.refresh_board_snapshot();
-        self.refresh_local_env();
-        cx.notify();
-        Ok(())
-    }
-
-    pub fn remove_project(
-        &mut self,
-        id: &str,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), &'static str> {
-        if self.project_store_failed {
-            return Err("project.storage_error");
-        }
-        let was_active = self.active_project_id.as_deref() == Some(id);
-        crate::projects::remove(&self.store_root, &mut self.projects, id)
-            .map_err(|error| error.notice_key())?;
-        if self.board_project_filter.as_deref() == Some(id) {
-            self.board_project_filter = None;
-        }
-        if was_active {
-            if let Some(sid) = self.agent.active_session_id() {
-                self.draft_quotes.remove(&sid);
-            }
-            self.active_quote = None;
-            self.quote_session = None;
-            self.active_project_id = None;
-            let _ = self.agent.clear_active();
-            self.agent.set_workspace_for_new_sessions(None);
-            self.surface = StudioSurface::Home;
-            self.board_inspector.close_drawer();
-            self.clear_right_sheet();
-            self.refresh_chat(cx);
-            self.emit_notice(None, cx);
-        }
-        self.refresh_board_snapshot();
-        self.refresh_local_env();
-        cx.emit(StudioEvent::SessionsChanged);
-        cx.notify();
-        Ok(())
-    }
-
-    pub fn set_project_pinned(
-        &mut self,
-        id: &str,
-        pinned: bool,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), &'static str> {
-        if self.project_store_failed {
-            return Err("project.storage_error");
-        }
-        crate::projects::set_pinned(
-            &self.store_root,
-            &mut self.projects,
-            id,
-            pinned,
-        )
-        .map_err(|error| error.notice_key())?;
-        cx.notify();
-        Ok(())
-    }
-
-    pub fn view_project(&self, id: &str) -> Result<(), &'static str> {
-        let project = self
-            .projects
-            .iter()
-            .find(|project| project.id == id)
-            .ok_or("project.folder_unavailable")?;
-        if !crate::projects::root_available(&project.root) {
-            return Err("project.folder_unavailable");
-        }
-        let safe_dir = crate::ports::resolve_safe_local_dir(&project.root)
-            .ok_or("project.folder_unavailable")?;
-        open::that(&safe_dir).map_err(|_| "project.view_failed")
-    }
-
-    pub fn open_project(
-        &mut self,
-        id: &str,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), &'static str> {
-        let Some(project) = self
-            .projects
-            .iter()
-            .find(|project| project.id == id)
-            .cloned()
-        else {
-            return Err("project.folder_unavailable");
-        };
-        if !crate::projects::root_available(&project.root) {
-            self.emit_notice(Some("project.folder_unavailable"), cx);
-            return Err("project.folder_unavailable");
-        }
-        let clear_error = self.agent.clear_active().err();
-        self.invalidate_submission(cx);
-        self.board_inspector.close_drawer();
-        self.clear_right_sheet();
-        self.apply_draft_project(Some(&project));
-        self.surface = StudioSurface::Home;
-        self.set_prompt_text("", cx);
-        self.refresh_chat(cx);
-        self.refresh_popover_works();
-        self.refresh_local_env();
-        self.emit_notice(clear_error, cx);
-        cx.emit(StudioEvent::SessionsChanged);
-        cx.notify();
-        Ok(())
     }
 
     pub fn open_thread(&mut self, title: String, cx: &mut Context<'_, Self>) {

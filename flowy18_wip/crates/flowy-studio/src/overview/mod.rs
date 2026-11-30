@@ -58,17 +58,11 @@ pub fn is_wide_board_layout(board_width_px: f32) -> bool {
 pub fn matches_board_filters(
     group: &SessionBoardGroup,
     status_filter: BoardFilter,
-    project_filter: Option<&str>,
     format_filter: Option<DeliverableFormat>,
     day_filter: Option<LocalDateKey>,
     now_ms: u64,
     tz_offset_secs: i32,
 ) -> bool {
-    if project_filter
-        .is_some_and(|proj| group.project_id.as_deref() != Some(proj))
-    {
-        return false;
-    }
     let status_ok = match status_filter {
         BoardFilter::Archived => group.archived,
         BoardFilter::All => !group.archived,
@@ -186,38 +180,20 @@ impl StudioPanel {
         } else {
             local_tz_offset_secs()
         };
-        let project_filtered: Vec<&SessionBoardGroup> = snapshot
-            .sessions
-            .iter()
-            .filter(|group| {
-                self.board_project_filter.as_deref().is_none_or(|proj| {
-                    group.project_id.as_deref() == Some(proj)
-                })
-            })
-            .collect();
-        let scoped_kpi = if self.board_project_filter.is_some() {
-            BoardKpiSummary::from_groups_in_tz(
-                &project_filtered,
-                now_ms,
-                tz_offset_secs,
-            )
-        } else {
-            snapshot.kpi.clone()
-        };
+        let scoped_kpi = snapshot.kpi.clone();
         let today_key = snapshot.daily_7d.last().map(|b| b.date_key);
         let active_day_filter = if self.board_filter == BoardFilter::Archived {
             None
         } else {
             self.board_day_filter
         };
-        let filtered: Vec<&SessionBoardGroup> = project_filtered
+        let filtered: Vec<&SessionBoardGroup> = snapshot
+            .sessions
             .iter()
-            .copied()
             .filter(|group| {
                 matches_board_filters(
                     group,
                     self.board_filter,
-                    self.board_project_filter.as_deref(),
                     self.board_format_filter,
                     active_day_filter,
                     now_ms,
@@ -491,7 +467,6 @@ impl StudioPanel {
                         if filter == BoardFilter::All
                             && panel.board_filter == BoardFilter::All
                         {
-                            panel.board_project_filter = None;
                             panel.board_day_filter = None;
                             panel.board_format_filter = None;
                         } else if filter == BoardFilter::Archived {
@@ -619,74 +594,6 @@ impl StudioPanel {
             .flex_wrap()
             .items_center()
             .gap(self.theme.space(6.));
-
-        if !self.projects.is_empty() {
-            let mut visible_projects: Vec<&crate::projects::Project> =
-                self.projects.iter().take(4).collect();
-            if let Some(active_pid) = self.board_project_filter.as_deref()
-                && !visible_projects.iter().any(|p| p.id == active_pid)
-                && let Some(active_proj) =
-                    self.projects.iter().find(|p| p.id == active_pid)
-            {
-                visible_projects.push(active_proj);
-            }
-            for (p_idx, project) in visible_projects.into_iter().enumerate() {
-                let pid = project.id.clone();
-                let active = self.board_project_filter.as_deref()
-                    == Some(project.id.as_str());
-                let display_label = if active {
-                    format!("{} \u{00d7}", project.name)
-                } else {
-                    project.name.clone()
-                };
-                let a11y_label = self.tf(
-                    "board.filter_project_a11y",
-                    &[("name", &project.name)],
-                );
-                row = row.child(
-                    theme::interactive(
-                        ("board-proj-filter", p_idx as u64),
-                        a11y_label,
-                        &self.theme,
-                    )
-                    .max_w(px(150.))
-                    .px(self.theme.space(8.))
-                    .py(px(3.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_xs()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .bg(if active {
-                        self.theme.status_active_bg()
-                    } else {
-                        self.theme.soft()
-                    })
-                    .text_color(if active {
-                        self.theme.status_active()
-                    } else {
-                        self.theme.muted()
-                    })
-                    .child(display_label)
-                    .on_click(cx.listener(
-                        move |panel, _, _, cx| {
-                            if panel.board_project_filter.as_deref()
-                                == Some(pid.as_str())
-                            {
-                                panel.board_project_filter = None;
-                            } else {
-                                panel.board_project_filter = Some(pid.clone());
-                            }
-                            cx.notify();
-                        },
-                    )),
-                );
-            }
-            row = row.child(
-                div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(self.theme.line()),
-            );
-        }
 
         if let Some(day_key) = active_day_filter {
             let day_label = if today_key == Some(day_key) {
@@ -1019,7 +926,6 @@ impl StudioPanel {
     ) -> AnyElement {
         let has_any_filter = active_day_filter.is_some()
             || self.board_format_filter.is_some()
-            || self.board_project_filter.is_some()
             || self.board_filter != BoardFilter::All;
 
         div()
@@ -1063,7 +969,6 @@ impl StudioPanel {
                                 panel.board_filter = BoardFilter::All;
                                 panel.board_day_filter = None;
                                 panel.board_format_filter = None;
-                                panel.board_project_filter = None;
                                 cx.notify();
                             }),
                         ),
@@ -1427,11 +1332,11 @@ impl StudioPanel {
                 .flex_wrap()
                 .items_center()
                 .gap(self.theme.space(6.))
-                .when_some(group.project_name.clone(), |row, project| {
+                .when_some(group.workspace_name.clone(), |row, workspace| {
                     row.child(status_pill(
                         self.theme.soft(),
                         self.theme.muted(),
-                        project,
+                        workspace,
                         None,
                     ))
                 })
@@ -1608,8 +1513,7 @@ mod tests {
         SessionBoardGroup {
             session_id: id.into(),
             title: "Demo".into(),
-            project_id: None,
-            project_name: None,
+            workspace_name: None,
             workspace_display: String::new(),
             updated_at: 1_700_000_000_000,
             pinned: false,
@@ -1664,7 +1568,6 @@ mod tests {
             BoardFilter::Delivered,
             None,
             None,
-            None,
             now,
             0
         ));
@@ -1675,7 +1578,6 @@ mod tests {
         assert!(!matches_board_filters(
             &blocked,
             BoardFilter::Delivered,
-            None,
             None,
             None,
             now,
@@ -1690,7 +1592,6 @@ mod tests {
             BoardFilter::Delivered,
             None,
             None,
-            None,
             now,
             0
         ));
@@ -1703,7 +1604,6 @@ mod tests {
         assert!(matches_board_filters(
             &group,
             BoardFilter::All,
-            None,
             Some(DeliverableFormat::Markdown),
             None,
             now,
@@ -1712,7 +1612,6 @@ mod tests {
         assert!(!matches_board_filters(
             &group,
             BoardFilter::All,
-            None,
             Some(DeliverableFormat::Pdf),
             None,
             now,
