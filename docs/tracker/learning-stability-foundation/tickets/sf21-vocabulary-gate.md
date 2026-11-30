@@ -2,8 +2,8 @@
 id: sf21
 title: 学习域全词典词表闸 + 残余清零——禁词扫描不再只盯 19 个键
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -102,3 +102,38 @@ part_of: map.md
 - **词典闸之外（另记）**：后端中文 `detail` 里也有禁词（`SVC:514`「门」、
   `:777`「挂载」、`:1159`「留痕」、`:6166`「幂等、门口」），经
   `GrowthTaskPill.tsx:129` 的 Tooltip 悬停可见——归 sf5。
+
+## Resolution
+
+**结论速览**：全词典闸 + A 类残余清零落地（集成分支合并提交 `6e1ca5265`；
+票提交 `6bebaa5e4` 清零 + `6debc8f0b` 新闸）。红→绿：闸在真实词典上先红
+（zh 19 键、en 8 键命中）→ 清零后 7 例全过（含**红绿样**：注入禁词必被
+抓住；只扫值键名豁免；占位符先剥除——`{{rest}}` 不再误中 est；R5 结算族
+按键白名单，名单外含 settle 仍红）。学习页
+`bun test --isolate src/renderer/pages/learning` **647 pass / 0 fail**
+（合并后主仓连跑 2 遍同读数；基线 640 + 新闸 7）；typecheck、i18n 服务
+49 / 0、check:i18n 12606 键、motion 82/82、dead-css / button-layout /
+error-surface / theme 全过。
+
+- **R-a 闸**：递归扫两份 `learning.json` 全部字符串值（含嵌套段与数组）×
+  禁词表——zh：留痕 回合 挂载 补挂 兜底 锚点 自报 安排面 环境开关 铸名
+  补批 入账 罚金 对账 采样 过闸 出队 门口 账本 重挂 est；en：fallback
+  anchor mount settle/settlement mint ledger sampling px est。**只扫值、
+  键名豁免**；`{{...}}` 占位先剥除；est 用词边界；「门口」两字闸（「入门 /
+  多门」合法）。白名单有界 + 理由注释：生长（plain-language 裁决的产品
+  隐喻）、检测 / 补充节点、en settle 族 9 键（R5 结算族记允许词）。
+- **R-b 清零（重扫后实改 20 对）**：罚金→扣分；账本/ledger→学习记录；
+  自动补批→自动补充节点；重挂→重新对齐；评审留痕→评审问题；ReadHint 去
+  「回合/留痕」；铸名→引入概念（**偏离票面参考的「新概念」**——与既有
+  FieldNewConcepts 同屏撞名，顺动词模式与 Teaches/Assumes 一致）；
+  capacityOverloadedHint 去「自报」；sampling* →挑选；en `(est.)`→
+  `(approx.)`（sf22 只修了 zh 侧）；学新结算→新学节点（后端语义=新完成
+  节点数，如实）；半额入账→半额计分；quizGradeLowHint 去「对账行」；
+  quizReadyToSettle / quizReportTotalXp 去入账；净入账→净得。
+- **R-c 未做**（R5：动作名统一不做）。
+- 既有钉同步三处（票面清单漏列的实测改值即红面）：`errorSurface.test.ts`
+  （quizNotDueHint 逐字）、`lightAnnotationDictionary.test.ts`（en minutes）、
+  渲染测 7 文件的旧文案 pin。
+- zh 禁词表追加「账本」「重挂」两邻词（防清零后回归，理由已注明）。
+- 后续票注意：B 链（sf16 / sf20 / sf10）新增用户面文案须过本闸（map §5.4
+  R10 提醒仍有效）；代码注释 / 测试名中的内部词不在闸辖区（非上屏）。
