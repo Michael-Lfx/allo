@@ -90,6 +90,27 @@ pub fn enqueue_urls(urls: Vec<String>) {
     deep_link::enqueue(urls);
 }
 
+/// Parse an opt-in boolean environment flag (`1` or case-insensitive `true`).
+#[must_use]
+pub fn parse_isolated_flag(raw: Option<&str>) -> bool {
+    raw.map(str::trim)
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+/// Returns `true` when running inside an isolated automated E2E session
+/// (`FLOWY_E2E_ISOLATED=1` or `true`).
+///
+/// Isolated runs skip machine-global OS integrations (custom URL scheme
+/// registration, system tray icons, launch-at-login shortcuts, and desktop
+/// toast notifications) so concurrent tests never disturb the user's daily app.
+#[must_use]
+pub fn is_isolated_e2e() -> bool {
+    std::env::var("FLOWY_E2E_ISOLATED")
+        .ok()
+        .as_deref()
+        .is_some_and(|value| parse_isolated_flag(Some(value)))
+}
+
 pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
     tracing::debug!(
         target: "flowy.boot",
@@ -110,48 +131,58 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
             ensure_main_window(cx);
         }
     });
-    cx.spawn(async move |cx| {
-        let scheme = brand.url_scheme;
-        tracing::debug!(
+    if is_isolated_e2e() {
+        // Keep machine-global URL scheme registry entries and tray icons
+        // untouched during isolated E2E sessions.
+        tracing::info!(
             target: "flowy.boot",
-            stage = "shell::register_url_scheme",
-            scheme,
-            "register"
+            stage = "shell::install",
+            "isolated E2E mode: skipped URL scheme registration and tray icon"
         );
-        let task = cx.update(|cx| cx.register_url_scheme(scheme));
-        let _ = task.await;
-    })
-    .detach();
-    match tray::build(cx) {
-        Ok(handle) => {
-            TRAY.with(|slot| {
-                *slot.borrow_mut() = Some(handle);
-            });
+    } else {
+        cx.spawn(async move |cx| {
+            let scheme = brand.url_scheme;
             tracing::debug!(
                 target: "flowy.boot",
-                stage = "shell::tray::build",
-                "tray ready"
+                stage = "shell::register_url_scheme",
+                scheme,
+                "register"
             );
-        }
-        Err(error) => {
-            tracing::warn!(
-                target: "flowy.boot",
-                stage = "shell::tray::build",
-                %error,
-                "system tray unavailable"
-            );
-            // Windows rejects a notification icon with ACCESS_DENIED when the
-            // process runs at a lower integrity level than the shell. That is
-            // what happens when the executable is launched from a tree whose
-            // files carry a mandatory label - a sandboxed workspace, for
-            // instance. The native error says nothing about this, and it cost
-            // an afternoon to find once, so name the discriminator here.
-            tracing::warn!(
-                target: "flowy.boot",
-                stage = "shell::tray::build",
-                hint = TRAY_UNAVAILABLE_HINT,
-                "tray unavailable: see hint"
-            );
+            let task = cx.update(|cx| cx.register_url_scheme(scheme));
+            let _ = task.await;
+        })
+        .detach();
+        match tray::build(cx) {
+            Ok(handle) => {
+                TRAY.with(|slot| {
+                    *slot.borrow_mut() = Some(handle);
+                });
+                tracing::debug!(
+                    target: "flowy.boot",
+                    stage = "shell::tray::build",
+                    "tray ready"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.boot",
+                    stage = "shell::tray::build",
+                    %error,
+                    "system tray unavailable"
+                );
+                // Windows rejects a notification icon with ACCESS_DENIED when the
+                // process runs at a lower integrity level than the shell. That is
+                // what happens when the executable is launched from a tree whose
+                // files carry a mandatory label - a sandboxed workspace, for
+                // instance. The native error says nothing about this, and it cost
+                // an afternoon to find once, so name the discriminator here.
+                tracing::warn!(
+                    target: "flowy.boot",
+                    stage = "shell::tray::build",
+                    hint = TRAY_UNAVAILABLE_HINT,
+                    "tray unavailable: see hint"
+                );
+            }
         }
     }
     tracing::debug!(
@@ -176,4 +207,22 @@ pub fn ensure_main_window(cx: &mut App) {
         "open_main"
     );
     OPEN_MAIN.get().expect("flowy_shell::install")(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_isolated_flag;
+
+    #[test]
+    fn parse_isolated_flag_accepts_only_explicit_truthy_values() {
+        assert!(parse_isolated_flag(Some("1")));
+        assert!(parse_isolated_flag(Some(" 1 ")));
+        assert!(parse_isolated_flag(Some("true")));
+        assert!(parse_isolated_flag(Some(" TRUE ")));
+        assert!(!parse_isolated_flag(None));
+        assert!(!parse_isolated_flag(Some("")));
+        assert!(!parse_isolated_flag(Some("0")));
+        assert!(!parse_isolated_flag(Some("false")));
+        assert!(!parse_isolated_flag(Some("yes")));
+    }
 }

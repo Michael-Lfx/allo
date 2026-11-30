@@ -199,7 +199,14 @@ fn main() {
         );
         flowy_shell::enqueue_urls(cold_urls);
     }
-    if prefs.launch_at_login != flowy_shell::autostart_enabled() {
+    if flowy_shell::is_isolated_e2e() {
+        tracing::debug!(
+            target: "flowy.boot",
+            stage = "main::set_autostart",
+            skipped = true,
+            "isolated E2E mode"
+        );
+    } else if prefs.launch_at_login != flowy_shell::autostart_enabled() {
         let _ = flowy_shell::set_autostart(prefs.launch_at_login);
         tracing::debug!(
             target: "flowy.boot",

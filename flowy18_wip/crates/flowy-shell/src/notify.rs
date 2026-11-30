@@ -13,6 +13,10 @@ fn send_open_notification(
     body: &str,
     open_label: &str,
 ) {
+    // Isolated E2E instances must never pop OS notifications onto the desktop.
+    if crate::is_isolated_e2e() {
+        return;
+    }
     cx.show_system_notification(SystemNotification {
         tag: SharedString::from(tag.to_owned()),
         title: SharedString::from(title.to_owned()),
