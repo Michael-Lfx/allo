@@ -715,10 +715,15 @@ impl AppServerError {
             nomifun_common::AppError::Forbidden(message) if message.contains("compatibility") => ("compatibility_blocked", false),
             nomifun_common::AppError::Forbidden(message) if message.contains("policy") => ("policy_denied", false),
             nomifun_common::AppError::Forbidden(_) => ("policy_denied", false),
+            // `ConflictWithDetails` is a `Conflict` plus a structured payload:
+            // it maps exactly like the plain variant; `error_details()` below
+            // still forwards the payload to the client.
             nomifun_common::AppError::Conflict(message)
+            | nomifun_common::AppError::ConflictWithDetails(message, _)
                 if message.contains("settled execution cannot be cancelled")
                     || message.contains("cannot be cancelled") => ("run_not_resumable", false),
-            nomifun_common::AppError::Conflict(_) => ("conflict", false),
+            nomifun_common::AppError::Conflict(_)
+            | nomifun_common::AppError::ConflictWithDetails(..) => ("conflict", false),
             nomifun_common::AppError::RateLimited => ("connector_unavailable", true),
             nomifun_common::AppError::ProviderUnavailable(_) => ("runtime_unavailable", true),
             nomifun_common::AppError::BadGateway(_) | nomifun_common::AppError::Timeout(_) => ("runtime_unavailable", true),

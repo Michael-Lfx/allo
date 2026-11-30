@@ -1,5 +1,6 @@
 use super::*;
 use super::open_judge::OpenJudgeInput;
+use crate::conflict;
 
 /// 课时进度的四态形态规则（原迁移 048 的表级 CHECK，ADR-0015 移到写路径）：
 /// not_started 双空、in_progress 有起点无终点、completed 双全、skipped 无终点
@@ -120,8 +121,9 @@ impl LearningService {
             .await
             .map_err(internal)?;
             if current_status.as_deref() == Some("completed") || settled.is_some() {
-                return Err(AppError::Conflict(
-                    "这个课时已经学完，不需要跳过".into(),
+                return Err(conflict::conflict(
+                    "这个课时已经学完，不需要跳过",
+                    conflict::LESSON_ALREADY_SETTLED,
                 ));
             }
         }
@@ -377,7 +379,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("AI answer grading is not configured".into())
+                conflict::conflict(
+                    "AI answer grading is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         let system = if input.kind == ActivityKind::OpenQuestion {
             OPEN_QUESTION_GRADING_SYSTEM

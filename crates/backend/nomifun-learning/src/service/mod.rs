@@ -536,7 +536,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning knowledge service lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed learning is not configured".into())
+                crate::conflict::conflict(
+                    "knowledge-backed learning is not configured",
+                    crate::conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })
     }
 

@@ -142,9 +142,11 @@ pub trait LearningCompleter: Send + Sync {
         temperature: Option<f32>,
     ) -> Result<String, AppError> {
         let _ = (model_override, system, user, max_tokens, temperature);
-        Err(AppError::Conflict(
-            "learning structured output unavailable: this completer does not support json mode"
-                .into(),
+        // sf5：报文不变（`thinking_channel_unavailable` 按报文识别），另带
+        // 原因码——直连出口把它当 409 时前端按码说「未配置可用模型」。
+        Err(crate::conflict::conflict(
+            "learning structured output unavailable: this completer does not support json mode",
+            crate::conflict::CAPABILITY_NOT_CONFIGURED,
         ))
     }
 

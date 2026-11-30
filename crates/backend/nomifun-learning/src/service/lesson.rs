@@ -1,4 +1,5 @@
 use super::*;
+use crate::conflict;
 
 /// 结构快照里的程度声明回执（内容生成的项目级 grounding；learning_scope 列
 /// 随结构改造退役——快照标量是新的单源）。无快照或标量为空返回空串。
@@ -286,7 +287,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed course generation is not configured".into())
+                conflict::conflict(
+                    "knowledge-backed course generation is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         let code = crate::generation::repair_figure(completer.as_ref(), None, language, &request.code, &error)
             .await
@@ -565,8 +569,9 @@ impl LearningService {
             return Err(AppError::NotFound(format!("course {course_id}")));
         }
         if row.try_get::<i64, _>("enabled").map_err(internal)? == 0 {
-            return Err(AppError::Conflict(
-                "课程已归档，恢复后可继续学习".into(),
+            return Err(conflict::conflict(
+                "课程已归档，恢复后可继续学习",
+                conflict::COURSE_ARCHIVED,
             ));
         }
 
@@ -1065,8 +1070,9 @@ impl LearningService {
                     })?
                     .clone()
                     .ok_or_else(|| {
-                        AppError::Conflict(
-                            "knowledge-backed course generation is not configured".into(),
+                        conflict::conflict(
+                            "knowledge-backed course generation is not configured",
+                            conflict::CAPABILITY_NOT_CONFIGURED,
                         )
                     })?;
                 // 相位耗时读数（e1）：兜底管线经计数 completer 上报（调用数
@@ -1240,8 +1246,9 @@ impl LearningService {
             "module": context.module_title,
         }));
         let engine = self.lesson_engine().ok_or_else(|| {
-            AppError::Conflict(
-                "learning-graph lesson content generation requires the agent engine".into(),
+            conflict::conflict(
+                "learning-graph lesson content generation requires the agent engine",
+                conflict::CAPABILITY_NOT_CONFIGURED,
             )
         })?;
         let model_override = request.provider_id.as_ref().zip(request.model.as_deref());
@@ -1831,7 +1838,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed course generation is not configured".into())
+                conflict::conflict(
+                    "knowledge-backed course generation is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
 
         let grounding_refs = grounding
@@ -2253,8 +2263,9 @@ impl LearningService {
         .await
         .map_err(internal)?;
         if updated.rows_affected() == 0 {
-            return Err(AppError::Conflict(
-                "课程已删除/归档，课时不再落库".into(),
+            return Err(conflict::conflict(
+                "课程已删除/归档，课时不再落库",
+                conflict::COURSE_ARCHIVED,
             ));
         }
 
@@ -2631,7 +2642,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed course generation is not configured".into())
+                conflict::conflict(
+                    "knowledge-backed course generation is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         let model_override = request.provider_id.as_ref().zip(request.model.as_deref());
         let activity = generate_lesson_activity(

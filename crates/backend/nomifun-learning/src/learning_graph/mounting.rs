@@ -514,9 +514,7 @@ pub(crate) async fn run_mount_round(
     let mut prev_fingerprint: Option<String> = None;
     for attempt in 1..=structure_gen_max_attempts() {
         if cancel.is_some_and(|token| token.is_cancelled()) {
-            return Err(AppError::Conflict(
-                crate::service::CANCELLED_MESSAGE.to_owned(),
-            ));
+            return Err(crate::conflict::cancelled());
         }
         let prompt = super::structure_prompts::assemble(
             &super::structure_prompts::STRUCTURE_MOUNT,

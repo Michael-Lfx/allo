@@ -438,9 +438,7 @@ impl LearningService {
                             "outcome": "cancelled",
                         }),
                     );
-                    return Err(AppError::Conflict(
-                        crate::service::CANCELLED_MESSAGE.to_owned(),
-                    ));
+                    return Err(crate::conflict::cancelled());
                 }
                 let mut envelope = crate::learning_graph::structure_gen::snapshot_envelope(
                     &artifacts.structure,
@@ -472,8 +470,9 @@ impl LearningService {
                 .await
                 .map_err(internal)?;
                 if updated.rows_affected() == 0 {
-                    return Err(AppError::Conflict(
-                        "课程已删除/归档，结构不再写回".into(),
+                    return Err(crate::conflict::conflict(
+                        "课程已删除/归档，结构不再写回",
+                        crate::conflict::COURSE_ARCHIVED,
                     ));
                 }
                 let blocks = artifacts
@@ -692,7 +691,10 @@ impl LearningService {
         .map_err(internal)?
         .filter(|raw: &String| !raw.trim().is_empty())
         .ok_or_else(|| {
-            AppError::Conflict("课程还没有知识结构快照——先生成结构再挂载".into())
+            crate::conflict::conflict(
+                "课程还没有知识结构快照——先生成结构再挂载",
+                crate::conflict::COURSE_NO_STRUCTURE,
+            )
         })?;
         let envelope: serde_json::Value = serde_json::from_str(&structure_raw).map_err(internal)?;
         let structure = envelope
@@ -881,9 +883,7 @@ impl LearningService {
                 "structure_mount_cancelled",
                 serde_json::json!({ "phase": crate::events::phase::CANCELLED }),
             );
-            return Err(AppError::Conflict(
-                crate::service::CANCELLED_MESSAGE.to_owned(),
-            ));
+            return Err(crate::conflict::cancelled());
         }
 
         // 单行原子覆盖（merge upsert）。
@@ -902,8 +902,9 @@ impl LearningService {
                 return Err(AppError::NotFound(format!("course {course_id}")));
             }
             CourseLiveness::Archived => {
-                return Err(AppError::Conflict(
-                    "课程已归档，挂载不再写回".into(),
+                return Err(crate::conflict::conflict(
+                    "课程已归档，挂载不再写回",
+                    crate::conflict::COURSE_ARCHIVED,
                 ));
             }
         }
@@ -1045,7 +1046,10 @@ impl LearningService {
         .map_err(internal)?
         .filter(|raw: &String| !raw.trim().is_empty())
         .ok_or_else(|| {
-            AppError::Conflict("课程还没有知识结构快照——先生成结构再修补".into())
+            crate::conflict::conflict(
+                "课程还没有知识结构快照——先生成结构再修补",
+                crate::conflict::COURSE_NO_STRUCTURE,
+            )
         })?;
         let envelope: serde_json::Value = serde_json::from_str(&structure_raw).map_err(internal)?;
         let structure = envelope
@@ -1250,9 +1254,7 @@ impl LearningService {
                 "structure_repair_cancelled",
                 serde_json::json!({ "phase": crate::events::phase::CANCELLED }),
             );
-            return Err(AppError::Conflict(
-                crate::service::CANCELLED_MESSAGE.to_owned(),
-            ));
+            return Err(crate::conflict::cancelled());
         }
 
         let noop = ops.is_empty();
@@ -1355,8 +1357,9 @@ impl LearningService {
             .await
             .map_err(internal)?;
             if updated.rows_affected() == 0 {
-                return Err(AppError::Conflict(
-                    "课程已删除/归档，结构不再写回".into(),
+                return Err(crate::conflict::conflict(
+                    "课程已删除/归档，结构不再写回",
+                    crate::conflict::COURSE_ARCHIVED,
                 ));
             }
             // m2（R-b / D1）：结构已改 = 既有挂载整体失效 → 登记一次全量重挂。
@@ -1888,7 +1891,9 @@ impl LearningService {
                 {
                     Ok(summary) => outcome.repair = Some(summary.status),
                     Err(error) => {
-                        outcome.skipped_busy = matches!(error, AppError::Conflict(_));
+                        // 两种冲突变体同答（sf5）：带原因码的 409（已归档 / 已取消 /
+                        // 结构缺失）照旧记 skipped_busy——与裸 Conflict 逐字等价。
+                        outcome.skipped_busy = error.is_conflict();
                         outcome.error = Some(error.to_string());
                         report.courses.push(outcome);
                         continue;
@@ -1957,8 +1962,9 @@ impl LearningService {
             return Err(AppError::NotFound(format!("course {course_id}")));
         }
         if enabled == 0 {
-            return Err(AppError::Conflict(
-                "课程已归档，恢复后可继续学习".into(),
+            return Err(crate::conflict::conflict(
+                "课程已归档，恢复后可继续学习",
+                crate::conflict::COURSE_ARCHIVED,
             ));
         }
         if kind != CourseKind::LearningGraph.as_str() {
@@ -2350,9 +2356,7 @@ impl LearningService {
         // 重试机制（二轮 t1）：同指纹早停（连败两次即停）+「未点名被改」
         // 机械守卫（豁免早停、原地重试恰一次不占预算）+ 重裁出口容量定向
         // 打回；每轮起草/重裁/评审前后有取消检查点（loop 头 + select! 竞速）。
-        let cancel_err = || {
-            AppError::Conflict(crate::service::CANCELLED_MESSAGE.to_owned())
-        };
+        let cancel_err = || crate::conflict::cancelled();
         let mut previous: Option<crate::learning_graph::ProposedBatch> = None;
         let mut feedback = String::new();
         let mut last = String::from("(未执行)");
@@ -4056,8 +4060,9 @@ impl LearningService {
                 return Err(AppError::NotFound(format!("course {course_id}")));
             }
             CourseLiveness::Archived => {
-                return Err(AppError::Conflict(
-                    "课程已归档，本批不再落库".into(),
+                return Err(crate::conflict::conflict(
+                    "课程已归档，本批不再落库",
+                    crate::conflict::COURSE_ARCHIVED,
                 ));
             }
         }
@@ -5668,7 +5673,12 @@ impl LearningService {
             .read()
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
-            .ok_or_else(|| AppError::Conflict("learning graph growth is not configured".into()))
+            .ok_or_else(|| {
+                crate::conflict::conflict(
+                    "learning graph growth is not configured",
+                    crate::conflict::CAPABILITY_NOT_CONFIGURED,
+                )
+            })
     }
 
     /// 登记表全名集合（canonical ∪ 别名，小写、未退役）。
