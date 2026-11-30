@@ -9,7 +9,9 @@ use flowy_automation::{
     AutomationService, AutomationStore, ServiceError, Worker, WorkerConfig,
     now_ms,
 };
-use flowy_studio::{AutomationPage, AutomationUiAction, AutomationView};
+use flowy_studio::{
+    AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
+};
 use gpui::{Context, Task};
 
 use super::{FlowyApp, Section};
@@ -87,7 +89,77 @@ impl FlowyApp {
         }
     }
 
+    /// The open conversation's scheduled tasks, for the chat top bar.
+    fn conversation_automations(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Vec<ConversationAutomation> {
+        let Some(service) = &self.automations.service else {
+            return Vec::new();
+        };
+        let Some(conversation) = self.studio.read(cx).agent.active_session_id()
+        else {
+            return Vec::new();
+        };
+        service
+            .list_for(&conversation)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|automation| {
+                let last_run = service
+                    .history(automation.id, 1)
+                    .ok()
+                    .and_then(|runs| runs.into_iter().next());
+                ConversationAutomation {
+                    automation,
+                    last_run,
+                }
+            })
+            .collect()
+    }
+
+    /// How many scheduled tasks a conversation owns, for the delete
+    /// confirmation.
+    pub(super) fn conversation_automation_count(
+        &self,
+        conversation: &str,
+    ) -> usize {
+        self.automations.service.as_ref().map_or(0, |service| {
+            service
+                .list_for(conversation)
+                .map_or(0, |items| items.len())
+        })
+    }
+
+    /// An archived conversation's automations stop running; unarchiving
+    /// restores only the ones the archive paused.
+    pub(super) fn set_conversation_automations_archived(
+        &self,
+        conversation: &str,
+        archived: bool,
+    ) {
+        let Some(service) = &self.automations.service else {
+            return;
+        };
+        let result = if archived {
+            service.archive_conversation(conversation)
+        } else {
+            service.unarchive_conversation(conversation)
+        };
+        if let Err(error) = result {
+            tracing::warn!(
+                %error,
+                archived,
+                "could not update conversation automations for archive"
+            );
+        }
+    }
+
     pub(super) fn refresh_automation(&mut self, cx: &mut Context<'_, Self>) {
+        let items = self.conversation_automations(cx);
+        self.studio.update(cx, |panel, cx| {
+            panel.set_conversation_automations(items, cx);
+        });
         if self.section != Section::Automation {
             return;
         }
@@ -169,11 +241,14 @@ impl FlowyApp {
             } else {
                 "auto.invalid"
             }),
+            A::RunNow(id) => service.run_now(*id).map(|_| "auto.saved"),
+            A::Confirm(id) => service.confirm(*id).map(|_| "auto.saved"),
             A::Navigate(_) | A::OpenConversation(_) => return,
         };
         let saved = matches!(action, A::Save(..)) && result.is_ok();
         self.automations.feedback = Some(match result {
             Ok(key) => key,
+            Err(ServiceError::NotVerified) => "auto.not_verified",
             Err(ServiceError::Invalid(_) | ServiceError::Schedule(_)) => {
                 "auto.invalid"
             }

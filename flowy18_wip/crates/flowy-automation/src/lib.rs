@@ -10,11 +10,11 @@ pub mod store;
 pub mod worker;
 
 pub use executor::{
-    CancelToken, RunExecutor, RunFuture, RunOutcome, RunReport,
+    CancelToken, DeliverFuture, RunExecutor, RunFuture, RunOutcome, RunReport,
 };
 pub use model::{
-    Access, Action, Automation, AutomationId, AutomationInput, Run, RunId,
-    RunStatus, now_ms,
+    Access, Action, Automation, AutomationId, AutomationInput, Grant,
+    PausedReason, Run, RunId, RunStatus, now_ms,
 };
 pub use service::{AutomationService, ServiceError};
 pub use store::{AutomationStore, StoreError};

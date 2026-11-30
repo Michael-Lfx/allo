@@ -74,6 +74,12 @@ pub enum ChatLine {
         title: String,
         text: String,
     },
+    /// Result of an automation run written back to the conversation. Its own
+    /// row kind so the turn-folding in the studio never swallows it as an
+    /// intermediate `Assistant` message of the previous turn.
+    AutomationResult {
+        text: String,
+    },
     /// Verification conclusion card (§8.3): renders per-issue localized codes,
     /// short SHA-256 fingerprint, optional non-blocking L3 semantic hint, and
     /// explicit override confirmation state.

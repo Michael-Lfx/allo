@@ -37,7 +37,8 @@ pub(super) fn extract_session_preview(lines: &[ChatLine]) -> Option<String> {
             saw_later_process = true;
             None
         }
-        ChatLine::Assistant { text } => {
+        ChatLine::Assistant { text }
+        | ChatLine::AutomationResult { text } => {
             let trimmed = text.trim();
             (!trimmed.is_empty() && !saw_later_process).then_some(trimmed)
         }

@@ -273,7 +273,7 @@ fn post_announcement_fallback(
     });
 }
 
-fn last_assistant_text(lines: &[ChatLine]) -> Option<String> {
+pub(super) fn last_assistant_text(lines: &[ChatLine]) -> Option<String> {
     lines.iter().rev().find_map(|line| match line {
         ChatLine::Assistant { text } if !text.trim().is_empty() => {
             Some(text.clone())

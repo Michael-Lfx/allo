@@ -585,7 +585,8 @@ impl ChatFeed {
                     ))
                     .into_any_element()
             }
-            ChatLine::Assistant { text } => {
+            ChatLine::Assistant { text }
+            | ChatLine::AutomationResult { text } => {
                 let row_id = self.row_ids[index];
                 let is_streaming = self.projection.streaming == Some(index);
                 let is_ack = self.projection.ack_rows.contains(&index);

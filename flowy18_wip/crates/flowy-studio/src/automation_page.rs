@@ -30,6 +30,19 @@ pub enum AutomationUiAction {
     Cancel(RunId),
     /// Opens the conversation that owns the automation and its results.
     OpenConversation(String),
+    /// Starts a test run now without changing the schedule.
+    RunNow(AutomationId),
+    /// The user has reviewed the prompt and access and allows the task to run.
+    Confirm(AutomationId),
+}
+
+/// One automation as the conversation's task list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationAutomation {
+    pub automation: Automation,
+    /// Most recent run. A `Running` status means the task is running now,
+    /// and its result is only written to the conversation once it ends.
+    pub last_run: Option<Run>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -191,46 +204,105 @@ impl StudioPanel {
         page: &AutomationPage,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        // Grouped by the conversation that owns them, in first-seen order.
+        let sessions = self.agent.list_sessions();
+        let mut groups: Vec<(String, Vec<&Automation>)> = Vec::new();
+        for item in &page.automations {
+            match groups
+                .iter_mut()
+                .find(|(conversation, _)| *conversation == item.conversation_id)
+            {
+                Some((_, items)) => items.push(item),
+                None => groups.push((item.conversation_id.clone(), vec![item])),
+            }
+        }
         div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
             .when(
                 page.automations.is_empty() && page.error.is_none(),
                 |body| body.child(self.t("auto.definitions_empty")),
             )
-            .children(page.automations.iter().map(|item| {
+            .children(groups.into_iter().map(|(conversation, items)| {
+                let title = sessions
+                    .iter()
+                    .find(|session| session.id == conversation)
+                    .map(|session| {
+                        crate::ports::redact_trace_text(&session.title)
+                    })
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| self.t("dock.new_task"));
                 div()
-                    .border_b_1()
-                    .border_color(self.theme.line())
                     .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .items_center()
-                    .py(px(10.))
+                    .flex_col()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(item.title.clone())
-                            .child(div().text_color(self.theme.muted()).child(
-                                format!(
-                                    "{} · {}",
-                                    self.t(state_key(item)),
-                                    self.trigger_text(&item.trigger)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .pb(px(4.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(self.automation_button(
+                                gpui::SharedString::from(format!(
+                                    "auto-group-open-{conversation}"
+                                )),
+                                "auto.open_conversation",
+                                AutomationUiAction::OpenConversation(
+                                    conversation,
                                 ),
+                                false,
+                                ControlVariant::Secondary,
+                                cx,
                             )),
                     )
-                    .child(self.automation_button(
-                        gpui::SharedString::from(format!(
-                            "auto-definition-{}",
-                            item.id
-                        )),
-                        "auto.details",
-                        AutomationUiAction::Navigate(AutomationView::Detail(
-                            item.id,
-                        )),
-                        false,
-                        ControlVariant::Secondary,
-                        cx,
-                    ))
+                    .children(items.into_iter().map(|item| {
+                        div()
+                            .border_b_1()
+                            .border_color(self.theme.line())
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .items_center()
+                            .py(px(10.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(item.title.clone())
+                                    .child(
+                                        div()
+                                            .text_color(self.theme.muted())
+                                            .child(format!(
+                                                "{} · {}",
+                                                self.t(state_key(item)),
+                                                self.trigger_text(
+                                                    &item.trigger
+                                                )
+                                            )),
+                                    ),
+                            )
+                            .child(self.automation_button(
+                                gpui::SharedString::from(format!(
+                                    "auto-definition-{}",
+                                    item.id
+                                )),
+                                "auto.details",
+                                AutomationUiAction::Navigate(
+                                    AutomationView::Detail(item.id),
+                                ),
+                                false,
+                                ControlVariant::Secondary,
+                                cx,
+                            ))
+                    }))
             }))
             .into_any_element()
     }
@@ -666,6 +738,241 @@ impl StudioPanel {
     }
 }
 
+impl StudioPanel {
+    /// The host pushes the open conversation's scheduled tasks here. The
+    /// list popover closes itself once the conversation has none left.
+    pub fn set_conversation_automations(
+        &mut self,
+        items: Vec<ConversationAutomation>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if items == self.conversation_automations {
+            return;
+        }
+        self.conversation_automations = items;
+        if self.conversation_automations.is_empty()
+            && self.popover == crate::panel::ActivePopover::Automations
+        {
+            self.close_all_popovers();
+        }
+        cx.notify();
+    }
+
+    /// The `⏰ N` entry in the chat top bar. Hidden when the open
+    /// conversation has no scheduled tasks.
+    pub(crate) fn conversation_automations_trigger(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<impl IntoElement> {
+        let count = self.conversation_automations.len();
+        if count == 0 {
+            return None;
+        }
+        let open = self.popover == crate::panel::ActivePopover::Automations;
+        Some(ui::anchor_trigger(
+            ui::interactive(
+                "conversation-automations-trigger",
+                self.t("auto.conv_title"),
+                &self.theme,
+            )
+            .h(self.theme.control_height(ui::ControlSize::Small))
+            .px(self.theme.space(8.))
+            .rounded_lg()
+            .border_1()
+            .border_color(if open {
+                self.theme.border_strong()
+            } else {
+                self.theme.canvas()
+            })
+            .bg(if open {
+                self.theme.soft()
+            } else {
+                self.theme.canvas()
+            })
+            .flex()
+            .items_center()
+            .text_sm()
+            .text_color(if open {
+                self.theme.ink()
+            } else {
+                self.theme.muted()
+            })
+            .cursor_pointer()
+            .hover(|style| {
+                style.bg(self.theme.soft()).text_color(self.theme.ink())
+            })
+            .on_click(cx.listener(|panel, _, _, cx| {
+                panel.toggle_popover(crate::panel::ActivePopover::Automations);
+                cx.notify();
+            }))
+            .child(format!("\u{23f0} {count}")),
+            "conversation-automations-trigger",
+            &self.ui,
+        ))
+    }
+
+    /// The open conversation's scheduled tasks. A run in progress shows only
+    /// here; its result reaches the conversation once it has ended.
+    pub(crate) fn conversation_automations_popover(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let rows = self.conversation_automations.iter().map(|item| {
+            let automation = &item.automation;
+            let id = automation.id;
+            let running = item
+                .last_run
+                .as_ref()
+                .is_some_and(|run| run.status == RunStatus::Running);
+            let status = item
+                .last_run
+                .as_ref()
+                .map(|run| self.t(status_key(run.status)));
+            let unconfirmed = automation.paused_reason
+                == Some(flowy_automation::PausedReason::Unconfirmed);
+            let (toggle_label, toggle_action) = if unconfirmed {
+                ("auto.confirm", AutomationUiAction::Confirm(id))
+            } else if automation.enabled {
+                ("auto.pause", AutomationUiAction::Pause(id))
+            } else {
+                ("auto.resume", AutomationUiAction::Resume(id))
+            };
+            div()
+                .py(px(10.))
+                .border_b_1()
+                .border_color(self.theme.line())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(automation.title.clone()),
+                        )
+                        .when_some(status, |row, text| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if running {
+                                        self.theme.ink()
+                                    } else {
+                                        self.theme.muted()
+                                    })
+                                    .child(text),
+                            )
+                        }),
+                )
+                .child(div().text_xs().text_color(self.theme.muted()).child(
+                    format!(
+                        "{} \u{00b7} {}",
+                        self.t(state_key(automation)),
+                        self.trigger_text(&automation.trigger)
+                    ),
+                ))
+                .when_some(automation.next_run_at_ms, |col, time| {
+                    col.child(
+                        div().text_xs().text_color(self.theme.muted()).child(
+                            self.i18n.tf(
+                                "auto.next_run",
+                                &[("time", &automation_time(time))],
+                            ),
+                        ),
+                    )
+                })
+                .when(unconfirmed, |col| {
+                    col.child(
+                        div()
+                            .text_xs()
+                            .text_color(self.theme.ink())
+                            .child(self.t("auto.needs_confirm")),
+                    )
+                    .child(
+                        div()
+                            .p(px(8.))
+                            .rounded_lg()
+                            .bg(self.theme.soft())
+                            .text_xs()
+                            .whitespace_normal()
+                            .child(action_text(&automation.action).to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(self.theme.muted())
+                            .child(self.t(access_key(automation.access))),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(self.automation_button(
+                            gpui::SharedString::from(format!(
+                                "conversation-automation-toggle-{id}"
+                            )),
+                            toggle_label,
+                            toggle_action,
+                            false,
+                            ControlVariant::Secondary,
+                            cx,
+                        ))
+                        .child(self.automation_button(
+                            gpui::SharedString::from(format!(
+                                "conversation-automation-run-{id}"
+                            )),
+                            "auto.run_now",
+                            AutomationUiAction::RunNow(id),
+                            running,
+                            ControlVariant::Secondary,
+                            cx,
+                        )),
+                )
+        });
+        div()
+            .id("conversation-automations-popover")
+            .occlude()
+            .w(px(360.))
+            .p(self.theme.space(16.))
+            .rounded_xl()
+            .bg(self.theme.card())
+            .border_1()
+            .border_color(self.theme.line())
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .pb(px(4.))
+                    .child(self.t("auto.conv_title")),
+            )
+            .child(
+                ui::scroll_area(
+                    "conversation-automations-scroll",
+                    &self.theme,
+                )
+                .a11y_label(self.t("a11y.scroll_automation_manager"))
+                .debug_selector(|| {
+                    "conversation-automations-scroll".to_owned()
+                })
+                .w_full()
+                .max_h_viewport(px(420.))
+                .scrollbar_inset(px(6.))
+                .viewport_style(|s| s.flex().flex_col())
+                .children(rows),
+            )
+    }
+}
+
 fn action_text(action: &Action) -> &str {
     match action {
         Action::AgentTask { prompt } => prompt,
@@ -694,8 +1001,9 @@ const fn status_key(status: RunStatus) -> &'static str {
         RunStatus::Succeeded => "auto.succeeded",
         RunStatus::Failed => "auto.failed",
         RunStatus::Interrupted => "auto.interrupted",
-
         RunStatus::Cancelled => "auto.cancelled",
+        RunStatus::Skipped => "auto.skipped",
+        RunStatus::Missed => "auto.missed",
     }
 }
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::model::Action;
 use crate::schedule::TriggerSpec;
 
 fn automation(
@@ -19,6 +18,8 @@ fn automation(
         },
         access: Access::Write,
         enabled: true,
+        paused_reason: None,
+        grant: None,
         next_run_at_ms: None,
         created_at_ms,
         updated_at_ms: created_at_ms,
@@ -112,11 +113,128 @@ fn unfinished_runs_become_interrupted_on_startup() {
     let done = finished(&owner, 4);
     store.save_run(&done).unwrap();
 
-    assert_eq!(store.mark_running_interrupted(9).unwrap(), 1);
+    let interrupted_now = store.mark_running_interrupted(9).unwrap();
+    assert_eq!(interrupted_now.len(), 1);
+    assert_eq!(interrupted_now[0].id, running.id);
     let interrupted = store.run(running.id).unwrap().unwrap();
     assert_eq!(interrupted.status, RunStatus::Interrupted);
     assert_eq!(interrupted.finished_at_ms, Some(9));
     assert_eq!(store.run(done.id).unwrap(), Some(done));
+}
+
+const SCHEMA_V2: &str = "
+CREATE TABLE automations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    automation_id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    action TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    access TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    next_run_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL UNIQUE,
+    automation_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    work_id TEXT,
+    created_at_ms INTEGER NOT NULL,
+    started_at_ms INTEGER,
+    finished_at_ms INTEGER,
+    error TEXT
+);
+PRAGMA user_version = 2;
+";
+
+#[test]
+fn a_version_2_database_is_migrated_in_place_without_losing_automations() {
+    let path = temp_db();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let enabled = AutomationId::generate();
+    let disabled = AutomationId::generate();
+    let run = RunId::generate();
+    {
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(SCHEMA_V2).unwrap();
+        let action = serde_json::to_string(&Action::AgentTask {
+            prompt: "summarise".to_owned(),
+        })
+        .unwrap();
+        let trigger = serde_json::to_string(&TriggerSpec::Once {
+            scheduled_at_ms: 1_000,
+        })
+        .unwrap();
+        for (id, on) in [(enabled, 1), (disabled, 0)] {
+            old.execute(
+                "INSERT INTO automations (automation_id, conversation_id, \
+                 title, action, trigger, access, enabled, next_run_at_ms, \
+                 created_at_ms, updated_at_ms) \
+                 VALUES (?1, 'r-1', 'old', ?2, ?3, 'write', ?4, NULL, 1, 1)",
+                params![id.to_string(), action, trigger, on],
+            )
+            .unwrap();
+        }
+        old.execute(
+            "INSERT INTO runs (run_id, automation_id, status, created_at_ms, \
+             finished_at_ms) VALUES (?1, ?2, 'succeeded', 5, 6)",
+            params![run.to_string(), enabled.to_string()],
+        )
+        .unwrap();
+    }
+
+    let store = AutomationStore::open(&path).unwrap();
+    assert_eq!(user_version(&store.lock()).unwrap(), SCHEMA_VERSION);
+    let backups = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".bak-"))
+        .count();
+    assert_eq!(backups, 0);
+
+    let on = store.get(enabled).unwrap().unwrap();
+    assert!(on.enabled);
+    assert_eq!(on.paused_reason, None);
+    let grant = on.grant.unwrap();
+    assert_eq!(grant.access, Access::Write);
+    assert!(grant.covers(&on.action, on.access));
+
+    let off = store.get(disabled).unwrap().unwrap();
+    assert!(!off.enabled);
+    assert_eq!(off.paused_reason, Some(PausedReason::User));
+    assert!(off.grant.is_some());
+
+    let old_run = store.run(run).unwrap().unwrap();
+    assert_eq!(old_run.status, RunStatus::Succeeded);
+    assert_eq!(old_run.output, None);
+    assert_eq!(old_run.delivered_at_ms, Some(6));
+}
+
+#[test]
+fn new_fields_round_trip_and_delivery_is_recorded_once() {
+    let store = AutomationStore::open_in_memory().unwrap();
+    let mut owner = automation("owner", "r-1", 1);
+    owner.enabled = false;
+    owner.paused_reason = Some(PausedReason::Archived);
+    owner.grant = Some(Grant::confirm(&owner.action, owner.access, 3));
+    store.save(&owner).unwrap();
+    assert_eq!(store.get(owner.id).unwrap(), Some(owner.clone()));
+
+    let run = Run {
+        output: Some("all good".to_owned()),
+        ..finished(&owner, 4)
+    };
+    store.save_run(&run).unwrap();
+    assert_eq!(store.run(run.id).unwrap(), Some(run.clone()));
+
+    assert!(store.mark_delivered(run.id, 8).unwrap());
+    assert!(!store.mark_delivered(run.id, 9).unwrap());
+    // Saving the run again does not clear the delivery time.
+    store.save_run(&run).unwrap();
+    assert_eq!(store.run(run.id).unwrap().unwrap().delivered_at_ms, Some(8));
 }
 
 #[test]

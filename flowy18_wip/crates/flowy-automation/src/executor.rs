@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use crate::model::{Automation, RunId};
+use crate::model::{Automation, Run, RunId};
 
 pub type RunFuture<'a> = Pin<Box<dyn Future<Output = RunReport> + Send + 'a>>;
+
+/// Resolves to whether the result was written back to the conversation.
+pub type DeliverFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunOutcome {
@@ -19,17 +22,30 @@ pub enum RunOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunReport {
-    /// Worker dispatched in the owning conversation, if one was created.
+    /// Worker that executed the run, if one was created.
     pub work_id: Option<String>,
     pub outcome: RunOutcome,
+    /// What the run produced. Kept on the run record and written back to the
+    /// conversation after the run ends.
+    pub output: Option<String>,
 }
 
-/// Runs one automation inside its owning conversation.
+impl RunReport {
+    pub const fn new(work_id: Option<String>, outcome: RunOutcome) -> Self {
+        Self {
+            work_id,
+            outcome,
+            output: None,
+        }
+    }
+}
+
+/// Runs one automation.
 ///
-/// An `AgentTask` dispatches a Worker under that conversation's Router, a
-/// `Reminder` posts to it. The conversation announces the result itself, so
-/// the worker never builds notifications. The executor watches `cancel` and
-/// stops the Worker when it fires.
+/// An `AgentTask` is one independent agent run that sees only the task's own
+/// prompt, never the owning conversation's history. A `Reminder` posts to the
+/// conversation directly. The executor watches `cancel` and stops the run
+/// when it fires.
 pub trait RunExecutor: Send + Sync {
     /// A temporarily unavailable host leaves the occurrence due.
     fn is_ready(&self, _automation: &Automation) -> bool {
@@ -42,6 +58,17 @@ pub trait RunExecutor: Send + Sync {
         run_id: RunId,
         cancel: CancelToken,
     ) -> RunFuture<'a>;
+
+    /// Called once after a run has ended and been saved. Writes the result
+    /// back to the owning conversation and returns true when it did, so the
+    /// worker records the delivery time. The default delivers nothing.
+    fn deliver<'a>(
+        &'a self,
+        _automation: &'a Automation,
+        _run: &'a Run,
+    ) -> DeliverFuture<'a> {
+        Box::pin(async { false })
+    }
 }
 
 #[derive(Clone, Debug)]

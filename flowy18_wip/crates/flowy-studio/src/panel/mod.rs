@@ -138,6 +138,8 @@ pub enum ActivePopover {
     AddMenu,
     Credits,
     StopTasks,
+    /// The scheduled-task list of the open conversation.
+    Automations,
 }
 
 impl ActivePopover {
@@ -153,6 +155,7 @@ impl ActivePopover {
             Self::EnvStatus => Some("env-status-popover"),
             Self::BgTasks => Some("bg-tasks-popover"),
             Self::StopTasks => Some("stop-tasks-popover"),
+            Self::Automations => Some("conversation-automations-popover"),
         }
     }
 }
@@ -315,6 +318,8 @@ pub struct StudioPanel {
     pub(crate) automation_editor:
         Option<crate::automation_page::DefinitionEditor>,
     pub(crate) automation_confirm: Option<flowy_automation::AutomationId>,
+    /// Scheduled tasks of the open conversation, pushed by the host.
+    pub(crate) conversation_automations: Vec<crate::ConversationAutomation>,
     pub notice: Option<&'static str>,
     /// Set once the user opens a conversation in this run. Startup initialization
     /// must not pull the app back into the last thread, but a session restored
@@ -735,6 +740,7 @@ impl StudioPanel {
             automation_page: None,
             automation_editor: None,
             automation_confirm: None,
+            conversation_automations: Vec::new(),
             notice: initial_notice,
             session_opened_by_user: false,
             deliverables: None,

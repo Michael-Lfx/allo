@@ -1,5 +1,7 @@
-//! Background loop: turns due automations into runs and hands each run to the
-//! executor, which works inside the automation's own conversation. Starts
+//! Background loop that turns due automations into runs.
+//!
+//! Each run goes to the executor as one independent agent run; its result is
+//! written back to the automation's conversation after it ends. Starts
 //! paused; the app resumes it after sign-in.
 
 use std::collections::HashMap;
@@ -13,6 +15,9 @@ use tokio::sync::Notify;
 use crate::executor::{CancelToken, RunExecutor, RunOutcome, RunReport};
 use crate::model::{Automation, AutomationId, Run, RunId, RunStatus, now_ms};
 use crate::store::{AutomationStore, StoreError};
+
+/// An occurrence this many ticks late counts as missed rather than due.
+const MISSED_AFTER_TICKS: u32 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct WorkerConfig {
@@ -159,8 +164,14 @@ impl Inner {
         }
     }
 
-    /// However many occurrences were missed, each due automation gets one run
-    /// and its next run moves past now.
+    fn missed_after_ms(&self) -> i64 {
+        let late = self.config.tick.saturating_mul(MISSED_AFTER_TICKS);
+        i64::try_from(late.as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// Each due automation moves its next run past now. An occurrence that
+    /// is long overdue is recorded as `Missed` and not run; one whose
+    /// automation is still running is recorded as `Skipped`.
     fn start_due(self: &Arc<Self>) -> Result<(), StoreError> {
         let now = now_ms();
         for automation in self.store.due(now)? {
@@ -168,18 +179,31 @@ impl Inner {
                 continue;
             }
             let next = automation.trigger.next_after(now).ok().flatten();
-            let run = Run::started(automation.id, now);
+            let missed = automation.next_run_at_ms.is_some_and(|due| {
+                now.saturating_sub(due) > self.missed_after_ms()
+            });
             let cancel = CancelToken::default();
-            {
-                let mut inflight = self.inflight();
-                if !self.active.load(Ordering::Acquire) {
-                    break;
-                }
-                if !self.store.claim(&automation, next, &run)? {
-                    continue;
-                }
-                inflight.insert(run.id, (automation.id, cancel.clone()));
+            let mut inflight = self.inflight();
+            if !self.active.load(Ordering::Acquire) {
+                break;
             }
+            let overlapping =
+                inflight.values().any(|(id, _)| *id == automation.id);
+            let run = if missed {
+                Run::not_run(automation.id, RunStatus::Missed, now)
+            } else if overlapping {
+                Run::not_run(automation.id, RunStatus::Skipped, now)
+            } else {
+                Run::started(automation.id, now)
+            };
+            if !self.store.claim(&automation, next, &run)? {
+                continue;
+            }
+            if run.status.is_final() {
+                continue;
+            }
+            inflight.insert(run.id, (automation.id, cancel.clone()));
+            drop(inflight);
             let inner = Arc::clone(self);
             self.runtime.spawn(async move {
                 inner.execute(automation, run, cancel).await;
@@ -225,6 +249,7 @@ impl Inner {
         self.inflight().remove(&run.id);
 
         run.work_id = report.work_id;
+        run.output = report.output;
         run.finished_at_ms = Some(now_ms());
         (run.status, run.error) = match report.outcome {
             RunOutcome::Succeeded => (RunStatus::Succeeded, None),
@@ -233,11 +258,18 @@ impl Inner {
         };
         if let Err(error) = self.store.save_run(&run) {
             tracing::warn!(%error, run = %run.id, "saving automation run failed");
+            return;
+        }
+        if run.status != RunStatus::Cancelled
+            && self.executor.deliver(&automation, &run).await
+            && let Err(error) = self.store.mark_delivered(run.id, now_ms())
+        {
+            tracing::warn!(%error, run = %run.id, "recording delivery failed");
         }
     }
 
     /// On timeout the run is cancelled through the same token, so the
-    /// executor still stops the Worker before returning.
+    /// executor still stops the run before returning.
     async fn run_with_timeout(
         &self,
         automation: &Automation,
@@ -255,10 +287,7 @@ impl Inner {
             })
         };
         let mut report = if cancel.is_cancelled() {
-            RunReport {
-                work_id: None,
-                outcome: RunOutcome::Cancelled,
-            }
+            RunReport::new(None, RunOutcome::Cancelled)
         } else {
             self.executor.run(automation, run_id, cancel).await
         };

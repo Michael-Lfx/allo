@@ -72,6 +72,8 @@ fn automation(conversation: &str, access: Access) -> Automation {
         },
         access,
         enabled: true,
+        paused_reason: None,
+        grant: None,
         next_run_at_ms: None,
         created_at_ms: now,
         updated_at_ms: now,
@@ -185,6 +187,134 @@ fn a_run_dispatches_a_worker_in_its_conversation_without_the_tools() {
             .unwrap(),
         work_id
     );
+}
+
+#[test]
+fn a_run_does_not_inherit_the_conversation_history() {
+    let root = Scratch::new("no-history");
+    let handle = echo_handle(&root.0);
+    let router_id = handle.create_router_session().unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    engine
+        .append_message(
+            &router_id,
+            Message {
+                id: "earlier-1".to_owned(),
+                role: Role::User,
+                content: vec![ContentBlock::text("SECRET-EARLIER-CHAT")],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        )
+        .unwrap();
+
+    let work_id = handle
+        .inner
+        .dispatch_run(
+            &automation(&router_id, Access::Read),
+            RunId::generate(),
+            "summarise the notes",
+        )
+        .unwrap();
+    let worker = record(&handle, &work_id);
+    assert!(
+        worker
+            .messages
+            .iter()
+            .all(|message| !message.text().contains("SECRET-EARLIER-CHAT"))
+    );
+    assert_eq!(worker.messages.len(), 0);
+}
+
+#[test]
+fn an_archived_conversation_is_never_ready_to_run() {
+    let root = Scratch::new("archived-ready");
+    let handle = echo_handle(&root.0);
+    let router_id = handle.create_router_session().unwrap();
+    let executor = handle.automation_executor();
+    let reminder = Automation {
+        action: Action::Reminder {
+            text: "stand-up".to_owned(),
+        },
+        ..automation(&router_id, Access::Read)
+    };
+
+    assert!(executor.is_ready(&reminder));
+    handle.set_session_archived(&router_id, true).unwrap();
+    assert!(!executor.is_ready(&reminder));
+    handle.set_session_archived(&router_id, false).unwrap();
+    assert!(executor.is_ready(&reminder));
+}
+
+#[test]
+fn only_a_runs_worker_is_marked_as_a_run_worker() {
+    let root = Scratch::new("run-worker");
+    let handle = echo_handle(&root.0);
+    let router_id = handle.create_router_session().unwrap();
+    let run_work = handle
+        .inner
+        .dispatch_run(
+            &automation(&router_id, Access::Write),
+            RunId::generate(),
+            "summarise the notes",
+        )
+        .unwrap();
+    let user_work =
+        dispatch_user_work(&handle, &router_id, WorkAccessMode::ReadWrite);
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+
+    assert!(Harness::is_run_worker(&engine, &router_id, &run_work));
+    assert!(!Harness::is_run_worker(&engine, &router_id, &user_work));
+}
+
+#[test]
+fn a_finished_run_is_written_back_once_into_history_and_the_chat() {
+    let root = Scratch::new("deliver");
+    let handle = echo_handle(&root.0);
+    let router_id = handle.create_router_session().unwrap();
+    let task = automation(&router_id, Access::Read);
+    let run = Run {
+        status: RunStatus::Succeeded,
+        output: Some("nightly report body".to_owned()),
+        finished_at_ms: Some(now_ms()),
+        ..Run::started(task.id, now_ms())
+    };
+    let result_messages = |handle: &AgentHandle| {
+        record(handle, &router_id)
+            .messages
+            .into_iter()
+            .filter(|message| {
+                matches!(
+                    &message.source,
+                    MessageSource::SystemEvent { event_kind }
+                        if event_kind == "automation_result"
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let visible_rows = |handle: &AgentHandle| {
+        handle
+            .session_lines(&router_id)
+            .iter()
+            .filter(|line| {
+                matches!(line, ChatLine::AutomationResult { text }
+                    if text.contains("nightly report body"))
+            })
+            .count()
+    };
+
+    assert!(handle.inner.deliver_run(&task, &run).unwrap());
+    let first = result_messages(&handle);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].role, Role::User);
+    assert!(first[0].text().contains("nightly report body"));
+    assert_eq!(visible_rows(&handle), 1);
+
+    // Writing the same run again adds nothing, in either place.
+    assert!(handle.inner.deliver_run(&task, &run).unwrap());
+    assert_eq!(result_messages(&handle).len(), 1);
+    assert_eq!(visible_rows(&handle), 1);
 }
 
 #[test]

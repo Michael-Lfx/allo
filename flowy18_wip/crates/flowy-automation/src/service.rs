@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use crate::model::{
-    Action, Automation, AutomationId, AutomationInput, Run, RunId, now_ms,
+    Action, Automation, AutomationId, AutomationInput, Grant, PausedReason,
+    Run, RunId, RunStatus, now_ms,
 };
 use crate::schedule::ScheduleError;
 use crate::store::{AutomationStore, StoreError};
@@ -20,6 +21,12 @@ pub enum ServiceError {
     NotFound,
     #[error("{0}")]
     Invalid(&'static str),
+    /// An agent task cannot be confirmed before a test run of its current
+    /// definition has succeeded.
+    #[error(
+        "the automation has no successful test run of its current definition; run it once with a test run and fix it until it succeeds"
+    )]
+    NotVerified,
     #[error(transparent)]
     Start(#[from] StartError),
 }
@@ -51,10 +58,32 @@ impl AutomationService {
     }
 
     /// Only the agent creates automations, from inside `conversation_id`.
+    /// The new automation is confirmed as submitted; the confirmation card
+    /// in the conversation takes over this step later.
     pub fn create(
         &self,
         conversation_id: &str,
         input: AutomationInput,
+    ) -> Result<Automation, ServiceError> {
+        self.create_with(conversation_id, input, true)
+    }
+
+    /// Created by the agent on the user's behalf: saved paused, with no
+    /// grant, until the user reviews the prompt and access and calls
+    /// `confirm`. It never runs before that.
+    pub fn create_pending(
+        &self,
+        conversation_id: &str,
+        input: AutomationInput,
+    ) -> Result<Automation, ServiceError> {
+        self.create_with(conversation_id, input, false)
+    }
+
+    fn create_with(
+        &self,
+        conversation_id: &str,
+        input: AutomationInput,
+        confirmed: bool,
     ) -> Result<Automation, ServiceError> {
         validate(&input)?;
         if conversation_id.trim().is_empty() {
@@ -62,6 +91,8 @@ impl AutomationService {
         }
         let now = now_ms();
         validate_trigger(input.trigger, now)?;
+        let grant =
+            confirmed.then(|| Grant::confirm(&input.action, input.access, now));
         let automation = Automation {
             id: AutomationId::generate(),
             conversation_id: conversation_id.to_owned(),
@@ -69,7 +100,9 @@ impl AutomationService {
             action: input.action,
             trigger: input.trigger,
             access: input.access,
-            enabled: true,
+            enabled: confirmed,
+            paused_reason: (!confirmed).then_some(PausedReason::Unconfirmed),
+            grant,
             next_run_at_ms: None,
             created_at_ms: now,
             updated_at_ms: now,
@@ -77,6 +110,8 @@ impl AutomationService {
         self.save(automation, now)
     }
 
+    /// Changing the prompt, reminder text or access invalidates the grant:
+    /// the automation pauses until `confirm`. Other edits keep it as it was.
     pub fn update(
         &self,
         id: AutomationId,
@@ -85,35 +120,154 @@ impl AutomationService {
         validate(&input)?;
         let now = now_ms();
         validate_trigger(input.trigger, now)?;
-        let automation = Automation {
+        let current = self.get(id)?;
+        let covered = current
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.covers(&input.action, input.access));
+        let mut automation = Automation {
             title: input.title.trim().to_owned(),
             action: input.action,
             trigger: input.trigger,
             access: input.access,
-            ..self.get(id)?
+            ..current
         };
+        if !covered {
+            automation.enabled = false;
+            automation.paused_reason = Some(PausedReason::Unconfirmed);
+        }
         self.save(automation, now)
     }
 
-    pub fn pause(&self, id: AutomationId) -> Result<Automation, ServiceError> {
-        self.set_enabled(id, false)
-    }
-
-    /// Missed occurrences while paused are not caught up.
-    pub fn resume(&self, id: AutomationId) -> Result<Automation, ServiceError> {
-        self.set_enabled(id, true)
-    }
-
-    fn set_enabled(
+    /// The user confirms the automation as it is now: the grant is saved
+    /// again and, if it was waiting for this, it starts running.
+    pub fn confirm(
         &self,
         id: AutomationId,
-        enabled: bool,
     ) -> Result<Automation, ServiceError> {
-        let automation = Automation {
-            enabled,
-            ..self.get(id)?
-        };
+        let now = now_ms();
+        let mut automation = self.get(id)?;
+        // Confirming is what starts scheduled runs, so an agent task that
+        // is still waiting for its first confirmation must have passed a
+        // test run of its current definition.
+        if automation.paused_reason == Some(PausedReason::Unconfirmed)
+            && !self.is_verified(&automation)?
+        {
+            return Err(ServiceError::NotVerified);
+        }
+        automation.grant =
+            Some(Grant::confirm(&automation.action, automation.access, now));
+        if automation.paused_reason == Some(PausedReason::Unconfirmed) {
+            automation.enabled = true;
+            automation.paused_reason = None;
+        }
+        self.save(automation, now)
+    }
+
+    /// Confirms an automation that is still waiting for its first
+    /// confirmation once its current definition has a successful test run.
+    /// Returns `None` when there was nothing to do: it is not waiting, or it
+    /// has not been verified (yet). Called by the host after a test run ends,
+    /// so the user does not have to confirm by hand.
+    pub fn confirm_if_verified(
+        &self,
+        id: AutomationId,
+    ) -> Result<Option<Automation>, ServiceError> {
+        let automation = self.get(id)?;
+        if automation.paused_reason != Some(PausedReason::Unconfirmed) {
+            return Ok(None);
+        }
+        match self.confirm(id) {
+            Ok(confirmed) => Ok(Some(confirmed)),
+            Err(ServiceError::NotVerified) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the automation's current definition has been tested. A
+    /// reminder is fixed text and needs no test. An agent task needs its
+    /// newest run to have succeeded, and that run to have started after the
+    /// definition last changed.
+    fn is_verified(
+        &self,
+        automation: &Automation,
+    ) -> Result<bool, ServiceError> {
+        if matches!(automation.action, Action::Reminder { .. }) {
+            return Ok(true);
+        }
+        Ok(self
+            .store
+            .runs_for(automation.id, 1)?
+            .first()
+            .is_some_and(|run| {
+                run.status == RunStatus::Succeeded
+                    && run.created_at_ms >= automation.updated_at_ms
+            }))
+    }
+
+    pub fn pause(&self, id: AutomationId) -> Result<Automation, ServiceError> {
+        let mut automation = self.get(id)?;
+        // Pausing something already paused changes nothing. It must not
+        // touch `updated_at_ms`, which marks when the definition changed.
+        if !automation.enabled {
+            return Ok(automation);
+        }
+        automation.enabled = false;
+        automation.paused_reason = Some(PausedReason::User);
         self.save(automation, now_ms())
+    }
+
+    /// Missed occurrences while paused are not caught up. An automation that
+    /// is waiting for confirmation is resumed with `confirm`, not here.
+    pub fn resume(&self, id: AutomationId) -> Result<Automation, ServiceError> {
+        let mut automation = self.get(id)?;
+        if automation.paused_reason == Some(PausedReason::Unconfirmed) {
+            return Err(ServiceError::Invalid(
+                "automation needs to be confirmed again",
+            ));
+        }
+        automation.enabled = true;
+        automation.paused_reason = None;
+        self.save(automation, now_ms())
+    }
+
+    /// Pauses the enabled automations of an archived conversation. Ones the
+    /// user paused or that wait for confirmation keep their reason. Returns
+    /// how many were paused.
+    pub fn archive_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<usize, ServiceError> {
+        let mut paused = 0;
+        for mut automation in self.list_for(conversation_id)? {
+            if !automation.enabled {
+                continue;
+            }
+            automation.enabled = false;
+            automation.paused_reason = Some(PausedReason::Archived);
+            self.save(automation, now_ms())?;
+            paused += 1;
+        }
+        Ok(paused)
+    }
+
+    /// Resumes only what archiving paused. Occurrences during the archive
+    /// are not caught up. Returns how many were resumed.
+    pub fn unarchive_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<usize, ServiceError> {
+        let mut resumed = 0;
+        for mut automation in self.list_for(conversation_id)? {
+            if automation.paused_reason != Some(PausedReason::Archived) {
+                continue;
+            }
+            automation.enabled = true;
+            automation.paused_reason = None;
+            self.save(automation, now_ms())?;
+            resumed += 1;
+        }
+        Ok(resumed)
     }
 
     fn save(
@@ -121,6 +275,12 @@ impl AutomationService {
         mut automation: Automation,
         now: i64,
     ) -> Result<Automation, ServiceError> {
+        // `enabled` and `paused_reason` always agree.
+        if automation.enabled {
+            automation.paused_reason = None;
+        } else if automation.paused_reason.is_none() {
+            automation.paused_reason = Some(PausedReason::User);
+        }
         automation.next_run_at_ms = if automation.enabled {
             automation.trigger.next_after(now)?
         } else {
@@ -141,7 +301,8 @@ impl AutomationService {
         }
     }
 
-    /// Removes every automation of a deleted conversation.
+    /// Removes every automation of a deleted conversation. Runs in progress
+    /// are cancelled first.
     pub fn delete_conversation(
         &self,
         conversation_id: &str,

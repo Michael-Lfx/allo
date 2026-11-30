@@ -50,10 +50,7 @@ impl RunExecutor for FakeExecutor {
                 cancel.cancelled().await;
                 RunOutcome::Cancelled
             };
-            RunReport {
-                work_id: Some("w-1".to_owned()),
-                outcome,
-            }
+            RunReport::new(Some("w-1".to_owned()), outcome)
         })
     }
 }
@@ -102,10 +99,15 @@ fn agent_task() -> AutomationInput {
     }
 }
 
-/// Makes `automation` due now, so the next tick starts it.
+/// Makes `automation` just due, so the next tick starts it.
 fn make_due(h: &Harness, automation: &Automation) {
+    make_due_ago(h, automation, 1_000);
+}
+
+/// Makes `automation` due `ago_ms` ago. Far enough back counts as missed.
+fn make_due_ago(h: &Harness, automation: &Automation, ago_ms: i64) {
     let mut due = automation.clone();
-    due.next_run_at_ms = Some(now_ms() - 3 * 86_400_000);
+    due.next_run_at_ms = Some(now_ms() - ago_ms);
     h.store.save(&due).unwrap();
     h.service.worker.wake();
 }
@@ -323,4 +325,300 @@ async fn expired_one_time_schedules_are_rejected_on_create_and_update() {
         Err(ServiceError::Invalid(_))
     ));
     assert_eq!(h.service.get(original.id).unwrap(), original);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_overdue_occurrence_is_recorded_as_missed_and_not_run() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let automation = h.service.create("r-1", agent_task()).unwrap();
+    make_due_ago(&h, &automation, 3 * 86_400_000);
+    h.service.set_signed_in(true);
+
+    let runs = wait_runs(&h.service, automation.id, any_final).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, RunStatus::Missed);
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+    assert!(
+        h.service
+            .get(automation.id)
+            .unwrap()
+            .next_run_at_ms
+            .unwrap()
+            > now_ms()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_occurrence_while_the_same_automation_runs_is_skipped() {
+    let h = harness(None, LONG);
+    h.service.set_signed_in(true);
+    let automation = h.service.create("r-1", agent_task()).unwrap();
+    let running = h.service.run_now(automation.id).unwrap();
+    while h.executor.calls.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    make_due(&h, &automation);
+    let runs = wait_runs(&h.service, automation.id, |runs| {
+        runs.iter().any(|run| run.status == RunStatus::Skipped)
+    })
+    .await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 1);
+    assert!(h.service.cancel(running.id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_created_automation_waits_for_confirmation_before_running() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let pending = h.service.create_pending("r-1", agent_task()).unwrap();
+    assert!(!pending.enabled);
+    assert_eq!(pending.paused_reason, Some(PausedReason::Unconfirmed));
+    assert!(pending.grant.is_none());
+    assert_eq!(pending.next_run_at_ms, None);
+
+    // Even when its time comes, an unconfirmed automation never starts.
+    make_due(&h, &pending);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(h.service.history(pending.id, 10).unwrap().len(), 0);
+
+    // It cannot be resumed around the confirmation either.
+    assert!(matches!(
+        h.service.resume(pending.id),
+        Err(ServiceError::Invalid(_))
+    ));
+
+    // An agent task cannot be confirmed before a test run has succeeded.
+    assert!(matches!(
+        h.service.confirm(pending.id),
+        Err(ServiceError::NotVerified)
+    ));
+    h.service.set_signed_in(true);
+    h.service.run_now(pending.id).unwrap();
+    wait_runs(&h.service, pending.id, any_final).await;
+
+    let confirmed = h.service.confirm(pending.id).unwrap();
+    assert!(confirmed.enabled);
+    assert_eq!(confirmed.paused_reason, None);
+    assert!(confirmed.grant.is_some());
+    assert!(confirmed.next_run_at_ms.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_test_run_does_not_let_the_automation_be_confirmed() {
+    let h = harness(
+        Some(RunOutcome::Failed("exit 1".to_owned())),
+        LONG,
+    );
+    h.service.set_signed_in(true);
+    let pending = h.service.create_pending("r-1", agent_task()).unwrap();
+    h.service.run_now(pending.id).unwrap();
+    let runs = wait_runs(&h.service, pending.id, any_final).await;
+    assert_eq!(runs[0].status, RunStatus::Failed);
+
+    assert!(matches!(
+        h.service.confirm(pending.id),
+        Err(ServiceError::NotVerified)
+    ));
+    let still = h.service.get(pending.id).unwrap();
+    assert!(!still.enabled);
+    assert_eq!(still.paused_reason, Some(PausedReason::Unconfirmed));
+    assert_eq!(still.next_run_at_ms, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editing_the_prompt_after_a_good_test_requires_a_new_test() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    h.service.set_signed_in(true);
+    let pending = h.service.create_pending("r-1", agent_task()).unwrap();
+    h.service.run_now(pending.id).unwrap();
+    wait_runs(&h.service, pending.id, any_final).await;
+    // Runs are ordered by millisecond timestamps; keep the edit strictly
+    // after the test run.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    h.service
+        .update(
+            pending.id,
+            AutomationInput {
+                action: Action::AgentTask {
+                    prompt: "a different prompt".to_owned(),
+                },
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        h.service.confirm(pending.id),
+        Err(ServiceError::NotVerified)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn confirm_if_verified_enables_only_after_a_successful_test_run() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    h.service.set_signed_in(true);
+    let pending = h.service.create_pending("r-1", agent_task()).unwrap();
+
+    // No test run yet: nothing happens and it stays paused.
+    assert!(h.service.confirm_if_verified(pending.id).unwrap().is_none());
+    assert!(!h.service.get(pending.id).unwrap().enabled);
+
+    h.service.run_now(pending.id).unwrap();
+    wait_runs(&h.service, pending.id, any_final).await;
+
+    let confirmed = h
+        .service
+        .confirm_if_verified(pending.id)
+        .unwrap()
+        .expect("a verified automation is confirmed");
+    assert!(confirmed.enabled);
+    assert!(confirmed.grant.is_some());
+    assert!(confirmed.next_run_at_ms.is_some());
+
+    // Already confirmed: a later test run does nothing more.
+    assert!(h.service.confirm_if_verified(pending.id).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reminder_can_be_confirmed_without_a_test_run() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let pending = h
+        .service
+        .create_pending(
+            "r-1",
+            AutomationInput {
+                action: Action::Reminder {
+                    text: "Stand-up".to_owned(),
+                },
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    assert!(h.service.confirm(pending.id).unwrap().enabled);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_prompt_needs_confirmation_but_the_title_does_not() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let created = h.service.create("r-1", agent_task()).unwrap();
+    assert!(created.grant.is_some());
+
+    let renamed = h
+        .service
+        .update(
+            created.id,
+            AutomationInput {
+                title: "Renamed".to_owned(),
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    assert!(renamed.enabled);
+    assert_eq!(renamed.paused_reason, None);
+    assert_eq!(renamed.grant, created.grant);
+
+    let edited = h
+        .service
+        .update(
+            created.id,
+            AutomationInput {
+                action: Action::AgentTask {
+                    prompt: "something else".to_owned(),
+                },
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    assert!(!edited.enabled);
+    assert_eq!(edited.paused_reason, Some(PausedReason::Unconfirmed));
+    assert_eq!(edited.next_run_at_ms, None);
+    assert!(matches!(
+        h.service.resume(created.id),
+        Err(ServiceError::Invalid(_))
+    ));
+
+    // The edited prompt is a new definition: it needs its own test run.
+    assert!(matches!(
+        h.service.confirm(created.id),
+        Err(ServiceError::NotVerified)
+    ));
+    h.service.set_signed_in(true);
+    h.service.run_now(created.id).unwrap();
+    wait_runs(&h.service, created.id, any_final).await;
+
+    let confirmed = h.service.confirm(created.id).unwrap();
+    assert!(confirmed.enabled);
+    assert_eq!(confirmed.paused_reason, None);
+    assert!(confirmed.next_run_at_ms.is_some());
+
+    let wider = h
+        .service
+        .update(
+            created.id,
+            AutomationInput {
+                action: Action::AgentTask {
+                    prompt: "something else".to_owned(),
+                },
+                access: Access::Write,
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    assert_eq!(wider.paused_reason, Some(PausedReason::Unconfirmed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_pauses_only_enabled_automations_and_unarchiving_restores_them()
+ {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    let first = h.service.create("r-1", agent_task()).unwrap();
+    let second = h.service.create("r-1", agent_task()).unwrap();
+    let manual = h.service.create("r-1", agent_task()).unwrap();
+    let other = h.service.create("r-2", agent_task()).unwrap();
+    h.service.pause(manual.id).unwrap();
+
+    assert_eq!(h.service.archive_conversation("r-1").unwrap(), 2);
+    for id in [first.id, second.id] {
+        let paused = h.service.get(id).unwrap();
+        assert!(!paused.enabled);
+        assert_eq!(paused.paused_reason, Some(PausedReason::Archived));
+        assert_eq!(paused.next_run_at_ms, None);
+    }
+    assert_eq!(
+        h.service.get(manual.id).unwrap().paused_reason,
+        Some(PausedReason::User)
+    );
+    assert!(h.service.get(other.id).unwrap().enabled);
+
+    assert_eq!(h.service.unarchive_conversation("r-1").unwrap(), 2);
+    for id in [first.id, second.id] {
+        let resumed = h.service.get(id).unwrap();
+        assert!(resumed.enabled);
+        assert_eq!(resumed.paused_reason, None);
+        assert!(resumed.next_run_at_ms.unwrap() > now_ms());
+    }
+    let still_paused = h.service.get(manual.id).unwrap();
+    assert!(!still_paused.enabled);
+    assert_eq!(still_paused.paused_reason, Some(PausedReason::User));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_conversation_cancels_runs_and_removes_runs_and_automations()
+{
+    let h = harness(None, LONG);
+    h.service.set_signed_in(true);
+    let automation = h.service.create("r-1", agent_task()).unwrap();
+    let kept = h.service.create("r-2", agent_task()).unwrap();
+    let run = h.service.run_now(automation.id).unwrap();
+    while h.executor.calls.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    h.service.delete_conversation("r-1").unwrap();
+    assert_eq!(h.service.list().unwrap(), vec![kept]);
+    assert_eq!(h.service.run(run.id).unwrap(), None);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!h.service.cancel(run.id));
 }

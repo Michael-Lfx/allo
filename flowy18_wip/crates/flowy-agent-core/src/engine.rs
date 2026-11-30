@@ -1795,6 +1795,47 @@ impl Engine {
         Ok(())
     }
 
+    /// Appends one message to a session's model history without running a
+    /// turn. A message whose id is already present is not added twice
+    /// (`Ok(false)`). While the session is running a turn it is refused with
+    /// `WouldBlock`, so the message never lands inside a reply being written.
+    /// The append is rolled back if the index cannot be saved.
+    pub fn append_message(
+        &self,
+        session_id: &str,
+        message: Message,
+    ) -> std::io::Result<bool> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(session_id) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {session_id} not found"),
+            ));
+        };
+        if record.status == TurnState::Running {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "session is running a turn",
+            ));
+        }
+        if record
+            .messages
+            .iter()
+            .any(|existing| existing.id == message.id)
+        {
+            return Ok(false);
+        }
+        record.messages.push(message);
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(session_id) {
+                record.messages.pop();
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(true)
+    }
+
     pub fn remove_session(&self, id: &str) -> std::io::Result<bool> {
         let mut inner = self.lock_inner();
         if inner.finalizing.contains(id) {
