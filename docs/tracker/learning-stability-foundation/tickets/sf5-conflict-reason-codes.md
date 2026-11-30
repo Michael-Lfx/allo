@@ -115,3 +115,66 @@ o1 波「后端原文一律不上 UI」在此矫枉过正：需要的是**原因
   先例 `conversation/platforms/conversationSendRecovery.ts:20-27`。
 - **sf5 ↔ sf11**：sf11 保留 409 + `quiz.no_questions`，由前端按码走独立
   分支；本票只定词典句「本课暂无可检测的题目」。
+
+## Resolution
+
+**结论速览**：三段落地（集成分支合并提交 `c6e50b133`；票提交 A `d6b54483f`
+后端通道 / B `15e238772` 前端映射 / C `86620a5e0` 测试隔离）。合并后主仓
+验证：learning 三跑 **1175 / 0**（间歇失败未再现）、common **282 / 0**、
+api-types **766 / 0**、app `--lib` 36+20 / 0、下游 `cargo check` 过；前端
+typecheck、学习页 **608 / 0**、i18n 12600 键、五 check 全过。
+
+**范围 A · 后端通道**：
+
+- 新变体 `ConflictWithDetails(String, Value)` + 构造器 `conflict_with_details`
+  + 谓词 `is_conflict()`（`nomifun-common`）。**两变体共用
+  `#[error("Conflict: {0}")]`**——Display / status 409 / code CONFLICT /
+  HTTP error 文本与等价裸 `Conflict` **逐字相同**，由 5 个 common 测试钉住
+  （含 envelope 与 wire 对比）；47 个构造点均有报文不变断言。`app-server`
+  的无通配穷举 match 已补臂。
+- 学习侧单源 `crates/backend/nomifun-learning/src/conflict.rs`：**9 码、
+  47 个构造点**——`generation.cancelled`×18（报文不变）、`quiz.not_due`
+  （报文不变 + `details` 带 settled/trigger）、`quiz.no_questions`、
+  `quiz.round_superseded`×3、`lesson.already_settled`、`course.archived`×9、
+  `course.no_structure`×2、`capability.not_configured`×12、
+  `lesson.cancel_not_supported`。
+- **遗留未加码（首批不加，前端走 status 兜底）**：busy 类 2
+  （`service/mod.rs:369`、`generation_tasks.rs:380`）、并发竞速 3
+  （`quiz.rs:499`、`progress.rs:852`、`xp.rs:72`——第三处是 sf7 R4 新增）、
+  重名 1（`course.rs:703`）、课时状态前置 8、概念登记 / 别名 5、通道关闭 2。
+- `generation.busy` 未动；`generation/attempt.rs` 与 `SVC` 的通配谓词改用
+  `is_conflict()`（两变体都识别——变异核验：旧谓词对新变体红）。
+
+**范围 B · 前端映射**：
+
+- `errorMessage`：409 时按 `error.details.kind` 查原因码 → 词典映射表；未命中
+  落 status 兜底。`quiz.not_due` 走现有 `quizNotDueHint`（`{{trigger}}` 取
+  `details.trigger`，正则保留兜底）。
+- **两处 409 旁路已按码分流**：`useQuizSession` 的 `start()` catch（纪元守卫
+  之后、409 分支之内——sf1 定的契约位置）；`LearningGraphWorkspace` 的结构
+  重生成（只有 `isGenerationConflict` 才显示专门句，其它走 `errorMessage`）。
+  `isGenerationConflict` 四处调用点零改动。
+- **o1 三条件保持**：后端原文仍只进 console；只修订「409 一律
+  `conflictBusy`」；`errorSurface.test.ts` 的「零改动」用例名已随修订更新。
+- 词典：9 码各一条 zh-CN + en-US（口语化、无内部词；`quiz.no_questions`=
+  「本课暂无可检测的题目」等）；失败面板「错误详情」不撤钮——映射变具体后
+  它自然有货（R-d 按 B 方案落地）。
+
+**范围 C · 测试隔离修复**：
+
+- 补 **4 处** `#[serial]`（全在 `service/tests.rs`）：
+  `growth_auto_triggers_on_lesson_completion`（票面指定）、
+  `auto_arm_consumes_verdict_and_setting_off_disables`、
+  `auto_refill_reentry_slot_lock_blocks_second_batch_same_cycle`、
+  `ready_set_follows_cross_course_tier_coverage`。
+- **系统筛（AST 全 crate 扫描）：102 个触 env 测试全部已有 serial，缺失 0**
+  ——立票时点名的 `mod.rs:6908` 两条在当前尖端已是 serial（票面行号随 sf24
+  漂移），未改动；另 3 个非串行 auto-kick / verdict 测试判定与缺省值无关，
+  保持并行。
+- `wait_for_growth_batch` 注释按 sf7 勘误更正归因（10s 上限保留作鲁棒性）。
+- **验收达成：learning 全量 10 连跑 1175 / 0 ×10**（墙钟 26–38s/次）——
+  env 竞争根因（sf7 Resolution 勘误）的间歇失败不再出现。
+
+**计量**：gc 后首建 5m07s；下游 check 8m08s、app lib 7m46s；磁盘
+92G → 76G（峰值 74G）。实施曾因用量上限中断一次（33 文件零提交态），经
+SendMessage 恢复现场后完成——半成品零损失。
