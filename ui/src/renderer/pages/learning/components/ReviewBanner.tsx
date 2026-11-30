@@ -22,6 +22,7 @@ export function ReviewBanner({
   checkin,
   expanded,
   celebrateToken,
+  dataVersion,
   onCourseFilterChange,
   onTagFilterChange,
   onExpandedChange,
@@ -36,6 +37,9 @@ export function ReviewBanner({
   checkin: CheckinStatus | null;
   expanded: boolean;
   celebrateToken: number;
+  /** 写点显式刷新令牌（sf6 R-a）：透传给 XpPanel——复习会话关闭等写点
+   *  bump 后重拉今日 XP，读数不停在挂载时的快照。 */
+  dataVersion: number;
   onCourseFilterChange: (value: string[]) => void;
   onTagFilterChange: (value: string[]) => void;
   onExpandedChange: (value: boolean) => void;
@@ -154,7 +158,7 @@ export function ReviewBanner({
         </button>
         {expanded && (
           <div className='pt-12px'>
-            <XpPanel checkin={checkin} celebrateToken={celebrateToken} />
+            <XpPanel checkin={checkin} celebrateToken={celebrateToken} dataVersion={dataVersion} />
           </div>
         )}
       </div>

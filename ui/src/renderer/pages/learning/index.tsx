@@ -13,6 +13,7 @@ import LearningModelSelector, { useLearningAutogenModel } from './components/Lea
 import { QuizSession } from './components/QuizSession';
 import { QuizOverviewBanner } from './components/QuizOverviewBanner';
 import { ReviewBanner } from './components/ReviewBanner';
+import { SectionBoundary } from './components/SectionBoundary';
 import { EMPTY_PACK, ORPHAN_COURSE_FILTER, REVIEW_BANNER_EXPANDED_KEY, REVIEW_FILTERS_STORAGE_KEY } from './constants';
 import { restoredTaskTopic } from './coursePlan';
 import { useCheckinStatus } from './hooks/useCheckinStatus';
@@ -134,6 +135,15 @@ const LearningPage: React.FC = () => {
   // 的读数归工作区持有，页面只递信号）。
   const [taskGateResyncToken, setTaskGateResyncToken] = useState(0);
   const bumpTaskGateResync = useCallback(() => setTaskGateResyncToken((token) => token + 1), []);
+  // 写点显式刷新令牌（sf6 R-a）：页面数据已变的统一信号，消费方（XpPanel /
+  // QuizOverviewBanner / QuestionManager 这些不自拉刷新的常驻读数面）依赖它
+  // 重拉。**只在写点自增**——复习会话关闭、课程增删 / 改名 / 归档恢复、题目
+  // 管理写点；绝不在 load() 成功即自增（每张复习卡操作后都会 load()，那会让
+  // 常驻组件每卡重拉成重拉风暴——票面订正节，回退形态升为首选）。与
+  // quizProgressToken 语义不同（「页面数据已重载」对「检测 N/K 已变」），
+  // 不复用同一位。
+  const [dataVersion, setDataVersion] = useState(0);
+  const bumpDataVersion = useCallback(() => setDataVersion((version) => version + 1), []);
   // 学习页统一的 AI 模型偏好：反思题评分、课程生成、任务重试均使用该选择
   const learningModel = useLearningAutogenModel();
   // 内容宽度偏好：三个渲染面（列表 / 大纲工作区 / 学习图）共用同一个键
@@ -441,10 +451,14 @@ const LearningPage: React.FC = () => {
           onReview={(courseId) => void reviewSession.startCourseReviewSession(courseId)}
           onEditTags={() => void openTagEditor('course', course)}
           onDelete={() => setDeletingCourse(course)}
-          onChanged={() => void load()}
+          onChanged={() => {
+            // 课程级写点（改名 / 归档 / 恢复）：令牌 bump + 页面重取。
+            void load();
+            bumpDataVersion();
+          }}
         />
       )),
-    [courses, navigate, openTagEditor, reviewSession.startCourseReviewSession]
+    [bumpDataVersion, courses, navigate, openTagEditor, reviewSession.startCourseReviewSession]
   );
   if (loading && !detail && courses.length === 0) {
     return (
@@ -520,6 +534,10 @@ const LearningPage: React.FC = () => {
           // 若本次复习恰好达成今日目标，会触发完成仪式高亮
           void load();
           void checkin.refreshAfterSession();
+          // 复习会话关闭是写点（sf6 R-a）：卡上的评级/归档/删除已结算——
+          // 令牌 bump 让 XP 面板 / 检测横幅 / 题目管理重拉，今日 XP 与
+          // 常驻读数不再停在会话开始前的快照。
+          bumpDataVersion();
         }}
       />
     </Suspense>
@@ -575,23 +593,29 @@ const LearningPage: React.FC = () => {
       return (
         <>
           <Suspense fallback={<div className='flex h-full items-center justify-center'><Spin /></div>}>
-            <LearningGraphWorkspace
-              key={detail.course.id}
-              detail={detail}
-              busyId={busyId}
-              attemptResults={courseLearning.attemptResults}
-              quizProgressToken={quizProgressToken}
-              taskGateResyncToken={taskGateResyncToken}
-              onBack={() => navigate('/learn')}
-              onProgress={courseLearning.updateProgress}
-              onAttempt={courseLearning.submitAttempt}
-              onGenerate={courseLearning.generateLesson}
-              onStartQuiz={() => setQuizSessionCourseId(detail.course.id)}
-              onStartWeakReview={(nodeIds) =>
-                void reviewSession.startScopedReviewSession(nodeIds)
-              }
-              onRefresh={() => void load()}
-            />
+            {/* 段级边界（sf6 R-b / R9）：学习图工作区整体降级不整页陪葬；
+                resetKey 随课程换代——切课自动重挂新工作区，不带着上一课的
+                旧错误。复习弹窗与测验容器在此之外（测验的表现层边界在
+                QuizSession 容器内；复习弹窗按 R9 不包）。 */}
+            <SectionBoundary resetKey={detail.course.id}>
+              <LearningGraphWorkspace
+                key={detail.course.id}
+                detail={detail}
+                busyId={busyId}
+                attemptResults={courseLearning.attemptResults}
+                quizProgressToken={quizProgressToken}
+                taskGateResyncToken={taskGateResyncToken}
+                onBack={() => navigate('/learn')}
+                onProgress={courseLearning.updateProgress}
+                onAttempt={courseLearning.submitAttempt}
+                onGenerate={courseLearning.generateLesson}
+                onStartQuiz={() => setQuizSessionCourseId(detail.course.id)}
+                onStartWeakReview={(nodeIds) =>
+                  void reviewSession.startScopedReviewSession(nodeIds)
+                }
+                onRefresh={() => void load()}
+              />
+            </SectionBoundary>
           </Suspense>
           {quizSession}
           {renderReviewSession()}
@@ -663,6 +687,7 @@ const LearningPage: React.FC = () => {
           checkin={checkin.status}
           expanded={bannerExpanded}
           celebrateToken={checkin.celebrateToken}
+          dataVersion={dataVersion}
           onCourseFilterChange={setReviewCourseFilter}
           onTagFilterChange={setReviewTagFilter}
           onExpandedChange={setBannerExpanded}
@@ -678,6 +703,7 @@ const LearningPage: React.FC = () => {
             对旧课程自动开测；409 竞态由 QuizSession 既有 onConflict 通道兜
             （零新逻辑）。 */}
         <QuizOverviewBanner
+          dataVersion={dataVersion}
           onOpenCourse={(courseId) => {
             pendingQuizOpenRef.current = courseId;
             navigate(`/learn/${courseId}`);
@@ -708,7 +734,14 @@ const LearningPage: React.FC = () => {
             >
               <Suspense fallback={<div className='flex justify-center py-32px'><Spin /></div>}>
                 <QuestionManager
-                  onMutated={() => void load()}
+                  dataVersion={dataVersion}
+                  onMutated={() => {
+                    // 题目管理写点（sf6 R-a）：令牌 bump 让本表与常驻读数面
+                    // 各重拉恰一次；页面四片照常重取（到期队列 / 课程卡跟上
+                    // 归档 / 删除）。
+                    void load();
+                    bumpDataVersion();
+                  }}
                   onEditTags={(entry) => void openTagEditor('question', entry)}
                 />
               </Suspense>
@@ -725,7 +758,9 @@ const LearningPage: React.FC = () => {
             onClose={() => setDeletingCourse(null)}
             onDeleted={() => {
               setDeletingCourse(null);
+              // 删课是写点（sf6 R-a）：检测横幅 / 题目管理不再列已删课程。
               void load();
+              bumpDataVersion();
             }}
           />
         )}
