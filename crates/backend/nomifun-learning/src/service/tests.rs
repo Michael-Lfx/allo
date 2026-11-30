@@ -11119,6 +11119,322 @@ async fn new_alias_without_reuse_ruling_returns_the_batch_with_pointer() {
     assert_eq!(stats.stop_reason, "early_stop");
 }
 
+/// 从重裁 user 提示词里截出打回问题段（【打回问题，逐条修复】到
+/// 【修订纪律】之间）——断言打回消息内容时避开登记表 listing 等同名词。
+fn problems_section(prompt: &str) -> &str {
+    let start = prompt
+        .split("【打回问题，逐条修复】\n")
+        .nth(1)
+        .expect("redraft prompt carries the problems header");
+    match start.split("\n\n【修订纪律】").next() {
+        Some(section) => section,
+        None => start,
+    }
+}
+
+/// 往登记表补一条概念行（sf15 近邻夹具用；定义即近邻比对面）。
+async fn seed_registry_concept(
+    service: &LearningService,
+    concept_id: &str,
+    canonical: &str,
+    definition: &str,
+) {
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, ?, '[]', ?, 1, 1)",
+    )
+    .bind(concept_id)
+    .bind(canonical)
+    .bind(definition)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+}
+
+/// 别名打回带近邻与三条出路（sf15 R-a）：别名提名未被裁决为复用时，打回
+/// 消息携带被比的定义近邻正名与三条出路（照抄正名直接引用 / 改走 mints
+/// 铸名 / 删掉该提名改用登记表已有名）——教练此前只看到「改走 mints」
+/// 一条出路、看不到被比的是谁。
+#[tokio::test]
+async fn alias_reject_message_carries_neighbor_and_three_exits() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000001",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}
+        ],
+        "note": "n"
+    }"#;
+    let review_json = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    // 第二稿修掉别名提名（照抄近邻正名直接引用的合法出路）→ 正常落位。
+    let fixed_batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [],
+        "note": "n"
+    }"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        fixed_batch_json.to_owned(),
+        review_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let redraft_prompt = completer.prompt(2).expect("redraft prompt recorded");
+    let problems = problems_section(&redraft_prompt);
+    assert!(
+        problems.contains("别名提名「指向计数法」"),
+        "rejection names the nomination: {problems}"
+    );
+    assert!(
+        problems.contains("近邻候选（定义近邻）：「引用计数」"),
+        "rejection carries the definition neighbor canonical: {problems}"
+    );
+    assert!(
+        problems.contains("三条出路")
+            && problems.contains("①改用近邻正名直接引用")
+            && problems.contains("②确是新概念就改走 mints 铸名")
+            && problems.contains("③删掉该提名改用登记表已有名"),
+        "rejection carries all three exits: {problems}"
+    );
+}
+
+/// 近邻只取定义近邻（sf15 R-a 订正）：词面补位的零分噪声不进打回消息——
+/// 候选集里的词面 top-3（含零分兜底）对教练是被比对象伪造。
+#[tokio::test]
+async fn alias_reject_message_excludes_word_face_filler_neighbors() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 定义近邻（trigram ≥0.55）+ 纯词面补位（共享二元组、定义无关、非近形）。
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000002",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000003",
+        "计数方法",
+        "与提名领域完全无关的另一个主题的内容说明",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}
+        ],
+        "note": "n"
+    }"#;
+    let review_json = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    let fixed_batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [],
+        "note": "n"
+    }"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        fixed_batch_json.to_owned(),
+        review_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let problems = {
+        let redraft_prompt = completer.prompt(2).expect("redraft prompt recorded");
+        problems_section(&redraft_prompt).to_owned()
+    };
+    assert!(
+        problems.contains("「引用计数」"),
+        "definition neighbor stays in the message: {problems}"
+    );
+    assert!(
+        !problems.contains("计数方法"),
+        "word-face filler must not enter the rejection message: {problems}"
+    );
+    assert!(
+        !problems.contains("向量基础"),
+        "zero-score filler must not enter the rejection message: {problems}"
+    );
+}
+
+/// 别名臂同指纹早停的指纹只取提名名（sf15 R-b / map R10）：近邻正名进消息
+/// 后，教练改写提名定义会让候选集跟着变——指纹若含近邻段，两轮报告字面
+/// 不同 → 早停失效多烧一轮。指纹只随被拒提名名变：近邻段不同、提名名相同
+/// → 仍判同指纹早停（第 2 轮即停，第 3 轮零调用）。
+#[tokio::test]
+async fn alias_arm_fingerprint_tracks_nomination_names_not_neighbor_sections() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000004",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000005",
+        "迭代器协议",
+        "规定从容器中按顺序逐个取出元素的统一接口约定",
+    )
+    .await;
+    let node_json = r#"{"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}"#;
+    // 同名提名的两稿：定义换域 → 近邻段换（引用计数 → 迭代器协议），提名名不变。
+    let batch_one = format!(
+        r#"{{"nodes": [{node_json}],
+        "mints": [],
+        "new_aliases": [
+            {{"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}}
+        ],
+        "note": "n"}}"#
+    );
+    let batch_two = format!(
+        r#"{{"nodes": [{node_json}],
+        "mints": [],
+        "new_aliases": [
+            {{"name": "指向计数法", "definition": "规定从容器中按顺序逐个取出元素的统一接口规范", "source": "s"}}
+        ],
+        "note": "n"}}"#
+    );
+    let review_one = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    let review_two = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"统一接口规范","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_one,
+        review_one.to_owned(),
+        batch_two.clone(),
+        review_two.to_owned(),
+        batch_two,
+        review_two.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "the unchanged nomination name must stop the run early"
+    );
+    assert_eq!(
+        completer.call_count(),
+        4,
+        "same nomination names stop at two attempts even though the neighbor section moved"
+    );
+    let stats = service.growth_run_stats().expect("stats recorded");
+    assert_eq!(stats.stop_reason, "early_stop");
+}
+
+/// 点修守卫的点名文本剔除近邻段（sf15 R-c / map R10）：别名打回报告携带
+/// 近邻正名后，标题恰为该正名的节点在散文子串口径下会被误当「已点名」而
+/// 豁免守卫——未被点名的越权改动溜过去。守卫取材面必须只保留提名名与
+/// 出路动词段：标题含近邻正名的未点名改动仍要被守卫拦下。
+#[tokio::test]
+async fn alias_reject_guard_probe_excludes_neighbor_section() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000006",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []},
+            {"title": "向量视角", "purpose": "q", "intent": "j", "scope": "t", "est": 10,
+             "teaches": [{"name": "向量基础", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}
+        ],
+        "note": "n"
+    }"#;
+    let review_json = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    // 重裁稿：别名提名已按出路③删掉，但「引用计数」节点被顺手整节点移除
+    // ——该节点不在点名集（报告只提名了「指向计数法」）；点修回填救不了
+    // 移除（同标题节点已不在稿内），守卫必须拦下。
+    let edited_batch_json = r#"{
+        "nodes": [
+            {"title": "向量视角", "purpose": "q", "intent": "j", "scope": "t", "est": 10,
+             "teaches": [{"name": "向量基础", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [],
+        "note": "n"
+    }"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "the unnamed node removal must not slip through the guard via the neighbor section"
+    );
+    assert_eq!(
+        completer.call_count(),
+        6,
+        "guard violations consume the attempt twice per attempt (violation + stubborn retry)"
+    );
+    let retry_prompt = completer.prompt(3).expect("in-place retry prompt recorded");
+    assert!(
+        retry_prompt.contains("ng.redraft.scope"),
+        "the in-place retry carries the guard violation: {retry_prompt}"
+    );
+}
+
 /// 别名池可见：教练起草装配含【概念别名池】行（正名=别名，带投影定义）。
 #[tokio::test]
 async fn coach_context_carries_the_alias_pool() {
