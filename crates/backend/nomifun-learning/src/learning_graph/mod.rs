@@ -623,6 +623,20 @@ pub(crate) fn coach_system() -> String {
              承担什么角色，不要把同一条边界在两字段各写一遍。\n- 道位配平",
         );
     }
+    // sf14（on 臂）：「铸名≠供给」条尾新增两条——改写定义绕开出处不得换指
+    //（候选教练文本真模型探针验证逐字）+ scope/intent 承诺动作的批内兄弟
+    // 禁供给（#313）。落点在概念纪律段（不接声明面条款行尾——u04 replace
+    // 锚「也不要堆砌同义边界表述。\n- 道位配平」不受扰）；off 臂零插入
+    //（逐字节回基线）。定义原子性条款「改写绕开」「单列提名」只加限定不删。
+    if no_reference_swap_enabled() {
+        text = text.replace(
+            "那种依赖整批打回。\n- 缺前提的正路是分层长",
+            "那种依赖整批打回。\n\
+             - 改写定义绕开出处时不得换指：改写后的定义必须仍指同一对象——把『自然数』改写成『记号』这类为过门换指的写法等于教错，宁可单列提名。\n\
+             - scope/intent 里承诺要做的动作同样不得由批内兄弟供给——同批无先后，承诺的动作本批就要能自洽（教它、或留待下一批并从 scope 里如实收窄）。\n\
+             - 缺前提的正路是分层长",
+        );
+    }
     text
 }
 
@@ -1139,6 +1153,17 @@ const FRAGMENT_OUTPUT_CONTRACT: &str = r#"
 /// 条款断言钉）。
 const FRAGMENT_PROVENANCE_RELATION_CLAUSE: &str = "- [definition] 来源的片段若已在 `term_provenance` 落行，fragments 行裁**噪声**并在 note 引该挂号表行（同一出处两表共用，不重复找出处）。\n";
 
+/// sf14「裁名词」修法菜单的基线句（off 臂原样；也是 on 臂 replace 的锚串
+/// ——必须与 [`FRAGMENT_OUTPUT_CONTRACT`] 名词行内文逐字同步，脱钩即被
+/// 差分钉测试逮住）。
+const FRAGMENT_FIX_MENU_BASELINE: &str = "修法限三选一：并入本批某提名定义改写绕开 / 并入某节点 teaches 挂号自教 / 课程用语表增词提案（写进 findings，勿自行改登记表）。";
+
+/// sf14「裁名词」修法菜单的新句（on 臂）：教 ≻ 用语表 ≻ 改写（末位），
+/// 改写禁换指——换指等于教错（上游 #302 `1626c47` 的病历：把「自然数」
+/// 定义改成「记号」）。candidate-review-system.txt 真模型探针验证文本逐字；
+/// 「移出本批」四字不得出现（t9 机械摘节点触发词）。
+const FRAGMENT_FIX_MENU_ORDERED: &str = "修法按优先级三选一：①并入某节点 teaches 挂号自教（优先——教得出就教）；②课程用语表增词提案（写进 findings）；③并入本批某提名定义改写绕开（末位；不得换指——改写后的定义必须仍指同一对象，不得为绕开出处把名字换成另一个东西）。";
+
 const CONCEPT_REVIEW_TAIL: &str = r#"2. 前提足够：把「已教账 ∪ 节点声明的 assumes」当作学习者此刻已知的全部（本批 teaches 不算——同批互不依赖），逐节点问：凭这些，学得了这条节点的内容吗？内容真实依赖、却既无出处也未声明的对象/方法/记号，就是跳步——打回，并指名缺的是哪一个。**禁则：批内兄弟节点教出的概念不算已教，不得以「批内兄弟会教」为由建议任何节点挂 assumes**——那类建议与结构门直接矛盾（同批无先后、必须同时就绪），报了就是让教练自造机械矛盾；真缺前提的正路是建议把依赖方移出本批。
 3. 命名与内涵一致：铸名的定义说的就是名字所指的东西；同一概念用了两个不同名字（应复用既有名）时，**不要打回**——按【复用裁决】写进 `reuse` 数组（concept_id 用评审材料里出现过的真实登记表 id：本提名的候选，或相关提名候选里指向同一概念的那个），该名字会落为既有概念的活跃别名，代码侧机械改写、不折返模型；只有重叠对象在材料里没有任何 concept_id 可指时才打回，并在 issue 里点名疑似宿主。
 4. 难度诚实：节点申报的 difficulty 与内容实际相符——形式化/证明类内容（记号体系、严格推理）不得压 1-2 档；内容过载（一个节点塞进多个核心概念）可附拆分建议——建议拆分时给出逐半后的 intent/scope（照各自那一半的实际内容写，不照抄原条目），供重裁直接消费。
@@ -1257,7 +1282,8 @@ pub(crate) fn review_state_enabled() -> bool {
 // 三件套住 `crate::switches`（u 系开关收拢面），此处再导出保持旧路径
 //（growth_retry / service 与测试的 `crate::learning_graph::*` 引用零改动）。
 pub(crate) use crate::switches::{
-    ANTI_LOOP_SWITCH_ENV, REDRAFT_SPLICE_SWITCH_ENV, REVIEW_CONTEXT_V2_SWITCH_ENV, anti_loop_enabled,
+    ANTI_LOOP_SWITCH_ENV, NO_REFERENCE_SWAP_SWITCH_ENV, REDRAFT_SPLICE_SWITCH_ENV,
+    REVIEW_CONTEXT_V2_SWITCH_ENV, anti_loop_enabled, no_reference_swap_enabled,
     redraft_splice_enabled, review_context_v2_enabled,
 };
 
@@ -1319,7 +1345,14 @@ pub(crate) fn concept_review_system() -> String {
         format!("{CONCEPT_REVIEW_HEAD}{criterion}{CONCEPT_REVIEW_TAIL}")
     };
     if review_fragments_enabled() {
-        core.push_str(FRAGMENT_OUTPUT_CONTRACT);
+        // sf14（on 臂）：「裁名词」修法菜单换新句（教≻用语表≻改写，禁换指）；
+        // off 臂契约逐字节原样（不 replace 即基线）。
+        let contract = if no_reference_swap_enabled() {
+            FRAGMENT_OUTPUT_CONTRACT.replace(FRAGMENT_FIX_MENU_BASELINE, FRAGMENT_FIX_MENU_ORDERED)
+        } else {
+            FRAGMENT_OUTPUT_CONTRACT.to_owned()
+        };
+        core.push_str(&contract);
         // p01 共用出处条款只在两表面都开时织入（挂号表 off 臂零表条款）。
         if review_provenance_enabled() {
             core.push_str(FRAGMENT_PROVENANCE_RELATION_CLAUSE);
@@ -2426,14 +2459,17 @@ impl RawCallChannel {
     /// 回印不到它。
     pub fn system_switch_envs(self) -> &'static [&'static str] {
         match self {
-            RawCallChannel::Coach => {
-                &[crate::switches::READY_TARGET_SWITCH_ENV, ANTI_LOOP_SWITCH_ENV]
-            }
+            RawCallChannel::Coach => &[
+                crate::switches::READY_TARGET_SWITCH_ENV,
+                ANTI_LOOP_SWITCH_ENV,
+                NO_REFERENCE_SWAP_SWITCH_ENV,
+            ],
             RawCallChannel::Review => &[
                 REVIEW_PROVENANCE_SWITCH_ENV,
                 REVIEW_V2_SWITCH_ENV,
                 REVIEW_FRAGMENTS_SWITCH_ENV,
                 REVIEW_CONTEXT_V2_SWITCH_ENV,
+                NO_REFERENCE_SWAP_SWITCH_ENV,
             ],
         }
     }
@@ -3936,6 +3972,97 @@ mod tests {
         for value in ["on", "1", "true", "", "disable"] {
             assert!(!is_review_v2_disabled_value(value));
         }
+    }
+
+    // ── sf14：禁换指与修法排序（NO_REFERENCE_SWAP 两臂）────────────────────
+
+    /// sf14 评审面开关两臂：on = 「裁名词」行的修法菜单改为「教 ≻ 用语表 ≻
+    /// 改写（末位，不得换指）」（candidate-review-system.txt 真模型探针验证
+    /// 文本逐字）；off = 逐字节基线（差分钉：on 臂把新菜单换回旧菜单 ==
+    /// off 臂——replace 锚串与 [`FRAGMENT_OUTPUT_CONTRACT`] 的名词行脱钩时
+    /// 本测试红）。未设 = 缺省 off（u 波总约束）。退役钉同场：两臂都不得
+    /// 带回「声明面正向提及且出处已覆盖」「这些词不是登记缺口」。env 是
+    /// 进程全局态：`#[serial]` 互斥。
+    #[test]
+    #[serial_test::serial]
+    fn no_reference_swap_switch_orders_the_fragment_fix_menu_and_bans_reference_swap() {
+        const BASE_MENU: &str = "修法限三选一：并入本批某提名定义改写绕开 / 并入某节点 teaches 挂号自教 / 课程用语表增词提案（写进 findings，勿自行改登记表）。";
+        const ORDERED_MENU: &str = "修法按优先级三选一：①并入某节点 teaches 挂号自教（优先——教得出就教）；②课程用语表增词提案（写进 findings）；③并入本批某提名定义改写绕开（末位；不得换指——改写后的定义必须仍指同一对象，不得为绕开出处把名字换成另一个东西）。";
+        let _provenance = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "on");
+        let _v2 = set_env(REVIEW_V2_SWITCH_ENV, "on");
+        let _fragments = set_env(REVIEW_FRAGMENTS_SWITCH_ENV, "on");
+        let _context = set_env(REVIEW_CONTEXT_V2_SWITCH_ENV, "on");
+
+        let _off = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("off"));
+        let off_arm = concept_review_system();
+        assert!(off_arm.contains(BASE_MENU), "off 臂修法菜单基线原样");
+        assert!(!off_arm.contains("不得换指"), "off 臂零新句：{}", off_arm);
+        drop(_off);
+        let _unset = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, None);
+        assert_eq!(
+            concept_review_system(),
+            off_arm,
+            "未设 = 缺省 off（u 波总约束——开发期缺省关）"
+        );
+        drop(_unset);
+        let _on = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
+        let on_arm = concept_review_system();
+        assert!(on_arm.contains(ORDERED_MENU), "on 臂新修法菜单：{}", on_arm);
+        assert!(!on_arm.contains(BASE_MENU), "on 臂不再有旧菜单");
+        assert_eq!(
+            on_arm.replace(ORDERED_MENU, BASE_MENU),
+            off_arm,
+            "off 臂 = on 臂换回旧菜单（基线逐字节钉）"
+        );
+        for prompt in [&on_arm, &off_arm] {
+            assert!(
+                !prompt.contains("声明面正向提及且出处已覆盖")
+                    && !prompt.contains("这些词不是登记缺口"),
+                "退役措辞不得带回（rs3 退役钉）"
+            );
+        }
+    }
+
+    /// sf14 教练面开关两臂：on = 「铸名≠供给」条尾新增两条——改写定义绕开
+    /// 出处不得换指 + scope/intent 承诺动作的批内兄弟禁供给
+    ///（candidate-coach-system.txt 真模型探针验证文本逐字；落点在概念纪律段，
+    /// 不接声明面条款行尾——u04 replace 锚「也不要堆砌同义边界表述。
+    /// \n- 道位配平」不受扰）；off = 逐字节基线（差分钉：on 臂减两条 ==
+    /// off 臂）。未设 = 缺省 off。u04 交互场：anti_loop on + 禁换指 on 时
+    /// 两处插入并存（各自 replace 锚互不干扰）。env 是进程全局态：`#[serial]`。
+    #[test]
+    #[serial_test::serial]
+    fn no_reference_swap_switch_gates_the_coach_no_swap_and_sibling_supply_clauses() {
+        const BULLETS: &str = "\n- 改写定义绕开出处时不得换指：改写后的定义必须仍指同一对象——把『自然数』改写成『记号』这类为过门换指的写法等于教错，宁可单列提名。\n- scope/intent 里承诺要做的动作同样不得由批内兄弟供给——同批无先后，承诺的动作本批就要能自洽（教它、或留待下一批并从 scope 里如实收窄）。";
+        let _anti_off = set_env(ANTI_LOOP_SWITCH_ENV, "off");
+        let _off = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("off"));
+        let off_arm = coach_system();
+        assert!(!off_arm.contains("不得换指"), "off 臂零新条");
+        assert!(!off_arm.contains("批内兄弟供给"), "off 臂零兄弟约束条");
+        assert!(
+            off_arm.contains("改写绕开") && off_arm.contains("单列提名"),
+            "定义原子性条款「改写绕开」「单列提名」永不删（growth_contract 钉）"
+        );
+        drop(_off);
+        let _unset = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, None);
+        assert_eq!(coach_system(), off_arm, "未设 = 缺省 off（u 波总约束）");
+        drop(_unset);
+        let _on = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
+        let on_arm = coach_system();
+        assert!(on_arm.contains(BULLETS), "on 臂两条新增：{}", on_arm);
+        assert_eq!(
+            on_arm.replace(BULLETS, ""),
+            off_arm,
+            "off 臂 = on 臂减两条（基线逐字节钉）"
+        );
+        // u04 交互场：anti_loop 恢复 on（缺省），u04 bullet 与 sf14 两条并存。
+        let _anti_on = set_env(ANTI_LOOP_SWITCH_ENV, "on");
+        let both = coach_system();
+        assert!(both.contains("边界只写一次"), "u04 条款照常在位：{}", both);
+        assert!(
+            both.contains("不得换指") && both.contains("批内兄弟供给"),
+            "sf14 两条照常在位"
+        );
     }
 
     /// m3 挂号表臂：评审系统提示词织入表格条款——判据①改「按表核对」（V2
@@ -7048,10 +7175,12 @@ mod tests {
         );
     }
 
-    /// 验收④：评审提示词（四个开关的全部十六个臂）不再引用知识结构——
-    /// 判据 4 只退役结构对照那一句（决定 1 / Q30 b）：难度如实申报句与 z02
-    /// 拆分建议句逐字保留，`difficulty` 仍是 problems 的合法 field，判据条
-    /// 数不变。env 是进程全局态：`#[serial]` + Drop 恢复守卫。
+    /// 验收④：评审提示词（五开关的全部三十二个臂——sf14 加禁换指开关后
+    /// 16×2）不再引用知识结构——判据 4 只退役结构对照那一句（决定 1 / Q30 b）：
+    /// 难度如实申报句与 z02 拆分建议句逐字保留，`difficulty` 仍是 problems 的
+    /// 合法 field，判据条数不变。sf14 同场逐臂钉修法菜单两臂：碎片面开的臂
+    /// on = 新菜单（教≻用语表≻改写，禁换指）、off = 旧菜单。env 是进程全局
+    /// 态：`#[serial]` + Drop 恢复守卫。
     #[test]
     #[serial_test::serial]
     fn review_prompt_retires_only_the_structure_comparison() {
@@ -7074,12 +7203,41 @@ mod tests {
             for v2 in ["on", "off"] {
                 for fragments in ["on", "off"] {
                     for context_v2 in ["on", "off"] {
-                        let _provenance = set_env(REVIEW_PROVENANCE_SWITCH_ENV, provenance);
-                        let _v2 = set_env(REVIEW_V2_SWITCH_ENV, v2);
-                        let _fragments = set_env(REVIEW_FRAGMENTS_SWITCH_ENV, fragments);
-                        let _context = set_env(REVIEW_CONTEXT_V2_SWITCH_ENV, context_v2);
-                        let label = format!("provenance={provenance} v2={v2} fragments={fragments} context_v2={context_v2}");
-                        arm(&concept_review_system(), &label);
+                        for no_swap in ["on", "off"] {
+                            let _provenance = set_env(REVIEW_PROVENANCE_SWITCH_ENV, provenance);
+                            let _v2 = set_env(REVIEW_V2_SWITCH_ENV, v2);
+                            let _fragments = set_env(REVIEW_FRAGMENTS_SWITCH_ENV, fragments);
+                            let _context = set_env(REVIEW_CONTEXT_V2_SWITCH_ENV, context_v2);
+                            let _no_swap =
+                                crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some(no_swap));
+                            let label = format!(
+                                "provenance={provenance} v2={v2} fragments={fragments} context_v2={context_v2} no_swap={no_swap}"
+                            );
+                            let system = concept_review_system();
+                            arm(&system, &label);
+                            // sf14 修法菜单只在碎片面开的臂在场；换臂只换菜单句。
+                            if fragments == "on" {
+                                if no_swap == "on" {
+                                    assert!(
+                                        system.contains("修法按优先级三选一"),
+                                        "{label} 臂缺新修法菜单"
+                                    );
+                                    assert!(
+                                        !system.contains("修法限三选一"),
+                                        "{label} 臂残留旧修法菜单"
+                                    );
+                                } else {
+                                    assert!(
+                                        system.contains("修法限三选一"),
+                                        "{label} 臂修法菜单基线原样"
+                                    );
+                                    assert!(
+                                        !system.contains("不得换指"),
+                                        "{label} 臂混入新句"
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -7327,12 +7485,18 @@ mod tests {
 
     /// sf24 R-a：通道 → 正式 system 提示词实际读取的进程开关清单（探针首行
     /// 回印面）。期望值是环境变量名的字面量——清单漏一个，读数就回印不到
-    /// 那个开关。
+    /// 那个开关。sf14：教练面与评审面（碎片契约的修法菜单）都新增读
+    /// `NOMI_LEARNING_NO_REFERENCE_SWAP`，两通道清单同步。
     #[test]
     fn raw_call_channel_lists_the_switches_its_official_system_reads() {
         assert_eq!(
             RawCallChannel::Coach.system_switch_envs(),
-            ["NOMI_LEARNING_READY_TARGET", "NOMI_LEARNING_ANTI_LOOP"].as_slice()
+            [
+                "NOMI_LEARNING_READY_TARGET",
+                "NOMI_LEARNING_ANTI_LOOP",
+                "NOMI_LEARNING_NO_REFERENCE_SWAP",
+            ]
+            .as_slice()
         );
         assert_eq!(
             RawCallChannel::Review.system_switch_envs(),
@@ -7341,6 +7505,7 @@ mod tests {
                 "NOMI_LEARNING_REVIEW_V2",
                 "NOMI_LEARNING_REVIEW_FRAGMENTS",
                 "NOMI_LEARNING_REVIEW_CONTEXT_V2",
+                "NOMI_LEARNING_NO_REFERENCE_SWAP",
             ]
             .as_slice()
         );
