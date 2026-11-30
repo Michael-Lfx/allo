@@ -21244,7 +21244,15 @@ async fn wait_for_applied_batches(service: &LearningService, course_id: &str, at
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    panic!("growth batches did not land in time (wanted {at_least})");
+    let batches: Vec<(String, String)> = sqlx::query_as(
+        "SELECT status, note FROM learning_growth_batches \
+         WHERE course_id = ? ORDER BY seq DESC LIMIT 3",
+    )
+    .bind(course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    panic!("growth batches did not land in time (wanted {at_least}): {batches:?}");
 }
 
 /// sf16 R-a（每轮打回即落）：评审回包带挂号表缺失行 + 打回 → 缺失行经
@@ -21444,7 +21452,7 @@ async fn sf16_missing_row_gap_reaches_coach_context_and_retires_once_taught() {
     // 跑 3：「闷蒸」已在已教账（跑 2 落库 teaches）→ 缺口退休，块整体不在场。
     let draft_d = serde_json::json!({
         "nodes": [
-            {"title": "冲煮参数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+            {"title": "冲煮参数入门", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
              "teaches": [{"name": "冲煮参数", "tier": "know"}],
              "assumes": [{"name": "向量基础", "tier": "know"}]}
         ],
@@ -21452,6 +21460,7 @@ async fn sf16_missing_row_gap_reaches_coach_context_and_retires_once_taught() {
         "note": "下一批"
     })
     .to_string();
+
     let pass_d = serde_json::json!({
         "verdict": "pass",
         "problems": [],

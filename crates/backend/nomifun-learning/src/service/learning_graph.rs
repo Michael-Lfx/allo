@@ -1096,10 +1096,24 @@ impl LearningService {
         .map_err(internal)?;
         // 本回合消费上界 = 本回合读到的最大 seq（成功终态才推进）。
         let consumed_through = finding_rows.last().map(|row| row.0);
-        let findings_text = if finding_rows.is_empty() {
+        // sf16 R2（map §十裁决）：修补输入按 field 排除教练类留痕
+        // （`concept_gaps::COACH_ONLY_FINDING_FIELDS`——missing-row /
+        // provenance_voided 进教练缺口块，不进修补 LLM 输入；修补只会结构
+        // op，读了也处置不了）。只滤**输入文本**，消费口径不动：
+        // consumed_through 仍取全部行的最大 seq——这些行会显示「修补已读」
+        // 但实际没被读过，代价按裁决接受；触发判定（maintenance_needs 不分
+        // field）也不动，任何新行仍触发 needs_repair（既有语义）。
+        let input_rows: Vec<_> = finding_rows
+            .iter()
+            .filter(|(_, _, _, field, _, _)| {
+                !crate::learning_graph::concept_gaps::COACH_ONLY_FINDING_FIELDS
+                    .contains(&field.trim())
+            })
+            .collect();
+        let findings_text = if input_rows.is_empty() {
             "（无留痕）".to_owned()
         } else {
-            finding_rows
+            input_rows
                 .iter()
                 .map(|(_, source, node, field, issue, advice)| {
                     format!(
@@ -2973,6 +2987,26 @@ impl LearningService {
                     "stage": "concept_review",
                     "problems": report,
                 }));
+                // sf16 R-a（每轮打回即落）：打回的问题清单落 findings（field =
+                // problem）——正常打回路径此前不入 findings（末轮报告只以字符
+                // 串活在动作簿 Failed 行的 reason 与 growth_failed 事件里）；每
+                // 轮即落让 sf17 不拆的预算终局与早停终局也有账。记的是机械处
+                // 置（裁决/转化/摘节点）后**真正打回**的余量。留痕是线索不是
+                // 第二真相：不参与判定，打回照旧。
+                self.record_review_findings(
+                    course_id,
+                    &review
+                        .problems
+                        .iter()
+                        .map(|problem| crate::learning_graph::ReviewFinding {
+                            node: problem.node.clone(),
+                            field: "problem".into(),
+                            issue: problem.issue.clone(),
+                            advice: problem.advice.clone(),
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .await;
                 // 点名集 = 评审问题清单各条的 node 字段（m5 #175A 机械面）；
                 // 评审往返记录随 attempt 传递（m5 #175C，off 臂不积累）。
                 point_names = Some(review_point_names(&review.problems));
