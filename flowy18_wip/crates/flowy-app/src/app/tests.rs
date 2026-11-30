@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Focusable, TestAppContext, VisualTestContext, accesskit};
+use gpui::{TestAppContext, VisualTestContext, accesskit};
 // gpui-pre never builds the accessibility tree in tests (no platform
 // adapter activates it), so `Window::a11y_tree()` has no replacement of
 // that shape. `gpui-kit`'s test support reads the same native role/label
@@ -458,7 +458,7 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
 
         // 3. Starting a new task resets draft_workspace (no inheritance).
         app.update(cx, |app, cx| {
-            app.studio.update(cx, |panel, cx| panel.new_task(cx));
+            app.studio.update(cx, flowy_studio::StudioPanel::new_task);
             cx.notify();
         });
         draw(cx);

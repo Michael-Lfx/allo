@@ -484,7 +484,7 @@ fn normalize_path(path: &Path) -> Option<PathBuf> {
     (!normalized.as_os_str().is_empty()).then_some(normalized)
 }
 
-pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let raw = path.as_os_str().to_string_lossy();

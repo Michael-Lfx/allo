@@ -3988,9 +3988,7 @@ mod session_workspace_tests {
         let handle =
             AgentHandle::with_config(root.clone(), LlmConfig::default());
         let sid = handle
-            .create_router_project_session(AgentWorkspace::for_root(
-                folder.clone(),
-            ))
+            .create_router_project_session(AgentWorkspace::for_root(folder))
             .expect("create folder-bound session");
 
         let gate = crate::delivery::DeliveryStore::new(root.join("delivery"));

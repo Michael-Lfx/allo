@@ -954,7 +954,7 @@ impl FlowyApp {
         }
     }
 
-    fn pick_draft_workspace_folder(&mut self, cx: &mut Context<'_, Self>) {
+    fn pick_draft_workspace_folder(&mut self, cx: &Context<'_, Self>) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,

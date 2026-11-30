@@ -186,9 +186,8 @@ pub fn load_or_migrate(root: &Path) -> io::Result<Vec<RecentWorkspace>> {
     if path(root).exists() {
         return load(root);
     }
-    let legacy = match load_legacy_projects(root) {
-        Ok(projects) => projects,
-        Err(_) => return Ok(Vec::new()),
+    let Ok(legacy) = load_legacy_projects(root) else {
+        return Ok(Vec::new());
     };
     if legacy.is_empty() {
         return Ok(Vec::new());

@@ -509,7 +509,7 @@ impl crate::panel::StudioPanel {
                         "{}: {full_path}",
                         self.t("chat.open_workspace_folder")
                     );
-                    let open_root = root.clone();
+                    let open_root = root;
                     let (bg, fg, icon) = if available {
                         (
                             self.theme.soft(),
