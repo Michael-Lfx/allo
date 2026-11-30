@@ -956,19 +956,16 @@ impl StudioPanel {
                     .child(self.t("auto.conv_title")),
             )
             .child(
-                ui::scroll_area(
-                    "conversation-automations-scroll",
-                    &self.theme,
-                )
-                .a11y_label(self.t("a11y.scroll_automation_manager"))
-                .debug_selector(|| {
-                    "conversation-automations-scroll".to_owned()
-                })
-                .w_full()
-                .max_h_viewport(px(420.))
-                .scrollbar_inset(px(6.))
-                .viewport_style(|s| s.flex().flex_col())
-                .children(rows),
+                ui::scroll_area("conversation-automations-scroll", &self.theme)
+                    .a11y_label(self.t("a11y.scroll_automation_manager"))
+                    .debug_selector(|| {
+                        "conversation-automations-scroll".to_owned()
+                    })
+                    .w_full()
+                    .max_h_viewport(px(420.))
+                    .scrollbar_inset(px(6.))
+                    .viewport_style(|s| s.flex().flex_col())
+                    .children(rows),
             )
     }
 }

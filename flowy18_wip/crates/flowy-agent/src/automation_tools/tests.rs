@@ -177,8 +177,8 @@ async fn tools_manage_this_conversations_automations() {
     assert!(created["next_run_at_ms"].is_null());
     let id = created["id"].clone();
     // Confirming needs a successful test run of the saved definition.
-    let untested = service
-        .confirm(AutomationId::parse(id.as_str().unwrap()).unwrap());
+    let untested =
+        service.confirm(AutomationId::parse(id.as_str().unwrap()).unwrap());
     assert!(matches!(untested, Err(ServiceError::NotVerified)));
     service.set_signed_in(true);
     call(&tools, "automation_run_now", json!({ "automation_id": id })).await;

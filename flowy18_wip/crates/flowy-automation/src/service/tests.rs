@@ -407,10 +407,7 @@ async fn an_agent_created_automation_waits_for_confirmation_before_running() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_test_run_does_not_let_the_automation_be_confirmed() {
-    let h = harness(
-        Some(RunOutcome::Failed("exit 1".to_owned())),
-        LONG,
-    );
+    let h = harness(Some(RunOutcome::Failed("exit 1".to_owned())), LONG);
     h.service.set_signed_in(true);
     let pending = h.service.create_pending("r-1", agent_task()).unwrap();
     h.service.run_now(pending.id).unwrap();
