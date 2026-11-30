@@ -16944,6 +16944,14 @@ async fn wake_fixture() -> WakeFixture {
 /// 的 s6 捕获面）。线程局部订阅：调用方 `#[serial]`，被测代码跑在本线程
 /// （`#[tokio::test]` 单线程运行时）。
 fn capture_thread_logs() -> (Arc<Mutex<Vec<u8>>>, impl Drop + 'static) {
+    capture_thread_logs_at(tracing::Level::INFO)
+}
+
+/// 指定捕获最高级别的本线程 tracing 订阅（例如 `DEBUG` 用于验证 `quiz_grade`
+/// 的纯读判分日志级别）。
+fn capture_thread_logs_at(
+    max_level: tracing::Level,
+) -> (Arc<Mutex<Vec<u8>>>, impl Drop + 'static) {
     use std::io::Write;
     #[derive(Clone)]
     struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
@@ -16962,7 +16970,7 @@ fn capture_thread_logs() -> (Arc<Mutex<Vec<u8>>>, impl Drop + 'static) {
         move || SharedBuffer(Arc::clone(&buffer))
     };
     let subscriber = tracing_subscriber::fmt::Subscriber::builder()
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(max_level)
         .with_writer(make_writer)
         .with_ansi(false)
         .finish();
@@ -20496,5 +20504,723 @@ async fn sf13_fixture_batch_lands_five_nodes_with_voided_circular_rows() {
     assert!(
         issues.iter().all(|issue| issue.contains("循环自证") && issue.contains("放行")),
         "留痕措辞避开缺口词表且带放行词：{issues:?}"
+    );
+}
+
+// ── sf9（会话写口结构化日志） ───────────────────────────────────────────────
+
+/// sf9 辅助：在捕获日志里按级别 + 消息片段找唯一一行或至少一行，返回匹配行切片。
+fn matching_log_lines<'a>(captured: &'a str, level: &str, needle: &str) -> Vec<&'a str> {
+    captured
+        .lines()
+        .filter(|line| {
+            line.contains(level)
+                && line.contains("nomifun_learning")
+                && line.contains(needle)
+        })
+        .collect()
+}
+
+/// sf9 Slice 1a：置位（update_lesson_progress）与结算（record_settlement）的
+/// 入口/出口结构化日志——覆盖完成、重复完成（锚吸收 info + 幂等空转 warn）、
+/// 跳过、重复跳过（幂等空转 warn）、撤销跳过与已学完冲突（warn + sf5
+/// `details.kind`）；零 user_id 泄漏，避开既有 `reason="stale"` 片段。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_lesson_progress_logs_entry_exit_for_complete_skip_unskip_idempotent_and_conflict() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let lesson_0 = LearningLessonId::parse(&lessons[0]).unwrap();
+    let lesson_1 = LearningLessonId::parse(&lessons[1]).unwrap();
+
+    // 1. 首次完成：置位入口/出口 info + 事务内结算 recorded info（phase="in_tx"）。
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_0, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    assert!(!captured.contains("reason=\"stale\""), "避开既有片段：\n{captured}");
+    let entries = matching_log_lines(&captured, "INFO", "lesson progress update start");
+    assert_eq!(entries.len(), 1, "首次完成恰一条入口 info：\n{captured}");
+    assert!(entries[0].contains(&format!("lesson=\"{}\"", lesson_0.as_str())), "{entries:?}");
+    assert!(entries[0].contains("status=\"completed\""), "{entries:?}");
+    let exits = matching_log_lines(&captured, "INFO", "lesson progress update finished");
+    assert_eq!(exits.len(), 1, "首次完成恰一条出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("lesson=\"{}\"", lesson_0.as_str()),
+        "status=\"completed\"".to_owned(),
+        "result=\"completed\"".to_owned(),
+        "seeded=1".to_owned(),
+        "settlement=\"recorded\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "出口缺 {expected}：\n{}", exits[0]);
+    }
+    let settle_in = matching_log_lines(&captured, "INFO", "xp settlement start");
+    let settle_out = matching_log_lines(&captured, "INFO", "xp settlement finished");
+    assert_eq!(settle_in.len(), 1, "结算入口 info：\n{captured}");
+    assert_eq!(settle_out.len(), 1, "结算出口 info：\n{captured}");
+    for expected in [
+        "phase=\"in_tx\"".to_owned(),
+        "kind=\"node-completed\"".to_owned(),
+        "origin=\"lesson-progress\"".to_owned(),
+        format!("anchor=\"node:{}\"", lesson_0.as_str()),
+        format!("course=\"{course_id}\""),
+        format!("node=\"{}\"", lesson_0.as_str()),
+        "earned_xp=".to_owned(),
+        "xp_bonus=".to_owned(),
+        "basis=".to_owned(),
+        "result=\"recorded\"".to_owned(),
+    ] {
+        assert!(settle_out[0].contains(&expected), "结算行缺 {expected}：\n{}", settle_out[0]);
+    }
+
+    // 2. 重复完成：锚吸收在 record_settlement 仍为 info；置位幂等空转出口走 warn。
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_0, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let absorbed = matching_log_lines(&captured, "INFO", "xp settlement finished");
+    assert_eq!(absorbed.len(), 1, "锚吸收必须为 info：\n{captured}");
+    assert!(absorbed[0].contains("phase=\"in_tx\""), "{}", absorbed[0]);
+    assert!(absorbed[0].contains("result=\"absorbed\""), "{}", absorbed[0]);
+    let noop_exits = matching_log_lines(&captured, "WARN", "lesson progress update finished");
+    assert_eq!(noop_exits.len(), 1, "重复完成幂等空转出口走 warn：\n{captured}");
+    assert!(noop_exits[0].contains("seeded=0"), "{}", noop_exits[0]);
+    assert!(noop_exits[0].contains("settlement=\"absorbed\""), "{}", noop_exits[0]);
+    assert!(noop_exits[0].contains("elapsed_ms="), "{}", noop_exits[0]);
+
+    // 3. 已完成课时置跳过：冲突失败出口走 warn 并携带 sf5 details.kind。
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service
+        .update_lesson_progress(&lesson_0, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "lesson progress update start").len(),
+        1,
+        "冲突前也有入口 info：\n{captured}"
+    );
+    let failed = matching_log_lines(&captured, "WARN", "lesson progress update failed");
+    assert_eq!(failed.len(), 1, "冲突出口走 warn：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("lesson=\"{}\"", lesson_0.as_str()),
+        "status=\"skipped\"".to_owned(),
+        "result=\"conflict\"".to_owned(),
+        "details.kind=\"lesson.already_settled\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(failed[0].contains(&expected), "冲突行缺 {expected}：\n{}", failed[0]);
+    }
+
+    // 4. 跳过 → 重复跳过（warn）→ 撤销跳过（info）。
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_1, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    let skip_exits = matching_log_lines(&captured, "INFO", "lesson progress update finished");
+    assert_eq!(skip_exits.len(), 1, "首次跳过出口 info：\n{captured}");
+    assert!(skip_exits[0].contains("result=\"skipped\""), "{}", skip_exits[0]);
+
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_1, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    let repeat_skip = matching_log_lines(&captured, "WARN", "lesson progress update finished");
+    assert_eq!(repeat_skip.len(), 1, "重复跳过幂等空转走 warn：\n{captured}");
+
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_1, &user_id, LessonStatus::NotStarted)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    let unskip = matching_log_lines(&captured, "INFO", "lesson progress update finished");
+    assert_eq!(unskip.len(), 1, "撤销跳过出口 info：\n{captured}");
+    assert!(unskip[0].contains("result=\"unskipped\""), "{}", unskip[0]);
+}
+
+/// sf9 Slice 1b：companion 桥结果行在 commit 之后标注 `phase="post_commit"`，
+/// 事务内入账行在它之前（`phase="in_tx"`）；桥失败保留既有 warn 报文与字段。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_bridge_grant_logs_post_commit_phase_for_ok_and_failure() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    // 先把两节课的客观题答对，使 node-completed 产生非零净入账从而触发过桥。
+    for activity in &activities {
+        service
+            .submit_attempt(
+                &LearningActivityId::parse(activity).unwrap(),
+                &user_id,
+                json!("B"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    // 成功过桥：事务内入账行早于 commit 后桥结果行。
+    let ok_sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(ok_sink.clone());
+    let (buffer, _logs) = capture_thread_logs();
+    complete_quiz_lesson(&service, &user_id, &lessons[0]).await;
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let tx_pos = captured
+        .find("xp settlement finished")
+        .unwrap_or_else(|| panic!("缺事务内入账行：\n{captured}"));
+    let bridge_pos = captured
+        .find("companion xp bridge grant finished")
+        .unwrap_or_else(|| panic!("缺提交后桥成功行：\n{captured}"));
+    assert!(tx_pos < bridge_pos, "入账行必须在桥结果行之前：\n{captured}");
+    let bridge_lines = matching_log_lines(&captured, "INFO", "companion xp bridge grant finished");
+    assert_eq!(bridge_lines.len(), 1, "{captured}");
+    let (event_id, delta_xp, _) = &ok_sink.records()[0];
+    for expected in [
+        "phase=\"post_commit\"".to_owned(),
+        format!("event_id={event_id}"),
+        format!("delta_xp={delta_xp}"),
+        "result=\"granted\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(bridge_lines[0].contains(&expected), "桥成功行缺 {expected}：\n{}", bridge_lines[0]);
+    }
+
+    // 失败过桥：保留既有 warn 报文，标注 post_commit 相位与 event_id/delta_xp/elapsed_ms。
+    let fail_sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, true);
+    service.set_companion_xp_sink(fail_sink.clone());
+    let (buffer, _logs) = capture_thread_logs();
+    complete_quiz_lesson(&service, &user_id, &lessons[1]).await;
+    let captured = captured_log_text(&buffer);
+    let warn_lines = matching_log_lines(
+        &captured,
+        "WARN",
+        "companion xp bridge grant failed; learning ledger stays authoritative",
+    );
+    assert_eq!(warn_lines.len(), 1, "保留既有桥失败 warn：\n{captured}");
+    let (event_id, delta_xp, _) = &fail_sink.records()[0];
+    for expected in [
+        "phase=\"post_commit\"".to_owned(),
+        format!("event_id={event_id}"),
+        format!("delta_xp={delta_xp}"),
+        "result=\"failed\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(warn_lines[0].contains(&expected), "桥失败行缺 {expected}：\n{}", warn_lines[0]);
+    }
+}
+
+/// sf9 Slice 2：quiz 开测（not-due 门 warn + 出口 info）、放弃写口
+/// （scope + rows_affected）、全卷结算出口（nodes/recorded/absorbed/
+/// earned_total）、首写为终败方 warn；同日折叠逐节点 absorbed info。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_quiz_mouths_log_entry_exit_abandon_and_settlement_counts() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+
+    // 未到期开测 = 失败出口 warn 带 sf5 原因码。
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let failed = matching_log_lines(&captured, "WARN", "quiz round start failed");
+    assert_eq!(failed.len(), 1, "not-due 出口走 warn：\n{captured}");
+    assert!(failed[0].contains("details.kind=\"quiz.not_due\""), "{}", failed[0]);
+    assert!(failed[0].contains("elapsed_ms="), "{}", failed[0]);
+
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+
+    // 首场开测：入口/出口 info + 放弃行（scope="user"、rows_affected=0）。
+    let (buffer, _logs) = capture_thread_logs();
+    let round_1 = service.quiz_start(&user_id, &course).await.unwrap();
+    assert_eq!(round_1.questions.len(), 6);
+    let captured = captured_log_text(&buffer);
+    let enter = matching_log_lines(&captured, "INFO", "quiz round start start");
+    assert_eq!(enter.len(), 1, "开测入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("course=\"{course_id}\"")), "{}", enter[0]);
+    let started = matching_log_lines(&captured, "INFO", "quiz round started");
+    assert_eq!(started.len(), 1, "开测出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round_1.round_id),
+        "questions=6".to_owned(),
+        "variants=0".to_owned(),
+        "superseded=0".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(started[0].contains(&expected), "开测出口缺 {expected}：\n{}", started[0]);
+    }
+    let abandoned = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(abandoned.len(), 1, "放弃写口一行：\n{captured}");
+    assert!(abandoned[0].contains("scope=\"user\""), "{}", abandoned[0]);
+    assert!(abandoned[0].contains("rows_affected=0"), "{}", abandoned[0]);
+
+    // 第二场开测取代首场：放弃行 rows_affected=1 + 出口 superseded=1。
+    let (buffer, _logs) = capture_thread_logs();
+    let round_2 = service.quiz_start(&user_id, &course).await.unwrap();
+    let captured = captured_log_text(&buffer);
+    let started = matching_log_lines(&captured, "INFO", "quiz round started");
+    assert_eq!(started.len(), 1, "{captured}");
+    assert!(started[0].contains("superseded=1"), "{}", started[0]);
+    let abandoned = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(abandoned.len(), 1, "{captured}");
+    assert!(abandoned[0].contains("rows_affected=1"), "{}", abandoned[0]);
+
+    // 被取代回合交卷 = 首写为终败方：失败出口 warn 带原因码。
+    let mut answers = HashMap::new();
+    for activity in &activities {
+        answers.insert(activity.clone(), json!("B"));
+    }
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service
+        .quiz_complete(&user_id, &course, &round_1.round_id, &answers)
+        .await
+        .unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round settlement failed");
+    assert_eq!(failed.len(), 1, "败方出口走 warn：\n{captured}");
+    assert!(failed[0].contains("details.kind=\"quiz.round_superseded\""), "{}", failed[0]);
+
+    // 在簿回合交卷：逐节点入账 enter/recorded 成对 + 结算出口读数。
+    let (buffer, _logs) = capture_thread_logs();
+    let report = service
+        .quiz_complete(&user_id, &course, &round_2.round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.covered.len(), 6);
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement start").len(),
+        6,
+        "六节点各一行结算入口：\n{captured}"
+    );
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished")
+            .iter()
+            .filter(|line| line.contains("result=\"recorded\""))
+            .count(),
+        6,
+        "六节点各一行入账：\n{captured}"
+    );
+    let enter = matching_log_lines(&captured, "INFO", "quiz round settlement start");
+    assert_eq!(enter.len(), 1, "结算入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("course=\"{course_id}\"")), "{}", enter[0]);
+    let finished = matching_log_lines(&captured, "INFO", "quiz round settlement finished");
+    assert_eq!(finished.len(), 1, "结算出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round_2.round_id),
+        "nodes=6".to_owned(),
+        "recorded=6".to_owned(),
+        "absorbed=0".to_owned(),
+        format!("earned_total={}", report.earned_xp),
+        "transition=\"active->completed\"".to_owned(),
+        "phase=\"post_commit\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(finished[0].contains(&expected), "结算出口缺 {expected}：\n{}", finished[0]);
+    }
+
+    // 同日直插回合再交卷 = 逐节点折叠：absorbed info 行 + absorbed=2 出口。
+    let (round_3, answers_3) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let (buffer, _logs) = capture_thread_logs();
+    let report_3 = service
+        .quiz_complete(&user_id, &course, &round_3, &answers_3)
+        .await
+        .unwrap();
+    assert_eq!(report_3.earned_xp, 0, "同日折叠零计薪");
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished")
+            .iter()
+            .filter(|line| line.contains("result=\"absorbed\""))
+            .count(),
+        2,
+        "两节点逐笔锚吸收 info：\n{captured}"
+    );
+    let finished = matching_log_lines(&captured, "INFO", "quiz round settlement finished");
+    assert_eq!(finished.len(), 1, "{captured}");
+    for expected in ["nodes=2", "recorded=0", "absorbed=2", "earned_total=0"] {
+        assert!(finished[0].contains(expected), "折叠出口缺 {expected}：\n{}", finished[0]);
+    }
+
+    // 删课收尾调用 abandon_active_rounds：scope="course"、rows_affected=1。
+    let (_round_4, _answers_4) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let (buffer, _logs) = capture_thread_logs();
+    service.delete_course(&course, &user_id).await.unwrap();
+    let captured = captured_log_text(&buffer);
+    let course_abandon = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(course_abandon.len(), 1, "删课放弃一行：\n{captured}");
+    assert!(course_abandon[0].contains("scope=\"course\""), "{}", course_abandon[0]);
+    assert!(course_abandon[0].contains("rows_affected=1"), "{}", course_abandon[0]);
+}
+
+/// sf9 Slice 2b：quiz 判分是纯读零落账——每题一行 `debug`（INFO 捕获看不见，
+/// debug 档捕获可见；两行 = 两题）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_quiz_grade_logs_one_debug_line_per_question() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+
+    // INFO 捕获：判分行不可见（纯读判分定为 debug 级）。
+    let (buffer, _logs) = capture_thread_logs();
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap();
+    assert!(feedback.correct);
+    let captured = captured_log_text(&buffer);
+    assert!(
+        matching_log_lines(&captured, "INFO", "quiz round graded").is_empty(),
+        "判分行不得为 info：\n{captured}"
+    );
+
+    // DEBUG 捕获：每题一行 debug。
+    let (buffer, _logs) = capture_thread_logs_at(tracing::Level::DEBUG);
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap();
+    assert!(feedback.correct);
+    let captured = captured_log_text(&buffer);
+    let graded = matching_log_lines(&captured, "DEBUG", "quiz round graded");
+    assert_eq!(graded.len(), 1, "答对恰一行 debug：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round.round_id),
+        format!("activity=\"{}\"", activities[0]),
+        "correct=true".to_owned(),
+    ] {
+        assert!(graded[0].contains(&expected), "判分行缺 {expected}：\n{}", graded[0]);
+    }
+
+    // 答错同一题：correct=false 一行，两行 = 两题。
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("A"))
+        .await
+        .unwrap();
+    assert!(!feedback.correct);
+    let captured = captured_log_text(&buffer);
+    let graded = matching_log_lines(&captured, "DEBUG", "quiz round graded");
+    assert_eq!(graded.len(), 2, "每题一行（两题两行）：\n{captured}");
+    assert!(
+        graded[1].contains("correct=false"),
+        "第二行如实记错：\n{}",
+        graded[1]
+    );
+
+    // 判分失败出口（不在计划内的题 / 已终态回合）：走 warn，终态带 details.kind。
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .quiz_grade(&user_id, &course, &round.round_id, "not-in-plan", &json!("B"))
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round grade failed");
+    assert_eq!(failed.len(), 1, "判分失败走 warn：\n{captured}");
+    let _superseding = service.quiz_start(&user_id, &course).await.unwrap();
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round grade failed");
+    assert_eq!(failed.len(), 1, "终态回合判分失败走 warn：\n{captured}");
+    assert!(
+        failed[0].contains("details.kind=\"quiz.round_superseded\""),
+        "{}",
+        failed[0]
+    );
+}
+
+/// sf9 Slice 3 夹具：一节带客观题的课 + 完成种卡 + 全部到期，返回 (course_id, 课程卡 id)。
+async fn sf9_review_fixture(
+    service: &LearningService,
+    user_id: &UserId,
+) -> (String, String) {
+    let (course_id, lessons, _activities) = seed_quiz_course(service, user_id, 1).await;
+    let lesson_id = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson_id, user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    make_all_due(service, user_id).await;
+    let due = service
+        .due_reviews(user_id, 30, &[], true, false, &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1, "夹具前提：恰一张课程到期卡");
+    (course_id, due[0].id.clone().into_string())
+}
+
+/// sf9 Slice 3：课程复习两个写口（提交推进 rating + 作答）的入口/出口行；
+/// 真实推进 settlement=recorded、自评 again 后同日重推 = 幂等空转走 warn。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_course_review_write_mouths_log_entry_exit_and_settlement() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, card) = sf9_review_fixture(&service, &user_id).await;
+
+    // 答对作答：作答出口行 advanced=false（schedule 未动）。
+    let (buffer, _logs) = capture_thread_logs();
+    let result = service
+        .answer_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, json!("B"), false, Some(1_000))
+        .await
+        .unwrap();
+    assert!(result.correct);
+    assert!(!result.advanced);
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let enter = matching_log_lines(&captured, "INFO", "review answer start");
+    assert_eq!(enter.len(), 1, "作答入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("item=\"{card}\"")), "{}", enter[0]);
+    assert!(enter[0].contains("source=\"course\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review answer finished");
+    assert_eq!(exits.len(), 1, "作答出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("item=\"{card}\""),
+        "source=\"course\"".to_owned(),
+        "advanced=false".to_owned(),
+        "settlement=\"none\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "作答出口缺 {expected}：\n{}", exits[0]);
+    }
+
+    // 自评 good：真实推进 + 一笔 recorded 结算。
+    let (buffer, _logs) = capture_thread_logs();
+    let rated = service
+        .rate_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(rated.advanced);
+    let captured = captured_log_text(&buffer);
+    let enter = matching_log_lines(&captured, "INFO", "review push start");
+    assert_eq!(enter.len(), 1, "推进入口 info：\n{captured}");
+    assert!(enter[0].contains("rating_source=\"self\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review push finished");
+    assert_eq!(exits.len(), 1, "推进出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("item=\"{card}\""),
+        "source=\"course\"".to_owned(),
+        "rating=\"good\"".to_owned(),
+        "advanced=true".to_owned(),
+        "settlement=\"recorded\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "推进出口缺 {expected}：\n{}", exits[0]);
+    }
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished").len(),
+        1,
+        "结算行在场：\n{captured}"
+    );
+
+    // 同日重推 = 幂等空转：出口走 warn（避开 reason="stale"），零结算行。
+    let (buffer, _logs) = capture_thread_logs();
+    let stale = service
+        .rate_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(!stale.advanced, "夹具前提：同日重推被门拦下");
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains("reason=\"stale\""), "避开既有片段：\n{captured}");
+    let stale_exits = matching_log_lines(&captured, "WARN", "review push finished");
+    assert_eq!(stale_exits.len(), 1, "重复推门幂等空转走 warn：\n{captured}");
+    assert!(stale_exits[0].contains("result=\"gate_blocked\""), "{}", stale_exits[0]);
+    assert!(stale_exits[0].contains("elapsed_ms="), "{}", stale_exits[0]);
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished").len(),
+        0,
+        "被拦重推零结算：\n{captured}"
+    );
+
+    // 重新到期后同日答错（forgot）→ auto-lapse：作答出口 advanced=true +
+    // 同日锚已存在 → settlement=absorbed（锚吸收仍为 info）。
+    make_all_due(&service, &user_id).await;
+    let (buffer, _logs) = capture_thread_logs();
+    let result = service
+        .answer_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, Value::Null, true, None)
+        .await
+        .unwrap();
+    assert!(!result.correct);
+    assert!(result.advanced);
+    let captured = captured_log_text(&buffer);
+    let exits = matching_log_lines(&captured, "INFO", "review answer finished");
+    assert_eq!(exits.len(), 1, "{captured}");
+    assert!(exits[0].contains("advanced=true"), "{}", exits[0]);
+    assert!(exits[0].contains("rating=\"again\""), "{}", exits[0]);
+    assert!(exits[0].contains("settlement=\"absorbed\""), "{}", exits[0]);
+    let absorbed = matching_log_lines(&captured, "INFO", "xp settlement finished");
+    assert_eq!(absorbed.len(), 1, "auto-lapse 锚吸收为 info：\n{captured}");
+    assert!(absorbed[0].contains("result=\"absorbed\""), "{}", absorbed[0]);
+
+    // 缺失卡：入口 info + 失败出口 warn。
+    let missing_id = LearningReviewItemId::new();
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .rate_review(&missing_id, &user_id, ReviewRating::Good)
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    assert_eq!(matching_log_lines(&captured, "INFO", "review push start").len(), 1, "{captured}");
+    assert_eq!(matching_log_lines(&captured, "WARN", "review push failed").len(), 1, "{captured}");
+}
+
+/// sf9 Slice 3b：自建题复习两个写口（rate_custom_inner + answer_custom_review）
+/// 的入口/出口行；同日重评 = 幂等空转 warn。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_custom_review_write_mouths_log_entry_exit_and_settlement() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let _card = service
+        .create_custom_question(
+            &user_id,
+            CreateCustomQuestionRequest {
+                kind: ActivityKind::TrueFalse,
+                prompt: "FSRS schedules reviews per card.".into(),
+                options: vec!["true".into(), "false".into()],
+                answer: json!(true),
+                explanation: String::new(),
+                distractors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    make_all_due(&service, &user_id).await;
+    let due = service
+        .due_reviews(&user_id, 10, &[], true, true, &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1, "夹具前提：恰一张自建到期卡");
+    let card = due[0].id.clone().into_string();
+
+    // 自评 easy：真实推进 + recorded。
+    let (buffer, _logs) = capture_thread_logs();
+    let rated = service
+        .rate_custom_review(&card, &user_id, ReviewRating::Easy)
+        .await
+        .unwrap();
+    assert!(rated.advanced);
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let enter = matching_log_lines(&captured, "INFO", "review push start");
+    assert_eq!(enter.len(), 1, "推进入口 info：\n{captured}");
+    assert!(enter[0].contains("source=\"custom\""), "{}", enter[0]);
+    assert!(enter[0].contains("rating_source=\"self\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review push finished");
+    assert_eq!(exits.len(), 1, "推进出口 info：\n{captured}");
+    for expected in [
+        format!("item=\"{card}\""),
+        "source=\"custom\"".to_owned(),
+        "rating=\"easy\"".to_owned(),
+        "advanced=true".to_owned(),
+        "settlement=\"recorded\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "自建推进出口缺 {expected}：\n{}", exits[0]);
+    }
+
+    // 同日重评 = 幂等空转 warn。
+    let (buffer, _logs) = capture_thread_logs();
+    let stale = service
+        .rate_custom_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(!stale.advanced, "夹具前提：同日重评被门拦下");
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains("reason=\"stale\""), "避开既有片段：\n{captured}");
+    let stale_exits = matching_log_lines(&captured, "WARN", "review push finished");
+    assert_eq!(stale_exits.len(), 1, "重评幂等空转走 warn：\n{captured}");
+    assert!(stale_exits[0].contains("result=\"gate_blocked\""), "{}", stale_exits[0]);
+
+    // 作答（同日拉回到期后答错自动 again）：作答出口 advanced=true +
+    // 内嵌推进行同日锚吸收 settlement=absorbed。
+    sqlx::query("UPDATE learning_custom_questions SET due_at = ? WHERE custom_question_id = ?")
+        .bind(now_ms() - 1000)
+        .bind(card.as_str())
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let (buffer, _logs) = capture_thread_logs();
+    let wrong = service
+        .answer_custom_review(&card, &user_id, json!("wrong"), false)
+        .await
+        .unwrap();
+    assert!(!wrong.correct);
+    assert!(wrong.advanced);
+    let captured = captured_log_text(&buffer);
+    let enter = matching_log_lines(&captured, "INFO", "review answer start");
+    assert_eq!(enter.len(), 1, "作答入口 info：\n{captured}");
+    assert!(enter[0].contains("source=\"custom\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review answer finished");
+    assert_eq!(exits.len(), 1, "作答出口 info：\n{captured}");
+    for expected in [
+        format!("item=\"{card}\""),
+        "source=\"custom\"".to_owned(),
+        "advanced=true".to_owned(),
+        "rating=\"again\"".to_owned(),
+        "settlement=\"absorbed\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "自建作答出口缺 {expected}：\n{}", exits[0]);
+    }
+    // 内嵌 auto-again 推进（独立写口）留自己的行。
+    let push_exits = matching_log_lines(&captured, "INFO", "review push finished");
+    assert_eq!(push_exits.len(), 1, "内嵌 auto-again 推进行：\n{captured}");
+    assert!(push_exits[0].contains("rating_source=\"auto\""), "{}", push_exits[0]);
+    assert!(push_exits[0].contains("settlement=\"absorbed\""), "{}", push_exits[0]);
+
+    // 同日再答未到期自建卡 = 门阻挡幂等空转 warn。
+    let (buffer, _logs) = capture_thread_logs();
+    let blocked = service
+        .answer_custom_review(&card, &user_id, json!("wrong"), false)
+        .await
+        .unwrap();
+    assert!(!blocked.advanced);
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        matching_log_lines(&captured, "WARN", "review answer finished").len(),
+        1,
+        "自建作答被门拦下走 warn：\n{captured}"
     );
 }

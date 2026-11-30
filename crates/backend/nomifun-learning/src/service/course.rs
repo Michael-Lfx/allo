@@ -807,7 +807,7 @@ impl LearningService {
         .map_err(internal)?;
         // active 回合废弃（t3 R1①，ADR-0017）：正测到一半的课不留幽灵
         // 回合；supersede 同款形态，写路径单源在 quiz::abandon_active_rounds。
-        super::quiz::abandon_active_rounds(&mut *transaction, None, course_id.as_str(), now)
+        let _ = super::quiz::abandon_active_rounds(&mut *transaction, None, course_id.as_str(), now)
             .await?;
         // 课程内容八表 + 课程观测/结构六表单源 purge（t2 R1/pg3，与
         // delete_courses_by_title 同一张清单）——复习保留的只是题目数据，

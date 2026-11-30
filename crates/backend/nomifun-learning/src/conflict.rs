@@ -64,6 +64,18 @@ pub(crate) fn cancelled() -> AppError {
     conflict(crate::service::CANCELLED_MESSAGE, GENERATION_CANCELLED)
 }
 
+/// 提取 sf5 409 原因码（`details.kind`），供结构化日志直接记录，不做额外映射。
+pub(crate) fn error_kind(error: &AppError) -> Option<String> {
+    error
+        .error_details()
+        .and_then(|details| {
+            details
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
