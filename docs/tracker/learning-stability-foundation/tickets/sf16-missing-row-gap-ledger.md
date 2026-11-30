@@ -2,8 +2,8 @@
 id: sf16
 title: 缺失行落账为可消费缺口——被拒批的缺口不再随批丢失
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -81,3 +81,32 @@ Growth「缺口块供它决定」），**另裁**。触发条件：sf16 落账�
   必须补标签表 + 双语 + `structureFindingsLocales.test.ts`。
 - **与 sf13 的约束**：缺失行落账必须取丢行后的存活行，否则被作废的循环
   自证行会变成欠账（上游 `validator.rs:1255` 注释同义）。
+
+## Resolution
+
+**结论速览**：缺失行与打回问题逐轮落 findings、m3 结构化识别并注入教练缺口
+块、消费后退休、R2 修补排除——全链红转绿 9 例（含三跑全链：注入 → 补教 →
+退休）。集成分支合并提交 `50f0a4159`；票提交 `281bad8ef` 探针先行、
+`e43d35c66` 实现、`b2340debb` gen:i18n。合并后主仓验证：learning
+**1203 / 0**（基线 1196 + 7；第 2 次首跑 1 例 `tutorial::seed_replaces_
+stale_course_version` 既有抖动、与本票无关、重跑即绿——待观察）、
+app `--lib learning_smoke::` 36 / 0；前端 typecheck、学习页 647 / 0、
+i18n 12608 键（+2）、各 check 全过（含 sf21 词表闸）。
+
+- **落账**：field=`missing-row`（缺失行，issue 用「」引概念名、term 不进
+  引号防永不退休、措辞逐字稳定、node 填批内教该概念的节点缺省「批」）与
+  field=`problem`（打回问题每轮即落——覆盖 sf17 不拆的预算 / 早停终局）；
+  落账点在评审循环内与 rs2 归一留痕同缝；**取 sf13 行级作废后的存活行**。
+- **m3 识别**：`is_concept_gap` 对 concept-review + missing-row 结构化短路
+  真（散文启发式保留兜底）；封顶 5 共享池与块格式 6 钉不动；注入沿既有块
+  格式（候选臂证伪未遂，消费判读改生产 smoke grow——不在本票）。
+- **R2 修补排除（裁决落地）**：`concept_gaps::COACH_ONLY_FINDING_FIELDS =
+  {missing-row, provenance_voided}`（可扩展集合常量）——只滤修补输入文本；
+  水位与触发判定不动。代价（这些行显示「修补已读」但没被读过）按裁决接受，
+  注释写明。
+- **前端**：findings 标签表 + 双语词典（「缺失行」「打回问题」——过 sf21
+  词表闸）+ `structureFindingsLocales.test.ts`。
+- **票外（另议，未动）**：m9 未处置片段 report-only 行**随稿成批**写
+  findings（field=fragments，一次夹具 9 行）——会稀释修补输入信号；既有
+  机制，建议另票。
+- **计量**：首编约 3 分钟、增量 22–42s；磁盘 59G 持平。
