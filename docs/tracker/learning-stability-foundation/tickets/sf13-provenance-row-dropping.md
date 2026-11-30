@@ -2,8 +2,8 @@
 id: sf13
 title: 挂号表循环自证行作废——一行过度执行不再连坐整表（概念另有合法行才放行）
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -112,3 +112,38 @@ Err；概念已无有效行 → 仍返回原 Err（文案逐字不变）。三�
 ## 回退条件
 
 - 出现「该打不打」的放行（回放臂方向锚翻转）→ 关开关。
+
+## Resolution
+
+**结论速览**：循环自证行（自教 ref == 概念身份）与自落行（term == concept）
+**按行作废**；概念另有合法行才放行，唯一有效行被作废仍返回原「循环自证」
+Err（方向守恒）。集成分支合并提交 `a73950af8`；票提交 `293d12039` 核心实现、
+`d5257c101` 前端标签 + 双语词典、`14847db4d` 服务级落图护栏。红→绿 12 例
+（夹具回放 `sf13_fixture_circular_rows_void_instead_of_whole_table`：staged 档
+`voided==2`、表 Ok、**不再 Degraded**、5 节点带有效表落图——pg1 病历消除）。
+合并后主仓验证：learning 三跑 **1190 / 0**（基线 1178 + 12）、app `--lib
+learning_smoke::` 36 / 0（smoke 行增 `voided=`）、`cargo check -p nomifun-app`
+绿；前端 typecheck、学习页 640 / 0、i18n 12606 键、各 check 全过。
+
+- **开关**：`NOMI_LEARNING_PROVENANCE_VOID_CIRCULAR`，缺省 **on**（机械必然
+  项）；off = 基线逐字节（评审整路测试复现真机读数 rows=0 invalid=2
+  retried=1 degraded=true）。
+- **rs2 三方向锚护栏确认**：`self_taught_ref_pointing_at_own_nomination_is_
+  circular`、`self_taught_ref_at_own_concept_retries_with_circular_death_
+  cause`、`filter_cup_circular_self_reference_still_retries` 全绿——唯一行
+  被作废走方向守恒臂，原死因文案逐字不变。
+- **留痕**：作废行落 findings（field=`provenance_voided`），issue/advice
+  措辞避开缺口词表 + 放行词双保险（不会被 m3 回灌教练）；前端标签表 +
+  双语词典同步。
+- **协调者接受的偏离/扩面**：
+  1. **行 9 类伪已教（已教 ref 指向本批其它产出）原为无条件 Err**——为达成
+     `degraded==false` 验收被迫在 **staged 档降 report-only**（仅 void 开关
+     on 且非 enforce-all 时；ref == 本行概念恒 Err——既有两钉不翻；off 臂
+     全部收回）。enforce-all 档仍 Err（票面「范围外」一致）。
+  2. `covered_nominees.insert` 未按票面字面移「循环体末尾」（CommonSense 真
+     日常语 `continue` 会跳过）→ 移到「作废判定后、match 前」，语义等价。
+  3. sf24 `system_switch_envs()` 未同步（本票开关不进提示词，无需回印）。
+- **未做（按票面）**：修补输入按 field 排除教练类留痕 = sf16 同票；输入面
+  候选词瘦身 = 并入 sf14 开关实验；pg0 脚本不改（语义漂移已在脚本头注记录）。
+- **计量**：常驻 worktree 复用，增量重编约 1.5 分钟；全量单跑 21–24s；磁盘
+  60G 持平。
