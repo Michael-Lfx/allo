@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "Tự động kiểm tra tệp",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "Không gian làm việc cục bộ",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "Gắn không gian làm việc",
+  "composer.choose_folder": "Chọn thư mục cục bộ…",
+  "composer.recent_workspaces": "Không gian làm việc gần đây",
+  "composer.workspace_default_sub": "Dùng không gian cách ly mặc định không gắn thư mục cục bộ",
+  "composer.workspace_unavailable": "Không gian làm việc không khả dụng",
+  "composer.remove_recent_workspace": "Xóa khỏi gần đây",
+  "chat.open_workspace_folder": "Mở thư mục không gian làm việc",
+  "chat.open_workspace_folder_tip": "Mở không gian làm việc: {path}",
+  "a11y.scroll_workspace_picker": "Vùng cuộn bộ chọn không gian làm việc"
 }

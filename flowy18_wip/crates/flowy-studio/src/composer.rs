@@ -157,6 +157,7 @@ pub enum ComposerEvent {
     ModelMenu,
     AddMenu,
     OpenAddMenu,
+    WorkspaceMenu,
     ClearWorkspace,
     ClearSkill,
     ClearQuote,
@@ -174,7 +175,10 @@ pub struct ComposerViewState {
     pub stopping: bool,
     pub model_label: SharedString,
     pub cloud_ready: bool,
+    pub show_workspace_picker: bool,
+    pub workspace_menu_open: bool,
     pub workspace_label: SharedString,
+    pub workspace_full_path: Option<SharedString>,
     pub workspace_bound: bool,
     pub skill_label: Option<SharedString>,
     pub(crate) active_quote: Option<ActiveQuote>,
@@ -191,7 +195,10 @@ pub struct ChatComposer {
     /// Live cloud-catalog label. The catalog lives on `StudioPanel`, so the
     /// selected model name is pushed down while the composer stays cached.
     model_label: SharedString,
+    show_workspace_picker: bool,
+    workspace_menu_open: bool,
     workspace_label: SharedString,
+    workspace_full_path: Option<SharedString>,
     workspace_bound: bool,
     skill_label: Option<SharedString>,
     active_quote: Option<ActiveQuote>,
@@ -242,7 +249,10 @@ impl ChatComposer {
             i18n,
             model,
             model_label: SharedString::default(),
+            show_workspace_picker: true,
+            workspace_menu_open: false,
             workspace_label: SharedString::default(),
+            workspace_full_path: None,
             workspace_bound: false,
             skill_label: None,
             active_quote: None,
@@ -268,7 +278,10 @@ impl ChatComposer {
             || self.stopping != next.stopping
             || self.model_label != next.model_label
             || self.cloud_ready != next.cloud_ready
+            || self.show_workspace_picker != next.show_workspace_picker
+            || self.workspace_menu_open != next.workspace_menu_open
             || self.workspace_label != next.workspace_label
+            || self.workspace_full_path != next.workspace_full_path
             || self.workspace_bound != next.workspace_bound
             || self.skill_label != next.skill_label
             || self.active_quote != next.active_quote
@@ -281,7 +294,10 @@ impl ChatComposer {
             self.stopping = next.stopping;
             self.model_label = next.model_label;
             self.cloud_ready = next.cloud_ready;
+            self.show_workspace_picker = next.show_workspace_picker;
+            self.workspace_menu_open = next.workspace_menu_open;
             self.workspace_label = next.workspace_label;
+            self.workspace_full_path = next.workspace_full_path;
             self.workspace_bound = next.workspace_bound;
             self.skill_label = next.skill_label;
             self.active_quote = next.active_quote;
@@ -300,14 +316,19 @@ impl ChatComposer {
         self.i18n.t(key)
     }
 
-    /// Calm personal-assistant composer: single `+` menu + active-only context
-    /// chips on the left; single model picker + stop/send on the right.
+    /// Calm personal-assistant composer: single `+` menu, Home-only workspace
+    /// trigger pill, and active skill chip on the left; model picker + stop/send
+    /// on the right.
     pub(crate) fn chat_composer(
         &self,
         running: bool,
-        cx: &Context<'_, Self>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let has_draft = !self.prompt.read(cx).value().trim().is_empty();
+        let workspace_el = self.show_workspace_picker.then(|| {
+            self.workspace_picker_trigger(window, cx).into_any_element()
+        });
         div()
             .id("chat-composer")
             .on_action(cx.listener(
@@ -390,11 +411,7 @@ impl ChatComposer {
                                     .items_center()
                                     .gap(px(6.))
                                     .child(self.add_menu_trigger(cx))
-                                    .when(self.workspace_bound, |row| {
-                                        row.child(
-                                            self.active_workspace_chip(cx),
-                                        )
-                                    })
+                                    .children(workspace_el)
                                     .when_some(
                                         self.skill_label.as_ref(),
                                         |row, label| {
@@ -723,30 +740,155 @@ impl ChatComposer {
             )
     }
 
-    fn active_workspace_chip(
+    fn workspace_picker_trigger(
         &self,
-        cx: &Context<'_, Self>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let label = if self.workspace_label.is_empty() {
-            self.t("composer.workspace_default")
-        } else {
-            self.workspace_label.to_string()
-        };
-        let aria_label =
-            SharedString::from(format!("{}: {label}", self.t("dock.projects")));
-        self.active_context_chip(
-            ContextChipSpec {
-                pill_id: "composer-workspace-pill",
-                clear_id: "composer-clear-workspace",
-                max_w: 184.0,
+        let open = self.workspace_menu_open;
+        if self.workspace_bound {
+            let label = if self.workspace_label.is_empty() {
+                self.t("composer.workspace_default")
+            } else {
+                self.workspace_label.to_string()
+            };
+            let aria_label = SharedString::from(format!(
+                "{}: {label}",
+                self.t("composer.bind_workspace")
+            ));
+            let bg = self.theme.status_active_bg();
+            let fg = self.theme.status_active();
+            let pill_trigger = theme::interactive(
+                "composer-workspace-pill",
                 aria_label,
-                label: SharedString::from(label),
-                clear_label: self.t("composer.clear_workspace"),
-                icon: theme::icons::folder().size(px(12.)),
-                clear_event: ComposerEvent::ClearWorkspace,
-            },
-            cx,
+                &self.theme,
+            )
+            .debug_selector(|| "composer-workspace-pill".to_owned())
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_xs()
+            .text_color(fg)
+            .cursor_pointer()
+            .child(theme::icons::folder_open().size(px(12.)).text_color(fg))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(label),
+            )
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ComposerEvent::WorkspaceMenu);
+            }));
+            let left_el = if let Some(full) = self.workspace_full_path.as_ref()
+            {
+                theme::tooltip_trigger(
+                    "composer-workspace-tip",
+                    pill_trigger,
+                    full.to_string(),
+                    &self.ui,
+                    window,
+                    cx,
+                    self.i18n.locale().is_rtl(),
+                )
+                .into_any_element()
+            } else {
+                pill_trigger.into_any_element()
+            };
+            let chip = div()
+                .id("composer-workspace-chip")
+                .min_h(self.theme.control_height(theme::ControlSize::Small))
+                .max_w(px(204.))
+                .pl(self.theme.space(8.))
+                .pr(px(4.))
+                .rounded_full()
+                .bg(bg)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(left_el)
+                .child(
+                    theme::interactive(
+                        "composer-clear-workspace",
+                        self.t("composer.clear_workspace"),
+                        &self.theme,
+                    )
+                    .size(px(18.))
+                    .flex_none()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(self.theme.dock_hover()))
+                    .child(theme::icons::x().size(px(11.)).text_color(fg))
+                    .on_click(cx.listener(
+                        |_, _, _, cx| {
+                            cx.emit(ComposerEvent::ClearWorkspace);
+                        },
+                    )),
+                );
+            return theme::anchor_trigger(
+                chip,
+                "composer-workspace-trigger",
+                &self.ui,
+            )
+            .into_any_element();
+        }
+
+        let label = self.t("composer.bind_workspace");
+        let chevron = if open {
+            theme::icons::chevron_up().size(px(11.))
+        } else {
+            theme::icons::chevron_down().size(px(11.))
+        };
+        let (border, bg, fg) = if open {
+            (
+                self.theme.border_strong(),
+                self.theme.soft(),
+                self.theme.ink(),
+            )
+        } else {
+            (self.theme.line(), self.theme.card(), self.theme.muted())
+        };
+        // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
+        // `Action::Expand`, so keeping a plain button stays clickable via UIA.
+        theme::anchor_trigger(
+            theme::interactive(
+                "composer-workspace-trigger-btn",
+                label.clone(),
+                &self.theme,
+            )
+            .debug_selector(|| "composer-workspace-trigger".to_owned())
+            .min_h(self.theme.control_height(theme::ControlSize::Small))
+            .px(self.theme.space(8.))
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_xs()
+            .text_color(fg)
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .cursor_pointer()
+            .hover(|style| {
+                style.bg(self.theme.soft()).text_color(self.theme.ink())
+            })
+            .child(theme::icons::folder().size(px(12.)))
+            .child(label)
+            .child(chevron)
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ComposerEvent::WorkspaceMenu);
+            })),
+            "composer-workspace-trigger",
+            &self.ui,
         )
+        .into_any_element()
     }
 
     fn active_skill_chip(
@@ -936,10 +1078,10 @@ impl ChatComposer {
 impl Render for ChatComposer {
     fn render(
         &mut self,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        self.chat_composer(self.running, cx)
+        self.chat_composer(self.running, window, cx)
     }
 }
 

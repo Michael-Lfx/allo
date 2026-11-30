@@ -100,9 +100,7 @@ impl FlowyApp {
             let sessions = studio.agent.list_sessions();
             let default_preview = sessions
                 .iter()
-                .find(|session| {
-                    session.project_id.is_none() && !session.archived
-                })
+                .find(|session| !session.archived)
                 .and_then(|session| studio.agent.session_preview(&session.id))
                 .map(|text| flowy_studio::ports::redact_trace_text(&text));
             let session_attentions = studio.session_attention_map().clone();
@@ -127,7 +125,7 @@ impl FlowyApp {
                 studio.board_active_count(),
                 self.section == Section::Board
                     && studio.surface == flowy_studio::StudioSurface::Board,
-                in_chat && studio.active_project_id.is_none(),
+                in_chat,
                 self.section == Section::Studio && !in_chat,
                 default_preview,
                 snapshot,
@@ -256,7 +254,6 @@ impl FlowyApp {
                 cx,
             ))
             .child(navigation)
-            .child(self.project_section(&snapshot, window, cx))
             .child(self.task_section(&snapshot, window, cx))
             .child(secondary)
     }
@@ -1115,15 +1112,7 @@ impl FlowyApp {
         let sessions: Vec<_> = snapshot
             .sessions
             .iter()
-            .filter(|session| {
-                !session.archived
-                    && session.project_id.as_ref().is_none_or(|project_id| {
-                        !snapshot
-                            .projects
-                            .iter()
-                            .any(|project| &project.id == project_id)
-                    })
-            })
+            .filter(|session| !session.archived)
             .cloned()
             .collect();
         let active = &snapshot.active_session;
@@ -1161,6 +1150,11 @@ impl FlowyApp {
                 .map_or(&[][..], Vec::as_slice);
             let severity = attention_severity_for(items);
             let flip_offset = flip.read(cx).offset_for(&session_id);
+            let leading = if session.workspace_root.is_some() {
+                theme::icons::folder()
+            } else {
+                DockIcon::Task.render()
+            };
             let row = self.conversation_row(
                 window,
                 cx,
@@ -1171,7 +1165,7 @@ impl FlowyApp {
                 pinned,
                 busy,
                 severity,
-                DockIcon::Task.render(),
+                leading,
                 "task-row",
             );
             let row_with_sub = div().flex().flex_col().child(row).when(

@@ -126,6 +126,17 @@ impl crate::panel::StudioPanel {
                         rtl,
                     ));
                 }
+                ActivePopover::WorkspacePicker => {
+                    column = column.child(theme::popover_above(
+                        "composer-workspace-picker",
+                        "composer-workspace-trigger",
+                        self.workspace_picker_menu(cx),
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    ));
+                }
                 ActivePopover::EnvStatus => {
                     column = column.child(theme::popover(
                         "env-status-popover",
@@ -421,7 +432,11 @@ impl crate::panel::StudioPanel {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
-    fn space_breadcrumb(&self) -> impl IntoElement {
+    fn space_breadcrumb(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
         if self.surface == crate::panel::StudioSurface::Board {
             return div()
                 .id("studio-space-breadcrumb")
@@ -450,58 +465,22 @@ impl crate::panel::StudioPanel {
                         )),
                 );
         }
-        let active_project = self.active_project_id.as_deref().and_then(|id| {
-            self.projects.iter().find(|project| project.id == id)
-        });
-        if let Some(project) = active_project {
-            let chat_title = (self.surface
-                == crate::panel::StudioSurface::Chat)
-                .then(|| self.active_session_title())
-                .flatten();
-            return div()
-                .id("studio-space-breadcrumb")
-                .flex()
-                .items_center()
-                .gap(self.theme.space(6.))
-                .min_w_0()
-                .child(
-                    theme::icons::folder()
-                        .size(px(14.))
-                        .text_color(self.theme.muted()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(project.name.clone()),
-                )
-                .when_some(chat_title, |row, title| {
-                    row.child(
-                        div()
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(format!("\u{00b7} {title}")),
-                    )
-                });
-        }
         if self.surface == crate::panel::StudioSurface::Chat {
             let title = self
                 .active_session_title()
                 .unwrap_or_else(|| self.t("dock.chief_assistant"));
+            let bound_root = self.agent.active_bound_workspace();
+            let rtl = self.i18n.locale().is_rtl();
             return div()
                 .id("studio-space-breadcrumb")
                 .flex()
                 .items_center()
+                .gap(self.theme.space(8.))
                 .min_w_0()
                 .child(
                     div()
+                        .min_w_0()
+                        .flex_shrink(1.0)
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
@@ -509,7 +488,89 @@ impl crate::panel::StudioPanel {
                         .whitespace_nowrap()
                         .truncate()
                         .child(title),
-                );
+                )
+                .when_some(bound_root, |row, root| {
+                    let available = crate::workspaces::root_available(&root);
+                    let full_path = crate::ports::display_path(&root);
+                    let display = if available {
+                        crate::workspaces::compact_workspace_path(&root)
+                    } else {
+                        self.t("composer.workspace_unavailable")
+                    };
+                    let tip = if available {
+                        self.tf(
+                            "chat.open_workspace_folder_tip",
+                            &[("path", full_path.as_str())],
+                        )
+                    } else {
+                        full_path.clone()
+                    };
+                    let a11y = format!(
+                        "{}: {full_path}",
+                        self.t("chat.open_workspace_folder")
+                    );
+                    let open_root = root.clone();
+                    let (bg, fg, icon) = if available {
+                        (
+                            self.theme.soft(),
+                            self.theme.muted(),
+                            theme::icons::folder().size(px(12.)),
+                        )
+                    } else {
+                        (
+                            self.theme.status_attention_bg(),
+                            self.theme.status_attention(),
+                            theme::icons::circle_alert().size(px(12.)),
+                        )
+                    };
+                    let pill = theme::interactive(
+                        "chat-workspace-path",
+                        a11y,
+                        &self.theme,
+                    )
+                    .debug_selector(|| "chat-workspace-path".to_owned())
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .max_w(px(280.))
+                    .h(px(24.))
+                    .px(self.theme.space(8.))
+                    .rounded_full()
+                    .bg(bg)
+                    .text_xs()
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(|style| {
+                        style
+                            .bg(self.theme.dock_hover())
+                            .text_color(self.theme.ink())
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(icon.flex_none().text_color(fg))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(display),
+                    )
+                    .on_click(cx.listener(
+                        move |panel, _, _, cx| {
+                            panel.open_workspace_folder(&open_root, cx);
+                        },
+                    ));
+                    row.child(theme::tooltip_trigger(
+                        "chat-workspace-path-tip",
+                        pill,
+                        tip,
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    ))
+                });
         }
         // Blank Home stays calm and chrome-free.
         div().id("studio-space-breadcrumb")
@@ -522,8 +583,7 @@ impl crate::panel::StudioPanel {
     ) -> impl IntoElement {
         let in_chat = self.surface == crate::panel::StudioSurface::Chat;
         let supports_drawer = surface_supports_right_drawer(self.surface);
-        let is_blank_home = self.surface == crate::panel::StudioSurface::Home
-            && self.active_project_id.is_none();
+        let is_blank_home = self.surface == crate::panel::StudioSurface::Home;
         let can_return_to_chat = self.surface
             == crate::panel::StudioSurface::Home
             && self.agent.has_messages();
@@ -617,7 +677,7 @@ impl crate::panel::StudioPanel {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .child(self.space_breadcrumb()),
+                    .child(self.space_breadcrumb(window, cx)),
             )
             .child(
                 div()

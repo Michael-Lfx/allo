@@ -76,6 +76,9 @@ pub enum StudioEvent {
         session_id: String,
         artifact_id: String,
     },
+    /// Requests the host to open the OS folder picker and bind the selected
+    /// local directory to the current Home draft task.
+    PickDraftWorkspace,
     /// Requests the host's unified session context menu at an explicit pointer
     /// position (right-click on Progress Board session rows).
     OpenSessionMenu {
@@ -136,6 +139,7 @@ pub enum ActivePopover {
     BgTasks,
     EnvStatus,
     AddMenu,
+    WorkspacePicker,
     Credits,
     StopTasks,
     /// The scheduled-task list of the open conversation.
@@ -152,6 +156,7 @@ impl ActivePopover {
             Self::ModelMenu => Some("model-list"),
             Self::ModelInfo => Some("model-info"),
             Self::AddMenu => Some("composer-add-menu"),
+            Self::WorkspacePicker => Some("composer-workspace-picker"),
             Self::EnvStatus => Some("env-status-popover"),
             Self::BgTasks => Some("bg-tasks-popover"),
             Self::StopTasks => Some("stop-tasks-popover"),
@@ -268,6 +273,9 @@ pub struct StudioPanel {
     pub projects: Vec<crate::projects::Project>,
     pub active_project_id: Option<String>,
     project_store_failed: bool,
+    pub recent_workspaces: Vec<crate::workspaces::RecentWorkspace>,
+    pub draft_workspace: Option<PathBuf>,
+    recent_workspace_store_failed: bool,
     pub document: DocumentSession,
     pub agent: AgentHandle,
     pub credits: crate::CreditsViewState,
@@ -598,6 +606,10 @@ impl StudioPanel {
                         panel.open_popover(ActivePopover::AddMenu);
                         cx.notify();
                     }
+                    ComposerEvent::WorkspaceMenu => {
+                        panel.toggle_popover(ActivePopover::WorkspacePicker);
+                        cx.notify();
+                    }
                     ComposerEvent::ClearWorkspace => {
                         panel.close_all_popovers();
                         panel.bind_default_workspace(cx);
@@ -629,14 +641,20 @@ impl StudioPanel {
             Ok(projects) => (projects, false),
             Err(_) => (Vec::new(), true),
         };
+        let (recent_workspaces, recent_workspace_store_failed) =
+            match crate::workspaces::load_or_migrate(&store_root) {
+                Ok(workspaces) => (workspaces, false),
+                Err(_) => (Vec::new(), true),
+            };
         let active_workspace = agent.active_workspace();
         let active_project_id = active_workspace
             .as_ref()
-            .map(|workspace| workspace.project_id.clone());
-        let initial_notice = if project_store_failed {
+            .map(|workspace| workspace.project_id.clone())
+            .filter(|id| !id.is_empty());
+        let initial_notice = if recent_workspace_store_failed {
             Some("project.storage_error")
         } else if active_workspace.as_ref().is_some_and(|workspace| {
-            !crate::projects::root_available(&workspace.root)
+            !crate::workspaces::root_available(&workspace.root)
         }) {
             Some("project.folder_unavailable")
         } else {
@@ -694,6 +712,9 @@ impl StudioPanel {
             projects,
             active_project_id,
             project_store_failed,
+            recent_workspaces,
+            draft_workspace: None,
+            recent_workspace_store_failed,
             document: DocumentSession::new(product),
             agent,
             credits: crate::CreditsViewState::Unavailable,
@@ -857,8 +878,8 @@ impl StudioPanel {
                 self.surface = StudioSurface::Home;
             }
             if self.agent.active_session_id().is_none() {
-                self.agent.set_workspace_for_new_sessions(None);
-                self.agent.set_origin_for_new_sessions(SessionOrigin::Home);
+                let pending_draft = self.draft_workspace.clone();
+                self.apply_draft_workspace(pending_draft);
             }
             if self.notice == Some("library.loading") {
                 self.emit_notice(None, cx);
@@ -1256,20 +1277,22 @@ impl Render for StudioPanel {
         }
         let model_label = self.model_label();
         let can_submit = self.can_submit_prompt();
-        let workspace_label = self
-            .active_project_id
-            .as_deref()
-            .and_then(|id| self.projects.iter().find(|p| p.id == id))
-            .map_or_else(
-                || self.t("composer.workspace_default"),
-                |project| project.name.clone(),
-            );
-        let workspace_bound = self.active_project_id.is_some();
+        let active_sid = self.agent.active_session_id();
+        let show_workspace_picker =
+            self.surface == StudioSurface::Home && active_sid.is_none();
+        let bound_draft = self.draft_workspace.as_deref();
+        let workspace_label = bound_draft.map_or_else(
+            || self.t("composer.workspace_default"),
+            crate::workspaces::folder_basename,
+        );
+        let workspace_full_path = bound_draft.map(|root| {
+            gpui::SharedString::from(crate::ports::display_path(root))
+        });
+        let workspace_bound = bound_draft.is_some();
         let skill_label = self
             .selected_skill
             .as_ref()
             .map(|skill| gpui::SharedString::from(skill.title.clone()));
-        let active_sid = self.agent.active_session_id();
         let stop_targets = active_sid
             .as_deref()
             .map_or_default(|sid| self.agent.session_stop_targets(sid));
@@ -1286,7 +1309,10 @@ impl Render for StudioPanel {
                 || all_stopping,
             model_label: gpui::SharedString::from(model_label),
             cloud_ready: can_submit,
+            show_workspace_picker,
+            workspace_menu_open: self.is_workspace_menu_open(),
             workspace_label: gpui::SharedString::from(workspace_label),
+            workspace_full_path,
             workspace_bound,
             skill_label,
             active_quote: self.active_quote.clone(),

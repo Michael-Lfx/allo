@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "Automatische bestandscontrole",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "Lokale werkruimtes",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "Werkruimte koppelen",
+  "composer.choose_folder": "Lokale map kiezen…",
+  "composer.recent_workspaces": "Recente werkruimtes",
+  "composer.workspace_default_sub": "Standaard geïsoleerde ruimte gebruiken zonder lokale map",
+  "composer.workspace_unavailable": "Werkruimte niet beschikbaar",
+  "composer.remove_recent_workspace": "Uit recent verwijderen",
+  "chat.open_workspace_folder": "Werkruimtemap openen",
+  "chat.open_workspace_folder_tip": "Werkruimte openen: {path}",
+  "a11y.scroll_workspace_picker": "Scrollgebied voor werkruimtekiezer"
 }

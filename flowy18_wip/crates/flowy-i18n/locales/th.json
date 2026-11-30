@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "ตรวจสอบไฟล์อัตโนมัติ",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "พื้นที่ทำงานในเครื่อง",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "เชื่อมพื้นที่ทำงาน",
+  "composer.choose_folder": "เลือกโฟลเดอร์ในเครื่อง…",
+  "composer.recent_workspaces": "พื้นที่ทำงานล่าสุด",
+  "composer.workspace_default_sub": "ใช้พื้นที่แยกเริ่มต้นโดยไม่เชื่อมโฟลเดอร์ในเครื่อง",
+  "composer.workspace_unavailable": "พื้นที่ทำงานไม่พร้อมใช้งาน",
+  "composer.remove_recent_workspace": "นำออกจากรายการล่าสุด",
+  "chat.open_workspace_folder": "เปิดโฟลเดอร์พื้นที่ทำงาน",
+  "chat.open_workspace_folder_tip": "เปิดพื้นที่ทำงาน: {path}",
+  "a11y.scroll_workspace_picker": "พื้นที่เลื่อนตัวเลือกพื้นที่ทำงาน"
 }

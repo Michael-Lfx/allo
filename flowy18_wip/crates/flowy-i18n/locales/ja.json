@@ -809,7 +809,7 @@
   "drawer.tab_steps": "ステップ",
   "env.check_l3_verify": "ファイルの自動チェック",
   "env.check_model_route": "モデルルート",
-  "env.check_projects": "ローカルプロジェクト",
+  "env.check_projects": "ローカルワークスペース",
   "env.check_skills": "読み込み済みスキル",
   "env.pill_attention": "設定を確認",
   "env.pill_ready": "ローカル準備完了",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "ワークスペースを選択",
+  "composer.choose_folder": "ローカルフォルダを選択…",
+  "composer.recent_workspaces": "最近使ったワークスペース",
+  "composer.workspace_default_sub": "ローカルフォルダを紐付けず既定の隔離領域を使用",
+  "composer.workspace_unavailable": "ワークスペースが利用不可",
+  "composer.remove_recent_workspace": "履歴から削除",
+  "chat.open_workspace_folder": "ワークスペースフォルダを開く",
+  "chat.open_workspace_folder_tip": "ワークスペースを開く: {path}",
+  "a11y.scroll_workspace_picker": "ワークスペース選択スクロール領域"
 }

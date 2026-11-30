@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "Automatische Dateiprüfung",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "Lokale Arbeitsbereiche",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "Arbeitsbereich wählen",
+  "composer.choose_folder": "Lokalen Ordner wählen…",
+  "composer.recent_workspaces": "Zuletzt verwendete Arbeitsbereiche",
+  "composer.workspace_default_sub": "Isolierten Standardbereich ohne lokalen Ordner nutzen",
+  "composer.workspace_unavailable": "Arbeitsbereich nicht verfügbar",
+  "composer.remove_recent_workspace": "Aus Verlauf entfernen",
+  "chat.open_workspace_folder": "Arbeitsbereichsordner öffnen",
+  "chat.open_workspace_folder_tip": "Arbeitsbereich öffnen: {path}",
+  "a11y.scroll_workspace_picker": "Scrollbereich für Arbeitsbereichsauswahl"
 }

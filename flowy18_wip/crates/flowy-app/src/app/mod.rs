@@ -30,7 +30,7 @@ pub use bootstrap::{default_store_root, open_main_window, run};
 use flowy_studio::library::{LibraryEvent, LibraryPanel};
 use flowy_studio::{StudioEvent, StudioPanel, StudioSurface};
 use gpui::{
-    Context, Entity, SharedString, Subscription, Task, Window,
+    Context, Entity, Focusable, SharedString, Subscription, Task, Window,
     WindowAppearance, actions, div, prelude::*, px,
 };
 use gpui_kit::base::input::{
@@ -128,6 +128,7 @@ pub struct FlowyApp {
     pub i18n: I18n,
     catalog_task: Option<Task<()>>,
     catalog_generation: u64,
+    workspace_picker_generation: u64,
     catalog_loading: bool,
     /// Highest unexpired plan tier from the cloud catalog (`effectiveModelTier`).
     effective_tier: u8,
@@ -639,6 +640,7 @@ impl FlowyApp {
             i18n,
             catalog_task: None,
             catalog_generation: 0,
+            workspace_picker_generation: 0,
             catalog_loading: false,
             effective_tier: 0,
             applied_tier: None,
@@ -986,10 +988,84 @@ impl FlowyApp {
                     cx,
                 );
             }
+            StudioEvent::PickDraftWorkspace => {
+                self.pick_draft_workspace_folder(cx);
+            }
         }
         if section_synced {
             cx.notify();
         }
+    }
+
+    fn pick_draft_workspace_folder(&mut self, cx: &mut Context<'_, Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.t("project.folder").into()),
+        });
+        self.workspace_picker_generation =
+            self.workspace_picker_generation.wrapping_add(1);
+        let generation = self.workspace_picker_generation;
+        cx.spawn(async move |weak, cx| {
+            let result = picked.await;
+            let prompt_focus = weak
+                .update(cx, |app, cx| {
+                    if app.workspace_picker_generation != generation
+                        || app.studio.read(cx).surface != StudioSurface::Home
+                    {
+                        return None;
+                    }
+                    let mut focus = None;
+                    match result {
+                        Ok(Ok(Some(mut paths))) => {
+                            if let Some(folder) = paths.pop() {
+                                if folder.is_dir() {
+                                    let bound =
+                                        app.studio.update(cx, |panel, cx| {
+                                            panel.bind_draft_workspace(
+                                                &folder, cx,
+                                            )
+                                        });
+                                    if bound.is_ok() {
+                                        focus = Some(
+                                            app.studio
+                                                .read(cx)
+                                                .prompt
+                                                .read(cx)
+                                                .focus_handle(cx),
+                                        );
+                                    }
+                                } else {
+                                    app.studio.update(cx, |panel, cx| {
+                                        panel
+                                            .note("project.invalid_folder", cx);
+                                    });
+                                }
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        _ => {
+                            app.studio.update(cx, |panel, cx| {
+                                panel.note("project.invalid_folder", cx);
+                            });
+                        }
+                    }
+                    cx.notify();
+                    focus
+                })
+                .ok()
+                .flatten();
+            if let Some(focus) = prompt_focus {
+                let window = cx.update(|cx| cx.active_window());
+                if let Some(window) = window {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.focus(&focus, cx);
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn main_canvas(

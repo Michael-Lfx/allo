@@ -32,7 +32,7 @@ impl StudioPanel {
         self.clear_right_sheet();
         self.document = DocumentSession::new(self.product);
         let _ = self.agent.clear_active();
-        self.apply_draft_project(None);
+        self.apply_draft_workspace(None);
         self.surface = StudioSurface::Home;
         self.refresh_chat(cx);
         self.refresh_board_snapshot();
@@ -42,18 +42,13 @@ impl StudioPanel {
     }
 
     pub fn new_task(&mut self, cx: &mut Context<'_, Self>) {
-        let inherited_project = self
-            .active_project_id
-            .as_deref()
-            .and_then(|id| self.projects.iter().find(|p| p.id == id))
-            .cloned();
         match self.agent.clear_active() {
             Ok(()) => {
                 self.invalidate_submission(cx);
                 self.close_all_popovers();
                 self.board_inspector.close_drawer();
                 self.clear_right_sheet();
-                self.apply_draft_project(inherited_project.as_ref());
+                self.apply_draft_workspace(None);
                 self.surface = StudioSurface::Home;
                 self.refresh_chat(cx);
                 self.refresh_board_snapshot();
@@ -66,6 +61,83 @@ impl StudioPanel {
         }
     }
 
+    /// Bind a local folder directly to the current Home draft without
+    /// discarding typed prompt text, selected skill, or active quote.
+    pub fn bind_draft_workspace(
+        &mut self,
+        folder: &std::path::Path,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<std::path::PathBuf, &'static str> {
+        if self.recent_workspace_store_failed {
+            self.emit_notice(Some("project.storage_error"), cx);
+            return Err("project.storage_error");
+        }
+        let entry = crate::workspaces::record_recent(
+            &self.store_root,
+            &mut self.recent_workspaces,
+            folder,
+        )
+        .map_err(|error| {
+            let key = error.notice_key();
+            self.emit_notice(Some(key), cx);
+            key
+        })?;
+        if self.agent.active_session_id().is_some() {
+            let _ = self.agent.clear_active();
+            self.invalidate_submission(cx);
+            self.revision_target = None;
+            self.clear_right_sheet();
+        }
+        self.apply_draft_workspace(Some(entry.root.clone()));
+        self.surface = StudioSurface::Home;
+        self.refresh_local_env();
+        self.emit_notice(None, cx);
+        cx.notify();
+        Ok(entry.root)
+    }
+
+    /// Remove a directory from the recent workspace MRU without touching any
+    /// files on disk.
+    pub fn remove_recent_workspace(
+        &mut self,
+        folder: &std::path::Path,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.recent_workspace_store_failed {
+            self.emit_notice(Some("project.storage_error"), cx);
+            return;
+        }
+        if let Err(error) = crate::workspaces::remove_recent(
+            &self.store_root,
+            &mut self.recent_workspaces,
+            folder,
+        ) {
+            self.emit_notice(Some(error.notice_key()), cx);
+            return;
+        }
+        self.refresh_local_env();
+        cx.notify();
+    }
+
+    /// Open a validated bound workspace folder in the OS file manager.
+    pub(crate) fn open_workspace_folder(
+        &mut self,
+        root: &std::path::Path,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !crate::workspaces::root_available(root) {
+            self.emit_notice(Some("project.folder_unavailable"), cx);
+            return;
+        }
+        let Some(safe_dir) = crate::ports::resolve_safe_local_dir(root) else {
+            self.emit_notice(Some("project.folder_unavailable"), cx);
+            return;
+        };
+        if open::that(&safe_dir).is_err() {
+            self.emit_notice(Some("project.view_failed"), cx);
+        }
+    }
+
     /// Present a global-home state after the host has cleared the active
     /// session and prepared its origin on a background worker.
     pub fn show_new_home(&mut self, cx: &mut Context<'_, Self>) {
@@ -74,6 +146,7 @@ impl StudioPanel {
         self.board_inspector.close_drawer();
         self.clear_right_sheet();
         self.active_project_id = None;
+        self.draft_workspace = None;
         self.document = DocumentSession::new(self.product);
         self.submission = None;
         self.surface = StudioSurface::Home;
@@ -165,24 +238,18 @@ impl StudioPanel {
         running + self.popover_visible_receipts(&busy_ids).len()
     }
 
-    /// Jumps to the Chief Assistant's active default-workspace thread, or lands
-    /// calmly on the Home stage ready for a fresh instruction.
+    /// Jumps to the latest active conversation (regardless of whether it is
+    /// bound to a local workspace), or lands calmly on the Home stage.
     pub fn open_chief_assistant(&mut self, cx: &mut Context<'_, Self>) {
         self.close_all_popovers();
         let sessions = self.agent.list_sessions();
-        let active_is_live_default = self
-            .agent
-            .active_session_id()
-            .as_deref()
-            .is_some_and(|active_id| {
-                sessions.iter().any(|s| {
-                    s.id == active_id && !s.archived && s.project_id.is_none()
-                })
-            });
-        if active_is_live_default
-            && self.active_project_id.is_none()
-            && self.agent.has_messages()
-        {
+        let active_is_live =
+            self.agent.active_session_id().as_deref().is_some_and(
+                |active_id| {
+                    sessions.iter().any(|s| s.id == active_id && !s.archived)
+                },
+            );
+        if active_is_live && self.agent.has_messages() {
             self.session_opened_by_user = true;
             self.surface = StudioSurface::Chat;
             self.refresh_chat(cx);
@@ -190,10 +257,8 @@ impl StudioPanel {
             cx.notify();
             return;
         }
-        let latest_default = sessions
-            .into_iter()
-            .find(|session| session.project_id.is_none() && !session.archived);
-        if let Some(session) = latest_default {
+        let latest = sessions.into_iter().find(|session| !session.archived);
+        if let Some(session) = latest {
             self.open_session(&session.id, cx);
         } else {
             self.reset_session(cx);
@@ -340,8 +405,12 @@ impl StudioPanel {
                 // brought the user here.
                 self.sync_receipts();
                 let workspace = self.agent.active_workspace();
-                self.active_project_id =
-                    workspace.as_ref().map(|value| value.project_id.clone());
+                let bound_root = self.agent.active_bound_workspace();
+                self.draft_workspace = None;
+                self.active_project_id = workspace
+                    .as_ref()
+                    .map(|value| value.project_id.clone())
+                    .filter(|id| !id.is_empty());
                 self.surface = if self.agent.has_messages()
                     || !self.agent.root_pending_cards(id).is_empty()
                     || !self.agent.session_attention_items(id).is_empty()
@@ -353,11 +422,9 @@ impl StudioPanel {
                 self.refresh_chat(cx);
                 self.refresh_trace_cache();
                 self.emit_notice(
-                    workspace
+                    bound_root
                         .as_ref()
-                        .filter(|value| {
-                            !crate::projects::root_available(&value.root)
-                        })
+                        .filter(|root| !crate::workspaces::root_available(root))
                         .map(|_| "project.folder_unavailable"),
                     cx,
                 );
@@ -472,7 +539,7 @@ impl StudioPanel {
             self.clear_right_sheet();
             self.surface = StudioSurface::Home;
             self.document = DocumentSession::new(self.product);
-            self.apply_draft_project(None);
+            self.apply_draft_workspace(None);
             self.set_prompt_text("", cx);
         } else if let Some(crate::deliverables::InspectedWork::Session {
             id,

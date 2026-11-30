@@ -184,25 +184,30 @@ impl StudioPanel {
         cx.notify();
     }
 
-    /// Rebinds new sessions to the default workspace without discarding the
-    /// user's in-progress composer draft.
+    /// Rebinds new sessions to the default isolated workspace without
+    /// discarding the user's in-progress composer draft.
     pub(crate) fn bind_default_workspace(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.active_project_id.is_none()
+        if self.draft_workspace.is_none()
+            && self.active_project_id.is_none()
             && self.agent.active_session_id().is_none()
         {
-            self.apply_draft_project(None);
+            self.apply_draft_workspace(None);
             self.refresh_local_env();
             cx.notify();
             return;
         }
-        let clear_error = self.agent.clear_active().err();
+        let clear_error = if self.agent.active_session_id().is_some() {
+            self.agent.clear_active().err()
+        } else {
+            None
+        };
         self.invalidate_submission(cx);
         self.revision_target = None;
         self.clear_right_sheet();
-        self.apply_draft_project(None);
+        self.apply_draft_workspace(None);
         if self.surface == StudioSurface::Chat {
             self.surface = StudioSurface::Home;
             self.refresh_chat(cx);
@@ -355,6 +360,11 @@ impl StudioPanel {
     #[must_use]
     pub(crate) const fn is_add_menu_open(&self) -> bool {
         matches!(self.popover, ActivePopover::AddMenu)
+    }
+
+    #[must_use]
+    pub(crate) const fn is_workspace_menu_open(&self) -> bool {
+        matches!(self.popover, ActivePopover::WorkspacePicker)
     }
 
     pub(crate) fn cancel_task_target(

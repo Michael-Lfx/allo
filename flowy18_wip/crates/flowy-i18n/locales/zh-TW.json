@@ -809,7 +809,7 @@
   "drawer.tab_steps": "過程",
   "env.check_l3_verify": "自動檢查內容",
   "env.check_model_route": "模型路由",
-  "env.check_projects": "本機專案目錄",
+  "env.check_projects": "本機工作區",
   "env.check_skills": "已載入技能",
   "env.pill_attention": "需要檢查設定",
   "env.pill_ready": "本機就緒",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "不再提醒 · {title}",
   "a11y.attention_reason_titled": "查看原因 · {title}",
   "a11y.stale_notice_close": "關閉失效說明",
-  "drawer.reason_title": "原因與已知結果"
+  "drawer.reason_title": "原因與已知結果",
+  "composer.bind_workspace": "綁定工作區",
+  "composer.choose_folder": "選擇本機資料夾…",
+  "composer.recent_workspaces": "最近使用的工作區",
+  "composer.workspace_default_sub": "不綁定本機資料夾，使用預設隔離空間",
+  "composer.workspace_unavailable": "工作區路徑無法使用",
+  "composer.remove_recent_workspace": "從最近列表移除",
+  "chat.open_workspace_folder": "開啟工作區資料夾",
+  "chat.open_workspace_folder_tip": "開啟工作區：{path}",
+  "a11y.scroll_workspace_picker": "工作區選擇清單捲動區"
 }

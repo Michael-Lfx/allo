@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "Pemeriksaan file otomatis",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "Ruang kerja lokal",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "Tautkan ruang kerja",
+  "composer.choose_folder": "Pilih folder lokal…",
+  "composer.recent_workspaces": "Ruang kerja terbaru",
+  "composer.workspace_default_sub": "Gunakan ruang terisolasi bawaan tanpa folder lokal",
+  "composer.workspace_unavailable": "Ruang kerja tidak tersedia",
+  "composer.remove_recent_workspace": "Hapus dari daftar terbaru",
+  "chat.open_workspace_folder": "Buka folder ruang kerja",
+  "chat.open_workspace_folder_tip": "Buka ruang kerja: {path}",
+  "a11y.scroll_workspace_picker": "Area gulir pemilih ruang kerja"
 }

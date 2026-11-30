@@ -1,0 +1,385 @@
+//! Persistent recent local workspaces (MRU) for session-first folder binding.
+//!
+//! Replaces heavy named project containers with a lightweight MRU list stored in
+//! `recent_workspaces.json`. When absent on first boot, entries from a legacy
+//! `projects.json` are migrated read-only so existing users keep their frequent
+//! folders automatically.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const FORMAT: &str = "flowy.recent_workspaces";
+const VERSION: u32 = 1;
+const FILE_NAME: &str = "recent_workspaces.json";
+const MAX_RECENT_UNPINNED: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentWorkspace {
+    pub root: PathBuf,
+    #[serde(default)]
+    pub last_used_at: u64,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug)]
+pub enum WorkspaceError {
+    FolderUnavailable,
+    Storage,
+}
+
+impl WorkspaceError {
+    #[must_use]
+    pub const fn notice_key(&self) -> &'static str {
+        match self {
+            Self::FolderUnavailable => "project.invalid_folder",
+            Self::Storage => "project.storage_error",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RecentWorkspaceFile {
+    format: String,
+    version: u32,
+    workspaces: Vec<RecentWorkspace>,
+}
+
+#[must_use]
+pub fn path(root: &Path) -> PathBuf {
+    root.join(FILE_NAME)
+}
+
+#[must_use]
+pub fn root_available(root: &Path) -> bool {
+    !crate::ports::is_unsafe_local_path(root)
+        && root.is_dir()
+        && fs::read_dir(root).is_ok()
+}
+
+/// Strip Windows verbatim extended prefixes (`\\?\` / `\\?\UNC\`) returned by
+/// `std::fs::canonicalize` so stored paths stay clean and compatible with
+/// Win32 APIs and `artifact_source::open`.
+#[must_use]
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.as_os_str().to_string_lossy();
+        for prefix in [r"\\?\UNC\", r"//?/UNC/"] {
+            if let Some(rest) = raw.strip_prefix(prefix) {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+        }
+        for prefix in [r"\\?\", r"//?/"] {
+            if let Some(rest) = raw.strip_prefix(prefix) {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Validate and normalize a user-selected directory for session binding.
+#[must_use]
+pub fn normalize_bound_folder(folder: &Path) -> Option<PathBuf> {
+    if crate::ports::is_unsafe_local_path(folder) {
+        return None;
+    }
+    let canonical = fs::canonicalize(folder).ok()?;
+    let clean = strip_verbatim_prefix(&canonical);
+    root_available(&clean).then_some(clean)
+}
+
+#[must_use]
+pub fn paths_equal(left: &Path, right: &Path) -> bool {
+    let normalize = |p: &Path| {
+        let resolved = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let clean = strip_verbatim_prefix(&resolved);
+        #[cfg(windows)]
+        {
+            clean
+                .to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            clean.to_string_lossy().trim_end_matches('/').to_owned()
+        }
+    };
+    normalize(left) == normalize(right)
+}
+
+fn now_ms() -> u64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+pub fn load(root: &Path) -> io::Result<Vec<RecentWorkspace>> {
+    let bytes = match fs::read(path(root)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let file: RecentWorkspaceFile = serde_json::from_slice(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if file.format != FORMAT || file.version != VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported recent workspaces format",
+        ));
+    }
+    Ok(file.workspaces)
+}
+
+/// Load `recent_workspaces.json`, migrating entries read-only from legacy
+/// `projects.json` when `recent_workspaces.json` does not exist yet.
+pub fn load_or_migrate(root: &Path) -> io::Result<Vec<RecentWorkspace>> {
+    if path(root).exists() {
+        return load(root);
+    }
+    let legacy = match crate::projects::load(root) {
+        Ok(projects) => projects,
+        Err(_) => return Ok(Vec::new()),
+    };
+    if legacy.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stamp = now_ms();
+    let mut migrated = Vec::with_capacity(legacy.len());
+    for (idx, project) in legacy.into_iter().enumerate() {
+        let clean_root = strip_verbatim_prefix(&project.root);
+        if migrated
+            .iter()
+            .any(|item: &RecentWorkspace| paths_equal(&item.root, &clean_root))
+        {
+            continue;
+        }
+        migrated.push(RecentWorkspace {
+            root: clean_root,
+            last_used_at: stamp.saturating_sub(idx as u64),
+            pinned: project.pinned,
+        });
+    }
+    sort_and_trim(&mut migrated);
+    Ok(migrated)
+}
+
+pub fn save(root: &Path, workspaces: &[RecentWorkspace]) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(&RecentWorkspaceFile {
+        format: FORMAT.into(),
+        version: VERSION,
+        workspaces: workspaces.to_vec(),
+    })
+    .map_err(io::Error::other)?;
+    flowy_core::persistence::atomic_write(&path(root), &bytes)
+}
+
+fn sort_and_trim(items: &mut Vec<RecentWorkspace>) {
+    items.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+    });
+    let mut unpinned_seen = 0_usize;
+    items.retain(|item| {
+        if item.pinned {
+            return true;
+        }
+        unpinned_seen += 1;
+        unpinned_seen <= MAX_RECENT_UNPINNED
+    });
+}
+
+/// Validate `folder`, record it at the top of the recent workspace MRU list,
+/// and persist atomically without touching any files inside `folder`.
+pub fn record_recent(
+    app_root: &Path,
+    workspaces: &mut Vec<RecentWorkspace>,
+    folder: &Path,
+) -> Result<RecentWorkspace, WorkspaceError> {
+    let clean_root = normalize_bound_folder(folder)
+        .ok_or(WorkspaceError::FolderUnavailable)?;
+    let mut next = workspaces.clone();
+    let existing_pinned = next
+        .iter()
+        .find(|item| paths_equal(&item.root, &clean_root))
+        .is_some_and(|item| item.pinned);
+    next.retain(|item| !paths_equal(&item.root, &clean_root));
+    let entry = RecentWorkspace {
+        root: clean_root,
+        last_used_at: now_ms(),
+        pinned: existing_pinned,
+    };
+    next.insert(0, entry.clone());
+    sort_and_trim(&mut next);
+    save(app_root, &next).map_err(|_| WorkspaceError::Storage)?;
+    *workspaces = next;
+    Ok(entry)
+}
+
+/// Remove `folder` from the MRU list without deleting anything on disk.
+pub fn remove_recent(
+    app_root: &Path,
+    workspaces: &mut Vec<RecentWorkspace>,
+    folder: &Path,
+) -> Result<(), WorkspaceError> {
+    let mut next = workspaces.clone();
+    next.retain(|item| !paths_equal(&item.root, folder));
+    save(app_root, &next).map_err(|_| WorkspaceError::Storage)?;
+    *workspaces = next;
+    Ok(())
+}
+
+/// Short leaf directory name for composer pills and badges.
+#[must_use]
+pub fn folder_basename(root: &Path) -> String {
+    let clean = strip_verbatim_prefix(root);
+    clean
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| crate::ports::display_path(&clean), str::to_owned)
+}
+
+/// Compact path label for the chat header pill (e.g. `.../parent/leaf` or
+/// `~/repo`), preserving the most informative trailing segments while keeping
+/// the chat title legible.
+#[must_use]
+pub fn compact_workspace_path(root: &Path) -> String {
+    let clean = strip_verbatim_prefix(root);
+    let display = crate::ports::display_path(&clean);
+    let normalized = display.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return display;
+    }
+    let segments: Vec<&str> =
+        trimmed.split('/').filter(|part| !part.is_empty()).collect();
+    if segments.len() <= 2 {
+        return trimmed.to_owned();
+    }
+    let parent = segments[segments.len() - 2];
+    let leaf = segments[segments.len() - 1];
+    let has_drive =
+        matches!(clean.components().next(), Some(Component::Prefix(_)));
+    if has_drive && segments.len() == 3 {
+        return trimmed.to_owned();
+    }
+    format!("\u{2026}/{parent}/{leaf}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        RecentWorkspace, compact_workspace_path, folder_basename, load,
+        load_or_migrate, normalize_bound_folder, path, record_recent,
+        remove_recent,
+    };
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "flowy-recent-ws-{tag}-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn recent_workspaces_record_dedup_trim_and_remove_without_deleting_folder()
+    {
+        let scratch = Scratch::new("mru");
+        let mut items = Vec::<RecentWorkspace>::new();
+        let mut dirs = Vec::new();
+        for idx in 0..10 {
+            let dir = scratch.0.join(format!("repo-{idx}"));
+            fs::create_dir_all(&dir).unwrap();
+            record_recent(&scratch.0, &mut items, &dir).unwrap();
+            dirs.push(dir);
+        }
+        assert_eq!(items.len(), 8, "unpinned MRU should cap at 8 entries");
+        assert_eq!(load(&scratch.0).unwrap().len(), 8);
+
+        let target = &dirs[9];
+        let normalized = normalize_bound_folder(target).unwrap();
+        assert_eq!(items[0].root, normalized);
+        #[cfg(windows)]
+        assert!(
+            !items[0].root.to_string_lossy().starts_with(r"\\?\"),
+            "stored path must strip Windows verbatim prefix"
+        );
+
+        remove_recent(&scratch.0, &mut items, target).unwrap();
+        assert_eq!(items.len(), 7);
+        assert!(
+            target.is_dir(),
+            "removing a recent workspace must keep its local directory intact"
+        );
+        assert_eq!(
+            path(&scratch.0).file_name().unwrap(),
+            "recent_workspaces.json"
+        );
+    }
+
+    #[test]
+    fn migrates_legacy_projects_json_read_only_when_recent_file_absent() {
+        let scratch = Scratch::new("migrate");
+        let folder = scratch.0.join("legacy-repo");
+        fs::create_dir_all(&folder).unwrap();
+        let mut legacy = Vec::new();
+        let proj =
+            crate::projects::create(&scratch.0, &mut legacy, "Legacy", &folder)
+                .unwrap();
+        crate::projects::set_pinned(&scratch.0, &mut legacy, &proj.id, true)
+            .unwrap();
+
+        let migrated = load_or_migrate(&scratch.0).unwrap();
+        assert_eq!(migrated.len(), 1);
+        assert!(migrated[0].pinned);
+        assert_eq!(folder_basename(&migrated[0].root), "legacy-repo");
+        assert!(
+            crate::projects::path(&scratch.0).is_file(),
+            "read-only migration must leave legacy projects.json intact"
+        );
+    }
+
+    #[test]
+    fn compact_workspace_path_keeps_trailing_parent_and_leaf() {
+        let deep = Path::new("/Users/alice/workspace/git_clone_test/allo");
+        assert_eq!(
+            compact_workspace_path(deep),
+            "\u{2026}/git_clone_test/allo"
+        );
+        let short = Path::new("/tmp/demo");
+        assert_eq!(compact_workspace_path(short), "/tmp/demo");
+        assert_eq!(folder_basename(deep), "allo");
+    }
+}

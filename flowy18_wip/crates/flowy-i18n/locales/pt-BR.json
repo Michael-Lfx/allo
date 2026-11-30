@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "Verificação automática de arquivos",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "Espaços de trabalho locais",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "Vincular espaço de trabalho",
+  "composer.choose_folder": "Escolher pasta local…",
+  "composer.recent_workspaces": "Espaços de trabalho recentes",
+  "composer.workspace_default_sub": "Usar o espaço isolado padrão sem pasta local",
+  "composer.workspace_unavailable": "Espaço de trabalho indisponível",
+  "composer.remove_recent_workspace": "Remover dos recentes",
+  "chat.open_workspace_folder": "Abrir pasta do espaço de trabalho",
+  "chat.open_workspace_folder_tip": "Abrir espaço de trabalho: {path}",
+  "a11y.scroll_workspace_picker": "Área de rolagem do seletor de espaço de trabalho"
 }

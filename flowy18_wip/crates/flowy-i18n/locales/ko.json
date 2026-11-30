@@ -809,7 +809,7 @@
   "drawer.tab_steps": "단계",
   "env.check_l3_verify": "파일 자동 확인",
   "env.check_model_route": "모델 경로",
-  "env.check_projects": "로컬 프로젝트",
+  "env.check_projects": "로컬 작업 공간",
   "env.check_skills": "로드된 스킬",
   "env.pill_attention": "설정 확인",
   "env.pill_ready": "로컬 준비됨",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "작업 공간 연결",
+  "composer.choose_folder": "로컬 폴더 선택…",
+  "composer.recent_workspaces": "최근 작업 공간",
+  "composer.workspace_default_sub": "로컬 폴더 없이 기본 격리 공간 사용",
+  "composer.workspace_unavailable": "작업 공간 사용 불가",
+  "composer.remove_recent_workspace": "최근 목록에서 제거",
+  "chat.open_workspace_folder": "작업 공간 폴더 열기",
+  "chat.open_workspace_folder_tip": "작업 공간 열기: {path}",
+  "a11y.scroll_workspace_picker": "작업 공간 선택 스크롤 영역"
 }

@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "الفحص التلقائي للملفات",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "مساحات العمل المحلية",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "ربط مساحة عمل",
+  "composer.choose_folder": "اختيار مجلد محلي…",
+  "composer.recent_workspaces": "مساحات العمل الأخيرة",
+  "composer.workspace_default_sub": "استخدام المساحة المعزولة الافتراضية دون مجلد محلي",
+  "composer.workspace_unavailable": "مساحة العمل غير متاحة",
+  "composer.remove_recent_workspace": "إزالة من الأخيرة",
+  "chat.open_workspace_folder": "فتح مجلد مساحة العمل",
+  "chat.open_workspace_folder_tip": "فتح مساحة العمل: {path}",
+  "a11y.scroll_workspace_picker": "منطقة تمرير منتقي مساحة العمل"
 }

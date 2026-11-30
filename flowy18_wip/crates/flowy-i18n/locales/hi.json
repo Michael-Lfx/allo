@@ -809,7 +809,7 @@
   "drawer.tab_steps": "Steps",
   "env.check_l3_verify": "फ़ाइलों की स्वतः जाँच",
   "env.check_model_route": "Model route",
-  "env.check_projects": "Local projects",
+  "env.check_projects": "स्थानीय कार्यक्षेत्र",
   "env.check_skills": "Loaded skills",
   "env.pill_attention": "Check setup",
   "env.pill_ready": "Local ready",
@@ -1101,5 +1101,14 @@
   "a11y.attention_dismiss_titled": "Dismiss · {title}",
   "a11y.attention_reason_titled": "View reason · {title}",
   "a11y.stale_notice_close": "Close unavailable notice",
-  "drawer.reason_title": "Reason & known results"
+  "drawer.reason_title": "Reason & known results",
+  "composer.bind_workspace": "कार्यक्षेत्र जोड़ें",
+  "composer.choose_folder": "स्थानीय फ़ोल्डर चुनें…",
+  "composer.recent_workspaces": "हाल के कार्यक्षेत्र",
+  "composer.workspace_default_sub": "स्थानीय फ़ोल्डर के बिना डिफ़ॉल्ट पृथक स्थान उपयोग करें",
+  "composer.workspace_unavailable": "कार्यक्षेत्र उपलब्ध नहीं है",
+  "composer.remove_recent_workspace": "हाल की सूची से हटाएँ",
+  "chat.open_workspace_folder": "कार्यक्षेत्र फ़ोल्डर खोलें",
+  "chat.open_workspace_folder_tip": "कार्यक्षेत्र खोलें: {path}",
+  "a11y.scroll_workspace_picker": "कार्यक्षेत्र चयनकर्ता स्क्रॉल क्षेत्र"
 }
