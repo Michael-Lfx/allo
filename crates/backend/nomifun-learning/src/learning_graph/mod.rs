@@ -1881,10 +1881,14 @@ pub(crate) async fn concept_review(
         &gate.provenance_domain
     };
     let stage1_mode = review_provenance_stage1_mode(!domain.covered.is_empty());
+    // sf13 行级作废开关（每轮评审调用现取一次，与 stage1_mode 同缝）：缺省
+    // on——循环自证/自落行按行作废不再连坐整表；显式 off = 基线逐字节。
+    let void_circular = crate::switches::provenance_void_circular_enabled();
     // 执法档可观察（pg1 方案 §3）：review 日志 + smoke 读数同源。
     tracing::info!(
         stage1 = stage1_mode.label(),
         covered_nonempty = !domain.covered.is_empty(),
+        void_circular,
         "provenance stage1 mode"
     );
     let mut feedback = String::new();
@@ -2088,6 +2092,7 @@ pub(crate) async fn concept_review(
                 domain,
                 &anchors,
                 stage1_mode,
+                void_circular,
             ) {
                 Ok(outcome) => {
                     readout.rows = outcome.rows;
@@ -2097,8 +2102,25 @@ pub(crate) async fn concept_review(
                     readout.registry_only_refs = outcome.registry_only_refs;
                     readout.direct_violations = outcome.direct_violations;
                     readout.sibling_self_taught = outcome.sibling_self_taught;
+                    readout.voided_circular = outcome.voided.len();
                     normalization_findings =
                         provenance::normalization_findings(&outcome.normalized, batch);
+                    // sf13 R-d：被作废行逐条留痕（field = provenance_voided，
+                    // 独立机器名；与 rs2 归一 findings 同缝走 j09 通道）。
+                    normalization_findings.extend(provenance::voided_findings(&outcome.voided));
+                    // sf13 R-b：校验签名删不了行——被作废行由调用方按回传的
+                    // 下标过滤，表里只剩有效行（行级作废后表已被接受，作废行
+                    // 不再属于结论的一部分）。
+                    if !outcome.voided.is_empty() {
+                        let voided_indices: std::collections::HashSet<usize> =
+                            outcome.voided.iter().map(|row| row.index).collect();
+                        let mut index = 0usize;
+                        verdict.term_provenance.retain(|_| {
+                            let keep = !voided_indices.contains(&index);
+                            index += 1;
+                            keep
+                        });
+                    }
                     // Stage 1 报告模式：直出/同节点/在册未教留痕不挡门
                     // （pg0 实测直出 63.2%，等提示词校准后再翻 enforce）。
                     for message in &outcome.report_only {
@@ -4082,6 +4104,201 @@ mod tests {
             "term_provenance": rows,
         }))
         .unwrap()
+    }
+
+    // ── sf13 夹具回放（评审整路）────────────────────────────────────────
+
+    /// sf13 票面夹具（真机 pg1 咖啡课第 1 批，与 provenance 单测同一份
+    /// `include_str!` 资产，原文未改）。
+    fn sf13_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../../docs/tracker/learning-stability-foundation/assets/sf13-pg1-batch1-provenance-fixture.json"
+        ))
+        .expect("票面夹具可解析")
+    }
+
+    /// 夹具批：5 铸名 + 5 节点（teaches = 各自提名，assumes = 粉水比记法）。
+    fn sf13_batch() -> ProposedBatch {
+        let batch = &sf13_fixture()["batch_1"];
+        let mints = batch["mints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mint| ConceptMint {
+                canonical: mint["canonical"].as_str().unwrap().to_owned(),
+                aliases: mint["aliases"]
+                    .as_array()
+                    .map(|aliases| {
+                        aliases
+                            .iter()
+                            .map(|alias| alias.as_str().unwrap().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                definition: mint["definition"].as_str().unwrap().to_owned(),
+                source: None,
+            })
+            .collect();
+        let nodes = batch["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| ProposedNode {
+                title: node["title"].as_str().unwrap().to_owned(),
+                purpose: "p".into(),
+                intent: String::new(),
+                scope: String::new(),
+                est: Some(20),
+                difficulty: None,
+                teaches: node["teaches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| ConceptRefInput {
+                        name: name.as_str().unwrap().to_owned(),
+                        tier: ConceptTier::Know,
+                    })
+                    .collect(),
+                assumes: node["assumes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| ConceptRefInput {
+                        name: name.as_str().unwrap().to_owned(),
+                        tier: ConceptTier::Know,
+                    })
+                    .collect(),
+            })
+            .collect();
+        ProposedBatch { nodes, mints, new_aliases: Vec::new(), note: String::new() }
+    }
+
+    /// 夹具评审回包（attempt_1 原样表，行 0/2/9 不改）+ pass 结论。
+    fn sf13_attempt_1_reply() -> String {
+        serde_json::to_string(&serde_json::json!({
+            "verdict": "pass",
+            "problems": [],
+            "term_provenance": sf13_fixture()["batch_1"]["review_attempt_1"]["term_provenance"],
+        }))
+        .unwrap()
+    }
+
+    /// sf13 夹具回放（staged 档）：行 0/2 循环自证按行作废——首轮回包原样
+    /// 被接受（零重试、零降级），`voided_circular == 2`，被作废行经 findings
+    /// 留痕（field = `provenance_voided`），行 9 伪已教 report-only 留痕。
+    /// 修复前：首回合整表 Err → 恰一次带死因重试 → attempt_2 仍败 →
+    /// Degraded 放行且评审实际没做（票面 G12 病历）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sf13_fixture_attempt_1_is_accepted_with_voided_circular_rows() {
+        let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, None);
+        let _void = crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![sf13_attempt_1_reply()].into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &sf13_batch(),
+            &CoachContext::default(),
+            "",
+            &["粉水比记法".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 1, "作废后首轮回包被接受，零重试：{prompts:?}");
+        assert!(review.problems.is_empty(), "{review:?}");
+        assert!(!review.degraded, "零降级：{review:?}");
+        let provenance = &review.provenance;
+        assert_eq!(provenance.rows, 23, "夹具表 23 行：{provenance:?}");
+        assert_eq!(provenance.invalid, 0, "{provenance:?}");
+        assert_eq!(provenance.retried, 0, "{provenance:?}");
+        assert_eq!(provenance.voided_circular, 2, "行 0/2 循环自证作废：{provenance:?}");
+        // R-d 留痕：被作废行逐条 findings，field = provenance_voided。
+        let voided_findings: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.field == "provenance_voided")
+            .collect();
+        assert_eq!(voided_findings.len(), 2, "{review:?}");
+        assert!(
+            voided_findings.iter().all(|finding| finding.issue.contains("循环自证")),
+            "{voided_findings:?}"
+        );
+        assert!(
+            review.findings.iter().any(|finding| finding.issue.contains("一次冲煮中注入的全部水")),
+            "作废留痕点名 term：{review:?}"
+        );
+        // 行 9 伪已教（ref = 本批其它提名）report-only 留痕（Stage 1 报告模式缝）。
+        assert!(
+            review
+                .findings
+                .iter()
+                .any(|finding| finding.field == "term_provenance"
+                    && finding.issue.contains("目标总水量")),
+            "行 9 report-only 留痕：{review:?}"
+        );
+    }
+
+    /// sf13 开关 off = 基线逐字节（评审整路）：同一首轮回包回到整表 Err →
+    /// 恰一次带死因重试，次轮反馈文案逐字点名循环自证（rs2 死因原样）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sf13_switch_off_replays_baseline_circular_retry() {
+        let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, None);
+        let _void = crate::switch_env_guard(
+            crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV,
+            Some("off"),
+        );
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![
+                sf13_attempt_1_reply(),
+                // 次轮 = 夹具的带死因重试回包（attempt_2 原文——真机死因
+                // 重试把第 0 行循环自证原样保留、其余行大改「缺失」）。
+                serde_json::to_string(&serde_json::json!({
+                    "verdict": "pass",
+                    "problems": [],
+                    "term_provenance":
+                        sf13_fixture()["batch_1"]["review_attempt_2_after_death_cause_retry"]["term_provenance"],
+                }))
+                .unwrap(),
+            ]
+            .into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &sf13_batch(),
+            &CoachContext::default(),
+            "",
+            &["粉水比记法".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 2, "off 臂首回合整表 Err → 恰一次重试：{prompts:?}");
+        assert!(
+            prompts[1].contains("循环自证") && prompts[1].contains("指向提名概念自身"),
+            "次轮反馈文案逐字等于基线死因：{}",
+            prompts[1]
+        );
+        assert!(review.problems.is_empty(), "{review:?}");
+        // 两连败 → Degraded 保守放行：真机病历读数逐字段复现（夹具 note：
+        // rows=0 invalid=2 retried=1 degraded=true）——off 臂 = 基线逐字节。
+        assert!(review.degraded, "{review:?}");
+        assert_eq!(review.provenance.rows, 0, "{review:?}");
+        assert_eq!(review.provenance.voided_circular, 0, "off 臂零作废：{review:?}");
+        assert_eq!(review.provenance.invalid, 2, "两连败：{review:?}");
+        assert_eq!(review.provenance.retried, 1);
     }
 
     fn legal_table() -> serde_json::Value {

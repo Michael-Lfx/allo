@@ -20352,3 +20352,149 @@ async fn panicking_course_generation_lands_a_failed_job_status() {
         "error 要带出 panic 原因: {error}"
     );
 }
+
+// ── sf13：循环自证行作废（真机夹具整路落图护栏）────────────────────────────
+
+/// sf13 验收（票面「夹具回放」·落图臂）：真机 pg1 咖啡课第 1 批的评审回包
+/// 原文（attempt_1 表，行 0/2 循环自证 + 行 9 伪已教，行数据未改）随批落图
+/// ——两行按行作废不再连坐整表，批次照常落库（5 节点）、读数带
+/// `review_provenance_voided == 2`、被作废行经 findings 留痕（field =
+/// `provenance_voided`）。修复前：整表 Err → 带死因重试仍败 → Degraded
+/// 放行且评审实际没做（票面 G12 病历）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf13_fixture_batch_lands_five_nodes_with_voided_circular_rows() {
+    let _provenance =
+        crate::switch_env_guard(crate::learning_graph::REVIEW_PROVENANCE_SWITCH_ENV, None);
+    let _void = crate::switch_env_guard(
+        crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV,
+        None,
+    );
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 已教账补「粉水比记法」（夹具的贴账前提：已教账只有它；种子节点 A 亲手
+    // 教到能教档 → covered 非空 = staged 档）。
+    let now = now_ms();
+    let ratio_id = nomifun_common::LearningConceptId::new();
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, '粉水比记法', '[]', '', ?, ?)",
+    )
+    .bind(ratio_id.as_str())
+    .bind(now)
+    .bind(now)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_lesson_concepts \
+         (lesson_id, concept_id, role, tier) VALUES (?, ?, 'teaches', 'teach')",
+    )
+    .bind(&lesson_a)
+    .bind(ratio_id.as_str())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    // 教练起草 = 夹具 5 节点 + 5 铸名（定义/别名逐字照抄票面夹具）。
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../docs/tracker/learning-stability-foundation/assets/sf13-pg1-batch1-provenance-fixture.json"
+    ))
+    .unwrap();
+    let batch_json = serde_json::json!({
+        "nodes": fixture["batch_1"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| serde_json::json!({
+                "title": node["title"],
+                "purpose": "p",
+                "intent": "i",
+                "scope": "s",
+                "est": 20,
+                "teaches": node["teaches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| serde_json::json!({"name": name, "tier": "know"}))
+                    .collect::<Vec<_>>(),
+                "assumes": node["assumes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| serde_json::json!({"name": name, "tier": "know"}))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+        "mints": fixture["batch_1"]["mints"],
+        "note": "咖啡课第 1 批（sf13 夹具）",
+    })
+    .to_string();
+    // 评审回包 = attempt_1 原文表（行 0/2 循环自证 + 行 9 伪已教，未改）。
+    let review_reply = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": fixture["batch_1"]["review_attempt_1"]["term_provenance"],
+    })
+    .to_string();
+    let completer = SequencedCompleter::new(vec![batch_json, review_reply]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let pool = service.pool_for_tests();
+    // 批次落库 = 真接受（不是 Degraded 放行）：note 不带降级后缀。
+    let (status, note): (String, String) = sqlx::query_as(
+        "SELECT status, note FROM learning_growth_batches \
+         WHERE course_id = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&course_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "applied", "{note}");
+    assert!(
+        !note.contains("评审降级放行"),
+        "首轮回包被真接受（零降级）：{note}"
+    );
+    // 该批 5 节点带有效表落图：种子 2 节点 + 本批 5 节点。
+    let lessons: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_lessons l \
+         JOIN learning_modules m ON m.module_id = l.module_id WHERE m.course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(lessons, 7, "夹具批 5 节点落图");
+    // 读数：23 行进读数、两行作废、零判废零降级。
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats.stop_reason, "success", "{stats:?}");
+    assert_eq!(stats.review_provenance_rows, 23, "{stats:?}");
+    assert_eq!(stats.review_provenance_invalid, 0, "{stats:?}");
+    assert_eq!(stats.review_provenance_retried, 0, "{stats:?}");
+    assert!(!stats.review_provenance_degraded, "{stats:?}");
+    assert_eq!(stats.review_provenance_voided, 2, "行 0/2 循环自证作废：{stats:?}");
+    // R-d 留痕：被作废行经 j09 通道落 findings，field = provenance_voided。
+    let voided_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_structure_findings WHERE field = 'provenance_voided'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(voided_rows, 2, "两行作废留痕");
+    let issues: Vec<String> = sqlx::query_as(
+        "SELECT issue FROM learning_structure_findings WHERE field = 'provenance_voided' \
+         ORDER BY seq",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|(issue,): (String,)| issue)
+    .collect();
+    assert!(
+        issues.iter().all(|issue| issue.contains("循环自证") && issue.contains("放行")),
+        "留痕措辞避开缺口词表且带放行词：{issues:?}"
+    );
+}

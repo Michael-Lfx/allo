@@ -39,6 +39,7 @@ const FINDINGS_KEYS = [
   'learningGraphFindingsFieldFragments',
   'learningGraphFindingsFieldReviewProblems',
   'learningGraphFindingsFieldTermProvenance',
+  'learningGraphFindingsFieldProvenanceVoided',
   'learningGraphFindingsFieldNewConcepts',
   'learningGraphFindingsFieldNewAliases',
 ] as const;

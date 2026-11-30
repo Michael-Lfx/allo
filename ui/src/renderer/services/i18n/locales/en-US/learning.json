@@ -551,6 +551,7 @@
   "learningGraphFindingsFieldTermProvenance": "Term provenance",
   "learningGraphFindingsFieldNewConcepts": "New concepts",
   "learningGraphFindingsFieldNewAliases": "New aliases",
+  "learningGraphFindingsFieldProvenanceVoided": "Voided row",
   "learningGraphStructureMissing": "Not generated yet",
   "learningGraphStructureHint": "The knowledge structure is an in-course reference map (main lines and chapters) for orientation only; study order follows the coach.",
   "learningGraphStructureReadyToast": "The knowledge structure is ready — opened the structure graph for you; you can tick what you already know and declare it before starting.",

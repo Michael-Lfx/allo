@@ -26,6 +26,12 @@
 //! - **校验失败 = 结论不可用**：调用方恰一次带死因重试评审，仍败 = Degraded
 //!   保守放行 + findings 留痕（评审器故障 ≠ 批缺陷）。校验域 = 门面注入的
 //!   [`ProvenanceDomain`] + 批文档自析，零语义裁决。
+//! - **循环自证行按行作废（sf13）**：自教 ref 指向提名概念自身（及 term ==
+//!   concept 的自落行）不再连坐整表——该行作废、不计入概念覆盖，概念另有
+//!   合法行才放行；被作废行是该概念唯一有效行时仍返回原「循环自证」死因
+//!   （方向守恒，rs2 方向锚夹具不翻）。作废行经 findings 留痕
+//!   （field = `provenance_voided`）。开关
+//!   `NOMI_LEARNING_PROVENANCE_VOID_CIRCULAR`（缺省 on）；off = 基线逐字节。
 //!
 //! # Stage 1 执法档（pg0 真机读数：直出违规 63.2%，不能一把 enforce）
 //!
@@ -269,6 +275,9 @@ pub(crate) struct ProvenanceReadout {
     /// Stage 1 执法档标签（`enforce-all` / `covered-enforce` / `report-all`；
     /// 首轮写入，跨轮保持；smoke 读数与 review 日志同源）。
     pub(crate) stage1_label: Option<&'static str>,
+    /// 按行作废的循环自证/自落行数（sf13 读数位：一行过度执行不再连坐整表
+    /// 的频率真机可观察）。
+    pub(crate) voided_circular: usize,
 }
 
 impl ProvenanceReadout {
@@ -283,6 +292,7 @@ impl ProvenanceReadout {
         self.registry_only_refs += other.registry_only_refs;
         self.direct_violations += other.direct_violations;
         self.sibling_self_taught += other.sibling_self_taught;
+        self.voided_circular += other.voided_circular;
         if self.stage1_label.is_none() {
             self.stage1_label = other.stage1_label;
         }
@@ -308,8 +318,9 @@ pub(crate) struct ProvenanceNormalization {
 
 /// 挂号表机械核对结果：行数（进 `readout.rows`）+ 批外锚命中行数（进
 /// `readout.external_hits`，f1 A5）+ 归一记录（rs2，进 `readout.normalized`
-/// 计数并交调用方转 findings，不挡门）+ Stage 1 报告模式违规（直出/同节点/
-/// 在册未教；进 findings 留痕，不挡门）。
+/// 计数并交调用方转 findings，不挡门）+ 按行作废的循环自证/自落行（sf13，
+/// 进 `readout.voided_circular` 计数并交调用方转 findings、从表里过滤）+
+/// Stage 1 报告模式违规（直出/同节点/在册未教；进 findings 留痕，不挡门）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TableOutcome {
     pub(crate) rows: usize,
@@ -319,8 +330,35 @@ pub(crate) struct TableOutcome {
     pub(crate) registry_only_refs: usize,
     pub(crate) direct_violations: usize,
     pub(crate) sibling_self_taught: usize,
+    /// 按行作废的循环自证/自落行（sf13；调用方据此留痕 + 过滤原表）。
+    pub(crate) voided: Vec<VoidedProvenanceRow>,
     /// 报告模式违规的简短描述（cap 8；调用方合成一条批级 findings）。
     pub(crate) report_only: Vec<String>,
+}
+
+/// 被作废的挂号表行（sf13）：下标 + concept/term + 作废形态。校验签名是
+/// `&mut [TermProvenance]` 删不了行——行级作废由 [`TableOutcome::voided`]
+/// 回传，调用方过滤后再用（留痕见 [`voided_findings`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VoidedProvenanceRow {
+    /// 原表下标（调用方过滤用）。
+    pub(crate) index: usize,
+    /// 所属提名。
+    pub(crate) concept: String,
+    /// 定义里的名词。
+    pub(crate) term: String,
+    /// 作废形态（findings 措辞分形）。
+    pub(crate) kind: VoidedProvenanceKind,
+}
+
+/// 行级作废的两种形态（sf13）：机械同形——都是概念给自己的定义签字，只是
+/// 写法不同；同一作废出口、同一方向守恒（唯一有效行被作废仍 Err）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoidedProvenanceKind {
+    /// 自教 ref == 概念身份（term ≠ concept，pg1 行 0/2 形态、rs2 方向锚同形）。
+    CircularRef,
+    /// term == concept 的自落行（上游 #315 形态，同一出口）。
+    SelfDrop,
 }
 
 /// 挂号表机械核对（**非纯函数**——rs2 修复 E 注释如实化：除返回
@@ -351,11 +389,14 @@ pub(crate) fn validate_term_provenance(
         &domain,
         external_anchors,
         Stage1Mode::report_all(),
+        true,
     )
 }
 
 /// 生产入口（Stage 1）：`domain` = gate 装配的三面已知域；`mode` = 分规则
-/// 执法档（covered 缺省 enforce；直出/同节点先 report-only）。
+/// 执法档（covered 缺省 enforce；直出/同节点先 report-only）；`void_circular`
+/// = sf13 行级作废开关（缺省 on；off = 基线逐字节——循环自证/自落行仍整表
+/// Err）。
 pub(crate) fn validate_term_provenance_domain(
     rows: &mut [TermProvenance],
     pass: bool,
@@ -363,6 +404,7 @@ pub(crate) fn validate_term_provenance_domain(
     domain: &ProvenanceDomain,
     external_anchors: &[ExternalAnchor],
     mode: Stage1Mode,
+    void_circular: bool,
 ) -> Result<TableOutcome, String> {
     // 提名集（mints canonical ∪ 别名名）+ 定义对照域（canonical/提名名 → 定义）。
     let mut nominees: HashSet<String> = HashSet::new();
@@ -455,13 +497,18 @@ pub(crate) fn validate_term_provenance_domain(
     let mut registry_only_refs = 0usize;
     let mut direct_violations = 0usize;
     let mut sibling_self_taught = 0usize;
+    let mut voided: Vec<VoidedProvenanceRow> = Vec::new();
     let mut report_only: Vec<String> = Vec::new();
     let push_report = |report_only: &mut Vec<String>, message: String| {
         if report_only.len() < 8 {
             report_only.push(message);
         }
     };
-    for row in rows.iter_mut() {
+    // sf13：伪已教行（ref = 本批**其它**产出，非循环形态）在 void 开关 on 且
+    // 执法档非 enforce-all 时降 report-only（pg1 行 9 形态——pg1 设计：
+    // staged 档 report-only、enforce-all Err；开关 off 臂仍一律 Err）。
+    let void_pseudo_taught = void_circular && !mode.enforce_direct;
+    for (row_index, row) in rows.iter_mut().enumerate() {
         let concept = row.concept.trim();
         let concept_key = key(concept);
         // 同节点自教/循环自证按**概念身份**判：new_aliases 的提名名可能是
@@ -498,6 +545,33 @@ pub(crate) fn validate_term_provenance_domain(
                     "挂号行「{}」的名词未逐字出现在「{concept}」的定义里（常识/缺失行必须来自定义原文）",
                     row.term.trim()
                 ));
+            }
+        }
+        // sf13 行级作废（R-a/R-b，进 SelfTaught 分支前先判）：循环自证行
+        // （ref == 概念身份）与自落行（term == concept）不再 `return Err`
+        // 连坐整表——记入 `voided` 并跳过该行。该行不计入概念覆盖（下方
+        // insert 只在行校验通过后执行），概念覆盖由其余行决定；被作废行是
+        // 该概念唯一有效行时，循环结束后仍返回原死因（方向守恒，见函数尾）。
+        // 开关 off = 基线逐字节：不作废，落进 SelfTaught 分支的循环自证臂
+        // 整表 Err。
+        if void_circular && matches!(row.source, TermSource::SelfTaught) {
+            let ref_circular = row
+                .ref_name
+                .as_deref()
+                .is_some_and(|reference| domain.canonical(reference.trim()) == concept_identity);
+            let self_drop = key(row.term.trim()) == concept_identity;
+            if ref_circular || self_drop {
+                voided.push(VoidedProvenanceRow {
+                    index: row_index,
+                    concept: concept.to_owned(),
+                    term: row.term.trim().to_owned(),
+                    kind: if ref_circular {
+                        VoidedProvenanceKind::CircularRef
+                    } else {
+                        VoidedProvenanceKind::SelfDrop
+                    },
+                });
+                continue;
             }
         }
         covered_nominees.insert(concept_key.clone());
@@ -562,17 +636,36 @@ pub(crate) fn validate_term_provenance_domain(
                 let reference = required_ref(row)?;
                 // 名池含本批新铸与提名：指向本批提名 = 拿本批自己的产出当
                 // 「已教」出处，与自教循环自证同型，不得过关（键折叠同口径）。
-                if nominees.contains(&key(reference)) {
-                    return Err(format!(
-                        "已教行「{}」的 ref 「{reference}」是本批提名（不能当作已教出处）",
-                        row.term.trim()
-                    ));
-                }
-                if batch_names.contains(&key(reference)) {
-                    return Err(format!(
-                        "已教行「{}」的 ref 「{reference}」是本批铸名/别名（本批产出不是已教出处）",
-                        row.term.trim()
-                    ));
+                // sf13 拆两臂：ref == 本行概念自身的循环形态恒 Err（方向
+                // 守恒）；ref 指向批内**其它**产出的伪已教行（pg1 行 9
+                // 形态，票面「范围外」只记录不修——此处仅降执法档）在 void
+                // 开关 on 且非 enforce-all 时 report-only 不挡门，该行一并
+                // 不计入概念覆盖（伪已教不给概念背书）。开关 off 或
+                // enforce-all 档 = 基线：一律整表 Err。
+                if nominees.contains(&key(reference)) || batch_names.contains(&key(reference)) {
+                    let self_ref = domain.canonical(reference) == concept_identity;
+                    if !void_pseudo_taught || self_ref {
+                        if nominees.contains(&key(reference)) {
+                            return Err(format!(
+                                "已教行「{}」的 ref 「{reference}」是本批提名（不能当作已教出处）",
+                                row.term.trim()
+                            ));
+                        }
+                        return Err(format!(
+                            "已教行「{}」的 ref 「{reference}」是本批铸名/别名（本批产出不是已教出处）",
+                            row.term.trim()
+                        ));
+                    }
+                    push_report(
+                        &mut report_only,
+                        format!(
+                            "已教 ref 是本批{}：{}→{}",
+                            if nominees.contains(&key(reference)) { "提名" } else { "产出" },
+                            row.term.trim(),
+                            reference
+                        ),
+                    );
+                    continue;
                 }
                 if !domain.is_covered(reference) {
                     if domain.in_pool(reference) {
@@ -709,6 +802,18 @@ pub(crate) fn validate_term_provenance_domain(
             }
         }
     }
+    // sf13 方向守恒：被作废行所属概念若再无任何有效挂号行（被作废行是该
+    // 概念唯一行）→ 仍返回原「循环自证」死因，文案逐字不变——rs2 R-c 的
+    // 方向锚夹具（滤杯/借用所有权/三角形折叠，循环自证行皆为该概念唯一
+    // 行）全走此臂，不翻；「有指名的打回」不得变「无指名的放行」。
+    for voided_row in &voided {
+        if !covered_nominees.contains(&key(&voided_row.concept)) {
+            return Err(format!(
+                "自教行「{}」的 ref 指向提名概念自身（循环自证，该词仍无出处）",
+                voided_row.term
+            ));
+        }
+    }
     // 提名缺行照逐字点名原文（nominee_display 原文，键比对已折叠）。
     let uncovered: Vec<&str> = nominee_display
         .iter()
@@ -726,6 +831,7 @@ pub(crate) fn validate_term_provenance_domain(
         registry_only_refs,
         direct_violations,
         sibling_self_taught,
+        voided,
         report_only,
     })
 }
@@ -760,6 +866,35 @@ pub(crate) fn normalization_findings(
                 row.ref_name
             ),
             advice: "留痕不挡门；人工抽查词义贴合，同形词错配时回退评审重裁".into(),
+        })
+        .collect()
+}
+
+/// 被作废行 → findings 行（sf13 R-d；调用方走既有 j09 warn 通道落库——与
+/// [`normalization_findings`] 同缝）。field 用独立机器名 `provenance_voided`；
+/// node="批" = 批级意见不点名任何节点。措辞红线（票面 R-d）：issue/advice
+/// 避开缺口回灌的缺席词与依赖词表（`concept_gaps` 的 ABSENCE /
+/// TEACHING_DEPENDENCY 两表），否则会被 m3 当缺口回灌教练；句尾「放行」
+/// 是放行词——双保险，该行不会进缺口块。
+pub(crate) fn voided_findings(voided: &[VoidedProvenanceRow]) -> Vec<super::ReviewFinding> {
+    voided
+        .iter()
+        .map(|row| {
+            let reason = match row.kind {
+                VoidedProvenanceKind::CircularRef => {
+                    "自教 ref 指向提名概念自身（循环自证）"
+                }
+                VoidedProvenanceKind::SelfDrop => "自教名词与提名概念同名（自落行）",
+            };
+            super::ReviewFinding {
+                node: "批".into(),
+                field: "provenance_voided".into(),
+                issue: format!(
+                    "挂号表行作废：「{}/{}」{reason}，该行不计入本批挂号；概念另有合法挂号行，结论放行不受影响",
+                    row.concept, row.term
+                ),
+                advice: "留痕不挡门；同形词的出处由后续批次真实供给后再评估".into(),
+            }
         })
         .collect()
 }
@@ -1392,6 +1527,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode::report_all(),
+            true,
         )
         .unwrap();
         assert_eq!(read.registry_only_refs, 1, "{read:?}");
@@ -1408,6 +1544,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode { enforce_covered: true, ..Stage1Mode::report_all() },
+            true,
         )
         .unwrap_err();
         assert!(error.contains("在册"), "{error}");
@@ -1428,6 +1565,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode::report_all(),
+            true,
         )
         .unwrap();
         assert_eq!(read.direct_violations, 1, "{read:?}");
@@ -1444,6 +1582,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode { enforce_direct: true, ..Stage1Mode::report_all() },
+            true,
         )
         .unwrap_err();
         assert!(error.contains("直接出处"), "{error}");
@@ -1471,6 +1610,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode::report_all(),
+            true,
         )
         .unwrap();
         assert_eq!(read.sibling_self_taught, 1, "{read:?}");
@@ -1487,6 +1627,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode { enforce_same_node: true, ..Stage1Mode::report_all() },
+            true,
         )
         .unwrap_err();
         assert!(error.contains("兄弟"), "{error}");
@@ -1515,6 +1656,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode::report_all(),
+            true,
         )
         .unwrap();
         assert_eq!(read.sibling_self_taught, 0, "{read:?}");
@@ -1535,6 +1677,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode::report_all(),
+            true,
         )
         .unwrap();
         assert_eq!(read.declared_rows, 1, "{read:?}");
@@ -1550,6 +1693,7 @@ mod tests {
             &domain,
             &[],
             Stage1Mode { enforce_covered: true, ..Stage1Mode::report_all() },
+            true,
         )
         .unwrap_err();
         assert!(error.contains("已会声明"), "{error}");
@@ -1581,5 +1725,379 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(legacy.source, TermSource::Taught);
+    }
+
+    // ── sf13：循环自证行作废（一行过度执行不再连坐整表）──────────────────
+
+    /// sf13 票面夹具（真机 pg1 咖啡课第 1 批评审回包原文，2026-11-27
+    /// run-1795744325191 抽取）：`include_str!` 直读仓内资产，原文未改。
+    /// 表内行 0/2 为 term≠concept 循环自证、行 9 为伪已教——与 rs2 三个
+    /// 方向锚（滤杯/借用所有权/三角形折叠）机械同形，唯一机械差别是循环
+    /// 自证概念在本表另有合法行（「以克计 / 常识」）。
+    fn sf13_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../../docs/tracker/learning-stability-foundation/assets/sf13-pg1-batch1-provenance-fixture.json"
+        ))
+        .expect("票面夹具可解析")
+    }
+
+    /// 夹具批：5 铸名（定义/别名逐字照抄夹具）+ 5 节点（teaches = 各自
+    /// 提名；assumes =「粉水比记法」）。
+    fn sf13_batch() -> ProposedBatch {
+        let batch = &sf13_fixture()["batch_1"];
+        let mints = batch["mints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mint| ConceptMint {
+                canonical: mint["canonical"].as_str().unwrap().to_owned(),
+                aliases: mint["aliases"]
+                    .as_array()
+                    .map(|aliases| {
+                        aliases
+                            .iter()
+                            .map(|alias| alias.as_str().unwrap().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                definition: mint["definition"].as_str().unwrap().to_owned(),
+                source: None,
+            })
+            .collect();
+        let nodes = batch["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| ProposedNode {
+                title: node["title"].as_str().unwrap().to_owned(),
+                purpose: "p".into(),
+                intent: String::new(),
+                scope: String::new(),
+                est: Some(20),
+                difficulty: None,
+                teaches: node["teaches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| ConceptRefInput {
+                        name: name.as_str().unwrap().to_owned(),
+                        tier: ConceptTier::Know,
+                    })
+                    .collect(),
+                assumes: node["assumes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| ConceptRefInput {
+                        name: name.as_str().unwrap().to_owned(),
+                        tier: ConceptTier::Know,
+                    })
+                    .collect(),
+            })
+            .collect();
+        ProposedBatch { nodes, mints, new_aliases: Vec::new(), note: String::new() }
+    }
+
+    /// 夹具评审表（attempt_1 原样，行 0/2/9 不改）。
+    fn sf13_attempt_1_rows() -> Vec<TermProvenance> {
+        serde_json::from_value(
+            sf13_fixture()["batch_1"]["review_attempt_1"]["term_provenance"].clone(),
+        )
+        .expect("夹具评审表可解析为挂号行")
+    }
+
+    /// 夹具已知域：已教账 =「粉水比记法」；名池 = 已教账 ∪ 本批提名与
+    /// 别名（gate 装配口径：登记表活跃名并入 known）。
+    fn sf13_domain() -> ProvenanceDomain {
+        let mut domain = stage1_domain(&["粉水比记法"], &[], &["粉水比记法"]);
+        let batch = &sf13_fixture()["batch_1"];
+        for mint in batch["mints"].as_array().unwrap() {
+            domain.ensure_name(mint["canonical"].as_str().unwrap());
+            if let Some(aliases) = mint["aliases"].as_array() {
+                for alias in aliases {
+                    domain.ensure_name(alias.as_str().unwrap());
+                }
+            }
+        }
+        domain
+    }
+
+    /// sf13 红→绿样（探针先行，用户裁决）：夹具 attempt_1 表（行 0/2/9
+    /// 原样）在 staged 档下不再整表 Err——行 0/2 循环自证**按行作废**
+    /// （`voided_circular == 2`），行 9 伪已教 report-only，其余行有效 →
+    /// 表可过（`Err == None`）。修复前：行 0 一律 `return Err` → 整表
+    /// 连坐 → 带死因重试仍败 → Degraded 放行且评审实际没做（票面 G12）。
+    #[test]
+    fn sf13_fixture_circular_rows_void_instead_of_whole_table() {
+        let mut rows = sf13_attempt_1_rows();
+        let outcome = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &sf13_batch(),
+            &sf13_domain(),
+            &[],
+            Stage1Mode::staged(true),
+            true,
+        );
+        let outcome = outcome.expect("循环自证行作废后整表可过");
+        assert_eq!(outcome.rows, 23, "夹具表 23 行进读数：{outcome:?}");
+        assert_eq!(outcome.voided.len(), 2, "行 0/2 循环自证作废：{outcome:?}");
+        assert_eq!(outcome.voided[0].concept, "总水量");
+        assert_eq!(outcome.voided[0].term, "一次冲煮中注入的全部水");
+        assert_eq!(outcome.voided[0].kind, VoidedProvenanceKind::CircularRef);
+        assert_eq!(outcome.voided[1].term, "而非某一段注水的量");
+        assert!(
+            outcome
+                .report_only
+                .iter()
+                .any(|message| message.contains("目标总水量") && message.contains("总水量")),
+            "行 9 伪已教（ref 指向本批产出）report-only 留痕：{outcome:?}"
+        );
+    }
+
+    /// sf13 开关 off = 基线逐字节：同一张夹具表回到整表 Err，死因逐字等于
+    /// 修复前首行循环自证文案（回退臂测试钉）。
+    #[test]
+    fn sf13_switch_off_restores_baseline_whole_table_err_verbatim() {
+        let mut rows = sf13_attempt_1_rows();
+        let error = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &sf13_batch(),
+            &sf13_domain(),
+            &[],
+            Stage1Mode::staged(true),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "自教行「一次冲煮中注入的全部水」的 ref 指向提名概念自身（循环自证，该词仍无出处）",
+            "off 臂死因逐字等于基线：{error}"
+        );
+    }
+
+    /// sf13 enforce-all 档（`stage1-enforce`）：行 0/2 仍按行作废（机械必然
+    /// 项不分档），行 9 伪已教回 enforce 臂 → 整表 Err，死因是「本批提名」
+    /// 不再是循环自证（票面验收：enforce-all 档仍 Err 且死因易主）。
+    #[test]
+    fn sf13_enforce_all_still_errs_on_pseudo_taught_with_non_circular_death() {
+        let mut rows = sf13_attempt_1_rows();
+        let error = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &sf13_batch(),
+            &sf13_domain(),
+            &[],
+            Stage1Mode::enforce_all(),
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            !error.contains("循环自证"),
+            "enforce-all 仍 Err 且死因不再是循环自证：{error}"
+        );
+        // 行 9 伪已教（ref = 本批**其它**提名）在 enforce-all 档独立回
+        // enforce 臂：整表 Err、死因「本批提名」。
+        let mut rows = vec![
+            row("比例反求基准量", "目标总水量", TermSource::Taught, Some("总水量")),
+            row("比例反求基准量", "粉克数", TermSource::CommonSense, None),
+            row("折引用", "引用", TermSource::Taught, Some("引用")),
+        ];
+        let mut batch9 = sf13_batch();
+        batch9.mints.push(ConceptMint {
+            canonical: "比例反求基准量".into(),
+            aliases: Vec::new(),
+            definition: "用目标总水量除以比值中的水份数 N，反推出所需粉克数的算法。".into(),
+            source: None,
+        });
+        let error = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &batch9,
+            &sf13_domain(),
+            &[],
+            Stage1Mode::enforce_all(),
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("本批提名"), "伪已教 enforce 臂死因：{error}");
+    }
+
+    /// sf13 伪已教（pg1 行 9 形态）的分档：ref = 本批**其它**提名、ref ≠
+    /// 本行概念自身——staged 档（void on）report-only 不挡门、该行不计入
+    /// 概念覆盖；ref == 本行概念自身的循环形态恒 Err（方向守恒，既有钉
+    /// `taught_ref_pointing_at_batch_nomination_is_red` 不翻）。
+    #[test]
+    fn sf13_pseudo_taught_ref_to_other_nominee_is_report_only_when_staged() {
+        let mut rows = vec![
+            row("借用", "作用域", TermSource::Taught, Some("折引用")),
+            row("借用", "所有权", TermSource::Taught, Some("所有权")),
+            row("折引用", "引用", TermSource::Taught, Some("引用")),
+        ];
+        let outcome = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &batch(),
+            &ProvenanceDomain::from_known_names(&known()),
+            &[],
+            Stage1Mode::staged(true),
+            true,
+        )
+        .expect("伪已教行 staged 档 report-only");
+        assert!(
+            outcome
+                .report_only
+                .iter()
+                .any(|message| message.contains("作用域") && message.contains("折引用")),
+            "行 9 同形 report-only：{outcome:?}"
+        );
+    }
+
+    /// sf13 方向守恒：被作废行是某概念的**唯一**有效行 → 仍返回原「循环
+    /// 自证」Err（文案逐字不变）。rs2 三个方向锚夹具（滤杯/借用所有权/
+    /// 三角形折叠）正是此形态——本测试用同形最小批钉住，锚测试不翻。
+    #[test]
+    fn sf13_sole_valid_row_voided_still_returns_circular_err() {
+        // 借用的唯一一行是循环自证（term 所有权 ≠ concept 借用）；折引用
+        // 另有合法行。作废后借用无任何有效行 → 原死因。
+        let mut rows = vec![
+            row("借用", "所有权", TermSource::SelfTaught, Some("借用")),
+            row("折引用", "引用", TermSource::Taught, Some("引用")),
+        ];
+        let error = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &batch(),
+            &ProvenanceDomain::from_known_names(&known()),
+            &[],
+            Stage1Mode::staged(true),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "自教行「所有权」的 ref 指向提名概念自身（循环自证，该词仍无出处）",
+            "唯一有效行被作废仍返回原死因（文案逐字不变）：{error}"
+        );
+    }
+
+    /// sf13：概念另有合法行时，循环自证行作废不再连坐——「总水量」形态的
+    /// 最小同构（循环行作废、常识行扛覆盖 → 表可过且作废计数）。
+    #[test]
+    fn sf13_voided_circular_row_with_sibling_valid_row_passes() {
+        let mut rows = vec![
+            row("借用", "所有权", TermSource::SelfTaught, Some("借用")),
+            row("借用", "作用域", TermSource::CommonSense, None),
+            row("折引用", "引用", TermSource::Taught, Some("引用")),
+        ];
+        let outcome = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &batch(),
+            &ProvenanceDomain::from_known_names(&known()),
+            &[],
+            Stage1Mode::staged(true),
+            true,
+        )
+        .expect("概念另有合法行，循环行作废后整表可过");
+        assert_eq!(outcome.voided.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.voided[0].kind, VoidedProvenanceKind::CircularRef);
+    }
+
+    /// sf13：term == concept 的自落行（上游 #315 形态）走同一作废出口——
+    /// 概念另有合法行时作废放行；自落行是唯一有效行 → 方向守恒仍 Err。
+    #[test]
+    fn sf13_self_drop_row_takes_the_same_void_exit() {
+        let mut drop_batch = batch();
+        drop_batch.nodes[0]
+            .teaches
+            .push(ConceptRefInput { name: "借用".into(), tier: ConceptTier::Know });
+        let mut rows = vec![
+            row("借用", "借用", TermSource::SelfTaught, Some("所有权")),
+            row("借用", "所有权", TermSource::SelfTaught, Some("所有权")),
+            row("折引用", "引用", TermSource::Taught, Some("引用")),
+        ];
+        let outcome = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &drop_batch,
+            &ProvenanceDomain::from_known_names(&known()),
+            &[],
+            Stage1Mode::staged(true),
+            true,
+        )
+        .expect("自落行作废后整表可过");
+        assert_eq!(outcome.voided.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.voided[0].term, "借用");
+        assert_eq!(outcome.voided[0].kind, VoidedProvenanceKind::SelfDrop);
+        // 自落行是唯一有效行 → 方向守恒，原死因（term == concept 时文案同）。
+        let mut rows = vec![
+            row("借用", "借用", TermSource::SelfTaught, Some("借用")),
+            row("折引用", "引用", TermSource::Taught, Some("引用")),
+        ];
+        let error = validate_term_provenance_domain(
+            &mut rows,
+            true,
+            &batch(),
+            &ProvenanceDomain::from_known_names(&known()),
+            &[],
+            Stage1Mode::staged(true),
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("循环自证"),
+            "自落行唯一有效行被作废仍 Err：{error}"
+        );
+    }
+
+    /// sf13 留痕（R-d）：被作废行经 [`voided_findings`] 转 findings，field =
+    /// `provenance_voided`；措辞避开缺口回灌的缺席词与依赖词表
+    /// （`concept_gaps`），句带放行词——不会被 m3 当缺口回灌教练。
+    #[test]
+    fn sf13_voided_rows_become_findings_with_dedicated_field() {
+        let voided = vec![
+            VoidedProvenanceRow {
+                index: 0,
+                concept: "总水量".into(),
+                term: "一次冲煮中注入的全部水".into(),
+                kind: VoidedProvenanceKind::CircularRef,
+            },
+            VoidedProvenanceRow {
+                index: 2,
+                concept: "总水量".into(),
+                term: "借用".into(),
+                kind: VoidedProvenanceKind::SelfDrop,
+            },
+        ];
+        let findings = voided_findings(&voided);
+        assert_eq!(findings.len(), 2);
+        assert!(
+            findings.iter().all(|finding| finding.field == "provenance_voided"),
+            "field 用独立机器名：{findings:?}"
+        );
+        assert!(findings[0].issue.contains("循环自证"), "{findings:?}");
+        assert!(findings[1].issue.contains("自落行"), "{findings:?}");
+        // 缺席词（ABSENCE_MARKERS 抽样）与依赖词（TEACHING_DEPENDENCY_MARKERS
+        // 全表）不得出现在 issue/advice——否则 m3 当缺口回灌教练（票面红线）。
+        for finding in &findings {
+            for absent in ["未见", "未教", "未挂号", "无出处", "不在账", "存在缺口"] {
+                assert!(
+                    !finding.issue.contains(absent) && !finding.advice.contains(absent),
+                    "缺席词 {absent} 不得上 findings：{finding:?}"
+                );
+            }
+            for dependency in ["依赖", "前置", "底座", "缺口", "先教", "补挂号", "先挂号", "承载"] {
+                assert!(
+                    !finding.issue.contains(dependency) && !finding.advice.contains(dependency),
+                    "依赖词 {dependency} 不得上 findings：{finding:?}"
+                );
+            }
+            assert!(
+                finding.issue.contains("放行"),
+                "句带放行词（双保险）：{finding:?}"
+            );
+        }
     }
 }
