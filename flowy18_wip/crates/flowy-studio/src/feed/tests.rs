@@ -3,6 +3,51 @@ use flowy_ui as theme;
 use gpui::{ListOffset, TestAppContext};
 
 #[gpui::test]
+fn s2_t2c_artifact_text_copy_preserves_source_whitespace_and_status_like_text(
+    cx: &mut TestAppContext,
+) {
+    let original = "    code on first line\r\n\r\nchat.status_error\r\n\r\nsource line  \r\n";
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let mut feed = ChatFeed::new(
+            ui,
+            I18n::embedded("Flowy"),
+            Some("paste-copy".into()),
+            cx,
+        );
+        feed.sync_history(
+            Some("paste-copy".into()),
+            ChatHistory {
+                rows: vec![
+                    ChatLine::User {
+                        text: "Paste the full report".into(),
+                    },
+                    ChatLine::ArtifactText {
+                        text: original.into(),
+                    },
+                ],
+                roles: vec![
+                    flowy_agent::ChatLineRole::User,
+                    flowy_agent::ChatLineRole::PublicReply,
+                ],
+                status: TurnStatus::Completed,
+                ..ChatHistory::default()
+            },
+            cx,
+        );
+        feed
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-final-bubble").is_some());
+    let copy = cx
+        .debug_bounds("chat-copy-reply")
+        .expect("copy action mounted");
+    cx.simulate_click(copy.center(), gpui::Modifiers::none());
+    let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(clipboard.as_deref(), Some(original));
+}
+
+#[gpui::test]
 fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
     cx: &mut TestAppContext,
 ) {
@@ -3535,32 +3580,28 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
                     if last_user == "生成早报" && !has_tool_res {
                         write_sse_tool_calls(
                             &mut sock,
-                            &[(
-                                "fc-m",
-                                "dispatch_work",
-                                serde_json::json!({
-                                    "brief": "write morning.md",
-                                    "expected_files": ["morning.md"],
-                                    "mode": "read_write",
-                                    "request_id": "req-fc-m"
-                                }),
-                            )],
-                        );
-                        return;
-                    }
-                    if last_user == "生成晚报" && !has_tool_res {
-                        write_sse_tool_calls(
-                            &mut sock,
-                            &[(
-                                "fc-e",
-                                "dispatch_work",
-                                serde_json::json!({
-                                    "brief": "write evening.md",
-                                    "expected_files": ["evening.md"],
-                                    "mode": "read_write",
-                                    "request_id": "req-fc-e"
-                                }),
-                            )],
+                            &[
+                                (
+                                    "fc-m",
+                                    "dispatch_work",
+                                    serde_json::json!({
+                                        "brief": "write morning.md",
+                                        "expected_files": ["morning.md"],
+                                        "mode": "read_write",
+                                        "request_id": "req-fc-m"
+                                    }),
+                                ),
+                                (
+                                    "fc-e",
+                                    "dispatch_work",
+                                    serde_json::json!({
+                                        "brief": "write evening.md",
+                                        "expected_files": ["evening.md"],
+                                        "mode": "read_write",
+                                        "request_id": "req-fc-e"
+                                    }),
+                                ),
+                            ],
                         );
                         return;
                     }
@@ -3707,7 +3748,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
     }
 
     handle
-        .submit_router_message(&rid, 67002, "生成晚报")
+        .submit_router_message(&rid, 67002, "查看进度")
         .unwrap();
     let dl2 = Instant::now() + Duration::from_secs(6);
     while handle.has_busy_session()

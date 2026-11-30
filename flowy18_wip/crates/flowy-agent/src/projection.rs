@@ -15,6 +15,10 @@ pub enum ChatLine {
     Assistant {
         text: String,
     },
+    /// Original document text read and verified by the host.
+    ArtifactText {
+        text: String,
+    },
     Reasoning {
         text: String,
         #[serde(default)]

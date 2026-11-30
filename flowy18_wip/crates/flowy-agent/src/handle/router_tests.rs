@@ -14269,9 +14269,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
     let w1_step_srv = Arc::clone(&w1_step);
     let tool_ret = Arc::new(Mutex::new(None::<String>));
     let tool_ret_srv = Arc::clone(&tool_ret);
-    let t3_calls = Arc::new(AtomicUsize::new(0));
-    let t3_calls_srv = Arc::clone(&t3_calls);
-    let expected_md = "# 今日 AI 要闻简报\n\n## 核心进展\n- 模型推理效率提升  \n  - 保留两空格换行与子项缩进  \n  - 详情见 [OpenAI 公告](https://example.com/openai?a=1&b=2)\n\n```rust\nlet x = 42;\n```\n";
+    let expected_md = "    indented first line\n\nchat.status_error\n\n# 今日 AI 要闻简报\n\n## 核心进展\n- 模型推理效率提升  \n  - 保留两空格换行与子项缩进  \n  - 详情见 [OpenAI 公告](https://example.com/openai?a=1&b=2)\n\n```rust\nlet x = 42;\n```\n";
 
     let server = RouterMockServer::start(
         Arc::clone(&gate),
@@ -14316,8 +14314,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                     );
                 }
                 if req.last_user == "把刚才简报全文贴出来" {
-                    let step = t3_calls_srv.fetch_add(1, Ordering::SeqCst);
-                    if step == 0 && req.last_tool_result.is_none() {
+                    if req.last_tool_result.is_none() {
                         return MockReply::ToolCalls(vec![(
                             "c-t2c-paste-1".into(),
                             "query_work_status".into(),
@@ -14327,12 +14324,11 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                             }),
                         )]);
                     }
-                    if step == 1 {
-                        // Second identical request ID MUST dedup without duplicate bubble!
-                        let meta_val: Value = serde_json::from_str(
-                            req.last_tool_result.as_deref().unwrap_or("{}"),
-                        )
-                        .unwrap_or_else(|_| json!({}));
+                    let meta_val: Value = serde_json::from_str(
+                        req.last_tool_result.as_deref().unwrap_or("{}"),
+                    )
+                    .unwrap_or_else(|_| json!({}));
+                    if meta_val["deduplicated"] == false {
                         let aid = meta_val["artifact"]["artifact_id"]
                             .as_str()
                             .unwrap_or("")
@@ -14356,7 +14352,34 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                         req.last_tool_result.clone();
                     return MockReply::Text("已贴出简报全文。".into());
                 }
+                if req.last_user == "生成另一份简报"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-other".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "NO NEW BRIEF AVAILABLE",
+                            "mode": "read_only",
+                            "request_id": "req-t2c-other"
+                        }),
+                    )]);
+                }
+                if req.last_user == "贴出另一份全文" {
+                    if req.last_tool_result.is_none() {
+                        return MockReply::ToolCalls(vec![(
+                            "c-other-paste".into(),
+                            "query_work_status".into(),
+                            json!({ "include_full_text": true, "read_request_id": "req-paste-1" }),
+                        )]);
+                    }
+                    *tool_ret_srv.lock().unwrap() =
+                        req.last_tool_result.clone();
+                }
                 return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("NO NEW BRIEF AVAILABLE") {
+                return MockReply::Text("此次没有产出文件。".into());
             }
             let n = w1_step_srv.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
@@ -14457,18 +14480,65 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                 == Some(crate::ChatLineRole::PublicReply)
         })
         .filter_map(|(_, line)| match line {
-            ChatLine::Assistant { text } => Some(text.as_str()),
+            ChatLine::ArtifactText { text } => Some(text.as_str()),
             _ => None,
         })
         .collect();
     assert_eq!(
         t3_public.len(),
         1,
-        "duplicate read_request_id + artifact_id must project verbatim Markdown strictly once: {t3_public:?}"
+        "same submission and artifact must project verbatim Markdown strictly once: {t3_public:?}"
     );
-    assert_eq!(t3_public[0], expected_md.trim());
+    assert_eq!(t3_public[0], expected_md);
 
-    // Cold reopen preserves verbatim Markdown without rerunning Worker or pasting twice.
+    // Reusing a model-provided key across two user turns must not suppress the second.
+    *tool_ret.lock().unwrap() = None;
+    handle
+        .submit_router_message(&router_id, 66004, "把刚才简报全文贴出来")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || !handle.has_busy_session() && tool_ret.lock().unwrap().is_some(),
+        "second distinct paste settled",
+    );
+    let after_second = handle.chat_history();
+    assert_eq!(after_second.rows.iter().filter(|line| {
+        matches!(line, ChatLine::ArtifactText { text } if text == expected_md)
+    }).count(), 2);
+
+    handle
+        .submit_router_message(&router_id, 66005, "生成另一份简报")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).iter().any(|work| {
+                    work.state == "completed"
+                        && work.delivered_artifact_ids.is_empty()
+                })
+        },
+        "new task settled without an artifact",
+    );
+    *tool_ret.lock().unwrap() = None;
+    handle
+        .submit_router_message(&router_id, 66006, "贴出另一份全文")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || !handle.has_busy_session() && tool_ret.lock().unwrap().is_some(),
+        "missing artifact settled",
+    );
+    let missing: Value =
+        serde_json::from_str(tool_ret.lock().unwrap().as_deref().unwrap())
+            .unwrap();
+    assert_eq!(
+        missing["delivery_mode"], "none",
+        "an older artifact must never replace a missing current one"
+    );
+    assert_eq!(handle.child_works(&router_id).len(), 2);
+
+    // Cold reopen preserves each requested paste without running Worker again.
     drop(handle);
     let reopened =
         AgentHandle::with_config(root.to_path_buf(), server.config());
@@ -14477,9 +14547,9 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
     let pasted_count = reopened_hist
         .rows
         .iter()
-        .filter(|l| matches!(l, ChatLine::Assistant { text } if text.contains("https://example.com/openai?a=1&b=2")))
+        .filter(|l| matches!(l, ChatLine::ArtifactText { text } if text == expected_md))
         .count();
-    assert_eq!(pasted_count, 1);
+    assert_eq!(pasted_count, 2);
     assert_eq!(w1_step.load(Ordering::SeqCst), worker_calls_after_t1);
 }
 
@@ -14978,7 +15048,14 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
                     .iter()
                     .find(|w| w.work_id == wid_a)
                     .is_some_and(|w| {
-                        w.contract_revision == Some(2) && w.state != "running"
+                        w.contract_revision == Some(2)
+                            && matches!(
+                                w.state.as_str(),
+                                "completed"
+                                    | "partial"
+                                    | "failed"
+                                    | "delivered"
+                            )
                     })
         },
         "root A v2 settled",
@@ -15053,12 +15130,17 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
 
     store.restore_from_trash(&art_c).unwrap();
     let rec_c = store.get(&art_c).unwrap().unwrap();
-    std::fs::write(
-        root.join("artifacts")
-            .join(&rec_c.manifest.payload_relative_path),
-        b"corrupt-tampered-bytes",
-    )
-    .unwrap();
+    let payload = root
+        .join("artifacts")
+        .join(&rec_c.manifest.payload_relative_path);
+    let original = std::fs::read(&payload).unwrap();
+    std::fs::write(&payload, vec![b'x'; original.len()]).unwrap();
+    assert!(
+        handle.child_works(&root_c)[0]
+            .delivered_artifact_ids
+            .contains(&art_c),
+        "status must use delivery metadata rather than rereading every payload"
+    );
     let corrupt_res = rt.block_on((q_c.execute)(
         flowy_agent_core::ToolCallArgs {
             call_id: "corrupt-read".into(),
@@ -15068,4 +15150,22 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
         test_ctx(&root_c),
     ));
     assert!(corrupt_res.is_error());
+    std::fs::write(&payload, original).unwrap();
+
+    let history = root.join("sessions/history.json");
+    let backup = root.join("history-before-read.json");
+    std::fs::rename(&history, &backup).unwrap();
+    std::fs::create_dir(&history).unwrap();
+    let failed_save = rt.block_on((q_c.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "read-with-unwritable-history".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "artifact_id": art_c }),
+        },
+        test_ctx(&root_c),
+    ));
+    std::fs::remove_dir(&history).unwrap();
+    std::fs::rename(&backup, &history).unwrap();
+    assert!(failed_save.is_error());
+    assert!(format!("{failed_save:?}").contains("ARTIFACT_RESULT_SAVE_FAILED"));
 }

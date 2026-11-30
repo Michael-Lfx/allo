@@ -1652,6 +1652,23 @@ impl AgentHandle {
             }
 
             for result in group {
+                if result.result_key.starts_with("paste:")
+                    && result.artifact_ids.is_empty()
+                    && !result.worker_id.starts_with("paste:")
+                {
+                    let row = (
+                        ChatLine::ArtifactText {
+                            text: result.body.clone(),
+                        },
+                        true,
+                    );
+                    if let Some(turn) = valid_turn {
+                        turn_inserts[turn].push(row);
+                    } else {
+                        tail_inserts.push(row);
+                    }
+                    continue;
+                }
                 if result.is_error {
                     let trimmed = result.body.trim();
                     let status_key = if trimmed.starts_with("chat.")
@@ -2271,7 +2288,8 @@ impl AgentHandle {
                                 ChatLineRole::HostFact
                             }
                         }
-                        ChatLine::AutomationResult { .. } => {
+                        ChatLine::AutomationResult { .. }
+                        | ChatLine::ArtifactText { .. } => {
                             ChatLineRole::PublicReply
                         }
                         ChatLine::Assistant { .. } => {
@@ -3179,9 +3197,9 @@ const fn default_non_turn_role(line: &ChatLine) -> ChatLineRole {
         | ChatLine::ToolResult {
             is_error: false, ..
         } => ChatLineRole::Process,
-        ChatLine::Assistant { .. } | ChatLine::AutomationResult { .. } => {
-            ChatLineRole::PublicReply
-        }
+        ChatLine::Assistant { .. }
+        | ChatLine::AutomationResult { .. }
+        | ChatLine::ArtifactText { .. } => ChatLineRole::PublicReply,
         ChatLine::Status { .. }
         | ChatLine::TaskReceipt { .. }
         | ChatLine::FileChange { .. }

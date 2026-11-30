@@ -146,6 +146,7 @@ pub fn collect_step_turns(
                 }
                 ChatLine::Assistant { .. }
                 | ChatLine::AutomationResult { .. }
+                | ChatLine::ArtifactText { .. }
                 | ChatLine::Reminder { .. }
                 | ChatLine::TaskReceipt { .. } => {}
                 ChatLine::Reasoning {

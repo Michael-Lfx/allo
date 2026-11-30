@@ -137,6 +137,7 @@ impl Projection {
                         | ChatLine::Artifact { .. }
                         | ChatLine::Verification { .. }
                         | ChatLine::AutomationResult { .. }
+                        | ChatLine::ArtifactText { .. }
                 )
             });
             let turn_settled = !is_active_turn;

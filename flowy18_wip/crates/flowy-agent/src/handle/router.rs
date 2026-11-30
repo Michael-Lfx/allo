@@ -905,7 +905,6 @@ struct VerifiedReadableArtifact {
     media_type: Option<String>,
     size_bytes: u64,
     contract_revision: Option<u32>,
-    bytes: Vec<u8>,
 }
 
 impl VerifiedReadableArtifact {
@@ -979,22 +978,52 @@ fn deliverable_metadata_json(
         .collect()
 }
 
+fn artifact_read_scope(
+    router: &SessionRecord,
+    followup_origin: Option<&str>,
+    requested_work: Option<&str>,
+) -> (BTreeSet<String>, Option<String>) {
+    if let Some(work_id) = requested_work {
+        return (BTreeSet::from([work_id.to_owned()]), None);
+    }
+    let origins = super::work_events::visible_user_message_origins(router);
+    let end = followup_origin
+        .and_then(|id| origins.iter().position(|origin| origin == id))
+        .unwrap_or(origins.len());
+    // Only the latest question that actually dispatched work can be the
+    // implicit source. A missing report must never fall back to an older one.
+    for origin in origins[..end].iter().rev() {
+        let works: BTreeSet<_> = router
+            .dispatch_requests
+            .values()
+            .filter(|dispatch| {
+                dispatch.origin_message_id.as_ref() == Some(origin)
+            })
+            .map(|dispatch| dispatch.worker_id.clone())
+            .collect();
+        if !works.is_empty() {
+            return (works, Some(origin.clone()));
+        }
+    }
+    (BTreeSet::new(), None)
+}
+
 fn collect_verified_readable_artifacts(
     engine: &Engine,
     store: Option<&crate::artifact_store::ArtifactStore>,
-    router_id: &str,
-    filter_work_id: Option<&str>,
+    router: &SessionRecord,
+    work_ids: &BTreeSet<String>,
+    source_origin: Option<&str>,
 ) -> Vec<VerifiedReadableArtifact> {
     let Some(store) = store else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let mut seen_aids = BTreeSet::new();
-    for worker in engine.child_sessions(router_id) {
-        if worker.root_session_id.as_deref() != Some(router_id) {
-            continue;
-        }
-        if filter_work_id.is_some_and(|wid| worker.id != wid) {
+    for worker in engine.child_sessions(&router.id) {
+        if worker.root_session_id.as_deref() != Some(router.id.as_str())
+            || !work_ids.contains(&worker.id)
+        {
             continue;
         }
         let latest_sub = super::work::latest_session_submission_id(&worker);
@@ -1016,8 +1045,20 @@ fn collect_verified_readable_artifacts(
             None,
             contract_revision,
             scope_to_active_version,
+            false,
         );
         for aid in verified.delivered_artifact_ids {
+            if let Some(origin) = source_origin
+                && !router.question_results.iter().any(|result| {
+                    result.origin_message_id.as_deref() == Some(origin)
+                        && result.worker_id == worker.id
+                        && contract_revision
+                            .is_none_or(|rev| result.contract_revision == rev)
+                        && result.artifact_ids.contains(&aid)
+                })
+            {
+                continue;
+            }
             if !seen_aids.insert(aid.clone()) {
                 continue;
             }
@@ -1036,9 +1077,6 @@ fn collect_verified_readable_artifacts(
             {
                 continue;
             }
-            let Ok(bytes) = store.read_payload(&aid) else {
-                continue;
-            };
             let (display_name, extension) = artifact_display_name_and_ext(&rec);
             out.push(VerifiedReadableArtifact {
                 work_id: worker.id.clone(),
@@ -1048,7 +1086,6 @@ fn collect_verified_readable_artifacts(
                 media_type: rec.manifest.receipt.media_type,
                 size_bytes: rec.manifest.receipt.size_bytes,
                 contract_revision,
-                bytes,
             });
         }
     }
@@ -1071,10 +1108,7 @@ fn is_inline_readable_text(cand: &VerifiedReadableArtifact) -> bool {
             | "html"
             | "htm"
     );
-    text_ext
-        && cand.bytes.len() <= MAX_INLINE_FULL_TEXT_BYTES
-        && !cand.bytes.contains(&0)
-        && std::str::from_utf8(&cand.bytes).is_ok()
+    text_ext && cand.size_bytes <= MAX_INLINE_FULL_TEXT_BYTES as u64
 }
 
 struct RestrictedReadInput<'a> {
@@ -1086,13 +1120,44 @@ struct RestrictedReadInput<'a> {
     works: &'a [ChildWorkSummary],
 }
 
+fn persist_paste_result(
+    harness: &Harness,
+    engine: &Engine,
+    router_id: &str,
+    record: flowy_agent_core::QuestionResultRecord,
+) -> Result<bool, (&'static str, String)> {
+    let inserted = engine
+        .record_question_result(router_id, record.clone())
+        .map_err(|error| ("ARTIFACT_RESULT_SAVE_FAILED", error.to_string()))?;
+    if inserted {
+        harness.state.stream_changed(router_id);
+    } else if !engine
+        .with_session(router_id, |session| {
+            session.question_results.iter().any(|saved| {
+                saved.result_key == record.result_key
+                    && saved.origin_message_id == record.origin_message_id
+                    && saved.contract_revision == record.contract_revision
+                    && saved.body == record.body
+                    && saved.artifact_ids == record.artifact_ids
+            })
+        })
+        .unwrap_or(false)
+    {
+        return Err((
+            "ARTIFACT_RESULT_SAVE_FAILED",
+            "result was not recorded".to_owned(),
+        ));
+    }
+    Ok(inserted)
+}
+
 fn record_paste_no_text(
     harness: &Harness,
     engine: &Engine,
     router_id: &str,
     req_key: &str,
     origin_message_id: Option<String>,
-) -> Value {
+) -> WorkStatusResult {
     let rec = flowy_agent_core::QuestionResultRecord {
         result_key: format!("paste:{req_key}:none"),
         origin_message_id,
@@ -1117,18 +1182,13 @@ fn record_paste_no_text(
         summary_contract_revision: None,
         summary_result_keys: Vec::new(),
     };
-    let inserted = engine
-        .record_question_result(router_id, rec)
-        .unwrap_or(false);
-    if inserted {
-        harness.state.stream_changed(router_id);
-    }
-    json!({
+    persist_paste_result(harness, engine, router_id, rec)?;
+    Ok(json!({
         "delivery_mode": "none",
-        "pasted_to_chat": inserted,
+        "pasted_to_chat": true,
         "localized_key": "chat.no_full_text_available",
         "message": "这次没有生成可用的简报，目前没有全文可贴。",
-    })
+    }))
 }
 
 fn handle_restricted_artifact_read(
@@ -1137,11 +1197,23 @@ fn handle_restricted_artifact_read(
     input: RestrictedReadInput<'_>,
 ) -> Result<Value, (&'static str, String)> {
     let store = harness.state.artifact_store.get();
+    let router = engine.session(input.router_id).ok_or_else(|| {
+        (
+            "ARTIFACT_NOT_ACCESSIBLE",
+            "conversation is unavailable".to_owned(),
+        )
+    })?;
+    let (source_works, source_origin) = artifact_read_scope(
+        &router,
+        input.origin_message_id.as_deref(),
+        input.filter_work_id,
+    );
     let candidates = collect_verified_readable_artifacts(
         engine,
         store,
-        input.router_id,
-        input.filter_work_id,
+        &router,
+        &source_works,
+        source_origin.as_deref(),
     );
     let selected: Option<VerifiedReadableArtifact> = if let Some(wanted) =
         input.req_artifact_id
@@ -1195,12 +1267,7 @@ fn handle_restricted_artifact_read(
                 summary_contract_revision: None,
                 summary_result_keys: Vec::new(),
             };
-            if engine
-                .record_question_result(input.router_id, rec)
-                .unwrap_or(false)
-            {
-                harness.state.stream_changed(input.router_id);
-            }
+            persist_paste_result(harness, engine, input.router_id, rec)?;
             return Ok(json!({
                 "delivery_mode": "preview_cards",
                 "pasted_to_chat": true,
@@ -1214,7 +1281,7 @@ fn handle_restricted_artifact_read(
 
     let Some(cand) = selected else {
         let any_active = input.works.iter().any(|w| {
-            input.filter_work_id.is_none_or(|id| w.work_id == id)
+            source_works.contains(&w.work_id)
                 && matches!(
                     w.state.as_str(),
                     "running"
@@ -1231,28 +1298,45 @@ fn handle_restricted_artifact_read(
                 "pasted_to_chat": false,
             }));
         }
-        return Ok(record_paste_no_text(
+        return record_paste_no_text(
             harness,
             engine,
             input.router_id,
             input.req_key,
             input.origin_message_id,
-        ));
+        );
     };
 
-    if is_inline_readable_text(&cand) {
-        let raw_text = String::from_utf8(cand.bytes.clone())
-            .unwrap_or_default()
-            .trim_start_matches('\u{feff}')
-            .replace("\r\n", "\n");
+    let original_text = if is_inline_readable_text(&cand) {
+        let bytes = store
+            .ok_or_else(|| {
+                (
+                    "ARTIFACT_NOT_ACCESSIBLE",
+                    "artifact store unavailable".to_owned(),
+                )
+            })?
+            .read_chat_payload(
+                &cand.artifact_id,
+                MAX_INLINE_FULL_TEXT_BYTES as u64,
+            )
+            .map_err(|err| ("ARTIFACT_NOT_ACCESSIBLE", err.to_string()))?;
+        if bytes.contains(&0) {
+            None
+        } else {
+            String::from_utf8(bytes).ok()
+        }
+    } else {
+        None
+    };
+    if let Some(raw_text) = original_text {
         if raw_text.trim().is_empty() {
-            return Ok(record_paste_no_text(
+            return record_paste_no_text(
                 harness,
                 engine,
                 input.router_id,
                 input.req_key,
                 input.origin_message_id,
-            ));
+            );
         }
         let rec = flowy_agent_core::QuestionResultRecord {
             result_key: format!("paste:{}:{}", input.req_key, cand.artifact_id),
@@ -1278,12 +1362,8 @@ fn handle_restricted_artifact_read(
             summary_contract_revision: None,
             summary_result_keys: Vec::new(),
         };
-        let inserted = engine
-            .record_question_result(input.router_id, rec)
-            .unwrap_or(false);
-        if inserted {
-            harness.state.stream_changed(input.router_id);
-        }
+        let inserted =
+            persist_paste_result(harness, engine, input.router_id, rec)?;
         return Ok(json!({
             "delivery_mode": "inline_markdown",
             "pasted_to_chat": true,
@@ -1319,12 +1399,7 @@ fn handle_restricted_artifact_read(
         summary_contract_revision: None,
         summary_result_keys: Vec::new(),
     };
-    let inserted = engine
-        .record_question_result(input.router_id, rec)
-        .unwrap_or(false);
-    if inserted {
-        harness.state.stream_changed(input.router_id);
-    }
+    let inserted = persist_paste_result(harness, engine, input.router_id, rec)?;
     Ok(json!({
         "delivery_mode": "open_original_card",
         "pasted_to_chat": true,
@@ -1353,7 +1428,7 @@ fn query_work_status_tool(
                 "work_id": { "type": "string", "description": "Optional specific child task ID to inspect or read from." },
                 "artifact_id": { "type": "string", "description": "Optional specific committed deliverable artifact ID from this conversation to inspect or display." },
                 "include_full_text": { "type": "boolean", "description": "When true on a user turn, host validates deliverable ownership/integrity and projects small readable text directly to chat (or preview cards for multiple/large/binary files). Tool returns metadata/status only." },
-                "read_request_id": { "type": "string", "description": "Optional idempotency key for deduplicating full-text reads." }
+                "read_request_id": { "type": "string", "description": "Legacy optional parameter. The host derives the read identity from the current submission." }
             }
         })
     };
@@ -1428,9 +1503,7 @@ fn query_work_status_tool(
                                     &rid, sub,
                                 )
                             });
-                            let req_key = read_request_id
-                                .as_deref()
-                                .or(caller_sub)
+                            let req_key = caller_sub
                                 .or(origin_message_id.as_deref())
                                 .unwrap_or("read")
                                 .to_owned();
@@ -1785,7 +1858,7 @@ pub(super) fn build_router_system_prompt(
     );
     if !is_announcement {
         out.push_str(
-            "\n(6) Full-text / result display requests: when the user asks to paste, inspect, or display the full text of a completed result, call `query_work_status(include_full_text=true)` (pass `work_id`/`artifact_id` if known); NEVER pass `artifact_id` to `dispatch_work(target_object_ids=...)`, NEVER guess filenames, and NEVER dispatch an unbound `read_only` scan of empty workspace folders.",
+            "\n(6) Full-text / result display requests: when the user asks to paste, inspect, or display the full text of a completed result, call `query_work_status(include_full_text=true)`. Leave IDs unset for a follow-up about the latest dispatched question. Pass specific IDs only if the user refers to another known task or file; NEVER pass `artifact_id` to `dispatch_work(target_object_ids=...)`, NEVER guess filenames, and NEVER dispatch an unbound `read_only` scan of empty workspace folders.",
         );
     }
     let works = harness.child_works(router_id);
@@ -2658,6 +2731,7 @@ impl Harness {
                     None,
                     contract_revision,
                     scope_to_active_version,
+                    false,
                 );
             let delivered_artifact_ids =
                 verified_delivery.delivered_artifact_ids;

@@ -590,7 +590,8 @@ impl ChatFeed {
                     .into_any_element()
             }
             ChatLine::Assistant { text }
-            | ChatLine::AutomationResult { text } => {
+            | ChatLine::AutomationResult { text }
+            | ChatLine::ArtifactText { text } => {
                 let row_id = self.row_ids[index];
                 let is_streaming = self.projection.streaming == Some(index);
                 let is_ack = self.projection.ack_rows.contains(&index);
@@ -600,7 +601,9 @@ impl ChatFeed {
                         .iter()
                         .all(|l| !matches!(l, ChatLine::User { .. }));
                 let cleaned;
-                let display_text = if is_process {
+                let display_text = if is_process
+                    || matches!(line, ChatLine::ArtifactText { .. })
+                {
                     text.as_str()
                 } else {
                     cleaned = sanitize_user_facing_bubble(text, &|k| self.t(k));

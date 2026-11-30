@@ -558,6 +558,7 @@ pub(super) fn verify_submission_deliverables(
     target_sub: Option<&str>,
     target_rev: Option<u32>,
     scope_to_active_version: bool,
+    verify_payload: bool,
 ) -> VerifiedDeliverables {
     let slice = submission_message_slice(&worker_rec.messages, target_sub);
     let sub_tool_call_ids: std::collections::BTreeSet<&str> = target_sub
@@ -623,7 +624,8 @@ pub(super) fn verify_submission_deliverables(
                 corrupt_or_unreadable_ids.push(aid.clone());
                 continue;
             };
-            if !rec.available
+            if rec.manifest.receipt.session_id != worker_rec.id
+                || !rec.available
                 || rec.corrupt
                 || !matches!(
                     rec.manifest.publication_state,
@@ -631,7 +633,7 @@ pub(super) fn verify_submission_deliverables(
                 )
                 || rec.manifest.superseded
                 || rec.preference.trashed_at_ms.is_some()
-                || store.read_payload(aid).is_err()
+                || (verify_payload && store.read_payload(aid).is_err())
             {
                 corrupt_or_unreadable_ids.push(aid.clone());
                 continue;
@@ -747,6 +749,7 @@ fn extract_worker_submission_output_verified(
         submission_id,
         None,
         false,
+        true,
     );
     let text = body.unwrap_or_default();
     if text.is_empty() && verified.matched_artifact_ids.is_empty() {
@@ -1274,6 +1277,7 @@ pub(super) fn commit_worker_question_result(
         input.submission_id,
         None,
         false,
+        true,
     );
     let (extracted_body, artifact_ids, effective_is_error, contract_missing) =
         if input.is_error {
