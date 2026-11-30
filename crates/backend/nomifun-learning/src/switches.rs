@@ -473,6 +473,31 @@ pub fn coach_findings_input_enabled() -> bool {
     coach_findings_input_enabled_value(std::env::var(COACH_FINDINGS_INPUT_SWITCH_ENV).ok().as_deref())
 }
 
+/// 挂号表循环自证行作废开关（sf13，`NOMI_LEARNING_PROVENANCE_VOID_CIRCULAR`）：
+/// **缺省 on（机械必然项）**——真机 pg1 第 1 批评审回包里一行 term≠concept
+/// 循环自证把 24 行整表打废（带死因重试模型原样保留该行 → Degraded 放行且
+/// 评审实际没做），行级作废是评审链能做实事的前提；执法档改动，留可回退面。
+/// 取值三态（[`verify_batch_enabled_value`] 同款 DEFAULT 常量形态）：未设 =
+/// 缺省 on；显式 on/1/true/… = 开（永远生效）；显式 off/0/false = 关——
+/// 循环自证/自落行回到整表 Err 基线（逐字节，测试钉），伪已教 staged 档
+/// report-only 一并收回。off 臂回退条件见票面（「该打不打」的放行即回放臂
+/// 方向锚翻转时置 off）。
+pub const PROVENANCE_VOID_CIRCULAR_SWITCH_ENV: &str = "NOMI_LEARNING_PROVENANCE_VOID_CIRCULAR";
+
+/// 循环自证行作废开关判定（取值注入面，纯函数——测试不触进程 env）。缺省
+/// on（机械必然项）：未设 = 作废出口；显式 off 取值 = 基线逐字节。
+pub fn provenance_void_circular_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(true)
+}
+
+/// 循环自证行作废开关的进程读数（[`provenance_void_circular_enabled_value`]
+/// 同款语义）。
+pub fn provenance_void_circular_enabled() -> bool {
+    provenance_void_circular_enabled_value(
+        std::env::var(PROVENANCE_VOID_CIRCULAR_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,6 +662,28 @@ mod tests {
             assert!(
                 coach_findings_input_enabled_value(Some(value)),
                 "{value:?} = 开（设了但非 off 取值即算显式开——与 o2 同款语义）"
+            );
+        }
+    }
+
+    /// 循环自证行作废开关（sf13）：**缺省 on（机械必然项）**；显式 off 取值
+    /// = 关（基线逐字节回退臂）。纯函数面测试（不触进程 env）。
+    #[test]
+    fn provenance_void_circular_switch_defaults_on_and_off_restores_baseline() {
+        assert!(
+            provenance_void_circular_enabled_value(None),
+            "未设 = 作废出口（缺省 on，机械必然项）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(
+                !provenance_void_circular_enabled_value(Some(value)),
+                "{value:?} = 关（显式 off 永远生效——基线逐字节回退臂）"
+            );
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                provenance_void_circular_enabled_value(Some(value)),
+                "{value:?} = 开（显式 on 永远生效）"
             );
         }
     }
