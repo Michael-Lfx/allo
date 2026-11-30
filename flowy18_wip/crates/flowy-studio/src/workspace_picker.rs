@@ -195,15 +195,21 @@ impl StudioPanel {
                     self.t("composer.workspace_unavailable")
                 )
             } else {
-                path_label
+                path_label.clone()
             };
             let a11y_label = format!("{name} \u{00b7} {subtitle}");
-            let pin_label = self.t(if pinned {
-                "composer.unpin_workspace"
-            } else {
-                "composer.pin_workspace"
-            });
-            let remove_label = self.t("composer.remove_recent_workspace");
+            let pin_label = format!(
+                "{} \u{00b7} {name} \u{00b7} {path_label}",
+                self.t(if pinned {
+                    "composer.unpin_workspace"
+                } else {
+                    "composer.pin_workspace"
+                })
+            );
+            let remove_label = format!(
+                "{} \u{00b7} {name} \u{00b7} {path_label}",
+                self.t("composer.remove_recent_workspace")
+            );
             let leading_icon = if unavailable {
                 theme::icons::circle_alert()
                     .size(px(13.))

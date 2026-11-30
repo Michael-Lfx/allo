@@ -505,10 +505,17 @@ impl crate::panel::StudioPanel {
                     } else {
                         full_path.clone()
                     };
-                    let a11y = format!(
-                        "{}: {full_path}",
-                        self.t("chat.open_workspace_folder")
-                    );
+                    let a11y = if available {
+                        format!(
+                            "{}: {full_path}",
+                            self.t("chat.open_workspace_folder")
+                        )
+                    } else {
+                        format!(
+                            "{}: {full_path}",
+                            self.t("composer.workspace_unavailable")
+                        )
+                    };
                     let open_root = root;
                     let (bg, fg, icon) = if available {
                         (
