@@ -46,6 +46,7 @@ where
             title: work.title.clone(),
             updated_at: work.updated_at,
             project_id: parent.project_id.clone(),
+            workspace_root: parent.workspace_root.clone(),
             pinned: false,
             archived: parent.archived,
         };

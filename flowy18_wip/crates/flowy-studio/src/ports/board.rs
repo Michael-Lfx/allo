@@ -1629,6 +1629,7 @@ mod tests {
             title: "Q3 Report".into(),
             updated_at: 42,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -1767,6 +1768,7 @@ mod tests {
             title: "Pure Q&A".into(),
             updated_at: 100,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -1858,6 +1860,7 @@ mod tests {
             title: "Bulk Deliverables".into(),
             updated_at: 200,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -1950,6 +1953,7 @@ mod tests {
             title: "check api_key=sk-secret-do-not-leak".into(),
             updated_at: 42,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2142,6 +2146,7 @@ mod tests {
             title: "Portfolio Site".into(),
             updated_at: 1_760_000_000_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2362,6 +2367,7 @@ mod tests {
             title: "Qinghe Router".into(),
             updated_at: 1_760_000_000_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2623,6 +2629,7 @@ mod tests {
             title: "Busy Task".into(),
             updated_at: 400,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2707,6 +2714,7 @@ mod tests {
             title: "Q4 Financials".into(),
             updated_at: 1_760_000_000_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -2985,6 +2993,7 @@ mod tests {
             title: "Q4 Dispatch".into(),
             updated_at: now_ms - 10_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };
@@ -3148,6 +3157,7 @@ mod tests {
             title: "Done Today".into(),
             updated_at: now_ms - 30_000,
             project_id: None,
+            workspace_root: None,
             pinned: false,
             archived: false,
         };

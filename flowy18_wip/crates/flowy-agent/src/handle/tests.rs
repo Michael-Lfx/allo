@@ -3785,3 +3785,246 @@ mod s4_concurrency_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+mod session_workspace_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn session_workspace_folder_without_project_id_persists_through_cold_index_rebuild()
+     {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-session-ws-cold-rebuild-{}", next_stamp()));
+        let folder = root.join("my-repo-alpha");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let expected_gen = handle.context_generation();
+        let sid = handle
+            .submit_router_chat_if_active(
+                0xA101,
+                "Inspect the repo",
+                None,
+                expected_gen,
+                Some(AgentWorkspace::for_root(folder.clone())),
+            )
+            .expect("submit bound-folder router chat");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while handle.session_status(&sid).is_busy() && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(handle.active_bound_workspace(), Some(folder.clone()));
+        assert_eq!(handle.session_bound_workspace(&sid), Some(folder.clone()));
+
+        let home_id = handle
+            .create_router_session()
+            .expect("create home router session");
+        assert_eq!(handle.session_bound_workspace(&home_id), None);
+
+        let summaries = handle.list_sessions();
+        let bound_summary = summaries
+            .iter()
+            .find(|item| item.id == sid)
+            .expect("bound session listed");
+        assert_eq!(bound_summary.project_id, None);
+        assert_eq!(bound_summary.workspace_root, Some(folder.clone()));
+        let home_summary = summaries
+            .iter()
+            .find(|item| item.id == home_id)
+            .expect("home session listed");
+        assert_eq!(home_summary.workspace_root, None);
+        drop(handle);
+
+        // Force cold rebuild from history.json by deleting index.json.
+        let index_path = crate::index::SessionIndex::path(&root);
+        assert!(index_path.is_file(), "index.json must exist before removal");
+        std::fs::remove_file(&index_path).unwrap();
+
+        let reopened =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let rebuilt_summaries = reopened.list_sessions();
+        let rebuilt_bound = rebuilt_summaries
+            .iter()
+            .find(|item| item.id == sid)
+            .expect("rebuilt bound session listed");
+        assert_eq!(rebuilt_bound.project_id, None);
+        assert_eq!(
+            rebuilt_bound.workspace_root,
+            Some(folder.clone()),
+            "cold index rebuild must restore external workspace_root even when project_id is None"
+        );
+        reopened
+            .select_session(&sid)
+            .expect("select rebuilt session");
+        assert_eq!(reopened.active_bound_workspace(), Some(folder.clone()));
+        assert_eq!(reopened.session_bound_workspace(&home_id), None);
+
+        // Deleting the session must never delete the user's local directory.
+        reopened.delete_session(&sid).expect("delete bound session");
+        assert!(
+            folder.is_dir(),
+            "deleting a session bound to a local folder must keep the user folder intact"
+        );
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_workspace_deferred_draft_without_project_id_preserves_bound_folder_after_restart()
+     {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-session-ws-deferred-{}", next_stamp()));
+        let folder = root.join("deferred-folder-beta");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+
+        let offline = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let receipt = offline
+            .accept_deferred_draft(
+                "Run deferred task in folder",
+                SessionOrigin::Project { project_id: None },
+                Some(AgentWorkspace::for_root(folder.clone())),
+                SessionRole::Router,
+            )
+            .expect("accept deferred folder draft");
+        drop(offline);
+
+        let online =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let run = online
+            .run_accepted_once()
+            .expect("drain deferred draft")
+            .expect("expected accepted run");
+        assert_eq!(run.receipt_id, receipt.id);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while online.session_status(&run.session_id).is_busy()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let summary = online
+            .list_sessions()
+            .into_iter()
+            .find(|item| item.id == run.session_id)
+            .expect("created deferred session listed");
+        assert_eq!(summary.project_id, None);
+        assert_eq!(summary.workspace_root, Some(folder.clone()));
+        assert_eq!(
+            online.session_bound_workspace(&run.session_id),
+            Some(folder)
+        );
+
+        drop(online);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_workspace_search_matches_folder_name_without_leaking_home_sandbox()
+     {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-session-ws-search-{}", next_stamp()));
+        let folder = root.join("apollo-billing-service");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let bound_id = handle
+            .create_router_project_session(AgentWorkspace::for_root(
+                folder.clone(),
+            ))
+            .expect("create folder-bound router session");
+        handle
+            .rename_session(&bound_id, "Daily check")
+            .expect("rename bound session");
+
+        let home_id = handle
+            .create_router_session()
+            .expect("create home router session");
+        handle
+            .rename_session(&home_id, "Weather question")
+            .expect("rename home session");
+
+        let hits = handle.search_sessions("apollo-billing", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, bound_id);
+        assert_eq!(hits[0].project_id, None);
+        assert_eq!(hits[0].workspace_root, Some(folder));
+
+        let sandbox_hits = handle.search_sessions("workspaces", 10);
+        assert!(
+            sandbox_hits.iter().all(|hit| hit.session_id != home_id),
+            "internal managed sandbox path must never match Home sessions: {sandbox_hits:?}"
+        );
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_workspace_override_deliver_artifact_succeeds_for_bound_folder_without_project_id()
+     {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-session-ws-override-{}", next_stamp()));
+        let folder = root.join("deck-workspace");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        let deck = folder.join("briefing.pptx");
+        std::fs::write(&deck, b"PK\x03\x04bound-workspace-deck").unwrap();
+
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let sid = handle
+            .create_router_project_session(AgentWorkspace::for_root(
+                folder.clone(),
+            ))
+            .expect("create folder-bound session");
+
+        let gate = crate::delivery::DeliveryStore::new(root.join("delivery"));
+        let report = gate
+            .record_report(
+                &deck,
+                vec![crate::delivery::Issue {
+                    code: "STRUCTURE".into(),
+                    field: "slides".into(),
+                }],
+                100,
+            )
+            .expect("record failed verification report");
+
+        let artifact_id = handle
+            .override_deliver_artifact(
+                &sid,
+                &report.id,
+                &deck.display().to_string(),
+            )
+            .expect(
+                "bound-folder session should allow explicit override delivery",
+            );
+        let store = handle.artifact_store().expect("artifact store");
+        let record = store
+            .get(&artifact_id)
+            .expect("read artifact record")
+            .expect("artifact present");
+        assert_eq!(
+            record.manifest.origin,
+            SessionOrigin::Project { project_id: None }
+        );
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

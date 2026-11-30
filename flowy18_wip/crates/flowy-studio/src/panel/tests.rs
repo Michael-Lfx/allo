@@ -4341,6 +4341,7 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
         title: "Round2 T06 Router".into(),
         updated_at: 1_760_000_000_000,
         project_id: None,
+        workspace_root: None,
         pinned: false,
         archived: false,
     };
