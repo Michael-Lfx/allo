@@ -229,16 +229,16 @@ describe('409 原因码映射（sf5 R-b：先取 details.kind 查词典，未命
     const zh = await tOf('zh-CN');
     const en = await tOf('en-US');
     const drifted = conflict409({ kind: 'quiz.not_due', settled: 2, trigger: 6 }, 'Conflict: quiz not due');
-    expect(errorMessage(zh, drifted)).toBe('尚未到期，满 6 次学新结算后开放检测');
+    expect(errorMessage(zh, drifted)).toBe('尚未到期，新学满 6 个节点后开放检测');
     expect(errorMessage(en, drifted)).toBe(
-      'Not due yet — unlocks after 6 new-lesson settlements'
+      'Not due yet — unlocks after 6 new nodes are learned'
     );
     // details 不带数值时正则兜底抠报文
     const regexFallback = conflict409(
       { kind: 'quiz.not_due' },
       'Conflict: quiz not due: 4/9 settlements since last quiz'
     );
-    expect(errorMessage(zh, regexFallback)).toBe('尚未到期，满 9 次学新结算后开放检测');
+    expect(errorMessage(zh, regexFallback)).toBe('尚未到期，新学满 9 个节点后开放检测');
     // 两处都提不到 K → status 兜底
     const noTrigger = conflict409({ kind: 'quiz.not_due' }, 'Conflict: quiz not due');
     expect(errorMessage(zh, noTrigger)).toBe(NEW_KEYS.conflictBusy.zh);

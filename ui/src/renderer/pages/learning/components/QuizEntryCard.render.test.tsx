@@ -209,7 +209,7 @@ describe('QuizEntryCard（u2 测验入口卡）', () => {
     expect(pulls()).toBe(1);
     const markup = html();
     expect(markup).toContain('知识检测');
-    expect(markup).toContain('距上次检测已积累 8/6 次学新结算');
+    expect(markup).toContain('距上次检测已新学 8/6 个节点');
     expect(markup).toContain('开始检测');
     // 可点：不出现 disabled 呈现
     expect(markup).not.toContain('disabled');
@@ -220,7 +220,7 @@ describe('QuizEntryCard（u2 测验入口卡）', () => {
   test('en-US due 态：读数与按钮同样走词典（零中文回落）', async () => {
     const { html } = await mountCard('en-US');
     const markup = html();
-    expect(markup).toContain('8/6 new-lesson settlements');
+    expect(markup).toContain('8/6 new nodes learned');
     expect(markup).toContain('Start quiz');
     expect(markup).not.toContain('开始检测');
   });
@@ -232,10 +232,10 @@ describe('QuizEntryCard（u2 测验入口卡）', () => {
     const markup = html();
     // 不隐藏：区块标题与读数照常在，按钮也在（禁用呈现）
     expect(markup).toContain('知识检测');
-    expect(markup).toContain('距上次检测已积累 3/6 次学新结算');
+    expect(markup).toContain('距上次检测已新学 3/6 个节点');
     expect(markup).toContain('开始检测');
     expect(markup).toContain('disabled');
-    expect(markup).toContain('尚未到期，满 6 次学新结算后开放检测');
+    expect(markup).toContain('尚未到期，新学满 6 个节点后开放检测');
   });
 
   test('进度拉取失败：降级呈现加载失败句 + 按钮禁用，不渲染空、不吐 toast', async () => {

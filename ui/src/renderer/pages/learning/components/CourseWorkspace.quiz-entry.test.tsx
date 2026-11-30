@@ -224,7 +224,7 @@ describe('CourseWorkspace 测验入口挂点（u2 R4）', () => {
     expect(pulls()).toBe(1);
     const markup = html();
     expect(markup).toContain('开始检测');
-    expect(markup).toContain('距上次检测已积累 8/6 次学新结算');
+    expect(markup).toContain('距上次检测已新学 8/6 个节点');
   });
 
   test('en-US：读数/开测钮同走词典（零中文回落）', async () => {
@@ -232,10 +232,10 @@ describe('CourseWorkspace 测验入口挂点（u2 R4）', () => {
     expect(pulls()).toBe(1);
     const markup = html();
     expect(markup).toContain('Start quiz');
-    expect(markup).toContain('8/6 new-lesson settlements');
+    expect(markup).toContain('8/6 new nodes learned');
     // 零中文回落
     expect(markup).not.toContain('开始检测');
-    expect(markup).not.toContain('距上次检测已积累');
+    expect(markup).not.toContain('距上次检测已新学');
   });
 
   test('归档课程（enabled=0）：不渲染测验区块，也不拉进度', async () => {
