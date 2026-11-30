@@ -124,8 +124,9 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
      *
      * u5 边界门（失败三分法，互斥不叠加）：
      * - R2：409 Conflict（due 门竞态）不走重试相——quizNotDueHint 文案
-     *   （K 提取自 Conflict 报文，漂移回落 conflictBusy）+ onConflict 触发
-     *   进度刷新 + onRequestClose 关闭会话（onClose 语义）；
+     *   （K 提取自 Conflict 报文）+ onConflict 触发进度刷新 + onRequestClose
+     *   关闭会话（onClose 语义）；提不到 K 的 409 交 errorMessage 按原因码
+     *   映射（sf5：归档 / 无题 / 未配置各有专门句，无原因码回落 conflictBusy）；
      * - R3：`status !== 'active'` 的异常回合（completed/abandoned）不进作答
      *   流——error 相如实呈现 quizRoundNotActive 专用文案，出口即关闭按钮
      *   （onClose 回课程页），不自动关窗（呈现先可见）；
@@ -165,13 +166,16 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
         // ① 纪元守卫：已被 close 弃权的开测——不 notify、不 bump、不回调
         if (superseded()) return false;
         // ② R2：due 门竞态（409）——toast 未到期文案 + 进度刷新 + 关闭会话；
-        // 网络错误不走此路（维持 error 相 + 重试）
+        // 网络错误不走此路（维持 error 相 + 重试）。sf5：409 之内按原因码
+        // 分流——未到期（提得到 K）沿用 quizNotDueHint；其余交 errorMessage
+        // 单源按 `details.kind` 映射（归档课 / 无题 / 未配置…各有专门句，
+        // 无原因码仍落 conflictBusy）。刷新与关闭通道对各 409 照走。
         if (isBackendHttpError(startError) && startError.status === 409) {
           const trigger = quizNotDueTrigger(startError);
           notify(
             trigger !== null
               ? t('learning.quizNotDueHint', { trigger })
-              : t('learning.conflictBusy')
+              : errorMessage(t, startError)
           );
           emit(initialQuizSessionState);
           deps.onConflict?.();
