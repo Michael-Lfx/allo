@@ -9732,7 +9732,7 @@ fn batch2_dispatch_gate_stale_target_crash_recovery_and_unique_target_continues(
 
 #[test]
 fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::sync::mpsc;
 
     #[derive(Clone, Debug)]
@@ -9856,12 +9856,14 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     std::thread::spawn(move || {
-                        let _ = stream
-                            .set_read_timeout(Some(Duration::from_millis(500)));
-                        let mut buf = [0_u8; 1024];
-                        let n = stream.read(&mut buf).unwrap_or(0);
-                        let req_head = String::from_utf8_lossy(&buf[..n]);
-                        if req_head.contains("/slow-ok") {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut request_line = String::new();
+                        let _ = BufReader::new(&mut stream)
+                            .read_line(&mut request_line);
+                        if request_line.starts_with("GET /slow-ok ") {
                             std::thread::sleep(Duration::from_millis(320));
                             let body =
                                 r#"{"price":42.5,"source":"slow-local"}"#;
@@ -9889,7 +9891,7 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
     let stall_url = format!("http://127.0.0.1:{http_port}/stall");
     let slow_cmd = if cfg!(windows) {
         format!(
-            "(Invoke-RestMethod -Uri '{slow_url}' -TimeoutSec 5) | ConvertTo-Json -Compress"
+            "(Invoke-RestMethod -Uri '{slow_url}' -TimeoutSec 10) | ConvertTo-Json -Compress"
         )
     } else {
         format!("curl -sS --max-time 5 '{slow_url}'")
@@ -9972,13 +9974,16 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
                         shell_c.clone(),
                         json!({
                             "command": slow_cmd_c.clone(),
-                            "timeout": 5.0,
+                            "timeout": 15.0,
                             "description": "Fetch controlled slow endpoint"
                         }),
                     )]),
-                    Some(_) => MockReply::Text(format!(
-                        "取得价格 price=42.5（来源：{slow_url_c}）"
-                    )),
+                    Some(result) if result.contains("42.5") => MockReply::Text(
+                        format!("取得价格 price=42.5（来源：{slow_url_c}）"),
+                    ),
+                    Some(_) => {
+                        MockReply::Text("未能取得受控慢接口价格。".into())
+                    }
                 };
             }
             if req.last_user.contains("stall-timeout-probe") {
@@ -10022,12 +10027,12 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         .unwrap();
     handle.set_autonomous_drain(true);
 
-    // 1. Controlled slow HTTP success (~320ms).
+    // 1. Controlled slow HTTP success (~320ms plus shell startup).
     handle
         .submit_router_message(&router_id, 9301, "查询受控慢接口行情")
         .unwrap();
     wait_until(
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
@@ -10079,8 +10084,22 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
     shutdown_srv.store(true, Ordering::Release);
 
     let mut events = Vec::new();
-    while let Ok(ev) = rx.try_recv() {
-        events.push(ev.0);
+    // The global subscriber receives parallel tests' events too. HTTP
+    // events lack session IDs, so match this fixture's mock server.
+    let llm_host = format!("http://{}", server.address);
+    while let Ok(CapturedEvent(fields)) = rx.try_recv() {
+        let belongs_to_fixture = if matches!(
+            fields.get("event").map(String::as_str),
+            Some("llm_http_start" | "llm_http_end")
+        ) {
+            fields.get("host") == Some(&llm_host)
+        } else {
+            fields.get("root_session_id").map(String::as_str)
+                == Some(router_id.as_str())
+        };
+        if belongs_to_fixture {
+            events.push(fields);
+        }
     }
 
     let has_ev = |name: &str| {
@@ -10115,9 +10134,14 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         .find(|m| {
             m.get("event").map(String::as_str) == Some("tool_end")
                 && m.get("tool").map(String::as_str) == Some(shell_tool)
-                && m.get("outcome").map(String::as_str) == Some("ok")
+                && m.get("call_id").map(String::as_str) == Some("w-slow-shell")
         })
         .expect("slow-ok tool_end event");
+    assert_eq!(
+        slow_ok_end.get("outcome").map(String::as_str),
+        Some("ok"),
+        "slow-ok tool must succeed: {slow_ok_end:?}"
+    );
     let slow_ms: u64 = slow_ok_end
         .get("duration_ms")
         .and_then(|s| s.parse().ok())
@@ -12391,7 +12415,6 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
     }));
 
     // Counterexample 4: Two identical-text sequential requests produce separate anchored results.
-    let calls_before_dup = announce_calls.load(Ordering::SeqCst);
     handle
         .submit_router_message(&router_id, 63003, "请核对今天销量")
         .unwrap();
@@ -12416,11 +12439,48 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         },
         "second identical prompt settles independently",
     );
-    assert_eq!(
-        announce_calls.load(Ordering::SeqCst),
-        calls_before_dup,
-        "identical simple sequential prompts need 0 WorkEventBatch calls"
+    let router_record = engine.session(&router_id).unwrap();
+    let dup_results: Vec<_> = router_record
+        .question_results
+        .iter()
+        .filter(|r| r.body.contains("销量=100") || r.body.contains("销量=200"))
+        .collect();
+    assert_eq!(dup_results.len(), 2);
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            dup_results.iter().all(|r| {
+                r.receipt_id
+                    .as_deref()
+                    .and_then(|id| handle.receipt_state(id))
+                    == Some(ReceiptState::Completed)
+            }) && !handle.has_busy_session()
+                && lock(&handle.inner.state.router_inboxes)
+                    .get(&router_id)
+                    .is_none_or(|inbox| {
+                        inbox.events.is_empty()
+                            && !inbox.flush_scheduled
+                            && !inbox.announcement_in_flight
+                    })
+        },
+        "identical prompts and prior announcements settled",
     );
+    // A can still have another announcement in flight while both results
+    // arrive. Inspect the batch's Worker IDs to check the matching prompts.
+    for request in server.recorded() {
+        if request.last_user.starts_with("[WorkEventBatch]") {
+            for result in &dup_results {
+                let prefix = format!("- work_id={} ", result.worker_id);
+                assert!(
+                    !request
+                        .last_user
+                        .lines()
+                        .any(|line| line.starts_with(&prefix)),
+                    "identical simple sequential prompts need 0 WorkEventBatch calls"
+                );
+            }
+        }
+    }
 
     let h_final = handle.chat_history();
     let dup_turns: Vec<usize> = h_final
@@ -15036,13 +15096,17 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
     }
 
     // 2. Stale revision: revise root_a's worker to v2 (empty/failed) -> art_a (v1) rejected!
-    handle
+    let revision = handle
         .revise_work(&root_a, &wid_a, "v2 empty revision", "req-ra-v2")
         .unwrap();
     wait_until(
         Duration::from_secs(6),
         || {
-            !handle.has_busy_session()
+            // The Worker projection can settle before the queue receipt does.
+            matches!(
+                handle.receipt_state(&revision.receipt_id),
+                Some(ReceiptState::Completed | ReceiptState::Dead)
+            ) && !handle.has_busy_session()
                 && handle
                     .child_works(&root_a)
                     .iter()
