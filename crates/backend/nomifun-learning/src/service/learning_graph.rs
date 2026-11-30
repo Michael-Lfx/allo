@@ -3288,6 +3288,7 @@ impl LearningService {
                 review_provenance_registry_only: provenance.registry_only_refs,
                 review_provenance_direct_violations: provenance.direct_violations,
                 review_provenance_sibling_self_taught: provenance.sibling_self_taught,
+                review_provenance_voided: provenance.voided_circular,
                 review_provenance_stage1: provenance
                     .stage1_label
                     .unwrap_or("off")
