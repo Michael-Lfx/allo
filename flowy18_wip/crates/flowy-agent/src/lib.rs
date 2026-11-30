@@ -55,11 +55,12 @@ pub use flowy_agent_core::{
 };
 pub use flowy_skills::{InstallOrigin, InstalledSkill};
 pub use handle::{
-    AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace, CancelOutcome,
-    CardAction, CardActionOutcome, CardSelection, ChildWorkSummary,
-    DispatchWorkResult, RoutedPendingCard, SessionSearchHit, SessionSummary,
-    StopTarget, StopWorkResult, TaskTarget, WorkStatus,
-    sanitize_user_facing_text,
+    AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace,
+    AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
+    AttentionTargetResolution, CancelOutcome, CardAction, CardActionOutcome,
+    CardSelection, ChildWorkSummary, DispatchWorkResult, RoutedPendingCard,
+    SessionSearchHit, SessionSummary, StopTarget, StopWorkResult, TaskTarget,
+    WorkStatus, pending_card_summary_title, sanitize_user_facing_text,
 };
 pub use model::{Model, Plan};
 pub use model_directory::{

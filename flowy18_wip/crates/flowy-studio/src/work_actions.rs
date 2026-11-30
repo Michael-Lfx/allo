@@ -3,11 +3,49 @@
 //! `StudioPanel`.
 
 use flowy_agent::{
-    CancelOutcome, CardAction, CardActionOutcome, ReceiptState, TaskTarget,
+    AttentionItem, AttentionKind, AttentionTargetResolution, CancelOutcome,
+    CardAction, CardActionOutcome, ReceiptState, TaskTarget,
 };
-use gpui::Context;
+use gpui::{Context, Window};
 
 use crate::panel::{ActivePopover, StudioPanel, StudioSurface};
+
+/// Target specification used identically by all 4 attention entry points
+/// (original chat question, background queue, sidebar dock, and Progress Board).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttentionNavTarget {
+    pub root_session_id: String,
+    pub owner_session_id: Option<String>,
+    pub card_id: Option<String>,
+    pub receipt_id: Option<String>,
+    pub event_key: Option<String>,
+    pub fallback_title: Option<String>,
+}
+
+impl AttentionNavTarget {
+    #[must_use]
+    pub fn from_item(item: &AttentionItem) -> Self {
+        Self {
+            root_session_id: item.root_session_id.clone(),
+            owner_session_id: Some(item.owner_session_id.clone()),
+            card_id: item.card_id.clone(),
+            receipt_id: item.receipt_id.clone(),
+            event_key: Some(item.event_key.clone()),
+            fallback_title: (!item.title.trim().is_empty())
+                .then(|| item.title.clone()),
+        }
+    }
+}
+
+/// Inline status banner shown when a targeted card or task is already resolved,
+/// superseded, archived, or missing — preventing blind fallback to card #1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaleAttentionNotice {
+    pub root_session_id: String,
+    pub owner_session_id: Option<String>,
+    pub title: String,
+    pub detail_key: &'static str,
+}
 
 /// Validates and opens a local file in the OS default application.
 ///
@@ -33,7 +71,21 @@ impl StudioPanel {
     pub(crate) fn sync_receipts(&mut self) {
         self.pending_receipts = self.agent.pending_acceptances();
         self.visible_receipts = self.agent.visible_acceptances();
+        self.dismissed_receipt_ids = self.agent.dismissed_receipt_ids();
         self.refresh_popover_works();
+        if let Some(sid) = self.agent.active_session_id() {
+            let root = self.agent.root_session_id(&sid);
+            self.active_attentions = self
+                .all_attentions_map
+                .get(&root)
+                .into_iter()
+                .flatten()
+                .filter(|item| root == sid || item.owner_session_id == sid)
+                .cloned()
+                .collect();
+        } else {
+            self.active_attentions.clear();
+        }
     }
 
     /// Whether `path` is an existing safe local regular file allowed to launch
@@ -91,6 +143,12 @@ impl StudioPanel {
         self.retrying_receipts.clear();
         self.pending_card_selected.clear();
         self.resolving_cards.clear();
+        self.dismissing_attentions.clear();
+        self.pending_card_focus = None;
+        self.pending_card_scroll_target = None;
+        self.pending_card_focus_target = None;
+        self.stale_attention_notice = None;
+        self.expanded_reason_keys.clear();
         self.retrying_delivery = None;
         self.revision_target = None;
         self.close_all_popovers();
@@ -437,37 +495,287 @@ impl StudioPanel {
         );
     }
 
-    /// Navigates to the parent conversation hosting a pending decision card,
-    /// closes any obscuring right drawer or popovers, and highlights the card.
-    pub(crate) fn focus_pending_card(
+    #[must_use]
+    pub fn pending_card_focus_id(&self) -> Option<&str> {
+        self.pending_card_focus.as_deref()
+    }
+
+    #[must_use]
+    pub fn is_pending_card_focused(
+        &self,
+        card_id: &str,
+        window: &Window,
+    ) -> bool {
+        self.pending_card_focus_handles
+            .get(card_id)
+            .is_some_and(|handle| handle.is_focused(window))
+    }
+
+    /// Returns a read-only view of the dirty-cached unified attention map
+    /// (`root_session_id` -> active items) for sidebar dock and cross-surface badges.
+    #[must_use]
+    pub const fn session_attention_map(
+        &self,
+    ) -> &std::collections::HashMap<String, Vec<AttentionItem>> {
+        &self.all_attentions_map
+    }
+
+    /// Ensures each active pending card for `active_session_id` has a stable
+    /// `FocusHandle`, scrolls an overflowing target card into `pending-cards-stack`
+    /// once mounted, and moves GPUI focus onto that card (or next frame after switch).
+    pub(crate) fn apply_pending_card_scroll_and_focus(
         &mut self,
-        root_session_id: &str,
-        card_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Chat {
+            return;
+        }
+        let Some(active_sid) = self.agent.active_session_id() else {
+            return;
+        };
+        let routed_cards = self.agent.root_pending_cards(&active_sid);
+        if routed_cards.is_empty() {
+            self.pending_card_scroll_target = None;
+            self.pending_card_focus_target = None;
+            return;
+        }
+        for routed in &routed_cards {
+            let cid = routed.card.card_id();
+            if !self.pending_card_focus_handles.contains_key(cid) {
+                self.pending_card_focus_handles
+                    .insert(cid.to_owned(), cx.focus_handle());
+            }
+        }
+        if let Some(target_cid) = self.pending_card_scroll_target.clone() {
+            if let Some(idx) = routed_cards
+                .iter()
+                .position(|c| c.card.card_id() == target_cid)
+            {
+                self.pending_cards_scroll.scroll_to_item(idx);
+                if self.pending_cards_scroll.bounds_for_item(idx).is_none() {
+                    let weak = cx.weak_entity();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                    return;
+                }
+            }
+            self.pending_card_scroll_target = None;
+        }
+        if let Some(focus_cid) = self.pending_card_focus_target.take()
+            && let Some(handle) =
+                self.pending_card_focus_handles.get(&focus_cid)
+        {
+            handle.focus(window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_attention_reason(
+        &mut self,
+        event_key: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.expanded_reason_keys.insert(event_key.clone()) {
+            self.expanded_reason_keys.remove(&event_key);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_stale_attention_notice(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.stale_attention_notice = None;
+        cx.notify();
+    }
+
+    /// Shared navigator called identically by original chat questions, background
+    /// queue rows, sidebar items, and Progress Board actions.
+    pub fn open_attention_target(
+        &mut self,
+        target: AttentionNavTarget,
         cx: &mut Context<'_, Self>,
     ) {
         self.close_all_popovers();
         self.board_inspector.close_drawer();
-        self.clear_right_sheet();
-        if self.agent.active_session_id().as_deref() != Some(root_session_id) {
-            self.open_session(root_session_id, cx);
+        self.stale_attention_notice = None;
+        let resolution = self.agent.lookup_attention_target(
+            &target.root_session_id,
+            target.owner_session_id.as_deref(),
+            target.card_id.as_deref(),
+            target.receipt_id.as_deref(),
+            target.event_key.as_deref(),
+        );
+        match resolution {
+            AttentionTargetResolution::SessionMissing => {
+                self.pending_card_focus = None;
+                self.pending_card_scroll_target = None;
+                self.pending_card_focus_target = None;
+                self.emit_notice(Some("notice.target_card_unavailable"), cx);
+                cx.notify();
+            }
+            AttentionTargetResolution::AlreadyResolved {
+                detail_key,
+                detail,
+                owner_session_id,
+                owner_title,
+            } => {
+                if self.agent.active_session_id().as_deref()
+                    != Some(target.root_session_id.as_str())
+                    || self.surface != StudioSurface::Chat
+                {
+                    self.open_session_with_focus_policy(
+                        &target.root_session_id,
+                        true,
+                        cx,
+                    );
+                }
+                self.clear_right_sheet();
+                self.surface = StudioSurface::Chat;
+                // Strictly refuse to fall back to card #1 when target card disappeared.
+                self.pending_card_focus = None;
+                self.pending_card_scroll_target = None;
+                self.pending_card_focus_target = None;
+                let title = owner_title
+                    .or(target.fallback_title)
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or(detail);
+                self.stale_attention_notice = Some(StaleAttentionNotice {
+                    root_session_id: target.root_session_id,
+                    owner_session_id,
+                    title,
+                    detail_key,
+                });
+                self.emit_notice(Some(detail_key), cx);
+                cx.notify();
+            }
+            AttentionTargetResolution::Active(item) => {
+                let item = *item;
+                if self.agent.active_session_id().as_deref()
+                    != Some(item.root_session_id.as_str())
+                    || self.surface != StudioSurface::Chat
+                {
+                    self.open_session_with_focus_policy(
+                        &item.root_session_id,
+                        true,
+                        cx,
+                    );
+                }
+                self.clear_right_sheet();
+                if self.agent.has_messages()
+                    || !self
+                        .agent
+                        .root_pending_cards(&item.root_session_id)
+                        .is_empty()
+                    || !self
+                        .agent
+                        .session_attention_items(&item.root_session_id)
+                        .is_empty()
+                {
+                    self.surface = StudioSurface::Chat;
+                }
+                if item.kind == AttentionKind::PendingCard
+                    && let Some(cid) = item.card_id
+                {
+                    self.pending_card_focus = Some(cid.clone());
+                    self.pending_card_scroll_target = Some(cid.clone());
+                    self.pending_card_focus_target = Some(cid);
+                } else {
+                    self.pending_card_focus = None;
+                    self.pending_card_scroll_target = None;
+                    self.pending_card_focus_target = None;
+                    self.expanded_reason_keys.insert(item.event_key);
+                }
+                self.sync_receipts();
+                cx.notify();
+            }
         }
-        if self.agent.has_messages()
-            || !self.agent.root_pending_cards(root_session_id).is_empty()
-        {
-            self.surface = StudioSurface::Chat;
-        }
-        self.pending_card_focus = card_id.map(str::to_owned).or_else(|| {
-            self.agent
-                .root_pending_cards(root_session_id)
-                .first()
-                .map(|item| item.card.card_id().to_owned())
-        });
-        self.refresh_popover_works();
-        cx.notify();
     }
 
-    /// Opens the parent Router conversation (if not already focused) and opens
-    /// the right-hand inspector sheet pinned to child `worker_id` (Q2).
+    /// Opens a conversation from sidebar/board, preserving and focusing its active
+    /// attention target when one exists instead of blindly clearing card focus.
+    pub fn open_session_focusing_attention(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let items = self.agent.session_attention_items(session_id);
+        if let Some(top) = items.first() {
+            self.open_attention_target(AttentionNavTarget::from_item(top), cx);
+        } else {
+            self.open_session(session_id, cx);
+        }
+    }
+
+    pub(crate) fn open_task_target(
+        &mut self,
+        task_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let root_id = self.agent.root_session_id(task_id);
+        if self.agent.session_role(task_id) == flowy_agent::SessionRole::Worker
+        {
+            let title = self
+                .agent
+                .child_works(&root_id)
+                .into_iter()
+                .find(|work| work.work_id == task_id)
+                .map_or_else(
+                    || self.t("chat.bg_task_fallback"),
+                    |work| work.title,
+                );
+            self.open_child_work_in_parent(&root_id, task_id, title, cx);
+        } else {
+            self.open_session(task_id, cx);
+        }
+    }
+
+    pub fn dismiss_attention(
+        &mut self,
+        session_id: String,
+        event_key: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.dismissing_attentions.insert(event_key.clone()) {
+            return;
+        }
+        let agent = self.agent.clone();
+        let key_job = event_key.clone();
+        let job = cx.background_executor().spawn(async move {
+            let outcome =
+                agent.apply_card_action(CardAction::DismissAttention {
+                    session_id,
+                    event_key: key_job,
+                });
+            let updates = agent.drain_updates();
+            (outcome, updates)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (outcome, updates) = job.await;
+            let _ = weak.update(cx, |panel, cx| {
+                panel.dismissing_attentions.remove(&event_key);
+                panel.process_agent_updates(updates, cx);
+                match outcome {
+                    Ok(_) => {
+                        panel.expanded_reason_keys.remove(&event_key);
+                        panel.sync_receipts();
+                        panel.refresh_chat(cx);
+                        panel.refresh_board_snapshot();
+                        cx.emit(crate::panel::StudioEvent::SessionsChanged);
+                    }
+                    Err(err) => {
+                        panel.emit_notice(Some(err), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Focus a child Worker's own pending confirmation card in its parent
+    /// conversation, or open its work inspector without falling back to card #1.
     pub(crate) fn open_child_work_in_parent(
         &mut self,
         root_session_id: &str,
@@ -475,11 +783,24 @@ impl StudioPanel {
         title: String,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.agent.session_has_pending_cards(worker_id)
-            || (worker_id == root_session_id
-                && self.agent.session_has_pending_cards(root_session_id))
-        {
-            self.focus_pending_card(root_session_id, None, cx);
+        let own_card_id = self
+            .agent
+            .root_pending_cards(root_session_id)
+            .into_iter()
+            .find(|routed| routed.owner_session_id == worker_id)
+            .map(|routed| routed.card.card_id().to_owned());
+        if let Some(cid) = own_card_id {
+            self.open_attention_target(
+                AttentionNavTarget {
+                    root_session_id: root_session_id.to_owned(),
+                    owner_session_id: Some(worker_id.to_owned()),
+                    card_id: Some(cid),
+                    receipt_id: None,
+                    event_key: None,
+                    fallback_title: Some(title),
+                },
+                cx,
+            );
             return;
         }
         if self.agent.active_session_id().as_deref() != Some(root_session_id)
@@ -573,6 +894,8 @@ impl StudioPanel {
             self.board_generation,
             &|key| i18n.t(key),
         );
+        self.all_attentions_map =
+            self.board_snapshot.session_attentions.clone();
         if let Some(selected_day) = self.board_day_filter
             && !self
                 .board_snapshot
@@ -612,7 +935,7 @@ impl StudioPanel {
         if self.surface == StudioSurface::Board {
             self.ensure_board_selection();
         }
-        self.refresh_popover_works();
+        self.refresh_popover_snapshot();
         if self.surface == StudioSurface::Board {
             self.refresh_board_lines_cache();
         }
@@ -827,13 +1150,22 @@ impl StudioPanel {
                     .iter()
                     .find(|branch| branch.phase.is_blocker())
                     .map(|branch| branch.id.clone());
-                (group.session_id.clone(), bid)
+                let wid = self
+                    .board_snapshot
+                    .session_attentions
+                    .get(&group.session_id)
+                    .and_then(|list| list.first())
+                    .map(|item| item.owner_session_id.clone());
+                (group.session_id.clone(), bid, wid)
             })
             .next();
-        if let Some((sid, bid)) = found {
+        if let Some((sid, bid, wid)) = found {
             self.board_inspector.tab =
                 crate::overview::BoardInspectorTab::Overview;
             self.select_board_session(sid, bid, open_drawer, cx);
+            if wid.is_some() {
+                self.board_inspector.worker_session = wid;
+            }
         } else {
             self.emit_notice(Some("board.no_blockers"), cx);
         }
@@ -844,6 +1176,7 @@ impl StudioPanel {
     pub(crate) fn retry_delivery_for_session(
         &mut self,
         session_id: &str,
+        submission_id: Option<String>,
         cx: &mut Context<'_, Self>,
     ) {
         if self.retrying_delivery.is_some() {
@@ -858,7 +1191,7 @@ impl StudioPanel {
         let job = cx.background_executor().spawn(async move {
             let result = agent.apply_card_action(CardAction::RetryDelivery {
                 session_id: job_target,
-                submission_id: None,
+                submission_id,
             });
             let updates = agent.drain_updates();
             (result, updates)

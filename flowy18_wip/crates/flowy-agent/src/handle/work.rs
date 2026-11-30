@@ -812,20 +812,10 @@ impl AgentHandle {
                 session_id,
                 submission_id,
             } => {
-                if let Some(sub) = submission_id.as_deref() {
-                    let has_commit = lock(&self.inner.engine)
-                        .as_ref()
-                        .and_then(|engine| engine.session(&session_id))
-                        .is_some_and(|rec| {
-                            rec.delivery_commits
-                                .iter()
-                                .any(|commit| commit.submission_id == sub)
-                        });
-                    if !has_commit {
-                        return Err("chat.status_delivery_failed");
-                    }
-                }
-                self.retry_delivery(Some(&session_id))?;
+                self.retry_delivery_for_submission(
+                    &session_id,
+                    submission_id.as_deref(),
+                )?;
                 Ok(CardActionOutcome::DeliveryRetried)
             }
             CardAction::RetryDeadReceipt { receipt_id } => {
@@ -887,7 +877,7 @@ impl AgentHandle {
                 match decision {
                     flowy_agent_core::RetrySafetyDecision::UseDeliveryRetry {
                         session_id,
-                        ..
+                        submission_id,
                     } => {
                         {
                             let mut live = lock(&self.inner.state.live);
@@ -897,7 +887,10 @@ impl AgentHandle {
                                 sess.status = TurnStatus::DeliveryFailed;
                             }
                         }
-                        self.retry_delivery(Some(&session_id))?;
+                        self.retry_delivery_for_submission(
+                            &session_id,
+                            submission_id.as_deref(),
+                        )?;
                         let _ = queue.resolve_dead_verified_complete(
                             &receipt_id,
                             now_ms(),
@@ -906,6 +899,7 @@ impl AgentHandle {
                             id: receipt_id,
                             state: ReceiptState::Completed,
                         });
+                        self.inner.kick_autonomous_drain();
                         Ok(CardActionOutcome::DeliveryRetried)
                     }
                     flowy_agent_core::RetrySafetyDecision::AlreadyAppliedSettled {
@@ -948,6 +942,7 @@ impl AgentHandle {
                             id: receipt_id,
                             state: ReceiptState::Completed,
                         });
+                        self.inner.kick_autonomous_drain();
                         Ok(CardActionOutcome::DeliveryRetried)
                     }
                     flowy_agent_core::RetrySafetyDecision::NeedsVerification {
@@ -1002,6 +997,14 @@ impl AgentHandle {
                 card_id,
                 selection,
             } => self.resolve_card_action(&session_id, &card_id, selection),
+            CardAction::DismissAttention {
+                session_id,
+                event_key,
+            } => {
+                let changed =
+                    self.dismiss_attention(&session_id, &event_key)?;
+                Ok(CardActionOutcome::AttentionDismissed { event_key, changed })
+            }
         }
     }
 
@@ -2018,6 +2021,10 @@ impl Harness {
                     });
                 }
             }
+            super::queue::ensure_work_effects_settled(
+                &self.state.root,
+                worker_id,
+            )?;
             let origin_message_id = latest_session_submission_id(&worker)
                 .and_then(|sub| {
                     worker
@@ -2115,6 +2122,10 @@ impl Harness {
                     deduplicated: false,
                 });
             }
+            super::queue::ensure_work_effects_settled(
+                &self.state.root,
+                worker_id,
+            )?;
             if !worker.pending_cards.is_empty()
                 || worker.status == TurnState::WaitingForUser
             {
@@ -3067,9 +3078,12 @@ pub(super) fn recover_session_deliveries(
     state: &UiState,
     store: &ArtifactStore,
     record: &flowy_agent_core::SessionRecord,
+    submission_id: Option<&str>,
 ) -> std::io::Result<()> {
     for commit in &record.delivery_commits {
-        if !commit.completed_successfully {
+        if !commit.completed_successfully
+            || submission_id.is_some_and(|id| commit.submission_id != id)
+        {
             continue;
         }
         if commit.dependency.is_none()

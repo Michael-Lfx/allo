@@ -1,5 +1,7 @@
 //! Durable acceptance queue, lease heartbeat, autonomous draining, and startup reconciliation.
 
+use std::path::Path;
+
 #[cfg(test)]
 use super::AcceptedSubmitHook;
 use super::{
@@ -15,6 +17,36 @@ use flowy_agent_core::{
 };
 
 const CLOCK_JUMP_THRESHOLD_MS: i128 = 5_000;
+
+pub(super) fn ensure_work_effects_settled(
+    root: &Path,
+    session_id: &str,
+) -> Result<(), &'static str> {
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let receipts = queue.all().map_err(|_| "notice.session_storage_failed")?;
+    if receipts
+        .iter()
+        .any(|r| unsettled_effect_owner(r) == Some(session_id))
+    {
+        return Err("notice.retry_needs_verification");
+    }
+    Ok(())
+}
+
+fn unsettled_effect_owner(receipt: &AcceptedMessage) -> Option<&str> {
+    if receipt.dead
+        && receipt.needs_verification
+        && receipt.completed_at_ms.is_none()
+        && !receipt.cancelled
+    {
+        receipt
+            .target_session_id
+            .as_deref()
+            .or(receipt.session_hint.as_deref())
+    } else {
+        None
+    }
+}
 
 static MONOTONIC_ORIGIN: std::sync::OnceLock<std::time::Instant> =
     std::sync::OnceLock::new();
@@ -469,6 +501,17 @@ impl Harness {
         let pending = queue
             .pending()
             .map_err(|_| "notice.session_storage_failed")?;
+        let verification_blocked = if pending.iter().any(|r| r.strict_target) {
+            queue
+                .all()
+                .map_err(|_| "notice.session_storage_failed")?
+                .iter()
+                .filter_map(unsettled_effect_owner)
+                .map(str::to_owned)
+                .collect::<std::collections::HashSet<_>>()
+        } else {
+            std::collections::HashSet::new()
+        };
         let engine = lock(&self.engine).clone();
         let store = state.artifact_store.get();
         let mut selected: Option<AcceptedMessage> = None;
@@ -503,9 +546,12 @@ impl Harness {
                 // conflicts with its access mode, skip it cleanly without
                 // inflating its attempt count or blocking free peers.
                 Some(sid) => {
-                    !self.is_session_busy_or_active(sid)
-                        && !self.is_blocking_waiting_for_user(sid)
-                        && !self.is_receipt_workspace_locked(&receipt)
+                    let needs_verification = receipt.strict_target
+                        && verification_blocked.contains(sid);
+                    !(needs_verification
+                        || self.is_session_busy_or_active(sid)
+                        || self.is_blocking_waiting_for_user(sid)
+                        || self.is_receipt_workspace_locked(&receipt))
                 }
                 None => true,
             };
@@ -1305,6 +1351,11 @@ impl Harness {
         let queue_for_wakeup = AcceptanceQueue::new(self.state.root.clone());
         let store_for_wakeup = self.state.artifact_store.get();
         let receipts = queue_for_wakeup.all().ok()?;
+        let verification_blocked: std::collections::HashSet<String> = receipts
+            .iter()
+            .filter_map(unsettled_effect_owner)
+            .map(str::to_owned)
+            .collect();
         let mut any_reaping_target = false;
         let next_ready = receipts
             .into_iter()
@@ -1322,7 +1373,9 @@ impl Harness {
                     .as_deref()
                     .or(r.session_hint.as_deref());
                 if let Some(sid) = target {
-                    if self.is_blocking_waiting_for_user(sid) {
+                    if (r.strict_target && verification_blocked.contains(sid))
+                        || self.is_blocking_waiting_for_user(sid)
+                    {
                         return false;
                     }
                     let live_busy = lock(&self.state.live)

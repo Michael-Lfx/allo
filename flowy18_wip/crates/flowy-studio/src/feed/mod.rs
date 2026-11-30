@@ -59,6 +59,9 @@ pub struct ChatFeed {
     cached_failed_verifications: Vec<FailedVerificationItem>,
     cached_session_artifacts: Vec<LibraryItem>,
     cached_has_trace_attention: bool,
+    pub(in crate::feed) turn_attentions:
+        HashMap<usize, Vec<flowy_agent::AttentionItem>>,
+    pub(in crate::feed) user_turn_ordinals: HashMap<usize, usize>,
     history: ChatHistory,
     suppress_trailing_stopped: bool,
     pub(in crate::feed) projection: Projection,
@@ -73,6 +76,7 @@ pub struct ChatFeed {
 }
 
 pub struct OpenTask(pub String);
+pub struct OpenAttention(pub crate::work_actions::AttentionNavTarget);
 #[derive(Clone, Debug)]
 pub enum ArtifactAction {
     Preview(String),
@@ -89,6 +93,7 @@ pub enum ArtifactAction {
 }
 
 impl gpui::EventEmitter<OpenTask> for ChatFeed {}
+impl gpui::EventEmitter<OpenAttention> for ChatFeed {}
 impl gpui::EventEmitter<ArtifactAction> for ChatFeed {}
 
 /// Ask the panel to reveal a file's folder. The feed only emits: opening can
@@ -206,6 +211,8 @@ impl ChatFeed {
             cached_failed_verifications: Vec::new(),
             cached_session_artifacts: Vec::new(),
             cached_has_trace_attention: false,
+            turn_attentions: HashMap::new(),
+            user_turn_ordinals: HashMap::new(),
             history: ChatHistory::default(),
             suppress_trailing_stopped: false,
             projection: Projection::default(),
@@ -323,6 +330,35 @@ impl ChatFeed {
         suppress: bool,
     ) {
         self.suppress_trailing_stopped = suppress;
+    }
+
+    pub(crate) fn set_turn_attentions(
+        &mut self,
+        items: Vec<(usize, flowy_agent::AttentionItem)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut next: HashMap<usize, Vec<flowy_agent::AttentionItem>> =
+            HashMap::new();
+        for (turn_idx, item) in items {
+            next.entry(turn_idx).or_default().push(item);
+        }
+        if next != self.turn_attentions {
+            self.turn_attentions = next;
+            self.rebuild_user_turn_ordinals();
+            self.list.remeasure_items(0..self.lines.len());
+            cx.notify();
+        }
+    }
+
+    fn rebuild_user_turn_ordinals(&mut self) {
+        self.user_turn_ordinals.clear();
+        let mut ord = 0_usize;
+        for (idx, line) in self.lines.iter().enumerate() {
+            if matches!(line, ChatLine::User { .. }) {
+                self.user_turn_ordinals.insert(idx, ord);
+                ord += 1;
+            }
+        }
     }
 
     pub(crate) fn sync_history(
@@ -541,6 +577,7 @@ impl ChatFeed {
             .count();
         if prefix == old_len && old_len == new_len {
             if changed_session {
+                self.rebuild_user_turn_ordinals();
                 self.refresh_deliverables_cache();
                 cx.notify();
             }
@@ -604,6 +641,7 @@ impl ChatFeed {
         self.list.remeasure_items(prefix..new_end);
         self.row_ids = ids;
         self.lines = lines;
+        self.rebuild_user_turn_ordinals();
         if deliverables_dirty {
             self.refresh_deliverables_cache();
         }

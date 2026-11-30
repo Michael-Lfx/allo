@@ -137,3 +137,15 @@ cd flowy18_wip
 - **当前无硬阻塞**：第二轮开发与集成固定在 `.agents/worktrees/fix-flowy-v0-round2`（`fix/flowy-v0-round2-integration` @ `94045ce4c`）。
 - **独立专项暂不并入本轮改动（发现线索即留证）**：① 联网慢专项（已有 `8aab97618` 时延归因）；② 通用运行中指令注入（与本轮任务纠正/插队机制分开治理）；③ 列表内代码围栏样式/空框渲染；④ 既有 `V6` 与 `persona.rs` 暂缓策略保持不变。
 - **T07 桌面 E2E 暂缓说明 & 线索留证（2026-11-29）**：按用户明确指示「不要开始e2e，代码写完我交给隔壁去审查修复再说」，本轮止于全量单元/契约门禁/桌面编译全绿并本地提交，`ui-shot.ps1` 与 EXE 打包验签暂不执行；另记录 `handle::router_tests::step5_slow_network_correlated_timeline_and_timeout_isolation` 曾在高压串跑时偶发本地 `powershell` 5s 超时（单独复跑与最终 `338 passed` 全量均通过），留作联网慢/Windows 进程冷启动余量参考。
+
+---
+
+## 7. ⏳ 统一对话体验 S0–S1（UX-06–UX-08）桌面真机与普通前台键盘待验清单（2026-11-30）
+
+- **状态**：S0–S1 宿主契约、4 入口定位与滚动聚焦、无卡待核实/失败分级、跨重启「不再提醒」、双主题与 `900x640` 窄窗 / Tab / `gpui-kit` AccessKit 标签已由 `flowy-agent` / `flowy-studio` / `flowy-app` 自动化回归（含无头 GPUI 渲染与交互）全数覆盖；**真实隔离 Windows 宿主桌面 GUI 与 OS 前台键盘补验列为待验**，并严格按要求停在独立分支本地提交待审点，不做 S2 文案/过程折叠，也不执行推送/PR/合并。
+- **环境边界（已核实）**：
+  1. `flowy-app.exe`（[`crates/flowy-desktop/src/main.rs`](../../../crates/flowy-desktop/src/main.rs) + [`crates/flowy-app/src/session.rs`](../../../crates/flowy-app/src/session.rs)）启动固定通过 Windows `FOLDERID_RoamingAppData` 解析日用 `%APPDATA%\Flowy\Flowy\data` 并持有 `instance.lock`，当前日用系统保留着活跃 Flowy 数据、鉴权与进程，严禁移动、替换、复制日用数据或在非隔离环境运行会全局停 Flowy 的 `ui-shot.ps1`。
+  2. 当前自动化命令运行在非交互隐藏桌面（`fg=0`），无法向实机桌面窗口投递 OS 前台硬件 `Tab` / `Enter` 键击。
+- **待在隔离 Windows 测试环境用候选二进制补验的项**（目标构建 `C:\Users\38788\AppData\Local\Temp\flowy18-round2-target\debug\flowy-app.exe`，SHA-256 `DFB716814B6116981A86DB63AD712B3DC222C663BE573B63F1C6248B0A76E011`）：
+  1. **实机桌面 UIA 与视觉复核（UX-08）**：在独立隔离 Windows 测试账号/虚拟机以隔离数据启动同一 EXE，截图并检查浅/深双主题、`900x640` 窄窗及原生 Windows UIA 树标签无截断/错位。
+  2. **普通前台硬件键盘验收（UX-08）**：在真实有焦点前台窗口下，验证 `Tab`/`Shift-Tab`/`Enter` 在 `chat-cardless-attention-stack`、四入口跳转及 `pending-cards-stack` 第二张卡之间的真实键盘遍历与触发。

@@ -479,7 +479,7 @@ impl StudioPanel {
         let Some(expected) = self.agent.active_session_id() else {
             return;
         };
-        self.retry_delivery_for_session(&expected, cx);
+        self.retry_delivery_for_session(&expected, None, cx);
     }
 
     pub(crate) fn conversation_stop_targets(

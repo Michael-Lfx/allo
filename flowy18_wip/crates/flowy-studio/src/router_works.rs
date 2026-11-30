@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use flowy_agent::{
-    AcceptedMessage, ChildWorkSummary, ReceiptState, SessionRole,
+    AcceptedMessage, AttentionItem, ChildWorkSummary, ReceiptState, SessionRole,
 };
 use flowy_ui as theme;
 use gpui::{
@@ -138,8 +138,86 @@ impl StudioPanel {
     /// Called strictly on structural updates, surface changes, or throttled
     /// background-worker updates — never inside `Render::render`.
     pub(crate) fn refresh_popover_works(&mut self) {
+        self.all_attentions_map = self.agent.session_attention_map();
+        self.refresh_popover_snapshot();
+    }
+
+    pub(crate) fn refresh_popover_snapshot(&mut self) {
         self.popover_works = self.collect_popover_works();
         self.last_popover_works_refresh = Some(std::time::Instant::now());
+    }
+
+    fn attention_for_work(
+        &self,
+        root_session_id: &str,
+        owner_session_id: &str,
+    ) -> Option<&AttentionItem> {
+        self.attention_for_work_card(root_session_id, owner_session_id, None)
+    }
+
+    fn attention_for_work_card(
+        &self,
+        root_session_id: &str,
+        owner_session_id: &str,
+        card_id: Option<&str>,
+    ) -> Option<&AttentionItem> {
+        let items = self.all_attentions_map.get(root_session_id)?;
+        if let Some(cid) = card_id
+            && let Some(matched) = items.iter().find(|item| {
+                item.owner_session_id == owner_session_id
+                    && item.card_id.as_deref() == Some(cid)
+            })
+        {
+            return Some(matched);
+        }
+        items
+            .iter()
+            .find(|item| item.owner_session_id == owner_session_id)
+    }
+
+    fn has_active_work_attention(
+        &self,
+        root_session_id: &str,
+        owner_session_id: &str,
+    ) -> bool {
+        self.attention_for_work(root_session_id, owner_session_id)
+            .is_some()
+    }
+
+    fn expand_waiting_work_cards(
+        &self,
+        mut work: ChildWorkSummary,
+    ) -> Vec<ChildWorkSummary> {
+        if work.state != "awaiting_approval" || work.pending_cards.len() <= 1 {
+            return vec![work];
+        }
+        let cards = std::mem::take(&mut work.pending_cards);
+        cards
+            .into_iter()
+            .map(|card| {
+                let cid = card.card_id().to_owned();
+                let mut single = work.clone();
+                single.title = self
+                    .attention_for_work_card(
+                        &work.root_session_id,
+                        &work.work_id,
+                        Some(cid.as_str()),
+                    )
+                    .map(|item| item.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        let summary =
+                            flowy_agent::pending_card_summary_title(&card);
+                        if summary.trim().is_empty() {
+                            work.title.clone()
+                        } else {
+                            summary
+                        }
+                    });
+                single.pending_cards = vec![card];
+                single
+            })
+            .collect()
     }
 
     /// Collect deduplicated active/attention child works for the current Router
@@ -157,6 +235,8 @@ impl StudioPanel {
             .collect();
 
         let mut seen_work_ids: HashSet<String> = HashSet::new();
+        let mut seen_card_entries: HashSet<(String, Option<String>)> =
+            HashSet::new();
         let mut current_works: Vec<ChildWorkSummary> = Vec::new();
         let mut other_works: Vec<(String, ChildWorkSummary)> = Vec::new();
 
@@ -164,26 +244,44 @@ impl StudioPanel {
             && active_is_router
         {
             for work in self.agent.child_works(router_id) {
-                if (is_work_in_flight(&work.state)
-                    || is_work_attention(&work.state))
-                    && seen_work_ids.insert(work.work_id.clone())
-                {
-                    current_works.push(work);
+                let keep = is_work_in_flight(&work.state)
+                    || (is_work_attention(&work.state)
+                        && self.has_active_work_attention(
+                            &work.root_session_id,
+                            &work.work_id,
+                        ));
+                if keep {
+                    seen_work_ids.insert(work.work_id.clone());
+                    for expanded in self.expand_waiting_work_cards(work) {
+                        let cid = expanded
+                            .pending_cards
+                            .first()
+                            .map(|c| c.card_id().to_owned());
+                        if seen_card_entries
+                            .insert((expanded.work_id.clone(), cid))
+                        {
+                            current_works.push(expanded);
+                        }
+                    }
                 }
             }
-            if !current_works.iter().any(|w| w.state == "awaiting_approval")
-                && let Some(self_card) = self.router_self_waiting_summary(
-                    router_id,
-                    titles
-                        .get(router_id)
-                        .copied()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    0,
-                )
-                && seen_work_ids.insert(self_card.work_id.clone())
-            {
-                current_works.push(self_card);
+            for self_card in self.router_self_waiting_cards(
+                router_id,
+                titles
+                    .get(router_id)
+                    .copied()
+                    .unwrap_or_default()
+                    .to_owned(),
+                0,
+            ) {
+                let cid = self_card
+                    .pending_cards
+                    .first()
+                    .map(|c| c.card_id().to_owned());
+                seen_work_ids.insert(self_card.work_id.clone());
+                if seen_card_entries.insert((self_card.work_id.clone(), cid)) {
+                    current_works.push(self_card);
+                }
             }
             current_works.sort_by_key(|w| {
                 (
@@ -205,27 +303,41 @@ impl StudioPanel {
             } else {
                 crate::ports::redact_trace_text(&s.title)
             };
-            let mut has_child_waiting = false;
             for work in self.agent.child_works(&s.id) {
-                if work.state == "awaiting_approval" {
-                    has_child_waiting = true;
-                }
-                if (is_work_in_flight(&work.state)
-                    || is_work_attention(&work.state))
-                    && seen_work_ids.insert(work.work_id.clone())
-                {
-                    other_works.push((parent_title.clone(), work));
+                let keep = is_work_in_flight(&work.state)
+                    || (is_work_attention(&work.state)
+                        && self.has_active_work_attention(
+                            &work.root_session_id,
+                            &work.work_id,
+                        ));
+                if keep {
+                    seen_work_ids.insert(work.work_id.clone());
+                    for expanded in self.expand_waiting_work_cards(work) {
+                        let cid = expanded
+                            .pending_cards
+                            .first()
+                            .map(|c| c.card_id().to_owned());
+                        if seen_card_entries
+                            .insert((expanded.work_id.clone(), cid))
+                        {
+                            other_works.push((parent_title.clone(), expanded));
+                        }
+                    }
                 }
             }
-            if !has_child_waiting
-                && let Some(self_card) = self.router_self_waiting_summary(
-                    &s.id,
-                    parent_title.clone(),
-                    s.updated_at,
-                )
-                && seen_work_ids.insert(self_card.work_id.clone())
-            {
-                other_works.push((parent_title, self_card));
+            for self_card in self.router_self_waiting_cards(
+                &s.id,
+                parent_title.clone(),
+                s.updated_at,
+            ) {
+                let cid = self_card
+                    .pending_cards
+                    .first()
+                    .map(|c| c.card_id().to_owned());
+                seen_work_ids.insert(self_card.work_id.clone());
+                if seen_card_entries.insert((self_card.work_id.clone(), cid)) {
+                    other_works.push((parent_title.clone(), self_card));
+                }
             }
         }
         other_works.sort_by_key(|(_, w)| {
@@ -384,12 +496,12 @@ impl StudioPanel {
         }
     }
 
-    fn router_self_waiting_summary(
+    fn router_self_waiting_cards(
         &self,
         router_id: &str,
         title: String,
         updated_at: u64,
-    ) -> Option<ChildWorkSummary> {
+    ) -> Vec<ChildWorkSummary> {
         let own_cards: Vec<flowy_agent::PendingCard> = self
             .agent
             .root_pending_cards(router_id)
@@ -398,23 +510,9 @@ impl StudioPanel {
             .map(|routed| routed.card)
             .collect();
         if own_cards.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let card_ts = own_cards
-            .iter()
-            .map(|c| match c {
-                flowy_agent::PendingCard::Disambiguation {
-                    created_at_ms,
-                    ..
-                }
-                | flowy_agent::PendingCard::ToolApproval {
-                    created_at_ms,
-                    ..
-                } => *created_at_ms,
-            })
-            .max()
-            .unwrap_or(updated_at);
-        let safe_title = if title.trim().is_empty() {
+        let fallback_title = if title.trim().is_empty() {
             let fallback_key = if self.agent.active_session_id().as_deref()
                 == Some(router_id)
             {
@@ -430,25 +528,58 @@ impl StudioPanel {
         } else {
             title
         };
-        Some(ChildWorkSummary {
-            work_id: router_id.to_owned(),
-            root_session_id: router_id.to_owned(),
-            title: safe_title,
-            access_mode: flowy_agent::WorkAccessMode::ReadWrite,
-            origin: flowy_agent::SessionOrigin::Home,
-            workspace_root: None,
-            state: "awaiting_approval".to_owned(),
-            turn_status: flowy_agent::TurnStatus::WaitingForUser,
-            contract_revision: None,
-            heartbeat: None,
-            pending_cards: own_cards,
-            delivered_artifact_ids: Vec::new(),
-            verified_passed: false,
-            missing_items: Vec::new(),
-            objects: Vec::new(),
-            last_stop_handoff: None,
-            updated_at: updated_at.max(card_ts),
-        })
+        own_cards
+            .into_iter()
+            .map(|card| {
+                let cid = card.card_id().to_owned();
+                let card_ts = match &card {
+                    flowy_agent::PendingCard::Disambiguation {
+                        created_at_ms,
+                        ..
+                    }
+                    | flowy_agent::PendingCard::ToolApproval {
+                        created_at_ms,
+                        ..
+                    } => *created_at_ms,
+                };
+                let card_title = self
+                    .attention_for_work_card(
+                        router_id,
+                        router_id,
+                        Some(cid.as_str()),
+                    )
+                    .map(|item| item.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        let summary =
+                            flowy_agent::pending_card_summary_title(&card);
+                        if summary.trim().is_empty() {
+                            fallback_title.clone()
+                        } else {
+                            summary
+                        }
+                    });
+                ChildWorkSummary {
+                    work_id: router_id.to_owned(),
+                    root_session_id: router_id.to_owned(),
+                    title: card_title,
+                    access_mode: flowy_agent::WorkAccessMode::ReadWrite,
+                    origin: flowy_agent::SessionOrigin::Home,
+                    workspace_root: None,
+                    state: "awaiting_approval".to_owned(),
+                    turn_status: flowy_agent::TurnStatus::WaitingForUser,
+                    contract_revision: None,
+                    heartbeat: None,
+                    pending_cards: vec![card],
+                    delivered_artifact_ids: Vec::new(),
+                    verified_passed: false,
+                    missing_items: Vec::new(),
+                    objects: Vec::new(),
+                    last_stop_handoff: None,
+                    updated_at: updated_at.max(card_ts),
+                }
+            })
+            .collect()
     }
 
     #[must_use]
@@ -469,18 +600,37 @@ impl StudioPanel {
     fn summarize_works_slice(
         &self,
         works: &[&ChildWorkSummary],
+        receipts: &[(AcceptedMessage, ReceiptState)],
         total_count: usize,
         include_detail: bool,
         this_chat: bool,
     ) -> BgPillSummary {
-        let approval_count = works
+        let mut receipt_nv_count = 0_usize;
+        let mut receipt_failed_count = 0_usize;
+        for (receipt, rstate) in receipts {
+            if *rstate == ReceiptState::Dead {
+                if receipt.needs_verification {
+                    receipt_nv_count += 1;
+                } else {
+                    receipt_failed_count += 1;
+                }
+            }
+        }
+        let approval_count: usize = works
             .iter()
             .filter(|w| w.state == "awaiting_approval")
-            .count();
+            .map(|w| w.pending_cards.len().max(1))
+            .sum();
+        let needs_verification_count = works
+            .iter()
+            .filter(|w| w.state == "needs_verification")
+            .count()
+            + receipt_nv_count;
         let failed_count = works
             .iter()
             .filter(|w| matches!(w.state.as_str(), "failed" | "partial"))
-            .count();
+            .count()
+            + receipt_failed_count;
         let detail = include_detail
             .then(|| {
                 works.first().and_then(|top| {
@@ -498,6 +648,17 @@ impl StudioPanel {
                 label: self.tf(
                     "chat.bg_tasks_needs_approval",
                     &[("count", &approval_count.to_string())],
+                ),
+                tone: BgPillTone::Attention,
+                count: total_count,
+                detail,
+            };
+        }
+        if needs_verification_count > 0 {
+            return BgPillSummary {
+                label: self.tf(
+                    "chat.bg_tasks_needs_verification",
+                    &[("count", &needs_verification_count.to_string())],
                 ),
                 tone: BgPillTone::Attention,
                 count: total_count,
@@ -541,6 +702,7 @@ impl StudioPanel {
                 snap.current_works.iter().collect();
             return Some(self.summarize_works_slice(
                 &refs,
+                &snap.current_receipts,
                 current_count,
                 true,
                 true,
@@ -551,12 +713,16 @@ impl StudioPanel {
         if total == 0 {
             return None;
         }
-        if !snap.other_works.is_empty() {
+        if !snap.other_works.is_empty() || !snap.legacy_receipts.is_empty() {
             let refs: Vec<&ChildWorkSummary> =
                 snap.other_works.iter().map(|(_, w)| w).collect();
-            return Some(
-                self.summarize_works_slice(&refs, total, false, false),
-            );
+            return Some(self.summarize_works_slice(
+                &refs,
+                &snap.legacy_receipts,
+                total,
+                false,
+                false,
+            ));
         }
         Some(BgPillSummary {
             label: self.tf(
@@ -1172,14 +1338,59 @@ impl StudioPanel {
                 &[("action", action_text.as_str()), ("title", title.as_str())],
             )
         });
+        let card_open =
+            work.pending_cards.first().map(|c| c.card_id().to_owned());
+        let attn = self.attention_for_work_card(
+            &work.root_session_id,
+            &work.work_id,
+            card_open.as_deref(),
+        );
         let root_open = work.root_session_id.clone();
         let wid_open = work.work_id.clone();
         let title_open = title.clone();
         let root_rev = work.root_session_id.clone();
         let wid_rev = work.work_id.clone();
         let title_rev = title.clone();
-        let can_revise =
-            work.work_id != work.root_session_id && work.state != "stopping";
+        let can_revise = match attn {
+            Some(item) => item.capabilities.can_revise,
+            None => {
+                work.work_id != work.root_session_id
+                    && !matches!(
+                        work.state.as_str(),
+                        "stopping" | "needs_verification" | "awaiting_approval"
+                    )
+            }
+        };
+        let can_retry_receipt = attn
+            .filter(|i| i.capabilities.can_retry_receipt)
+            .and_then(|i| i.receipt_id.clone());
+        let dismiss_target = attn
+            .filter(|i| i.capabilities.can_dismiss)
+            .map(|i| (i.root_session_id.clone(), i.event_key.clone()));
+        let attention_target =
+            attn.map(crate::work_actions::AttentionNavTarget::from_item);
+        let show_reason = matches!(
+            work.state.as_str(),
+            "needs_verification" | "failed" | "partial"
+        );
+        let root_reason = work.root_session_id.clone();
+        let wid_reason = work.work_id.clone();
+        let title_reason = title.clone();
+        let reason_text = self.t("chat.attention_inspect_reason");
+        let reason_a11y = self
+            .tf("a11y.attention_reason_titled", &[("title", title.as_str())]);
+        let reason_btn_id =
+            SharedString::from(format!("{}-reason-{}", id.0, id.1));
+        let retry_text = self.t("board.retry_dead_receipt");
+        let retry_btn_id =
+            SharedString::from(format!("{}-retry-{}", id.0, id.1));
+        let dismiss_text = self.t("chat.attention_dismiss");
+        let dismiss_a11y = self.tf(
+            "a11y.attention_dismiss_titled",
+            &[("title", title.as_str())],
+        );
+        let dismiss_btn_id =
+            SharedString::from(format!("{}-dismiss-{}", id.0, id.1));
         let revise_text = self.t("chat.bg_work_revise");
         let revise_a11y = self.tf(
             "a11y.task_action_titled",
@@ -1250,7 +1461,17 @@ impl StudioPanel {
                 .on_click(cx.listener(
                     move |panel, _, _, cx| {
                         if is_waiting_card {
-                            panel.focus_pending_card(&root_open, None, cx);
+                            panel.open_attention_target(
+                                crate::work_actions::AttentionNavTarget {
+                                    root_session_id: root_open.clone(),
+                                    owner_session_id: Some(wid_open.clone()),
+                                    card_id: card_open.clone(),
+                                    receipt_id: None,
+                                    event_key: None,
+                                    fallback_title: Some(title_open.clone()),
+                                },
+                                cx,
+                            );
                         } else {
                             panel.open_child_work_in_parent(
                                 &root_open,
@@ -1262,6 +1483,45 @@ impl StudioPanel {
                     },
                 )),
             )
+            .when(show_reason, |row| {
+                row.child(
+                    theme::Button::new(reason_btn_id, reason_text)
+                        .a11y_label(reason_a11y)
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                if let Some(target) = &attention_target {
+                                    panel.open_attention_target(
+                                        target.clone(),
+                                        cx,
+                                    );
+                                } else {
+                                    panel.open_child_work_in_parent(
+                                        &root_reason,
+                                        &wid_reason,
+                                        title_reason.clone(),
+                                        cx,
+                                    );
+                                }
+                            }),
+                        ),
+                )
+            })
+            .when_some(can_retry_receipt, |row, rid| {
+                row.child(
+                    theme::Button::new(retry_btn_id, retry_text)
+                        .variant(theme::ControlVariant::Primary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.retry_dead_receipt(&rid, cx);
+                            }),
+                        ),
+                )
+            })
             .when(can_revise, |row| {
                 row.child(
                     theme::Button::new(revise_btn_id, revise_text)
@@ -1275,6 +1535,24 @@ impl StudioPanel {
                                     &root_rev,
                                     &wid_rev,
                                     title_rev.clone(),
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+            })
+            .when_some(dismiss_target, |row, (sid, key)| {
+                row.child(
+                    theme::Button::new(dismiss_btn_id, dismiss_text)
+                        .a11y_label(dismiss_a11y)
+                        .variant(theme::ControlVariant::Ghost)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.dismiss_attention(
+                                    sid.clone(),
+                                    key.clone(),
                                     cx,
                                 );
                             }),

@@ -303,7 +303,7 @@ impl AgentHandle {
             let mut recovery_ok = !*lock(&state.history_unavailable);
             for session in engine.sessions() {
                 match super::work::recover_session_deliveries(
-                    &engine, &state, store, &session,
+                    &engine, &state, store, &session, None,
                 ) {
                     Ok(()) => {
                         for commit in &session.delivery_commits {
@@ -611,6 +611,17 @@ impl AgentHandle {
                         })
                         .cloned()
                     {
+                        if let Err(error) =
+                            super::queue::ensure_work_effects_settled(
+                                &state.root,
+                                &rec.id,
+                            )
+                        {
+                            if error == "notice.session_storage_failed" {
+                                state.report_storage_error();
+                            }
+                            continue;
+                        }
                         let req_id_opt =
                             (!pending_corr.correction_id.starts_with("corr-"))
                                 .then_some(pending_corr.correction_id.as_str());

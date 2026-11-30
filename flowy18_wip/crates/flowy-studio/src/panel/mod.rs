@@ -5,8 +5,8 @@ mod submit;
 use crate::composer::{ChatComposer, ComposerEvent};
 use crate::drawer_preview::DrawerPreviewState;
 use crate::feed::{
-    ArtifactAction, ChatFeed, OpenDeliverables, OpenTask, QuoteMessage,
-    RevealFile, WorkingIndicator, WorkingIndicatorEvent,
+    ArtifactAction, ChatFeed, OpenAttention, OpenDeliverables, OpenTask,
+    QuoteMessage, RevealFile, WorkingIndicator, WorkingIndicatorEvent,
 };
 use flowy_agent::{
     AgentHandle, LlmConfig, Model, Plan, ProviderCatalog, ReceiptState,
@@ -203,6 +203,10 @@ pub struct StudioPanel {
     /// `AgentHandle::visible_acceptances()`, surviving restarts cleanly.
     pub(crate) visible_receipts:
         Vec<(flowy_agent::AcceptedMessage, ReceiptState)>,
+    /// Receipt IDs whose current alert was explicitly dismissed (`不再提醒`),
+    /// cached from `AgentHandle::dismissed_receipt_ids()` for consistent queue
+    /// and board surfacing without mutating durable journal history.
+    pub(crate) dismissed_receipt_ids: std::collections::HashSet<String>,
     /// Receipts currently being requeued via `CardAction::RetryDeadReceipt`.
     pub(crate) retrying_receipts: std::collections::HashSet<String>,
     /// Verification report IDs currently executing `CardAction::OverrideDeliver`
@@ -215,8 +219,30 @@ pub struct StudioPanel {
     pub(crate) resolving_cards: std::collections::HashSet<(String, String)>,
     /// Card ID focused from a status pill, board, or background-task click.
     pub(crate) pending_card_focus: Option<String>,
+    /// Persisted scroll handle for `pending-cards-stack` so overflowing target cards scroll into view.
+    pub(crate) pending_cards_scroll: gpui::ScrollHandle,
+    /// Per-card focus handles keyed by `card_id` for keyboard + UIA targeting.
+    pub(crate) pending_card_focus_handles:
+        std::collections::HashMap<String, gpui::FocusHandle>,
+    /// Card ID awaiting scroll alignment once `pending-cards-stack` mounts.
+    pub(crate) pending_card_scroll_target: Option<String>,
+    /// Card ID awaiting keyboard focus once scrolled into viewport.
+    pub(crate) pending_card_focus_target: Option<String>,
+    /// Active (undismissed) unified attention items for the active conversation.
+    pub(crate) active_attentions: Vec<flowy_agent::AttentionItem>,
+    /// Snapshot of active unified attention items across all conversations (`root_session_id` -> items).
+    pub(crate) all_attentions_map:
+        std::collections::HashMap<String, Vec<flowy_agent::AttentionItem>>,
+    /// Event keys currently executing `dismiss_attention` to guard repeat clicks.
+    pub(crate) dismissing_attentions: std::collections::HashSet<String>,
+    /// Cardless/stale target explanation banner when a clicked card/task is no longer actionable.
+    pub(crate) stale_attention_notice:
+        Option<crate::work_actions::StaleAttentionNotice>,
+    /// Event keys whose cardless `查看原因` details are expanded inline.
+    pub(crate) expanded_reason_keys: std::collections::HashSet<String>,
     _composer_sub: gpui::Subscription,
     _feed_sub: gpui::Subscription,
+    _open_attention_sub: gpui::Subscription,
     _reveal_sub: gpui::Subscription,
     _deliverables_sub: gpui::Subscription,
     _artifact_sub: gpui::Subscription,
@@ -271,6 +297,7 @@ pub struct StudioPanel {
     pub(crate) board_generation: u64,
     pub(crate) last_board_refresh: Option<std::time::Instant>,
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,
+    last_chat_attention_refresh: Option<std::time::Instant>,
     pub(crate) last_trace_refresh: Option<std::time::Instant>,
     pub tiers: Vec<TierView>,
     pub i18n: I18n,
@@ -478,8 +505,12 @@ impl StudioPanel {
             },
         );
         let feed_sub = cx.subscribe(&feed, |panel, _, event: &OpenTask, cx| {
-            panel.open_session(&event.0, cx);
+            panel.open_task_target(&event.0, cx);
         });
+        let open_attention_sub =
+            cx.subscribe(&feed, |panel, _, event: &OpenAttention, cx| {
+                panel.open_attention_target(event.0.clone(), cx);
+            });
         let quote_sub =
             cx.subscribe(&feed, |panel, _, event: &QuoteMessage, cx| {
                 panel.set_active_quote(event.role, &event.text, cx);
@@ -610,6 +641,7 @@ impl StudioPanel {
         // so it must be visible again before anything is submitted this run.
         let pending_receipts = agent.pending_acceptances();
         let visible_receipts = agent.visible_acceptances();
+        let dismissed_receipt_ids = agent.dismissed_receipt_ids();
         let automation =
             crate::automation::AutomationDraft::new(&i18n, window, cx);
         let mut panel = Self {
@@ -619,13 +651,24 @@ impl StudioPanel {
             composer,
             pending_receipts,
             visible_receipts,
+            dismissed_receipt_ids,
             retrying_receipts: std::collections::HashSet::new(),
             overriding_reports: std::collections::HashSet::new(),
             pending_card_selected: std::collections::HashMap::new(),
             resolving_cards: std::collections::HashSet::new(),
             pending_card_focus: None,
+            pending_cards_scroll: gpui::ScrollHandle::new(),
+            pending_card_focus_handles: std::collections::HashMap::new(),
+            pending_card_scroll_target: None,
+            pending_card_focus_target: None,
+            active_attentions: Vec::new(),
+            all_attentions_map: agent.session_attention_map(),
+            dismissing_attentions: std::collections::HashSet::new(),
+            stale_attention_notice: None,
+            expanded_reason_keys: std::collections::HashSet::new(),
             _composer_sub: composer_sub,
             _feed_sub: feed_sub,
+            _open_attention_sub: open_attention_sub,
             _reveal_sub: reveal_sub,
             _deliverables_sub: deliverables_sub,
             _artifact_sub: artifact_sub,
@@ -675,6 +718,7 @@ impl StudioPanel {
             board_generation: 0,
             last_board_refresh: None,
             last_popover_works_refresh: None,
+            last_chat_attention_refresh: None,
             last_trace_refresh: None,
             tiers: Vec::new(),
             i18n,
@@ -887,7 +931,7 @@ impl StudioPanel {
                 )
             });
         let prev_status = self.status.clone();
-        self.refresh_chat(cx);
+        self.refresh_chat_using_state(cx, structural_update);
         let status_changed = self.status != prev_status;
         if structural_update || status_changed {
             self.refresh_board_snapshot();
@@ -953,6 +997,14 @@ impl StudioPanel {
     }
 
     pub(crate) fn refresh_chat(&mut self, cx: &mut Context<'_, Self>) {
+        self.refresh_chat_using_state(cx, true);
+    }
+
+    fn refresh_chat_using_state(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        refresh_attention: bool,
+    ) {
         self.sync_quote_session();
         let session = self.agent.active_session_id();
         let history = self.agent.chat_history();
@@ -963,8 +1015,29 @@ impl StudioPanel {
             .is_some_and(|manifest| {
                 crate::pending_card::stop_handoff_has_details(&manifest)
             });
+        let turn_attentions = if refresh_attention
+            || status != self.status
+            || self
+                .last_chat_attention_refresh
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(400))
+        {
+            self.last_chat_attention_refresh = Some(std::time::Instant::now());
+            self.active_attentions =
+                session.as_deref().map_or_else(Vec::new, |sid| {
+                    self.agent.session_attention_items(sid)
+                });
+            Some(session.as_deref().map_or_else(Vec::new, |sid| {
+                self.agent
+                    .session_turn_attentions(sid, &self.active_attentions)
+            }))
+        } else {
+            None
+        };
         self.feed.update(cx, |feed, cx| {
             feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
+            if let Some(turn_attentions) = turn_attentions {
+                feed.set_turn_attentions(turn_attentions, cx);
+            }
             feed.sync_history(session, history, cx);
         });
         self.sync_right_drawer_deliverables(cx);
@@ -1165,6 +1238,7 @@ impl Render for StudioPanel {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         self.apply_prompt_pending(window, cx);
+        self.apply_pending_card_scroll_and_focus(window, cx);
         if self.surface == StudioSurface::Automation {
             let placeholder = self.t("auto.prompt_placeholder");
             self.automation.sync_editor(

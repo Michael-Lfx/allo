@@ -842,6 +842,37 @@ impl Engine {
         Ok(true)
     }
 
+    /// Atomically record one per-event dismissed attention key on session `id`
+    /// without altering task status, outcomes, messages, or timestamps.
+    pub fn dismiss_attention(
+        &self,
+        id: &str,
+        event_key: &str,
+    ) -> std::io::Result<bool> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        if !record.dismissed_attentions.insert(event_key.to_owned()) {
+            return Ok(false);
+        }
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.dismissed_attentions.remove(event_key);
+            }
+            drop(inner);
+            return Err(error);
+        }
+        drop(inner);
+        Ok(true)
+    }
+
     /// Persist origin/workspace metadata on an existing session.
     pub fn set_session_origin_workspace(
         &self,

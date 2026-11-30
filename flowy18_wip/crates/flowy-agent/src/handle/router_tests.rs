@@ -19,6 +19,127 @@ use serde_json::{Value, json};
 use super::*;
 
 #[test]
+fn review_attention_blocks_existing_worker_continuation_and_revision() {
+    let root = temp_dir("attention-continuation");
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(|_, _| MockReply::Text("finished".into())),
+    );
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle.create_router_session().unwrap();
+    let dispatch = super::router::DispatchWorkRequest {
+        brief: "first task".into(),
+        requested_mode: Some(WorkAccessMode::ReadOnly),
+        target_work_id: None,
+        target_object_ids: Vec::new(),
+        request_id: None,
+        call_id: None,
+        caller_submission_id: None,
+        dependency: None,
+    };
+    let first = handle
+        .inner
+        .dispatch_work_from_router(&router_id, dispatch.clone())
+        .unwrap();
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let now = now_ms();
+    queue
+        .take(&first.receipt_id, "first-attempt", now, 60_000)
+        .unwrap()
+        .unwrap();
+    let already_waiting = queue
+        .accept_strict(&first.work_id, "already accepted follow-up", None, now)
+        .unwrap();
+    queue
+        .bury_needs_verification(&first.receipt_id, "outcome unknown", now)
+        .unwrap();
+    let mut followup = dispatch;
+    followup.brief = "continue task".into();
+    followup.target_work_id = Some(first.work_id.clone());
+    assert_eq!(
+        handle
+            .inner
+            .dispatch_work_from_router(&router_id, followup)
+            .err(),
+        Some("notice.retry_needs_verification")
+    );
+    assert_eq!(
+        handle
+            .revise_work(&router_id, &first.work_id, "change task", "revision")
+            .err(),
+        Some("notice.retry_needs_verification")
+    );
+    assert_eq!(queue.all().unwrap().len(), 2);
+    assert!(handle.can_run_turns());
+    assert!(handle.run_accepted_once().unwrap().is_none());
+    assert_eq!(queue.get(&already_waiting.id).unwrap().unwrap().attempts, 0);
+    let journal = AcceptanceQueue::path(&root);
+    std::fs::rename(&journal, journal.with_extension("backup")).unwrap();
+    std::fs::create_dir(&journal).unwrap();
+    assert_eq!(
+        handle
+            .revise_work(
+                &router_id,
+                &first.work_id,
+                "storage unavailable",
+                "read-error"
+            )
+            .err(),
+        Some("notice.session_storage_failed")
+    );
+}
+
+#[test]
+fn review_attention_orphan_receipt_is_dismissible_and_stale_target_stays_stale()
+{
+    let root = temp_dir("attention-orphan-receipt");
+    let handle = AgentHandle::new(root.to_path_buf());
+    let router_id = handle.create_router_session().unwrap();
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let now = now_ms();
+    let receipt = queue
+        .accept_strict_with_origin(
+            "missing-worker",
+            "original work",
+            None,
+            flowy_agent_core::DispatchOrigin {
+                router_session_id: Some(router_id.clone()),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    queue
+        .take(&receipt.id, "attempt", now, 60_000)
+        .unwrap()
+        .unwrap();
+    queue
+        .bury_needs_verification(&receipt.id, "outcome unknown", now)
+        .unwrap();
+    let item = handle.session_attention_items(&router_id).pop().unwrap();
+    assert!(matches!(
+        handle.lookup_attention_target(
+            &router_id,
+            Some(&item.owner_session_id),
+            None,
+            Some(&receipt.id),
+            Some("old-event"),
+        ),
+        AttentionTargetResolution::AlreadyResolved { .. }
+    ));
+    assert!(
+        handle
+            .dismiss_attention(&router_id, &item.event_key)
+            .unwrap()
+    );
+    assert_eq!(handle.session_attention_items(&router_id), []);
+    assert!(queue.get(&receipt.id).unwrap().unwrap().needs_verification);
+    drop(handle);
+    let reopened = AgentHandle::new(root.to_path_buf());
+    assert_eq!(reopened.session_attention_items(&router_id), []);
+}
+
+#[test]
 fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
     let root = temp_dir("dependency-rebind-effect");
     let handle = AgentHandle::new(root.to_path_buf());

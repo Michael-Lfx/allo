@@ -58,6 +58,7 @@ const ACCEPTED_MAX_ATTEMPTS: u32 = 10;
 const DEFAULT_MAX_CONCURRENT_WORKS: usize = 3;
 
 mod artifacts;
+mod attention;
 mod automation;
 mod boot;
 mod guards;
@@ -77,6 +78,10 @@ mod work;
 mod work_events;
 mod workspace_lock;
 
+pub use self::attention::{
+    AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
+    AttentionTargetResolution, pending_card_summary_title,
+};
 pub use self::guards::{confined_to, has_reserved_device_component};
 use self::guards::{ensure_tool_cwd, tool_registry, tool_target};
 use self::observer::{
@@ -87,8 +92,7 @@ pub use self::router::{
     ChildWorkSummary, DispatchWorkResult, RoutedPendingCard, StopWorkResult,
 };
 use self::work::{
-    latest_session_submission_id, reconcile_partial_work_after_override,
-    submission_committed_in_session,
+    reconcile_partial_work_after_override, submission_committed_in_session,
 };
 pub use self::work_events::sanitize_user_facing_text;
 use self::workspace_lock::{WorkspaceAccessMode, WorkspaceLockTable};
@@ -177,6 +181,10 @@ pub enum CardAction {
         card_id: String,
         selection: CardSelection,
     },
+    DismissAttention {
+        session_id: String,
+        event_key: String,
+    },
 }
 
 /// Result of applying one [`CardAction`] inside the host kernel.
@@ -186,6 +194,7 @@ pub enum CardActionOutcome {
     DeliveryRetried,
     ReceiptRequeued { receipt_id: String },
     CardResolved { card_id: String, resumed: bool },
+    AttentionDismissed { event_key: String, changed: bool },
 }
 
 /// One accepted receipt claimed by `run_accepted_once`.
@@ -913,18 +922,7 @@ impl AgentHandle {
     /// submission, or a turn/delivery error awaiting user attention.
     #[must_use]
     pub fn session_needs_attention(&self, session_id: &str) -> bool {
-        if self.single_session_needs_attention(session_id) {
-            return true;
-        }
-        if self.inner.session_role(session_id) == SessionRole::Router {
-            let engine = lock(&self.inner.engine).clone();
-            if let Some(eng) = engine {
-                return eng.child_session_ids(session_id).iter().any(
-                    |child_id| self.single_session_needs_attention(child_id),
-                );
-            }
-        }
-        false
+        !self.session_attention_items(session_id).is_empty()
     }
 
     /// Returns `true` when `session_id` (or any owned child Worker when
@@ -949,61 +947,6 @@ impl AgentHandle {
             });
         }
         false
-    }
-
-    fn single_session_needs_attention(&self, session_id: &str) -> bool {
-        let live_attention = lock(&self.inner.state.live)
-            .get(session_id)
-            .is_some_and(|session| {
-                if matches!(
-                    session.status,
-                    TurnStatus::Error { .. }
-                        | TurnStatus::DeliveryFailed
-                        | TurnStatus::WaitingForUser
-                ) {
-                    return true;
-                }
-                let latest_turn_start = session
-                    .projection
-                    .lines
-                    .iter()
-                    .rposition(|line| matches!(line, ChatLine::User { .. }))
-                    .map_or(0, |index| index + 1);
-                session.projection.lines[latest_turn_start..].iter().any(
-                    |line| {
-                        matches!(
-                            line,
-                            ChatLine::Verification {
-                                ok: false,
-                                override_used: false,
-                                ..
-                            }
-                        )
-                    },
-                )
-            });
-        if live_attention {
-            return true;
-        }
-        let engine = lock(&self.inner.engine).clone();
-        engine
-            .as_ref()
-            .and_then(|engine| {
-                engine.with_session(session_id, |record| {
-                    if !record.pending_cards.is_empty()
-                        || record.status == TurnState::WaitingForUser
-                    {
-                        return true;
-                    }
-                    latest_session_submission_id(record).is_some_and(|sub_id| {
-                        matches!(
-                            record.submission_outcomes.get(&sub_id),
-                            Some(SubmissionOutcome::Partial { .. })
-                        )
-                    })
-                })
-            })
-            .unwrap_or(false)
     }
 
     /// Returns the live [`TurnStatus`] of `session_id` in O(1) without disk I/O

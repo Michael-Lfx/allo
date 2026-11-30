@@ -1,0 +1,1635 @@
+//! Unified per-event user attention projection, target resolution, and
+//! persistent per-event dismissal (`不再提醒`) for conversations and child Workers.
+//!
+//! All UI surfaces (original chat turn indicator, background queue popover,
+//! sidebar dock badges, and Progress Board) read from this single host model.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use flowy_agent_core::{
+    AcceptanceQueue, AcceptedMessage, ExternalEffectVerifier, FailureClass,
+    PendingCard, ReceiptState, RetrySafetyDecision, SessionRecord, SessionRole,
+    SubmissionOutcome, TurnState, classify_failure, evaluate_retry_safety,
+};
+
+use crate::artifact_store::{ArtifactStore, PublicationState};
+use crate::projection::{ChatLine, TurnStatus};
+
+use super::work::latest_session_submission_id;
+use super::{AgentHandle, AgentUpdate, lock};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttentionKind {
+    PendingCard,
+    NeedsVerification,
+    DeliveryFailed,
+    Failed,
+    Partial,
+    VerificationFailed,
+    LegacyCardlessWaiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttentionSeverity {
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttentionCapabilities {
+    pub can_resolve_card: bool,
+    pub can_inspect_reason: bool,
+    pub can_dismiss: bool,
+    pub can_retry_delivery: bool,
+    pub can_retry_receipt: bool,
+    pub can_revise: bool,
+    pub can_stop: bool,
+    pub retry_blocked_reason: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttentionItem {
+    pub event_key: String,
+    pub kind: AttentionKind,
+    pub severity: AttentionSeverity,
+    pub root_session_id: String,
+    pub owner_session_id: String,
+    pub owner_role: SessionRole,
+    pub title: String,
+    pub card_id: Option<String>,
+    pub receipt_id: Option<String>,
+    pub report_id: Option<String>,
+    pub origin_message_id: Option<String>,
+    pub submission_id: Option<String>,
+    pub task_version: u32,
+    pub reason: String,
+    pub known_results: Vec<String>,
+    pub missing_items: Vec<String>,
+    pub capabilities: AttentionCapabilities,
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttentionTargetResolution {
+    Active(Box<AttentionItem>),
+    AlreadyResolved {
+        detail_key: &'static str,
+        detail: String,
+        owner_session_id: Option<String>,
+        owner_title: Option<String>,
+    },
+    SessionMissing,
+}
+
+fn short_fingerprint(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[derive(Clone)]
+struct LiveAttnSnapshot {
+    status: TurnStatus,
+    lines: Vec<ChatLine>,
+    title: String,
+    updated_at: u64,
+}
+
+fn known_delivered_outputs(
+    rec: &SessionRecord,
+    task_ver: u32,
+    store: Option<&ArtifactStore>,
+) -> Vec<String> {
+    let scope_to_active = !rec.revision_ledger.is_empty() || task_ver > 1;
+    let mut out = Vec::new();
+    for commit in &rec.delivery_commits {
+        if !commit.completed_successfully {
+            continue;
+        }
+        if scope_to_active
+            && task_ver > 0
+            && rec.submission_revisions.get(&commit.submission_id).copied()
+                != Some(task_ver)
+            && !(task_ver == 1 && rec.submission_revisions.is_empty())
+        {
+            continue;
+        }
+        for aid in &commit.artifact_ids {
+            let Some(item) = store.and_then(|s| s.get(aid).ok()).flatten()
+            else {
+                if !out.contains(aid) {
+                    out.push(aid.clone());
+                }
+                continue;
+            };
+            if matches!(
+                item.manifest.publication_state,
+                PublicationState::Deleted | PublicationState::DeletePending
+            ) {
+                continue;
+            }
+            let title = item.manifest.original_basename.trim();
+            let label = if title.is_empty() {
+                Path::new(&item.manifest.source_relative_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| aid.clone(), str::to_owned)
+            } else {
+                title.to_owned()
+            };
+            if !out.contains(&label) {
+                out.push(label);
+            }
+        }
+    }
+    out
+}
+
+fn default_origin_message_id(rec: &SessionRecord) -> Option<String> {
+    latest_session_submission_id(rec)
+        .and_then(|sub| {
+            rec.submission_attributions
+                .get(&sub)
+                .and_then(|a| a.origin_message_id.clone())
+        })
+        .or_else(|| {
+            rec.receipt_attributions
+                .values()
+                .rfind(|a| a.origin_message_id.is_some())
+                .and_then(|a| a.origin_message_id.clone())
+        })
+        .or_else(|| {
+            rec.revision_ledger
+                .iter()
+                .rev()
+                .find_map(|c| c.origin_message_id.clone())
+        })
+}
+
+fn clean_session_title(
+    rec: &SessionRecord,
+    live: Option<&LiveAttnSnapshot>,
+) -> String {
+    let raw = live
+        .map(|l| l.title.trim())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| rec.title.trim());
+    super::sanitize_user_facing_text(raw).trim().to_owned()
+}
+
+fn clip_attention_summary(raw: &str, max_chars: usize) -> String {
+    let cleaned = super::sanitize_user_facing_text(raw.trim());
+    let collapsed = cleaned
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}\u{2026}")
+    } else {
+        head
+    }
+}
+
+fn pending_card_option_hint(card: &PendingCard) -> String {
+    match card {
+        PendingCard::Disambiguation { options, .. } => {
+            let names: Vec<&str> = options
+                .iter()
+                .filter_map(|opt| {
+                    Path::new(opt.label.trim())
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                })
+                .collect();
+            if !names.is_empty() && names.windows(2).all(|w| w[0] == w[1]) {
+                return clip_attention_summary(names[0], 24);
+            }
+            let joined = options
+                .iter()
+                .take(2)
+                .map(|o| o.label.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            clip_attention_summary(&joined, 24)
+        }
+        PendingCard::ToolApproval {
+            tool_name,
+            command_preview,
+            ..
+        } => {
+            let cmd = clip_attention_summary(command_preview, 18);
+            let tool = tool_name.trim();
+            if cmd.is_empty() {
+                tool.to_owned()
+            } else {
+                format!("{tool}: {cmd}")
+            }
+        }
+    }
+}
+
+/// Concise, user-facing summary label identifying a single [`PendingCard`].
+#[must_use]
+pub fn pending_card_summary_title(card: &PendingCard) -> String {
+    let base = match card {
+        PendingCard::Disambiguation {
+            prompt,
+            impact_boundary,
+            ..
+        } => {
+            let p = clip_attention_summary(prompt, 28);
+            if p.is_empty() {
+                clip_attention_summary(impact_boundary, 28)
+            } else {
+                p
+            }
+        }
+        PendingCard::ToolApproval {
+            tool_name,
+            target_summary,
+            risk_reason,
+            ..
+        } => {
+            let t = clip_attention_summary(target_summary, 28);
+            if t.is_empty() {
+                let r = clip_attention_summary(risk_reason, 28);
+                if r.is_empty() {
+                    tool_name.trim().to_owned()
+                } else {
+                    r
+                }
+            } else {
+                t
+            }
+        }
+    };
+    if !base.is_empty() {
+        return base;
+    }
+    pending_card_option_hint(card)
+}
+
+fn session_origin_prompt_summary(rec: &SessionRecord, card_id: &str) -> String {
+    let Some(origin_id) = rec.card_origins.get(card_id) else {
+        return String::new();
+    };
+    let Some(msg) = rec.messages.iter().find(|m| m.id == *origin_id) else {
+        return String::new();
+    };
+    clip_attention_summary(&msg.text(), 24)
+}
+
+fn disambiguated_card_titles(rec: &SessionRecord) -> HashMap<String, String> {
+    let mut base_entries: Vec<(String, String, &PendingCard)> =
+        Vec::with_capacity(rec.pending_cards.len());
+    let mut base_counts: HashMap<String, usize> = HashMap::new();
+    for card in &rec.pending_cards {
+        let cid = card.card_id().to_owned();
+        let base = pending_card_summary_title(card);
+        if !base.is_empty() {
+            *base_counts.entry(base.clone()).or_insert(0) += 1;
+        }
+        base_entries.push((cid, base, card));
+    }
+
+    let mut candidate_entries: Vec<(String, String)> =
+        Vec::with_capacity(base_entries.len());
+    let mut candidate_counts: HashMap<String, usize> = HashMap::new();
+    for (cid, base, card) in &base_entries {
+        let needs_extra =
+            base.is_empty() || base_counts.get(base).copied().unwrap_or(0) > 1;
+        let candidate = if needs_extra {
+            let hint = pending_card_option_hint(card);
+            let fallback = if hint.is_empty() {
+                session_origin_prompt_summary(rec, cid)
+            } else {
+                hint
+            };
+            match (base.is_empty(), fallback.is_empty()) {
+                (true, true) => String::new(),
+                (true, false) => fallback,
+                (false, true) => base.clone(),
+                (false, false) => format!("{base} · {fallback}"),
+            }
+        } else {
+            base.clone()
+        };
+        if !candidate.is_empty() {
+            *candidate_counts.entry(candidate.clone()).or_insert(0) += 1;
+        }
+        candidate_entries.push((cid.clone(), candidate));
+    }
+
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out = HashMap::with_capacity(candidate_entries.len());
+    for (ix, (cid, candidate)) in candidate_entries.into_iter().enumerate() {
+        let label = if candidate.is_empty() {
+            format!("#{}", ix + 1)
+        } else if candidate_counts.get(&candidate).copied().unwrap_or(0) > 1 {
+            let seq = seen.entry(candidate.clone()).or_insert(0);
+            *seq += 1;
+            format!("{candidate} ({seq})")
+        } else {
+            candidate
+        };
+        out.insert(cid, label);
+    }
+    out
+}
+
+fn collect_session_record_attentions(
+    rec: &SessionRecord,
+    root_rec: Option<&SessionRecord>,
+    live: Option<&LiveAttnSnapshot>,
+    receipts: &[&AcceptedMessage],
+    store: Option<&ArtifactStore>,
+    verifier: Option<&ExternalEffectVerifier>,
+) -> Vec<(AttentionItem, bool)> {
+    let mut items = Vec::new();
+    let root_id = rec
+        .root_session_id
+        .clone()
+        .unwrap_or_else(|| rec.id.clone());
+    let is_worker = rec.role == SessionRole::Worker;
+    let live_status = live.map_or_else(
+        || super::observer::live_status(rec.status.clone()),
+        |l| l.status.clone(),
+    );
+    let task_ver = rec.current_task_version();
+    let updated_at =
+        live.map_or(rec.updated_at, |l| l.updated_at.max(rec.updated_at));
+    let title = clean_session_title(rec, live);
+    let known_results = known_delivered_outputs(rec, task_ver, store);
+    let latest_sub = latest_session_submission_id(rec);
+    let latest_outcome = latest_sub
+        .as_deref()
+        .and_then(|sub| rec.submission_outcomes.get(sub));
+    let partial_missing = match latest_outcome {
+        Some(SubmissionOutcome::Partial { missing }) => missing.clone(),
+        _ => Vec::new(),
+    };
+    let origin_default = default_origin_message_id(rec);
+    let has_nv_receipt = receipts.iter().any(|r| {
+        r.dead
+            && r.needs_verification
+            && r.completed_at_ms.is_none()
+            && !r.cancelled
+    });
+
+    let is_dismissed = |key: &str| {
+        rec.dismissed_attentions.contains(key)
+            || root_rec
+                .is_some_and(|root| root.dismissed_attentions.contains(key))
+    };
+
+    // 1. Persisted interactive PendingCards (never dismissible).
+    let use_card_summary = rec.role == SessionRole::Router
+        || rec.pending_cards.len() > 1
+        || title.is_empty();
+    let card_titles = use_card_summary.then(|| disambiguated_card_titles(rec));
+    for card in &rec.pending_cards {
+        let card_id = card.card_id().to_owned();
+        let origin_message_id = rec
+            .card_origins
+            .get(&card_id)
+            .cloned()
+            .or_else(|| {
+                root_rec
+                    .and_then(|root| root.card_origins.get(&card_id).cloned())
+            })
+            .or_else(|| origin_default.clone());
+        let (reason, missing_items) = match card {
+            PendingCard::Disambiguation {
+                prompt,
+                impact_boundary,
+                options,
+                ..
+            } => {
+                let r = if prompt.trim().is_empty() {
+                    impact_boundary.trim().to_owned()
+                } else {
+                    prompt.trim().to_owned()
+                };
+                let opts = options.iter().map(|o| o.label.clone()).collect();
+                (r, opts)
+            }
+            PendingCard::ToolApproval {
+                tool_name,
+                target_summary,
+                risk_reason,
+                ..
+            } => {
+                let r = if risk_reason.trim().is_empty() {
+                    target_summary.trim().to_owned()
+                } else {
+                    risk_reason.trim().to_owned()
+                };
+                (r, vec![format!("{tool_name}: {target_summary}")])
+            }
+        };
+        let card_ts = match card {
+            PendingCard::Disambiguation { created_at_ms, .. }
+            | PendingCard::ToolApproval { created_at_ms, .. } => *created_at_ms,
+        };
+        let card_title = card_titles
+            .as_ref()
+            .and_then(|map| map.get(&card_id).cloned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| title.clone());
+        items.push((
+            AttentionItem {
+                event_key: format!("card:{}:{card_id}", rec.id),
+                kind: AttentionKind::PendingCard,
+                severity: AttentionSeverity::Warning,
+                root_session_id: root_id.clone(),
+                owner_session_id: rec.id.clone(),
+                owner_role: rec.role,
+                title: card_title,
+                card_id: Some(card_id),
+                receipt_id: None,
+                report_id: None,
+                origin_message_id,
+                submission_id: latest_sub.clone(),
+                task_version: task_ver,
+                reason,
+                known_results: known_results.clone(),
+                missing_items,
+                capabilities: AttentionCapabilities {
+                    can_resolve_card: true,
+                    can_inspect_reason: true,
+                    can_dismiss: false,
+                    can_retry_delivery: false,
+                    can_retry_receipt: false,
+                    can_revise: false,
+                    can_stop: is_worker || live_status.is_busy(),
+                    retry_blocked_reason: None,
+                },
+                updated_at: updated_at.max(card_ts),
+            },
+            false,
+        ));
+    }
+
+    // 2. Unsettled Dead / NeedsVerification / Quarantined receipts.
+    let mut covered_subs: BTreeSet<String> = BTreeSet::new();
+    let mut covered_latest_receipt_failure = false;
+    for &r in receipts {
+        if r.completed_at_ms.is_some() || r.cancelled {
+            continue;
+        }
+        let version_matches = task_ver == 0
+            || r.expected_task_version.is_none_or(|v| v == task_ver);
+        if !(r.dead && r.needs_verification)
+            && !((r.dead || r.quarantined) && version_matches)
+        {
+            continue;
+        }
+        let effective_error = r
+            .last_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| match &live_status {
+                TurnStatus::Error { message } => Some(message.clone()),
+                _ => match &rec.status {
+                    TurnState::Error { message } => Some(message.clone()),
+                    _ => None,
+                },
+            });
+        let delivery_target = r
+            .submission_id
+            .as_deref()
+            .filter(|sub| {
+                rec.delivery_commits.iter().any(|c| &c.submission_id == sub)
+            })
+            .map(|sub| (rec.id.clone(), Some(sub.to_owned())));
+        let decision = evaluate_retry_safety(
+            effective_error.as_deref(),
+            delivery_target,
+            &r.pending_effects,
+            verifier,
+        );
+
+        let origin_message_id = r
+            .origin_message_id
+            .clone()
+            .or_else(|| {
+                rec.receipt_attributions
+                    .get(&r.id)
+                    .and_then(|a| a.origin_message_id.clone())
+            })
+            .or_else(|| origin_default.clone());
+        let effect_items: Vec<String> = r
+            .pending_effects
+            .iter()
+            .map(|e| format!("{}: {}", e.tool_name, e.target_summary))
+            .collect();
+
+        let (item_kind, severity, capabilities, reason, event_key, missing) =
+            if r.needs_verification
+                || matches!(
+                    decision,
+                    RetrySafetyDecision::NeedsVerification { .. }
+                )
+            {
+                let reason_text = match decision {
+                    RetrySafetyDecision::NeedsVerification {
+                        reason, ..
+                    } if !reason.trim().is_empty() => reason,
+                    _ => effective_error.unwrap_or_else(|| {
+                        "notice.retry_needs_verification".to_owned()
+                    }),
+                };
+                let mut missing = partial_missing.clone();
+                for ef in effect_items {
+                    if !missing.contains(&ef) {
+                        missing.push(ef);
+                    }
+                }
+                let key = format!(
+                    "nv:{}:{}:v{}:a{}:{}",
+                    r.id,
+                    r.last_attempt_id.as_deref().unwrap_or(""),
+                    task_ver,
+                    r.attempts,
+                    short_fingerprint(&reason_text),
+                );
+                (
+                    AttentionKind::NeedsVerification,
+                    AttentionSeverity::Warning,
+                    AttentionCapabilities {
+                        can_resolve_card: false,
+                        can_inspect_reason: true,
+                        can_dismiss: true,
+                        can_retry_delivery: false,
+                        can_retry_receipt: false,
+                        can_revise: false,
+                        can_stop: false,
+                        retry_blocked_reason: Some(
+                            "notice.retry_needs_verification",
+                        ),
+                    },
+                    reason_text,
+                    key,
+                    missing,
+                )
+            } else if matches!(
+                decision,
+                RetrySafetyDecision::UseDeliveryRetry { .. }
+            ) {
+                let reason_text = effective_error.unwrap_or_else(|| {
+                    "chat.status_delivery_failed".to_owned()
+                });
+                let key = format!(
+                    "delivery:{}:v{}:{}:{}",
+                    rec.id, task_ver, r.id, r.attempts
+                );
+                (
+                    AttentionKind::DeliveryFailed,
+                    AttentionSeverity::Warning,
+                    AttentionCapabilities {
+                        can_resolve_card: false,
+                        can_inspect_reason: true,
+                        can_dismiss: true,
+                        can_retry_delivery: r.dead && !r.quarantined,
+                        can_retry_receipt: false,
+                        can_revise: is_worker && !has_nv_receipt,
+                        can_stop: false,
+                        retry_blocked_reason: None,
+                    },
+                    reason_text,
+                    key,
+                    partial_missing.clone(),
+                )
+            } else if matches!(
+                decision,
+                RetrySafetyDecision::AlreadyAppliedSettled { .. }
+            ) {
+                continue;
+            } else {
+                let deterministic = matches!(
+                    decision,
+                    RetrySafetyDecision::DeterministicBlocked { .. }
+                ) || r.failure_class
+                    == Some(FailureClass::Deterministic)
+                    || r.quarantined;
+                let reason_text = effective_error.unwrap_or_else(|| {
+                    if deterministic {
+                        "notice.retry_deterministic_blocked".to_owned()
+                    } else {
+                        "chat.status_error".to_owned()
+                    }
+                });
+                let key = format!(
+                    "rcpt-fail:{}:{}:v{}:a{}:{}",
+                    r.id,
+                    r.last_attempt_id.as_deref().unwrap_or(""),
+                    task_ver,
+                    r.attempts,
+                    short_fingerprint(&reason_text),
+                );
+                (
+                    AttentionKind::Failed,
+                    AttentionSeverity::Error,
+                    AttentionCapabilities {
+                        can_resolve_card: false,
+                        can_inspect_reason: true,
+                        can_dismiss: true,
+                        can_retry_delivery: false,
+                        can_retry_receipt: r.dead && !deterministic,
+                        can_revise: is_worker
+                            && !has_nv_receipt
+                            && !deterministic,
+                        can_stop: false,
+                        retry_blocked_reason: deterministic
+                            .then_some("notice.retry_deterministic_blocked"),
+                    },
+                    reason_text,
+                    key,
+                    partial_missing.clone(),
+                )
+            };
+
+        if let Some(sub) = r.submission_id.as_ref() {
+            covered_subs.insert(sub.clone());
+        }
+        covered_latest_receipt_failure = true;
+        let dismissed = is_dismissed(&event_key);
+        items.push((
+            AttentionItem {
+                event_key,
+                kind: item_kind,
+                severity,
+                root_session_id: root_id.clone(),
+                owner_session_id: rec.id.clone(),
+                owner_role: rec.role,
+                title: title.clone(),
+                card_id: None,
+                receipt_id: Some(r.id.clone()),
+                report_id: None,
+                origin_message_id,
+                submission_id: r.submission_id.clone(),
+                task_version: task_ver,
+                reason,
+                known_results: known_results.clone(),
+                missing_items: missing,
+                capabilities,
+                updated_at: updated_at.max(r.created_at_ms),
+            },
+            dismissed,
+        ));
+    }
+
+    // 3. Turn-level DeliveryFailed not represented by a dead receipt.
+    if matches!(live_status, TurnStatus::DeliveryFailed)
+        && !items
+            .iter()
+            .any(|(it, _)| it.kind == AttentionKind::DeliveryFailed)
+    {
+        let delivery_submission = latest_sub.as_ref().filter(|id| {
+            rec.delivery_commits.iter().any(|commit| {
+                commit.completed_successfully && commit.submission_id == **id
+            })
+        });
+        let key = format!(
+            "delivery:{}:v{}:{}",
+            rec.id,
+            task_ver,
+            latest_sub.as_deref().unwrap_or("")
+        );
+        let dismissed = is_dismissed(&key);
+        items.push((
+            AttentionItem {
+                event_key: key,
+                kind: AttentionKind::DeliveryFailed,
+                severity: AttentionSeverity::Warning,
+                root_session_id: root_id.clone(),
+                owner_session_id: rec.id.clone(),
+                owner_role: rec.role,
+                title: title.clone(),
+                card_id: None,
+                receipt_id: None,
+                report_id: None,
+                origin_message_id: origin_default.clone(),
+                submission_id: delivery_submission.cloned(),
+                task_version: task_ver,
+                reason: "chat.status_delivery_failed".to_owned(),
+                known_results: known_results.clone(),
+                missing_items: partial_missing.clone(),
+                capabilities: AttentionCapabilities {
+                    can_resolve_card: false,
+                    can_inspect_reason: true,
+                    can_dismiss: true,
+                    can_retry_delivery: delivery_submission.is_some(),
+                    can_retry_receipt: false,
+                    can_revise: is_worker && !has_nv_receipt,
+                    can_stop: false,
+                    retry_blocked_reason: None,
+                },
+                updated_at,
+            },
+            dismissed,
+        ));
+        covered_latest_receipt_failure = true;
+    }
+
+    // 4. Live/persisted Turn error or SubmissionOutcome::Failed without a dead receipt.
+    let turn_settled_ok = matches!(live_status, TurnStatus::Completed)
+        || matches!(latest_outcome, Some(SubmissionOutcome::Completed));
+    let sub_covered = latest_sub
+        .as_deref()
+        .is_some_and(|s| covered_subs.contains(s));
+    if !live_status.is_busy()
+        && rec.status != TurnState::Running
+        && !turn_settled_ok
+        && !sub_covered
+        && !covered_latest_receipt_failure
+    {
+        let error_msg = match &live_status {
+            TurnStatus::Error { message } => Some(message.clone()),
+            _ => match latest_outcome {
+                Some(SubmissionOutcome::Failed { message }) => {
+                    Some(message.clone())
+                }
+                _ => match &rec.status {
+                    TurnState::Error { message } => Some(message.clone()),
+                    _ => None,
+                },
+            },
+        };
+        if let Some(msg) = error_msg {
+            let deterministic =
+                classify_failure(&msg) == FailureClass::Deterministic;
+            let key = format!(
+                "fail:{}:v{}:{}:{}",
+                rec.id,
+                task_ver,
+                latest_sub.as_deref().unwrap_or(""),
+                short_fingerprint(&msg)
+            );
+            let dismissed = is_dismissed(&key);
+            items.push((
+                AttentionItem {
+                    event_key: key,
+                    kind: AttentionKind::Failed,
+                    severity: AttentionSeverity::Error,
+                    root_session_id: root_id.clone(),
+                    owner_session_id: rec.id.clone(),
+                    owner_role: rec.role,
+                    title: title.clone(),
+                    card_id: None,
+                    receipt_id: None,
+                    report_id: None,
+                    origin_message_id: origin_default.clone(),
+                    submission_id: latest_sub.clone(),
+                    task_version: task_ver,
+                    reason: msg,
+                    known_results: known_results.clone(),
+                    missing_items: partial_missing.clone(),
+                    capabilities: AttentionCapabilities {
+                        can_resolve_card: false,
+                        can_inspect_reason: true,
+                        can_dismiss: true,
+                        can_retry_delivery: false,
+                        can_retry_receipt: false,
+                        can_revise: is_worker
+                            && !has_nv_receipt
+                            && !deterministic,
+                        can_stop: false,
+                        retry_blocked_reason: deterministic
+                            .then_some("notice.retry_deterministic_blocked"),
+                    },
+                    updated_at,
+                },
+                dismissed,
+            ));
+            covered_latest_receipt_failure = true;
+        }
+    }
+
+    // 5. Partial completion (`SubmissionOutcome::Partial { missing }`).
+    if !partial_missing.is_empty()
+        && !covered_latest_receipt_failure
+        && rec.pending_cards.is_empty()
+    {
+        let key = format!(
+            "partial:{}:v{}:{}:{}",
+            rec.id,
+            task_ver,
+            latest_sub.as_deref().unwrap_or(""),
+            short_fingerprint(&partial_missing.join("|"))
+        );
+        let dismissed = is_dismissed(&key);
+        items.push((
+            AttentionItem {
+                event_key: key,
+                kind: AttentionKind::Partial,
+                severity: AttentionSeverity::Warning,
+                root_session_id: root_id.clone(),
+                owner_session_id: rec.id.clone(),
+                owner_role: rec.role,
+                title: title.clone(),
+                card_id: None,
+                receipt_id: None,
+                report_id: None,
+                origin_message_id: origin_default.clone(),
+                submission_id: latest_sub.clone(),
+                task_version: task_ver,
+                reason: "chat.status_partial".to_owned(),
+                known_results: known_results.clone(),
+                missing_items: partial_missing.clone(),
+                capabilities: AttentionCapabilities {
+                    can_resolve_card: false,
+                    can_inspect_reason: true,
+                    can_dismiss: true,
+                    can_retry_delivery: false,
+                    can_retry_receipt: false,
+                    can_revise: is_worker && !has_nv_receipt,
+                    can_stop: false,
+                    retry_blocked_reason: None,
+                },
+                updated_at,
+            },
+            dismissed,
+        ));
+    }
+
+    // 6. Unsettled failed verification gate in latest turn.
+    if let Some(live_snap) = live {
+        let latest_turn_start = live_snap
+            .lines
+            .iter()
+            .rposition(|line| matches!(line, ChatLine::User { .. }))
+            .map_or(0, |index| index + 1);
+        for line in &live_snap.lines[latest_turn_start..] {
+            if let ChatLine::Verification {
+                report_id,
+                artifact_path,
+                artifact_hash,
+                ok: false,
+                issues,
+                override_used: false,
+                ..
+            } = line
+                && !covered_latest_receipt_failure
+                && rec.pending_cards.is_empty()
+            {
+                let key = format!(
+                    "verify:{}:v{}:{report_id}:{artifact_hash}",
+                    rec.id, task_ver
+                );
+                let dismissed = is_dismissed(&key);
+                let base_name = Path::new(artifact_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map_or_else(|| artifact_path.clone(), str::to_owned);
+                let issue_labels = issues
+                    .iter()
+                    .map(|issue| {
+                        if issue.field.trim().is_empty() {
+                            crate::verify::ui_key(&issue.code).to_owned()
+                        } else {
+                            format!("{}: {}", issue.code, issue.field)
+                        }
+                    })
+                    .collect();
+                items.push((
+                    AttentionItem {
+                        event_key: key,
+                        kind: AttentionKind::VerificationFailed,
+                        severity: AttentionSeverity::Error,
+                        root_session_id: root_id.clone(),
+                        owner_session_id: rec.id.clone(),
+                        owner_role: rec.role,
+                        title: title.clone(),
+                        card_id: None,
+                        receipt_id: None,
+                        report_id: Some(report_id.clone()),
+                        origin_message_id: origin_default.clone(),
+                        submission_id: latest_sub.clone(),
+                        task_version: task_ver,
+                        reason: format!("verify.card.failed: {base_name}"),
+                        known_results: known_results.clone(),
+                        missing_items: issue_labels,
+                        capabilities: AttentionCapabilities {
+                            can_resolve_card: false,
+                            can_inspect_reason: true,
+                            can_dismiss: true,
+                            can_retry_delivery: false,
+                            can_retry_receipt: false,
+                            can_revise: is_worker && !has_nv_receipt,
+                            can_stop: false,
+                            retry_blocked_reason: None,
+                        },
+                        updated_at,
+                    },
+                    dismissed,
+                ));
+            }
+        }
+    }
+
+    // 7. Legacy record waiting without any persisted PendingCard.
+    if rec.pending_cards.is_empty()
+        && !has_nv_receipt
+        && (matches!(live_status, TurnStatus::WaitingForUser)
+            || rec.status == TurnState::WaitingForUser)
+    {
+        let key = format!(
+            "legacy-wait:{}:v{}:{}",
+            rec.id,
+            task_ver,
+            latest_sub.as_deref().unwrap_or("legacy")
+        );
+        let dismissed = is_dismissed(&key);
+        items.push((
+            AttentionItem {
+                event_key: key,
+                kind: AttentionKind::LegacyCardlessWaiting,
+                severity: AttentionSeverity::Warning,
+                root_session_id: root_id,
+                owner_session_id: rec.id.clone(),
+                owner_role: rec.role,
+                title,
+                card_id: None,
+                receipt_id: None,
+                report_id: None,
+                origin_message_id: origin_default,
+                submission_id: latest_sub,
+                task_version: task_ver,
+                reason: "notice.legacy_waiting_no_card".to_owned(),
+                known_results,
+                missing_items: partial_missing,
+                capabilities: AttentionCapabilities {
+                    can_resolve_card: false,
+                    can_inspect_reason: true,
+                    can_dismiss: true,
+                    can_retry_delivery: false,
+                    can_retry_receipt: false,
+                    can_revise: false,
+                    can_stop: false,
+                    retry_blocked_reason: None,
+                },
+                updated_at,
+            },
+            dismissed,
+        ));
+    }
+
+    items
+}
+
+fn collect_orphan_receipt_attentions(
+    root_rec: &SessionRecord,
+    known_ids: &BTreeSet<&str>,
+    all_receipts: &[AcceptedMessage],
+    verifier: Option<&ExternalEffectVerifier>,
+) -> Vec<(AttentionItem, bool)> {
+    let mut out = Vec::new();
+    for r in all_receipts {
+        if r.completed_at_ms.is_some()
+            || r.cancelled
+            || !(r.dead || r.quarantined)
+        {
+            continue;
+        }
+        let target_sid =
+            r.target_session_id.as_deref().or(r.session_hint.as_deref());
+        if target_sid.is_some_and(|sid| known_ids.contains(sid)) {
+            continue;
+        }
+        let belongs = r.router_session_id.as_deref()
+            == Some(root_rec.id.as_str())
+            || r.session_hint.as_deref() == Some(root_rec.id.as_str())
+            || r.target_session_id.as_deref() == Some(root_rec.id.as_str());
+        if !belongs {
+            continue;
+        }
+        let decision = evaluate_retry_safety(
+            r.last_error.as_deref(),
+            None,
+            &r.pending_effects,
+            verifier,
+        );
+        let is_nv = r.needs_verification
+            || matches!(
+                decision,
+                RetrySafetyDecision::NeedsVerification { .. }
+            );
+        let is_deterministic = matches!(
+            decision,
+            RetrySafetyDecision::DeterministicBlocked { .. }
+        ) || r.failure_class
+            == Some(FailureClass::Deterministic)
+            || r.quarantined;
+        let reason = r
+            .last_error
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if is_nv {
+                    "notice.retry_needs_verification".to_owned()
+                } else if is_deterministic {
+                    "notice.retry_deterministic_blocked".to_owned()
+                } else {
+                    "chat.status_error".to_owned()
+                }
+            });
+        let prefix = if is_nv { "nv" } else { "rcpt-fail" };
+        let event_key = format!(
+            "{prefix}:{}:{}:a{}:{}",
+            r.id,
+            r.last_attempt_id.as_deref().unwrap_or(""),
+            r.attempts,
+            short_fingerprint(&reason),
+        );
+        let dismissed = root_rec.dismissed_attentions.contains(&event_key);
+        let title = super::sanitize_user_facing_text(r.text.trim())
+            .trim()
+            .to_owned();
+        let owner_sid = target_sid.unwrap_or(root_rec.id.as_str()).to_owned();
+        out.push((
+            AttentionItem {
+                event_key,
+                kind: if is_nv {
+                    AttentionKind::NeedsVerification
+                } else {
+                    AttentionKind::Failed
+                },
+                severity: if is_nv {
+                    AttentionSeverity::Warning
+                } else {
+                    AttentionSeverity::Error
+                },
+                root_session_id: root_rec.id.clone(),
+                owner_session_id: owner_sid,
+                owner_role: root_rec.role,
+                title,
+                card_id: None,
+                receipt_id: Some(r.id.clone()),
+                report_id: None,
+                origin_message_id: r.origin_message_id.clone(),
+                submission_id: r.submission_id.clone(),
+                task_version: r.expected_task_version.unwrap_or(0),
+                reason,
+                known_results: Vec::new(),
+                missing_items: r
+                    .pending_effects
+                    .iter()
+                    .map(|e| format!("{}: {}", e.tool_name, e.target_summary))
+                    .collect(),
+                capabilities: AttentionCapabilities {
+                    can_resolve_card: false,
+                    can_inspect_reason: true,
+                    can_dismiss: true,
+                    can_retry_delivery: false,
+                    can_retry_receipt: r.dead && !is_nv && !is_deterministic,
+                    can_revise: false,
+                    can_stop: false,
+                    retry_blocked_reason: if is_nv {
+                        Some("notice.retry_needs_verification")
+                    } else if is_deterministic {
+                        Some("notice.retry_deterministic_blocked")
+                    } else {
+                        None
+                    },
+                },
+                updated_at: r.created_at_ms,
+            },
+            dismissed,
+        ));
+    }
+    out
+}
+
+fn sort_attention_items(items: &mut [AttentionItem]) {
+    items.sort_by_key(|item| {
+        let rank = match item.kind {
+            AttentionKind::PendingCard => 0_u8,
+            AttentionKind::NeedsVerification => 1,
+            AttentionKind::DeliveryFailed => 2,
+            AttentionKind::Failed => 3,
+            AttentionKind::VerificationFailed => 4,
+            AttentionKind::Partial => 5,
+            AttentionKind::LegacyCardlessWaiting => 6,
+        };
+        (rank, std::cmp::Reverse(item.updated_at))
+    });
+}
+
+impl AgentHandle {
+    fn collect_all_attentions_internal(
+        &self,
+        include_dismissed: bool,
+    ) -> HashMap<String, Vec<(AttentionItem, bool)>> {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return HashMap::new();
+        };
+        let records = engine.sessions();
+        let live_map: HashMap<String, LiveAttnSnapshot> = {
+            let live = lock(&self.inner.state.live);
+            live.iter()
+                .map(|(id, sess)| {
+                    (
+                        id.clone(),
+                        LiveAttnSnapshot {
+                            status: sess.status.clone(),
+                            lines: sess.projection.lines.clone(),
+                            title: sess.title.clone(),
+                            updated_at: sess.updated_at,
+                        },
+                    )
+                })
+                .collect()
+        };
+        let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
+            .all()
+            .unwrap_or_default();
+        let store = self.inner.state.artifact_store.get();
+        let verifier = lock(&self.inner.state.external_effect_verifier).clone();
+
+        let record_by_id: HashMap<&str, &SessionRecord> =
+            records.iter().map(|r| (r.id.as_str(), r)).collect();
+        let known_ids: BTreeSet<&str> =
+            records.iter().map(|r| r.id.as_str()).collect();
+        let mut receipts_by_owner: HashMap<&str, Vec<&AcceptedMessage>> =
+            HashMap::new();
+        for r in &all_receipts {
+            if let Some(sid) =
+                r.target_session_id.as_deref().or(r.session_hint.as_deref())
+            {
+                receipts_by_owner.entry(sid).or_default().push(r);
+            }
+        }
+
+        let mut per_root: HashMap<String, Vec<(AttentionItem, bool)>> =
+            HashMap::new();
+        for rec in &records {
+            let root_rec = rec
+                .root_session_id
+                .as_deref()
+                .and_then(|rid| record_by_id.get(rid).copied());
+            let owner_receipts = receipts_by_owner
+                .get(rec.id.as_str())
+                .map_or(&[][..], Vec::as_slice);
+            let live = live_map.get(&rec.id);
+            let mut collected = collect_session_record_attentions(
+                rec,
+                root_rec,
+                live,
+                owner_receipts,
+                store,
+                verifier.as_ref(),
+            );
+            if rec.role != SessionRole::Worker {
+                collected.extend(collect_orphan_receipt_attentions(
+                    rec,
+                    &known_ids,
+                    &all_receipts,
+                    verifier.as_ref(),
+                ));
+            }
+            if !include_dismissed {
+                collected.retain(|(_, dismissed)| !*dismissed);
+            }
+            if collected.is_empty() {
+                continue;
+            }
+            let root_key = rec
+                .root_session_id
+                .clone()
+                .unwrap_or_else(|| rec.id.clone());
+            per_root.entry(root_key).or_default().extend(collected);
+        }
+        for list in per_root.values_mut() {
+            list.sort_by_key(|(item, dismissed)| {
+                let rank = match item.kind {
+                    AttentionKind::PendingCard => 0_u8,
+                    AttentionKind::NeedsVerification => 1,
+                    AttentionKind::DeliveryFailed => 2,
+                    AttentionKind::Failed => 3,
+                    AttentionKind::VerificationFailed => 4,
+                    AttentionKind::Partial => 5,
+                    AttentionKind::LegacyCardlessWaiting => 6,
+                };
+                (*dismissed, rank, std::cmp::Reverse(item.updated_at))
+            });
+        }
+        per_root
+    }
+
+    /// Unified active (undismissed) attention items keyed by top-level root session ID.
+    #[must_use]
+    pub fn session_attention_map(&self) -> HashMap<String, Vec<AttentionItem>> {
+        self.collect_all_attentions_internal(false)
+            .into_iter()
+            .map(|(root_id, list)| {
+                let items: Vec<AttentionItem> =
+                    list.into_iter().map(|(item, _)| item).collect();
+                (root_id, items)
+            })
+            .collect()
+    }
+
+    /// Receipt IDs whose current unsettled alert was explicitly dismissed via
+    /// `不再提醒` (`dismiss_attention`) and has no active un-dismissed alert.
+    #[must_use]
+    pub fn dismissed_receipt_ids(&self) -> HashSet<String> {
+        let all = self.collect_all_attentions_internal(true);
+        let mut active_receipts = HashSet::new();
+        let mut dismissed_receipts = HashSet::new();
+        for list in all.values() {
+            for (item, dismissed) in list {
+                if let Some(rid) = item.receipt_id.as_deref() {
+                    if *dismissed {
+                        dismissed_receipts.insert(rid.to_owned());
+                    } else {
+                        active_receipts.insert(rid.to_owned());
+                    }
+                }
+            }
+        }
+        dismissed_receipts
+            .into_iter()
+            .filter(|rid| !active_receipts.contains(rid))
+            .collect()
+    }
+
+    /// Active (undismissed) attention items for `session_id` (plus owned
+    /// Workers when `session_id` is a `Router`, or the single Worker's own
+    /// attention items when called with a Worker ID).
+    #[must_use]
+    pub fn session_attention_items(
+        &self,
+        session_id: &str,
+    ) -> Vec<AttentionItem> {
+        let mut items: Vec<AttentionItem> = self
+            .session_all_attention_items(session_id)
+            .into_iter()
+            .filter_map(|(item, dismissed)| (!dismissed).then_some(item))
+            .collect();
+        sort_attention_items(&mut items);
+        items
+    }
+
+    /// All attention items (both active and already dismissed, marked with `bool`)
+    /// so inspect/reason views still render history and status honestly.
+    #[must_use]
+    pub fn session_all_attention_items(
+        &self,
+        session_id: &str,
+    ) -> Vec<(AttentionItem, bool)> {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return Vec::new();
+        };
+        let Some(target_rec) = engine.session(session_id) else {
+            return Vec::new();
+        };
+        let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
+            .all()
+            .unwrap_or_default();
+        let store = self.inner.state.artifact_store.get();
+        let verifier = lock(&self.inner.state.external_effect_verifier).clone();
+
+        let mut scope_records = vec![target_rec.clone()];
+        let root_rec = if target_rec.role == SessionRole::Worker {
+            target_rec
+                .root_session_id
+                .as_deref()
+                .and_then(|rid| engine.session(rid))
+        } else {
+            if target_rec.role == SessionRole::Router {
+                scope_records.extend(engine.child_sessions(&target_rec.id));
+            }
+            None
+        };
+        let known_ids: BTreeSet<&str> =
+            scope_records.iter().map(|r| r.id.as_str()).collect();
+        let live_map: HashMap<String, LiveAttnSnapshot> = {
+            let live = lock(&self.inner.state.live);
+            scope_records
+                .iter()
+                .filter_map(|rec| {
+                    live.get(&rec.id).map(|sess| {
+                        (
+                            rec.id.clone(),
+                            LiveAttnSnapshot {
+                                status: sess.status.clone(),
+                                lines: sess.projection.lines.clone(),
+                                title: sess.title.clone(),
+                                updated_at: sess.updated_at,
+                            },
+                        )
+                    })
+                })
+                .collect()
+        };
+
+        let mut out = Vec::new();
+        for rec in &scope_records {
+            let owner_receipts: Vec<&AcceptedMessage> = all_receipts
+                .iter()
+                .filter(|r| {
+                    r.target_session_id.as_deref().or(r.session_hint.as_deref())
+                        == Some(rec.id.as_str())
+                })
+                .collect();
+            let root_ref = if rec.role == SessionRole::Worker {
+                root_rec.as_ref().or(Some(&target_rec))
+            } else {
+                None
+            };
+            out.extend(collect_session_record_attentions(
+                rec,
+                root_ref,
+                live_map.get(&rec.id),
+                &owner_receipts,
+                store,
+                verifier.as_ref(),
+            ));
+        }
+        if target_rec.role != SessionRole::Worker {
+            out.extend(collect_orphan_receipt_attentions(
+                &target_rec,
+                &known_ids,
+                &all_receipts,
+                verifier.as_ref(),
+            ));
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn session_attention_severity(
+        &self,
+        session_id: &str,
+    ) -> Option<AttentionSeverity> {
+        let items = self.session_attention_items(session_id);
+        if items.iter().any(|i| i.severity == AttentionSeverity::Error) {
+            Some(AttentionSeverity::Error)
+        } else if !items.is_empty() {
+            Some(AttentionSeverity::Warning)
+        } else {
+            None
+        }
+    }
+
+    /// Persist per-event `不再提醒` (`dismiss_attention`) without triggering
+    /// execution, changing task state, or hiding sibling items / active approvals.
+    pub fn dismiss_attention(
+        &self,
+        session_id: &str,
+        event_key: &str,
+    ) -> Result<bool, &'static str> {
+        let key = event_key.trim();
+        if key.is_empty() {
+            return Err("INVALID_ARGS");
+        }
+        if key.starts_with("card:") {
+            return Err("notice.card_pending");
+        }
+        let engine = lock(&self.inner.engine)
+            .clone()
+            .ok_or("notice.agent_failed")?;
+        if engine.session(session_id).is_none() {
+            return Err("WORK_NOT_FOUND");
+        }
+        let item = self
+            .session_all_attention_items(session_id)
+            .into_iter()
+            .find_map(|(item, _)| (item.event_key == key).then_some(item))
+            .ok_or("notice.target_card_unavailable")?;
+        if !item.capabilities.can_dismiss {
+            return Err("notice.card_pending");
+        }
+        let target_sid = if engine.session(&item.owner_session_id).is_some() {
+            item.owner_session_id
+        } else {
+            item.root_session_id
+        };
+        let changed =
+            engine.dismiss_attention(&target_sid, key).map_err(|_| {
+                self.inner.state.report_storage_error();
+                "notice.session_storage_failed"
+            })?;
+        if changed {
+            let root_id = self.root_session_id(&target_sid);
+            self.inner
+                .state
+                .push_update(AgentUpdate::Session { id: root_id });
+            self.inner.state.push_update(AgentUpdate::Sessions);
+        }
+        Ok(changed)
+    }
+
+    /// Resolve a specific attention navigation request by card, receipt, worker,
+    /// or event key without falling back to unrelated pending cards when stale.
+    #[must_use]
+    pub fn lookup_attention_target(
+        &self,
+        root_session_id: &str,
+        owner_session_id: Option<&str>,
+        card_id: Option<&str>,
+        receipt_id: Option<&str>,
+        event_key: Option<&str>,
+    ) -> AttentionTargetResolution {
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return AttentionTargetResolution::SessionMissing;
+        };
+        let Some(root_rec) = engine.session(root_session_id) else {
+            return AttentionTargetResolution::SessionMissing;
+        };
+        if root_rec.archived {
+            return AttentionTargetResolution::AlreadyResolved {
+                detail_key: "notice.target_archived",
+                detail: clean_session_title(&root_rec, None),
+                owner_session_id: owner_session_id.map(str::to_owned),
+                owner_title: None,
+            };
+        }
+
+        let all_items = self.session_all_attention_items(root_session_id);
+        let active_items: Vec<&AttentionItem> = all_items
+            .iter()
+            .filter_map(|(item, dismissed)| (!*dismissed).then_some(item))
+            .collect();
+
+        if let Some(cid) = card_id {
+            if let Some(found) = active_items.iter().find(|item| {
+                item.card_id.as_deref() == Some(cid)
+                    && owner_session_id
+                        .is_none_or(|id| item.owner_session_id == id)
+                    && event_key.is_none_or(|key| item.event_key == key)
+            }) {
+                return AttentionTargetResolution::Active(Box::new(
+                    (*found).clone(),
+                ));
+            }
+            let owner_title = owner_session_id
+                .and_then(|oid| engine.session(oid))
+                .map(|r| clean_session_title(&r, None));
+            return AttentionTargetResolution::AlreadyResolved {
+                detail_key: "notice.target_card_unavailable",
+                detail: owner_title.clone().unwrap_or_default(),
+                owner_session_id: owner_session_id.map(str::to_owned),
+                owner_title,
+            };
+        }
+
+        if let Some(ek) = event_key {
+            if let Some(found) = active_items.iter().find(|item| {
+                item.event_key == ek
+                    && owner_session_id
+                        .is_none_or(|id| item.owner_session_id == id)
+                    && receipt_id
+                        .is_none_or(|id| item.receipt_id.as_deref() == Some(id))
+            }) {
+                return AttentionTargetResolution::Active(Box::new(
+                    (*found).clone(),
+                ));
+            }
+            let owner_title = owner_session_id
+                .and_then(|id| engine.session(id))
+                .map(|rec| clean_session_title(&rec, None));
+            return AttentionTargetResolution::AlreadyResolved {
+                detail_key: "notice.target_card_unavailable",
+                detail: owner_title.clone().unwrap_or_default(),
+                owner_session_id: owner_session_id.map(str::to_owned),
+                owner_title,
+            };
+        }
+
+        if let Some(rid) = receipt_id {
+            if let Some(found) = active_items
+                .iter()
+                .find(|item| item.receipt_id.as_deref() == Some(rid))
+            {
+                return AttentionTargetResolution::Active(Box::new(
+                    (*found).clone(),
+                ));
+            }
+            let rstate = self.receipt_state(rid);
+            let owner_title = owner_session_id
+                .and_then(|oid| engine.session(oid))
+                .map(|r| clean_session_title(&r, None));
+            let detail_key = match rstate {
+                Some(ReceiptState::Completed) => "chat.status_completed",
+                Some(ReceiptState::Cancelled) => "chat.status_stopped",
+                _ => "notice.target_card_unavailable",
+            };
+            return AttentionTargetResolution::AlreadyResolved {
+                detail_key,
+                detail: owner_title.clone().unwrap_or_default(),
+                owner_session_id: owner_session_id.map(str::to_owned),
+                owner_title,
+            };
+        }
+
+        if let Some(oid) = owner_session_id {
+            if let Some(found) = active_items
+                .iter()
+                .find(|item| item.owner_session_id == oid)
+            {
+                return AttentionTargetResolution::Active(Box::new(
+                    (*found).clone(),
+                ));
+            }
+            if let Some((hist_item, true)) = all_items
+                .iter()
+                .find(|(item, _)| item.owner_session_id == oid)
+            {
+                return AttentionTargetResolution::Active(Box::new(
+                    hist_item.clone(),
+                ));
+            }
+            let owner_title =
+                engine.session(oid).map(|r| clean_session_title(&r, None));
+            return AttentionTargetResolution::AlreadyResolved {
+                detail_key: "notice.target_card_unavailable",
+                detail: owner_title.clone().unwrap_or_default(),
+                owner_session_id: Some(oid.to_owned()),
+                owner_title,
+            };
+        }
+
+        if let Some(first) = active_items.first() {
+            return AttentionTargetResolution::Active(Box::new(
+                (*first).clone(),
+            ));
+        }
+        AttentionTargetResolution::AlreadyResolved {
+            detail_key: "notice.target_card_unavailable",
+            detail: String::new(),
+            owner_session_id: None,
+            owner_title: None,
+        }
+    }
+
+    /// Map each active (undismissed) [`AttentionItem`] for `session_id` to
+    /// its visible `ChatLine::User` turn index (`0`-based) so original question
+    /// bubbles can link directly to their cards, cardless verifications, or errors.
+    #[must_use]
+    pub fn session_turn_attentions(
+        &self,
+        session_id: &str,
+        items: &[AttentionItem],
+    ) -> Vec<(usize, AttentionItem)> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let Some(engine) = lock(&self.inner.engine).clone() else {
+            return Vec::new();
+        };
+        let Some(rec) = engine.session(session_id) else {
+            return Vec::new();
+        };
+        let mut user_turn_count = 0_usize;
+        let mut origin_to_turn: HashMap<String, usize> = HashMap::new();
+        for msg in rec
+            .messages
+            .iter()
+            .filter(|m| super::work_events::is_visible_user_prompt(m))
+        {
+            origin_to_turn
+                .entry(msg.id.clone())
+                .or_insert(user_turn_count);
+            if let Some(origin) = rec
+                .submission_attributions
+                .get(&msg.id)
+                .and_then(|a| a.origin_message_id.as_ref())
+            {
+                origin_to_turn
+                    .entry(origin.clone())
+                    .or_insert(user_turn_count);
+            }
+            user_turn_count += 1;
+        }
+        if user_turn_count == 0 {
+            return Vec::new();
+        }
+        let fallback_turn = user_turn_count - 1;
+        items
+            .iter()
+            .map(|item| {
+                let turn_idx = item
+                    .origin_message_id
+                    .as_deref()
+                    .and_then(|o| origin_to_turn.get(o).copied())
+                    .unwrap_or(fallback_turn);
+                (turn_idx, item.clone())
+            })
+            .collect()
+    }
+}

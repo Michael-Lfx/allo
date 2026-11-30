@@ -693,6 +693,10 @@ pub struct SessionRecord {
     /// Durable single-predecessor dependency binding for cross-work cascades.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<WorkDependencySpec>,
+    /// Per-event dismissed attention keys (`不再提醒`), keeping history,
+    /// deliverables, and real task state intact while clearing old alerts.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dismissed_attentions: BTreeSet<String>,
 }
 
 /// How a dependent Worker binds to a predecessor Worker's task version.

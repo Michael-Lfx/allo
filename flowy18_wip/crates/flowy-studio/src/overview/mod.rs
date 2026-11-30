@@ -1111,7 +1111,7 @@ impl StudioPanel {
                 .on_click(cx.listener(move |panel, _, _, cx| {
                     cx.stop_propagation();
                     panel.close_board_drawer(cx);
-                    panel.open_session(&sid_chat, cx);
+                    panel.open_session_focusing_attention(&sid_chat, cx);
                 }))
                 .child(theme::icons::arrow_up_right().size(px(13.))),
             )
@@ -1394,7 +1394,33 @@ impl StudioPanel {
                         }),
                 ),
         )
-        .child(
+        .child({
+            let board_attns = self
+                .board_snapshot
+                .session_attentions
+                .get(&group.session_id)
+                .map_or(&[][..], Vec::as_slice);
+            let blocker_badge_is_err = !board_attns.is_empty()
+                && board_attns.iter().all(|i| {
+                    i.severity == flowy_agent::AttentionSeverity::Error
+                });
+            let blocker_badge_key = if let Some(first) = board_attns.first() {
+                match first.kind {
+                    flowy_agent::AttentionKind::NeedsVerification => {
+                        "chat.status_needs_verification"
+                    }
+                    flowy_agent::AttentionKind::LegacyCardlessWaiting => {
+                        "notice.legacy_waiting_no_card"
+                    }
+                    flowy_agent::AttentionKind::Failed
+                    | flowy_agent::AttentionKind::VerificationFailed => {
+                        "chat.status_error"
+                    }
+                    _ => "board.badge_approval",
+                }
+            } else {
+                "board.badge_approval"
+            };
             div()
                 .w_full()
                 .flex()
@@ -1411,9 +1437,17 @@ impl StudioPanel {
                 })
                 .when(group.has_blocker, |row| {
                     row.child(status_pill(
-                        self.theme.status_attention_bg(),
-                        self.theme.status_attention(),
-                        self.t("board.badge_approval"),
+                        if blocker_badge_is_err {
+                            self.theme.danger_bg()
+                        } else {
+                            self.theme.status_attention_bg()
+                        },
+                        if blocker_badge_is_err {
+                            self.theme.danger()
+                        } else {
+                            self.theme.status_attention()
+                        },
+                        self.t(blocker_badge_key),
                         None,
                     ))
                 })
@@ -1446,7 +1480,107 @@ impl StudioPanel {
                         ),
                         None,
                     ))
-                }),
+                })
+        })
+        .when(
+            !self
+                .board_snapshot
+                .session_attentions
+                .get(&group.session_id)
+                .is_none_or(Vec::is_empty),
+            |c| {
+                let board_attns = self
+                    .board_snapshot
+                    .session_attentions
+                    .get(&group.session_id)
+                    .map_or(&[][..], Vec::as_slice);
+                let mut chips = div().w_full().flex().flex_wrap().gap(px(4.));
+                for (attn_ix, item) in board_attns.iter().take(3).enumerate() {
+                    let is_err =
+                        item.severity == flowy_agent::AttentionSeverity::Error;
+                    let dot_fg = if is_err {
+                        self.theme.danger()
+                    } else {
+                        self.theme.status_attention()
+                    };
+                    let state_key = match item.kind {
+                        flowy_agent::AttentionKind::NeedsVerification => {
+                            "chat.status_needs_verification"
+                        }
+                        flowy_agent::AttentionKind::LegacyCardlessWaiting => {
+                            "notice.legacy_waiting_no_card"
+                        }
+                        flowy_agent::AttentionKind::Failed
+                        | flowy_agent::AttentionKind::VerificationFailed => {
+                            "chat.status_error"
+                        }
+                        _ => "board.badge_approval",
+                    };
+                    let label = if item.title.trim().is_empty() {
+                        self.t(state_key)
+                    } else {
+                        crate::ports::redact_trace_text(item.title.trim())
+                    };
+                    let nav_target =
+                        crate::work_actions::AttentionNavTarget::from_item(
+                            item,
+                        );
+                    let a11y = self.tf(
+                        "a11y.attention_target_titled",
+                        &[("title", label.as_str())],
+                    );
+                    chips = chips.child(
+                        theme::interactive(
+                            ("board-attn-chip", index * 16 + attn_ix as u64),
+                            a11y,
+                            &self.theme,
+                        )
+                        .debug_selector(|| {
+                            "board-attention-target-chip".to_owned()
+                        })
+                        .max_w(px(220.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(dot_fg.opacity(0.45))
+                        .bg(self.theme.soft())
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .size(px(5.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(dot_fg),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_xs()
+                                .text_color(self.theme.ink())
+                                .child(label),
+                        )
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
+                                cx.stop_propagation();
+                                panel.close_board_drawer(cx);
+                                panel.open_attention_target(
+                                    nav_target.clone(),
+                                    cx,
+                                );
+                            },
+                        )),
+                    );
+                }
+                c.child(chips)
+            },
         )
         .when(!shown_files.is_empty(), |c| c.child(file_chips))
         .when_some(summary_line, |c, snippet| {
