@@ -55,9 +55,8 @@ pub fn path(root: &Path) -> PathBuf {
 
 #[must_use]
 pub fn root_available(root: &Path) -> bool {
-    !crate::ports::is_unsafe_local_path(root)
-        && root.is_dir()
-        && fs::read_dir(root).is_ok()
+    crate::ports::resolve_safe_local_dir(root)
+        .is_some_and(|safe| fs::read_dir(&safe).is_ok())
 }
 
 /// Strip Windows verbatim extended prefixes (`\\?\` / `\\?\UNC\`) returned by
@@ -82,34 +81,48 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Validate and normalize a user-selected directory for session binding.
+/// Validate and normalize a user-selected directory for session binding,
+/// rejecting unsafe paths, UNC shares, device namespaces, and leaf symlinks /
+/// NTFS junctions via `ports::resolve_safe_local_dir`.
 #[must_use]
 pub fn normalize_bound_folder(folder: &Path) -> Option<PathBuf> {
-    if crate::ports::is_unsafe_local_path(folder) {
-        return None;
+    let safe = crate::ports::resolve_safe_local_dir(folder)?;
+    let clean = strip_verbatim_prefix(&safe);
+    fs::read_dir(&clean).ok()?;
+    Some(clean)
+}
+
+/// Pure in-memory lexical key for path comparison inside UI render paths
+/// without touching the filesystem.
+#[must_use]
+pub fn lexical_path_key(path: &Path) -> String {
+    let clean = strip_verbatim_prefix(path);
+    #[cfg(windows)]
+    {
+        clean
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
     }
-    let canonical = fs::canonicalize(folder).ok()?;
-    let clean = strip_verbatim_prefix(&canonical);
-    root_available(&clean).then_some(clean)
+    #[cfg(not(windows))]
+    {
+        clean.to_string_lossy().trim_end_matches('/').to_owned()
+    }
+}
+
+/// Pure in-memory path equality for UI render loops (zero filesystem I/O).
+#[must_use]
+pub fn paths_equal_lexical(left: &Path, right: &Path) -> bool {
+    lexical_path_key(left) == lexical_path_key(right)
 }
 
 #[must_use]
 pub fn paths_equal(left: &Path, right: &Path) -> bool {
     let normalize = |p: &Path| {
-        let resolved = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let clean = strip_verbatim_prefix(&resolved);
-        #[cfg(windows)]
-        {
-            clean
-                .to_string_lossy()
-                .replace('/', "\\")
-                .trim_end_matches('\\')
-                .to_lowercase()
-        }
-        #[cfg(not(windows))]
-        {
-            clean.to_string_lossy().trim_end_matches('/').to_owned()
-        }
+        let resolved = crate::ports::resolve_safe_local_dir(p)
+            .unwrap_or_else(|| p.to_path_buf());
+        lexical_path_key(&resolved)
     };
     normalize(left) == normalize(right)
 }
@@ -272,10 +285,32 @@ pub fn remove_recent(
     folder: &Path,
 ) -> Result<(), WorkspaceError> {
     let mut next = workspaces.clone();
-    next.retain(|item| !paths_equal(&item.root, folder));
+    next.retain(|item| !paths_equal_lexical(&item.root, folder));
     save(app_root, &next).map_err(|_| WorkspaceError::Storage)?;
     *workspaces = next;
     Ok(())
+}
+
+/// Toggle the pinned state of `folder` inside the MRU list and persist
+/// atomically without touching any files inside `folder`.
+pub fn toggle_pinned(
+    app_root: &Path,
+    workspaces: &mut Vec<RecentWorkspace>,
+    folder: &Path,
+) -> Result<bool, WorkspaceError> {
+    let mut next = workspaces.clone();
+    let Some(item) = next
+        .iter_mut()
+        .find(|item| paths_equal_lexical(&item.root, folder))
+    else {
+        return Ok(false);
+    };
+    item.pinned = !item.pinned;
+    let pinned = item.pinned;
+    sort_and_trim(&mut next);
+    save(app_root, &next).map_err(|_| WorkspaceError::Storage)?;
+    *workspaces = next;
+    Ok(pinned)
 }
 
 /// Short leaf directory name for composer pills and badges.
@@ -323,7 +358,8 @@ mod tests {
         LEGACY_PROJECTS_FILE_NAME, LEGACY_PROJECTS_FORMAT,
         LEGACY_PROJECTS_VERSION, RecentWorkspace, compact_workspace_path,
         folder_basename, load, load_or_migrate, normalize_bound_folder, path,
-        record_recent, remove_recent,
+        paths_equal_lexical, record_recent, remove_recent, root_available,
+        toggle_pinned,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -427,5 +463,95 @@ mod tests {
         let short = Path::new("/tmp/demo");
         assert_eq!(compact_workspace_path(short), "/tmp/demo");
         assert_eq!(folder_basename(deep), "allo");
+    }
+
+    #[test]
+    fn paths_equal_lexical_and_toggle_pinned_persist_above_mru_cap() {
+        assert!(paths_equal_lexical(
+            Path::new("/tmp/alpha/"),
+            Path::new("/tmp/alpha")
+        ));
+        #[cfg(windows)]
+        assert!(paths_equal_lexical(
+            Path::new(r"C:\Work\Alpha\"),
+            Path::new("c:/work/alpha")
+        ));
+
+        let scratch = Scratch::new("pin");
+        let mut items = Vec::<RecentWorkspace>::new();
+        let mut dirs = Vec::new();
+        for idx in 0..10 {
+            let dir = scratch.0.join(format!("repo-{idx}"));
+            fs::create_dir_all(&dir).unwrap();
+            dirs.push(dir);
+        }
+
+        record_recent(&scratch.0, &mut items, &dirs[0]).unwrap();
+        let pinned = toggle_pinned(&scratch.0, &mut items, &dirs[0]).unwrap();
+        assert!(pinned);
+        assert!(items[0].pinned);
+
+        for dir in &dirs[1..] {
+            record_recent(&scratch.0, &mut items, dir).unwrap();
+        }
+        assert_eq!(items.len(), 9, "pinned entry must survive 8-item MRU cap");
+        assert!(items[0].pinned);
+        assert!(paths_equal_lexical(&items[0].root, &dirs[0]));
+        let persisted = load(&scratch.0).unwrap();
+        assert_eq!(persisted.len(), 9);
+        assert!(persisted[0].pinned);
+        assert!(paths_equal_lexical(&persisted[0].root, &dirs[0]));
+
+        let still_pinned =
+            toggle_pinned(&scratch.0, &mut items, &dirs[0]).unwrap();
+        assert!(!still_pinned);
+        assert_eq!(items.len(), 8);
+        assert!(
+            dirs[0].is_dir(),
+            "toggling pin state must never touch the local directory"
+        );
+    }
+
+    #[test]
+    fn normalize_and_availability_reject_leaf_symlink_or_junction() {
+        let scratch = Scratch::new("reparse");
+        let real_dir = scratch.0.join("real-target");
+        let link_dir = scratch.0.join("linked-target");
+        fs::create_dir_all(&real_dir).unwrap();
+
+        assert!(normalize_bound_folder(&real_dir).is_some());
+        assert!(root_available(&real_dir));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real_dir, &link_dir)
+                .expect("create unix dir symlink");
+        }
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_dir)
+                .arg(&real_dir)
+                .output()
+                .expect("invoke mklink /J");
+            assert!(
+                output.status.success(),
+                "mklink /J failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        assert!(
+            normalize_bound_folder(&link_dir).is_none(),
+            "leaf symlink or NTFS junction must be rejected on bind"
+        );
+        assert!(
+            !root_available(&link_dir),
+            "leaf symlink or NTFS junction must report unavailable"
+        );
+
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&link_dir);
     }
 }

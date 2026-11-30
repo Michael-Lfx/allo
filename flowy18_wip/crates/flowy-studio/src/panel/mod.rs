@@ -273,6 +273,8 @@ pub struct StudioPanel {
     pub recent_workspaces: Vec<crate::workspaces::RecentWorkspace>,
     pub draft_workspace: Option<PathBuf>,
     recent_workspace_store_failed: bool,
+    pub(crate) active_workspace_status: Option<(String, bool)>,
+    pub(crate) recent_workspace_unavailable: std::collections::HashSet<String>,
     pub document: DocumentSession,
     pub agent: AgentHandle,
     pub credits: crate::CreditsViewState,
@@ -635,17 +637,8 @@ impl StudioPanel {
                 Ok(workspaces) => (workspaces, false),
                 Err(_) => (Vec::new(), true),
             };
-        let active_bound_workspace = agent.active_bound_workspace();
-        let initial_notice = if recent_workspace_store_failed {
-            Some("project.storage_error")
-        } else if active_bound_workspace
-            .as_ref()
-            .is_some_and(|root| !crate::workspaces::root_available(root))
-        {
-            Some("project.folder_unavailable")
-        } else {
-            None
-        };
+        let initial_notice =
+            recent_workspace_store_failed.then_some("project.storage_error");
         // Read the journal up front: an accepted message outlives the process,
         // so it must be visible again before anything is submitted this run.
         let pending_receipts = agent.pending_acceptances();
@@ -698,6 +691,8 @@ impl StudioPanel {
             recent_workspaces,
             draft_workspace: None,
             recent_workspace_store_failed,
+            active_workspace_status: None,
+            recent_workspace_unavailable: std::collections::HashSet::new(),
             document: DocumentSession::new(product),
             agent,
             credits: crate::CreditsViewState::Unavailable,
@@ -854,10 +849,18 @@ impl StudioPanel {
             {
                 self.surface = StudioSurface::Home;
             }
-            if self.agent.active_session_id().is_none() {
-                let pending_draft = self.draft_workspace.clone();
-                self.apply_draft_workspace(pending_draft);
+            if self.surface == StudioSurface::Home
+                && let Some(pending_draft) = self.draft_workspace.clone()
+            {
+                if self.agent.active_session_id().is_some() {
+                    let _ = self.agent.clear_active();
+                    self.sync_quote_session();
+                }
+                self.apply_draft_workspace(Some(pending_draft));
+            } else if self.agent.active_session_id().is_none() {
+                self.apply_draft_workspace(None);
             }
+            self.refresh_active_workspace_availability();
             if self.notice == Some("library.loading") {
                 self.emit_notice(None, cx);
             }
@@ -1010,6 +1013,18 @@ impl StudioPanel {
         refresh_attention: bool,
     ) {
         self.sync_quote_session();
+        let current_ws_key = self
+            .agent
+            .active_bound_workspace()
+            .map(|root| crate::workspaces::lexical_path_key(&root));
+        if current_ws_key.as_deref()
+            != self
+                .active_workspace_status
+                .as_ref()
+                .map(|(key, _)| key.as_str())
+        {
+            self.refresh_active_workspace_availability();
+        }
         let session = self.agent.active_session_id();
         let history = self.agent.chat_history();
         let status = history.status.clone();
@@ -1257,8 +1272,7 @@ impl Render for StudioPanel {
         let model_label = self.model_label();
         let can_submit = self.can_submit_prompt();
         let active_sid = self.agent.active_session_id();
-        let show_workspace_picker =
-            self.surface == StudioSurface::Home && active_sid.is_none();
+        let show_workspace_picker = self.surface == StudioSurface::Home;
         let bound_draft = self.draft_workspace.as_deref();
         let workspace_label = bound_draft.map_or_else(
             || self.t("composer.workspace_default"),

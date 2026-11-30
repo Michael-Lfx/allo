@@ -813,7 +813,6 @@
   "board.contract_progress": "अनुबंध {done}/{total}",
   "board.contract_missing": "शेष: {items}",
   "composer.add_label": "अधिक विकल्प",
-  "composer.add_workspace_heading": "कार्य फ़ोल्डर",
   "composer.add_skills_heading": "इंस्टॉल किए गए कौशल",
   "composer.add_connectors_heading": "कनेक्टर",
   "composer.add_connectors_soon": "जल्द आ रहा है",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "हाल की सूची से हटाएँ",
   "chat.open_workspace_folder": "कार्यक्षेत्र फ़ोल्डर खोलें",
   "chat.open_workspace_folder_tip": "कार्यक्षेत्र खोलें: {path}",
-  "a11y.scroll_workspace_picker": "कार्यक्षेत्र चयनकर्ता स्क्रॉल क्षेत्र"
+  "a11y.scroll_workspace_picker": "कार्यक्षेत्र चयनकर्ता स्क्रॉल क्षेत्र",
+  "composer.pin_workspace": "वर्कस्पेस पिन करें",
+  "composer.unpin_workspace": "वर्कस्पेस अनपिन करें"
 }

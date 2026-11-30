@@ -813,7 +813,6 @@
   "board.contract_progress": "Контракт {done}/{total}",
   "board.contract_missing": "Бракує: {items}",
   "composer.add_label": "Більше опцій",
-  "composer.add_workspace_heading": "Робоча тека",
   "composer.add_skills_heading": "Встановлені навички",
   "composer.add_connectors_heading": "Конектори",
   "composer.add_connectors_soon": "Незабаром",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Вилучити з недавніх",
   "chat.open_workspace_folder": "Відкрити теку робочої області",
   "chat.open_workspace_folder_tip": "Відкрити робочу область: {path}",
-  "a11y.scroll_workspace_picker": "Область прокручування вибору робочої області"
+  "a11y.scroll_workspace_picker": "Область прокручування вибору робочої області",
+  "composer.pin_workspace": "Закріпити робочий простір",
+  "composer.unpin_workspace": "Відкріпити робочий простір"
 }

@@ -490,7 +490,7 @@ impl crate::panel::StudioPanel {
                         .child(title),
                 )
                 .when_some(bound_root, |row, root| {
-                    let available = crate::workspaces::root_available(&root);
+                    let available = self.is_bound_workspace_available(&root);
                     let full_path = crate::ports::display_path(&root);
                     let display = if available {
                         crate::workspaces::compact_workspace_path(&root)
@@ -561,15 +561,19 @@ impl crate::panel::StudioPanel {
                             panel.open_workspace_folder(&open_root, cx);
                         },
                     ));
-                    row.child(theme::tooltip_trigger(
-                        "chat-workspace-path-tip",
-                        pill,
-                        tip,
-                        &self.ui,
-                        window,
-                        cx,
-                        rtl,
-                    ))
+                    row.child(
+                        theme::tooltip_trigger(
+                            "chat-workspace-path-tip",
+                            pill,
+                            tip,
+                            &self.ui,
+                            window,
+                            cx,
+                            rtl,
+                        )
+                        .min_w_0()
+                        .flex_shrink(1.0),
+                    )
                 });
         }
         // Blank Home stays calm and chrome-free.

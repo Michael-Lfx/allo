@@ -794,12 +794,15 @@ impl ChatComposer {
                     cx,
                     self.i18n.locale().is_rtl(),
                 )
+                .min_w_0()
+                .flex_1()
                 .into_any_element()
             } else {
-                pill_trigger.into_any_element()
+                pill_trigger.flex_1().into_any_element()
             };
             let chip = div()
                 .id("composer-workspace-chip")
+                .debug_selector(|| "composer-workspace-chip".to_owned())
                 .min_h(self.theme.control_height(theme::ControlSize::Small))
                 .max_w(px(204.))
                 .pl(self.theme.space(8.))
@@ -816,6 +819,7 @@ impl ChatComposer {
                         self.t("composer.clear_workspace"),
                         &self.theme,
                     )
+                    .debug_selector(|| "composer-clear-workspace".to_owned())
                     .size(px(18.))
                     .flex_none()
                     .rounded_full()

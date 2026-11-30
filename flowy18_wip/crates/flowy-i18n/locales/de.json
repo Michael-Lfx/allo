@@ -813,7 +813,6 @@
   "board.contract_progress": "Vertrag {done}/{total}",
   "board.contract_missing": "Fehlt: {items}",
   "composer.add_label": "Weitere Optionen",
-  "composer.add_workspace_heading": "Arbeitsordner",
   "composer.add_skills_heading": "Installierte Skills",
   "composer.add_connectors_heading": "Verbindungen",
   "composer.add_connectors_soon": "Demnächst",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Aus Verlauf entfernen",
   "chat.open_workspace_folder": "Arbeitsbereichsordner öffnen",
   "chat.open_workspace_folder_tip": "Arbeitsbereich öffnen: {path}",
-  "a11y.scroll_workspace_picker": "Scrollbereich für Arbeitsbereichsauswahl"
+  "a11y.scroll_workspace_picker": "Scrollbereich für Arbeitsbereichsauswahl",
+  "composer.pin_workspace": "Arbeitsbereich anheften",
+  "composer.unpin_workspace": "Arbeitsbereich lösen"
 }

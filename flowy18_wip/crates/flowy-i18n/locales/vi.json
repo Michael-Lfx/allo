@@ -813,7 +813,6 @@
   "board.contract_progress": "Cam kết {done}/{total}",
   "board.contract_missing": "Còn thiếu: {items}",
   "composer.add_label": "Tùy chọn khác",
-  "composer.add_workspace_heading": "Thư mục làm việc",
   "composer.add_skills_heading": "Kỹ năng đã cài",
   "composer.add_connectors_heading": "Trình kết nối",
   "composer.add_connectors_soon": "Sắp ra mắt",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Xóa khỏi gần đây",
   "chat.open_workspace_folder": "Mở thư mục không gian làm việc",
   "chat.open_workspace_folder_tip": "Mở không gian làm việc: {path}",
-  "a11y.scroll_workspace_picker": "Vùng cuộn bộ chọn không gian làm việc"
+  "a11y.scroll_workspace_picker": "Vùng cuộn bộ chọn không gian làm việc",
+  "composer.pin_workspace": "Ghim không gian làm việc",
+  "composer.unpin_workspace": "Bỏ ghim không gian làm việc"
 }

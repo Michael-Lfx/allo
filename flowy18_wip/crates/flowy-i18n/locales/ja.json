@@ -813,7 +813,6 @@
   "board.contract_progress": "納品契約 {done}/{total}",
   "board.contract_missing": "未達：{items}",
   "composer.add_label": "その他のオプション",
-  "composer.add_workspace_heading": "作業フォルダ",
   "composer.add_skills_heading": "インストール済みスキル",
   "composer.add_connectors_heading": "コネクタ",
   "composer.add_connectors_soon": "近日公開",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "履歴から削除",
   "chat.open_workspace_folder": "ワークスペースフォルダを開く",
   "chat.open_workspace_folder_tip": "ワークスペースを開く: {path}",
-  "a11y.scroll_workspace_picker": "ワークスペース選択スクロール領域"
+  "a11y.scroll_workspace_picker": "ワークスペース選択スクロール領域",
+  "composer.pin_workspace": "ワークスペースを固定",
+  "composer.unpin_workspace": "ワークスペースの固定を解除"
 }

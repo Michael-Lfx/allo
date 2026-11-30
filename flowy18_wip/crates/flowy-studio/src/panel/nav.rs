@@ -15,6 +15,9 @@ impl StudioPanel {
         if self.surface != surface {
             self.invalidate_submission(cx);
             self.surface = surface;
+            if matches!(surface, StudioSurface::Chat) {
+                self.refresh_active_workspace_availability();
+            }
             self.refresh_popover_works();
             cx.notify();
         }
@@ -120,23 +123,47 @@ impl StudioPanel {
         cx.notify();
     }
 
+    /// Pin or unpin a recent workspace entry in `recent_workspaces.json`
+    /// without altering the folder on disk or discarding composer drafts.
+    pub fn toggle_recent_workspace_pinned(
+        &mut self,
+        folder: &std::path::Path,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.recent_workspace_store_failed {
+            self.emit_notice(Some("project.storage_error"), cx);
+            return;
+        }
+        if let Err(error) = crate::workspaces::toggle_pinned(
+            &self.store_root,
+            &mut self.recent_workspaces,
+            folder,
+        ) {
+            self.emit_notice(Some(error.notice_key()), cx);
+            return;
+        }
+        self.refresh_recent_workspace_availability();
+        cx.notify();
+    }
+
     /// Open a validated bound workspace folder in the OS file manager.
     pub(crate) fn open_workspace_folder(
         &mut self,
         root: &std::path::Path,
         cx: &mut Context<'_, Self>,
     ) {
-        if !crate::workspaces::root_available(root) {
-            self.emit_notice(Some("project.folder_unavailable"), cx);
-            return;
-        }
-        let Some(safe_dir) = crate::ports::resolve_safe_local_dir(root) else {
+        let key = crate::workspaces::lexical_path_key(root);
+        let safe_dir = crate::ports::resolve_safe_local_dir(root)
+            .filter(|dir| std::fs::read_dir(dir).is_ok());
+        self.active_workspace_status = Some((key, safe_dir.is_some()));
+        let Some(safe_dir) = safe_dir else {
             self.emit_notice(Some("project.folder_unavailable"), cx);
             return;
         };
         if open::that(&safe_dir).is_err() {
             self.emit_notice(Some("project.view_failed"), cx);
         }
+        cx.notify();
     }
 
     /// Present a global-home state after the host has cleared the active
@@ -414,12 +441,13 @@ impl StudioPanel {
                 } else {
                     StudioSurface::Home
                 };
+                self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
                 self.refresh_trace_cache();
                 self.emit_notice(
                     bound_root
                         .as_ref()
-                        .filter(|root| !crate::workspaces::root_available(root))
+                        .filter(|root| !self.is_bound_workspace_available(root))
                         .map(|_| "project.folder_unavailable"),
                     cx,
                 );
@@ -592,6 +620,7 @@ impl StudioPanel {
         self.draft_workspace = None;
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
+        self.refresh_active_workspace_availability();
         self.board_inspector.close_drawer();
         self.clear_right_sheet();
         self.refresh_trace_cache();
@@ -616,6 +645,7 @@ impl StudioPanel {
         self.draft_workspace = None;
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
+        self.refresh_active_workspace_availability();
         self.board_inspector.close_drawer();
         self.clear_right_sheet();
         self.refresh_trace_cache();

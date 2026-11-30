@@ -4025,4 +4025,35 @@ mod session_workspace_tests {
         drop(handle);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn session_workspace_search_matches_windows_backslash_query() {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-session-ws-backslash-{}", next_stamp()));
+        let folder = root.join("repos").join("acme-ledger");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let bound_id = handle
+            .create_router_project_session(AgentWorkspace::for_root(
+                folder.clone(),
+            ))
+            .expect("create folder-bound router session");
+        handle
+            .rename_session(&bound_id, "Quarterly review")
+            .expect("rename bound session");
+
+        for query in [r"repos\acme-ledger", "repos/acme-ledger", "acme-ledger"]
+        {
+            let hits = handle.search_sessions(query, 10);
+            assert_eq!(hits.len(), 1, "expected 1 hit for query `{query}`");
+            assert_eq!(hits[0].session_id, bound_id);
+            assert_eq!(hits[0].workspace_root, Some(folder.clone()));
+        }
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

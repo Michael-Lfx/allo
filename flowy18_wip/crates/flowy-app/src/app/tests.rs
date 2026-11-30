@@ -523,6 +523,119 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
 }
 
 #[gpui::test]
+fn startup_home_picker_long_folder_chip_and_mru_pin_contract(
+    cx: &mut TestAppContext,
+) {
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    let root = test_root();
+    let long_folder =
+        root.join("very-long-enterprise-workspace-directory-name-0123456789");
+    let second_folder = root.join("second-workspace");
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+    std::fs::create_dir_all(&long_folder).unwrap();
+    std::fs::create_dir_all(&second_folder).unwrap();
+    std::fs::write(
+        root.join("sessions/index.json"),
+        r#"{"active":"restored","sessions":[{"id":"restored","title":"Saved conversation","updated_at":1,"lines":[{"kind":"user","text":"hello"},{"kind":"assistant","text":"world"}],"status":{"kind":"completed"},"origin":{"kind":"home"}}]}"#,
+    )
+    .unwrap();
+
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app =
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.screen = Screen::Main;
+        app.ota.checked = true;
+        app
+    });
+
+    // Wait for background session boot so `active_session_id` restores to
+    // `Some("restored")` while the user still sits on Startup Home.
+    let agent =
+        cx.read_entity(&app, |app, cx| app.studio.read(cx).agent.clone());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while agent.is_initializing() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background agent init timed out"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        draw(cx);
+    }
+    draw(cx);
+
+    cx.read_entity(&app, |app, cx| {
+        let panel = app.studio.read(cx);
+        assert_eq!(panel.surface, StudioSurface::Home);
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some("restored")
+        );
+    });
+    assert!(
+        cx.debug_bounds("composer-workspace-trigger").is_some(),
+        "returning user on Startup Home with restored active session must still see workspace picker"
+    );
+
+    // Bind a very long folder name and confirm the `x` clear button stays
+    // strictly inside the bounded workspace chip (no flex-shrink overflow).
+    let long_bound = app.update(cx, |app, cx| {
+        let bound = app.studio.update(cx, |panel, cx| {
+            panel.bind_draft_workspace(&long_folder, cx).unwrap()
+        });
+        cx.notify();
+        bound
+    });
+    draw(cx);
+
+    let chip_bounds = cx
+        .debug_bounds("composer-workspace-chip")
+        .expect("bound workspace chip should render");
+    let clear_bounds = cx
+        .debug_bounds("composer-clear-workspace")
+        .expect("bound workspace clear button should render");
+    assert!(
+        clear_bounds.size.width >= px(16.),
+        "clear button should keep its clickable width: {clear_bounds:?}"
+    );
+    assert!(
+        clear_bounds.origin.x + clear_bounds.size.width
+            <= chip_bounds.origin.x + chip_bounds.size.width + px(1.),
+        "clear button must not overflow chip bounds: clear={clear_bounds:?}, chip={chip_bounds:?}"
+    );
+
+    // Bind a second folder, then pin the first folder and confirm it moves
+    // back to index 0 with `pinned == true`.
+    app.update(cx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            panel.bind_draft_workspace(&second_folder, cx).unwrap();
+            assert_eq!(panel.recent_workspaces.len(), 2);
+            assert!(!panel.recent_workspaces[1].pinned);
+            panel.toggle_recent_workspace_pinned(&long_bound, cx);
+            assert!(panel.recent_workspaces[0].pinned);
+            assert!(flowy_studio::workspaces::paths_equal_lexical(
+                &panel.recent_workspaces[0].root,
+                &long_bound
+            ));
+        });
+        cx.notify();
+    });
+
+    drop(app);
+    drop(agent);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
 fn quick_search_matches_bound_session_by_folder_name_without_projects_scope(
     cx: &mut TestAppContext,
 ) {

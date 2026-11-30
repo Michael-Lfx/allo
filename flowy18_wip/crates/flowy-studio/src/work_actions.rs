@@ -338,11 +338,63 @@ impl StudioPanel {
         } else {
             next
         };
+        if matches!(self.popover, ActivePopover::WorkspacePicker) {
+            self.refresh_recent_workspace_availability();
+        }
     }
 
     pub(crate) fn open_popover(&mut self, next: ActivePopover) {
         self.credits_close = None;
         self.popover = next;
+        if matches!(self.popover, ActivePopover::WorkspacePicker) {
+            self.refresh_recent_workspace_availability();
+        }
+    }
+
+    /// Probes the active session's bound external workspace once outside
+    /// `Render::render` and caches the result for header pill display.
+    pub(crate) fn refresh_active_workspace_availability(&mut self) {
+        self.active_workspace_status =
+            self.agent.active_bound_workspace().map(|root| {
+                let key = crate::workspaces::lexical_path_key(&root);
+                let ok = crate::workspaces::root_available(&root);
+                (key, ok)
+            });
+    }
+
+    /// Reads the cached availability for `root` without touching disk.
+    #[must_use]
+    pub(crate) fn is_bound_workspace_available(
+        &self,
+        root: &std::path::Path,
+    ) -> bool {
+        let key = crate::workspaces::lexical_path_key(root);
+        self.active_workspace_status
+            .as_ref()
+            .filter(|(cached_key, _)| cached_key == &key)
+            .is_none_or(|(_, ok)| *ok)
+    }
+
+    /// Probes MRU workspace folders once on popover open / workspace mutation
+    /// so `WorkspacePicker` renders with zero per-frame filesystem I/O.
+    pub(crate) fn refresh_recent_workspace_availability(&mut self) {
+        self.recent_workspace_unavailable = self
+            .recent_workspaces
+            .iter()
+            .filter(|ws| !crate::workspaces::root_available(&ws.root))
+            .map(|ws| crate::workspaces::lexical_path_key(&ws.root))
+            .collect();
+    }
+
+    /// Returns whether a recent workspace entry was last probed unavailable
+    /// (pure in-memory lookup).
+    #[must_use]
+    pub(crate) fn is_recent_workspace_unavailable(
+        &self,
+        root: &std::path::Path,
+    ) -> bool {
+        let key = crate::workspaces::lexical_path_key(root);
+        self.recent_workspace_unavailable.contains(&key)
     }
 
     #[must_use]
@@ -972,6 +1024,8 @@ impl StudioPanel {
     /// Rebuilds the cached local environment health snapshot (never called per
     /// render frame).
     pub(crate) fn refresh_local_env(&mut self) {
+        self.refresh_recent_workspace_availability();
+        self.refresh_active_workspace_availability();
         let model_ready = self.agent.can_run_turns()
             && (self.cloud_ready || !self.agent.requires_cloud_ready());
         self.local_env = crate::ports::probe_local_env(

@@ -180,15 +180,45 @@ impl StudioPanel {
 
         for (idx, item) in self.recent_workspaces.iter().enumerate() {
             let root = item.root.clone();
+            let pin_root = item.root.clone();
             let remove_root = item.root.clone();
-            let selected = self
-                .draft_workspace
-                .as_deref()
-                .is_some_and(|cur| crate::workspaces::paths_equal(cur, &root));
+            let pinned = item.pinned;
+            let unavailable = self.is_recent_workspace_unavailable(&root);
+            let selected = self.draft_workspace.as_deref().is_some_and(|cur| {
+                crate::workspaces::paths_equal_lexical(cur, &root)
+            });
             let name = crate::workspaces::folder_basename(&root);
             let path_label = crate::ports::display_path(&root);
-            let a11y_label = format!("{name} \u{00b7} {path_label}");
+            let subtitle = if unavailable {
+                format!(
+                    "{} \u{00b7} {path_label}",
+                    self.t("composer.workspace_unavailable")
+                )
+            } else {
+                path_label
+            };
+            let a11y_label = format!("{name} \u{00b7} {subtitle}");
+            let pin_label = self.t(if pinned {
+                "composer.unpin_workspace"
+            } else {
+                "composer.pin_workspace"
+            });
             let remove_label = self.t("composer.remove_recent_workspace");
+            let leading_icon = if unavailable {
+                theme::icons::circle_alert()
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(self.theme.status_attention())
+            } else {
+                theme::icons::folder_open()
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(if selected {
+                        self.theme.status_active()
+                    } else {
+                        self.theme.muted()
+                    })
+            };
             section = section.child(
                 div()
                     .w_full()
@@ -219,16 +249,7 @@ impl StudioPanel {
                                 .flex()
                                 .items_center()
                                 .gap(px(7.))
-                                .child(
-                                    theme::icons::folder_open()
-                                        .size(px(13.))
-                                        .flex_none()
-                                        .text_color(if selected {
-                                            self.theme.status_active()
-                                        } else {
-                                            self.theme.muted()
-                                        }),
-                                )
+                                .child(leading_icon)
                                 .child(
                                     div()
                                         .min_w_0()
@@ -248,11 +269,16 @@ impl StudioPanel {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(self.theme.muted())
+                                                .text_color(if unavailable {
+                                                    self.theme
+                                                        .status_attention()
+                                                } else {
+                                                    self.theme.muted()
+                                                })
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
                                                 .truncate()
-                                                .child(path_label),
+                                                .child(subtitle),
                                         ),
                                 ),
                         )
@@ -268,6 +294,41 @@ impl StudioPanel {
                             move |panel, _, _, cx| {
                                 panel.close_all_popovers();
                                 let _ = panel.bind_draft_workspace(&root, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        theme::interactive(
+                            ("workspace-pin-recent", idx as u64),
+                            pin_label,
+                            &self.theme,
+                        )
+                        .size(px(22.))
+                        .flex_none()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(if pinned {
+                            self.theme.status_active()
+                        } else {
+                            self.theme.muted()
+                        })
+                        .hover(|style| {
+                            style.bg(self.theme.soft()).text_color(if pinned {
+                                self.theme.status_active()
+                            } else {
+                                self.theme.ink()
+                            })
+                        })
+                        .child(theme::icons::pin().size(px(11.)))
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
+                                cx.stop_propagation();
+                                panel.toggle_recent_workspace_pinned(
+                                    &pin_root, cx,
+                                );
                             },
                         )),
                     )

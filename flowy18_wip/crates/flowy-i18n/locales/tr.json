@@ -813,7 +813,6 @@
   "board.contract_progress": "Sözleşme {done}/{total}",
   "board.contract_missing": "Eksik: {items}",
   "composer.add_label": "Daha fazla seçenek",
-  "composer.add_workspace_heading": "Çalışma klasörü",
   "composer.add_skills_heading": "Yüklü beceriler",
   "composer.add_connectors_heading": "Bağlayıcılar",
   "composer.add_connectors_soon": "Yakında",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Son kullanılanlardan kaldır",
   "chat.open_workspace_folder": "Çalışma alanı klasörünü aç",
   "chat.open_workspace_folder_tip": "Çalışma alanını aç: {path}",
-  "a11y.scroll_workspace_picker": "Çalışma alanı seçici kaydırma alanı"
+  "a11y.scroll_workspace_picker": "Çalışma alanı seçici kaydırma alanı",
+  "composer.pin_workspace": "Çalışma alanını sabitle",
+  "composer.unpin_workspace": "Çalışma alanının sabitlemesini kaldır"
 }

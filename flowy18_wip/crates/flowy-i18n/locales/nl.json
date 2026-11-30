@@ -813,7 +813,6 @@
   "board.contract_progress": "Contract {done}/{total}",
   "board.contract_missing": "Ontbreekt: {items}",
   "composer.add_label": "Meer opties",
-  "composer.add_workspace_heading": "Werkmap",
   "composer.add_skills_heading": "Geïnstalleerde vaardigheden",
   "composer.add_connectors_heading": "Koppelingen",
   "composer.add_connectors_soon": "Binnenkort",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Uit recent verwijderen",
   "chat.open_workspace_folder": "Werkruimtemap openen",
   "chat.open_workspace_folder_tip": "Werkruimte openen: {path}",
-  "a11y.scroll_workspace_picker": "Scrollgebied voor werkruimtekiezer"
+  "a11y.scroll_workspace_picker": "Scrollgebied voor werkruimtekiezer",
+  "composer.pin_workspace": "Werkruimte vastzetten",
+  "composer.unpin_workspace": "Werkruimte losmaken"
 }

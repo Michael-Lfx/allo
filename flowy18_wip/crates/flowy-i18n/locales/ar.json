@@ -813,7 +813,6 @@
   "board.contract_progress": "العقد {done}/{total}",
   "board.contract_missing": "ينقص: {items}",
   "composer.add_label": "خيارات إضافية",
-  "composer.add_workspace_heading": "مجلد العمل",
   "composer.add_skills_heading": "المهارات المثبّتة",
   "composer.add_connectors_heading": "الموصّلات",
   "composer.add_connectors_soon": "قريبًا",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "إزالة من الأخيرة",
   "chat.open_workspace_folder": "فتح مجلد مساحة العمل",
   "chat.open_workspace_folder_tip": "فتح مساحة العمل: {path}",
-  "a11y.scroll_workspace_picker": "منطقة تمرير منتقي مساحة العمل"
+  "a11y.scroll_workspace_picker": "منطقة تمرير منتقي مساحة العمل",
+  "composer.pin_workspace": "تثبيت مساحة العمل",
+  "composer.unpin_workspace": "إلغاء تثبيت مساحة العمل"
 }

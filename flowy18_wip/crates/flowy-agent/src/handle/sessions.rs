@@ -360,6 +360,10 @@ impl AgentHandle {
             return hits;
         }
 
+        let path_tokens: Vec<String> =
+            tokens.iter().map(|tok| tok.replace('\\', "/")).collect();
+        let path_full_query = full_query.replace('\\', "/");
+
         // `(hit, has_matched_snippet)` keyed by top-level session ID.
         let mut by_root: HashMap<String, (SessionSearchHit, bool)> =
             HashMap::new();
@@ -383,26 +387,30 @@ impl AgentHandle {
                 45,
             );
             if let Some(root) = workspace_root.as_deref() {
-                let ws_path_lower =
-                    root.to_string_lossy().replace('\\', "/").to_lowercase();
+                let clean_root =
+                    crate::conversation_artifacts::strip_verbatim_prefix(root);
+                let ws_path_lower = clean_root
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase();
                 let ws_path_score = score_text_match(
                     &ws_path_lower,
-                    &tokens,
-                    &full_query,
+                    &path_tokens,
+                    &path_full_query,
                     95,
                     80,
                     65,
                     35,
                 );
-                let ws_leaf_score = root
+                let ws_leaf_score = clean_root
                     .file_name()
                     .and_then(|name| name.to_str())
                     .map(str::to_lowercase)
                     .map_or(0, |leaf| {
                         score_text_match(
                             &leaf,
-                            &tokens,
-                            &full_query,
+                            &path_tokens,
+                            &path_full_query,
                             110,
                             90,
                             70,

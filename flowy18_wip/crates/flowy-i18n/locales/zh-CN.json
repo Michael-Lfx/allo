@@ -813,7 +813,6 @@
   "board.contract_progress": "交付契约 {done}/{total}",
   "board.contract_missing": "仍缺少：{items}",
   "composer.add_label": "更多选项",
-  "composer.add_workspace_heading": "工作目录",
   "composer.add_skills_heading": "已装技能",
   "composer.add_connectors_heading": "连接器",
   "composer.add_connectors_soon": "即将支持",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "从最近列表移除",
   "chat.open_workspace_folder": "打开工作区文件夹",
   "chat.open_workspace_folder_tip": "打开工作区：{path}",
-  "a11y.scroll_workspace_picker": "工作区选择列表滚动区"
+  "a11y.scroll_workspace_picker": "工作区选择列表滚动区",
+  "composer.pin_workspace": "置顶工作区",
+  "composer.unpin_workspace": "取消置顶工作区"
 }

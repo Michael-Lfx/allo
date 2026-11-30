@@ -587,6 +587,120 @@ fn background_initialized_event_keeps_home_and_preserves_unsent_draft(
 }
 
 #[gpui::test]
+fn startup_home_with_existing_history_protects_early_draft_bind_and_caches_missing_workspace(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-init-bind-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    let missing_dir = root.join("deleted-workspace");
+    let fresh_dir = root.join("fresh-workspace");
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+    std::fs::create_dir_all(&fresh_dir).unwrap();
+    std::fs::write(
+        root.join("sessions/index.json"),
+        serde_json::json!({
+            "active": "restored",
+            "sessions": [{
+                "id": "restored",
+                "title": "Old bound task",
+                "updated_at": 1,
+                "lines": [
+                    {"kind": "user", "text": "old request"},
+                    {"kind": "assistant", "text": "old answer"}
+                ],
+                "status": {"kind": "completed"},
+                "origin": {"kind": "project"},
+                "workspace": {"root": missing_dir}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new_background(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    // Clean Startup Home must not flash a stale warning for an unopened
+    // session's deleted workspace.
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(panel.surface, StudioSurface::Home);
+        assert_eq!(panel.notice, None);
+    });
+
+    // Bind a fresh draft workspace BEFORE background `Initialized` is applied.
+    let bound = panel
+        .update(cx, |panel, cx| panel.bind_draft_workspace(&fresh_dir, cx))
+        .unwrap();
+
+    let agent = cx.read_entity(&panel, |panel, _| panel.agent.clone());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut updates = Vec::new();
+    loop {
+        updates.extend(agent.drain_updates());
+        if !agent.is_initializing()
+            && updates.iter().any(|update| {
+                matches!(update, flowy_agent::AgentUpdate::Initialized)
+            })
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background session initialization did not finish in time"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    panel.update(cx, |panel, cx| {
+        panel.process_agent_updates(updates, cx);
+        assert_eq!(panel.surface, StudioSurface::Home);
+        assert_eq!(panel.notice, None);
+        assert!(
+            panel.agent.active_session_id().is_none(),
+            "Initialized must not let restored session hijack an early bound draft"
+        );
+        assert_eq!(panel.draft_workspace.as_deref(), Some(bound.as_path()));
+        assert_eq!(
+            panel.agent.active_workspace(),
+            Some(flowy_agent::AgentWorkspace::for_root(bound.clone()))
+        );
+
+        // Opening the old session updates cached availability without render I/O.
+        panel.open_session("restored", cx);
+        assert!(!panel.is_bound_workspace_available(&missing_dir));
+    });
+
+    drop(panel);
+    drop(agent);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
 fn binding_a_draft_workspace_persists_recent_list_and_binds_new_sessions(
     cx: &mut TestAppContext,
 ) {

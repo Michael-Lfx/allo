@@ -813,7 +813,6 @@
   "board.contract_progress": "Smlouva {done}/{total}",
   "board.contract_missing": "Chybí: {items}",
   "composer.add_label": "Další možnosti",
-  "composer.add_workspace_heading": "Pracovní složka",
   "composer.add_skills_heading": "Nainstalované dovednosti",
   "composer.add_connectors_heading": "Konektory",
   "composer.add_connectors_soon": "Již brzy",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Odebrat z nedávných",
   "chat.open_workspace_folder": "Otevřít složku pracovního prostoru",
   "chat.open_workspace_folder_tip": "Otevřít pracovní prostor: {path}",
-  "a11y.scroll_workspace_picker": "Oblast posouvání výběru pracovního prostoru"
+  "a11y.scroll_workspace_picker": "Oblast posouvání výběru pracovního prostoru",
+  "composer.pin_workspace": "Připnout pracovní prostor",
+  "composer.unpin_workspace": "Odepnout pracovní prostor"
 }

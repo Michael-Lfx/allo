@@ -25,8 +25,7 @@ pub use local_env::{
     probe_local_env,
 };
 pub(crate) use local_path::{
-    canonical_path_key, is_unsafe_local_path, resolve_safe_local_dir,
-    resolve_safe_parent_dir,
+    canonical_path_key, resolve_safe_local_dir, resolve_safe_parent_dir,
 };
 pub use local_path::{
     display_path, display_path_str, is_link_or_unsafe_reparse,

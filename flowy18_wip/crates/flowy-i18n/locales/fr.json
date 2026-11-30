@@ -813,7 +813,6 @@
   "board.contract_progress": "Contrat {done}/{total}",
   "board.contract_missing": "Manquant : {items}",
   "composer.add_label": "Plus d’options",
-  "composer.add_workspace_heading": "Dossier de travail",
   "composer.add_skills_heading": "Compétences installées",
   "composer.add_connectors_heading": "Connecteurs",
   "composer.add_connectors_soon": "Bientôt disponible",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Retirer des récents",
   "chat.open_workspace_folder": "Ouvrir le dossier de travail",
   "chat.open_workspace_folder_tip": "Ouvrir l'espace de travail : {path}",
-  "a11y.scroll_workspace_picker": "Zone de défilement du sélecteur d'espace de travail"
+  "a11y.scroll_workspace_picker": "Zone de défilement du sélecteur d'espace de travail",
+  "composer.pin_workspace": "Épingler l’espace de travail",
+  "composer.unpin_workspace": "Désépingler l’espace de travail"
 }

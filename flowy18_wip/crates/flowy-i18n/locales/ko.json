@@ -813,7 +813,6 @@
   "board.contract_progress": "납품 계약 {done}/{total}",
   "board.contract_missing": "누락됨: {items}",
   "composer.add_label": "추가 옵션",
-  "composer.add_workspace_heading": "작업 폴더",
   "composer.add_skills_heading": "설치된 스킬",
   "composer.add_connectors_heading": "커넥터",
   "composer.add_connectors_soon": "출시 예정",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "최근 목록에서 제거",
   "chat.open_workspace_folder": "작업 공간 폴더 열기",
   "chat.open_workspace_folder_tip": "작업 공간 열기: {path}",
-  "a11y.scroll_workspace_picker": "작업 공간 선택 스크롤 영역"
+  "a11y.scroll_workspace_picker": "작업 공간 선택 스크롤 영역",
+  "composer.pin_workspace": "작업 공간 고정",
+  "composer.unpin_workspace": "작업 공간 고정 해제"
 }

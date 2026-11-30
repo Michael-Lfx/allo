@@ -969,6 +969,7 @@ impl FlowyApp {
             let prompt_focus = weak
                 .update(cx, |app, cx| {
                     if app.workspace_picker_generation != generation
+                        || app.section != Section::Studio
                         || app.studio.read(cx).surface != StudioSurface::Home
                     {
                         return None;
@@ -977,27 +978,18 @@ impl FlowyApp {
                     match result {
                         Ok(Ok(Some(mut paths))) => {
                             if let Some(folder) = paths.pop() {
-                                if folder.is_dir() {
-                                    let bound =
-                                        app.studio.update(cx, |panel, cx| {
-                                            panel.bind_draft_workspace(
-                                                &folder, cx,
-                                            )
-                                        });
-                                    if bound.is_ok() {
-                                        focus = Some(
-                                            app.studio
-                                                .read(cx)
-                                                .prompt
-                                                .read(cx)
-                                                .focus_handle(cx),
-                                        );
-                                    }
-                                } else {
+                                let bound =
                                     app.studio.update(cx, |panel, cx| {
-                                        panel
-                                            .note("project.invalid_folder", cx);
+                                        panel.bind_draft_workspace(&folder, cx)
                                     });
+                                if bound.is_ok() {
+                                    focus = Some(
+                                        app.studio
+                                            .read(cx)
+                                            .prompt
+                                            .read(cx)
+                                            .focus_handle(cx),
+                                    );
                                 }
                             }
                         }

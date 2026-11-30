@@ -813,7 +813,6 @@
   "board.contract_progress": "Kontrak {done}/{total}",
   "board.contract_missing": "Kurang: {items}",
   "composer.add_label": "Opsi lainnya",
-  "composer.add_workspace_heading": "Folder kerja",
   "composer.add_skills_heading": "Keterampilan terpasang",
   "composer.add_connectors_heading": "Konektor",
   "composer.add_connectors_soon": "Segera hadir",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "Hapus dari daftar terbaru",
   "chat.open_workspace_folder": "Buka folder ruang kerja",
   "chat.open_workspace_folder_tip": "Buka ruang kerja: {path}",
-  "a11y.scroll_workspace_picker": "Area gulir pemilih ruang kerja"
+  "a11y.scroll_workspace_picker": "Area gulir pemilih ruang kerja",
+  "composer.pin_workspace": "Sematkan ruang kerja",
+  "composer.unpin_workspace": "Lepas sematan ruang kerja"
 }

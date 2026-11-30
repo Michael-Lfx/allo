@@ -813,7 +813,6 @@
   "board.contract_progress": "สัญญา {done}/{total}",
   "board.contract_missing": "ยังขาด: {items}",
   "composer.add_label": "ตัวเลือกเพิ่มเติม",
-  "composer.add_workspace_heading": "โฟลเดอร์ทำงาน",
   "composer.add_skills_heading": "ทักษะที่ติดตั้งแล้ว",
   "composer.add_connectors_heading": "ตัวเชื่อมต่อ",
   "composer.add_connectors_soon": "เร็วๆ นี้",
@@ -1077,5 +1076,7 @@
   "composer.remove_recent_workspace": "นำออกจากรายการล่าสุด",
   "chat.open_workspace_folder": "เปิดโฟลเดอร์พื้นที่ทำงาน",
   "chat.open_workspace_folder_tip": "เปิดพื้นที่ทำงาน: {path}",
-  "a11y.scroll_workspace_picker": "พื้นที่เลื่อนตัวเลือกพื้นที่ทำงาน"
+  "a11y.scroll_workspace_picker": "พื้นที่เลื่อนตัวเลือกพื้นที่ทำงาน",
+  "composer.pin_workspace": "ปักหมุดพื้นที่ทำงาน",
+  "composer.unpin_workspace": "เลิกปักหมุดพื้นที่ทำงาน"
 }
