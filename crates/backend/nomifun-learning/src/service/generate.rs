@@ -154,11 +154,11 @@ impl LearningService {
                             }
                             Ok(None) => {}
                             Err(error) => {
-                                if matches!(
-                                    &error,
-                                    AppError::Conflict(message)
-                                        if message.contains(crate::service::CANCELLED_MESSAGE)
-                                ) {
+                                // 取消按报文识别、对两种冲突变体同答（sf5）：漏判
+                                // 会让已取消的扩写静默回落到大纲引擎继续生成。
+                                if error.is_conflict()
+                                    && error.to_string().contains(crate::service::CANCELLED_MESSAGE)
+                                {
                                     self.emit_course_event(serde_json::json!({
                                         "phase": crate::events::phase::FAILED,
                                         "pipeline": pipeline,
@@ -632,7 +632,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("course generation is not configured".into())
+                crate::conflict::conflict(
+                    "course generation is not configured",
+                    crate::conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         let prompt = match (&brief.description, &brief.knowledge_base) {
             (Some(description), _) => {

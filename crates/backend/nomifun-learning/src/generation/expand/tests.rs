@@ -825,7 +825,8 @@ async fn call_failures_propagate_with_chapter_context() {
     assert_eq!(completer.calls(), 1, "调用层失败不拆半重试");
 }
 
-/// 用户取消:预取消 → Conflict(CANCELLED_MESSAGE),completer 零调用。
+/// 用户取消:预取消 → 取消冲突(报文 CANCELLED_MESSAGE;sf5 起带原因码
+/// `generation.cancelled`),completer 零调用。
 #[tokio::test]
 async fn cancellation_propagates_as_conflict() {
     let (knowledge, _data_dir) = expand_knowledge_service().await;
@@ -844,7 +845,13 @@ async fn cancellation_propagates_as_conflict() {
     let error = run_kb_expansion(&knowledge, &inventory, &triage, &plan, "学会", Some(&completer), Some(&token))
         .await
         .unwrap_err();
-    assert!(matches!(error, AppError::Conflict(ref message) if message.contains("取消")), "{error}");
+    assert!(error.is_conflict(), "{error}");
+    assert!(error.to_string().contains("取消"), "{error}");
+    assert_eq!(
+        error.error_details().and_then(|details| details.get("kind").cloned()),
+        Some(serde_json::json!("generation.cancelled")),
+        "{error:?}"
+    );
     assert_eq!(completer.calls(), 0);
 }
 

@@ -94,9 +94,7 @@ pub(crate) async fn generate_structure_artifacts(
     let mut early_stop: Option<usize> = None;
     for attempt in 1..=MAX_ATTEMPTS {
         if cancel.is_some_and(|token| token.is_cancelled()) {
-            return Err(AppError::Conflict(
-                crate::service::CANCELLED_MESSAGE.to_owned(),
-            ));
+            return Err(crate::conflict::cancelled());
         }
         // 轮次回写（v1 机器面）：每轮（含首轮 1）开始即上报——取消检查之后，
         // 被取消的轮次不上报（任务随即终态，读数冻结在最后完整轮）。

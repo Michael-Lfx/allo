@@ -4791,7 +4791,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
             .update_lesson_progress(&first.id, &user_id, LessonStatus::Skipped)
             .await
             .unwrap_err();
-        assert!(matches!(error, AppError::Conflict(_)), "{error:?}");
+        assert!(error.is_conflict(), "{error:?}");
         assert!(error.to_string().contains("已经学完"), "{error}");
 
         // 存量重叠（绕过新门直写）：读侧按已学完算，skipped 不计。
@@ -4994,10 +4994,8 @@ teaching_style: crate::models::TeachingStyle::Standard,
             )
             .await
             .unwrap_err();
-        assert!(
-            matches!(error, AppError::Conflict(ref message) if message.contains("agent engine")),
-            "unexpected error: {error:?}"
-        );
+        assert!(error.is_conflict(), "unexpected error: {error:?}");
+        assert!(error.to_string().contains("agent engine"), "{error}");
         let generated: i64 = sqlx::query_scalar("SELECT content_generated FROM learning_lessons WHERE lesson_id = ?")
             .bind(&lesson_b)
             .fetch_one(service.pool_for_tests())
@@ -12344,7 +12342,7 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         assert_eq!(view.settled_count, 6, "归档不改历史读数");
         assert!(!view.due, "归档课不出到期");
         let error = service.quiz_start(&user_id, &course).await.unwrap_err();
-        assert!(matches!(error, AppError::Conflict(_)), "{error:?}");
+        assert!(error.is_conflict(), "{error:?}");
         assert!(error.to_string().contains("已归档"), "{error}");
         service.set_course_archived(&course, false).await.unwrap();
         let view = service.quiz_progress(&user_id, &course).await.unwrap();
@@ -12549,10 +12547,8 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         let course = LearningCourseId::parse(&course_id).unwrap();
 
         let error = service.quiz_start(&user_id, &course).await.unwrap_err();
-        assert!(
-            matches!(error, AppError::Conflict(ref message) if message.contains("0/6")),
-            "未到期 = Conflict 附 N/K: {error:?}"
-        );
+        assert!(error.is_conflict(), "未到期 = Conflict 附 N/K: {error:?}");
+        assert!(error.to_string().contains("0/6"), "{error}");
 
         for lesson in &lessons {
             complete_quiz_lesson(&service, &user_id, lesson).await;
@@ -12727,12 +12723,12 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
             .quiz_complete(&user_id, &course, &round.round_id, &answers)
             .await
             .unwrap_err();
-        assert!(matches!(again, AppError::Conflict(_)), "{again:?}");
+        assert!(again.is_conflict(), "{again:?}");
         let graded = service
             .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
             .await
             .unwrap_err();
-        assert!(matches!(graded, AppError::Conflict(_)), "{graded:?}");
+        assert!(graded.is_conflict(), "{graded:?}");
 
         // 同日折叠：直插第二轮（同计划 active），全对作答 → 逐节点全折叠
         // （coverage 保持、earned 空、账本零新增）。
@@ -12836,7 +12832,7 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
             .quiz_complete(&user_id, &course, &first.round_id, &answers)
             .await
             .unwrap_err();
-        assert!(matches!(error, AppError::Conflict(_)), "abandoned 不可结算: {error:?}");
+        assert!(error.is_conflict(), "abandoned 不可结算: {error:?}");
         let report = service
             .quiz_complete(&user_id, &course, &second.round_id, &answers)
             .await
@@ -19794,7 +19790,13 @@ async fn quiz_completion_losing_first_write_leaves_no_ledger_row_and_no_bridge_g
         .quiz_complete(&user_id, &course, &round_id, &answers)
         .await
         .expect_err("losing first write must surface");
-    assert!(matches!(error, AppError::Conflict(_)), "{error:?}");
+    // 首写落败 = 回合已被并发方写定 → 带原因码 quiz.round_superseded 的冲突（sf5）。
+    assert!(error.is_conflict(), "{error:?}");
+    assert_eq!(
+        error.error_details().and_then(|details| details.get("kind").cloned()),
+        Some(json!("quiz.round_superseded")),
+        "{error:?}"
+    );
     let ledger_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM learning_xp_events WHERE kind = 'quiz-completed'",
     )
@@ -20052,5 +20054,214 @@ async fn busy_snapshot_in_a_settlement_transaction_maps_to_a_retryable_conflict(
     assert!(
         matches!(settlement_db_error(other), AppError::Internal(_)),
         "其它数据库错误照旧 500"
+    );
+}
+
+// ── sf5：学习域 409 原因码（R-a）─────────────────────────────────────────────
+//
+// 学习域的 409 经 `details.kind` 带稳定原因码（通道先例：
+// `AppError::ConversationTurnAdmissionConflict`）。线缆面只多一个 `details`：
+// status 仍 409、code 仍 `CONFLICT`、报文逐字不变（CLI smoke 有运行期断言）。
+// 前端据此按原因码映射词典句，不再把「已归档」「未配置」一律说成「任务
+// 进行中」。首批不加码的语义（忙 / 并发竞速 / 重名 / 课时状态前置 / 通道
+// 关闭）仍是裸 `Conflict`，`details` 恒 None。
+
+/// 409 的 `details.kind`（裸 `Conflict` / 非 409 = None）。
+fn conflict_kind(error: &AppError) -> Option<String> {
+    error
+        .error_details()?
+        .get("kind")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// 原因码契约的三件套：kind 命中 + 仍是 409 / `CONFLICT` + 报文前缀不变。
+fn assert_conflict_kind(error: &AppError, kind: &str, message_prefix: &str) {
+    assert_eq!(conflict_kind(error).as_deref(), Some(kind), "details.kind: {error:?}");
+    assert_eq!(error.status_code(), axum::http::StatusCode::CONFLICT, "{error:?}");
+    assert_eq!(error.error_code(), "CONFLICT", "{error:?}");
+    assert!(
+        error.to_string().starts_with(&format!("Conflict: {message_prefix}")),
+        "报文逐字不变: {error}"
+    );
+}
+
+/// 归档课：开测与安排面动作都报 `course.archived`。
+#[tokio::test]
+async fn archived_course_conflicts_carry_the_archived_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, _lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    service.set_course_archived(&course, true).await.unwrap();
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(&error, "course.archived", "课程已归档，恢复后可继续");
+
+    let (service, _knowledge, owner_id) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    service.set_course_archived(&course, true).await.unwrap();
+    let kicked = service
+        .kick_growth(&user_id, &course, true, None)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(&kicked, "course.archived", "课程已归档，恢复后可继续学习");
+}
+
+/// 未到期：kind = `quiz.not_due`，`details` 另带 settled / trigger 两个数值
+/// （前端据此填「满 K 次」槽位，不再靠正则抠报文）；报文格式不变。触发线
+/// 取决于 `NOMI_LEARNING_READY_TARGET` 的缺省值——串行，防并行 env 竞争。
+#[tokio::test]
+#[serial_test::serial]
+async fn quiz_not_due_conflict_carries_settled_and_trigger() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    complete_quiz_lesson(&service, &user_id, &lessons[0]).await;
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.not_due",
+        "quiz not due: 1/6 settlements since last quiz",
+    );
+    let details = error.error_details().expect("not-due carries details");
+    assert_eq!(details["kind"], "quiz.not_due");
+    assert_eq!(details["settled"], 1);
+    assert_eq!(details["trigger"], 6);
+}
+
+/// 到期但覆盖节点一道客观题都没有：kind = `quiz.no_questions`。
+#[tokio::test]
+#[serial_test::serial]
+async fn due_quiz_without_objective_questions_carries_its_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "夹具必须到期"
+    );
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.no_questions",
+        "quiz due but no covered node has objective questions",
+    );
+}
+
+/// 首写为终：终态回合再 complete / grade 都报 `quiz.round_superseded`。
+#[tokio::test]
+#[serial_test::serial]
+async fn terminal_quiz_round_conflicts_carry_the_superseded_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+    let answers: HashMap<String, serde_json::Value> = activities
+        .iter()
+        .map(|activity| (activity.clone(), json!("B")))
+        .collect();
+    service
+        .quiz_complete(&user_id, &course, &round.round_id, &answers)
+        .await
+        .unwrap();
+
+    let again = service
+        .quiz_complete(&user_id, &course, &round.round_id, &answers)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &again,
+        "quiz.round_superseded",
+        &format!("quiz round {} is already completed", round.round_id),
+    );
+    let graded = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &graded,
+        "quiz.round_superseded",
+        &format!(
+            "quiz round {} is completed; grading needs an active round",
+            round.round_id
+        ),
+    );
+}
+
+/// 已学完的课时再置跳过：kind = `lesson.already_settled`。
+#[tokio::test]
+async fn skipping_a_completed_lesson_carries_the_already_settled_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let error = service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(&error, "lesson.already_settled", "这个课时已经学完，不需要跳过");
+}
+
+/// 没有结构快照就挂载 / 修补：kind = `course.no_structure`。
+#[tokio::test]
+async fn missing_structure_snapshot_conflicts_carry_its_reason_code() {
+    let (service, _knowledge, owner_id) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let user_id = UserId::parse(owner_id).unwrap();
+    let course = LearningCourseId::parse(&course_id).unwrap();
+
+    let mounted = service
+        .run_structure_mount_with_trigger(&user_id, &course, None, SystemActionTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &mounted,
+        "course.no_structure",
+        "课程还没有知识结构快照——先生成结构再挂载",
+    );
+    let repaired = service
+        .run_structure_repair_with_trigger(&user_id, &course, None, SystemActionTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &repaired,
+        "course.no_structure",
+        "课程还没有知识结构快照——先生成结构再修补",
+    );
+}
+
+/// 所需能力未配置（这里是课时引擎）：kind = `capability.not_configured`。
+#[tokio::test]
+async fn unconfigured_engine_conflicts_carry_the_not_configured_reason_code() {
+    let (service, _knowledge, user) = job_test_service().await;
+    let (_course_id, lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let request = GenerateLessonRequest {
+        provider_id: None,
+        model: None,
+        feedback: None,
+    };
+    let error = service
+        .generate_lesson_content(&user, &LearningLessonId::parse(&lesson_a).unwrap(), &request)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "capability.not_configured",
+        "learning-graph lesson content generation requires the agent engine",
     );
 }

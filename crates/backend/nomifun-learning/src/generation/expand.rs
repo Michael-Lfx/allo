@@ -863,7 +863,7 @@ async fn expand_chapter(
     let mut fallback_count = 0usize;
     for chunk in briefs_vec.chunks(EXPANSION_BATCH_MAX_FILES) {
         if token.is_cancelled() {
-            return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+            return Err(crate::conflict::cancelled());
         }
         let ids: Vec<String> = chunk.iter().map(|brief| brief.path.clone()).collect();
         let attempt = ExpandBatchAttempt {
@@ -897,7 +897,7 @@ async fn expand_chapter(
                 }
                 Err(StructuredBatchFailure::Call(message)) => {
                     if message.contains(CANCELLED_MESSAGE) {
-                        return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+                        return Err(crate::conflict::cancelled());
                     }
                     // 调用层失败:不重试,结构化上抛(章/批/文件可追溯)。
                     return Err(AppError::UnprocessableEntity(format!(
@@ -1124,7 +1124,7 @@ pub async fn run_kb_expansion(
     }
     let token = cancel.cloned().unwrap_or_default();
     if token.is_cancelled() {
-        return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+        return Err(crate::conflict::cancelled());
     }
     let completer = CancellationCompleter::new(completer, token.clone());
 
@@ -1139,7 +1139,7 @@ pub async fn run_kb_expansion(
 
     for chapter in &plan.chapters {
         if token.is_cancelled() {
-            return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+            return Err(crate::conflict::cancelled());
         }
         let expansion = expand_chapter(
             knowledge,
