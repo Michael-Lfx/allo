@@ -76,3 +76,39 @@ part_of: map.md
 - **闸门**：`check:i18n`（新键约 2 个）；`check:dead-css`、`check:motion`
   （`transition-all` 计数上限 82）条件触发；`errorSurface.test.ts:193-235`
   扫源面禁式。
+
+## Resolution
+
+**结论速览**：三段 + 两个并入项落地（集成分支合并提交 `c2ce2cedf`；票提交
+`e19b28b49` 并入项 1 → `4db2a22eb` 并入项 2 → `801642af2` 主范围 →
+`c427790b9` 测试 shim，15 文件全在 `ui/`）。红→绿 + 接线契约共 17 例新测试；
+学习页 `bun test --isolate src/renderer/pages/learning` **625 pass / 0 fail**
+（合并后主仓连跑 2 遍同读数；基线 608 含 1 例夹具假红，已被并入项 2 消除）；
+typecheck、i18n 服务 49 / 0、check:i18n 12602 键（+2）、check:motion 82/82、
+dead-css / button-layout-contract / error-surface-contract / theme 全过。
+
+- **R-a 刷新令牌**：`dataVersion` 只在高后写点显式 bump（复习关闭、删课 /
+  改名 / 归档恢复、题目管理写点）——未复用 `quizProgressToken`（语义不同）；
+  题目管理删掉自拉一跳（onMutated → bump → dataVersion effect 恰一次重拉），
+  进页首载无双拉（令牌不在 `load()` 成功时自增——影响面复核订正的首选形态）。
+- **R-b 局部边界**：新建 `SectionBoundary.tsx`——Result 降级 + `role="alert"`、
+  词典整句（原文只进 console）、重试 = 重挂、resetKey 换代自动清错、动态
+  import 失败经 `isDynamicImportFailure` 判定原样上抛（不死循环）。按 R9
+  划界：包 `QuizCard`（resetKey=activity_id）/ `QuizReport` / 学习图工作区
+  （resetKey=course id）；**复习弹窗不包**（`ReviewCard` 持有作答草稿）。
+- **R-c 有旧数据不清场**：XpPanel 重取失败保留旧值 + `Message.warning` 一条
+  （`xpReadoutStale`）；首拉失败保持静默空态（既有口径）。
+- **并入项 1（sf4 带回）**：挂载 / 修补成功但终态帧先于 HTTP 响应——落定清
+  标记后重算任务门，按钮不再卡转圈。实现把 409 臂的条件刷新折进 `finally`
+  无条件重算（行为等价、少一个标志位；409 既有用例 16 / 16 仍绿）。先红：
+  `registryReads=1` 证实无人重算。
+- **并入项 2（sf4 带回）**：`GateCoverage.declare` 夹具修复——每例后等 Arco
+  弹层退场；基线里那例假红消除。
+- 「重试成功后 sf2 错误卡退场」由 sf2 / sf4 既有机制覆盖（错误卡是整页
+  state 分支，与段级边界不同时挂载）。
+
+**票外 / 工具坑回填**：jsdom `visibilityState` 需 `pretendToBeVisual: true`
+才报 visible（新测试文件已处理）；`afterAll` 需走 bun-types 陈旧类型 shim
+（与 sf3 Resolution 同源）；数据刷新测试用 `waitFor` 轮询助手（lazy 弹层
+异步上屏，单次 flush 偶发赶不上）。票面「上游 #241 重试先清 query 侧错误」
+在 allo 无对应物（无 query 库），票面已注。
