@@ -2,8 +2,8 @@
 id: sf5
 title: 学习域拒绝分因——409 带原因码，前端按原因映射词典
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
