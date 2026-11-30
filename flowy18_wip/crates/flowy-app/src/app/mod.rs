@@ -1117,7 +1117,9 @@ impl Render for FlowyApp {
         window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
         if self.screen == Screen::Main && !self.ota.checked {
             self.ota.checked = true;
-            self.start_update_check(cx);
+            if !flowy_shell::is_isolated_e2e() {
+                self.start_update_check(cx);
+            }
         }
         let mut root = div()
             .id("flowy")

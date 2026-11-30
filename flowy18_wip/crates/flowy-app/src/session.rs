@@ -14,16 +14,39 @@ const SESSION_FILES: [&str; 2] = ["history.json", "index.json"];
 
 pub use flowy_auth::{AuthError, Session, SessionStore, valid_email};
 
+pub(crate) fn resolve_data_root(
+    env_override: Option<&str>,
+    project_dir: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+) -> PathBuf {
+    // Require an absolute FLOWY_DATA_DIR so relative values cannot scatter
+    // runtime state across arbitrary working directories.
+    if let Some(trimmed) = env_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let candidate = Path::new(trimmed);
+        if candidate.is_absolute() {
+            return candidate.to_path_buf();
+        }
+    }
+    project_dir.or(cwd).unwrap_or_else(|| PathBuf::from("."))
+}
+
 #[must_use]
 pub fn default_root() -> PathBuf {
-    directories::ProjectDirs::from(
+    let env_override = std::env::var("FLOWY_DATA_DIR").ok();
+    let project_dir = directories::ProjectDirs::from(
         crate::brand::qualifier_tld(),
         crate::brand::qualifier_org(),
         crate::brand::qualifier_app(),
     )
-    .map(|dirs| dirs.data_dir().to_path_buf())
-    .or_else(|| std::env::current_dir().ok())
-    .unwrap_or_else(|| PathBuf::from("."))
+    .map(|dirs| dirs.data_dir().to_path_buf());
+    resolve_data_root(
+        env_override.as_deref(),
+        project_dir,
+        std::env::current_dir().ok(),
+    )
 }
 
 /// Directory storing rolling pre-boot snapshots of non-empty local sessions.
@@ -208,6 +231,38 @@ mod tests {
             "flowy-session-{tag}-{}-{stamp}-{id}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn resolve_data_root_prefers_valid_absolute_env_override() {
+        let override_dir = std::env::temp_dir().join("flowy-e2e-override");
+        let project_dir = std::env::temp_dir().join("flowy-project-default");
+        let cwd = std::env::temp_dir().join("flowy-cwd-default");
+        let raw = format!("  {}  ", override_dir.display());
+        assert_eq!(
+            super::resolve_data_root(
+                Some(&raw),
+                Some(project_dir.clone()),
+                Some(cwd.clone()),
+            ),
+            override_dir
+        );
+        assert_eq!(
+            super::resolve_data_root(
+                Some("relative/data"),
+                Some(project_dir.clone()),
+                Some(cwd.clone())
+            ),
+            project_dir
+        );
+        assert_eq!(
+            super::resolve_data_root(Some("   "), None, Some(cwd.clone())),
+            cwd
+        );
+        assert_eq!(
+            super::resolve_data_root(None, None, None),
+            std::path::PathBuf::from(".")
+        );
     }
 
     #[test]

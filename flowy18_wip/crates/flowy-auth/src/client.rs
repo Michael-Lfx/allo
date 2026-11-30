@@ -204,14 +204,7 @@ impl AuthClient {
             .map_err(|_| AuthError::Transport)?;
         let original_count = catalog.cloud.len();
         catalog.cloud.retain(|model| {
-            reqwest::Url::parse(&model.endpoint).is_ok_and(|url| {
-                url.scheme() == "https"
-                    && url.origin() == origin.origin()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-            })
+            is_trusted_model_endpoint(&origin, &model.endpoint)
         });
         if catalog.cloud.len() != original_count {
             return Err(AuthError::Server(
@@ -355,6 +348,30 @@ fn parse_response(
         return Err(AuthError::Server(env.msg));
     }
     Ok(env)
+}
+
+fn is_loopback_http_origin(origin: &reqwest::Url) -> bool {
+    origin.scheme() == "http"
+        && match origin.host_str() {
+            Some("127.0.0.1" | "localhost" | "[::1]") => true,
+            Some(host) => host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_loopback()),
+            None => false,
+        }
+}
+
+fn is_trusted_model_endpoint(origin: &reqwest::Url, endpoint: &str) -> bool {
+    reqwest::Url::parse(endpoint).is_ok_and(|url| {
+        let scheme_ok =
+            url.scheme() == "https" || is_loopback_http_origin(origin);
+        scheme_ok
+            && url.origin() == origin.origin()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
 }
 
 fn http_client() -> Result<reqwest::blocking::Client, AuthError> {
@@ -514,5 +531,57 @@ mod tests {
         assert!(!is_session_expired_message(message));
         assert!(is_invalid_otp(message, Some(400)));
         assert!(is_invalid_otp(message, None));
+    }
+
+    #[test]
+    fn model_endpoint_allows_https_and_exact_loopback_http_origin_only() {
+        let https_origin =
+            reqwest::Url::parse("https://server.flowyaipc.com/claw").unwrap();
+        assert!(super::is_trusted_model_endpoint(
+            &https_origin,
+            "https://server.flowyaipc.com/claw/v1"
+        ));
+        assert!(!super::is_trusted_model_endpoint(
+            &https_origin,
+            "http://server.flowyaipc.com/claw/v1"
+        ));
+        assert!(!super::is_trusted_model_endpoint(
+            &https_origin,
+            "https://evil.example.com/claw/v1"
+        ));
+
+        // Remote plain HTTP must remain rejected even on matching origin.
+        let remote_http =
+            reqwest::Url::parse("http://remote.example.com/claw").unwrap();
+        assert!(!super::is_trusted_model_endpoint(
+            &remote_http,
+            "http://remote.example.com/claw/v1"
+        ));
+
+        // Loopback plain HTTP is permitted only when origin and port match cleanly.
+        let local_origin =
+            reqwest::Url::parse("http://127.0.0.1:18765/claw").unwrap();
+        assert!(super::is_trusted_model_endpoint(
+            &local_origin,
+            "http://127.0.0.1:18765/claw/v1"
+        ));
+        assert!(!super::is_trusted_model_endpoint(
+            &local_origin,
+            "http://127.0.0.1:19999/claw/v1"
+        ));
+        assert!(!super::is_trusted_model_endpoint(
+            &local_origin,
+            "http://localhost:18765/claw/v1"
+        ));
+        assert!(!super::is_trusted_model_endpoint(
+            &local_origin,
+            "http://127.0.0.1:18765/claw/v1?token=leak"
+        ));
+
+        let v6_origin = reqwest::Url::parse("http://[::1]:18765/claw").unwrap();
+        assert!(super::is_trusted_model_endpoint(
+            &v6_origin,
+            "http://[::1]:18765/claw/v1"
+        ));
     }
 }
