@@ -3779,7 +3779,9 @@ teaching_style: crate::models::TeachingStyle::Standard,
         .execute(pool)
         .await
         .unwrap();
-        let task_key = service
+        // 登记凭证住测试体（武装）：记录在删课之前保持 queued——本测试
+        // 钉的是「在途任务随删课取消」，不能让凭证弃窗抢先把记录收掉。
+        let task_registration = service
             .generation_tasks
             .pre_register(
                 crate::service::generation_tasks::KIND_GROWTH,
@@ -3788,6 +3790,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                 "生长任务",
             )
             .unwrap();
+        let task_key = task_registration.key().to_owned();
 
         service.delete_course(&course, &owner_id).await.unwrap();
 
@@ -20285,5 +20288,67 @@ async fn unconfigured_engine_conflicts_carry_the_not_configured_reason_code() {
         &error,
         "capability.not_configured",
         "learning-graph lesson content generation requires the agent engine",
+    );
+}
+
+/// sf8 R-b：后台建课闭包 panic → 作业落 failed + 一行 error 留痕——
+/// 修前 `agent_course_jobs` 注册表零兜底，panic 后作业状态恒 running
+/// （轮询方永远等到「还在生成」）。
+#[tokio::test]
+async fn panicking_course_generation_lands_a_failed_job_status() {
+    struct PanickingOutlineEngine;
+
+    #[async_trait::async_trait]
+    impl crate::course_outline::CourseOutlineAgentEngine for PanickingOutlineEngine {
+        async fn generate(
+            &self,
+            _brief: &OutlineBrief,
+            _model_override: Option<(&str, &str)>,
+        ) -> Result<Blueprint, AppError> {
+            panic!("爆炸：大纲引擎内部错误");
+        }
+    }
+
+    let (service, _knowledge, owner) = job_test_service().await;
+    service.set_course_outline_engine(Arc::new(PanickingOutlineEngine));
+    let job_id = service
+        .start_agent_course_generation(
+            &owner,
+            GenerateCourseRequest {
+                course_kind: crate::models::CourseKind::Traditional,
+                teaching_style: None,
+                knowledge_base_id: None,
+                knowledge_base_ids: Vec::new(),
+                description: Some("零基础期权入门".into()),
+                domain: None,
+                provider_id: None,
+                model: None,
+                mode: crate::models::CourseGenerationMode::OnDemand,
+                goal: None,
+                proficiency_statement: None,
+                learner_basis: None,
+            },
+        )
+        .expect("job must register before the panic");
+    // 轮询到终态（后台 spawn + panic 展开；有界等待，修前到点仍 running）。
+    let mut status = String::new();
+    for _ in 0..500 {
+        if let Some(view) = service.agent_course_job_status(&owner, &job_id) {
+            status = view.status;
+            if status != "running" {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        status, "failed",
+        "panic 后作业不得恒 running（修前到点仍 running）"
+    );
+    let view = service.agent_course_job_status(&owner, &job_id).unwrap();
+    let error = view.error.expect("failed 作业必须带一行 error 留痕");
+    assert!(
+        error.contains("爆炸：大纲引擎内部错误"),
+        "error 要带出 panic 原因: {error}"
     );
 }
