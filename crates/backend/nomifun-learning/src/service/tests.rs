@@ -5861,7 +5861,11 @@ async fn insert_graph_node_with_ref(
 /// 跨课程的已教账以不低于假定档位的档位覆盖。A 课程教 X@teach 时 B 的
 /// assumes X@apply/@teach 节点都可学；教学降档到 apply 后，假定 X@teach
 /// 的节点退出就绪集——跨课程 + 档位偏序同时生效。
+/// env 是进程全局态（sf5 范围 C）：水位断言是「活读 vs 活读」一致性
+///（`ready_target()` 现读进程开关），串行的 `ready_target_switch_*` 若在
+/// 窗口内改 env，两次读会跨变异点——`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn ready_set_follows_cross_course_tier_coverage() {
     let database = nomifun_db::init_database_memory().await.unwrap();
     let owner_id = nomifun_db::installation_owner_id(database.pool())
@@ -7893,7 +7897,12 @@ async fn auto_refill_setting_default_and_overrides() {
 /// 缺省开关组合下水位居下（ready=2 < 3）自动触发（与重构前 READY_TRIGGER
 /// 门同语义）；设置关 = Disabled → 同水位同课形不再触发。手动 force 不进
 /// 裁决——补批开关只管自动臂，手动补充永远可达。
+/// env 是进程全局态（sf5 范围 C）：本测试判定依赖 `NOMI_LEARNING_
+/// READY_TARGET` 的缺省值（ready=2 < 缺省触发线 3）；串行的
+/// `ready_target_switch_*` 把触发线降到 1 时并发窗口内会误判
+/// below_threshold——`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn auto_arm_consumes_verdict_and_setting_off_disables() {
     let (service, _knowledge, owner) = job_test_service().await;
     let user_id = owner; // job_test_service 的第三个返回值本来就是 UserId
@@ -7969,7 +7978,11 @@ async fn setting_off_disables_auto_trigger_but_not_manual() {
 /// 重入集（每课每裁决轮至多一批）的后端双保险之一：课级 slot 锁——第一批
 /// 在跑时同课的第二次自动裁决快速退出（Ok(false)），不重复触发。任务注册表
 /// 同键 Conflict 是第二保险（m7 已落地：begin_growth_task 键 growth:{course}:-）。
+/// env 是进程全局态（sf5 范围 C）：「第一批触发」依赖缺省触发线
+///（ready=2 < 3）；串行的 `ready_target_switch_*` 降到 1 时同水位不触发，
+/// 首断言误红——`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn auto_refill_reentry_slot_lock_blocks_second_batch_same_cycle() {
     let (service, _knowledge, owner) = job_test_service().await;
     let user_id = owner; // job_test_service 的第三个返回值本来就是 UserId
@@ -8088,7 +8101,16 @@ async fn growth_idle_batch_leaves_no_batch_row() {
 
 /// 触发接线：完成就绪节点使就绪存量下降 → 自动触发在后台补一批
 /// （pending → applied 全链路）。
+///
+/// env 是进程全局态（sf5 范围 C 的间歇失败修复，sf7 勘误的处置落地）：
+/// 本测试判定依赖 `NOMI_LEARNING_READY_TARGET` 的缺省值（完成 1 节点后
+/// ready=1 < 缺省触发线 3 → 自动生长）。`serial_test` 只保证串行测试彼此
+/// 互斥——未串行的本测试与把触发线降到 1 的串行 `ready_target_switch_*`
+/// 并发时，钩子恰在窗口内触发会判「就绪 1 ≥ 触发线 1」不生长，等满上限
+/// panic（合并验证 5 跑 1 红的现场：紧邻失败测试之前完成的正是那条串行
+/// 测试）。`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn growth_auto_triggers_on_lesson_completion() {
     let (service, _knowledge, owner) = job_test_service().await;
     let (course_id, lesson_a, _lesson_b) = seed_graph_course(&service).await;
