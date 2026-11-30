@@ -43,10 +43,26 @@ pub(super) enum SettlementOutcome {
 
 impl SettlementOutcome {
     /// 折叠成过桥义务：锚吸收与新入账的 0 值事件都是 `None`。
-    fn into_grant(self) -> Option<PendingGrant> {
+    pub(super) fn into_grant(self) -> Option<PendingGrant> {
         match self {
             Self::Absorbed => None,
             Self::Recorded { grant, .. } => grant,
+        }
+    }
+
+    /// 结构化日志用结果标签。
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Absorbed => "absorbed",
+            Self::Recorded { .. } => "recorded",
+        }
+    }
+
+    /// 新入账的净值；被锚吸收时为 `None`。
+    pub(super) fn earned_xp(&self) -> Option<i64> {
+        match self {
+            Self::Absorbed => None,
+            Self::Recorded { earned_xp, .. } => Some(*earned_xp),
         }
     }
 }
@@ -98,7 +114,7 @@ impl LearningService {
         lesson_id: &LearningLessonId,
         now: i64,
         transaction: &mut Transaction<'_, Sqlite>,
-    ) -> Result<Option<PendingGrant>, AppError> {
+    ) -> Result<SettlementOutcome, AppError> {
         let row = sqlx::query(
             "SELECT l.estimated_minutes, m.course_id \
              FROM learning_lessons l \
@@ -163,20 +179,18 @@ impl LearningService {
             None => (0, 0),
         };
         let settlement = Settlement::settle_node(base_est, total_questions, answered, passed);
-        Ok(self
-            .record_settlement(
-                &mut **transaction,
-                user_id,
-                &course_id,
-                Some(lesson_id.as_str()),
-                "node-completed",
-                &settlement,
-                "lesson-progress",
-                &format!("node:{lesson_id}"),
-                now,
-            )
-            .await?
-            .into_grant())
+        self.record_settlement(
+            &mut **transaction,
+            user_id,
+            &course_id,
+            Some(lesson_id.as_str()),
+            "node-completed",
+            &settlement,
+            "lesson-progress",
+            &format!("node:{lesson_id}"),
+            now,
+        )
+        .await
     }
 
     /// 复习线结算（review-completed）：一次真实推进（调度面确实移动）。
@@ -197,7 +211,7 @@ impl LearningService {
         now: i64,
         tz_offset_minutes: i32,
         transaction: &mut Transaction<'_, Sqlite>,
-    ) -> Result<Option<PendingGrant>, AppError> {
+    ) -> Result<SettlementOutcome, AppError> {
         let settlement = Settlement::settle_review(kind, if correct { 1.0 } else { 0.0 });
         let course_segment = match course_id {
             Some(course_id) => course_id.to_string(),
@@ -207,23 +221,21 @@ impl LearningService {
             "review:{course_segment}:{item_id}:{}",
             review_day_number(now, tz_offset_minutes)
         );
-        Ok(self
-            .record_settlement(
-                &mut **transaction,
-                user_id,
-                course_id.map(|id| id.as_str()).unwrap_or_default(),
-                node_id.map(|id| id.as_str()),
-                "review-completed",
-                &settlement,
-                match source {
-                    ReviewSource::Course => "review-course",
-                    ReviewSource::Custom => "review-custom",
-                },
-                &anchor,
-                now,
-            )
-            .await?
-            .into_grant())
+        self.record_settlement(
+            &mut **transaction,
+            user_id,
+            course_id.map(|id| id.as_str()).unwrap_or_default(),
+            node_id.map(|id| id.as_str()),
+            "review-completed",
+            &settlement,
+            match source {
+                ReviewSource::Course => "review-course",
+                ReviewSource::Custom => "review-custom",
+            },
+            &anchor,
+            now,
+        )
+        .await
     }
 
     /// 账本的唯一写点（sf7 事务化）：条款先入（违约即错误，绝不写表），
@@ -246,10 +258,40 @@ impl LearningService {
     where
         E: sqlx::Executor<'e, Database = Sqlite>,
     {
-        validate_settlement(kind, settlement)
-            .map_err(|message| AppError::Internal(format!("settlement clause: {message}")))?;
+        let started = std::time::Instant::now();
+        let course_field = (!course_id.is_empty()).then_some(course_id);
+        tracing::info!(
+            target: "nomifun_learning",
+            phase = "in_tx",
+            kind,
+            origin,
+            anchor,
+            course = course_field,
+            node = node_id,
+            "xp settlement start"
+        );
+        if let Err(message) = validate_settlement(kind, settlement) {
+            let error = AppError::Internal(format!("settlement clause: {message}"));
+            tracing::warn!(
+                target: "nomifun_learning",
+                phase = "in_tx",
+                kind,
+                origin,
+                anchor,
+                course = course_field,
+                node = node_id,
+                earned_xp = settlement.earned_xp,
+                xp_bonus = settlement.xp_bonus,
+                basis = settlement.basis.as_str(),
+                result = "failed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "xp settlement failed"
+            );
+            return Err(error);
+        }
         let event_id = generate_id();
-        let result = sqlx::query(
+        let result = match sqlx::query(
             "INSERT OR IGNORE INTO learning_xp_events \
              (event_id, user_id, ts, course_id, node_id, kind, earned_xp, xp_bonus, \
               basis, ratio, origin, anchor) \
@@ -258,7 +300,7 @@ impl LearningService {
         .bind(&event_id)
         .bind(user_id.as_str())
         .bind(now)
-        .bind(if course_id.is_empty() { None::<&str> } else { Some(course_id) })
+        .bind(course_field)
         .bind(node_id)
         .bind(kind)
         .bind(settlement.earned_xp)
@@ -269,15 +311,73 @@ impl LearningService {
         .bind(anchor)
         .execute(executor)
         .await
-        .map_err(settlement_db_error)?;
+        .map_err(settlement_db_error)
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    phase = "in_tx",
+                    kind,
+                    origin,
+                    anchor,
+                    course = course_field,
+                    node = node_id,
+                    earned_xp = settlement.earned_xp,
+                    xp_bonus = settlement.xp_bonus,
+                    basis = settlement.basis.as_str(),
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "xp settlement failed"
+                );
+                return Err(error);
+            }
+        };
         if result.rows_affected() == 0 {
-            // 幂等锚已存在：重复结算（重复完成/同卡同日重推）静默跳过。
+            // 幂等锚已存在：重复结算（重复完成/同卡同日重推）锚吸收为 info，
+            // 事务相位同标 in_tx。
+            tracing::info!(
+                target: "nomifun_learning",
+                phase = "in_tx",
+                kind,
+                origin,
+                anchor,
+                course = course_field,
+                node = node_id,
+                earned_xp = settlement.earned_xp,
+                xp_bonus = settlement.xp_bonus,
+                basis = settlement.basis.as_str(),
+                result = "absorbed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "xp settlement finished"
+            );
             return Ok(SettlementOutcome::Absorbed);
         }
+        let has_grant = settlement.earned_xp != 0;
+        tracing::info!(
+            target: "nomifun_learning",
+            phase = "in_tx",
+            event_id = %event_id,
+            kind,
+            origin,
+            anchor,
+            course = course_field,
+            node = node_id,
+            earned_xp = settlement.earned_xp,
+            xp_bonus = settlement.xp_bonus,
+            basis = settlement.basis.as_str(),
+            result = "recorded",
+            has_grant,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "xp settlement finished"
+        );
         Ok(SettlementOutcome::Recorded {
             earned_xp: settlement.earned_xp,
             // 0 值事件只落账不过桥。
-            grant: (settlement.earned_xp != 0).then(|| PendingGrant {
+            grant: has_grant.then(|| PendingGrant {
                 event_id,
                 delta_xp: settlement.earned_xp,
             }),
@@ -297,12 +397,33 @@ impl LearningService {
         let Some(sink) = sink else {
             return;
         };
-        if let Err(error) = sink.grant_learning_xp(&grant.event_id, grant.delta_xp).await {
-            tracing::warn!(
-                target: "nomifun_learning",
-                event_id = %grant.event_id, delta_xp = grant.delta_xp, error = %error,
-                "companion xp bridge grant failed; learning ledger stays authoritative"
-            );
+        let started = std::time::Instant::now();
+        match sink.grant_learning_xp(&grant.event_id, grant.delta_xp).await {
+            Ok(()) => {
+                tracing::info!(
+                    target: "nomifun_learning",
+                    phase = "post_commit",
+                    event_id = %grant.event_id,
+                    delta_xp = grant.delta_xp,
+                    result = "granted",
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "companion xp bridge grant finished"
+                );
+            }
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    phase = "post_commit",
+                    event_id = %grant.event_id,
+                    delta_xp = grant.delta_xp,
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "companion xp bridge grant failed; learning ledger stays authoritative"
+                );
+            }
         }
     }
 
