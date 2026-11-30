@@ -2,9 +2,9 @@
 id: sf6
 title: 页面级刷新令牌 + 局部错误边界——快速写后读数同步、一段失败不整页陪葬
 type: task
-status: open
-assignee:
-blocked_by: [sf2]
+status: closed
+assignee: zhangyj
+blocked_by: []
 part_of: map.md
 ---
 
