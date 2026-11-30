@@ -80,6 +80,7 @@ pub struct Button {
     trailing_icon: Option<AnyElement>,
     framed: bool,
     full_width: bool,
+    toggled: Option<bool>,
 }
 impl Button {
     pub fn new(
@@ -98,10 +99,17 @@ impl Button {
             trailing_icon: None,
             framed: false,
             full_width: false,
+            toggled: None,
         }
     }
     pub fn a11y_label(mut self, value: impl Into<SharedString>) -> Self {
         self.a11y_label = Some(value.into());
+        self
+    }
+    /// Exposes the button as a toggle whose pressed state assistive
+    /// technology can read.
+    pub const fn toggled(mut self, value: bool) -> Self {
+        self.toggled = Some(value);
         self
     }
     pub const fn variant(mut self, value: ControlVariant) -> Self {
@@ -210,6 +218,7 @@ impl Button {
         crate::A11yElement::new(element.into_element())
             .busy(loading)
             .disabled(self.disabled)
+            .toggled(self.toggled)
             .into_any_element()
             .into_any_element()
     }

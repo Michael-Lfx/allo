@@ -1,7 +1,6 @@
 #![allow(clippy::derive_partial_eq_without_eq)]
 
 mod appearance;
-mod artifact_cleanup;
 mod artifact_preview;
 mod automation;
 mod bootstrap;
@@ -106,7 +105,6 @@ pub struct FlowyApp {
     library_generation: u64,
     artifact_navigation_generation: u64,
     artifact_preview: artifact_preview::ArtifactPreviewState,
-    artifact_cleanup: artifact_cleanup::ArtifactCleanupState,
     task_menu: Option<conversation_actions::TaskMenuState>,
     archive_undo: conversation_actions::ArchiveUndoController,
     conversation_delete: conversation_actions::ConversationDeleteState,
@@ -175,9 +173,6 @@ impl FlowyApp {
     }
 
     fn close_overlay(&mut self, scope: &str, cx: &mut Context<'_, Self>) {
-        if scope == "artifact-cleanup" && self.artifact_cleanup.busy {
-            return;
-        }
         match scope {
             "language-menu" | "send-menu" | "accent-menu" | "density-menu" => {
                 self.settings.picker = settings::Picker::None;
@@ -552,7 +547,6 @@ impl FlowyApp {
             library_generation: 0,
             artifact_navigation_generation: 0,
             artifact_preview: artifact_preview::ArtifactPreviewState::default(),
-            artifact_cleanup: artifact_cleanup::ArtifactCleanupState::default(),
             task_menu: None,
             archive_undo: conversation_actions::ArchiveUndoController::default(
             ),
@@ -1262,9 +1256,6 @@ impl Render for FlowyApp {
             }
             state::ActiveDialog::QuickSearch => {
                 root.child(self.quick_search_layer(window, cx))
-            }
-            state::ActiveDialog::ArtifactCleanup => {
-                root.child(self.artifact_cleanup_layer(window, cx))
             }
         };
         let menu = match self.settings.picker {

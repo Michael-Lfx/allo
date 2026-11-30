@@ -9,7 +9,7 @@ use gpui::{IntoElement, div, prelude::*};
 
 pub use model::{
     ArtifactAvailability, Category, LibraryItem, LibraryModel, LibrarySort,
-    LibraryUsage, LibraryView,
+    LibraryView,
 };
 pub use preview::MAX_LOCAL_PREVIEW_BYTES;
 pub(crate) use preview::{
