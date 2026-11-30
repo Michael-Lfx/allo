@@ -3044,6 +3044,9 @@ impl LearningService {
             // （rulings 已在 problems 处置前核验构建；直定宿主在此并入）。
             let mut reuse_failures: Vec<String> = Vec::new();
             let mut reuse_failure_names: Vec<String> = Vec::new();
+            // 守卫取材面（sf15 R-c）：剔除近邻段后的报告（提名名 + 出路动词
+            // 段），钉进点名探针。
+            let mut reuse_guard_lines: Vec<String> = Vec::new();
             for nomination in &candidate.new_aliases {
                 let key = nomination.name.trim().to_lowercase();
                 let plan = outcome
@@ -3061,7 +3064,7 @@ impl LearningService {
                         // 近邻段（sf15 R-a 订正口径）：只取定义近邻（trigram
                         // ≥0.55）top-3——词面补位的零分兜底与名字近形不是
                         // 「被比的定义」，进消息就是伪造被比对象。reason 词
-                        // 前缀判定与 ：6415 剥词面补位同款（defnear 单源词表）。
+                        // 前缀判定与 ：6461 剥词面补位同款（defnear 单源词表）。
                         let neighbors: Vec<&str> = plan
                             .map(|plan| plan.candidates.iter())
                             .into_iter()
@@ -3070,10 +3073,14 @@ impl LearningService {
                             .take(3)
                             .map(|neighbor| neighbor.canonical.as_str())
                             .collect();
-                        let mut line = format!(
+                        let head = format!(
                             "- [ng.aliases.not_reuse] 别名提名「{name}」未被裁决为复用——\
                              别名提名的语义是「既有概念的新名字」。"
                         );
+                        let exits = "三条出路：①改用近邻正名直接引用；②确是新概念就改走 mints \
+                                     铸名；③删掉该提名改用登记表已有名。"
+                            .to_owned();
+                        let mut line = head.clone();
                         if !neighbors.is_empty() {
                             let quoted: Vec<String> = neighbors
                                 .iter()
@@ -3081,11 +3088,15 @@ impl LearningService {
                                 .collect();
                             line.push_str(&format!("近邻候选（定义近邻）：{}。", quoted.join("")));
                         }
-                        line.push_str(
-                            "三条出路：①改用近邻正名直接引用；②确是新概念就改走 mints 铸名；\
-                             ③删掉该提名改用登记表已有名。",
-                        );
+                        line.push_str(&exits);
                         reuse_failures.push(line);
+                        // 守卫取材面（sf15 R-c / map R10）：点名文本剔除近邻
+                        // 段，只留提名名与出路动词段——近邻正名进散文口径的
+                        // 比对面，会把标题恰为该正名的节点误标「已点名」而
+                        // 豁免守卫/回填。
+                        let mut guard_line = head;
+                        guard_line.push_str(&exits);
+                        reuse_guard_lines.push(guard_line);
                     }
                 }
             }
@@ -3109,8 +3120,12 @@ impl LearningService {
                 }
                 prev_fingerprint = Some(fingerprint);
                 last = report.clone();
-                // 别名裁决打回报告 = 真实打回面：探针复位（w01）。
-                naming_probe = None;
+                // 点名探针（sf15 R-c / map R10，w01 语义不变）：钉在触发本轮
+                // 重裁的原始报告——但取材面剔除近邻段（只留提名名与出路动词
+                // 段）。近邻正名在散文子串口径下会把标题恰为该正名的节点误
+                // 标「已点名」，越权改动就此豁免守卫/回填；探针在场也让后续
+                // 守卫文案不得扩张点名（守卫提及的标题不是点名）。
+                naming_probe = Some(reuse_guard_lines.join("\n"));
                 feedback = report;
                 previous = Some(candidate);
                 continue;
