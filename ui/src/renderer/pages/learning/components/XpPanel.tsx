@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, Progress, Tooltip, Typography } from '@arco-design/web-react';
+import { AppMessage as Message } from '@/renderer/components/notifications';
 import { learningApi } from '../api';
 import type { CheckinStatus, XpCalendar, XpReading } from '../types';
 
@@ -78,31 +79,45 @@ export function XpGaugeReadout({ reading }: { reading: XpReading }) {
 export function XpPanel({
   checkin,
   celebrateToken,
+  dataVersion = 0,
 }: {
   checkin: CheckinStatus | null;
   celebrateToken: number;
+  /** 写点显式刷新令牌（sf6 R-a）：复习会话关闭等写点 bump 后重拉，今日 XP
+   *  与读数不再停在挂载时的快照。 */
+  dataVersion?: number;
 }) {
   const { t } = useTranslation();
   const [reading, setReading] = useState<XpReading | null>(null);
   const [calendar, setCalendar] = useState<XpCalendar | null>(null);
   const [celebrating, setCelebrating] = useState(false);
+  // 「该切片是否已有读数」标记（sf6 R-c）：重取失败时保留旧值不清场（B9
+  // 同族），轻提示一句；首拉失败保持静默空态（面板缺席不挡复习主流程——
+  // 既有口径）。ref 与 setState 同点写入，供异步失败臂判读。
+  const readingLoadedRef = useRef(false);
+  const calendarLoadedRef = useRef(false);
 
   const load = useCallback(async () => {
+    let staleHint = false;
     try {
       setReading(await learningApi.getXpReading());
+      readingLoadedRef.current = true;
     } catch {
-      setReading(null); // 读数拉取失败静默：面板保留空态，不影响复习主流程
+      // 有旧值不清场：保留上次读数，只轻提示数据可能过期（o1 无原文上屏）。
+      if (readingLoadedRef.current) staleHint = true;
     }
     try {
       setCalendar(await learningApi.getXpCalendar(XP_CALENDAR_WEEKS));
+      calendarLoadedRef.current = true;
     } catch {
-      setCalendar(null);
+      if (calendarLoadedRef.current) staleHint = true;
     }
-  }, []);
+    if (staleHint) Message.warning(t('learning.xpReadoutStale'));
+  }, [t]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, dataVersion]);
 
   // 页面重新可见时刷新，覆盖跨 02:00 复习日切换场景
   useEffect(() => {

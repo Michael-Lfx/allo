@@ -38,9 +38,13 @@ const { Text } = Typography;
 export function QuestionManager({
   onMutated,
   onEditTags,
+  dataVersion = 0,
 }: {
   onMutated: () => void;
   onEditTags: (entry: QuestionEntry) => void;
+  /** 写点显式刷新令牌（sf6 R-a）：复习弹窗里的归档 / 跳过 / 删除、课程
+   *  增删等写点 bump 后本表重拉——页签常驻，读数不停在挂载时的快照。 */
+  dataVersion?: number;
 }) {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<QuestionEntry[]>([]);
@@ -82,7 +86,7 @@ export function QuestionManager({
   }, [courseFilter, stateFilter, search, t]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, dataVersion]);
   const confirmDelete = (entry: QuestionEntry) => {
     const isCustom = entry.source === 'custom';
     if (!isCustom && entry.review_item_id === null) {
@@ -104,7 +108,9 @@ export function QuestionManager({
             await learningApi.deleteReviewItem(entry.review_item_id);
           }
           Message.success(t('learning.questionDeleted'));
-          await load();
+          // 写点收口（sf6 订正节）：不再自拉——onMutated 的令牌 bump 会经
+          // dataVersion effect 重拉本表恰一次（原先「自拉 + onMutated 页面
+          // 刷新」在令牌落地后是双拉、还闪一次 loading）。
           onMutated();
         } catch (actionError) {
           Message.error(errorMessage(t, actionError));
@@ -122,7 +128,7 @@ export function QuestionManager({
           await learningApi.archiveReview(entry.review_item_id);
         }
         Message.success(t('learning.reviewArchived'));
-        await load();
+        // 写点收口（sf6 订正节）：同 confirmDelete——令牌 bump 触发本表重拉。
         onMutated();
       } catch (actionError) {
         Message.error(errorMessage(t, actionError));
@@ -151,7 +157,7 @@ export function QuestionManager({
         await learningApi.unarchiveReview(entry.review_item_id);
       }
       Message.success(t('learning.reviewUnarchived'));
-      await load();
+      // 写点收口（sf6 订正节）：同 confirmDelete——令牌 bump 触发本表重拉。
       onMutated();
     } catch (actionError) {
       Message.error(errorMessage(t, actionError));
@@ -421,7 +427,7 @@ export function QuestionManager({
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
-            void load();
+            // 写点收口（sf6 订正节）：令牌 bump 触发本表重拉，不自拉。
             onMutated();
           }}
         />
@@ -431,7 +437,7 @@ export function QuestionManager({
           onClose={() => setCreating(false)}
           onSaved={() => {
             setCreating(false);
-            void load();
+            // 写点收口（sf6 订正节）：令牌 bump 触发本表重拉，不自拉。
             onMutated();
           }}
         />
