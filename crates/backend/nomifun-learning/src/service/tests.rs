@@ -11364,6 +11364,77 @@ async fn alias_arm_fingerprint_tracks_nomination_names_not_neighbor_sections() {
     assert_eq!(stats.stop_reason, "early_stop");
 }
 
+/// 点修守卫的点名文本剔除近邻段（sf15 R-c / map R10）：别名打回报告携带
+/// 近邻正名后，标题恰为该正名的节点在散文子串口径下会被误当「已点名」而
+/// 豁免守卫——未被点名的越权改动溜过去。守卫取材面必须只保留提名名与
+/// 出路动词段：标题含近邻正名的未点名改动仍要被守卫拦下。
+#[tokio::test]
+async fn alias_reject_guard_probe_excludes_neighbor_section() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000006",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []},
+            {"title": "向量视角", "purpose": "q", "intent": "j", "scope": "t", "est": 10,
+             "teaches": [{"name": "向量基础", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}
+        ],
+        "note": "n"
+    }"#;
+    let review_json = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    // 重裁稿：别名提名已按出路③删掉，但「引用计数」节点被顺手整节点移除
+    // ——该节点不在点名集（报告只提名了「指向计数法」）；点修回填救不了
+    // 移除（同标题节点已不在稿内），守卫必须拦下。
+    let edited_batch_json = r#"{
+        "nodes": [
+            {"title": "向量视角", "purpose": "q", "intent": "j", "scope": "t", "est": 10,
+             "teaches": [{"name": "向量基础", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [],
+        "note": "n"
+    }"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "the unnamed node removal must not slip through the guard via the neighbor section"
+    );
+    assert_eq!(
+        completer.call_count(),
+        6,
+        "guard violations consume the attempt twice per attempt (violation + stubborn retry)"
+    );
+    let retry_prompt = completer.prompt(3).expect("in-place retry prompt recorded");
+    assert!(
+        retry_prompt.contains("ng.redraft.scope"),
+        "the in-place retry carries the guard violation: {retry_prompt}"
+    );
+}
+
 /// 别名池可见：教练起草装配含【概念别名池】行（正名=别名，带投影定义）。
 #[tokio::test]
 async fn coach_context_carries_the_alias_pool() {
