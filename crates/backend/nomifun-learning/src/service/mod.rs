@@ -19,6 +19,8 @@ pub(super) use sqlx::{Row, Sqlite, Transaction};
 pub(super) use crate::completer::LearningCompleter;
 pub(super) use flowy_web::provider::SearchProvider;
 pub(super) use crate::events::LearningEventEmitter;
+// sf8 R-b：后台建课闭包的 spawn 边界 catch_unwind（仅此一处用途）。
+use futures::FutureExt;
 pub(super) use crate::course_outline::draft::OutlineDraft;
 pub(super) use crate::course_outline::{CourseOutlineAgentEngine, KnowledgeBaseBrief, OutlineBrief};
 pub(super) use crate::lesson_draft::{
@@ -411,7 +413,26 @@ impl LearningService {
         let owner = user_id.clone();
         let task_job_id = job_id.clone();
         let handle = tokio::spawn(async move {
-            let result = service.generate_course(&owner, request).await;
+            // sf8 R-b 兜底：建课闭包 panic 不再把作业永远钉在 running——
+            // spawn 边界 catch_unwind 把 panic 带成一行 error，复用下方既有
+            // failed 分支落账（与 nomi-agent tool_execution.rs / nomi-vimax
+            // service.rs 的同款范式；只截 Rust unwinding panic）。槽位守卫
+            // 与大纲任务守卫是 RAII，随展开各自收尾，无需这里插手。
+            let result = match std::panic::AssertUnwindSafe(service.generate_course(&owner, request))
+                .catch_unwind()
+                .await
+            {
+                Ok(result) => result,
+                Err(payload) => {
+                    let detail = panic_payload_message(payload.as_ref());
+                    tracing::error!(
+                        job = %task_job_id,
+                        detail = %detail,
+                        "agent course generation panicked; job marked failed"
+                    );
+                    Err(AppError::Internal(format!("课程生成任务崩溃：{detail}")))
+                }
+            };
             let Ok(mut jobs) = service.agent_course_jobs.lock() else {
                 return;
             };
@@ -588,6 +609,20 @@ where
         .map_err(|error| AppError::Internal(format!("invalid persisted ID {value}: {error}")))
 }
 
+/// `catch_unwind` 载荷转可读文案（panic 常把死因藏进载荷形态里；与
+/// nomi-vimax `error.rs::panic_payload_message` 同职能——跨 crate 单源意图
+/// = 各自 error 面，不强行合并）。非字符串载荷（`panic_any` 自定义载荷、
+/// `panic = "abort"` 不可达）如实回退占位。
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        return message.clone();
+    }
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        return (*message).to_owned();
+    }
+    "unknown panic payload".into()
+}
+
 fn internal(error: impl std::fmt::Display) -> AppError {
     AppError::Internal(error.to_string())
 }
@@ -694,7 +729,7 @@ pub(crate) use generation_tasks::{
     CANCELLED_MESSAGE, CountingCompleter, CancellationCompleter, GenerationTaskGuard,
     GenerationTaskRegistry, GenerationTaskView, KIND_BASIS_DECLARE, KIND_GROWTH, KIND_LESSON,
     KIND_OUTLINE, KIND_STRUCTURE, KIND_STRUCTURE_MOUNT, KIND_STRUCTURE_REPAIR,
-    OBJECTIVE_KIND_SQL_LIST, STATE_RUNNING,
+    OBJECTIVE_KIND_SQL_LIST, PreRegisteredTask, STATE_RUNNING,
 };
 
 /// 等待本课程出现 applied 生长批（tests.rs 与 basis_tests.rs 共用的测试

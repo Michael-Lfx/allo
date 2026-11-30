@@ -273,7 +273,7 @@ impl LearningService {
         // g3 冲突同步暴露：首结构生成的两把锁在请求生命周期内拿齐（新课程
         // UUID 实际撞不上冲突，但形状与 regenerate 收口一致，杜绝 spawn 后
         // Conflict 只 WARN 的静默面）。
-        let (slot, admission_key) = self.admit_structure_generation(user_id, &course_id)?;
+        let (slot, registration) = self.admit_structure_generation(user_id, &course_id)?;
         let service = self.clone();
         let owner = user_id.clone();
         let course = course_id.clone();
@@ -288,7 +288,7 @@ impl LearningService {
             Self::run_detached_structure_generation(
                 service,
                 slot,
-                admission_key,
+                registration,
                 course,
                 spawn_override,
                 structure_input,
@@ -318,8 +318,8 @@ impl LearningService {
         input: &crate::learning_graph::structure_gen::StructureInput,
     ) -> Result<(), AppError> {
         self.require_live_graph_course(course_id).await?;
-        let (_slot, admission_key) = self.admit_structure_generation(user_id, course_id)?;
-        let task = self.generation_tasks.begin_registered(admission_key).await?;
+        let (_slot, registration) = self.admit_structure_generation(user_id, course_id)?;
+        let task = self.generation_tasks.begin_registered(registration).await?;
         self.run_structure_generation_task(course_id, model_override, input, task)
             .await
     }
@@ -329,34 +329,36 @@ impl LearningService {
     /// 冲突以 409 回路由，不再 spawn 后 WARN 静默（HTTP 恒 200 `kicked=true`
     /// 的病历面）。slot 锁在 registry 之前拿：registry 冲突时 slot guard
     /// RAII 自释放、不留半持锁；反序会留下一条永远无人接续准入的 queued
-    /// 记录。返回的 slot guard 必须移交进后台任务（RAII）；task key 经
-    /// `begin_registered` 接续准入（lesson 异步臂同款形状）。
+    /// 记录。返回的 slot guard 必须移交进后台任务（RAII）；登记凭证经
+    /// `begin_registered` 接续准入（lesson 异步臂同款形状）——凭证被弃即
+    /// 回收登记（sf8 弃窗兜底）。
     fn admit_structure_generation(
         &self,
         user_id: &UserId,
         course_id: &LearningCourseId,
-    ) -> Result<(crate::service::GenerationSlotGuard, String), AppError> {
+    ) -> Result<(crate::service::GenerationSlotGuard, crate::service::PreRegisteredTask), AppError>
+    {
         let slot_key = format!("learning-structure-{}", course_id.as_str());
         let slot = self.acquire_generation_slot(user_id, slot_key)?;
-        let task_key = self.generation_tasks.pre_register(
+        let registration = self.generation_tasks.pre_register(
             crate::service::KIND_STRUCTURE,
             course_id.as_str(),
             None,
             "知识结构生成",
         )?;
-        Ok((slot, task_key))
+        Ok((slot, registration))
     }
 
     /// spawn 侧共享样板（评审修复：首生长/重生成两处 16 行同形闭包收口）：
     /// slot guard RAII 移交 + `begin_registered` 接续准入 + 生成体运行。
     /// `failure_log` 参数化两臂唯一的日志文案差（首生长/重生成）；
     /// 「detached … never admitted」文案两臂共享。排队期取消 / 记录消失：
-    /// 终态已由取消侧或注册表落账，无可收尾。语义零改动（growth/lesson
-    /// 异步臂各走各自的形状，不在此列）。
+    /// 终态已由取消侧、注册表落账或凭证弃窗回收，无可收尾。语义零改动
+    /// （growth/lesson 异步臂各走各自的形状，不在此列）。
     async fn run_detached_structure_generation(
         service: Self,
         slot: crate::service::GenerationSlotGuard,
-        admission_key: String,
+        registration: crate::service::PreRegisteredTask,
         course: LearningCourseId,
         model_override: Option<(ProviderId, String)>,
         input: crate::learning_graph::structure_gen::StructureInput,
@@ -366,7 +368,11 @@ impl LearningService {
             .as_ref()
             .map(|(provider, model)| (provider, model.as_str()));
         let _slot = slot; // RAII：任务结束（含 panic）即释放
-        match service.generation_tasks.begin_registered(admission_key).await {
+        match service
+            .generation_tasks
+            .begin_registered(registration)
+            .await
+        {
             Ok(task) => {
                 if let Err(error) = service
                     .run_structure_generation_task(&course, spawn_override, &input, task)
@@ -600,7 +606,7 @@ impl LearningService {
         // g3 冲突同步暴露：两把锁（slot + registry 预登记）在请求生命周期内
         // 拿齐，冲突 = 409 回路由——不再 spawn 后 WARN、HTTP 恒 200
         // `kicked=true`（2026-11-09 病历：1ms 200 + 后台 WARN + UI 零反馈）。
-        let (slot, admission_key) = self.admit_structure_generation(user_id, course_id)?;
+        let (slot, registration) = self.admit_structure_generation(user_id, course_id)?;
         let service = self.clone();
         let owner = user_id.clone();
         let course = course_id.clone();
@@ -610,7 +616,7 @@ impl LearningService {
             Self::run_detached_structure_generation(
                 service,
                 slot,
-                admission_key,
+                registration,
                 course,
                 spawn_override,
                 input,
