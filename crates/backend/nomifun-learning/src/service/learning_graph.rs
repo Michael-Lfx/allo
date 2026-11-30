@@ -3043,6 +3043,7 @@ impl LearningService {
             // new_alias 必须裁复用或直定宿主，否则整批打回指点改走 mints
             // （rulings 已在 problems 处置前核验构建；直定宿主在此并入）。
             let mut reuse_failures: Vec<String> = Vec::new();
+            let mut reuse_failure_names: Vec<String> = Vec::new();
             for nomination in &candidate.new_aliases {
                 let key = nomination.name.trim().to_lowercase();
                 let plan = outcome
@@ -3056,6 +3057,7 @@ impl LearningService {
                     }
                     None => {
                         let name = nomination.name.trim();
+                        reuse_failure_names.push(name.to_owned());
                         // 近邻段（sf15 R-a 订正口径）：只取定义近邻（trigram
                         // ≥0.55）top-3——词面补位的零分兜底与名字近形不是
                         // 「被比的定义」，进消息就是伪造被比对象。reason 词
@@ -3095,7 +3097,11 @@ impl LearningService {
                     report = %report,
                     "new_alias nominations without a reuse ruling — whole batch returned with pointer"
                 );
-                let fingerprint = normalize_report(&report);
+                // 指纹只取被拒提名名（sf15 R-b / map R10）：近邻正名进消息
+                // 后，教练改写提名定义会让候选集跟着变 → 消息字面跟着变；
+                // 指纹若含全文，同指纹早停会被打穿、多烧一整轮。被拒集合的
+                // 身份 = 提名名本身。
+                let fingerprint = normalize_report(&reuse_failure_names.join("\n"));
                 if should_stop_early(attempt, &fingerprint, prev_fingerprint.as_deref(), false) {
                     stop_reason = "early_stop";
                     last = report;
