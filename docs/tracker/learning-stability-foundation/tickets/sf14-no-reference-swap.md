@@ -88,3 +88,26 @@ part_of: map.md
 - **提示词缓存**：回放臂每次在 system 末尾追加采样标记破缓存
   （`learning_smoke.rs:6830-6832`），改 system 对回放读数无增量影响；生产
   生长调用间隔远大于缓存 TTL。
+
+## 真机基线（阶段 0，2026-11-30；探针先行的配对读数）
+
+> 冻结基线二进制 `nomicore.exe`（`1ae38c21afa06ab1`）+ 探针库快照，
+> `review-replay --replay-archive learning-live/2026-11-24/calls.jsonl
+> --rows 2,9,10`（3 行 × 2 采样 = 6 次评审调用，模型
+> `AIPC-deepseek-v4-flash`）。日志 `sf-probe/logs/sf14-baseline-run1.log`，
+> 原始回包在探针目录观测档案 `run-1796006475346`。
+
+**方向锚**：行 2 **reject 2/2**（历史 reject/reject，守住）；行 10
+**reject 1/2 + 600s 超时 1**（有效样本守住）；行 9 **pass 1 + 传输错误 1**
+（1 例放行翻转 + 1 例网络中断——flash 方差与损耗，如实记，不解读）。
+合计 6 采样 = 4 打回 + 1 放行 + 1 错误；单样 141–600s。
+
+**advice 修法族（6 条 problems，全部来自打回样本）**：`field=teaches` 5 条
+**全部「教」居首**（自教/挂号先行，改写次之）；`field=mints` 1 条为
+「撤」（别名列表移除——本就是移除类动作，非定义改写形态）。
+
+**样本量局限（如实）**：本次夹具的 problems 偏 teaches（5:1），对 M1 要量化
+的「碎片类 field=mints 改写居首」只贡献 1 条且形态不同。历史档案（72 份评审、
+`field=mints` n=34：改写 15 / 教 9 / 无 9 / 用语表 1）仍是 M1 的最佳既有
+基线；候选臂要凑「每臂 ≥20 条 mints problems」需改用 T1 批 A 形态（5 节点
+4 铸名的名词碎片打回批）或多跑累积，不能只靠这三行。
