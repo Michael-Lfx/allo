@@ -311,7 +311,7 @@ describe('LearningGraphWorkspace 知识检测入口挂点（u6）', () => {
     expect(markup).toContain('继续学习');
     expect(markup).toContain('节点甲');
     // N/K 读数与开测按钮
-    expect(markup).toContain('距上次检测已积累 8/6 次学新结算');
+    expect(markup).toContain('距上次检测已新学 8/6 个节点');
     const startButton = buttonWithText('开始检测');
     expect(startButton).not.toBeNull();
     expect(startButton!.disabled).toBe(false);
@@ -347,7 +347,7 @@ describe('LearningGraphWorkspace 知识检测入口挂点（u6）', () => {
     const markup = html();
     // 回向语境句与读数、开测钮全部走 en-US 词典
     expect(markup).toContain('Quizzes run opposite to recommendations');
-    expect(markup).toContain('8/6 new-lesson settlements');
+    expect(markup).toContain('8/6 new nodes learned');
     const startButton = buttonWithText('Start quiz');
     expect(startButton).not.toBeNull();
     expect(startButton!.disabled).toBe(false);
@@ -426,7 +426,7 @@ describe('LearningGraphWorkspace 知识检测 due 门：拉取失败重试（C1�
       await flushPromises();
     });
     expect(pulls()).toBe(2);
-    expect(html()).toContain('距上次检测已积累 8/6 次学新结算');
+    expect(html()).toContain('距上次检测已新学 8/6 个节点');
     expect(buttonWithText('开始检测')).not.toBeNull();
   });
 

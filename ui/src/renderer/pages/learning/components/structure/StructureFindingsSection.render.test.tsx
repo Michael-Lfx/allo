@@ -192,7 +192,7 @@ describe('StructureFindingsList render (m1)', () => {
     for (const label of [
       '教学',
       '前置',
-      '铸名',
+      '引入概念',
       '标题',
       '范围',
       '难度',
@@ -244,12 +244,12 @@ const renderSection = async (
 describe('StructureFindingsSection render (m1)', () => {
   test('有条目：标题 + 「最近 N 条」在场；未截断不出「共 M 条」，无未读不出未读标记（zh）', async () => {
     const html = await renderSection('zh-CN', { view: view({ unread: 0 }) });
-    expect(html).toContain('评审留痕');
+    expect(html).toContain('评审问题');
     expect(html).toContain('最近 3 条');
     expect(html).not.toContain('共 3 条');
     expect(html).not.toContain('修补未读');
     // 默认折叠：提示行与行内容静态不出。
-    expect(html).not.toContain('只表示修补回合读过这条留痕');
+    expect(html).not.toContain('只表示修补时读过这条问题');
     expect(html).not.toContain('提名别名「Option 类型」');
   });
 
@@ -259,14 +259,14 @@ describe('StructureFindingsSection render (m1)', () => {
     expect(zh).toContain('最近 1 条 · 共 16 条');
     expect(zh).toContain('修补未读 15');
     const en = await renderSection('en-US', { view: truncated });
-    expect(en).toContain('Review notes');
+    expect(en).toContain('Review issues');
     expect(en).toContain('Latest 1 of 16');
     expect(en).toContain('Not read by repair: 15');
   });
 
   test('未截断 + 有未读：计数照常「最近 N 条」，未读标记在场；不出截断形（en）', async () => {
     const html = await renderSection('en-US', { view: view({ unread: 1 }) });
-    expect(html).toContain('Review notes');
+    expect(html).toContain('Review issues');
     expect(html).toContain('Latest 3');
     expect(html).toContain('Not read by repair: 1');
     expect(html).not.toContain(' of 3');
@@ -292,11 +292,11 @@ describe('StructureFindingsSection render (m1)', () => {
 
   test('读数失败：标题行仍在（段落不消失），不出计数标记（zh / en）', async () => {
     const zh = await renderSection('zh-CN', { error: '服务暂时不可用' });
-    expect(zh).toContain('评审留痕');
+    expect(zh).toContain('评审问题');
     expect(zh).not.toContain('最近');
     expect(zh).not.toContain('修补未读');
     const en = await renderSection('en-US', { error: 'The service is temporarily unavailable.' });
-    expect(en).toContain('Review notes');
+    expect(en).toContain('Review issues');
     expect(en).not.toContain('Latest');
     expect(en).not.toContain('Not read by repair');
   });
