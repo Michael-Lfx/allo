@@ -2,8 +2,8 @@
 id: sf8
 title: 任务注册表残余收尾——排队等待者被弃即回收、后台建课 panic 兜底
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -64,3 +64,32 @@ part_of: map.md
   被弃，记录会永留 running——并入本票。
 - 附带：queued → cancelled 不发 finish 观测行，`learning-tasks.jsonl`
   会留孤 begin（现状已如此，是否补另议）。
+
+## Resolution
+
+**结论速览**：三处弃窗一并收口（集成分支合并提交 `a74b16e90`；票提交
+`778ebe9d5`，5 文件 +376/−43）。红→绿 3 例；learning 全量 **1178 / 0**
+（基线 1175 + 3，合并后主仓三跑同值，22–24s）；app `--lib` 50 / 0；下游
+`cargo check` 过。零前端、零迁移。
+
+- **R-a / R-c 合一机制——武装凭证**：`pre_register` 改发
+  `PreRegisteredTask`（武装凭证），**Drop 即 abandon**：queued → cancelled +
+  排队读数回收（与排队取消同款落账）；off 臂的 running 行是「登记未起跑」
+  形态，直迁 cancelled、绕开 lesson 在跑拒绝面（该窗内无任务体）。
+  `begin_registered` 消费凭证，在交接点（迁移 running 与守卫构造之间无
+  await）解除武装——凭证永不取消已接续的任务。附带修掉一个新窗口：
+  `cancel_agent_course_job` abort 掉等闸的 outline 任务时记录滞 queued。
+- **R-b 建课闭包兜底**：spawn 边界 `catch_unwind`（`AssertUnwindSafe` +
+  `FutureExt`，倾向项采纳）——panic 载荷转一行 error，复用既有 failed 分支
+  （同 nomi-agent tool_execution 范式）。`agent_course_jobs` 注册表首个测试。
+  消费方 `learning_course` / `learning_tools` 按状态串透传，核实无需改。
+- **红→绿 3 例**：`aborted_gate_waiter_lands_cancelled_and_frees_the_key`、
+  `panicking_course_generation_lands_a_failed_job_status`、
+  `abandoned_off_gate_registration_lands_cancelled_not_running`。
+- **不变量**：终态首写即定、取消先 abort 再置 cancelled 的顺序、queued →
+  cancelled 不发 finish 行（「另议」未动）。
+- **偏离**：①票面「等闸循环前构造守卫」实化为凭证贯穿登记 → 等闸 → 交接
+  全程，覆盖严格更大；②4 个既有用例适配凭证 API（绑定保活，语义不变）；
+  ③`abandon` 是 Drop 路径，用宽锁面防 unwind 双 panic（`set_step` 同款）。
+- **计量**：首编 1m51s；磁盘 75G → 60G（共享槽新增学习 / app / ai-agent 的
+  check + test 代际）。
