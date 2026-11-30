@@ -140,7 +140,7 @@ impl StudioPanel {
                 !matches!(
                     state,
                     ReceiptState::Completed | ReceiptState::Cancelled
-                )
+                ) && !self.dismissed_receipt_ids.contains(&receipt.id)
             })
             .map(|(receipt, state)| (receipt, *state))
             .collect()

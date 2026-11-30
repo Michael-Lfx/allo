@@ -5726,3 +5726,646 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn router_dual_cards_surface_per_card_counts_distinct_labels_and_target_second_card(
+    cx: &TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-router-dual-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    let many_report_options: Vec<serde_json::Value> = (1..=8)
+        .map(|ix| {
+            serde_json::json!({
+                "object_id": format!("opt-rep-{ix}"),
+                "label": format!("dir{ix}/report.md"),
+                "kind": "file",
+                "extension": "md",
+                "anchor_summary": format!("dir{ix}/report.md"),
+            })
+        })
+        .collect();
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-dual-router",
+            "sessions": [{
+                "id": "r-dual-router",
+                "title": "ws-task1 文件修改测试",
+                "titled": true,
+                "updated_at": 500,
+                "role": "router",
+                "status": {"kind": "idle"},
+                "card_origins": {"card-r1": "u-1", "card-r2": "u-2"},
+                "pending_cards": [
+                    {
+                        "kind": "disambiguation",
+                        "card_id": "card-r1",
+                        "created_at_ms": 100,
+                        "prompt": "把 report.md 里的月份改成 10 月。如果有多份同名文件，先让我选择。",
+                        "impact_boundary": "仅写入所选 report.md，不影响其他文件",
+                        "allow_multi": false,
+                        "options": many_report_options,
+                    },
+                    {
+                        "kind": "disambiguation",
+                        "card_id": "card-r2",
+                        "created_at_ms": 200,
+                        "prompt": "把 summary.md 里的月份改成 11 月。如果有多份同名文件，先让我选择。",
+                        "impact_boundary": "仅写入所选 summary.md，不影响其他文件",
+                        "allow_multi": false,
+                        "options": [
+                            {
+                                "object_id": "opt-sum-a",
+                                "label": "A/summary.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "A/summary.md"
+                            },
+                            {
+                                "object_id": "opt-sum-b",
+                                "label": "B/summary.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "B/summary.md"
+                            }
+                        ]
+                    }
+                ],
+                "messages": [
+                    {
+                        "id": "u-1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "把 report.md 里的月份改成 10 月。如果有多份同名文件，先让我选择。"}],
+                        "source": {"kind": "user"}
+                    },
+                    {
+                        "id": "u-2",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "把 summary.md 里的月份改成 11 月。如果有多份同名文件，先让我选择。"}],
+                        "source": {"kind": "user"}
+                    }
+                ]
+            }]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let ui = cx.update(|cx| {
+        UiContext::new(flowy_ui::ThemeOptions::default(), false, cx)
+    });
+    let mut window_slot = None;
+    let mut panel_slot = None;
+    cx.update(|cx| {
+        let slot = &mut panel_slot;
+        let root_panel = root.clone();
+        let bounds = gpui::Bounds::centered(
+            None,
+            gpui::size(gpui::px(900.), gpui::px(640.)),
+            cx,
+        );
+        let handle = cx
+            .open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    ..gpui::WindowOptions::default()
+                },
+                move |window, cx| {
+                    let built = cx.new(|cx| {
+                        let mut p = StudioPanel::new(
+                            StudioConfig {
+                                product: "Flowy",
+                                i18n: I18n::embedded("Flowy"),
+                                model: Model::Lite,
+                                plan: Plan::Free,
+                                model_info_version: String::new(),
+                                model_info_open: false,
+                                store_root: root_panel,
+                                llm: LlmConfig::default(),
+                            },
+                            ui,
+                            window,
+                            cx,
+                        );
+                        p.catalog.replace(vec![flowy_agent::CatalogModel {
+                            id: "test-model".into(),
+                            name: "Test model".into(),
+                            ..Default::default()
+                        }]);
+                        p.cloud_ready = true;
+                        p
+                    });
+                    *slot = Some(built.clone());
+                    built
+                },
+            )
+            .expect("900x640 window");
+        window_slot = Some(handle);
+    });
+    let panel = panel_slot.expect("panel created");
+    let handle = window_slot.expect("window created");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    let draw = |vcx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        vcx.run_until_parked();
+    };
+
+    panel.update(&mut vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updates = panel.agent.drain_updates();
+        if !updates.is_empty() {
+            panel.process_agent_updates(updates, cx);
+        }
+        panel.open_session("r-dual-router", cx);
+        panel.refresh_popover_works();
+        panel.refresh_board_snapshot();
+        cx.notify();
+    });
+    draw(&mut vcx);
+
+    let (
+        card1_title,
+        card2_title,
+        origin_pill_a11y_2,
+        board_chip_a11y_2,
+        locate_btn_a11y_2,
+        queue_open_a11y_2,
+    ) = vcx.read_entity(&panel, |p, _| {
+        let items = p.agent.session_attention_items("r-dual-router");
+        assert_eq!(items.len(), 2, "must expose two per-card AttentionItems");
+        let c1 = items
+            .iter()
+            .find(|i| i.card_id.as_deref() == Some("card-r1"))
+            .expect("card-r1 attention");
+        let c2 = items
+            .iter()
+            .find(|i| i.card_id.as_deref() == Some("card-r2"))
+            .expect("card-r2 attention");
+        assert_ne!(
+            c1.title, c2.title,
+            "same-router PendingCards must expose distinguishable titles"
+        );
+        assert_eq!(
+            p.popover_total_count(),
+            2,
+            "queue popover total must count both Router pending cards"
+        );
+        let pill = p
+            .router_bg_pill_summary()
+            .expect("pill present for two Router pending cards");
+        assert_eq!(
+            pill.count, 2,
+            "queue pill must report 2 pending confirmation cards"
+        );
+        let origin_summary =
+            format!("{} · {}", p.t("board.state_needs_approval"), c2.title);
+        (
+            c1.title.clone(),
+            c2.title.clone(),
+            p.tf(
+                "a11y.attention_target_titled",
+                &[("title", origin_summary.as_str())],
+            ),
+            p.tf(
+                "a11y.attention_target_titled",
+                &[("title", c2.title.as_str())],
+            ),
+            p.tf(
+                "a11y.attention_target_titled",
+                &[("title", c2.title.as_str())],
+            ),
+            c2.title.clone(),
+        )
+    });
+    assert_ne!(card1_title, card2_title);
+
+    let assert_card2_focused = |vcx: &mut VisualTestContext, ctx: &str| {
+        let stack = vcx
+            .debug_bounds("pending-cards-stack")
+            .expect("pending-cards-stack bounds");
+        let card_bounds = vcx
+            .debug_bounds("chat-pending-disambig-card")
+            .expect("card bounds");
+        assert!(
+            card_bounds.top() >= stack.top()
+                && card_bounds.bottom() <= stack.bottom() + gpui::px(2.),
+            "{ctx}: card #2 must fit inside viewport ({card_bounds:?} vs {stack:?})"
+        );
+        vcx.update(|window, cx| {
+            let p = panel.read(cx);
+            assert_eq!(
+                p.pending_card_focus.as_deref(),
+                Some("card-r2"),
+                "{ctx}: must focus card-r2"
+            );
+            let h2 = p
+                .pending_card_focus_handles
+                .get("card-r2")
+                .expect("card-r2 focus handle");
+            assert!(
+                h2.is_focused(window),
+                "{ctx}: card-r2 must hold GPUI focus"
+            );
+        });
+    };
+
+    // Entry 1: Origin pill for Card #2 must be uniquely matched and target card-r2.
+    let origin_hits = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&origin_pill_a11y_2)
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        origin_hits.len(),
+        1,
+        "origin pill for card #2 must have unique accessible label: {origin_pill_a11y_2}"
+    );
+    vcx.simulate_click(
+        origin_hits[0].bounds().center(),
+        gpui::Modifiers::none(),
+    );
+    draw(&mut vcx);
+    assert_card2_focused(&mut vcx, "router-origin-pill");
+
+    // Reset focus to card-r1 and open Background Tasks Popover.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.pending_cards_scroll.scroll_to_item(0);
+        panel.pending_card_focus = Some("card-r1".into());
+        panel.toggle_bg_tasks(cx);
+    });
+    draw(&mut vcx);
+    let queue_hits = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&queue_open_a11y_2)
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        queue_hits.len(),
+        1,
+        "bg-tasks popover must expose unique row for card #2: {queue_open_a11y_2}"
+    );
+    vcx.simulate_click(
+        queue_hits[0].bounds().center(),
+        gpui::Modifiers::none(),
+    );
+    draw(&mut vcx);
+    assert_card2_focused(&mut vcx, "router-queue-popover");
+
+    // Entry 3: Progress Board chip for Card #2 must be uniquely matched & jump to card-r2.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.pending_cards_scroll.scroll_to_item(0);
+        panel.pending_card_focus = Some("card-r1".into());
+        panel.set_surface(StudioSurface::Board, cx);
+        panel.refresh_board_snapshot();
+        cx.notify();
+    });
+    draw(&mut vcx);
+    let board_hits = vcx.update(|window, _| {
+        window
+            .find_all_by_label(&board_chip_a11y_2)
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        !board_hits.is_empty(),
+        "board chip or locate button for card #2 must expose unique accessible label: {board_chip_a11y_2}"
+    );
+    assert!(
+        board_hits.len() <= 2 && !locate_btn_a11y_2.is_empty(),
+        "card #2 board targets must remain uniquely addressable"
+    );
+    vcx.simulate_click(
+        board_hits[0].bounds().center(),
+        gpui::Modifiers::none(),
+    );
+    draw(&mut vcx);
+    assert_card2_focused(&mut vcx, "router-board-chip");
+
+    drop(vcx);
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_preserving_journal(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-dismiss-nv-rcpt-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-nv-bug",
+            "sessions": [
+                {
+                    "id": "r-nv-bug",
+                    "title": "无卡待核实与失败测试",
+                    "titled": true,
+                    "updated_at": 600,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [{
+                        "id": "u-nv-root",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "抓取今日新闻并同步天气"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-nv",
+                    "title": "抓取今日新闻简报",
+                    "titled": true,
+                    "updated_at": 610,
+                    "role": "worker",
+                    "root_session_id": "r-nv-bug",
+                    "status": {"kind": "error", "message": "采集途中中断，写入未知"},
+                    "submission_outcomes": {
+                        "sub-nv": {"kind": "partial", "missing": ["来源核对"]}
+                    },
+                    "messages": [{
+                        "id": "sub-nv",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "抓取今日新闻简报"}],
+                        "source": {"kind": "user"}
+                    }]
+                },
+                {
+                    "id": "w-other",
+                    "title": "同步远程天气数据",
+                    "titled": true,
+                    "updated_at": 605,
+                    "role": "worker",
+                    "root_session_id": "r-nv-bug",
+                    "status": {"kind": "error", "message": "upstream 502 bad gateway"},
+                    "submission_outcomes": {
+                        "sub-other": {"kind": "failed", "message": "upstream 502 bad gateway"}
+                    },
+                    "messages": [{
+                        "id": "sub-other",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "同步远程天气数据"}],
+                        "source": {"kind": "user"}
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+    let now = 1_760_000_000_000_u64;
+    let nv_rcpt = queue
+        .accept_strict("w-nv", "抓取今日新闻简报", Some("req-nv-1"), now)
+        .expect("accept nv");
+    queue
+        .take(&nv_rcpt.id, "att-nv-1", now, 60_000)
+        .expect("take nv")
+        .expect("claimed nv");
+    queue
+        .record_effect_dispatched(
+            &nv_rcpt.id,
+            "att-nv-1",
+            flowy_agent::PendingExternalEffect {
+                attempt_id: "att-nv-1".into(),
+                call_id: "c-nv-1".into(),
+                tool_name: "fixture_write".into(),
+                target_summary: String::new(),
+                args_hash: String::new(),
+                isolated_staging: false,
+                outcome: flowy_agent::EffectOutcome::Unknown,
+            },
+            now,
+        )
+        .expect("effect nv");
+    queue
+        .bury_needs_verification(&nv_rcpt.id, "采集途中中断，写入未知", now + 1)
+        .expect("bury nv");
+
+    let open_panel = |cx: &mut TestAppContext| {
+        let ui = cx.update(|cx| {
+            UiContext::new(flowy_ui::ThemeOptions::default(), false, cx)
+        });
+        let mut window_slot = None;
+        let mut panel_slot = None;
+        cx.update(|cx| {
+            let slot = &mut panel_slot;
+            let root_panel = root.clone();
+            let bounds = gpui::Bounds::centered(
+                None,
+                gpui::size(gpui::px(900.), gpui::px(640.)),
+                cx,
+            );
+            let handle = cx
+                .open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(
+                            bounds,
+                        )),
+                        ..gpui::WindowOptions::default()
+                    },
+                    move |window, cx| {
+                        let built = cx.new(|cx| {
+                            StudioPanel::new(
+                                StudioConfig {
+                                    product: "Flowy",
+                                    i18n: I18n::embedded("Flowy"),
+                                    model: Model::Lite,
+                                    plan: Plan::Free,
+                                    model_info_version: String::new(),
+                                    model_info_open: false,
+                                    store_root: root_panel,
+                                    llm: LlmConfig::default(),
+                                },
+                                ui,
+                                window,
+                                cx,
+                            )
+                        });
+                        *slot = Some(built.clone());
+                        built
+                    },
+                )
+                .expect("window");
+            window_slot = Some(handle);
+        });
+        let panel = panel_slot.expect("panel");
+        let handle = window_slot.expect("window");
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        panel.update(&mut vcx, |panel, cx| {
+            while panel.agent.is_initializing() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let updates = panel.agent.drain_updates();
+            if !updates.is_empty() {
+                panel.process_agent_updates(updates, cx);
+            }
+            panel.open_session("r-nv-bug", cx);
+            panel.sync_receipts();
+            panel.refresh_board_snapshot();
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        (panel, vcx)
+    };
+
+    let (panel, mut vcx) = open_panel(cx);
+    let nv_event_key = panel.update(&mut vcx, |panel, cx| {
+        let items = panel.agent.session_attention_items("r-nv-bug");
+        let nv = items
+            .iter()
+            .find(|i| i.receipt_id.as_deref() == Some(nv_rcpt.id.as_str()))
+            .expect("initial needs_verification receipt attention");
+        assert!(
+            panel
+                .popover_visible_receipts(&[])
+                .iter()
+                .any(|(r, _)| r.id == nv_rcpt.id),
+            "before dismiss: nv receipt appears in queue receipts"
+        );
+        panel.dismiss_attention("w-nv".into(), nv.event_key.clone(), cx);
+        nv.event_key.clone()
+    });
+    vcx.run_until_parked();
+
+    let assert_nv_filtered = |p: &StudioPanel, phase: &str| {
+        assert!(
+            p.agent
+                .session_attention_items("r-nv-bug")
+                .iter()
+                .all(|i| i.event_key != nv_event_key),
+            "{phase}: dismissed attention key must stay cleared"
+        );
+        assert!(
+            p.agent
+                .session_attention_items("r-nv-bug")
+                .iter()
+                .any(|i| i.owner_session_id == "w-other"),
+            "{phase}: sibling failed worker must remain active"
+        );
+        assert!(
+            p.popover_visible_receipts(&[])
+                .iter()
+                .all(|(r, _)| r.id != nv_rcpt.id),
+            "{phase}: dismissed receipt must be filtered from popover receipts"
+        );
+        assert!(
+            p.popover_works
+                .current_receipts
+                .iter()
+                .chain(p.popover_works.legacy_receipts.iter())
+                .all(|(r, _)| r.id != nv_rcpt.id),
+            "{phase}: dismissed receipt must not appear in popover snapshot"
+        );
+        let group = p
+            .board_snapshot
+            .sessions
+            .iter()
+            .find(|g| g.session_id == "r-nv-bug")
+            .expect("board group");
+        assert!(
+            group.branches.iter().all(|b| {
+                !matches!(
+                    &b.phase,
+                    crate::ports::BranchPhase::Queued { receipt_id, .. }
+                        if receipt_id == &nv_rcpt.id
+                )
+            }),
+            "{phase}: dismissed receipt must not appear as Queued branch on Board"
+        );
+    };
+
+    panel.update(&mut vcx, |p, _| {
+        assert_nv_filtered(p, "immediately-after-dismiss");
+    });
+
+    // Cold restart with fresh AgentHandle & StudioPanel over same isolated root.
+    drop(vcx);
+    drop(panel);
+    let (panel2, mut vcx2) = open_panel(cx);
+    panel2.update(&mut vcx2, |p, _| {
+        assert_nv_filtered(p, "after-cold-restart");
+        let raw = queue.all().expect("read acceptance journal");
+        assert!(
+            raw.iter()
+                .any(|r| r.id == nv_rcpt.id && r.needs_verification && r.dead),
+            "acceptance journal history must be preserved untouched"
+        );
+    });
+
+    // A brand-new NeedsVerification receipt on w-nv must highlight again.
+    let nv_rcpt_2 = queue
+        .accept_strict(
+            "w-nv",
+            "再次抓取今日新闻简报",
+            Some("req-nv-2"),
+            now + 10,
+        )
+        .expect("accept nv2");
+    queue
+        .take(&nv_rcpt_2.id, "att-nv-2", now + 10, 60_000)
+        .expect("take nv2")
+        .expect("claimed nv2");
+    queue
+        .bury_needs_verification(&nv_rcpt_2.id, "第二次写入中断", now + 11)
+        .expect("bury nv2");
+    panel2.update(&mut vcx2, |p, _| {
+        p.sync_receipts();
+        p.refresh_board_snapshot();
+        assert!(
+            p.popover_visible_receipts(&[])
+                .iter()
+                .any(|(r, _)| r.id == nv_rcpt_2.id),
+            "new receipt must appear in queue"
+        );
+        let group = p
+            .board_snapshot
+            .sessions
+            .iter()
+            .find(|g| g.session_id == "r-nv-bug")
+            .expect("board group");
+        assert!(
+            group.branches.iter().any(|b| {
+                matches!(
+                    &b.phase,
+                    crate::ports::BranchPhase::Queued { receipt_id, .. }
+                        if receipt_id == &nv_rcpt_2.id
+                )
+            }),
+            "new receipt must highlight on Board"
+        );
+    });
+
+    drop(vcx2);
+    drop(panel2);
+    let _ = std::fs::remove_dir_all(root);
+}

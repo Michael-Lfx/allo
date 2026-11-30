@@ -60,7 +60,7 @@ pub use handle::{
     AttentionTargetResolution, CancelOutcome, CardAction, CardActionOutcome,
     CardSelection, ChildWorkSummary, DispatchWorkResult, RoutedPendingCard,
     SessionSearchHit, SessionSummary, StopTarget, StopWorkResult, TaskTarget,
-    WorkStatus, sanitize_user_facing_text,
+    WorkStatus, pending_card_summary_title, sanitize_user_facing_text,
 };
 pub use model::{Model, Plan};
 pub use model_directory::{

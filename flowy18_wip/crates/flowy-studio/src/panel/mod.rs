@@ -203,6 +203,10 @@ pub struct StudioPanel {
     /// `AgentHandle::visible_acceptances()`, surviving restarts cleanly.
     pub(crate) visible_receipts:
         Vec<(flowy_agent::AcceptedMessage, ReceiptState)>,
+    /// Receipt IDs whose current alert was explicitly dismissed (`不再提醒`),
+    /// cached from `AgentHandle::dismissed_receipt_ids()` for consistent queue
+    /// and board surfacing without mutating durable journal history.
+    pub(crate) dismissed_receipt_ids: std::collections::HashSet<String>,
     /// Receipts currently being requeued via `CardAction::RetryDeadReceipt`.
     pub(crate) retrying_receipts: std::collections::HashSet<String>,
     /// Verification report IDs currently executing `CardAction::OverrideDeliver`
@@ -637,6 +641,7 @@ impl StudioPanel {
         // so it must be visible again before anything is submitted this run.
         let pending_receipts = agent.pending_acceptances();
         let visible_receipts = agent.visible_acceptances();
+        let dismissed_receipt_ids = agent.dismissed_receipt_ids();
         let automation =
             crate::automation::AutomationDraft::new(&i18n, window, cx);
         let mut panel = Self {
@@ -646,6 +651,7 @@ impl StudioPanel {
             composer,
             pending_receipts,
             visible_receipts,
+            dismissed_receipt_ids,
             retrying_receipts: std::collections::HashSet::new(),
             overriding_reports: std::collections::HashSet::new(),
             pending_card_selected: std::collections::HashMap::new(),

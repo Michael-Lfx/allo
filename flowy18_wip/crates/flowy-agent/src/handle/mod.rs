@@ -80,7 +80,7 @@ mod workspace_lock;
 
 pub use self::attention::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
-    AttentionTargetResolution,
+    AttentionTargetResolution, pending_card_summary_title,
 };
 pub use self::guards::{confined_to, has_reserved_device_component};
 use self::guards::{ensure_tool_cwd, tool_registry, tool_target};

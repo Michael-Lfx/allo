@@ -71,6 +71,7 @@ impl StudioPanel {
     pub(crate) fn sync_receipts(&mut self) {
         self.pending_receipts = self.agent.pending_acceptances();
         self.visible_receipts = self.agent.visible_acceptances();
+        self.dismissed_receipt_ids = self.agent.dismissed_receipt_ids();
         self.refresh_popover_works();
         if let Some(sid) = self.agent.active_session_id() {
             let root = self.agent.root_session_id(&sid);

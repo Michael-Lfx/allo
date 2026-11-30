@@ -266,6 +266,7 @@ impl StudioPanel {
         id: (&'static str, u64),
         debug_sel: &'static str,
         title: String,
+        a11y_title: Option<String>,
         badge: Option<String>,
         focused: bool,
     ) -> Stateful<gpui::Div> {
@@ -307,7 +308,7 @@ impl StudioPanel {
             .id(id)
             .debug_selector(move || debug_sel.to_owned())
             .role(gpui::Role::Alert)
-            .aria_label(title)
+            .aria_label(a11y_title.unwrap_or(title))
             .w_full()
             .rounded_xl()
             .when(focused, |el| {
@@ -1212,11 +1213,21 @@ impl StudioPanel {
         let boundary = crate::ports::redact_trace_text(impact_boundary.trim());
         let prompt_line = crate::ports::redact_trace_text(prompt.trim());
 
+        let card_a11y = if prompt_line.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "{} · {}",
+                self.t("card.disambig_title"),
+                clamp_chars(&prompt_line, 28)
+            ))
+        };
         let focused = self.pending_card_focus.as_deref() == Some(card_id);
         self.pending_card_shell(
             ("pending-disambig-card", card_hash),
             "chat-pending-disambig-card",
             self.t("card.disambig_title"),
+            card_a11y,
             source_label.map(str::to_owned),
             focused,
         )
@@ -1312,11 +1323,21 @@ impl StudioPanel {
             None => Some(tool_name.to_owned()),
         };
 
+        let approval_a11y = if target.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "{} · {}",
+                self.t("card.tool_approval_title"),
+                clamp_chars(&target, 28)
+            ))
+        };
         let focused = self.pending_card_focus.as_deref() == Some(card_id);
         self.pending_card_shell(
             ("pending-tool-approval-card", card_hash),
             "chat-pending-tool-approval-card",
             self.t("card.tool_approval_title"),
+            approval_a11y,
             badge,
             focused,
         )

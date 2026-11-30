@@ -4,7 +4,7 @@
 //! All UI surfaces (original chat turn indicator, background queue popover,
 //! sidebar dock badges, and Progress Board) read from this single host model.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use flowy_agent_core::{
@@ -182,6 +182,172 @@ fn clean_session_title(
     super::sanitize_user_facing_text(raw).trim().to_owned()
 }
 
+fn clip_attention_summary(raw: &str, max_chars: usize) -> String {
+    let cleaned = super::sanitize_user_facing_text(raw.trim());
+    let collapsed = cleaned
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}\u{2026}")
+    } else {
+        head
+    }
+}
+
+fn pending_card_option_hint(card: &PendingCard) -> String {
+    match card {
+        PendingCard::Disambiguation { options, .. } => {
+            let names: Vec<&str> = options
+                .iter()
+                .filter_map(|opt| {
+                    Path::new(opt.label.trim())
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                })
+                .collect();
+            if !names.is_empty() && names.windows(2).all(|w| w[0] == w[1]) {
+                return clip_attention_summary(names[0], 24);
+            }
+            let joined = options
+                .iter()
+                .take(2)
+                .map(|o| o.label.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            clip_attention_summary(&joined, 24)
+        }
+        PendingCard::ToolApproval {
+            tool_name,
+            command_preview,
+            ..
+        } => {
+            let cmd = clip_attention_summary(command_preview, 18);
+            let tool = tool_name.trim();
+            if cmd.is_empty() {
+                tool.to_owned()
+            } else {
+                format!("{tool}: {cmd}")
+            }
+        }
+    }
+}
+
+/// Concise, user-facing summary label identifying a single [`PendingCard`].
+#[must_use]
+pub fn pending_card_summary_title(card: &PendingCard) -> String {
+    let base = match card {
+        PendingCard::Disambiguation {
+            prompt,
+            impact_boundary,
+            ..
+        } => {
+            let p = clip_attention_summary(prompt, 28);
+            if p.is_empty() {
+                clip_attention_summary(impact_boundary, 28)
+            } else {
+                p
+            }
+        }
+        PendingCard::ToolApproval {
+            tool_name,
+            target_summary,
+            risk_reason,
+            ..
+        } => {
+            let t = clip_attention_summary(target_summary, 28);
+            if t.is_empty() {
+                let r = clip_attention_summary(risk_reason, 28);
+                if r.is_empty() {
+                    tool_name.trim().to_owned()
+                } else {
+                    r
+                }
+            } else {
+                t
+            }
+        }
+    };
+    if !base.is_empty() {
+        return base;
+    }
+    pending_card_option_hint(card)
+}
+
+fn session_origin_prompt_summary(rec: &SessionRecord, card_id: &str) -> String {
+    let Some(origin_id) = rec.card_origins.get(card_id) else {
+        return String::new();
+    };
+    let Some(msg) = rec.messages.iter().find(|m| m.id == *origin_id) else {
+        return String::new();
+    };
+    clip_attention_summary(&msg.text(), 24)
+}
+
+fn disambiguated_card_titles(rec: &SessionRecord) -> HashMap<String, String> {
+    let mut base_entries: Vec<(String, String, &PendingCard)> =
+        Vec::with_capacity(rec.pending_cards.len());
+    let mut base_counts: HashMap<String, usize> = HashMap::new();
+    for card in &rec.pending_cards {
+        let cid = card.card_id().to_owned();
+        let base = pending_card_summary_title(card);
+        if !base.is_empty() {
+            *base_counts.entry(base.clone()).or_insert(0) += 1;
+        }
+        base_entries.push((cid, base, card));
+    }
+
+    let mut candidate_entries: Vec<(String, String)> =
+        Vec::with_capacity(base_entries.len());
+    let mut candidate_counts: HashMap<String, usize> = HashMap::new();
+    for (cid, base, card) in &base_entries {
+        let needs_extra =
+            base.is_empty() || base_counts.get(base).copied().unwrap_or(0) > 1;
+        let candidate = if needs_extra {
+            let hint = pending_card_option_hint(card);
+            let fallback = if hint.is_empty() {
+                session_origin_prompt_summary(rec, cid)
+            } else {
+                hint
+            };
+            match (base.is_empty(), fallback.is_empty()) {
+                (true, true) => String::new(),
+                (true, false) => fallback,
+                (false, true) => base.clone(),
+                (false, false) => format!("{base} · {fallback}"),
+            }
+        } else {
+            base.clone()
+        };
+        if !candidate.is_empty() {
+            *candidate_counts.entry(candidate.clone()).or_insert(0) += 1;
+        }
+        candidate_entries.push((cid.clone(), candidate));
+    }
+
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out = HashMap::with_capacity(candidate_entries.len());
+    for (ix, (cid, candidate)) in candidate_entries.into_iter().enumerate() {
+        let label = if candidate.is_empty() {
+            format!("#{}", ix + 1)
+        } else if candidate_counts.get(&candidate).copied().unwrap_or(0) > 1 {
+            let seq = seen.entry(candidate.clone()).or_insert(0);
+            *seq += 1;
+            format!("{candidate} ({seq})")
+        } else {
+            candidate
+        };
+        out.insert(cid, label);
+    }
+    out
+}
+
 fn collect_session_record_attentions(
     rec: &SessionRecord,
     root_rec: Option<&SessionRecord>,
@@ -228,6 +394,10 @@ fn collect_session_record_attentions(
     };
 
     // 1. Persisted interactive PendingCards (never dismissible).
+    let use_card_summary = rec.role == SessionRole::Router
+        || rec.pending_cards.len() > 1
+        || title.is_empty();
+    let card_titles = use_card_summary.then(|| disambiguated_card_titles(rec));
     for card in &rec.pending_cards {
         let card_id = card.card_id().to_owned();
         let origin_message_id = rec
@@ -272,6 +442,11 @@ fn collect_session_record_attentions(
             PendingCard::Disambiguation { created_at_ms, .. }
             | PendingCard::ToolApproval { created_at_ms, .. } => *created_at_ms,
         };
+        let card_title = card_titles
+            .as_ref()
+            .and_then(|map| map.get(&card_id).cloned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| title.clone());
         items.push((
             AttentionItem {
                 event_key: format!("card:{}:{card_id}", rec.id),
@@ -280,7 +455,7 @@ fn collect_session_record_attentions(
                 root_session_id: root_id.clone(),
                 owner_session_id: rec.id.clone(),
                 owner_role: rec.role,
-                title: title.clone(),
+                title: card_title,
                 card_id: Some(card_id),
                 receipt_id: None,
                 report_id: None,
@@ -1065,6 +1240,30 @@ impl AgentHandle {
                     list.into_iter().map(|(item, _)| item).collect();
                 (root_id, items)
             })
+            .collect()
+    }
+
+    /// Receipt IDs whose current unsettled alert was explicitly dismissed via
+    /// `不再提醒` (`dismiss_attention`) and has no active un-dismissed alert.
+    #[must_use]
+    pub fn dismissed_receipt_ids(&self) -> HashSet<String> {
+        let all = self.collect_all_attentions_internal(true);
+        let mut active_receipts = HashSet::new();
+        let mut dismissed_receipts = HashSet::new();
+        for list in all.values() {
+            for (item, dismissed) in list {
+                if let Some(rid) = item.receipt_id.as_deref() {
+                    if *dismissed {
+                        dismissed_receipts.insert(rid.to_owned());
+                    } else {
+                        active_receipts.insert(rid.to_owned());
+                    }
+                }
+            }
+        }
+        dismissed_receipts
+            .into_iter()
+            .filter(|rid| !active_receipts.contains(rid))
             .collect()
     }
 

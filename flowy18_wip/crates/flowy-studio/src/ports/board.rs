@@ -807,11 +807,14 @@ impl BoardDataSource for AgentHandle {
             Vec<(AcceptedMessage, ReceiptState)>,
         > = HashMap::new();
         let mut seen_receipt_ids = HashSet::new();
+        let dismissed_receipts = self.dismissed_receipt_ids();
         for (receipt, state) in visible_receipts {
             if matches!(
                 state,
                 ReceiptState::Completed | ReceiptState::Cancelled
-            ) {
+            ) || (*state != ReceiptState::Running
+                && dismissed_receipts.contains(&receipt.id))
+            {
                 continue;
             }
             if seen_receipt_ids.insert(receipt.id.clone()) {

@@ -710,6 +710,14 @@ impl StudioPanel {
                     } else {
                         crate::ports::redact_trace_text(item.title.trim())
                     };
+                    let locate_label = self.t("drawer.locate_card");
+                    let a11y_locate = self.tf(
+                        "a11y.task_action_titled",
+                        &[
+                            ("action", locate_label.as_str()),
+                            ("title", title.as_str()),
+                        ],
+                    );
                     let mut card_row = div()
                         .id(("bi-pending-card-jump", ix as u64))
                         .w_full()
@@ -739,6 +747,7 @@ impl StudioPanel {
                                 ("bi-locate-pending-card", ix as u64),
                                 self.t("drawer.locate_card"),
                             )
+                            .a11y_label(a11y_locate)
                             .variant(theme::ControlVariant::Secondary)
                             .size(theme::ControlSize::Small)
                             .render(

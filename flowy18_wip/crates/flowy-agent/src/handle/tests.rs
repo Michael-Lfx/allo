@@ -3677,6 +3677,10 @@ mod s4_concurrency_tests {
                 .iter()
                 .any(|(i, dismissed)| i.event_key == nv_key && *dismissed)
         );
+        assert!(
+            reopened.dismissed_receipt_ids().contains(&nv_rcpt.id),
+            "dismissed dead receipt id must persist across restart for queue/board filtering"
+        );
         assert_eq!(reopened.session_attention_items("r-legacy").len(), 1);
         assert_eq!(reopened.session_attention_items("r-card").len(), 1);
 
@@ -3700,8 +3704,84 @@ mod s4_concurrency_tests {
             }),
             "new failure/version must generate a fresh key and re-highlight"
         );
+        assert!(
+            !reopened.dismissed_receipt_ids().contains(&nv_rcpt_2.id),
+            "fresh receipt must not be treated as dismissed"
+        );
 
         drop(reopened);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn router_same_prompt_pending_cards_disambiguate_by_target_hint() {
+        let root = std::env::temp_dir().join(format!(
+            "flowy-agent-dual-card-titles-{}-{}",
+            std::process::id(),
+            super::now_ms(),
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        std::fs::write(
+            root.join("sessions").join("history.json"),
+            serde_json::json!({
+                "active": "r-same-prompt",
+                "sessions": [{
+                    "id": "r-same-prompt",
+                    "title": "同一会话两张同文案确认卡",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "status": {"kind": "waiting_for_user"},
+                    "pending_cards": [
+                        {
+                            "kind": "disambiguation",
+                            "card_id": "c-rep",
+                            "created_at_ms": 100,
+                            "prompt": "存在多份同名文件，请选择要修改哪一份",
+                            "impact_boundary": "仅修改所选 1 个文件",
+                            "allow_multi": false,
+                            "options": [
+                                {"object_id": "f1", "label": "A/report.md", "extension": "md", "anchor_summary": "A/report.md"},
+                                {"object_id": "f2", "label": "B/report.md", "extension": "md", "anchor_summary": "B/report.md"}
+                            ]
+                        },
+                        {
+                            "kind": "disambiguation",
+                            "card_id": "c-sum",
+                            "created_at_ms": 200,
+                            "prompt": "存在多份同名文件，请选择要修改哪一份",
+                            "impact_boundary": "仅修改所选 1 个文件",
+                            "allow_multi": false,
+                            "options": [
+                                {"object_id": "f3", "label": "A/summary.md", "extension": "md", "anchor_summary": "A/summary.md"},
+                                {"object_id": "f4", "label": "B/summary.md", "extension": "md", "anchor_summary": "B/summary.md"}
+                            ]
+                        }
+                    ],
+                    "messages": []
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let items = handle.session_attention_items("r-same-prompt");
+        assert_eq!(items.len(), 2);
+        assert_ne!(items[0].title, items[1].title);
+        assert!(
+            items.iter().any(|i| i.card_id.as_deref() == Some("c-rep")
+                && i.title.contains("report.md")),
+            "expected report.md disambiguation hint in {items:?}"
+        );
+        assert!(
+            items.iter().any(|i| i.card_id.as_deref() == Some("c-sum")
+                && i.title.contains("summary.md")),
+            "expected summary.md disambiguation hint in {items:?}"
+        );
+        drop(handle);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
