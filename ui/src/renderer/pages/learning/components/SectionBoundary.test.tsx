@@ -16,7 +16,11 @@
  * （QuizCard / QuizReport）与学习图工作区各包一层；复习弹窗**不包**
  * （R9：ReviewCard 持有作答草稿，边界吞错会丢已答内容）。
  * jsdom 宿主：错误边界只在 commit 阶段工作，SSR 探针不可用。 */
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import * as bunTest from 'bun:test';
+const { afterEach, describe, expect, test } = bunTest;
+// The pinned bun-types in this checkout predate the afterAll declaration
+// (same stale-types gap as index.task-gate-resync.test.tsx).
+const afterAll = (bunTest as unknown as { afterAll: (callback: () => void) => void }).afterAll;
 // @ts-expect-error jsdom has no bundled declarations and @types/jsdom is absent.
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
