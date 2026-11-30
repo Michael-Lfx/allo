@@ -2191,6 +2191,12 @@ pub(crate) async fn concept_review(
                     frag_readout.fragments = fragment_verdict::merged_row_count(naming_list);
                     frag_readout.rows = verdict.fragments.len();
                     frag_readout.unhandled = unhandled.len();
+                    // sf19 R-a：三值分布随被接受结论的裁决行落桶（和 = rows），
+                    // 分源计数随机械清单跨源全行落桶（和 = 清单行数）。
+                    frag_readout.verdicts =
+                        fragment_verdict::FragmentVerdictCounts::of_rows(&verdict.fragments);
+                    frag_readout.by_source =
+                        fragment_verdict::FragmentSourceCounts::of_naming(naming_list);
                     // 未处置分流（learnhub L1/L3 同款）：enforce on = 合成打
                     // 回问题（L1 级门失败，走既有重裁回路）；off（v1 缺省）
                     // = report-only 降 findings（j09 通道 → k02 水位消费）。
@@ -2241,6 +2247,17 @@ pub struct ReplayFragmentReadout {
     pub unhandled: usize,
     /// 「名词却放行」类自相矛盾两连败 → Degraded 保守放行。
     pub degraded: bool,
+    /// 三值裁决分布（sf19 R-a，扁平字段跨 crate 投影）：被接受结论的裁决行
+    /// 按裁决词计数（noise + noun + out_of_scope = rows）。
+    pub noise: usize,
+    pub noun: usize,
+    pub out_of_scope: usize,
+    /// 点名清单分源计数（sf19 R-a，扁平字段跨 crate 投影）：机械清单跨源
+    /// 全行按来源落桶（和 = 清单行数）。
+    pub by_definition: usize,
+    pub by_node_title: usize,
+    pub by_intent: usize,
+    pub by_scope: usize,
 }
 
 /// 一次回放评审的公开投影（[`replay_concept_review`] 的返回面）：方向判定
@@ -2331,6 +2348,13 @@ pub async fn replay_concept_review(
             rows: outcome.fragments.rows,
             unhandled: outcome.fragments.unhandled,
             degraded: outcome.fragments.degraded,
+            noise: outcome.fragments.verdicts.noise,
+            noun: outcome.fragments.verdicts.noun,
+            out_of_scope: outcome.fragments.verdicts.out_of_scope,
+            by_definition: outcome.fragments.by_source.definition,
+            by_node_title: outcome.fragments.by_source.node_title,
+            by_intent: outcome.fragments.by_source.intent,
+            by_scope: outcome.fragments.by_source.scope,
         },
     })
 }
@@ -5190,8 +5214,24 @@ mod tests {
         assert!(review.findings.is_empty(), "零留痕：{review:?}");
         assert_eq!(
             review.fragments,
-            fragment_verdict::FragmentReadout { fragments: 1, rows: 1, unhandled: 0, degraded: false },
-            "读数 fragments 口径 = 合并后行数（跨源同词一行）、单裁决行放行：{review:?}"
+            fragment_verdict::FragmentReadout {
+                fragments: 1,
+                rows: 1,
+                unhandled: 0,
+                degraded: false,
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 0,
+                    noun: 0,
+                    out_of_scope: 1
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 0,
+                    node_title: 0,
+                    intent: 1,
+                    scope: 1
+                },
+            },
+            "读数 fragments 口径 = 合并后行数（跨源同词一行）、单裁决行放行；sf19：分布落范围外桶、分源计 intent+scope 两行：{review:?}"
         );
         let prompts = &completer.0.lock().unwrap().1;
         assert!(
@@ -5398,7 +5438,23 @@ mod tests {
         assert!(review.findings.is_empty(), "无缺席/未处置留痕：{review:?}");
         assert_eq!(
             review.fragments,
-            fragment_verdict::FragmentReadout { fragments: 2, rows: 2, unhandled: 0, degraded: false },
+            fragment_verdict::FragmentReadout {
+                fragments: 2,
+                rows: 2,
+                unhandled: 0,
+                degraded: false,
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 0,
+                    noun: 2,
+                    out_of_scope: 0
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 2,
+                    node_title: 0,
+                    intent: 0,
+                    scope: 0
+                },
+            },
             "{review:?}"
         );
         let prompts = &completer.0.lock().unwrap().1;
@@ -5794,7 +5850,23 @@ mod tests {
         assert!(review.findings.is_empty(), "全覆盖零留痕：{review:?}");
         assert_eq!(
             review.fragments,
-            fragment_verdict::FragmentReadout { fragments: 2, rows: 2, unhandled: 0, degraded: false }
+            fragment_verdict::FragmentReadout {
+                fragments: 2,
+                rows: 2,
+                unhandled: 0,
+                degraded: false,
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 2,
+                    noun: 0,
+                    out_of_scope: 0
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 2,
+                    node_title: 0,
+                    intent: 0,
+                    scope: 0
+                },
+            }
         );
         let prompts = &completer.0.lock().unwrap().1;
         assert!(prompts[0].contains("【机械点名清单"), "点名清单随 user 注入：{}", prompts[0]);
@@ -5843,7 +5915,25 @@ mod tests {
         }
         assert_eq!(
             review.fragments,
-            fragment_verdict::FragmentReadout { fragments: 2, rows: 0, unhandled: 2, degraded: false }
+            fragment_verdict::FragmentReadout {
+                fragments: 2,
+                rows: 0,
+                unhandled: 2,
+                degraded: false,
+                // 无裁决行 = 三值分布恒零桶；分源计数只看机械清单（与处置无
+                // 关），两行 definition 照计。
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 0,
+                    noun: 0,
+                    out_of_scope: 0
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 2,
+                    node_title: 0,
+                    intent: 0,
+                    scope: 0
+                },
+            }
         );
     }
 
