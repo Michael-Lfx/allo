@@ -360,7 +360,7 @@ describe('QuizSession 容器（u5 R1/R2/R3）', () => {
     // 人面：K 提取自 Conflict 报文填 {{trigger}} 槽，原始报文不上屏
     const toasts = notificationStore.getSnapshot();
     const contents = toasts.map((record) => String(record.content));
-    expect(contents).toContain('尚未到期，满 6 次学新结算后开放检测');
+    expect(contents).toContain('尚未到期，新学满 6 个节点后开放检测');
     expect(contents.some((content) => content.includes('quiz not due'))).toBe(false);
   });
 

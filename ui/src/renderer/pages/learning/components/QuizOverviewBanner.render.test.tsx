@@ -173,8 +173,8 @@ describe('QuizOverviewBanner（u7 检测感知横幅）', () => {
     // 「已就绪」是标题子串，故按出现次数断言：标题 1 次 + 2 行标记 = 3）
     expect(markup.split('已就绪').length - 1).toBe(3);
     // N/K 读数复用课程页入口同款词典键
-    expect(markup).toContain('距上次检测已积累 8/6 次学新结算');
-    expect(markup).toContain('距上次检测已积累 6/6 次学新结算');
+    expect(markup).toContain('距上次检测已新学 8/6 个节点');
+    expect(markup).toContain('距上次检测已新学 6/6 个节点');
     // 非 due 课程不占横幅（留在课程页内入口——票面 R2）
     expect(markup).not.toContain('Gamma course');
     // 后端排序即渲染序：due 行在前（Alpha 先于 Beta，前端不重排）
@@ -246,7 +246,7 @@ describe('QuizOverviewBanner（u7 检测感知横幅）', () => {
     const markup = html();
     expect(markup).toContain('Quiz ready');
     expect(markup).toContain('Ready');
-    expect(markup).toContain('8/6 new-lesson settlements');
+    expect(markup).toContain('8/6 new nodes learned');
     expect(markup).not.toContain('检测已就绪');
   });
 });

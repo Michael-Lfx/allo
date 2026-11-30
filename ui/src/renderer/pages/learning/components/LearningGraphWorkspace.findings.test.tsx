@@ -376,7 +376,7 @@ const clickTab = async (title: string) => {
 /** 留痕段标题（折叠头里的标题 Typography）。 */
 const findingsTitle = (): HTMLElement | null =>
   Array.from(container.querySelectorAll<HTMLElement>('.arco-typography')).find(
-    (node) => (node.textContent ?? '').trim() === '评审留痕'
+    (node) => (node.textContent ?? '').trim() === '评审问题'
   ) ?? null;
 
 describe('LearningGraphWorkspace 评审留痕段（m1）', () => {
@@ -395,18 +395,18 @@ describe('LearningGraphWorkspace 评审留痕段（m1）', () => {
     expect(activePane()).toContain('尚未生成');
     expect(activePane()).not.toContain('内容与目录对应');
     // 取数未完成：段不渲染（无 loading 占位）。
-    expect(activePane()).not.toContain('评审留痕');
+    expect(activePane()).not.toContain('评审问题');
     expect(calls).toEqual(['course-graph-1']);
 
     await act(async () => {
       resolveFindings(findingsView);
     });
     const pane = activePane();
-    expect(pane).toContain('评审留痕');
+    expect(pane).toContain('评审问题');
     expect(pane).toContain('最近 3 条');
     expect(pane).toContain('修补未读 2');
     // 位置：紧跟 StructureGraphTab（在其空态之后）。
-    expect(pane.indexOf('尚未生成')).toBeLessThan(pane.indexOf('评审留痕'));
+    expect(pane.indexOf('尚未生成')).toBeLessThan(pane.indexOf('评审问题'));
   });
 
   test('默认折叠；展开见水位语义提示与留痕行', async () => {
@@ -414,14 +414,14 @@ describe('LearningGraphWorkspace 评审留痕段（m1）', () => {
     await clickTab('结构图');
     const title = findingsTitle();
     expect(title).not.toBeNull();
-    expect(activePane()).not.toContain('只表示修补回合读过这条留痕');
+    expect(activePane()).not.toContain('只表示修补时读过这条问题');
     expect(activePane()).not.toContain('已教概念账中未见容器、接口、元素');
 
     await act(async () => {
       title!.click();
     });
     const pane = activePane();
-    expect(pane).toContain('只表示修补回合读过这条留痕');
+    expect(pane).toContain('只表示修补时读过这条问题');
     expect(pane).toContain('提名别名「Option 类型」与定义不完全对应');
     expect(pane).toContain('已教概念账中未见容器、接口、元素');
     expect(pane).toContain('生长预算到期：停在第 3 批');
@@ -438,7 +438,7 @@ describe('LearningGraphWorkspace 评审留痕段（m1）', () => {
     }));
     await clickTab('结构图');
     expect(activePane()).toContain('尚未生成');
-    expect(activePane()).not.toContain('评审留痕');
+    expect(activePane()).not.toContain('评审问题');
   });
 
   test('读数失败：段落不消失，展开见映射后的错误句；后端原文不上屏', async () => {
@@ -452,7 +452,7 @@ describe('LearningGraphWorkspace 评审留痕段（m1）', () => {
     });
     await clickTab('结构图');
     // 标题行留在场，无计数标记。
-    expect(activePane()).toContain('评审留痕');
+    expect(activePane()).toContain('评审问题');
     expect(activePane()).not.toContain('最近');
     expect(activePane()).not.toContain('修补未读');
 
@@ -465,7 +465,7 @@ describe('LearningGraphWorkspace 评审留痕段（m1）', () => {
     expect(container.querySelectorAll('.arco-alert-error')).toHaveLength(1);
     expect(pane).toContain('服务暂时不可用，请稍后再试');
     expect(pane).not.toContain('secret-backend-detail');
-    expect(pane).not.toContain('只表示修补回合读过这条留痕');
+    expect(pane).not.toContain('只表示修补时读过这条问题');
   });
 
   test('重取失败保留上次读数：错误条置顶，标题计数与留痕行照旧（审计面不因一次刷新失败清空）', async () => {
@@ -480,7 +480,7 @@ describe('LearningGraphWorkspace 评审留痕段（m1）', () => {
     const text = container.textContent ?? '';
     expect(container.querySelectorAll('.arco-alert-error')).toHaveLength(1);
     expect(text).toContain('已教概念账中未见容器、接口、元素');
-    expect(text).toContain('只表示修补回合读过这条留痕');
+    expect(text).toContain('只表示修补时读过这条问题');
     // 错误条在行列表之前。
     expect(text.indexOf('服务暂时不可用，请稍后再试')).toBeLessThan(
       text.indexOf('提名别名「Option 类型」')

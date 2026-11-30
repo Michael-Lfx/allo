@@ -19,7 +19,7 @@ import zhLearning from '@/renderer/services/i18n/locales/zh-CN/learning.json';
 
 /** 票面文案面清单逐面落键（u1 R3 + u4 报告相；键序 = 面清单序）。 */
 const QUIZ_KEYS = [
-  // 进度读数：「距上次检测 N/K 次学新结算」形态
+  // 进度读数：「距上次检测已新学 N/K 个节点」形态（sf21 词表闸改写）
   'quizProgressReading',
   // 开测按钮
   'quizStartButton',
