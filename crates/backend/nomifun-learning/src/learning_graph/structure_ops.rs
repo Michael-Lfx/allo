@@ -751,9 +751,7 @@ pub(crate) async fn run_repair_round(
     let max_attempts = super::structure_gen::MAX_ATTEMPTS;
     for attempt in 1..=max_attempts {
         if cancel.is_some_and(|token| token.is_cancelled()) {
-            return Err(AppError::Conflict(
-                crate::service::CANCELLED_MESSAGE.to_owned(),
-            ));
+            return Err(crate::conflict::cancelled());
         }
         let prompt = super::structure_prompts::assemble(
             &super::structure_prompts::STRUCTURE_REPAIR,

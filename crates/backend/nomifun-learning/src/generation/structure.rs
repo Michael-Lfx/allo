@@ -1096,7 +1096,7 @@ struct CritiqueLlm {
 fn as_cancel(message: &str) -> Option<AppError> {
     message
         .contains(CANCELLED_MESSAGE)
-        .then(|| AppError::Conflict(CANCELLED_MESSAGE.to_owned()))
+        .then(crate::conflict::cancelled)
 }
 
 fn sha256_hex(text: &str) -> String {
@@ -1209,7 +1209,7 @@ pub async fn run_kb_structure(
     }
     let token = cancel.cloned().unwrap_or_default();
     if token.is_cancelled() {
-        return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+        return Err(crate::conflict::cancelled());
     }
     let completer = CancellationCompleter::new(completer, token.clone());
 
@@ -1350,7 +1350,7 @@ pub async fn run_kb_structure(
     let mut prev_fingerprint: Option<String> = None;
     for attempt in 1..=STRUCTURE_PLAN_MAX_ATTEMPTS {
         if token.is_cancelled() {
-            return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+            return Err(crate::conflict::cancelled());
         }
         match draft_plan(&completer, goal, &digest, &chunks, inventory, feedback.as_deref()).await {
             Ok(candidate) => {
@@ -1446,7 +1446,7 @@ pub async fn run_kb_structure(
     let first_fingerprint = findings_fingerprint(&findings);
     if !findings.is_empty() {
         if token.is_cancelled() {
-            return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+            return Err(crate::conflict::cancelled());
         }
         match draft_plan(
             &completer,
@@ -1515,7 +1515,7 @@ pub async fn run_kb_structure(
 
     // 7) 覆盖对账:候选文件拆 topic(heading → 段落 → path 级),对账三态。
     if token.is_cancelled() {
-        return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+        return Err(crate::conflict::cancelled());
     }
     let mut topic_files: Vec<topics::TopicFile> = Vec::with_capacity(candidates.len());
     for file in &candidates {

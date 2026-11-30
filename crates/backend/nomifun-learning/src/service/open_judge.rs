@@ -348,11 +348,12 @@ async fn with_timeout(
 /// 判分自己的预算守卫（`AppError::Timeout`）；provider 错误统一
 /// `BadGateway` 字符串（能力拒绝与瞬时 5xx 同形）——都不可靠判别为能力
 /// 缺失，一律不降级。
+///
+/// 判别对两种冲突变体同答（sf5）：crate 默认实现现在发带原因码的冲突
+/// （报文相同）——只认裸 `Conflict` 变体会让真实生产错误走不进降级臂，而
+/// 注入裸 `Conflict` 的测试照样绿。
 fn thinking_channel_unavailable(error: &AppError) -> bool {
-    matches!(
-        error,
-        AppError::Conflict(message) if message.contains("structured output unavailable")
-    )
+    error.is_conflict() && error.to_string().contains("structured output unavailable")
 }
 
 /// 原生分数域（n4 D3：open_question 0–10、reflection 0–1）。
@@ -399,7 +400,12 @@ impl super::LearningService {
             .read()
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
-            .ok_or_else(|| AppError::Conflict("AI answer grading is not configured".into()))?;
+            .ok_or_else(|| {
+                crate::conflict::conflict(
+                    "AI answer grading is not configured",
+                    crate::conflict::CAPABILITY_NOT_CONFIGURED,
+                )
+            })?;
         let outcome = judge_open(
             &*completer,
             provider_id.zip(model).map(|(id, model)| (id.as_str(), model)),
@@ -834,6 +840,50 @@ mod tests {
         assert_eq!(outcome.verdict.score, 5.0);
         assert_eq!(canned.users("thinking").len(), 1, "thinking 通道只探测一次");
         assert_eq!(canned.users("json").len(), 2, "降级后两次尝试都在 json 通道");
+    }
+
+    /// sf5：通道不可用判别对两种冲突变体同答。crate 默认实现
+    /// （`complete_json`）现在发带原因码的冲突——只认裸 `Conflict` 变体会让
+    /// 真实生产错误走不进降级臂，而注入裸变体的旧测试照样绿。
+    #[tokio::test]
+    async fn thinking_channel_unavailable_recognizes_both_conflict_variants() {
+        struct DefaultCompleter;
+        #[async_trait::async_trait]
+        impl LearningCompleter for DefaultCompleter {
+            async fn complete(
+                &self,
+                _model_override: Option<(&str, &str)>,
+                _system: &str,
+                _user: &str,
+                _max_tokens: u32,
+            ) -> Result<String, AppError> {
+                Ok(String::new())
+            }
+        }
+        // 生产真实形态：默认实现的错误本身就是带原因码的冲突。
+        let produced = DefaultCompleter
+            .complete_json(None, "s", "u", 8, None)
+            .await
+            .expect_err("default complete_json fails loudly");
+        assert_eq!(
+            produced
+                .error_details()
+                .and_then(|details| details.get("kind").cloned()),
+            Some(serde_json::json!("capability.not_configured"))
+        );
+        assert!(thinking_channel_unavailable(&produced), "生产形态必须判为通道不可用");
+        // agent 侧实现仍可能发裸变体：同样判为不可用。
+        assert!(thinking_channel_unavailable(&AppError::Conflict(
+            "learning structured output unavailable: thinking mode rejected by provider".into()
+        )));
+        // 报文不含该信号的不是通道不可用——哪怕同为冲突（不得按变体一刀切）。
+        assert!(!thinking_channel_unavailable(&crate::conflict::conflict(
+            "课程已归档",
+            crate::conflict::COURSE_ARCHIVED
+        )));
+        assert!(!thinking_channel_unavailable(&AppError::BadGateway(
+            "LLM provider error: structured output unavailable".into()
+        )));
     }
 
     #[tokio::test]

@@ -776,5 +776,11 @@
   "backToCourseList": "返回课程列表",
   "quizAbandonConfirmTitle": "要放弃本次作答吗？",
   "quizAbandonConfirmContent": "这次检测还没有交卷，关闭后已答的题目不会保留。",
-  "quizAbandonConfirmOk": "放弃并关闭"
+  "quizAbandonConfirmOk": "放弃并关闭",
+  "quizNoQuestions": "本课暂无可检测的题目",
+  "lessonAlreadySettled": "这节课已经学完了",
+  "courseArchived": "这门课已归档，恢复后才能继续",
+  "courseNoStructure": "这门课还没有知识结构，请先生成",
+  "capabilityNotConfigured": "还没有配置可用的模型，请先在设置里配置",
+  "lessonCancelNotSupported": "课时内容在后台生成，暂不支持取消"
 }

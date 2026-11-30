@@ -71,6 +71,7 @@ use std::collections::HashMap;
 
 use super::progress::{attempt_not_skipped_sql, evaluate};
 use super::*;
+use crate::conflict;
 
 use crate::models::{
     QuizCalibrationPoint, QuizGradeFeedback, QuizRoundNodeReport, QuizRoundQuestionView,
@@ -231,17 +232,27 @@ impl LearningService {
                 return Err(AppError::NotFound(format!("learning course {course_id}")));
             }
             super::learning_graph::CourseLiveness::Archived => {
-                return Err(AppError::Conflict(
-                    "课程已归档，恢复后可继续".into(),
+                return Err(conflict::conflict(
+                    "课程已归档，恢复后可继续",
+                    conflict::COURSE_ARCHIVED,
                 ));
             }
         }
         let progress = self.quiz_progress(user_id, course_id).await?;
         if !progress.due {
-            return Err(AppError::Conflict(format!(
-                "quiz not due: {}/{} settlements since last quiz",
-                progress.settled_count, progress.trigger_count
-            )));
+            // 报文格式不变（CLI smoke 运行期断言 `quiz not due: N/K`）；原因码
+            // 与 N/K 数值走 details（前端填「满 K 次」槽位，不再抠报文）。
+            return Err(conflict::conflict_with(
+                format!(
+                    "quiz not due: {}/{} settlements since last quiz",
+                    progress.settled_count, progress.trigger_count
+                ),
+                conflict::QUIZ_NOT_DUE,
+                &[
+                    ("settled", progress.settled_count),
+                    ("trigger", progress.trigger_count),
+                ],
+            ));
         }
         let now = now_ms();
         let nodes = self.quiz_settled_nodes(user_id, course_id.as_str()).await?;
@@ -432,8 +443,9 @@ impl LearningService {
             .flat_map(|(items, _)| items.iter().cloned())
             .collect();
         if plan.is_empty() {
-            return Err(AppError::Conflict(
-                "quiz due but no covered node has objective questions".into(),
+            return Err(conflict::conflict(
+                "quiz due but no covered node has objective questions",
+                conflict::QUIZ_NO_QUESTIONS,
             ));
         }
         // 跨节点交错（learnhub 同款：第 1 槽全体节点 → 第 2 槽……同节点题
@@ -549,9 +561,10 @@ impl LearningService {
         let now = now_ms();
         let (status, plan_json) = self.load_round_row(user_id, course_id, round_id).await?;
         if status != "active" {
-            return Err(AppError::Conflict(format!(
-                "quiz round {round_id} is already {status} (first write wins)"
-            )));
+            return Err(conflict::conflict(
+                format!("quiz round {round_id} is already {status} (first write wins)"),
+                conflict::QUIZ_ROUND_SUPERSEDED,
+            ));
         }
         let plan: Vec<QuizPlanItem> = serde_json::from_str(&plan_json)
             .map_err(|error| AppError::Internal(format!("quiz plan: {error}")))?;
@@ -695,9 +708,10 @@ impl LearningService {
         .await
         .map_err(settlement_db_error)?;
         if result.rows_affected() == 0 {
-            return Err(AppError::Conflict(format!(
-                "quiz round {round_id} is already completed (first write wins)"
-            )));
+            return Err(conflict::conflict(
+                format!("quiz round {round_id} is already completed (first write wins)"),
+                conflict::QUIZ_ROUND_SUPERSEDED,
+            ));
         }
         transaction.commit().await.map_err(internal)?;
         // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
@@ -1109,9 +1123,10 @@ impl LearningService {
     ) -> Result<Vec<QuizPlanItem>, AppError> {
         let (status, plan_json) = self.load_round_row(user_id, course_id, round_id).await?;
         if status != "active" {
-            return Err(AppError::Conflict(format!(
-                "quiz round {round_id} is {status}; grading needs an active round"
-            )));
+            return Err(conflict::conflict(
+                format!("quiz round {round_id} is {status}; grading needs an active round"),
+                conflict::QUIZ_ROUND_SUPERSEDED,
+            ));
         }
         serde_json::from_str(&plan_json)
             .map_err(|error| AppError::Internal(format!("quiz plan: {error}")))

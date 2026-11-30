@@ -21,7 +21,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { ipcBridge } from '@/common';
-import { BackendHttpError } from '@/common/adapter/httpBridge';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import NomiCollapse from '@/renderer/components/base/NomiCollapse';
 import { lessonStatusTagColors } from '../model';
@@ -463,7 +462,10 @@ const LearningGraphWorkspace: React.FC<{
       // 反馈（此前 200 kicked=true 静默吞掉，「生成中」Tag 卡死到刷新）；
       // 其余失败同样走非阻塞 toast（c2 口径，o1 收编：错误文案由
       // errorMessage 单源映射，不再强弹窗打断）。
-      if (actionError instanceof BackendHttpError && actionError.status === 409) {
+      // sf5：专门句只给「同类生成确实在跑」（isGenerationConflict，报文含
+      // already running）；其它 409（已归档 / 未配置 / 已取消…）走 errorMessage
+      // 按原因码映射——此前任何 409 都说「结构生成已在进行中」。
+      if (isGenerationConflict(actionError)) {
         Message.warning(t('learning.learningGraphStructureConflict'));
         // 任一 409 之后重算任务门（sf4 R-a）：挡回的真相多半是结构任务已在
         // 跑（别的页签 / 断线窗口里开的）——注册表行跟上，徽章回到「生成中」，

@@ -2227,8 +2227,12 @@ async fn run_quiz(
         complete(lesson_id).await?;
     }
     let error = service.quiz_start(&owner, &course).await.unwrap_err();
+    // sf5：未到期是带原因码的冲突（`details.kind = quiz.not_due`，报文不变）。
     anyhow::ensure!(
-        matches!(error, nomifun_common::AppError::Conflict(ref m) if m.contains(&format!("quiz not due: {}/", k - 1))),
+        error.is_conflict()
+            && error.to_string().contains(&format!("quiz not due: {}/", k - 1))
+            && error.error_details().and_then(|details| details.get("kind").cloned())
+                == Some(serde_json::json!("quiz.not_due")),
         "K−1 settlements must not be due: {error:?}"
     );
     complete(lesson_ids.last().expect("k ≥ 1")).await?;
@@ -2562,13 +2566,15 @@ async fn run_quiz(
         "folded round must not double-pay (got {events_after}/{total_after})"
     );
 
-    // ⑤ 首写为终：重复 complete Conflict。
+    // ⑤ 首写为终：重复 complete Conflict（sf5：带原因码 quiz.round_superseded）。
     let again = service
         .quiz_complete(&owner, &course, &round.round_id, &answers)
         .await
         .unwrap_err();
     anyhow::ensure!(
-        matches!(again, nomifun_common::AppError::Conflict(_)),
+        again.is_conflict()
+            && again.error_details().and_then(|details| details.get("kind").cloned())
+                == Some(serde_json::json!("quiz.round_superseded")),
         "repeat complete must be rejected (first write wins): {again:?}"
     );
     println!("[5/6] same-day fold (zero double-pay) confirmed");

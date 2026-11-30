@@ -39,7 +39,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("course outline generation is not configured".into())
+                crate::conflict::conflict(
+                    "course outline generation is not configured",
+                    crate::conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         // scope 分析的题目：目标优先（目标即课程的意图与范围锚点，t1），
         // 缺省回退知识库名+描述或课程简报（旧路径零变化）。

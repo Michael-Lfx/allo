@@ -480,7 +480,7 @@ impl GenerationTaskRegistry {
                         // 排队读数已由取消侧（cancel 的 queued 分支）回收——
                         // 这里只是等待者退场，不是状态迁移，不重复回收。
                         drop(acquired);
-                        return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+                        return Err(crate::conflict::cancelled());
                     }
                     if acquired.is_some() {
                         // 准入迁移（queued → running）：排队读数随之回收。
@@ -599,8 +599,9 @@ impl GenerationTaskRegistry {
             return Ok(None);
         }
         if record.kind == KIND_LESSON {
-            return Err(AppError::Conflict(
-                "课时内容生成暂不支持远程取消：任务已后台运行（断连不中断），取消接线另议".into(),
+            return Err(crate::conflict::conflict(
+                "课时内容生成暂不支持远程取消：任务已后台运行（断连不中断），取消接线另议",
+                crate::conflict::LESSON_CANCEL_NOT_SUPPORTED,
             ));
         }
         record.state = STATE_CANCELLED;
@@ -1031,7 +1032,8 @@ mod tests {
         assert_eq!(snapshot[1].key, "growth:a:-");
     }
 
-    /// 课时任务如实拒绝远程取消（循环内 token 接线的显式差异）。
+    /// 课时任务如实拒绝远程取消（循环内 token 接线的显式差异）。sf5：拒绝
+    /// 带原因码 `lesson.cancel_not_supported`——报文不变，前端按码给专门句。
     #[tokio::test]
     async fn lesson_tasks_refuse_cancellation() {
         let registry = gated_registry();
@@ -1039,7 +1041,17 @@ mod tests {
             .begin(KIND_LESSON, "c", Some("l"), "t")
             .await
             .unwrap();
-        assert!(registry.cancel("lesson:c:l").is_err());
+        let error = registry.cancel("lesson:c:l").unwrap_err();
+        assert_eq!(error.status_code(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(
+            error.error_details().and_then(|details| details.get("kind").cloned()),
+            Some(serde_json::json!("lesson.cancel_not_supported")),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().starts_with("Conflict: 课时内容生成暂不支持远程取消"),
+            "报文不变: {error}"
+        );
     }
 
     /// m7 并发上限：6 任务同时提交，5 跑 1 排队；排队行带 FIFO 位次与
@@ -1530,7 +1542,17 @@ mod tests {
         });
         let wrapper = CancellationCompleter::new(&inner, token);
         let result = wrapper.complete(None, "s", "u", 8).await;
-        assert!(result.is_err_and(|error| error.to_string().contains(CANCELLED_MESSAGE)));
+        // sf5：取消是带原因码的 409——报文不变，`details.kind` 说明是取消。
+        let error = result.expect_err("cancelled call must fail");
+        assert!(
+            error.to_string().starts_with(&format!("Conflict: {CANCELLED_MESSAGE}")),
+            "报文不变: {error}"
+        );
+        assert_eq!(
+            error.error_details().and_then(|details| details.get("kind").cloned()),
+            Some(serde_json::json!("generation.cancelled")),
+            "{error:?}"
+        );
         assert_eq!(inner.calls.load(Ordering::SeqCst), 1, "inner ran exactly once");
     }
 
@@ -1675,7 +1697,7 @@ impl<'a> CancellationCompleter<'a> {
         future: impl std::future::Future<Output = Result<String, AppError>>,
     ) -> Result<String, AppError> {
         tokio::select! {
-            _ = self.token.cancelled() => Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned())),
+            _ = self.token.cancelled() => Err(crate::conflict::cancelled()),
             result = future => result,
         }
     }

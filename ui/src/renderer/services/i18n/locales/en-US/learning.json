@@ -776,5 +776,11 @@
   "backToCourseList": "Back to course list",
   "quizAbandonConfirmTitle": "Leave this quiz?",
   "quizAbandonConfirmContent": "This round hasn't been submitted. If you close now, your answers won't be kept.",
-  "quizAbandonConfirmOk": "Discard and close"
+  "quizAbandonConfirmOk": "Discard and close",
+  "quizNoQuestions": "This course has no questions to test yet.",
+  "lessonAlreadySettled": "You have already finished this lesson.",
+  "courseArchived": "This course is archived. Restore it to continue.",
+  "courseNoStructure": "This course has no knowledge structure yet. Generate it first.",
+  "capabilityNotConfigured": "No usable model is configured yet. Set one up in Settings first.",
+  "lessonCancelNotSupported": "Lesson content is generated in the background and cannot be cancelled yet."
 }
