@@ -133,11 +133,34 @@ pub(super) async fn abandon_active_rounds<'e, E>(
     scoped_user: Option<&UserId>,
     course_id: &str,
     now: i64,
-) -> Result<(), AppError>
+) -> Result<u64, AppError>
 where
     E: sqlx::Executor<'e, Database = Sqlite>,
 {
-    validate_round_shape("abandoned", Some(now), None, None, None)?;
+    let started = std::time::Instant::now();
+    let scope = if scoped_user.is_some() {
+        "user"
+    } else {
+        "course"
+    };
+    tracing::info!(
+        target: "nomifun_learning",
+        course = course_id,
+        scope,
+        "quiz rounds abandon start"
+    );
+    if let Err(error) = validate_round_shape("abandoned", Some(now), None, None, None) {
+        tracing::warn!(
+            target: "nomifun_learning",
+            course = course_id,
+            scope,
+            result = "failed",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            error = %error,
+            "quiz rounds abandon failed"
+        );
+        return Err(error);
+    }
     let sql = if scoped_user.is_some() {
         "UPDATE learning_quiz_rounds SET status = 'abandoned', finished_at = ? \
          WHERE user_id = ? AND course_id = ? AND status = 'active'"
@@ -149,12 +172,31 @@ where
     if let Some(user_id) = scoped_user {
         query = query.bind(user_id.as_str());
     }
-    query
-        .bind(course_id)
-        .execute(executor)
-        .await
-        .map_err(internal)?;
-    Ok(())
+    let result = match query.bind(course_id).execute(executor).await.map_err(internal) {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(
+                target: "nomifun_learning",
+                course = course_id,
+                scope,
+                result = "failed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "quiz rounds abandon failed"
+            );
+            return Err(error);
+        }
+    };
+    let rows_affected = result.rows_affected();
+    tracing::info!(
+        target: "nomifun_learning",
+        course = course_id,
+        scope,
+        rows_affected,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "quiz rounds abandoned"
+    );
+    Ok(rows_affected)
 }
 
 /// 选题快照行（plan_json 元素；kind 是审计面快照，判分与定价都以题源现行
@@ -216,6 +258,18 @@ pub(super) struct NodeSignal {
     pub(super) touch_ms: Option<i64>,
 }
 
+struct QuizStartOutcome {
+    view: QuizRoundView,
+    variants: usize,
+    superseded: u64,
+}
+
+struct QuizCompleteOutcome {
+    report: QuizRoundReport,
+    recorded: usize,
+    absorbed: usize,
+}
+
 impl LearningService {
     /// 开测（q2 载体 + q3 质量增量）：due 门 → 弱先选题 → 变体生成 →
     /// 既有 active 回合 supersede → 落回合行 → 脱敏投影（跨节点交错）。
@@ -224,6 +278,56 @@ impl LearningService {
         user_id: &UserId,
         course_id: &LearningCourseId,
     ) -> Result<QuizRoundView, AppError> {
+        let started = std::time::Instant::now();
+        tracing::info!(
+            target: "nomifun_learning",
+            course = course_id.as_str(),
+            "quiz round start start"
+        );
+        let mut due_passed: Option<bool> = None;
+        match self.quiz_start_inner(user_id, course_id, &mut due_passed).await {
+            Ok(outcome) => {
+                tracing::info!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = outcome.view.round_id.as_str(),
+                    due = true,
+                    questions = outcome.view.questions.len(),
+                    variants = outcome.variants,
+                    superseded = outcome.superseded,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "quiz round started"
+                );
+                Ok(outcome.view)
+            }
+            Err(error) => {
+                let details_kind = conflict::error_kind(&error);
+                let result = if error.is_conflict() {
+                    "conflict"
+                } else {
+                    "failed"
+                };
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    due = due_passed,
+                    result,
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "quiz round start failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn quiz_start_inner(
+        &self,
+        user_id: &UserId,
+        course_id: &LearningCourseId,
+        due_passed: &mut Option<bool>,
+    ) -> Result<QuizStartOutcome, AppError> {
         // 归档课不触发检测（ADR-0017/聚合 overview 同口径）：直连 start 也
         // 明确 409，而不是靠 due=false 落成"not due"的含糊冲突。
         match self.course_liveness(course_id).await? {
@@ -232,6 +336,7 @@ impl LearningService {
                 return Err(AppError::NotFound(format!("learning course {course_id}")));
             }
             super::learning_graph::CourseLiveness::Archived => {
+                *due_passed = Some(false);
                 return Err(conflict::conflict(
                     "课程已归档，恢复后可继续",
                     conflict::COURSE_ARCHIVED,
@@ -239,6 +344,7 @@ impl LearningService {
             }
         }
         let progress = self.quiz_progress(user_id, course_id).await?;
+        *due_passed = Some(progress.due);
         if !progress.due {
             // 报文格式不变（CLI smoke 运行期断言 `quiz not due: N/K`）；原因码
             // 与 N/K 数值走 details（前端填「满 K 次」槽位，不再抠报文）。
@@ -471,7 +577,8 @@ impl LearningService {
         // supersede：既有 active 回合标 abandoned（重开 = 新回合；被取代
         // 回合的作答/结算零痕迹是合法态——learnhub「重启即弃」同义）。
         // 废弃写路径单源在 [`abandon_active_rounds`]（t3：删除收尾同用）。
-        abandon_active_rounds(&self.pool, Some(user_id), course_id.as_str(), now).await?;
+        let superseded =
+            abandon_active_rounds(&self.pool, Some(user_id), course_id.as_str(), now).await?;
         let round_id = generate_id();
         let plan_json = serde_json::to_string(&ordered_plan)
             .map_err(|error| AppError::Internal(format!("quiz plan: {error}")))?;
@@ -502,14 +609,22 @@ impl LearningService {
             }
             return Err(internal(error));
         }
-        Ok(QuizRoundView {
-            round_id,
-            course_id: course_id.clone(),
-            status: "active".into(),
-            settled_count: progress.settled_count,
-            trigger_count: QUIZ_TRIGGER_SETTLEMENTS,
-            budget: QUIZ_QUESTION_BUDGET,
-            questions: ordered_views,
+        let variants = ordered_plan
+            .iter()
+            .filter(|item| matches!(item.origin, QuizItemOrigin::Variant))
+            .count();
+        Ok(QuizStartOutcome {
+            view: QuizRoundView {
+                round_id,
+                course_id: course_id.clone(),
+                status: "active".into(),
+                settled_count: progress.settled_count,
+                trigger_count: QUIZ_TRIGGER_SETTLEMENTS,
+                budget: QUIZ_QUESTION_BUDGET,
+                questions: ordered_views,
+            },
+            variants,
+            superseded,
         })
     }
 
@@ -517,6 +632,55 @@ impl LearningService {
     /// 回合必须 active；判底随反馈下发（判分已定）。变式判分走 plan 内的
     /// 判分底（不查 `learning_activities`）。
     pub async fn quiz_grade(
+        &self,
+        user_id: &UserId,
+        course_id: &LearningCourseId,
+        round_id: &str,
+        activity_id: &str,
+        response: &Value,
+    ) -> Result<QuizGradeFeedback, AppError> {
+        let started = std::time::Instant::now();
+        let feedback_result = self
+            .quiz_grade_inner(user_id, course_id, round_id, activity_id, response)
+            .await;
+        // sf9：判分纯读零落账——每题一行 debug（sf5 409 的 details.kind 若
+        // 在手也一并记字段，不做额外映射）。
+        match &feedback_result {
+            Ok(feedback) => {
+                tracing::debug!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    activity = activity_id,
+                    correct = feedback.correct,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "quiz round graded"
+                );
+            }
+            Err(error) => {
+                let details_kind = conflict::error_kind(error);
+                let result = if error.is_conflict() {
+                    "conflict"
+                } else {
+                    "failed"
+                };
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    activity = activity_id,
+                    result,
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "quiz round grade failed"
+                );
+            }
+        }
+        feedback_result
+    }
+
+    async fn quiz_grade_inner(
         &self,
         user_id: &UserId,
         course_id: &LearningCourseId,
@@ -558,6 +722,64 @@ impl LearningService {
         round_id: &str,
         answers: &HashMap<String, Value>,
     ) -> Result<QuizRoundReport, AppError> {
+        let started = std::time::Instant::now();
+        tracing::info!(
+            target: "nomifun_learning",
+            course = course_id.as_str(),
+            round = round_id,
+            answered = answers.len(),
+            "quiz round settlement start"
+        );
+        match self
+            .quiz_complete_inner(user_id, course_id, round_id, answers)
+            .await
+        {
+            Ok(outcome) => {
+                tracing::info!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    nodes = outcome.report.covered.len(),
+                    recorded = outcome.recorded,
+                    absorbed = outcome.absorbed,
+                    earned_total = outcome.report.earned_xp,
+                    transition = "active->completed",
+                    phase = "post_commit",
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "quiz round settlement finished"
+                );
+                Ok(outcome.report)
+            }
+            Err(error) => {
+                let details_kind = conflict::error_kind(&error);
+                let result = if error.is_conflict() {
+                    "conflict"
+                } else {
+                    "failed"
+                };
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    transition = "none",
+                    result,
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "quiz round settlement failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn quiz_complete_inner(
+        &self,
+        user_id: &UserId,
+        course_id: &LearningCourseId,
+        round_id: &str,
+        answers: &HashMap<String, Value>,
+    ) -> Result<QuizCompleteOutcome, AppError> {
         let now = now_ms();
         let (status, plan_json) = self.load_round_row(user_id, course_id, round_id).await?;
         if status != "active" {
@@ -643,6 +865,8 @@ impl LearningService {
         let mut transaction = self.pool.begin().await.map_err(internal)?;
         let mut covered = Vec::new();
         let mut earned_total = 0i64;
+        let mut recorded = 0usize;
+        let mut absorbed = 0usize;
         let mut grants = Vec::new();
         for node in &order {
             let agg = &by_node[node];
@@ -664,8 +888,12 @@ impl LearningService {
                 .await?;
             let earned_xp = match outcome {
                 // 折叠：coverage 保持、earned 空（不重复计薪）。
-                SettlementOutcome::Absorbed => None,
+                SettlementOutcome::Absorbed => {
+                    absorbed += 1;
+                    None
+                }
                 SettlementOutcome::Recorded { earned_xp, grant } => {
+                    recorded += 1;
                     grants.extend(grant);
                     Some(earned_xp)
                 }
@@ -719,11 +947,15 @@ impl LearningService {
         for grant in &grants {
             self.bridge_grant(grant).await;
         }
-        Ok(QuizRoundReport {
-            round_id: round_id.to_owned(),
-            course_id: course_id.clone(),
-            earned_xp: earned_total,
-            covered,
+        Ok(QuizCompleteOutcome {
+            report: QuizRoundReport {
+                round_id: round_id.to_owned(),
+                course_id: course_id.clone(),
+                earned_xp: earned_total,
+                covered,
+            },
+            recorded,
+            absorbed,
         })
     }
 
