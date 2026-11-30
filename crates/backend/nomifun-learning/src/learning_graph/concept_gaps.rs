@@ -51,6 +51,14 @@ impl FindingRow {
 /// 这么多条）。
 pub(crate) const COACH_CONCEPT_GAP_LINES: usize = 5;
 
+/// 教练面专属的留痕字段机器名（sf16 R2，map §十裁决）：修补回合按 field
+/// 排除这些行——它们进教练缺口块（本模块），不进结构修补 LLM 输入（修补
+/// 只会结构 op，读了也处置不了）。消费口径的代价按裁决接受：修补回合的水
+/// 位仍推过这些行（显示「修补已读」但实际没被读过）；触发判定不分 field
+/// （任何新行仍触发 needs_repair，既有语义）。未来「被退节点」类教练面
+/// 留痕加进此集合即可。
+pub(crate) const COACH_ONLY_FINDING_FIELDS: &[&str] = &["missing-row", "provenance_voided"];
+
 /// 缺席措辞——评审原文里「账内没有」的各种说法（field 是自由文本、措辞无枚举，
 /// 标记词取自本机真实留痕）：命中其一 = 账内缺席。
 const ABSENCE_MARKERS: &[&str] = &[
@@ -99,6 +107,13 @@ fn contains_any(text: &str, markers: &[&str]) -> bool {
 
 /// 这一行是不是概念缺口。
 pub(crate) fn is_concept_gap(row: &FindingRow) -> bool {
+    // (b0) 结构化标记（sf16）：`missing-row` = 挂号表缺失行的机器留痕，措辞
+    // 由机械面生成（`provenance::missing_row_findings`）——按字段标记直接认
+    // 缺口，不再依赖散文启发式。散文启发式（下）保留作其余字段的兜底
+    // （R-b）。
+    if row.source() == "concept-review" && row.field().trim() == "missing-row" {
+        return true;
+    }
     let issue = row.issue();
     // (a) 只认评审 warn 通道的留痕：预算留痕（growth-budget）与挂载观察
     // （mount-observation）说的是别的事。
@@ -1047,6 +1062,71 @@ mod tests {
             .collect::<Vec<_>>(),
             "概念不同（所有权转移 ≠ 垃圾回收家族）：两条缺口各出一行"
         );
+    }
+
+    /// sf16：`missing-row` 字段的结构化识别（挂号表缺失行的机器留痕，措辞由
+    /// 机械面生成）——按结构化标记直接认缺口，不再依赖散文启发式（散文启发
+    /// 式保留作其余字段的兜底）。红钉：措辞不带教学依赖词时，散文路径会漏。
+    #[test]
+    fn concept_gap_classification_admits_missing_row_findings_by_structured_field() {
+        // 机械面生成的标准措辞（缺席词 + 依赖词齐备——散文路径同判）。
+        let standard = concept_review(
+            60,
+            "missing-row",
+            "「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）",
+            "后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点",
+        );
+        assert!(is_concept_gap(&standard), "missing-row 字段：结构化标记直接认缺口");
+        // 措辞缺教学依赖词：散文路径判否，结构化路径必须仍认——field 就是标记。
+        let bare = concept_review(61, "missing-row", "「闷蒸」在挂号表中自认无出处。", "");
+        assert!(
+            is_concept_gap(&bare),
+            "missing-row 字段不依赖散文启发式：缺依赖词也是缺口"
+        );
+    }
+
+    /// sf16：缺失行缺口的退休与并组。「」引概念名 → 已教后 [`gap_resolved`]
+    /// 退休；同概念多行（名词不同、模板同款）走 [`same_gap`] 的近形通道并成
+    /// 一组——机械面措辞逐字稳定正是为这条通道（共享概念名通道由
+    /// [`concept_gap_lines_merge_rows_that_name_the_same_concept`] 钉住）。
+    #[test]
+    fn concept_gap_lines_retire_missing_row_gaps_once_the_concept_is_taught() {
+        let issue = "「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）";
+        let advice = "后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点";
+        let lines = concept_gap_lines(&[concept_review(1, "missing-row", issue, advice)], "");
+        assert_eq!(
+            lines.lines,
+            vec![format!(
+                "- 「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）（建议：后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点）"
+            )],
+            "缺口行 = issue / advice 各首句"
+        );
+        // 同概念换名词复述（模板同款，只换名词——打回轮重挂同款措辞的生产
+        // 形态）：并成一组，代表行取最低 seq。
+        let restated = concept_review(
+            5,
+            "missing-row",
+            "「闷蒸」在挂号表中自认无出处（名词 排气窗口 查无出处）",
+            advice,
+        );
+        assert!(
+            stem_similarity(issue, restated.issue()) >= STEM_SIMILARITY_THRESHOLD,
+            "夹具前提：模板同款措辞近形（相似度 {}）",
+            stem_similarity(issue, restated.issue())
+        );
+        let merged = concept_gap_lines(
+            &[restated.clone(), concept_review(1, "missing-row", issue, advice)],
+            "",
+        );
+        assert_eq!(merged.lines.len(), 1, "近形措辞：同一缺口并成一组");
+        assert!(merged.lines[0].contains("静置排气"), "代表行取最低 seq：{}", merged.lines[0]);
+        // 概念已教 → 整组退休（不再回灌教练）。
+        let retired = concept_gap_lines(
+            &[restated, concept_review(1, "missing-row", issue, advice)],
+            "向量基础@teach、闷蒸@know",
+        );
+        assert!(retired.lines.is_empty(), "「闷蒸」已在已教账：缺口退休");
+        assert_eq!(retired.resolved, 1, "读数：丢了一组");
     }
 
     /// 缺席词后的枚举：成清单（顿号分隔）或以「等」收尾才算概念名；光秃秃的

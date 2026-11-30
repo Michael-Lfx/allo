@@ -21224,3 +21224,348 @@ async fn sf9_custom_review_write_mouths_log_entry_exit_and_settlement() {
         "自建作答被门拦下走 warn：\n{captured}"
     );
 }
+
+// ── sf16：缺失行落账为可消费缺口 ─────────────────────────────────────────────
+
+/// 等到本课落的 applied 批次数 ≥ `at_least`（多轮 kick 的测试用——单数版
+/// `wait_for_growth_batch` 在第一轮落地后对后续轮立即返回）。
+async fn wait_for_applied_batches(service: &LearningService, course_id: &str, at_least: i64) {
+    for _ in 0..2000 {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_growth_batches \
+             WHERE course_id = ? AND status = 'applied'",
+        )
+        .bind(course_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+        if count >= at_least {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let batches: Vec<(String, String)> = sqlx::query_as(
+        "SELECT status, note FROM learning_growth_batches \
+         WHERE course_id = ? ORDER BY seq DESC LIMIT 3",
+    )
+    .bind(course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    panic!("growth batches did not land in time (wanted {at_least}): {batches:?}");
+}
+
+/// sf16 R-a（每轮打回即落）：评审回包带挂号表缺失行 + 打回 → 缺失行经
+/// findings 落表（field = `missing-row`，issue 用「」引概念名，ts = 首现
+/// 时间，node 填批内教该概念的节点标题），打回的问题清单同轮落表（field =
+/// `problem`）——此前缺失行随被拒批整批丢弃、正常打回路径不入 findings
+/// （末轮报告只以字符串活在动作簿 Failed 行的 reason）。重裁过门落库后留痕
+/// 仍在（只增审计面，不参与判定）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_rejection_rounds_ledger_missing_rows_and_problems_as_findings() {
+    let _provenance =
+        crate::switch_env_guard(crate::learning_graph::REVIEW_PROVENANCE_SWITCH_ENV, None);
+    let _void =
+        crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = serde_json::json!({
+        "nodes": [
+            {"title": "闷蒸基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "闷蒸", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+        "note": "首批"
+    })
+    .to_string();
+    let reject_reply = serde_json::json!({
+        "verdict": "reject",
+        "problems": [
+            {"node": "闷蒸基础", "field": "teaches",
+             "issue": "「闷蒸」在已教账中没出现，本批内容依赖它",
+             "advice": "先教或先挂号闷蒸"}
+        ],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "缺失"}]
+    })
+    .to_string();
+    let pass_reply = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "常识"}]
+    })
+    .to_string();
+    let completer = SequencedCompleter::new(vec![
+        batch_json,
+        reject_reply,
+        // 重裁同稿再评：pass 臂 = 缺失行被教练补教后机械面放行（此处脚本化）。
+        serde_json::json!({
+            "nodes": [
+                {"title": "闷蒸基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+                 "teaches": [{"name": "闷蒸", "tier": "know"}],
+                 "assumes": [{"name": "向量基础", "tier": "know"}]}
+            ],
+            "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+            "note": "首批"
+        })
+        .to_string(),
+        pass_reply,
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let pool = service.pool_for_tests();
+    // 批次落库 = 重裁后真接受（零降级）。
+    let (status, note): (String, String) = sqlx::query_as(
+        "SELECT status, note FROM learning_growth_batches \
+         WHERE course_id = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&course_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "applied", "{note}");
+    assert!(!note.contains("评审降级放行"), "重裁过门真接受：{note}");
+    // 缺失行留痕：field = missing-row、「」引概念名、node = 节点标题、ts 有值。
+    let missing: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT node, issue, advice, ts FROM learning_structure_findings \
+         WHERE course_id = ? AND field = 'missing-row' ORDER BY seq",
+    )
+    .bind(&course_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(missing.len(), 1, "打回轮的缺失行落账：{missing:?}");
+    assert_eq!(missing[0].0, "闷蒸基础", "node 填批内教该概念的节点标题");
+    assert!(
+        missing[0].1.contains("「闷蒸」"),
+        "issue 用「」引概念名（m3 退休靠它）：{}",
+        missing[0].1
+    );
+    assert!(missing[0].1.contains("静置排气"), "issue 点名缺失的名词");
+    assert!(missing[0].3 > 0, "首现时间 = 现成 ts 列");
+    // 打回问题清单留痕：field = problem，node/issue/advice 照抄问题条。
+    let problems: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT node, issue, advice FROM learning_structure_findings \
+         WHERE course_id = ? AND field = 'problem' ORDER BY seq",
+    )
+    .bind(&course_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(problems.len(), 1, "打回的问题清单落账：{problems:?}");
+    assert_eq!(problems[0].0, "闷蒸基础");
+    assert!(problems[0].1.contains("「闷蒸」"), "{}", problems[0].1);
+    assert_eq!(problems[0].2, "先教或先挂号闷蒸");
+}
+
+/// sf16 R-b/R-c（Scripted 夹具全链路）：打回轮留下的缺失行缺口 → 下一批
+/// 教练上下文的【未处置概念缺口（评审留痕）】块含该概念（经 m3 分类器——
+/// missing-row 走结构化标记识别）；教练补教该概念落库后，再下一批的教练
+/// 上下文不再含该缺口（`gap_resolved` 对照已教账退休——块名是「未处置」）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_missing_row_gap_reaches_coach_context_and_retires_once_taught() {
+    let _provenance =
+        crate::switch_env_guard(crate::learning_graph::REVIEW_PROVENANCE_SWITCH_ENV, None);
+    let _void =
+        crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+    let _coach =
+        crate::switch_env_guard(crate::switches::COACH_FINDINGS_INPUT_SWITCH_ENV, Some("on"));
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+
+    // 跑 1：打回轮留缺失行缺口；重裁改教「研磨」落库（「闷蒸」缺口留在账上）。
+    let draft_a = serde_json::json!({
+        "nodes": [
+            {"title": "闷蒸基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "闷蒸", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+        "note": "首批"
+    })
+    .to_string();
+    let reject_reply = serde_json::json!({
+        "verdict": "reject",
+        "problems": [
+            {"node": "闷蒸基础", "field": "teaches",
+             "issue": "「闷蒸」在已教账中没出现，本批内容依赖它",
+             "advice": "先教或先挂号闷蒸"}
+        ],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "缺失"}]
+    })
+    .to_string();
+    let draft_b = serde_json::json!({
+        "nodes": [
+            {"title": "研磨基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "研磨", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "研磨", "aliases": [], "definition": "把咖啡豆磨成适合冲煮的粗细"}],
+        "note": "首批改稿"
+    })
+    .to_string();
+    let pass_b = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "研磨", "term": "粗细", "source": "常识"}]
+    })
+    .to_string();
+    let run1 = SequencedCompleter::new(vec![draft_a, reject_reply, draft_b, pass_b]);
+    *service.course_completer.write().unwrap() = Some(run1.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    // 跑 2：教练上下文带缺失行缺口块——「闷蒸」经 m3 结构化标记进缺口行。
+    let draft_c = serde_json::json!({
+        "nodes": [
+            {"title": "闷蒸实操", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "闷蒸", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+        "note": "补教闷蒸"
+    })
+    .to_string();
+    let pass_c = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "常识"}]
+    })
+    .to_string();
+    let run2 = SequencedCompleter::new(vec![draft_c, pass_c]);
+    *service.course_completer.write().unwrap() = Some(run2.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_applied_batches(&service, &course_id, 2).await;
+    let prompt2 = run2.prompt(0).expect("跑 2 的教练起草 prompt");
+    assert!(
+        prompt2.contains("【未处置概念缺口（评审留痕）】"),
+        "缺口块在场：{prompt2}"
+    );
+    let gap_line = "- 「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）（建议：后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点）";
+    assert!(prompt2.contains(gap_line), "缺口行含打回轮的缺失行概念：{prompt2}");
+
+    // 跑 3：「闷蒸」已在已教账（跑 2 落库 teaches）→ 缺口退休，块整体不在场。
+    let draft_d = serde_json::json!({
+        "nodes": [
+            {"title": "冲煮参数入门", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "冲煮参数", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "冲煮参数", "aliases": [], "definition": "围绕水温与粉水比的过程参数"}],
+        "note": "下一批"
+    })
+    .to_string();
+
+    let pass_d = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "冲煮参数", "term": "粉水比", "source": "常识"}]
+    })
+    .to_string();
+    let run3 = SequencedCompleter::new(vec![draft_d, pass_d]);
+    *service.course_completer.write().unwrap() = Some(run3.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_applied_batches(&service, &course_id, 3).await;
+    let prompt3 = run3.prompt(0).expect("跑 3 的教练起草 prompt");
+    assert!(
+        !prompt3.contains("【未处置概念缺口（评审留痕）】"),
+        "「闷蒸」已教：缺口退休，块整体不在场：{prompt3}"
+    );
+    assert!(!prompt3.contains("静置排气"), "缺口行不再回灌：{prompt3}");
+}
+
+/// sf16 R2（map §十 裁决）：修补回合按 field 排除教练类留痕——`missing-row` /
+/// `provenance_voided` 进教练缺口块，不进结构修补 LLM 输入（修补只会结构
+/// op，读了也处置不了）。消费口径不动：水位仍推过全部行——这些行会显示
+/// 「修补已读」但实际没被读过，代价按裁决接受；普通留痕照常进输入。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_repair_input_excludes_coach_class_findings_by_field() {
+    let completer = ScriptedCompleter::new(r#"{"ops": []}"#, false);
+    let calls = completer.clone();
+    let (service, user_id, course) = seed_maintenance_course(1, 1, completer).await;
+    // 教练类两行（seq 排在种子普通行之后）。
+    insert_finding(
+        &service,
+        course.as_str(),
+        2,
+        "concept-review",
+        "missing-row",
+        "「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）",
+        "后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点",
+    )
+    .await;
+    insert_finding(
+        &service,
+        course.as_str(),
+        3,
+        "concept-review",
+        "provenance_voided",
+        "挂号表行作废：「闷蒸/静置排气」自教 ref 指向提名概念自身（循环自证），该行不计入本批挂号；概念另有合法挂号行，结论放行不受影响",
+        "留痕不挡门；同形词的出处由后续批次真实供给后再评估",
+    )
+    .await;
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "noop", "回合照常跑（新行仍触发，既有语义）");
+    let input = calls.last_user.lock().unwrap().clone().expect("修补 LLM 输入");
+    assert!(input.contains("留痕 0"), "普通留痕照常进修补输入：{input}");
+    assert!(!input.contains("静置排气"), "missing-row 行不进修补输入：{input}");
+    assert!(!input.contains("循环自证"), "provenance_voided 行不进修补输入：{input}");
+    // 消费口径：水位推过全部行（教练类行显示「修补已读」但没被读过——按
+    // 裁决接受）；全部已消费 → 二回合 skipped 零 LLM。
+    assert_eq!(maintenance_watermark(&service, &course).await, Some(3));
+    let second = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(second.status, "skipped");
+    assert_eq!(calls.calls.load(AtomicOrdering::SeqCst), 1, "二回合零 LLM");
+}
+
+/// sf16 R2 伴生：未消费行全是教练类时回合照跑（「任一新行仍触发
+/// needs_repair」的既有语义不动），输入的留痕段回「（无留痕）」；水位照推
+/// 过教练类行——教练类行不会把修补触发面卡死在常触发态。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_repair_round_with_only_coach_class_rows_consumes_and_skips_next() {
+    let completer = ScriptedCompleter::new(r#"{"ops": []}"#, false);
+    let calls = completer.clone();
+    let (service, user_id, course) = seed_maintenance_course(0, 1, completer).await;
+    insert_finding(
+        &service,
+        course.as_str(),
+        1,
+        "concept-review",
+        "missing-row",
+        "「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）",
+        "后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点",
+    )
+    .await;
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "noop", "只有教练类行也照跑（不 skip）");
+    let input = calls.last_user.lock().unwrap().clone().expect("修补 LLM 输入");
+    assert!(input.contains("（无留痕）"), "排除后无输入行：{input}");
+    assert!(!input.contains("静置排气"), "教练类行不进输入：{input}");
+    assert_eq!(
+        maintenance_watermark(&service, &course).await,
+        Some(1),
+        "水位推过教练类行"
+    );
+    let second = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(second.status, "skipped");
+    assert_eq!(calls.calls.load(AtomicOrdering::SeqCst), 1, "二回合零 LLM");
+}

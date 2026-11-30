@@ -2121,6 +2121,15 @@ pub(crate) async fn concept_review(
                             keep
                         });
                     }
+                    // sf16 R-a：缺失行（挂号表自认无出处）逐条留痕（field =
+                    // missing-row）——自认缺失却放行 = 机械校验 Err，所以缺失
+                    // 行只在打回轮出现，随被拒批丢弃前在此落账（与 rs2 归一
+                    // findings 同缝走 j09 通道）。取行级作废（sf13）过滤后的
+                    // 存活行：被作废行已从表里移除，不会变成欠账。
+                    normalization_findings.extend(provenance::missing_row_findings(
+                        &verdict.term_provenance,
+                        batch,
+                    ));
                     // Stage 1 报告模式：直出/同节点/在册未教留痕不挡门
                     // （pg0 实测直出 63.2%，等提示词校准后再翻 enforce）。
                     for message in &outcome.report_only {
@@ -4299,6 +4308,113 @@ mod tests {
         assert_eq!(review.provenance.voided_circular, 0, "off 臂零作废：{review:?}");
         assert_eq!(review.provenance.invalid, 2, "两连败：{review:?}");
         assert_eq!(review.provenance.retried, 1);
+    }
+
+    /// sf16：缺失行落账（concept_review 级）。打回轮的挂号表缺失行（自认
+    /// 无出处）经 findings 留痕（field = `missing-row`，issue 用「」引概念
+    /// 名，node 填批内教该概念的节点标题）——此前随被拒批整批丢弃。同一张
+    /// 表里的自落行（term == concept）走 sf13 行级作废：缺失行取**作废过滤
+    /// 后的存活行**，被作废行不产缺失行留痕（它的留痕是 `provenance_voided`）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sf16_missing_rows_are_ledgered_as_findings_on_rejection() {
+        let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, None);
+        let _void =
+            crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+        let batch = ProposedBatch {
+            nodes: vec![ProposedNode {
+                title: "闷蒸基础".into(),
+                purpose: "p".into(),
+                intent: String::new(),
+                scope: String::new(),
+                est: Some(15),
+                difficulty: None,
+                teaches: vec![ConceptRefInput { name: "闷蒸".into(), tier: ConceptTier::Know }],
+                assumes: vec![ConceptRefInput {
+                    name: "向量基础".into(),
+                    tier: ConceptTier::Know,
+                }],
+            }],
+            mints: vec![ConceptMint {
+                canonical: "闷蒸".into(),
+                aliases: Vec::new(),
+                definition: "注水后静置排气的过程".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        // 打回轮：缺失行（闷蒸/静置排气）+ 自落行（闷蒸/闷蒸——sf13 行级作
+        // 废）。缺失行 + reject 自洽（放行会被机械校验直接 Err）。
+        let reply = serde_json::to_string(&serde_json::json!({
+            "verdict": "reject",
+            "problems": [
+                {"node": "闷蒸基础", "field": "teaches",
+                 "issue": "「闷蒸」在已教账中没出现，本批内容依赖它",
+                 "advice": "先教或先挂号闷蒸"}
+            ],
+            "term_provenance": [
+                {"concept": "闷蒸", "term": "静置排气", "source": "缺失"},
+                {"concept": "闷蒸", "term": "闷蒸", "source": "自教", "ref": "闷蒸"}
+            ]
+        }))
+        .unwrap();
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![reply].into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &batch,
+            &CoachContext::default(),
+            "",
+            &["向量基础".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        // 打回：problems 原样上抛（缺失行不打 problems——留痕通道独立）。
+        assert_eq!(review.problems.len(), 1, "{review:?}");
+        assert!(!review.degraded, "表有效，零降级：{review:?}");
+        // sf16 R-a：缺失行经 findings 留痕（field = missing-row）。
+        let missing: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.field == "missing-row")
+            .collect();
+        assert_eq!(missing.len(), 1, "缺失行逐行留痕：{review:?}");
+        assert_eq!(missing[0].node, "闷蒸基础", "node 填批内教该概念的节点标题：{missing:?}");
+        assert!(
+            missing[0].issue.contains("「闷蒸」"),
+            "issue 用「」引概念名（gap_resolved 靠它退休）：{}",
+            missing[0].issue
+        );
+        assert!(
+            missing[0].issue.contains("静置排气"),
+            "issue 点名缺失的名词：{}",
+            missing[0].issue
+        );
+        // sf13 联动：被作废的自落行不产缺失行留痕——它的留痕是
+        // provenance_voided；作废读数照记。
+        assert!(
+            review
+                .findings
+                .iter()
+                .all(|finding| finding.field != "missing-row"
+                    || !finding.issue.contains("自落")),
+            "被作废行不是缺失行留痕：{review:?}"
+        );
+        assert_eq!(review.provenance.voided_circular, 1, "自落行按行作废：{review:?}");
+        assert!(
+            review
+                .findings
+                .iter()
+                .any(|finding| finding.field == "provenance_voided"),
+            "被作废行走 sf13 留痕：{review:?}"
+        );
     }
 
     fn legal_table() -> serde_json::Value {
