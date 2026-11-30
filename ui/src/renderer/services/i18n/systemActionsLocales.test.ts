@@ -69,14 +69,15 @@ describe('system action ledger locale coverage', () => {
     assertStringKeys('zh-CN learning', zhLearning as LocaleJson, keys);
   });
 
-  // m2：修补后的全量重挂。与生长唤醒的挂载行（「随生长附带」）用不同文案，
-  // 动作簿里一眼分得清这次挂载是谁触发的。
-  test('repair_followup reads as the post-repair remount in both locales', () => {
+  // m2：修补后的全量重新对齐（sf21 词表闸：重挂/Remount 改对齐措辞）。与
+  // 生长唤醒的对齐行（「随生长附带」）用不同文案，动作簿里一眼分得清这次
+  // 对齐是谁触发的。
+  test('repair_followup reads as the post-repair re-alignment in both locales', () => {
     expect(getLocaleValue(zhLearning, 'learningGraphSystemActionTriggerRepairFollowup')).toBe(
-      '修补后重挂'
+      '修补后重新对齐'
     );
     expect(getLocaleValue(enLearning, 'learningGraphSystemActionTriggerRepairFollowup')).toBe(
-      'Remount after repair'
+      'Re-alignment after repair'
     );
   });
 

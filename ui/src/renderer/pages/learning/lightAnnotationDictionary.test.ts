@@ -22,7 +22,7 @@ const leaf = (dict: unknown, key: string): string => {
 describe('时长轻注词典契约（sf22 R-b）', () => {
   test('节点时长：约 {{min}} 分钟（估），双语对称', () => {
     expect(leaf(learningZh, 'learningGraphNodeMinutes')).toBe('约 {{min}} 分钟（估）');
-    expect(leaf(learningEn, 'learningGraphNodeMinutes')).toBe('About {{min}} min (est.)');
+    expect(leaf(learningEn, 'learningGraphNodeMinutes')).toBe('About {{min}} min (approx.)');
   });
 
   test('XP 剩余读数：预计还需约 N 分钟，内部词 est 不再上屏', () => {
