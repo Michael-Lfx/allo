@@ -3045,21 +3045,46 @@ impl LearningService {
             let mut reuse_failures: Vec<String> = Vec::new();
             for nomination in &candidate.new_aliases {
                 let key = nomination.name.trim().to_lowercase();
-                let direct = outcome
+                let plan = outcome
                     .nominations
                     .iter()
-                    .find(|plan| plan.name.to_lowercase() == key)
-                    .and_then(|plan| plan.direct_host.clone());
+                    .find(|plan| plan.name.to_lowercase() == key);
+                let direct = plan.and_then(|plan| plan.direct_host.clone());
                 match rulings.get(&key).cloned().or(direct) {
                     Some(host) => {
                         rulings.insert(key, host);
                     }
-                    None => reuse_failures.push(format!(
-                        "- [ng.aliases.not_reuse] 别名提名「{}」未被裁决为复用——别名提名的语义是\
-                         「既有概念的新名字」，必须裁复用；若它其实是新概念，不要走 new_aliases，\
-                         改走 mints 铸名（mints 提名可自由新铸）",
-                        nomination.name.trim()
-                    )),
+                    None => {
+                        let name = nomination.name.trim();
+                        // 近邻段（sf15 R-a 订正口径）：只取定义近邻（trigram
+                        // ≥0.55）top-3——词面补位的零分兜底与名字近形不是
+                        // 「被比的定义」，进消息就是伪造被比对象。reason 词
+                        // 前缀判定与 ：6415 剥词面补位同款（defnear 单源词表）。
+                        let neighbors: Vec<&str> = plan
+                            .map(|plan| plan.candidates.iter())
+                            .into_iter()
+                            .flatten()
+                            .filter(|neighbor| neighbor.reason.starts_with("定义近邻"))
+                            .take(3)
+                            .map(|neighbor| neighbor.canonical.as_str())
+                            .collect();
+                        let mut line = format!(
+                            "- [ng.aliases.not_reuse] 别名提名「{name}」未被裁决为复用——\
+                             别名提名的语义是「既有概念的新名字」。"
+                        );
+                        if !neighbors.is_empty() {
+                            let quoted: Vec<String> = neighbors
+                                .iter()
+                                .map(|canonical| format!("「{canonical}」"))
+                                .collect();
+                            line.push_str(&format!("近邻候选（定义近邻）：{}。", quoted.join("")));
+                        }
+                        line.push_str(
+                            "三条出路：①改用近邻正名直接引用；②确是新概念就改走 mints 铸名；\
+                             ③删掉该提名改用登记表已有名。",
+                        );
+                        reuse_failures.push(line);
+                    }
                 }
             }
             if !reuse_failures.is_empty() {
