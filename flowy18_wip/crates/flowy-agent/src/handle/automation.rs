@@ -165,8 +165,9 @@ impl Harness {
         text: &str,
     ) -> Result<(), &'static str> {
         let conversation = &automation.conversation_id;
-        let line = ChatLine::Assistant {
-            text: format!("**{}**\n\n{text}", automation.title),
+        let line = ChatLine::Reminder {
+            title: automation.title.clone(),
+            text: text.to_owned(),
         };
         lock(&self.state.live)
             .get_mut(conversation)

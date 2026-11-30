@@ -249,7 +249,7 @@ fn a_reminder_is_visible_and_survives_reopening_without_a_model_turn() {
     handle.inner.post_reminder(&task, "stand-up").unwrap();
     let has_reminder = |handle: &AgentHandle| {
         handle.session_lines(&router).iter().any(|line| {
-            matches!(line, ChatLine::Assistant { text } if text.contains("stand-up"))
+            matches!(line, ChatLine::Reminder { text, .. } if text.contains("stand-up"))
         })
     };
     assert!(has_reminder(&handle));

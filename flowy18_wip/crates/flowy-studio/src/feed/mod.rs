@@ -159,6 +159,7 @@ const fn line_affects_deliverables_cache(line: &ChatLine) -> bool {
         | ChatLine::Verification { .. }
         | ChatLine::ToolResult { is_error: true, .. } => true,
         ChatLine::Assistant { .. }
+        | ChatLine::Reminder { .. }
         | ChatLine::Reasoning { .. }
         | ChatLine::Tool { .. }
         | ChatLine::ToolCall { .. }

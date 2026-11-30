@@ -144,7 +144,9 @@ pub fn collect_step_turns(
                         );
                     }
                 }
-                ChatLine::Assistant { .. } | ChatLine::TaskReceipt { .. } => {}
+                ChatLine::Assistant { .. }
+                | ChatLine::Reminder { .. }
+                | ChatLine::TaskReceipt { .. } => {}
                 ChatLine::Reasoning {
                     text,
                     duration_secs,
