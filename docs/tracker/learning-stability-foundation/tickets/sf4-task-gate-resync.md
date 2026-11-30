@@ -2,8 +2,8 @@
 id: sf4
 title: 任务门重同步 + 重连重取——按钮不再转到重挂、重连后数据面自愈
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -82,3 +82,53 @@ part_of: map.md
   last-wins 序号；页面 `load()` 没有。
 - **测试面**：无必红；工作区测试用真 `ipcBridge` 加哑 WebSocket，新增订阅
   无需改桩。零文案、无闸。
+
+## Resolution
+
+**结论速览**：三个重算触发 + 重连自愈落地（集成分支合并提交 `0023948c7`；
+票分支 `e4d971014` → `05a7f2e27` → `6a829cf47` → `060ec44cc` → `f9218cde1`，
+8 文件全在 `ui/`）。红→绿 16 例（新增 20 例，另 4 例守卫 / 钉现状）；学习页
+`bun test --isolate src/renderer/pages/learning` **596 pass / 0 fail**（基线
+576，合并后主仓两遍独立复验同读数）；typecheck、check:motion 82/82、
+dead-css、button-layout-contract（1056 TSX）、error-surface-contract 全过。
+六个任务快照消费方的轮询节奏零改动（四个消费方文件 diff 为空）。
+
+- **R-a**：① 课时通道终态帧 → 重算 + 注册表落定前的**有限再核**（后端先广播
+  终态帧、后写注册表行，紧随帧的快照可能仍读「在途」——500ms 一拍、至多 3 次，
+  `REGISTRY_SETTLE_DELAY_MS`；期间快照如实报 running 则按上限停手）；只认本课
+  节点。② 任一 409 → 重算（课时生成 / 挂载 / 修补 / 结构生成四处）。③
+  **`cancelled` 纳入终态**：`TERMINAL_PHASES` 进 `phaseMeta.ts`，cancelled 帧
+  清进度行（今天课时流不发 cancelled——取消以 failed 帧出、注册表也拒绝课时
+  远程取消；接入属前向兼容）。
+- **R-b**：页面 `load()` 四片、任务门、结构、basis 四处订阅 `ws.reconnected`；
+  `coalesceInFlight` 在途合并（与生长 Pill 的 rerun 同义），落定后收尾补一次；
+  `load()` 走 `latestLoadRef`——sf3 守卫保留。重连重取成功后 sf2 的错误卡退场
+  （有用例钉住）。
+- **`:641` 陷阱的处置**：重算入口收成恒定身份（`f9218cde1`），落定体经 ref 取
+  最新闭包——多路触发不读旧值。
+- **R-c 未做（按 R 默认裁决）**：六个消费方的 `generationTasks()` 合并未做——
+  事件触发的消费方需要「事件之后」的快照，API 层共享会让它们并入旧请求（结构
+  Pill watch 把缺行当终态）；安全做法要改四个以上文件。
+
+**给 sf6 的交接（务必保留）**：`index.tsx` 新增 `taskGateResyncToken` prop
+（页面 → 工作区的重算触发）与一个新的 `load()` 调用点（重连，非写点）；
+`utils.ts` 新增 `coalesceInFlight`。
+
+**票外发现（未修）**：
+
+1. **挂载 / 修补成功后按钮卡转圈（已用临时测试证实）**：终态帧先于响应到达，
+   帧触发的重算读到未清的会话标记，`finally` 后无人重算。修法同
+   `declareBasis`（清标记后重算）——**并入 sf6**。
+2. 返回路径下课时 completed 无人调 `load()`，正文要等下次刷新。
+3. `grow` 的 409 未接（任务门没有生长面）。
+4. 重算同步段先把 structure 置 false：WS 旗丢失时每次重算会让读数轮询
+   停-起一次。
+
+**前端间歇红（已归因，非本票代码）**：实施与合并验证各见过 1 次
+`GateCoverage.declare`「只勾了外来门口编号」失败。合并子代理读夹具归因：
+该测试文件的 `afterEach` 明确不代 Arco 清 body（注释自述），第 2 例取
+`modalsBefore` 基线时第 1 例关闭中的确认框还在（计 1），等待期间 Arco 按
+CSSTransition 节拍销毁（计 0），计数差 −1、断言失败——失败方向是「减少」，
+证明被测代码没有弹新框。**是 sf3 测试文件的夹具脆弱性**。单跑 3/3 绿、
+本票合并后两遍全绿未复现。处置：修测试夹具（每例清理或按前后计数差断言时
+容忍异步销毁），并入 sf6 顺带。

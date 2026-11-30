@@ -61,6 +61,15 @@ export const LEGACY_VISIBLE_PHASES: readonly string[] = [
   PHASE.started,
 ];
 
+/** 核心四态里的终态三态（started 之外）：「这一轮结束了」的帧——课时流的行内
+ * 进度行清空、任务门重算都以它为准（sf4：cancelled 一并纳入，后端
+ * `phase::CANCELLED` 同列；此前两处只认 completed / failed）。 */
+export const TERMINAL_PHASES: ReadonlySet<string> = new Set([
+  PHASE.completed,
+  PHASE.failed,
+  PHASE.cancelled,
+]);
+
 /** 宠物气泡的情绪别名（A4：12 键覆盖四种情绪，不为 20 个 phase 各配文案）。 */
 export const PET_PHASE_ALIAS: Record<string, string> = {
   [PHASE.triageStarted]: PHASE.started,
