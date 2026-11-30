@@ -3015,17 +3015,19 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
     }
     let deadline_done = Instant::now() + Duration::from_secs(6);
     loop {
+        let idle = !handle.has_busy_session();
         let ha = handle.chat_history();
-        if !handle.has_busy_session()
+        // The result can be visible before the host publishes the terminal phase.
+        if idle
+            && ha.question_statuses.first().is_some_and(|status| {
+                status.phase == flowy_agent::QuestionTurnPhase::Completed
+            })
             && ha.rows.iter().any(|l| {
                 matches!(l, ChatLine::Assistant { text } if text.contains("气温 24°C"))
             })
         {
+            assert_eq!(ha.question_statuses.len(), 1);
             assert_eq!(ha.question_statuses[0].origin_key, origin_key_a);
-            assert_eq!(
-                ha.question_statuses[0].phase,
-                flowy_agent::QuestionTurnPhase::Completed
-            );
             feed.update(cx, |feed, cx| {
                 feed.sync_history(Some(rid_a.clone()), ha, cx);
             });
