@@ -1342,4 +1342,83 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("未在 problems 指名"), "{error}");
     }
+
+    // ── sf19 R-b 名词臂覆盖核放宽（上游 #234 裁决 2） ─────────────────────
+
+    /// 正例（sf19 R-b 探针，红）：片段「射线张开」判名词、problems 只逐字
+    /// 指名清单里更短的「射线」——互含（射线张开 ⊃ 射线）= 被指名的清单
+    /// 片段覆盖长片段。旧读法：problems 既不含「射线张开」、裁决行 term 也
+    /// 是「射线张开」本身 → 指名核逐字核伪，实质已指名的 reject 被整份
+    /// 打回（ Err）。放宽后：与任一已被指名的清单片段互含即算指名。
+    #[test]
+    fn named_shorter_fragment_covers_related_noun_fragment() {
+        let naming = vec![
+            frag("射线", FragmentSource::Definition),
+            frag("射线张开", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("射线", "名词", "像样领域名词，查无出处"),
+            verdict("射线张开", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「射线」查无出处，打回")];
+        assert_eq!(
+            validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default()),
+            Ok(vec![]),
+            "「射线」已被指名，互含的长片段「射线张开」不再重复打回"
+        );
+    }
+
+    /// 护栏①（sf19 R-b 反例，恒红行为钉）：部分重叠不算互含——「张开角」
+    /// 与「射线张开」只共享「张开」，双向都不包含（relates 均假），problems
+    /// 指名「张开角」不覆盖「射线张开」。放宽停在子串互含，不降到字符交叠。
+    #[test]
+    fn partial_overlap_without_containment_does_not_cover() {
+        let naming = vec![
+            frag("张开角", FragmentSource::Definition),
+            frag("射线张开", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("张开角", "名词", "像样领域名词，查无出处"),
+            verdict("射线张开", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「张开角」查无出处，打回")];
+        let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("射线张开"), "{error}");
+    }
+
+    /// 护栏②（sf19 R-b 反例，恒红行为钉）：独立点名的「内角和」不覆盖无
+    /// 互含关系的「边」——problems 指名 A 片段 ≠ 指名 B 片段（互不含则互
+    /// 不覆盖）。
+    #[test]
+    fn independent_named_fragment_is_not_covered_by_unrelated_naming() {
+        let naming = vec![
+            frag("边", FragmentSource::Definition),
+            frag("内角和", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("边", "名词", "像样领域名词，查无出处"),
+            verdict("内角和", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「内角和」查无出处，打回")];
+        let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("「边」"), "{error}");
+    }
+
+    /// 护栏③（sf19 R-b 反例，恒红行为钉）：pass 臂分毫不动——互含覆盖只
+    /// 放宽「reject 且已指名」的机器读法，判名词却签字放行（pass=true）仍
+    /// 自相矛盾（方向守恒）。
+    #[test]
+    fn named_fragment_coverage_does_not_open_the_pass_arm() {
+        let naming = vec![
+            frag("射线张开", FragmentSource::Definition),
+            frag("射线", FragmentSource::Definition),
+        ];
+        let verdicts = vec![verdict("射线张开", "名词", "像样领域名词，查无出处")];
+        let problems = vec![problem("缺口名词「射线」查无出处，打回")];
+        let error = validate_fragments(&verdicts, true, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("判「名词」却放行"), "{error}");
+    }
 }
