@@ -370,10 +370,22 @@ pub(crate) fn validate_fragments(
                 // 指名等价类（rs6）：闭包 = {片段 term} ∪ 治理名词行 term，
                 // 任一命中即算指名。pass=true 第一臂分毫不动：判名词却放行
                 // 仍是自相矛盾（方向守恒——等价类不放行无指名的签字）。
+                // sf19 R-b（上游 #234 裁决 2）再加一路**机器读法**放宽：与
+                // 任一已被指名的清单片段互含（relates）也算指名——模型对短
+                // 内核词「射线」给足指名时，互含的长片段「射线张开」不再被
+                // 逐字核伪重复作废。只放宽 reject 轮的读法、不把 reject 变
+                // pass；边界由护栏钉死：部分重叠（互不包含）不算、无互含
+                // 关系的独立指名不覆盖。
+                let named_by_problems =
+                    |term: &str| problems.iter().any(|p| relates(&p.issue, term));
+                let covered_by_named_fragment = naming
+                    .iter()
+                    .any(|other| relates(&other.term, &frag.term) && named_by_problems(&other.term));
                 if pass
-                    || !problems
+                    || !(problems
                         .iter()
                         .any(|p| relates(&p.issue, &frag.term) || relates(&p.issue, &fv.term))
+                        || covered_by_named_fragment)
                 {
                     return Err(format!(
                         "片段「{}」判「名词」却放行或未在 problems 指名（自相矛盾）",
