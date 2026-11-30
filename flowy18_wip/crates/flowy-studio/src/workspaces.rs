@@ -285,7 +285,7 @@ pub fn remove_recent(
     folder: &Path,
 ) -> Result<(), WorkspaceError> {
     let mut next = workspaces.clone();
-    next.retain(|item| !paths_equal_lexical(&item.root, folder));
+    next.retain(|item| !paths_equal(&item.root, folder));
     save(app_root, &next).map_err(|_| WorkspaceError::Storage)?;
     *workspaces = next;
     Ok(())
@@ -299,9 +299,8 @@ pub fn toggle_pinned(
     folder: &Path,
 ) -> Result<bool, WorkspaceError> {
     let mut next = workspaces.clone();
-    let Some(item) = next
-        .iter_mut()
-        .find(|item| paths_equal_lexical(&item.root, folder))
+    let Some(item) =
+        next.iter_mut().find(|item| paths_equal(&item.root, folder))
     else {
         return Ok(false);
     };
@@ -358,8 +357,8 @@ mod tests {
         LEGACY_PROJECTS_FILE_NAME, LEGACY_PROJECTS_FORMAT,
         LEGACY_PROJECTS_VERSION, RecentWorkspace, compact_workspace_path,
         folder_basename, load, load_or_migrate, normalize_bound_folder, path,
-        paths_equal_lexical, record_recent, remove_recent, root_available,
-        toggle_pinned,
+        paths_equal, paths_equal_lexical, record_recent, remove_recent,
+        root_available, toggle_pinned,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -486,8 +485,15 @@ mod tests {
             dirs.push(dir);
         }
 
+        let first_normalized = normalize_bound_folder(&dirs[0]).unwrap();
+        let first_alias = dirs[0].join(".").join("..").join("repo-0");
+        assert!(
+            !paths_equal_lexical(&first_normalized, &first_alias),
+            "alias path must differ lexically to exercise canonical matching"
+        );
         record_recent(&scratch.0, &mut items, &dirs[0]).unwrap();
-        let pinned = toggle_pinned(&scratch.0, &mut items, &dirs[0]).unwrap();
+        let pinned =
+            toggle_pinned(&scratch.0, &mut items, &first_alias).unwrap();
         assert!(pinned);
         assert!(items[0].pinned);
 
@@ -496,11 +502,13 @@ mod tests {
         }
         assert_eq!(items.len(), 9, "pinned entry must survive 8-item MRU cap");
         assert!(items[0].pinned);
-        assert!(paths_equal_lexical(&items[0].root, &dirs[0]));
+        assert!(paths_equal(&items[0].root, &dirs[0]));
+        assert!(paths_equal_lexical(&items[0].root, &first_normalized));
         let persisted = load(&scratch.0).unwrap();
         assert_eq!(persisted.len(), 9);
         assert!(persisted[0].pinned);
-        assert!(paths_equal_lexical(&persisted[0].root, &dirs[0]));
+        assert!(paths_equal(&persisted[0].root, &dirs[0]));
+        assert!(paths_equal_lexical(&persisted[0].root, &first_normalized));
 
         let still_pinned =
             toggle_pinned(&scratch.0, &mut items, &dirs[0]).unwrap();
@@ -510,6 +518,14 @@ mod tests {
             dirs[0].is_dir(),
             "toggling pin state must never touch the local directory"
         );
+
+        // Removing an already-deleted workspace entry still matches via the
+        // stored normalized path (lexical fallback in `paths_equal`).
+        let doomed = items[0].root.clone();
+        fs::remove_dir_all(&doomed).unwrap();
+        assert!(!root_available(&doomed));
+        remove_recent(&scratch.0, &mut items, &doomed).unwrap();
+        assert_eq!(items.len(), 7);
     }
 
     #[test]
