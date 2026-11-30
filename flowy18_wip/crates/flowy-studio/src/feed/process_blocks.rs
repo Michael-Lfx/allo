@@ -55,15 +55,16 @@ fn sanitize_public_tool_target(name: &str, target: &str) -> Option<String> {
         }
         return Some(crate::ports::redact_trace_text(&urls.join(" ")));
     }
-    if trimmed.contains("sessions/workspaces/w-")
+    let base = if trimmed.contains("sessions/workspaces/w-")
         || trimmed.contains("sessions\\workspaces\\w-")
     {
-        let clean = crate::ports::display_path_str(trimmed);
-        return (!clean.trim().is_empty()).then_some(clean);
-    }
-    let cleaned = crate::ports::redact_trace_text(
-        flowy_agent::sanitize_user_facing_text(trimmed).trim(),
-    );
+        flowy_agent::sanitize_user_facing_text(&crate::ports::display_path_str(
+            trimmed,
+        ))
+    } else {
+        flowy_agent::sanitize_user_facing_text(trimmed)
+    };
+    let cleaned = crate::ports::redact_trace_text(base.trim());
     let cleaned = cleaned.trim();
     (!cleaned.is_empty()).then(|| cleaned.to_owned())
 }
@@ -362,6 +363,8 @@ impl ChatFeed {
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         let row_id = self.row_ids[index];
+        let in_process_fold = self.projection.process_rows.contains(&index)
+            || self.projection.folds.contains_key(&index);
         let safe_text = if is_error {
             crate::pending_card::sanitize_public_error_summary(text, &|k| {
                 self.t(k)
@@ -371,9 +374,10 @@ impl ChatFeed {
                 flowy_agent::sanitize_user_facing_text(text).trim(),
             )
         };
-        if is_error {
+        if is_error && !in_process_fold {
             return div()
                 .id((id_prefix, row_id))
+                .debug_selector(|| "chat-tool-error-alert".to_owned())
                 .role(gpui::Role::Alert)
                 .w_full()
                 .rounded_lg()

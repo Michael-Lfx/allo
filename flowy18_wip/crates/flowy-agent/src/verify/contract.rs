@@ -42,6 +42,91 @@ impl BriefContract {
         contract
     }
 
+    /// Build a contract from `brief` and merge explicit deliverable bindings
+    /// (for example filename/format constraints passed via `dispatch_work`).
+    #[must_use]
+    pub fn from_brief_with_required(
+        brief: &str,
+        extra_required: &[RequiredDeliverable],
+    ) -> Self {
+        let mut contract = Self::from_brief(brief);
+        contract.merge_required(extra_required);
+        contract
+    }
+
+    pub(crate) fn merge_required(
+        &mut self,
+        extra_required: &[RequiredDeliverable],
+    ) {
+        if extra_required.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for item in extra_required {
+            if item.filename.as_deref().is_some_and(|name| {
+                flowy_agent_core::is_scratch_deliverable_name(name, "")
+            }) {
+                continue;
+            }
+            let duplicate = self.required_items.iter().any(|existing| {
+                existing.extension.eq_ignore_ascii_case(&item.extension)
+                    && match (&existing.filename, &item.filename) {
+                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                        (None | Some(_), None) => true,
+                        _ => false,
+                    }
+            });
+            if duplicate {
+                continue;
+            }
+            changed = true;
+            if let Some(name) = &item.filename {
+                if let Some(ext_slot) =
+                    self.required_items.iter_mut().find(|e| {
+                        e.filename.is_none()
+                            && e.extension.eq_ignore_ascii_case(&item.extension)
+                    })
+                {
+                    ext_slot.filename = Some(name.clone());
+                } else {
+                    self.required_items.push(item.clone());
+                }
+                if !self
+                    .expected_filenames
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(name))
+                {
+                    self.expected_filenames.push(name.clone());
+                }
+            } else {
+                self.required_items.push(item.clone());
+            }
+        }
+        if !changed {
+            return;
+        }
+        if self.objects.is_empty() {
+            self.objects = build_initial_objects(self);
+        } else {
+            for candidate in build_initial_objects(self) {
+                let exists = self.objects.iter().any(|obj| {
+                    obj.object_id == candidate.object_id
+                        || (obj
+                            .extension
+                            .eq_ignore_ascii_case(&candidate.extension)
+                            && match (&obj.filename, &candidate.filename) {
+                                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                                (None, None) => true,
+                                _ => false,
+                            })
+                });
+                if !exists {
+                    self.objects.push(candidate);
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn from_work_contract(contract: &WorkContract) -> Self {
         let expected_filenames: Vec<String> = contract
@@ -739,11 +824,113 @@ fn strip_chinese_filename_prefix(stem: &str) -> &str {
     cur.trim_start_matches(['的', '为', '叫', '是'])
 }
 
-pub(super) fn extract_explicit_filenames(brief: &str) -> Vec<String> {
+pub fn parse_deliverable_specs(specs: &[String]) -> Vec<RequiredDeliverable> {
+    let mut out: Vec<RequiredDeliverable> = Vec::new();
+    for raw in specs {
+        let trimmed =
+            raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        if trimmed.is_empty()
+            || flowy_agent_core::is_scratch_deliverable_name(trimmed, "")
+        {
+            continue;
+        }
+        let item = if let Some(bare_ext) = trimmed.strip_prefix('.') {
+            let ext = bare_ext.trim().to_ascii_lowercase();
+            if ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                continue;
+            }
+            RequiredDeliverable {
+                filename: None,
+                extension: ext,
+            }
+        } else if let Some(ext) = Path::new(trimmed)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .filter(|e| !e.is_empty())
+        {
+            let name = Path::new(trimmed)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(trimmed)
+                .to_owned();
+            RequiredDeliverable {
+                filename: Some(name),
+                extension: ext,
+            }
+        } else {
+            let lower = trimmed.to_ascii_lowercase();
+            let normalized = match lower.as_str() {
+                "markdown" => "md",
+                other if other.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                    other
+                }
+                _ => continue,
+            };
+            RequiredDeliverable {
+                filename: None,
+                extension: normalized.to_owned(),
+            }
+        };
+        let dup = out.iter().any(|existing| {
+            existing.extension.eq_ignore_ascii_case(&item.extension)
+                && match (&existing.filename, &item.filename) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        if !dup {
+            out.push(item);
+        }
+    }
+    out
+}
+
+pub fn extract_explicit_filenames(brief: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let lower = brief.to_ascii_lowercase();
+    let is_read_only_text_lookup = [
+        "全文",
+        "原文",
+        "贴出来",
+        "贴出",
+        "粘贴",
+        "查看",
+        "读取",
+        "paste",
+        "print",
+        "full text",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+        && ![
+            "生成",
+            "输出",
+            "保存为",
+            "导出为",
+            "write",
+            "save",
+            "create",
+        ]
+        .iter()
+        .any(|v| lower.contains(v));
     let mut hits: Vec<(usize, usize)> = Vec::new();
-    for ext in [".pptx", ".docx", ".xlsx", ".pdf", ".csv"] {
+    for ext in [
+        ".pptx",
+        ".docx",
+        ".xlsx",
+        ".pdf",
+        ".csv",
+        ".md",
+        ".markdown",
+        ".txt",
+    ] {
+        let is_plain_text_ext = matches!(ext, ".md" | ".markdown" | ".txt");
+        if is_plain_text_ext && is_read_only_text_lookup {
+            continue;
+        }
         for (ext_pos, _) in lower.match_indices(ext) {
             let ext_end = ext_pos + ext.len();
             let after_ok = brief[ext_end..]
@@ -776,6 +963,9 @@ pub(super) fn extract_explicit_filenames(brief: &str) -> Vec<String> {
             continue;
         }
         let candidate = format!("{clean_stem}{}", &brief[ext_pos..ext_end]);
+        if flowy_agent_core::is_scratch_deliverable_name(&candidate, "") {
+            continue;
+        }
         // Look back up to 40 chars before this filename (stopping at sentence
         // boundaries) to ignore input source files like "根据 source.csv 做 q3.pptx".
         let prefix_full = &brief[..token_pos];
@@ -870,6 +1060,21 @@ pub(super) fn extract_required_items(
         items.push(RequiredDeliverable {
             filename: None,
             extension: "docx".to_owned(),
+        });
+    }
+    if !has_ext("md", &items)
+        && !has_ext("markdown", &items)
+        && has_production_intent
+        && (lower.contains("markdown") || lower.contains(".md"))
+        && (brief.contains("文件")
+            || brief.contains("文档")
+            || brief.contains("保存")
+            || brief.contains("导出")
+            || lower.contains("file"))
+    {
+        items.push(RequiredDeliverable {
+            filename: None,
+            extension: "md".to_owned(),
         });
     }
     items

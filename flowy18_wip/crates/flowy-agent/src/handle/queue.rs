@@ -778,6 +778,7 @@ impl Harness {
             submission_id: submission_id.clone(),
             attempts: claimed.attempts,
             expected_task_version: claimed.expected_task_version,
+            expected_deliverables: claimed.expected_deliverables.clone(),
             dependency_context: claimed_dependency_context,
             attribution: claim_attribution,
             heartbeat_cancel: heartbeat_cancel.clone(),
@@ -996,17 +997,23 @@ impl Harness {
             && effective_error
                 .as_deref()
                 .is_some_and(|err| err.starts_with("DEPENDENCY_SUPERSEDED"));
+        let deterministic_failure = !completed
+            && effective_error.as_deref().is_some_and(|err| {
+                flowy_agent_core::classify_failure(err)
+                    == flowy_agent_core::FailureClass::Deterministic
+            });
         let retained_effects;
-        let evaluated_effects = if dependency_superseded {
-            retained_effects = pending_effects
-                .iter()
-                .filter(|effect| !effect.isolated_staging)
-                .cloned()
-                .collect::<Vec<_>>();
-            retained_effects.as_slice()
-        } else {
-            pending_effects
-        };
+        let evaluated_effects =
+            if dependency_superseded || deterministic_failure {
+                retained_effects = pending_effects
+                    .iter()
+                    .filter(|effect| !effect.isolated_staging)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                retained_effects.as_slice()
+            } else {
+                pending_effects
+            };
         let decision = if completed {
             flowy_agent_core::RetrySafetyDecision::SafeRetry
         } else {
@@ -1889,6 +1896,7 @@ mod tests {
                 submission_id: "submission-live".into(),
                 attempts: 1,
                 expected_task_version: None,
+                expected_deliverables: Vec::new(),
                 dependency_context: None,
                 attribution: SubmissionAttribution::default(),
                 heartbeat_cancel: CancelToken::new(),

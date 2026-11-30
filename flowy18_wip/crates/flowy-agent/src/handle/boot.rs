@@ -683,6 +683,7 @@ impl AgentHandle {
                                         expected_task_version: Some(
                                             pending_corr.target_version,
                                         ),
+                                        expected_deliverables: crate::verify::BriefContract::from_brief(&pending_corr.brief).required_items,
                                         dependency: None,
                                     },
                                     now_ms(),

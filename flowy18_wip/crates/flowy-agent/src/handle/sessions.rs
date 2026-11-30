@@ -242,12 +242,26 @@ impl AgentHandle {
                                 .or(receipt.session_hint.as_deref())
                                 .is_some_and(|sid| family_ids.contains(sid))
                     });
+            let any_inbox_active = archived
+                && lock(&self.inner.state.router_inboxes)
+                    .get(session_id)
+                    .is_some_and(|inbox| {
+                        inbox.announcement_in_flight
+                            || (self
+                                .inner
+                                .state
+                                .autonomous_drain
+                                .load(std::sync::atomic::Ordering::Acquire)
+                                && (inbox.flush_scheduled
+                                    || !inbox.events.is_empty()))
+                    });
             if archived
                 && (has_pending_followups
                     || any_live_busy
                     || any_engine_active
                     || any_claimed
-                    || any_queued_receipt)
+                    || any_queued_receipt
+                    || any_inbox_active)
             {
                 return Err("notice.agent_busy");
             }

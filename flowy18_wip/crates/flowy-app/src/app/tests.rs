@@ -1294,11 +1294,11 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
                 .expect("r-err attention item");
             (
                 app.tf(
-                    "a11y.attention_target_titled",
+                    "a11y.sidebar_attention_target_titled",
                     &[("title", c2.as_str())],
                 ),
                 app.tf(
-                    "a11y.attention_target_titled",
+                    "a11y.sidebar_attention_target_titled",
                     &[("title", er.as_str())],
                 ),
                 key,
@@ -1391,6 +1391,375 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
             "unrelated pending card subrow must remain visible in sidebar"
         );
     });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
+    cx: &mut TestAppContext,
+) {
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    let root = test_root();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+    let long_cmd = (0..18)
+        .map(|i| format!("echo verify step-{i}-report-bundle"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-same",
+            "sessions": [
+                {
+                    "id": "r-same",
+                    "title": "同名卡片四入口消歧会话",
+                    "titled": true,
+                    "updated_at": 400,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [
+                        {
+                            "id": "u-s1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "修改第一份报告"}],
+                            "source": {"kind": "user"}
+                        },
+                        {
+                            "id": "u-s2",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "修改第二份报告"}],
+                            "source": {"kind": "user"}
+                        }
+                    ]
+                },
+                {
+                    "id": "w-s1",
+                    "title": "同名分支",
+                    "titled": true,
+                    "updated_at": 310,
+                    "role": "worker",
+                    "root_session_id": "r-same",
+                    "status": {"kind": "waiting_for_user"},
+                    "card_origins": {"card-same-1": "u-s1"},
+                    "pending_cards": [{
+                        "kind": "tool_approval",
+                        "card_id": "card-same-1",
+                        "created_at_ms": 100,
+                        "call_id": "call-same-1",
+                        "tool_name": "powershell",
+                        "target_summary": "请确认目标 report.md",
+                        "args_hash": "hash-same-1",
+                        "risk_reason": "准备更新第一份 report.md",
+                        "command_preview": long_cmd
+                    }],
+                    "messages": [{
+                        "id": "sub-s1",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "修改第一份报告"}],
+                        "source": {"kind": "user"}
+                    }],
+                    "submission_attributions": {
+                        "sub-s1": {"origin_message_id": "u-s1"}
+                    }
+                },
+                {
+                    "id": "w-s2",
+                    "title": "同名分支",
+                    "titled": true,
+                    "updated_at": 320,
+                    "role": "worker",
+                    "root_session_id": "r-same",
+                    "status": {"kind": "waiting_for_user"},
+                    "card_origins": {"card-same-2": "u-s2"},
+                    "pending_cards": [{
+                        "kind": "disambiguation",
+                        "card_id": "card-same-2",
+                        "created_at_ms": 200,
+                        "prompt": "请确认目标 report.md",
+                        "impact_boundary": "仅修改 archive/report.md，不影响 docs/report.md",
+                        "allow_multi": false,
+                        "options": [
+                            {
+                                "object_id": "opt-b1",
+                                "label": "archive/report.md",
+                                "kind": "file",
+                                "extension": "md",
+                                "anchor_summary": "archive/report.md"
+                            }
+                        ]
+                    }],
+                    "messages": [{
+                        "id": "sub-s2",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "修改第二份报告"}],
+                        "source": {"kind": "user"}
+                    }],
+                    "submission_attributions": {
+                        "sub-s2": {"origin_message_id": "u-s2"}
+                    }
+                },
+                {
+                    "id": "r-other",
+                    "title": "对照其他会话",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app =
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.screen = Screen::Main;
+        app.section = Section::Studio;
+        app.dock_visible = true;
+        app.ota.checked = true;
+        app
+    });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        draw(cx);
+        let ready = cx.read_entity(&app, |app, cx| {
+            let panel = app.studio.read(cx);
+            !panel.agent.is_initializing()
+                && panel.session_attention_map().contains_key("r-same")
+        });
+        if ready || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.update(cx, |app, cx| {
+        assert!(app.dock_visible, "sidebar must stay OPEN during test");
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session("r-same", cx);
+            cx.notify();
+        });
+    });
+    draw(cx);
+
+    let (
+        card1_nav,
+        card1_title,
+        card2_title,
+        origin_2,
+        sidebar_2,
+        queue_2,
+        board_2,
+    ) = cx.read_entity(&app, |app, cx| {
+        let panel = app.studio.read(cx);
+        let items = panel
+            .session_attention_map()
+            .get("r-same")
+            .cloned()
+            .expect("r-same attention items");
+        assert_eq!(items.len(), 2);
+        let c1 = items
+            .iter()
+            .find(|i| i.card_id.as_deref() == Some("card-same-1"))
+            .expect("card-same-1");
+        let c2 = items
+            .iter()
+            .find(|i| i.card_id.as_deref() == Some("card-same-2"))
+            .expect("card-same-2");
+        let state = app.t("board.state_needs_approval");
+        let s2_summary = format!("{state} · {}", c2.title);
+        (
+            flowy_studio::AttentionNavTarget::from_item(c1),
+            c1.title.clone(),
+            c2.title.clone(),
+            app.tf(
+                "a11y.origin_attention_target_titled",
+                &[("title", s2_summary.as_str())],
+            ),
+            app.tf(
+                "a11y.sidebar_attention_target_titled",
+                &[("title", s2_summary.as_str())],
+            ),
+            app.tf(
+                "a11y.queue_attention_target_titled",
+                &[("title", c2.title.as_str())],
+            ),
+            app.tf(
+                "a11y.board_attention_target_titled",
+                &[("title", c2.title.as_str())],
+            ),
+        )
+    });
+    assert_ne!(
+        card1_title, card2_title,
+        "colliding cross-worker card titles must disambiguate cleanly"
+    );
+    let unique_labels: std::collections::BTreeSet<&str> = [
+        origin_2.as_str(),
+        sidebar_2.as_str(),
+        queue_2.as_str(),
+        board_2.as_str(),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        unique_labels.len(),
+        4,
+        "all 4 entrypoints must carry distinct accessible labels"
+    );
+
+    fn reset_scroll_to_card1(
+        app: &Entity<FlowyApp>,
+        nav: &flowy_studio::AttentionNavTarget,
+        cx: &mut VisualTestContext,
+    ) {
+        let nav = nav.clone();
+        app.update(cx, |app, cx| {
+            app.studio.update(cx, |panel, cx| {
+                panel.open_attention_target(nav, cx);
+                cx.notify();
+            });
+        });
+        draw(cx);
+    }
+    fn assert_card2_hit(
+        app: &Entity<FlowyApp>,
+        cx: &mut VisualTestContext,
+        ctx: &str,
+    ) {
+        cx.update(|window, cx| {
+            let app_ref = app.read(cx);
+            assert!(
+                app_ref.dock_visible,
+                "{ctx}: sidebar must remain OPEN throughout navigation"
+            );
+            let studio = app_ref.studio.read(cx);
+            assert_eq!(studio.surface, flowy_studio::StudioSurface::Chat);
+            assert_eq!(studio.pending_card_focus_id(), Some("card-same-2"));
+            assert!(
+                studio.is_pending_card_focused("card-same-2", window),
+                "{ctx}: focus must land on card-same-2"
+            );
+            assert!(
+                !studio.is_pending_card_focused("card-same-1", window),
+                "{ctx}: focus must NOT stick on card-same-1"
+            );
+        });
+        let stack = cx
+            .debug_bounds("pending-cards-stack")
+            .expect("pending-cards-stack bounds");
+        let card2 = cx
+            .debug_bounds("chat-pending-disambig-card")
+            .expect("card-same-2 bounds");
+        assert!(
+            card2.top() >= stack.top()
+                && card2.bottom() <= stack.bottom() + gpui::px(2.),
+            "{ctx}: card-same-2 must scroll into stack viewport ({card2:?} vs {stack:?})"
+        );
+    }
+
+    // Assert origin pill and sidebar subrow BOTH coexist visibly on the same screen!
+    cx.update(|window, _| {
+        let origin_hits = window
+            .find_all_by_label(&origin_2)
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .count();
+        let sidebar_hits = window
+            .find_all_by_label(&sidebar_2)
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .count();
+        assert_eq!(
+            origin_hits,
+            1,
+            "same-screen origin pill must be uniquely addressable: {origin_2}"
+        );
+        assert_eq!(
+            sidebar_hits,
+            1,
+            "same-screen sidebar subrow must be uniquely addressable: {sidebar_2}"
+        );
+    });
+
+    // Entry 1: Original question pill (sidebar OPEN)
+    reset_scroll_to_card1(&app, &card1_nav, cx);
+    let b1 = cx.update(|w, _| {
+        w.find_all_by_label(&origin_2)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("origin-2")
+            .bounds()
+    });
+    cx.simulate_click(b1.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert_card2_hit(&app, cx, "entry1-origin-pill");
+
+    // Entry 2: Sidebar subrow (sidebar OPEN)
+    reset_scroll_to_card1(&app, &card1_nav, cx);
+    let b2 = cx.update(|w, _| {
+        w.find_all_by_label(&sidebar_2)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("sidebar-2")
+            .bounds()
+    });
+    cx.simulate_click(b2.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert_card2_hit(&app, cx, "entry2-sidebar-subrow");
+
+    // Entry 3: Background Queue Popover (sidebar OPEN)
+    reset_scroll_to_card1(&app, &card1_nav, cx);
+    app.update(cx, |app, cx| {
+        app.studio
+            .update(cx, flowy_studio::StudioPanel::toggle_bg_tasks);
+    });
+    draw(cx);
+    let b3 = cx.update(|w, _| {
+        w.find_all_by_label(&queue_2)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("queue-2")
+            .bounds()
+    });
+    cx.simulate_click(b3.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert_card2_hit(&app, cx, "entry3-queue-popover");
+
+    // Entry 4: Progress Board chip (sidebar OPEN)
+    reset_scroll_to_card1(&app, &card1_nav, cx);
+    app.update(cx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            panel.set_surface(flowy_studio::StudioSurface::Board, cx);
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let b4 = cx.update(|w, _| {
+        w.find_all_by_label(&board_2)
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("board-2")
+            .bounds()
+    });
+    cx.simulate_click(b4.center(), gpui::Modifiers::none());
+    draw(cx);
+    assert_card2_hit(&app, cx, "entry4-board-chip");
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);

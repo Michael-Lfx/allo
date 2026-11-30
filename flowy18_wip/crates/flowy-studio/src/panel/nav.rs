@@ -19,6 +19,9 @@ impl StudioPanel {
                 self.refresh_active_workspace_availability();
             }
             self.refresh_popover_works();
+            if matches!(surface, StudioSurface::Board) {
+                self.refresh_board_snapshot();
+            }
             cx.notify();
         }
     }

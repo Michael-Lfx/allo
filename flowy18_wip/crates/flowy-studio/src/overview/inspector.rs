@@ -810,7 +810,10 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(summary.to_owned()),
+                    .child(crate::feed::sanitize_user_facing_summary(
+                        summary,
+                        &|k| self.t(k),
+                    )),
             );
 
         for issue in issues.iter().take(6) {
@@ -1451,7 +1454,15 @@ impl StudioPanel {
     }
 
     fn inspector_answer_summary_card(&self, summary: &str) -> AnyElement {
+        use gpui_kit::base::TestSupportExt as _;
+
+        let safe_summary =
+            crate::feed::sanitize_user_facing_summary(summary, &|k| self.t(k));
         div()
+            .id("board-answer-summary")
+            .debug_selector(|| "board-answer-summary".to_owned())
+            .role(gpui::Role::Status)
+            .aria_label(safe_summary.clone())
             .w_full()
             .p(self.theme.space(12.))
             .rounded_xl()
@@ -1473,8 +1484,9 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.ink())
                     .whitespace_normal()
-                    .child(summary.to_owned()),
+                    .child(safe_summary),
             )
+            .test_support()
             .into_any_element()
     }
 

@@ -101,7 +101,11 @@ impl FlowyApp {
                 .iter()
                 .find(|session| !session.archived)
                 .and_then(|session| studio.agent.session_preview(&session.id))
-                .map(|text| flowy_studio::ports::redact_trace_text(&text));
+                .map(|text| {
+                    flowy_studio::sanitize_user_facing_summary(&text, &|k| {
+                        self.t(k)
+                    })
+                });
             let session_attentions = studio.session_attention_map().clone();
             let mut busy_ids = studio.agent.busy_session_ids();
             let mut busy_roots: Vec<String> = busy_ids
@@ -708,7 +712,7 @@ impl FlowyApp {
             let nav_target = flowy_studio::AttentionNavTarget::from_item(item);
             let dot = attention_dot(self.theme, item.severity);
             let a11y = self.tf(
-                "a11y.attention_target_titled",
+                "a11y.sidebar_attention_target_titled",
                 &[("title", label.as_str())],
             );
             col = col.child(

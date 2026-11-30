@@ -68,8 +68,8 @@ pub use model_directory::{
     resolve_tier,
 };
 pub use projection::{
-    ChatHistory, ChatLine, FileChangeKind, FileEntry, TurnStatus,
-    VerificationIssue,
+    ChatHistory, ChatLine, ChatLineRole, FileChangeKind, FileEntry,
+    QuestionTurnPhase, QuestionTurnStatus, TurnStatus, VerificationIssue,
 };
 pub use title::{
     TITLE_MAX_CHARS, clamp_title, fallback_title, strip_markdown_inline,

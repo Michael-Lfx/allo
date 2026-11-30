@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_turn_limit_reached": "Gestopt nadat de limiet voor toolstappen is bereikt voordat een definitief antwoord werd voltooid.",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "Werkruimte openen: {path}",
   "a11y.scroll_workspace_picker": "Scrollgebied voor werkruimtekiezer",
   "composer.pin_workspace": "Werkruimte vastzetten",
-  "composer.unpin_workspace": "Werkruimte losmaken"
+  "composer.unpin_workspace": "Werkruimte losmaken",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "Er is geen bruikbaar rapport of definitief antwoord geproduceerd, en er is geen opleverbestand beschikbaar.",
+  "chat.no_full_text_available": "Er is deze keer geen bruikbaar rapport gegenereerd, dus er is momenteel geen volledige tekst om te plakken.",
+  "chat.full_text_truncated_open_file": "De oorspronkelijke inhoud is te lang of geen platte tekst; open het bestand rechtstreeks: {name}",
+  "chat.choose_file_preview_prompt": "Er zijn meerdere momentopnamen van resultaatbestanden beschikbaar; kies er een om te openen:"
 }

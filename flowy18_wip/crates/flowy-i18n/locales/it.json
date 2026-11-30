@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_turn_limit_reached": "Interrotto dopo aver raggiunto il limite di passaggi degli strumenti prima della risposta finale.",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "Apri area di lavoro: {path}",
   "a11y.scroll_workspace_picker": "Area di scorrimento selezione area di lavoro",
   "composer.pin_workspace": "Fissa area di lavoro",
-  "composer.unpin_workspace": "Rimuovi area di lavoro dai fissati"
+  "composer.unpin_workspace": "Rimuovi area di lavoro dai fissati",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "Non è stato prodotto alcun riepilogo utilizzabile né una risposta finale, e non è disponibile alcun file consegnabile.",
+  "chat.no_full_text_available": "Questa volta non è stato generato alcun riepilogo utilizzabile, quindi non c'è testo completo da incollare.",
+  "chat.full_text_truncated_open_file": "Il contenuto originale è troppo lungo o non è testo semplice; apri direttamente il file: {name}",
+  "chat.choose_file_preview_prompt": "Sono disponibili più snapshot di file risultato; scegline uno da aprire:"
 }

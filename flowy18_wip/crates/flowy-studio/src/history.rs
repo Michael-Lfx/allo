@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use flowy_agent::ChatLine;
+use flowy_agent::{ChatLine, ChatLineRole};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fold {
@@ -41,6 +41,7 @@ impl Projection {
     ) -> Self {
         Self::build_with_mode(
             lines,
+            &[],
             streaming,
             latest_completed,
             0,
@@ -49,11 +50,7 @@ impl Projection {
         )
     }
 
-    /// Super Agent live-collapsed projection: aggregates `Reasoning`, `Tool`,
-    /// `ToolCall`, and non-error `ToolResult` rows into ONE collapsible turn
-    /// summary starting from frame 1 (even while the turn is live), while
-    /// keeping `User`, `Assistant`, `Artifact`, `Verification`, and error rows
-    /// continuously visible.
+    #[cfg(test)]
     pub fn build_live(
         lines: &[ChatLine],
         streaming: Option<usize>,
@@ -63,6 +60,29 @@ impl Projection {
     ) -> Self {
         Self::build_with_mode(
             lines,
+            &[],
+            streaming,
+            latest_completed,
+            pending_user_rows,
+            expanded,
+            true,
+        )
+    }
+
+    /// Role-aware live-collapsed projection driven by host [`ChatLineRole`]
+    /// tags, falling back to [`ChatLineRole::Legacy`] row heuristics only
+    /// where `roles` is omitted (old fixtures or pre-role persisted history).
+    pub fn build_live_with_roles(
+        lines: &[ChatLine],
+        roles: &[ChatLineRole],
+        streaming: Option<usize>,
+        latest_completed: bool,
+        pending_user_rows: usize,
+        expanded: Option<&HashSet<usize>>,
+    ) -> Self {
+        Self::build_with_mode(
+            lines,
+            roles,
             streaming,
             latest_completed,
             pending_user_rows,
@@ -73,6 +93,7 @@ impl Projection {
 
     fn build_with_mode(
         lines: &[ChatLine],
+        roles: &[ChatLineRole],
         streaming: Option<usize>,
         latest_completed: bool,
         pending_user_rows: usize,
@@ -92,6 +113,20 @@ impl Projection {
         for source in 0..starts[0] {
             result.push(source, streaming);
         }
+        let role_at = |ix: usize| -> ChatLineRole {
+            roles.get(ix).copied().unwrap_or(ChatLineRole::Legacy)
+        };
+        let is_process_at = |source: usize| -> bool {
+            match role_at(source) {
+                ChatLineRole::Process => true,
+                ChatLineRole::User
+                | ChatLineRole::PublicReply
+                | ChatLineRole::HostFact => false,
+                ChatLineRole::Legacy => {
+                    is_process_row(&lines[source], live_collapse)
+                }
+            }
+        };
         for turn in starts.windows(2) {
             let (start, end) = (turn[0], turn[1]);
             let is_active_turn = end == active_turn_end && !latest_completed;
@@ -115,15 +150,20 @@ impl Projection {
             };
             let opening_ack = first_tool.and_then(|tool_row| {
                 (start + 1..tool_row).find(|&row| {
-                    matches!(
-                        &lines[row],
-                        ChatLine::Assistant { text } if !text.trim().is_empty()
-                    )
+                    role_at(row) == ChatLineRole::Legacy
+                        && matches!(
+                            &lines[row],
+                            ChatLine::Assistant { text } if !text.trim().is_empty()
+                        )
                 })
             });
-            let last_process = (start + 1..end)
-                .rfind(|&row| is_process_row(&lines[row], live_collapse));
-            let final_reply = if !live_collapse || turn_settled {
+            let last_process =
+                (start + 1..end).rfind(|&row| is_process_at(row));
+            let explicit_public = (start + 1..end)
+                .rfind(|&row| role_at(row) == ChatLineRole::PublicReply);
+            let final_reply = if explicit_public.is_some() {
+                explicit_public
+            } else if !live_collapse || turn_settled {
                 last_process.and_then(|lp| {
                     (lp + 1..end).rfind(|&row| {
                         matches!(lines[row], ChatLine::Assistant { .. })
@@ -136,8 +176,7 @@ impl Projection {
                 if opening_ack.is_some() {
                     first_tool
                 } else {
-                    (start + 1..end)
-                        .find(|&row| is_process_row(&lines[row], live_collapse))
+                    (start + 1..end).find(|&row| is_process_at(row))
                 }
             } else {
                 None
@@ -152,6 +191,7 @@ impl Projection {
                 expanded.is_some_and(|state| state.contains(&marker));
             let meta = summarize_turn_process(
                 lines,
+                roles,
                 start + 1..end,
                 is_active_turn,
                 live_collapse,
@@ -159,12 +199,20 @@ impl Projection {
                 final_reply,
             );
             let is_folded = |source: usize| -> bool {
-                let line = &lines[source];
-                is_process_row(line, live_collapse)
-                    || (live_collapse
-                        && matches!(line, ChatLine::Assistant { .. })
-                        && Some(source) != opening_ack
-                        && Some(source) != final_reply)
+                match role_at(source) {
+                    ChatLineRole::Process => true,
+                    ChatLineRole::User
+                    | ChatLineRole::PublicReply
+                    | ChatLineRole::HostFact => false,
+                    ChatLineRole::Legacy => {
+                        let line = &lines[source];
+                        is_process_row(line, live_collapse)
+                            || (live_collapse
+                                && matches!(line, ChatLine::Assistant { .. })
+                                && Some(source) != opening_ack
+                                && Some(source) != final_reply)
+                    }
+                }
             };
 
             result.push(start, streaming);
@@ -190,6 +238,11 @@ impl Projection {
                 },
             );
             result.fold_meta.insert(button_row, meta);
+            if matches!(lines[marker], ChatLine::Assistant { .. })
+                && is_folded(marker)
+            {
+                result.process_rows.insert(button_row);
+            }
             result.push(marker, streaming);
 
             for source in deferred_folded {
@@ -251,6 +304,7 @@ const fn is_process_row(line: &ChatLine, include_live: bool) -> bool {
 
 fn summarize_turn_process(
     lines: &[ChatLine],
+    roles: &[ChatLineRole],
     range: std::ops::Range<usize>,
     turn_still_running: bool,
     include_live: bool,
@@ -267,7 +321,9 @@ fn summarize_turn_process(
 
     for source in range {
         let line = &lines[source];
-        if include_live
+        let role = roles.get(source).copied().unwrap_or(ChatLineRole::Legacy);
+        if (role == ChatLineRole::Process
+            || (role == ChatLineRole::Legacy && include_live))
             && matches!(line, ChatLine::Assistant { .. })
             && Some(source) != opening_ack
             && Some(source) != final_reply
@@ -275,7 +331,8 @@ fn summarize_turn_process(
             primary_steps += 1;
             continue;
         }
-        if !is_process_row(line, include_live) {
+        if role != ChatLineRole::Process && !is_process_row(line, include_live)
+        {
             continue;
         }
         match line {
@@ -835,5 +892,76 @@ mod tests {
         assert_eq!(f4.ack_rows, HashSet::from([1]));
         assert!(!f4.process_rows.contains(&7));
         assert!(!f4.fold_meta[&2].live);
+    }
+
+    #[test]
+    fn s2_t1_role_aware_projection_folds_unconfirmed_process_and_keeps_legacy_fallback()
+     {
+        use flowy_agent::ChatLineRole;
+
+        let f0 = [
+            ChatLine::User {
+                text: "帮我查一下深圳天气".into(),
+            },
+            ChatLine::Assistant {
+                text: "深圳今天多云转晴，22 到 27 度，适合出门。".into(),
+            },
+        ];
+        let r0 = [ChatLineRole::User, ChatLineRole::Process];
+        let collapsed = Projection::build_live_with_roles(
+            &f0,
+            &r0,
+            Some(1),
+            false,
+            0,
+            None,
+        );
+        assert_eq!(collapsed.source_rows, [0, 1]);
+        assert!(collapsed.folds.contains_key(&1));
+        assert!(collapsed.process_rows.contains(&1));
+        assert!(collapsed.ack_rows.is_empty());
+
+        let expanded = Projection::build_live_with_roles(
+            &f0,
+            &r0,
+            Some(1),
+            false,
+            0,
+            Some(&HashSet::from([1])),
+        );
+        assert!(expanded.folds[&1].expanded);
+        assert!(expanded.process_rows.contains(&1));
+
+        let f_settled = [
+            f0[0].clone(),
+            f0[1].clone(),
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "weather".into(),
+                call_id: "c1".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "ok".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "已核实：深圳晴。".into(),
+            },
+        ];
+        let r_settled = [
+            ChatLineRole::User,
+            ChatLineRole::Process,
+            ChatLineRole::Process,
+            ChatLineRole::Process,
+            ChatLineRole::PublicReply,
+        ];
+        let settled = Projection::build_live_with_roles(
+            &f_settled, &r_settled, None, true, 0, None,
+        );
+        assert_eq!(settled.source_rows, [0, 1, 4]);
+        assert!(settled.ack_rows.is_empty());
+        assert!(settled.process_rows.contains(&1));
+        assert!(!settled.process_rows.contains(&2));
     }
 }

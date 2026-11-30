@@ -39,7 +39,7 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
         },
     ]);
     feed.update(cx, |feed, cx| {
-        feed.sync_history(Some("source".into()), ChatHistory { pending_user_rows: 0, rows, status: TurnStatus::Completed, streaming: None }, cx);
+        feed.sync_history(Some("source".into()), ChatHistory { pending_user_rows: 0, rows, status: TurnStatus::Completed, streaming: None, ..ChatHistory::default() }, cx);
         assert!(feed.focus_artifact("report-id", cx));
         let projected = feed.list.logical_scroll_top().item_ix;
         assert!(matches!(&feed.lines[projected], ChatLine::Artifact { artifact_id } if artifact_id == "report-id"));
@@ -110,6 +110,7 @@ fn folding_a_read_detail_returns_to_its_turn_control(cx: &mut TestAppContext) {
                 rows,
                 streaming: None,
                 status: TurnStatus::Completed,
+                ..ChatHistory::default()
             },
             cx,
         );
@@ -399,6 +400,7 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
                 rows: initial_rows,
                 streaming: Some(tail_ix),
                 status: TurnStatus::Running,
+                ..ChatHistory::default()
             },
             cx,
         );
@@ -440,6 +442,7 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
                     rows: finished_rows,
                     streaming: None,
                     status: TurnStatus::Idle,
+                    ..ChatHistory::default()
                 },
                 cx,
             );
@@ -684,6 +687,7 @@ fn trailing_stopped_row_suppressed_only_when_handoff_manifest_present(
         ],
         status: TurnStatus::Stopped,
         streaming: None,
+        ..ChatHistory::default()
     };
     let (feed, cx) = cx.add_window_view(|_, cx| {
         let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
@@ -944,6 +948,7 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
                     rows: mid_turn_rows.clone(),
                     streaming: None,
                     status: TurnStatus::Running,
+                    ..ChatHistory::default()
                 },
                 cx,
             );
@@ -981,6 +986,7 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
                     rows: completed_rows.clone(),
                     streaming: None,
                     status: TurnStatus::Completed,
+                    ..ChatHistory::default()
                 },
                 cx,
             );
@@ -1068,6 +1074,7 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
                 ],
                 streaming: None,
                 status: TurnStatus::Completed,
+                ..ChatHistory::default()
             },
             cx,
         );
@@ -1182,6 +1189,7 @@ fn dot_bubbles_bound_wide_content_inside_narrow_viewport(
                 ],
                 streaming: None,
                 status: TurnStatus::Completed,
+                ..ChatHistory::default()
             },
             cx,
         );
@@ -1460,6 +1468,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
         ],
         streaming: None,
         status: TurnStatus::Completed,
+        ..ChatHistory::default()
     };
     let s2_history = ChatHistory {
         pending_user_rows: 0,
@@ -1481,6 +1490,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
         ],
         streaming: None,
         status: TurnStatus::Completed,
+        ..ChatHistory::default()
     };
 
     let (feed, cx) = cx.add_window_view(|_, cx| {
@@ -1617,6 +1627,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
                 rows: rows.clone(),
                 streaming: Some(3),
                 status: TurnStatus::Running,
+                ..ChatHistory::default()
             },
             cx,
         );
@@ -1636,6 +1647,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
                 rows: rows.clone(),
                 streaming: Some(3),
                 status: TurnStatus::Running,
+                ..ChatHistory::default()
             },
             cx,
         );
@@ -1666,6 +1678,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
                 rows: rows.clone(),
                 streaming: None,
                 status: TurnStatus::Completed,
+                ..ChatHistory::default()
             },
             cx,
         );
@@ -1780,6 +1793,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
                     rows: frame1.clone(),
                     streaming: None,
                     status: TurnStatus::Running,
+                    ..ChatHistory::default()
                 },
                 cx,
             );
@@ -1811,6 +1825,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
                     rows: frame2.clone(),
                     streaming: Some(4),
                     status: TurnStatus::Running,
+                    ..ChatHistory::default()
                 },
                 cx,
             );
@@ -1838,6 +1853,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
                     rows: frame3,
                     streaming: None,
                     status: TurnStatus::Completed,
+                    ..ChatHistory::default()
                 },
                 cx,
             );
@@ -2182,4 +2198,2289 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
     let _ = srv.join();
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
+}
+
+struct S2MockCleanup {
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    gates: Vec<std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
+    srv: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for S2MockCleanup {
+    fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for g in &self.gates {
+            let (lk, cv) = &**g;
+            let mut ok =
+                lk.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *ok = true;
+            drop(ok);
+            cv.notify_all();
+        }
+        if let Some(h) = self.srv.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn parse_mock_chat_req(
+    req: &serde_json::Value,
+) -> (Vec<String>, bool, String, bool) {
+    let tools: Vec<String> = req["tools"].as_array().map_or_default(|a| {
+        a.iter()
+            .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+            .collect()
+    });
+    let is_router = tools.iter().any(|t| t == "query_work_status");
+    let msgs = req["messages"].as_array().cloned().unwrap_or_default();
+    let last_user = msgs
+        .iter()
+        .rev()
+        .find_map(|m| {
+            (m["role"].as_str() == Some("user"))
+                .then(|| m["content"].as_str())
+                .flatten()
+        })
+        .unwrap_or("")
+        .to_owned();
+    let has_tool_res = msgs
+        .last()
+        .is_some_and(|m| m["role"].as_str() == Some("tool"));
+    (tools, is_router, last_user, has_tool_res)
+}
+
+fn write_sse_chunks(s: &mut std::net::TcpStream, chunks: &[&str], gap_ms: u64) {
+    use std::io::Write;
+    let _ = write!(
+        s,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+    );
+    let _ = s.flush();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let c = if idx == 0 {
+            serde_json::json!({"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":chunk},"finish_reason":null}]})
+        } else {
+            serde_json::json!({"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":chunk},"finish_reason":null}]})
+        };
+        let _ = write!(s, "data: {c}\n\n");
+        let _ = s.flush();
+        if gap_ms > 0 && idx + 1 < chunks.len() {
+            std::thread::sleep(std::time::Duration::from_millis(gap_ms));
+        }
+    }
+    let f = serde_json::json!({"id":"f","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+    let _ = write!(s, "data: {f}\n\ndata: [DONE]\n\n");
+    let _ = s.flush();
+}
+
+fn write_sse_gated_pre_tool_dispatch(
+    sock: &mut std::net::TcpStream,
+    pre_text: &str,
+    reached: &std::sync::atomic::AtomicBool,
+    gate: &(std::sync::Mutex<bool>, std::sync::Condvar),
+    call_id: &str,
+    dispatch_args_json: &str,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let pre = serde_json::json!({"id":"p1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":pre_text},"finish_reason":null}]});
+    write!(
+        sock,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {pre}\n\n"
+    )?;
+    sock.flush()?;
+    reached.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (lk, cv) = gate;
+    let mut ok = lk.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    while !*ok {
+        ok = cv
+            .wait(ok)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    drop(ok);
+    let tc = serde_json::json!({"id":"p2","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":"dispatch_work","arguments":dispatch_args_json}}]},"finish_reason":null}]});
+    let fin = serde_json::json!({"id":"p3","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+    write!(sock, "data: {tc}\n\ndata: {fin}\n\ndata: [DONE]\n\n")?;
+    sock.flush()
+}
+
+fn read_http_json_request(
+    sock: &mut std::net::TcpStream,
+) -> Option<serde_json::Value> {
+    use std::io::Read;
+    let _ = sock.set_nonblocking(false);
+    let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut buf = Vec::new();
+    let mut tmp = [0_u8; 4096];
+    let hdr_end = loop {
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p + 4;
+        }
+        let n = sock.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+    let hdrs = String::from_utf8_lossy(&buf[..hdr_end]);
+    let clen = hdrs
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buf.len() < hdr_end + clen {
+        let n = sock.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    serde_json::from_slice(&buf[hdr_end..hdr_end + clen]).ok()
+}
+
+#[gpui::test]
+fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
+    cx: &mut TestAppContext,
+) {
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    let pre_tool_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let reached_pre_tool = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let ptg = Arc::clone(&pre_tool_gate);
+    let rpt = Arc::clone(&reached_pre_tool);
+    let st = Arc::clone(&stopped);
+    let srv = std::thread::spawn(move || {
+        while !st.load(Ordering::SeqCst) {
+            let Ok((mut sock, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let ptg = Arc::clone(&ptg);
+            let rpt = Arc::clone(&rpt);
+            std::thread::spawn(move || {
+                let Some(req) = read_http_json_request(&mut sock) else {
+                    return;
+                };
+                let (tools, is_router, last_user, has_tool_res) =
+                    parse_mock_chat_req(&req);
+                if tools.is_empty() {
+                    write_sse_chunks(&mut sock, &["CSV"], 0);
+                    return;
+                }
+                if is_router {
+                    if last_user == "CSV 是什么？" && !has_tool_res {
+                        write_sse_chunks(
+                            &mut sock,
+                            &[
+                                "CSV 是用分隔符（常见为逗号）",
+                                "保存纯文本表格数据的文件格式。",
+                            ],
+                            15,
+                        );
+                        return;
+                    }
+                    if last_user == "详细解释 CSV 的结构、转义规则和编码注意点"
+                        && !has_tool_res
+                    {
+                        write_sse_chunks(
+                            &mut sock,
+                            &[
+                                "CSV（Comma-Separated Values）由多行文本记录组成，",
+                                "每行用逗号分隔各个字段，首行通常作为列名表头。\n\n",
+                                "1. **引号与转义**：当字段内部包含逗号、换行符或双引号时，",
+                                "需要用英文双引号包裹整个字段，并将字段内的双引号写为连续两个双引号 `\"\"`。\n",
+                                "2. **编码兼容性**：跨平台传输建议统一使用 UTF-8；",
+                                "若需兼容旧版 Excel 直接双击打开，可考虑带 BOM 的 UTF-8。",
+                            ],
+                            15,
+                        );
+                        return;
+                    }
+                    if last_user == "帮我查一下深圳今天的天气" && !has_tool_res
+                    {
+                        let _ = write_sse_gated_pre_tool_dispatch(
+                            &mut sock,
+                            "深圳今天（2026-11-30）多云转晴，气温 22°C 到 27°C，适合户外出行。",
+                            &rpt,
+                            &ptg,
+                            "c-t0-sz",
+                            "{\"brief\":\"t0-sz-weather\",\"mode\":\"read_only\",\"request_id\":\"req-t0-sz\"}",
+                        );
+                        return;
+                    }
+                    if has_tool_res {
+                        write_sse_chunks(&mut sock, &[""], 0);
+                        return;
+                    }
+                    if last_user.contains("[WorkEventBatch]") {
+                        write_sse_chunks(
+                            &mut sock,
+                            &[
+                                "已核实：深圳今天多云转晴，22°C–27°C（来源：https://weather.example.com/sz 截至：2026-11-30 15:00）。",
+                            ],
+                            0,
+                        );
+                        return;
+                    }
+                }
+                if last_user.contains("t0-sz-weather") {
+                    write_sse_chunks(
+                        &mut sock,
+                        &[
+                            "深圳今天多云转晴，22°C–27°C（来源：https://weather.example.com/sz 截至：2026-11-30 15:00）。",
+                        ],
+                        0,
+                    );
+                    return;
+                }
+                write_sse_chunks(&mut sock, &["ok"], 0);
+            });
+        }
+    });
+    let cleanup = S2MockCleanup {
+        stopped: Arc::clone(&stopped),
+        gates: vec![Arc::clone(&pre_tool_gate)],
+        srv: Some(srv),
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "flowy-feed-s2-t0-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = flowy_agent::LlmConfig {
+        api_key: Some("tok".into()),
+        provider: "openai".into(),
+        model: "m".into(),
+        base_url: format!("http://{addr}/v1"),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let handle =
+        flowy_agent::AgentHandle::with_config(root.clone(), cfg.clone());
+    handle.set_autonomous_drain(true);
+    let rid = handle.create_router_session().unwrap();
+
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some(rid.clone()), cx)
+    });
+
+    let drive_pure_chat =
+        |prompt: &str, expected_sub: &str, cx: &mut gpui::VisualTestContext| {
+            let t0 = Instant::now();
+            handle.submit_router_message(&rid, 61001, prompt).unwrap();
+            let mut first_delta_ms = None;
+            let mut first_public_body_ms = None;
+            let mut first_public_frame = None;
+            let mut frame = 0usize;
+            let deadline = t0 + Duration::from_secs(6);
+            loop {
+                let h = handle.chat_history();
+                feed.update(cx, |feed, cx| {
+                    feed.sync_history(Some(rid.clone()), h.clone(), cx);
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                frame += 1;
+                let now_ms = t0.elapsed().as_millis();
+                if first_delta_ms.is_none()
+                    && h.rows.iter().any(|l| match l {
+                        ChatLine::Assistant { text }
+                        | ChatLine::Reasoning { text, .. } => {
+                            text.contains("CSV")
+                        }
+                        _ => false,
+                    })
+                {
+                    first_delta_ms = Some(now_ms);
+                }
+                if first_public_body_ms.is_none()
+                    && cx.debug_bounds("chat-final-bubble").is_some()
+                {
+                    first_public_body_ms = Some(now_ms);
+                    first_public_frame = Some(frame);
+                }
+                if !h.status.is_busy()
+                && h.rows.iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains(expected_sub))
+                })
+            {
+                let settled_ms = t0.elapsed().as_millis();
+                return (
+                    first_delta_ms,
+                    first_public_body_ms,
+                    first_public_frame,
+                    settled_ms,
+                    frame,
+                );
+            }
+                assert!(
+                    Instant::now() < deadline,
+                    "timeout waiting for pure chat `{prompt}`: {:?}",
+                    h.rows
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+    // 1) Pure chat short
+    let (s_delta, s_pub, s_pub_frame, s_settled, s_frames) =
+        drive_pure_chat("CSV 是什么？", "纯文本表格数据", cx);
+    assert_eq!(handle.child_works(&rid).len(), 0);
+
+    // 2) Pure chat long (new session for clean frame/bounds isolation)
+    let rid_long = handle.create_router_session().unwrap();
+    let t_long_0 = Instant::now();
+    handle
+        .submit_router_message(
+            &rid_long,
+            61002,
+            "详细解释 CSV 的结构、转义规则和编码注意点",
+        )
+        .unwrap();
+    let mut l_delta = None;
+    let mut l_pub = None;
+    let mut l_pub_frame = None;
+    let mut l_frames = 0usize;
+    let deadline_long = t_long_0 + Duration::from_secs(6);
+    let l_settled = loop {
+        let h = handle.chat_history();
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(Some(rid_long.clone()), h.clone(), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        l_frames += 1;
+        let now_ms = t_long_0.elapsed().as_millis();
+        if l_delta.is_none()
+            && h.rows.iter().any(|l| match l {
+                ChatLine::Assistant { text }
+                | ChatLine::Reasoning { text, .. } => text.contains("CSV"),
+                _ => false,
+            })
+        {
+            l_delta = Some(now_ms);
+        }
+        if l_pub.is_none() && cx.debug_bounds("chat-final-bubble").is_some() {
+            l_pub = Some(now_ms);
+            l_pub_frame = Some(l_frames);
+        }
+        if !h.status.is_busy()
+            && h.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("带 BOM 的 UTF-8"))
+            })
+        {
+            break t_long_0.elapsed().as_millis();
+        }
+        assert!(Instant::now() < deadline_long, "timeout long chat");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    // 3) Pre-tool final-looking prose -> dispatch_work -> Worker settles
+    let rid_tool = handle.create_router_session().unwrap();
+    let t_tool_0 = Instant::now();
+    handle
+        .submit_router_message(&rid_tool, 61003, "帮我查一下深圳今天的天气")
+        .unwrap();
+    let deadline_pt = t_tool_0 + Duration::from_secs(5);
+    while !reached_pre_tool.load(Ordering::SeqCst)
+        || !handle.chat_history().rows.iter().any(|l| match l {
+            ChatLine::Assistant { text } | ChatLine::Reasoning { text, .. } => {
+                text.contains("适合户外出行")
+            }
+            _ => false,
+        })
+    {
+        assert!(
+            Instant::now() < deadline_pt,
+            "timeout waiting pre-tool delta"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pt_delta_ms = Some(t_tool_0.elapsed().as_millis());
+    let h_pre_tool = handle.chat_history();
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some(rid_tool.clone()), h_pre_tool.clone(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let leaked_final_bubble = cx.debug_bounds("chat-final-bubble").is_some();
+    let leaked_ack_bubble = cx.debug_bounds("chat-ack-bubble").is_some();
+
+    // Release gate so dispatch_work runs & worker finishes cleanly even before assertion.
+    {
+        let (lk, cv) = &*pre_tool_gate;
+        *lk.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let mut t_tool_req_ms = None;
+    let mut t_receipt_ms = None;
+    let mut t_final_pub_ms = None;
+    let deadline_done = t_tool_0 + Duration::from_secs(8);
+    let t_tool_settled_ms = loop {
+        let h = handle.chat_history();
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(Some(rid_tool.clone()), h.clone(), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let now_ms = t_tool_0.elapsed().as_millis();
+        if t_tool_req_ms.is_none()
+            && h.rows
+                .iter()
+                .any(|l| matches!(l, ChatLine::ToolCall { .. }))
+        {
+            t_tool_req_ms = Some(now_ms);
+        }
+        if t_receipt_ms.is_none() && !handle.child_works(&rid_tool).is_empty() {
+            t_receipt_ms = Some(now_ms);
+        }
+        if t_final_pub_ms.is_none()
+            && h.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("已核实") || text.contains("22°C–27°C"))
+            })
+        {
+            t_final_pub_ms = Some(now_ms);
+        }
+        if !handle.has_busy_session()
+            && handle
+                .child_works(&rid_tool)
+                .iter()
+                .any(|w| w.state == "completed")
+            && t_final_pub_ms.is_some()
+        {
+            break now_ms;
+        }
+        assert!(Instant::now() < deadline_done, "timeout tool turn");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    eprintln!(
+        "[S2-T0-BASELINE] short(delta={s_delta:?}ms, public={s_pub:?}ms@frame={s_pub_frame:?}, settled={s_settled}ms, frames={s_frames}) | long(delta={l_delta:?}ms, public={l_pub:?}ms@frame={l_pub_frame:?}, settled={l_settled}ms, frames={l_frames}) | pre_tool(delta={pt_delta_ms:?}ms, tool_req={t_tool_req_ms:?}ms, receipt={t_receipt_ms:?}ms, public_body={t_final_pub_ms:?}ms, settled={t_tool_settled_ms}ms, leaked_final={leaked_final_bubble}, leaked_ack={leaked_ack_bubble})"
+    );
+
+    drop(cleanup);
+    drop(handle);
+
+    // Reopen verification for pure short, pure long, and tool session
+    let reopened = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    assert!(reopened.session_lines(&rid).iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("纯文本表格数据"))
+    }));
+    assert!(reopened.session_lines(&rid_long).iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("带 BOM 的 UTF-8"))
+    }));
+    assert!(reopened.session_lines(&rid_tool).iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("22°C–27°C"))
+    }));
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+
+    // Repro Counterexample 1: pre-tool final-looking prose MUST NOT enter public chat bubbles!
+    assert!(
+        !leaked_final_bubble && !leaked_ack_bubble,
+        "S2-T0 REPRO: unconfirmed pre-tool prose entered public chat before tool_start/acceptance (leaked_final={leaked_final_bubble}, leaked_ack={leaked_ack_bubble})"
+    );
+}
+
+#[gpui::test]
+fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let stopped = Arc::new(AtomicBool::new(false));
+    let dispatch_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let reached_pre_tool = Arc::new(AtomicBool::new(false));
+    let reached_worker = Arc::new(AtomicBool::new(false));
+    let req_log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let stopped_bg = Arc::clone(&stopped);
+    let gate_bg = Arc::clone(&dispatch_gate);
+    let wgate_bg = Arc::clone(&worker_gate);
+    let rpt_bg = Arc::clone(&reached_pre_tool);
+    let rw_bg = Arc::clone(&reached_worker);
+    let log_bg = Arc::clone(&req_log);
+    listener.set_nonblocking(true).expect("nonblocking");
+    let srv = std::thread::spawn(move || {
+        while !stopped_bg.load(Ordering::SeqCst) {
+            let Ok((mut sock, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let gt = Arc::clone(&gate_bg);
+            let wgt = Arc::clone(&wgate_bg);
+            let rpt = Arc::clone(&rpt_bg);
+            let rw = Arc::clone(&rw_bg);
+            let rlog = Arc::clone(&log_bg);
+            std::thread::spawn(move || {
+                let Some(body) = read_http_json_request(&mut sock) else {
+                    return;
+                };
+                let (tools, is_router, last_user, has_tool_res) =
+                    parse_mock_chat_req(&body);
+                rlog.lock().unwrap().push(format!(
+                    "router={is_router} tools={} has_tool={has_tool_res} last_user={}",
+                    tools.len(),
+                    last_user.chars().take(40).collect::<String>()
+                ));
+                if tools.is_empty() {
+                    write_sse_chunks(&mut sock, &["标题"], 0);
+                    return;
+                }
+                if is_router {
+                    if last_user == "CSV 是什么？" && !has_tool_res {
+                        write_sse_chunks(
+                            &mut sock,
+                            &["CSV 是逗号分隔的纯文本表格格式。"],
+                            0,
+                        );
+                        return;
+                    }
+                    if last_user == "帮我查一下深圳今天的天气" && !has_tool_res
+                    {
+                        if let Err(err) = write_sse_gated_pre_tool_dispatch(
+                            &mut sock,
+                            "深圳今天（2026-11-30）多云转晴，气温 22°C 到 27°C，适合户外出行。",
+                            &rpt,
+                            &gt,
+                            "c-t1",
+                            "{\"brief\":\"查询深圳今日天气\",\"mode\":\"read_only\",\"request_id\":\"req-t1-sz\"}",
+                        ) {
+                            rlog.lock()
+                                .unwrap()
+                                .push(format!("sse_pre_err={err}"));
+                        }
+                        return;
+                    }
+                    if has_tool_res {
+                        write_sse_chunks(&mut sock, &["已收到。"], 0);
+                        return;
+                    }
+                    if last_user.contains("[WorkEventBatch]") {
+                        write_sse_chunks(
+                            &mut sock,
+                            &["深圳今日晴，气温 24°C，空气优良。"],
+                            0,
+                        );
+                        return;
+                    }
+                }
+                if last_user.contains("查询深圳今日天气") {
+                    rw.store(true, Ordering::SeqCst);
+                    let (lk, cv) = &*wgt;
+                    let mut ok = lk.lock().unwrap();
+                    while !*ok {
+                        ok = cv.wait(ok).unwrap();
+                    }
+                    drop(ok);
+                    write_sse_chunks(
+                        &mut sock,
+                        &["深圳今日晴，气温 24°C，空气优良。"],
+                        0,
+                    );
+                    return;
+                }
+                write_sse_chunks(&mut sock, &["ok"], 0);
+            });
+        }
+    });
+    let cleanup = S2MockCleanup {
+        stopped: Arc::clone(&stopped),
+        gates: vec![Arc::clone(&dispatch_gate), Arc::clone(&worker_gate)],
+        srv: Some(srv),
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "flowy-feed-s2-t1-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = flowy_agent::LlmConfig {
+        api_key: Some("tok".into()),
+        provider: "openai".into(),
+        model: "m".into(),
+        base_url: format!("http://{addr}/v1"),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let handle =
+        flowy_agent::AgentHandle::with_config(root.clone(), cfg.clone());
+    handle.set_autonomous_drain(true);
+    let rid_a = handle.create_router_session().unwrap();
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some(rid_a.clone()), cx)
+    });
+
+    // 1) Frame 1 right after submit (before first delta): Processing badge active immediately.
+    handle
+        .submit_router_message(&rid_a, 62001, "帮我查一下深圳今天的天气")
+        .unwrap();
+    let h0 = handle.chat_history();
+    assert_eq!(h0.question_statuses.len(), 1);
+    assert_eq!(
+        h0.question_statuses[0].phase,
+        flowy_agent::QuestionTurnPhase::Processing
+    );
+    let origin_key_a = h0.question_statuses[0].origin_key.clone();
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some(rid_a.clone()), h0.clone(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("chat-question-status").is_some(),
+        "question status must appear immediately after submit"
+    );
+
+    // Wait pre-tool delta while dispatch_gate is still locked.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !reached_pre_tool.load(Ordering::SeqCst)
+        || !handle.chat_history().rows.iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text } | ChatLine::Reasoning { text, .. } if text.contains("适合户外出行"))
+        })
+    {
+        let h_diag = handle.chat_history();
+        assert!(
+            Instant::now() < deadline,
+            "timeout waiting pre-tool delta: reached={}, reqs={:?}, status={:?}, streaming={:?}, qs={:?}, rows={:?}",
+            reached_pre_tool.load(Ordering::SeqCst),
+            req_log.lock().unwrap(),
+            h_diag.status,
+            h_diag.streaming,
+            h_diag.question_statuses,
+            h_diag.rows
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let h_pre = handle.chat_history();
+    assert_eq!(h_pre.question_statuses[0].origin_key, origin_key_a);
+    assert_eq!(
+        h_pre.question_statuses[0].phase,
+        flowy_agent::QuestionTurnPhase::Processing,
+        "must not promise scheduled before acceptance"
+    );
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some(rid_a.clone()), h_pre.clone(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-final-bubble").is_none());
+    assert!(cx.debug_bounds("chat-ack-bubble").is_none());
+    assert!(cx.debug_bounds("chat-turn-fold").is_some());
+
+    // Expand fold while pre-tool process prose streams -> still never flashes final/ack!
+    feed.update(cx, |feed, cx| {
+        if let Some((&key, _)) = feed.projection.folds.iter().next() {
+            feed.set_turn_expanded(feed.projection.folds[&key].key, true, cx);
+        }
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-final-bubble").is_none());
+    assert!(cx.debug_bounds("chat-ack-bubble").is_none());
+
+    // Release dispatch gate -> Worker is created & running under SAME origin_key!
+    {
+        let (lk, cv) = &*dispatch_gate;
+        *lk.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !reached_worker.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "timeout waiting worker");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let h_scheduled = handle.chat_history();
+    assert_eq!(h_scheduled.question_statuses.len(), 1);
+    assert_eq!(h_scheduled.question_statuses[0].origin_key, origin_key_a);
+    assert!(matches!(
+        h_scheduled.question_statuses[0].phase,
+        flowy_agent::QuestionTurnPhase::Queued
+            | flowy_agent::QuestionTurnPhase::Running
+    ));
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some(rid_a.clone()), h_scheduled, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-question-status").is_some());
+    assert!(cx.debug_bounds("chat-final-bubble").is_none());
+
+    // 2) Switch to session B (UX-01 pure direct chat) while A stays running, then switch back!
+    let rid_b = handle.create_router_session().unwrap();
+    handle.select_session(&rid_b).unwrap();
+    handle
+        .submit_router_message(&rid_b, 62002, "CSV 是什么？")
+        .unwrap();
+    let deadline_b = Instant::now() + Duration::from_secs(5);
+    loop {
+        let hb = handle.chat_history();
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(Some(rid_b.clone()), hb.clone(), cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if !hb.status.is_busy()
+            && hb.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("纯文本表格格式"))
+            })
+        {
+            assert!(
+                hb.question_statuses.is_empty(),
+                "completed pure chat should settle cleanly without lingering badge: {:?}",
+                hb.question_statuses
+            );
+            assert!(cx.debug_bounds("chat-final-bubble").is_some());
+            assert_eq!(handle.child_works(&rid_b).len(), 0);
+            break;
+        }
+        assert!(Instant::now() < deadline_b, "timeout waiting session B");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Switch back to A -> status identity preserved, release worker to settle cleanly.
+    handle.select_session(&rid_a).unwrap();
+    let h_back = handle.chat_history();
+    assert_eq!(h_back.question_statuses[0].origin_key, origin_key_a);
+    {
+        let (lk, cv) = &*worker_gate;
+        *lk.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let deadline_done = Instant::now() + Duration::from_secs(6);
+    loop {
+        let ha = handle.chat_history();
+        if !handle.has_busy_session()
+            && ha.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("气温 24°C"))
+            })
+        {
+            assert_eq!(ha.question_statuses[0].origin_key, origin_key_a);
+            assert_eq!(
+                ha.question_statuses[0].phase,
+                flowy_agent::QuestionTurnPhase::Completed
+            );
+            feed.update(cx, |feed, cx| {
+                feed.sync_history(Some(rid_a.clone()), ha, cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("chat-final-bubble").is_some());
+            assert!(cx.debug_bounds("chat-ack-bubble").is_none());
+            break;
+        }
+        assert!(Instant::now() < deadline_done, "timeout waiting A settle");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // 3) Reopen retains identical PublicReply + roles for both A and B.
+    drop(cleanup);
+    drop(handle);
+
+    let reopened = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    reopened.select_session(&rid_b).unwrap();
+    let hb_reopen = reopened.chat_history();
+    assert!(
+        hb_reopen
+            .roles
+            .contains(&flowy_agent::ChatLineRole::PublicReply)
+    );
+    assert_eq!(hb_reopen.question_statuses, Vec::new());
+
+    reopened.select_session(&rid_a).unwrap();
+    let ha_reopen = reopened.chat_history();
+    assert_eq!(ha_reopen.question_statuses[0].origin_key, origin_key_a);
+    assert!(
+        ha_reopen
+            .roles
+            .contains(&flowy_agent::ChatLineRole::PublicReply)
+    );
+
+    // 4) Legacy fixture upgrade check (empty roles / no question_statuses).
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(
+            Some("legacy-v0".into()),
+            ChatHistory {
+                rows: vec![
+                    ChatLine::User {
+                        text: "旧历史问题".into(),
+                    },
+                    ChatLine::Assistant {
+                        text: "旧历史保留结论".into(),
+                    },
+                ],
+                status: TurnStatus::Completed,
+                ..ChatHistory::default()
+            },
+            cx,
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-final-bubble").is_some());
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn write_sse_tool_calls(
+    sock: &mut std::net::TcpStream,
+    calls: &[(&str, &str, serde_json::Value)],
+) {
+    use std::io::Write;
+    let _ = write!(
+        sock,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+    );
+    let _ = sock.flush();
+    for (idx, (id, name, args)) in calls.iter().enumerate() {
+        let tc = serde_json::json!({
+            "id": format!("tc-{idx}"),
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "m",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": if idx == 0 { Some("assistant") } else { None },
+                    "tool_calls": [{
+                        "index": idx,
+                        "id": id,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": args.to_string(),
+                        }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        });
+        let _ = write!(sock, "data: {tc}\n\n");
+    }
+    let fin = serde_json::json!({
+        "id": "fin",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "m",
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }]
+    });
+    let _ = write!(sock, "data: {fin}\n\ndata: [DONE]\n\n");
+    let _ = sock.flush();
+}
+
+#[gpui::test]
+fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
+    cx: &mut TestAppContext,
+) {
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let w1_calls = Arc::new(AtomicUsize::new(0));
+    let cls1_err = Arc::new(Mutex::new(None::<String>));
+    let cls2_err = Arc::new(Mutex::new(None::<String>));
+    let shared_art_id = Arc::new(Mutex::new(None::<String>));
+    let t3_step = Arc::new(AtomicUsize::new(0));
+    let w2_ran = Arc::new(AtomicBool::new(false));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let st = Arc::clone(&stopped);
+    let w1c = Arc::clone(&w1_calls);
+    let c1 = Arc::clone(&cls1_err);
+    let c2 = Arc::clone(&cls2_err);
+    let sa = Arc::clone(&shared_art_id);
+    let t3s = Arc::clone(&t3_step);
+    let w2r = Arc::clone(&w2_ran);
+
+    let srv = std::thread::spawn(move || {
+        while !st.load(Ordering::SeqCst) {
+            let Ok((mut sock, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let w1c = Arc::clone(&w1c);
+            let c1 = Arc::clone(&c1);
+            let c2 = Arc::clone(&c2);
+            let sa = Arc::clone(&sa);
+            let t3s = Arc::clone(&t3s);
+            let w2r = Arc::clone(&w2r);
+            std::thread::spawn(move || {
+                let Some(req) = read_http_json_request(&mut sock) else {
+                    return;
+                };
+                let (tools, is_router, last_user, has_tool_res) =
+                    parse_mock_chat_req(&req);
+                if tools.is_empty() {
+                    write_sse_chunks(&mut sock, &["要闻检索"], 0);
+                    return;
+                }
+                let msgs =
+                    req["messages"].as_array().cloned().unwrap_or_default();
+                let sys = msgs
+                    .first()
+                    .and_then(|m| m["content"].as_str())
+                    .unwrap_or("");
+                let last_tool_text = has_tool_res
+                    .then(|| msgs.last().and_then(|m| m["content"].as_str()))
+                    .flatten()
+                    .map(str::to_owned);
+
+                if is_router {
+                    if last_user == "检索今天要闻并整理简报" && !has_tool_res
+                    {
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "f-t0-c1",
+                                "dispatch_work",
+                                serde_json::json!({
+                                    "brief": "feed-news-brief",
+                                    "mode": "read_write",
+                                    "request_id": "req-feed-t0-1"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    if last_user.starts_with("[WorkEventBatch]") {
+                        if last_user.contains("feed-unbound-ro-scan") {
+                            write_sse_chunks(
+                                &mut sock,
+                                &["目录为空，无可用简报。"],
+                                0,
+                            );
+                            return;
+                        }
+                        *c1.lock().unwrap() = Some(last_user);
+                        write_sse_chunks(
+                            &mut sock,
+                            &["已记录临时笔记状态。"],
+                            0,
+                        );
+                        return;
+                    }
+                    if last_user == "现在进展怎么样了？" {
+                        if !has_tool_res {
+                            write_sse_tool_calls(
+                                &mut sock,
+                                &[(
+                                    "f-t0-stat",
+                                    "query_work_status",
+                                    serde_json::json!({}),
+                                )],
+                            );
+                            return;
+                        }
+                        write_sse_chunks(
+                            &mut sock,
+                            &["当前已写入临时笔记 _scratch_note.txt。"],
+                            0,
+                        );
+                        return;
+                    }
+                    if last_user == "把刚才简报全文贴出来" {
+                        let step = t3s.fetch_add(1, Ordering::SeqCst);
+                        if step == 0 && !has_tool_res {
+                            let target = sa
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .unwrap_or_else(|| "art-missing".into());
+                            write_sse_tool_calls(
+                                &mut sock,
+                                &[(
+                                    "f-t0-bad-obj",
+                                    "dispatch_work",
+                                    serde_json::json!({
+                                        "brief": "read-brief",
+                                        "mode": "read_write",
+                                        "target_object_ids": [target],
+                                        "request_id": "req-feed-t0-bad"
+                                    }),
+                                )],
+                            );
+                            return;
+                        }
+                        if step == 1 {
+                            *c2.lock().unwrap() = last_tool_text;
+                            write_sse_tool_calls(
+                                &mut sock,
+                                &[(
+                                    "f-t0-ro-scan",
+                                    "dispatch_work",
+                                    serde_json::json!({
+                                        "brief": "feed-unbound-ro-scan",
+                                        "mode": "read_only",
+                                        "request_id": "req-feed-t0-scan"
+                                    }),
+                                )],
+                            );
+                            return;
+                        }
+                        write_sse_chunks(
+                            &mut sock,
+                            &["未在空目录找到正式简报。"],
+                            0,
+                        );
+                        return;
+                    }
+                    write_sse_chunks(&mut sock, &[""], 0);
+                    return;
+                }
+
+                if last_user.contains("feed-news-brief") {
+                    let idx = w1c.fetch_add(1, Ordering::SeqCst);
+                    if idx == 0 {
+                        let out_dir = sys
+                            .split("current turn output directory: ")
+                            .nth(1)
+                            .and_then(|s| s.split(". Use write_file").next())
+                            .unwrap_or(".");
+                        let out = std::path::Path::new(out_dir)
+                            .join("_scratch_note.txt")
+                            .display()
+                            .to_string();
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "fw1-write",
+                                "write_file",
+                                serde_json::json!({
+                                    "path": out,
+                                    "content": "todo: retry"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    if idx == 1 {
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "fw1-pub",
+                                "publish_file",
+                                serde_json::json!({
+                                    "path": "_scratch_note.txt",
+                                    "delivery_key": "k-feed-t0",
+                                    "display_name": "_scratch_note.txt"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    write_sse_tool_calls(
+                        &mut sock,
+                        &[(
+                            &format!("fw1-glob-{idx}"),
+                            "glob",
+                            serde_json::json!({ "pattern": "*.md" }),
+                        )],
+                    );
+                    return;
+                }
+
+                if last_user.contains("feed-unbound-ro-scan") {
+                    if !has_tool_res {
+                        w2r.store(true, Ordering::SeqCst);
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "fw2-glob",
+                                "glob",
+                                serde_json::json!({ "pattern": "*" }),
+                            )],
+                        );
+                        return;
+                    }
+                    write_sse_chunks(&mut sock, &["目录为空。"], 0);
+                    return;
+                }
+
+                write_sse_chunks(&mut sock, &["ok"], 0);
+            });
+        }
+    });
+    let cleanup = S2MockCleanup {
+        stopped: Arc::clone(&stopped),
+        gates: Vec::new(),
+        srv: Some(srv),
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "flowy-feed-s2-t0-repro-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = flowy_agent::LlmConfig {
+        api_key: Some("tok".into()),
+        provider: "openai".into(),
+        model: "m".into(),
+        base_url: format!("http://{addr}/v1"),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let handle = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    handle.set_autonomous_drain(true);
+    let rid = handle.create_router_session().unwrap();
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some(rid.clone()), cx)
+    });
+
+    handle
+        .submit_router_message(&rid, 64001, "检索今天要闻并整理简报")
+        .unwrap();
+    let dl1 = Instant::now() + Duration::from_secs(10);
+    while handle.has_busy_session()
+        || handle
+            .child_works(&rid)
+            .first()
+            .is_none_or(|w| w.state != "failed")
+    {
+        assert!(Instant::now() < dl1, "timeout waiting feed T0 turn 1");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(w1_calls.load(Ordering::SeqCst), 24);
+    let works1 = handle.child_works(&rid);
+    assert_eq!(works1.len(), 1);
+    assert_eq!(works1[0].state, "failed");
+    assert!(
+        works1[0].delivered_artifact_ids.is_empty(),
+        "turn-cap truncation must not promote staged _scratch_note.txt"
+    );
+    assert!(
+        cls1_err.lock().unwrap().is_none(),
+        "single host-closed turn-cap worker must skip redundant WorkEventBatch round-trip"
+    );
+    *shared_art_id.lock().unwrap() = Some("art-scratch-stale".to_owned());
+
+    handle
+        .submit_router_message(&rid, 64002, "现在进展怎么样了？")
+        .unwrap();
+    let dl2 = Instant::now() + Duration::from_secs(6);
+    while handle.has_busy_session()
+        || !handle.session_lines(&rid).iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("_scratch_note.txt"))
+        })
+    {
+        assert!(Instant::now() < dl2, "timeout waiting feed T0 follow-up 1");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    handle
+        .submit_router_message(&rid, 64003, "把刚才简报全文贴出来")
+        .unwrap();
+    let dl3 = Instant::now() + Duration::from_secs(8);
+    while handle.has_busy_session()
+        || cls2_err.lock().unwrap().is_none()
+        || !w2_ran.load(Ordering::SeqCst)
+        || handle.child_works(&rid).len() < 2
+    {
+        assert!(Instant::now() < dl3, "timeout waiting feed T0 follow-up 2");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let h = handle.chat_history();
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(Some(rid.clone()), h.clone(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let user_turns: Vec<&str> = h
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            ChatLine::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        user_turns,
+        vec![
+            "检索今天要闻并整理简报",
+            "现在进展怎么样了？",
+            "把刚才简报全文贴出来",
+        ]
+    );
+    assert!(
+        cls1_err.lock().unwrap().is_none(),
+        "no spurious Turn 1 WorkEventBatch"
+    );
+    assert!(
+        cls2_err
+            .lock()
+            .unwrap()
+            .as_deref()
+            .unwrap_or("")
+            .contains("OBJECT_OWNERSHIP_DENIED")
+    );
+
+    drop(cleanup);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
+    cx: &mut TestAppContext,
+) {
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    // Localized empty & truncated-open keys in zh-CN and en
+    let mut i18n_zh = I18n::embedded("Flowy");
+    i18n_zh.set_locale(flowy_i18n::Locale::ZhCn);
+    assert_eq!(
+        sanitize_user_facing_bubble("chat.no_full_text_available", &|k| {
+            i18n_zh.t(k)
+        }),
+        "这次没有生成可用的简报，目前没有全文可贴。"
+    );
+    let trunc_zh = sanitize_user_facing_bubble(
+        "chat.full_text_truncated_open_file:big_brief.md",
+        &|k| i18n_zh.t(k),
+    );
+    assert!(trunc_zh.contains("big_brief.md") && !trunc_zh.contains("{name}"));
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let w1_step = Arc::new(AtomicUsize::new(0));
+    let w2_step = Arc::new(AtomicUsize::new(0));
+    let paste_mode = Arc::new(Mutex::new(None::<String>));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let st = Arc::clone(&stopped);
+    let w1s = Arc::clone(&w1_step);
+    let w2s = Arc::clone(&w2_step);
+    let pm = Arc::clone(&paste_mode);
+
+    let srv = std::thread::spawn(move || {
+        while !st.load(Ordering::SeqCst) {
+            let Ok((mut sock, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let w1s = Arc::clone(&w1s);
+            let w2s = Arc::clone(&w2s);
+            let pm = Arc::clone(&pm);
+            std::thread::spawn(move || {
+                let Some(req) = read_http_json_request(&mut sock) else {
+                    return;
+                };
+                let (tools, is_router, last_user, has_tool_res) =
+                    parse_mock_chat_req(&req);
+                if tools.is_empty() {
+                    write_sse_chunks(&mut sock, &["多份简报"], 0);
+                    return;
+                }
+                let msgs =
+                    req["messages"].as_array().cloned().unwrap_or_default();
+                let sys = msgs
+                    .first()
+                    .and_then(|m| m["content"].as_str())
+                    .unwrap_or("");
+                let out_path = |name: &str| {
+                    let out_dir = sys
+                        .split("current turn output directory: ")
+                        .nth(1)
+                        .and_then(|s| s.split(". Use write_file").next())
+                        .unwrap_or(".");
+                    std::path::Path::new(out_dir)
+                        .join(name)
+                        .display()
+                        .to_string()
+                };
+                let last_tool_text = has_tool_res
+                    .then(|| msgs.last().and_then(|m| m["content"].as_str()))
+                    .flatten()
+                    .map(str::to_owned);
+
+                if is_router {
+                    if last_user == "生成早报" && !has_tool_res {
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "fc-m",
+                                "dispatch_work",
+                                serde_json::json!({
+                                    "brief": "write morning.md",
+                                    "expected_files": ["morning.md"],
+                                    "mode": "read_write",
+                                    "request_id": "req-fc-m"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    if last_user == "生成晚报" && !has_tool_res {
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "fc-e",
+                                "dispatch_work",
+                                serde_json::json!({
+                                    "brief": "write evening.md",
+                                    "expected_files": ["evening.md"],
+                                    "mode": "read_write",
+                                    "request_id": "req-fc-e"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    if last_user == "把刚才简报全文贴出来" {
+                        if !has_tool_res {
+                            write_sse_tool_calls(
+                                &mut sock,
+                                &[(
+                                    "fc-paste-cand",
+                                    "query_work_status",
+                                    serde_json::json!({
+                                        "include_full_text": true,
+                                        "read_request_id": "req-mc-1"
+                                    }),
+                                )],
+                            );
+                            return;
+                        }
+                        *pm.lock().unwrap() = last_tool_text;
+                        write_sse_chunks(
+                            &mut sock,
+                            &["请选择要查看的快照。"],
+                            0,
+                        );
+                        return;
+                    }
+                    write_sse_chunks(&mut sock, &[""], 0);
+                    return;
+                }
+
+                if last_user.contains("morning.md") {
+                    let n = w1s.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "wm-w",
+                                "write_file",
+                                serde_json::json!({
+                                    "path": out_path("morning.md"),
+                                    "content": "# 早报内容\n\n第一份"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    if n == 1 {
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                "wm-p",
+                                "publish_file",
+                                serde_json::json!({
+                                    "path": "morning.md",
+                                    "delivery_key": "k-mc-m",
+                                    "display_name": "morning.md"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    write_sse_chunks(&mut sock, &["早报已完成。"], 0);
+                    return;
+                }
+
+                let n = w2s.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    write_sse_tool_calls(
+                        &mut sock,
+                        &[(
+                            "we-w",
+                            "write_file",
+                            serde_json::json!({
+                                "path": out_path("evening.md"),
+                                "content": "# 晚报内容\n\n第二份"
+                            }),
+                        )],
+                    );
+                    return;
+                }
+                if n == 1 {
+                    write_sse_tool_calls(
+                        &mut sock,
+                        &[(
+                            "we-p",
+                            "publish_file",
+                            serde_json::json!({
+                                "path": "evening.md",
+                                "delivery_key": "k-mc-e",
+                                "display_name": "evening.md"
+                            }),
+                        )],
+                    );
+                    return;
+                }
+                write_sse_chunks(&mut sock, &["晚报已完成。"], 0);
+            });
+        }
+    });
+    let cleanup = S2MockCleanup {
+        stopped: Arc::clone(&stopped),
+        gates: Vec::new(),
+        srv: Some(srv),
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "flowy-feed-s2-t2c-multi-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = flowy_agent::LlmConfig {
+        api_key: Some("tok".into()),
+        provider: "openai".into(),
+        model: "m".into(),
+        base_url: format!("http://{addr}/v1"),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let handle = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    handle.set_autonomous_drain(true);
+    let rid = handle.create_router_session().unwrap();
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(flowy_i18n::Locale::ZhCn);
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, i18n, Some(rid.clone()), cx)
+    });
+
+    handle
+        .submit_router_message(&rid, 67001, "生成早报")
+        .unwrap();
+    let dl1 = Instant::now() + Duration::from_secs(6);
+    while handle.has_busy_session()
+        || !handle
+            .child_works(&rid)
+            .iter()
+            .any(|w| w.state == "delivered")
+    {
+        assert!(Instant::now() < dl1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    handle
+        .submit_router_message(&rid, 67002, "生成晚报")
+        .unwrap();
+    let dl2 = Instant::now() + Duration::from_secs(6);
+    while handle.has_busy_session()
+        || handle
+            .child_works(&rid)
+            .iter()
+            .filter(|w| w.state == "delivered")
+            .count()
+            < 2
+    {
+        assert!(Instant::now() < dl2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let works_before = handle.child_works(&rid);
+    assert_eq!(
+        works_before
+            .iter()
+            .flat_map(|w| &w.delivered_artifact_ids)
+            .count(),
+        2
+    );
+
+    handle
+        .submit_router_message(&rid, 67003, "把刚才简报全文贴出来")
+        .unwrap();
+    let dl3 = Instant::now() + Duration::from_secs(6);
+    while handle.has_busy_session() || paste_mode.lock().unwrap().is_none() {
+        assert!(Instant::now() < dl3);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pm_json: serde_json::Value =
+        serde_json::from_str(paste_mode.lock().unwrap().as_deref().unwrap())
+            .unwrap();
+    assert_eq!(pm_json["delivery_mode"], "preview_cards");
+    assert_eq!(pm_json["candidate_count"], 2);
+
+    let history = handle.chat_history();
+    let t3_pos = history
+        .rows
+        .iter()
+        .position(|r| matches!(r, ChatLine::User { text } if text == "把刚才简报全文贴出来"))
+        .unwrap();
+    let t3_cards: Vec<String> = history.rows[t3_pos + 1..]
+        .iter()
+        .filter_map(|r| match r {
+            ChatLine::Artifact { artifact_id } => Some(artifact_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        t3_cards.len(),
+        2,
+        "Turn 3 multi-candidate prompt must project BOTH preview cards directly under Turn 3: {t3_cards:?}"
+    );
+    assert_eq!(handle.root_pending_cards(&rid), Vec::new());
+
+    // Populate LibraryItems on ChatFeed and click BOTH preview cards in Turn 3 directly!
+    let store =
+        flowy_agent::ArtifactStore::open(root.join("artifacts")).unwrap();
+    let items: Vec<crate::library::LibraryItem> = store
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|rec| crate::library::LibraryItem {
+            id: rec.manifest.receipt.artifact_id,
+            title: rec.manifest.receipt.display_name,
+            original_name: rec.manifest.original_basename,
+            description: String::new(),
+            category: crate::library::Category::default(),
+            date: String::new(),
+            time: String::new(),
+            pending: false,
+            preview: None,
+            size_bytes: Some(rec.manifest.receipt.size_bytes),
+            extension: "md".into(),
+            media_type: rec.manifest.receipt.media_type,
+            delivered_at_ms: rec.manifest.receipt.created_at_ms,
+            delivered_date: String::new(),
+            delivered_time: String::new(),
+            source_session_id: rec.manifest.receipt.session_id,
+            source_title: String::new(),
+            source_deleted: false,
+            source_unavailable: false,
+            favorite: false,
+            availability: crate::library::ArtifactAvailability::Available,
+            override_used: false,
+        })
+        .collect();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let ev_c = Arc::clone(&events);
+    let _sub = cx.update(|_, app| {
+        app.subscribe(&feed, move |_, event: &ArtifactAction, _| {
+            ev_c.lock().unwrap().push(event.clone());
+        })
+    });
+    feed.update(cx, |feed, cx| {
+        feed.set_artifacts(items, cx);
+        feed.sync_history(Some(rid.clone()), history.clone(), cx);
+    });
+    // Scroll Turn 3 into view and click each candidate preview card directly.
+    feed.update(cx, |feed, _| {
+        let last_row = feed.lines.len().saturating_sub(1);
+        feed.list.scroll_to(gpui::ListOffset {
+            item_ix: last_row.saturating_sub(2),
+            offset_in_item: px(0.),
+        });
+    });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    for aid in &t3_cards {
+        let sel: &'static str =
+            Box::leak(format!("chat-artifact-preview-{aid}").into_boxed_str());
+        let b = cx
+            .debug_bounds(sel)
+            .expect("candidate card preview control rendered");
+        cx.simulate_click(b.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    let clicked: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            ArtifactAction::Preview(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clicked, t3_cards);
+    assert_eq!(handle.child_works(&rid).len(), 2);
+
+    drop(cleanup);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::ChatLineRole;
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let worker_step = Arc::new(AtomicUsize::new(0));
+    let router_err_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let router_err_reached = Arc::new(AtomicBool::new(false));
+    let obs_ann_err = Arc::new(Mutex::new(None::<String>));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let st = Arc::clone(&stopped);
+    let ws = Arc::clone(&worker_step);
+    let rg = Arc::clone(&router_err_gate);
+    let rr = Arc::clone(&router_err_reached);
+    let oa = Arc::clone(&obs_ann_err);
+
+    let srv = std::thread::spawn(move || {
+        while !st.load(Ordering::SeqCst) {
+            let Ok((mut sock, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let ws = Arc::clone(&ws);
+            let rg = Arc::clone(&rg);
+            let rr = Arc::clone(&rr);
+            let oa = Arc::clone(&oa);
+            std::thread::spawn(move || {
+                let Some(req) = read_http_json_request(&mut sock) else {
+                    return;
+                };
+                let (tools, is_router, last_user, has_tool_res) =
+                    parse_mock_chat_req(&req);
+                if tools.is_empty() {
+                    write_sse_chunks(&mut sock, &["排障会话"], 0);
+                    return;
+                }
+                let msgs =
+                    req["messages"].as_array().cloned().unwrap_or_default();
+                let last_tool_text = has_tool_res
+                    .then(|| msgs.last().and_then(|m| m["content"].as_str()))
+                    .flatten()
+                    .map(str::to_owned);
+
+                if is_router {
+                    if last_user.contains("[WorkEventBatch]") {
+                        if !has_tool_res {
+                            // Auto-announce tries a forbidden tool once; observer must keep this out of ChatHistory.
+                            write_sse_tool_calls(
+                                &mut sock,
+                                &[(
+                                    "ann-bad-tool",
+                                    "dispatch_work",
+                                    serde_json::json!({
+                                        "brief": "should-fail-internal",
+                                        "mode": "read_only"
+                                    }),
+                                )],
+                            );
+                            return;
+                        }
+                        *oa.lock().unwrap() = last_tool_text;
+                        write_sse_chunks(&mut sock, &["已整理完成。"], 0);
+                        return;
+                    }
+                    if last_user == "查一下日报并核对结果" {
+                        if !has_tool_res {
+                            write_sse_tool_calls(
+                                &mut sock,
+                                &[
+                                    (
+                                        "t3a-dispatch-1",
+                                        "dispatch_work",
+                                        serde_json::json!({
+                                            "brief": "scan workspace a",
+                                            "mode": "read_only",
+                                            "request_id": "req-t3a-1a"
+                                        }),
+                                    ),
+                                    (
+                                        "t3a-dispatch-2",
+                                        "dispatch_work",
+                                        serde_json::json!({
+                                            "brief": "scan workspace b",
+                                            "mode": "read_only",
+                                            "request_id": "req-t3a-1b"
+                                        }),
+                                    ),
+                                ],
+                            );
+                            return;
+                        }
+                        write_sse_chunks(&mut sock, &[""], 0);
+                        return;
+                    }
+                    if last_user == "查一下空目录并恢复给出结论" {
+                        if !has_tool_res {
+                            write_sse_tool_calls(
+                                &mut sock,
+                                &[(
+                                    "t3a-bad-call",
+                                    "nonexistent_t3a_scan",
+                                    serde_json::json!({"path": "C:\\Users\\demo\\sessions\\workspaces\\w-123"}),
+                                )],
+                            );
+                            return;
+                        }
+                        // Gate AFTER the first tool error and BEFORE the recovery answer so we test LIVE UI.
+                        rr.store(true, Ordering::SeqCst);
+                        let (lock, cv) = &*rg;
+                        drop(
+                            cv.wait_while(lock.lock().unwrap(), |open| !*open)
+                                .unwrap(),
+                        );
+                        write_sse_chunks(
+                            &mut sock,
+                            &["已完成复核：目录中暂无需要处理的文件。"],
+                            0,
+                        );
+                        return;
+                    }
+                    write_sse_chunks(&mut sock, &["收到。"], 0);
+                    return;
+                }
+
+                // First worker call tries a missing tool once, then both settle cleanly.
+                let step = ws.fetch_add(1, Ordering::SeqCst);
+                if step == 0 {
+                    write_sse_tool_calls(
+                        &mut sock,
+                        &[(
+                            "wk-bad",
+                            "nonexistent_worker_tool",
+                            serde_json::json!({}),
+                        )],
+                    );
+                    return;
+                }
+                if last_user.contains("scan workspace a") {
+                    write_sse_chunks(
+                        &mut sock,
+                        &["工作区 A 复核无异常，已生成汇总。"],
+                        0,
+                    );
+                } else {
+                    write_sse_chunks(
+                        &mut sock,
+                        &["工作区 B 复核无异常，已生成汇总。"],
+                        0,
+                    );
+                }
+            });
+        }
+    });
+    let cleanup = S2MockCleanup {
+        stopped: Arc::clone(&stopped),
+        gates: vec![Arc::clone(&router_err_gate)],
+        srv: Some(srv),
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "flowy-feed-s2-t3a-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = flowy_agent::LlmConfig {
+        api_key: Some("tok".into()),
+        provider: "openai".into(),
+        model: "m".into(),
+        base_url: format!("http://{addr}/v1"),
+        ..flowy_agent::LlmConfig::default()
+    };
+    let handle =
+        flowy_agent::AgentHandle::with_config(root.clone(), cfg.clone());
+    handle.set_autonomous_drain(true);
+    let rid = handle.create_router_session().unwrap();
+
+    // 1) Turn 1: worker settles and triggers [WorkEventBatch] which tries a forbidden tool error.
+    handle
+        .submit_router_message(&rid, 71001, "查一下日报并核对结果")
+        .unwrap();
+    let dl1 = Instant::now() + Duration::from_secs(6);
+    while handle.has_busy_session() || obs_ann_err.lock().unwrap().is_none() {
+        assert!(Instant::now() < dl1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ann_err_raw = obs_ann_err.lock().unwrap().clone().unwrap_or_default();
+    assert!(
+        !ann_err_raw.is_empty(),
+        "auto-announce received an internal tool error that observer must hide: {ann_err_raw}"
+    );
+    let h1 = handle.chat_history();
+    let dispatch_count = h1
+        .rows
+        .iter()
+        .filter(|x| matches!(x, ChatLine::ToolCall { name, .. } if name == "dispatch_work"))
+        .count();
+    assert_eq!(
+        dispatch_count, 2,
+        "only Turn 1 user dispatches (2) may appear; auto-announce attempt must not leak: {:?}",
+        h1.rows
+    );
+    assert!(
+        !h1.rows.iter().any(|r| matches!(
+            r,
+            ChatLine::ToolResult { text, is_error: true } if text.contains("should-fail-internal") || text.contains("UNKNOWN_TOOL")
+        )),
+        "auto-announce internal tool error must not leak into ChatHistory: {:?}",
+        h1.rows
+    );
+
+    // 2) Turn 2: LIVE snapshot after a Router tool error before recovery final text arrives.
+    handle
+        .submit_router_message(&rid, 71002, "查一下空目录并恢复给出结论")
+        .unwrap();
+    let dl_gate = Instant::now() + Duration::from_secs(6);
+    while !router_err_reached.load(Ordering::SeqCst) {
+        assert!(Instant::now() < dl_gate);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let live_history = handle.chat_history();
+    let t2_start = live_history
+        .rows
+        .iter()
+        .position(|r| matches!(r, ChatLine::User { text } if text == "查一下空目录并恢复给出结论"))
+        .expect("Turn 2 user prompt in live history");
+    let live_err_idx = (t2_start + 1..live_history.rows.len())
+        .find(|&ix| {
+            matches!(
+                live_history.rows[ix],
+                ChatLine::ToolResult { is_error: true, .. }
+            )
+        })
+        .expect("Turn 2 live ToolResult error present");
+    assert_eq!(
+        live_history.roles[live_err_idx],
+        ChatLineRole::Process,
+        "Router tool error must be classified as Process even mid-turn"
+    );
+
+    for locale in [flowy_i18n::Locale::ZhCn, flowy_i18n::Locale::En] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let (feed, view_cx) = cx.add_window_view(|_, cx| {
+            let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+            let mut feed =
+                ChatFeed::new(ui, i18n.clone(), Some(rid.clone()), cx);
+            feed.sync_history(Some(rid.clone()), live_history.clone(), cx);
+            feed
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view_cx.debug_bounds("chat-tool-error-alert").is_none(),
+            "live recovered/Router tool error must never flash red Role::Alert ({locale:?})"
+        );
+        // Release and check SETTLED + EXPANDED FOLD.
+        if locale == flowy_i18n::Locale::ZhCn {
+            let (lock, cv) = &*router_err_gate;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+            let dl_settle = Instant::now() + Duration::from_secs(6);
+            while handle.has_busy_session() {
+                assert!(Instant::now() < dl_settle);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let settled_history = handle.chat_history();
+        let settled_err_idx = (t2_start + 1..settled_history.rows.len())
+            .find(|&ix| {
+                matches!(
+                    settled_history.rows[ix],
+                    ChatLine::ToolResult { is_error: true, .. }
+                )
+            })
+            .expect("settled ToolResult error present");
+        assert_eq!(
+            settled_history.roles[settled_err_idx],
+            ChatLineRole::Process
+        );
+
+        feed.update(view_cx, |feed, cx| {
+            feed.sync_history(Some(rid.clone()), settled_history.clone(), cx);
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view_cx.debug_bounds("chat-tool-error-alert").is_none(),
+            "settled collapsed turn must have zero red Role::Alert ({locale:?})"
+        );
+        let fold_keys: Vec<usize> = feed.read_with(view_cx, |feed, _| {
+            feed.projection.folds.values().map(|f| f.key).collect()
+        });
+        feed.update(view_cx, |feed, cx| {
+            for fk in fold_keys {
+                feed.set_turn_expanded(fk, true, cx);
+            }
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view_cx.debug_bounds("chat-tool-error-alert").is_none(),
+            "expanded process fold must keep recovered tool errors neutral without Role::Alert ({locale:?})"
+        );
+
+        // 3) RECOVER-AFTER-ERROR where ToolResult { is_error: true } (Process) is the VERY FIRST process row (marker)!
+        let first_err_recovery = ChatHistory {
+            rows: vec![
+                ChatLine::User {
+                    text: "retry flow".into(),
+                },
+                ChatLine::ToolResult {
+                    text: "UNKNOWN_TOOL: dispatch_work at C:\\Users\\demo\\sessions\\workspaces\\w-123".into(),
+                    is_error: true,
+                },
+                ChatLine::Assistant {
+                    text: "Done after recovery.".into(),
+                },
+            ],
+            roles: vec![
+                ChatLineRole::User,
+                ChatLineRole::Process,
+                ChatLineRole::PublicReply,
+            ],
+            status: TurnStatus::Completed,
+            ..ChatHistory::default()
+        };
+        feed.update(view_cx, |feed, cx| {
+            feed.sync_history(Some("first-err".into()), first_err_recovery, cx);
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view_cx.debug_bounds("chat-tool-error-alert").is_none());
+        let first_fold_key = feed.read_with(view_cx, |feed, _| {
+            feed.projection
+                .folds
+                .values()
+                .next()
+                .expect("fold present on recovered first-row error")
+                .key
+        });
+        feed.update(view_cx, |feed, cx| {
+            feed.set_turn_expanded(first_fold_key, true, cx);
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view_cx.debug_bounds("chat-tool-error-alert").is_none(),
+            "first-row marker ToolResult error must still avoid Role::Alert when expanded ({locale:?})"
+        );
+
+        // 4) Single localized terminal Status + safe generic error redaction (NO Role::Alert).
+        let status_only = ChatHistory {
+            rows: vec![
+                ChatLine::User {
+                    text: "status check".into(),
+                },
+                ChatLine::Status {
+                    text: "chat.error_turn_limit_reached".into(),
+                },
+                ChatLine::Status {
+                    text: "UNKNOWN_TOOL: dispatch_work at C:\\Users\\alice\\sessions\\workspaces\\w-9".into(),
+                },
+            ],
+            roles: vec![
+                ChatLineRole::User,
+                ChatLineRole::HostFact,
+                ChatLineRole::HostFact,
+            ],
+            status: TurnStatus::Error {
+                message: "chat.error_turn_limit_reached".into(),
+            },
+            ..ChatHistory::default()
+        };
+        feed.update(view_cx, |feed, cx| {
+            feed.sync_history(Some("status-only".into()), status_only, cx);
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view_cx.debug_bounds("chat-status-row").is_some());
+        assert!(view_cx.debug_bounds("chat-tool-error-alert").is_none());
+
+        // 5) Legacy history (empty roles) standalone unrecovered error preserves red Role::Alert compatibility.
+        let legacy_fatal = ChatHistory {
+            rows: vec![
+                ChatLine::User {
+                    text: "legacy call".into(),
+                },
+                ChatLine::ToolResult {
+                    text: "network unreachable".into(),
+                    is_error: true,
+                },
+            ],
+            roles: Vec::new(),
+            status: TurnStatus::Error {
+                message: "network unreachable".into(),
+            },
+            ..ChatHistory::default()
+        };
+        feed.update(view_cx, |feed, cx| {
+            feed.sync_history(Some("legacy-fatal".into()), legacy_fatal, cx);
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view_cx.debug_bounds("chat-tool-error-alert").is_some(),
+            "legacy unfolded fatal error keeps Role::Alert compatibility ({locale:?})"
+        );
+    }
+
+    // 6) REOPEN from disk: fresh AgentHandle + fresh ChatFeed renders identically with zero red banners.
+    drop(handle);
+    let reopened = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    reopened.select_session(&rid).unwrap();
+    let reopened_history = reopened.chat_history();
+    assert!(
+        !reopened_history.rows.iter().any(|r| matches!(
+            r,
+            ChatLine::ToolResult { text, is_error: true } if text.contains("should-fail-internal")
+        )),
+        "reopened history stays free of [WorkEventBatch] internal errors"
+    );
+    let (_, reopen_cx) = cx.add_window_view(|_, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(flowy_i18n::Locale::En);
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let mut feed = ChatFeed::new(ui, i18n, Some(rid.clone()), cx);
+        feed.sync_history(Some(rid.clone()), reopened_history, cx);
+        feed
+    });
+    reopen_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(reopen_cx.debug_bounds("chat-tool-error-alert").is_none());
+
+    drop(cleanup);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn s2_t3a_colloquial_process_and_preserved_reply_surface_zh_and_en(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::ChatLineRole;
+    for locale in [flowy_i18n::Locale::ZhCn, flowy_i18n::Locale::En] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let t = |k: &str| i18n.t(k);
+
+        // Internal tool names & empty-dir / sandbox scans collapse to colloquial localized copy.
+        for tool in ["glob", "list_dir", "find_files", "query_work_status"] {
+            assert_eq!(
+                crate::pending_card::public_tool_stage_key(tool),
+                Some("chat.progress_searching_workspace")
+            );
+            let seg = crate::pending_card::sanitize_public_progress_segment(
+                &format!("{tool}: sessions/workspaces/w-111/*.md"),
+                &t,
+            )
+            .expect("localized progress stage");
+            assert_eq!(seg, i18n.t("chat.progress_searching_workspace"));
+            assert!(!seg.contains("w-111") && !seg.contains(tool));
+        }
+
+        for cmd in [
+            "powershell: Get-ChildItem C:\\Users\\demo\\sessions\\workspaces\\w-42",
+            "bash: ls /tmp/sessions/workspaces/w-42",
+        ] {
+            let seg =
+                crate::pending_card::sanitize_public_progress_segment(cmd, &t)
+                    .expect("command maps cleanly");
+            assert_eq!(seg, i18n.t("chat.progress_running_task"));
+            assert!(!seg.to_ascii_lowercase().contains("powershell"));
+            assert!(!seg.to_ascii_lowercase().contains("bash"));
+            assert!(!seg.contains("w-42") && !seg.contains("C:\\Users\\demo"));
+        }
+
+        assert_eq!(
+            crate::pending_card::sanitize_public_progress_segment(
+                "manage_work",
+                &t
+            )
+            .as_deref(),
+            Some(i18n.t("chat.bg_task_running").as_str())
+        );
+
+        // Internal errors redact to safe localized generic copy without internal tokens/paths.
+        for raw_err in [
+            "UNKNOWN_TOOL: dispatch_work",
+            "OBJECT_OWNERSHIP_DENIED: art-42",
+            "ARTIFACT_NOT_ACCESSIBLE: art-42",
+            "ARTIFACT_READ_DISALLOWED",
+            "INVALID_ARGS: missing expected_files",
+            "permission denied reading C:\\Users\\demo\\secret.txt",
+            "sandbox rejected /tmp/probe.sh",
+        ] {
+            let safe =
+                crate::pending_card::sanitize_public_error_summary(raw_err, &t);
+            assert_eq!(
+                safe,
+                i18n.t("chat.error_retry_generic"),
+                "[{locale:?}] {raw_err}"
+            );
+            assert!(
+                !safe.contains("UNKNOWN_TOOL")
+                    && !safe.contains("OBJECT_OWNERSHIP_DENIED")
+            );
+            assert!(!safe.contains("C:\\Users") && !safe.contains("/tmp/"));
+        }
+
+        // Preserve fenced code, filenames, URLs, verification & artifact cards alongside folded process.
+        let reply = "已更新 `daily_brief.md`，来源 https://news.example.com/2026 。\n```bash\ncargo test -p flowy-studio\n```";
+        let scrubbed = crate::feed::sanitize_user_facing_bubble(reply, &t);
+        assert!(scrubbed.contains("daily_brief.md"));
+        assert!(scrubbed.contains("https://news.example.com/2026"));
+        assert!(scrubbed.contains("cargo test -p flowy-studio"));
+
+        let sample_issues = vec![flowy_agent::VerificationIssue {
+            code: "ANCHOR_MISSING".into(),
+            field: "S0-title".into(),
+        }];
+        let rows = vec![
+            ChatLine::User {
+                text: "整理今日要闻".into(),
+            },
+            ChatLine::ToolCall {
+                name: "glob".into(),
+                target: "sessions/workspaces/w-42/*.md".into(),
+                call_id: "c-glob".into(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "UNKNOWN_TOOL: glob at C:\\Users\\demo".into(),
+                is_error: true,
+            },
+            ChatLine::ToolCall {
+                name: "bash".into(),
+                target: "ls /tmp/empty".into(),
+                call_id: "c-bash".into(),
+                running: false,
+            },
+            ChatLine::Assistant { text: reply.into() },
+            ChatLine::Artifact {
+                artifact_id: "art-t3a".into(),
+            },
+            ChatLine::Verification {
+                report_id: "report-t3a".into(),
+                artifact_path: "daily_brief.md".into(),
+                artifact_hash: "deadbeef".into(),
+                ok: false,
+                issues: sample_issues,
+                semantic_hint: None,
+                override_used: false,
+                provenance_warnings: Vec::new(),
+                source_session_id: Some("w-42".into()),
+            },
+        ];
+        let roles = vec![
+            ChatLineRole::User,
+            ChatLineRole::Process,
+            ChatLineRole::Process,
+            ChatLineRole::Process,
+            ChatLineRole::PublicReply,
+            ChatLineRole::HostFact,
+            ChatLineRole::HostFact,
+        ];
+        let (feed, view_cx) = cx.add_window_view(|_, cx| {
+            let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+            let mut feed =
+                ChatFeed::new(ui, i18n.clone(), Some("surface".into()), cx);
+            feed.set_artifacts(
+                vec![crate::library::LibraryItem {
+                    id: "art-t3a".into(),
+                    title: "daily_brief.md".into(),
+                    original_name: "daily_brief.md".into(),
+                    description: String::new(),
+                    category: crate::library::Category::default(),
+                    date: String::new(),
+                    time: String::new(),
+                    pending: false,
+                    preview: None,
+                    size_bytes: Some(128),
+                    extension: "md".into(),
+                    media_type: Some("text/markdown".into()),
+                    delivered_at_ms: 1,
+                    delivered_date: String::new(),
+                    delivered_time: String::new(),
+                    source_session_id: "w-42".into(),
+                    source_title: String::new(),
+                    source_deleted: false,
+                    source_unavailable: false,
+                    favorite: false,
+                    availability:
+                        crate::library::ArtifactAvailability::Available,
+                    override_used: false,
+                }],
+                cx,
+            );
+            feed.sync_history(
+                Some("surface".into()),
+                ChatHistory {
+                    rows,
+                    roles,
+                    status: TurnStatus::Completed,
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            feed
+        });
+        let fold_key = feed.read_with(view_cx, |feed, _| {
+            feed.projection.folds.values().next().unwrap().key
+        });
+        feed.update(view_cx, |feed, cx| {
+            feed.set_turn_expanded(fold_key, true, cx);
+            feed.list.scroll_to(gpui::ListOffset {
+                item_ix: 5,
+                offset_in_item: px(0.),
+            });
+        });
+        view_cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(view_cx.debug_bounds("chat-tool-error-alert").is_none());
+        assert!(view_cx.debug_bounds("chat-turn-fold").is_some());
+        assert!(view_cx.debug_bounds("chat-final-bubble").is_some());
+        assert!(
+            view_cx
+                .debug_bounds("chat-artifact-preview-art-t3a")
+                .is_some()
+        );
+        assert!(view_cx.debug_bounds("chat-verification-card").is_some());
+    }
 }

@@ -173,6 +173,7 @@ impl ChatFeed {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let id = artifact_id.to_owned();
+        let sel_id = id.clone();
         let save_id = id.clone();
         let item = self.artifacts.get(artifact_id);
         let icon = item
@@ -255,6 +256,9 @@ impl ChatFeed {
                 .child(icon)
                 .child(
                     div()
+                        .debug_selector(move || {
+                            format!("chat-artifact-preview-{sel_id}")
+                        })
                         .flex_1()
                         .min_w_0()
                         .flex()

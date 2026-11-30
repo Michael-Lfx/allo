@@ -38,7 +38,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::retry_policy::{EffectOutcome, FailureClass, PendingExternalEffect};
 use crate::session::{
-    SessionOrigin, SessionRole, SessionWorkspace, WorkDependencySpec,
+    RequiredDeliverable, SessionOrigin, SessionRole, SessionWorkspace,
+    WorkDependencySpec,
 };
 
 /// Captured conversation origin, workspace, and role intent for a cold-start
@@ -69,6 +70,8 @@ pub struct DispatchOrigin {
     pub expected_task_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<WorkDependencySpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_deliverables: Vec<RequiredDeliverable>,
 }
 
 struct AcceptParams<'a> {
@@ -178,6 +181,9 @@ pub struct AcceptedMessage {
     /// Single-predecessor dependency attached to this dispatch receipt, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<WorkDependencySpec>,
+    /// Required file deliverables pinned on the current dispatch contract.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_deliverables: Vec<RequiredDeliverable>,
 }
 
 /// Reason metadata persisted atomically alongside terminal dead settlement.
@@ -276,6 +282,8 @@ enum JournalEntry {
         expected_task_version: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dependency: Option<WorkDependencySpec>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expected_deliverables: Vec<RequiredDeliverable>,
     },
     Taken {
         id: String,
@@ -766,6 +774,7 @@ impl AcceptanceQueue {
             draft_target: draft_target.clone(),
             expected_task_version: origin.expected_task_version,
             dependency: origin.dependency.clone(),
+            expected_deliverables: origin.expected_deliverables.clone(),
         };
         self.append_locked(&entry)?;
         Ok(AcceptedMessage {
@@ -797,6 +806,7 @@ impl AcceptanceQueue {
             pending_effects: Vec::new(),
             expected_task_version: origin.expected_task_version,
             dependency: origin.dependency,
+            expected_deliverables: origin.expected_deliverables,
         })
     }
 
@@ -886,6 +896,7 @@ impl AcceptanceQueue {
                 draft_target: dead.draft_target.clone(),
                 expected_task_version: dead.expected_task_version,
                 dependency: dead.dependency.clone(),
+                expected_deliverables: dead.expected_deliverables.clone(),
             },
             JournalEntry::Superseded {
                 id: id.to_owned(),
@@ -926,6 +937,7 @@ impl AcceptanceQueue {
             pending_effects: Vec::new(),
             expected_task_version: dead.expected_task_version,
             dependency: dead.dependency.clone(),
+            expected_deliverables: dead.expected_deliverables.clone(),
         }))
     }
 
@@ -1728,6 +1740,7 @@ impl AcceptanceQueue {
                 draft_target: r.draft_target.clone(),
                 expected_task_version: r.expected_task_version,
                 dependency: r.dependency.clone(),
+                expected_deliverables: r.expected_deliverables.clone(),
             });
             if r.attempts > 0 {
                 let taken_at = r.taken_at_ms.unwrap_or(r.created_at_ms);
@@ -2164,6 +2177,7 @@ fn apply_journal_entry(
             draft_target,
             expected_task_version,
             dependency,
+            expected_deliverables,
         } => {
             let pos = receipts.len();
             index_by_id.entry(id.clone()).or_insert(pos);
@@ -2198,6 +2212,7 @@ fn apply_journal_entry(
                 pending_effects: Vec::new(),
                 expected_task_version,
                 dependency,
+                expected_deliverables,
             });
         }
         JournalEntry::Taken {

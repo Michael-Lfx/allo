@@ -1183,6 +1183,10 @@ impl StudioPanel {
         } else {
             format!("{heading} \u{00b7} {owner}")
         };
+        let open_a11y = self.tf(
+            "a11y.queue_attention_target_titled",
+            &[("title", interactive_label.as_str())],
+        );
         div()
             .id(id)
             .w_full()
@@ -1191,7 +1195,7 @@ impl StudioPanel {
             .items_center()
             .gap(self.theme.space(4.))
             .child(
-                theme::interactive(open_id, interactive_label, &self.theme)
+                theme::interactive(open_id, open_a11y, &self.theme)
                     .flex_1()
                     .min_w_0()
                     .px(self.theme.space(8.))
@@ -1272,8 +1276,22 @@ impl StudioPanel {
         a11y_action_label: Option<String>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let is_waiting_card = work.state == "awaiting_approval";
+        let card_open =
+            work.pending_cards.first().map(|c| c.card_id().to_owned());
+        let attn = self.attention_for_work_card(
+            &work.root_session_id,
+            &work.work_id,
+            card_open.as_deref(),
+        );
+        let raw_title = attn
+            .filter(|item| {
+                is_waiting_card
+                    || item.kind == flowy_agent::AttentionKind::PendingCard
+            })
+            .map_or(work.title.as_str(), |item| item.title.as_str());
         let title =
-            self.clean_public_task_title(&work.title, "chat.bg_task_running");
+            self.clean_public_task_title(raw_title, "chat.bg_task_running");
         let heartbeat_detail = work.heartbeat.as_ref().and_then(|hb| {
             crate::pending_card::format_heartbeat_line_localized(hb, &|key| {
                 self.t(key)
@@ -1324,7 +1342,6 @@ impl StudioPanel {
                 ),
             }
         };
-        let is_waiting_card = work.state == "awaiting_approval";
         let cancellable = is_work_cancellable(&work.state);
         let action_text =
             if matches!(work.state.as_str(), "queued" | "retrying") {
@@ -1338,13 +1355,6 @@ impl StudioPanel {
                 &[("action", action_text.as_str()), ("title", title.as_str())],
             )
         });
-        let card_open =
-            work.pending_cards.first().map(|c| c.card_id().to_owned());
-        let attn = self.attention_for_work_card(
-            &work.root_session_id,
-            &work.work_id,
-            card_open.as_deref(),
-        );
         let root_open = work.root_session_id.clone();
         let wid_open = work.work_id.clone();
         let title_open = title.clone();
@@ -1402,6 +1412,10 @@ impl StudioPanel {
         let wid_stop = work.work_id.clone();
         let stop_btn_id = SharedString::from(format!("{}-stop-{}", id.0, id.1));
 
+        let open_a11y = self.tf(
+            "a11y.queue_attention_target_titled",
+            &[("title", title.as_str())],
+        );
         div()
             .id((id.0, id.1))
             .w_full()
@@ -1412,7 +1426,7 @@ impl StudioPanel {
             .child(
                 theme::interactive(
                     SharedString::from(format!("{}-open-{}", id.0, id.1)),
-                    title.clone(),
+                    open_a11y,
                     &self.theme,
                 )
                 .flex_1()

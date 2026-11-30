@@ -347,6 +347,25 @@ pub struct WorkContract {
     pub objects: Vec<TrackedObject>,
 }
 
+/// Checks whether a deliverable name or key designates an internal scratch note.
+///
+/// Scratch artifacts (`_scratch_note.txt`, `_scratch*`) must never count
+/// toward fulfilling a user deliverable contract or briefing report.
+#[must_use]
+pub fn is_scratch_deliverable_name(name: &str, key: &str) -> bool {
+    let base = Path::new(name.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_else(|| name.trim())
+        .to_ascii_lowercase();
+    let key_lower = key.trim().to_ascii_lowercase();
+    base.starts_with("_scratch")
+        || base == "scratch_note.txt"
+        || key_lower.starts_with("_scratch")
+        || key_lower.starts_with("scratch-note")
+        || key_lower.starts_with("scratch_note")
+}
+
 impl WorkContract {
     #[must_use]
     pub fn find_object(&self, object_id: &str) -> Option<&TrackedObject> {
@@ -433,6 +452,11 @@ impl WorkContract {
             return Vec::new();
         }
         let mut used = vec![false; delivered.len()];
+        for (idx, (name, key)) in delivered.iter().enumerate() {
+            if is_scratch_deliverable_name(name, key) {
+                used[idx] = true;
+            }
+        }
         let mut missing = Vec::new();
         // Match explicit filenames first so extension-only items cannot steal them.
         for req in self
@@ -824,6 +848,16 @@ pub struct QuestionResultRecord {
     pub delivered_via_router_message: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_router_message_id: Option<String>,
+    /// Optional host-synthesized summary attached for multi-result or complex
+    /// synthesis under the same `origin_message_id`. Never replaces `body`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_body: Option<String>,
+    /// Highest `contract_revision` reflected by `summary_body`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_contract_revision: Option<u32>,
+    /// Sorted `result_key` list covered by `summary_body`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary_result_keys: Vec<String>,
 }
 
 #[expect(

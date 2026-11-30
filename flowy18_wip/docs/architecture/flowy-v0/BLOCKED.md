@@ -149,3 +149,12 @@ cd flowy18_wip
 - **待在隔离 Windows 测试环境用候选二进制补验的项**（目标构建 `C:\Users\38788\AppData\Local\Temp\flowy18-round2-target\debug\flowy-app.exe`，SHA-256 `DFB716814B6116981A86DB63AD712B3DC222C663BE573B63F1C6248B0A76E011`）：
   1. **实机桌面 UIA 与视觉复核（UX-08）**：在独立隔离 Windows 测试账号/虚拟机以隔离数据启动同一 EXE，截图并检查浅/深双主题、`900x640` 窄窗及原生 Windows UIA 树标签无截断/错位。
   2. **普通前台硬件键盘验收（UX-08）**：在真实有焦点前台窗口下，验证 `Tab`/`Shift-Tab`/`Enter` 在 `chat-cardless-attention-stack`、四入口跳转及 `pending-cards-stack` 第二张卡之间的真实键盘遍历与触发。
+
+---
+
+## 8. ⏳ S2 公开回复与结果投递外部环境测试边界（2026-11-30）
+
+- **已验证覆盖**：S2 冻结候选包 `C:\Users\38788\AppData\Local\Temp\flowy18-s2-target\debug\flowy-app.exe`（`SHA256=4DABE3DDC2AC8D56C372A6A6366DCA522204C126464309BD369A343BE964D1E3`）已通过 `-DataMode IsolatedDir` + 本地 Mock 完成双语（`zh-CN`/`en`）、双主题（Light/Dark）、`900x640` 窄窗与 `1280x820` 宽屏桌面启动、三轮工具交互、进度看板与资料库 UIA 断言及全部 11 张像素质检（全程未触碰日用 `%APPDATA%\Flowy\Flowy\data`）。
+- **明确未在本次隔离验证覆盖的外部边界**：
+  1. **真实云端鉴权与外部 LLM 实时联调**：因宿主机保留日用 `%APPDATA%\Flowy\Flowy\data`（见 §7）且未获准运行 live-cloud E2E，真实公网账号凭据及外部大模型真实延迟流式表现留待独立测试环境获准后补验。
+  2. **OS 前台物理键盘遍历（`Tab` / `Shift-Tab` / `Enter`）**：在非交互自动化会话窗口下未向桌面投递真实 OS 硬件按键事件，焦点流转与触发已由无头 GPUI 交互测试与 Windows UIA 控件定位覆盖。

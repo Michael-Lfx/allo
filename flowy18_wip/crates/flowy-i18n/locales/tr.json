@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_turn_limit_reached": "Son yanıt tamamlanmadan önce araç adım sınırına ulaşıldığı için durduruldu.",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "Çalışma alanını aç: {path}",
   "a11y.scroll_workspace_picker": "Çalışma alanı seçici kaydırma alanı",
   "composer.pin_workspace": "Çalışma alanını sabitle",
-  "composer.unpin_workspace": "Çalışma alanının sabitlemesini kaldır"
+  "composer.unpin_workspace": "Çalışma alanının sabitlemesini kaldır",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "Kullanılabilir bir özet veya nihai yanıt üretilmedi ve teslim edilebilir bir dosya bulunmuyor.",
+  "chat.no_full_text_available": "Bu sefer kullanılabilir bir özet üretilmediğinden şu anda yapıştırılabilecek tam metin yok.",
+  "chat.full_text_truncated_open_file": "Özgün içerik çok uzun veya düz metin değil; lütfen dosyayı doğrudan açın: {name}",
+  "chat.choose_file_preview_prompt": "Açılabilir birden fazla sonuç dosyası anlık görüntüsü var; incelemek için birini seçin:"
 }

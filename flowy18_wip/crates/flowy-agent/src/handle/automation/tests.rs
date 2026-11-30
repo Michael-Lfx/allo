@@ -94,6 +94,7 @@ fn dispatch_user_work(
                 requested_mode: Some(mode),
                 target_work_id: None,
                 target_object_ids: Vec::new(),
+                expected_files: Vec::new(),
                 request_id: None,
                 call_id: None,
                 caller_submission_id: None,

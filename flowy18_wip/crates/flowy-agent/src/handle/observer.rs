@@ -195,6 +195,9 @@ impl TurnObserver for UiObserver {
 
     fn text(&self, session: &str, delta: &str) {
         if let Some(live) = lock(&self.state.live).get_mut(session) {
+            if live.active_turn_is_internal {
+                return;
+            }
             live.projection.apply_text(delta);
         }
         self.state.stream_changed(session);
@@ -202,6 +205,9 @@ impl TurnObserver for UiObserver {
 
     fn reasoning(&self, session: &str, delta: &str) {
         if let Some(live) = lock(&self.state.live).get_mut(session) {
+            if live.active_turn_is_internal {
+                return;
+            }
             live.projection.apply_reasoning(delta);
             let hb =
                 live.heartbeat.get_or_insert_with(BranchHeartbeat::default);
@@ -220,6 +226,9 @@ impl TurnObserver for UiObserver {
             return;
         }
         if let Some(live) = lock(&self.state.live).get_mut(session) {
+            if live.active_turn_is_internal {
+                return;
+            }
             live.projection.flush();
             let duplicate = matches!(
                 live.projection.lines.last(),
@@ -266,8 +275,10 @@ impl TurnObserver for UiObserver {
                 .unwrap_or_else(|| session.to_owned());
             fallback_receipt_id =
                 live.active_dispatch_receipt_id.clone().unwrap_or_default();
-            live.projection
-                .push_tool_call(name, target.clone(), call_id);
+            if !live.active_turn_is_internal {
+                live.projection
+                    .push_tool_call(name, target.clone(), call_id);
+            }
             let hb =
                 live.heartbeat.get_or_insert_with(BranchHeartbeat::default);
             hb.current_action = if target.is_empty() {
@@ -433,36 +444,41 @@ impl TurnObserver for UiObserver {
                 })
                 .flatten();
         if let Some(live) = lock(&self.state.live).get_mut(session) {
-            live.projection.finish_tool_call(
-                call_id,
-                &display_text,
-                effective_is_error,
-            );
-            if let Some(card) = verification_line {
-                if let (
-                    Some(rid),
-                    ChatLine::Verification {
-                        report_id,
-                        artifact_path,
-                        ..
-                    },
-                ) = (live.active_dispatch_receipt_id.as_ref(), &card)
-                {
-                    live.card_receipts.insert(
-                        super::verification_receipt_key(
+            if !live.active_turn_is_internal {
+                live.projection.finish_tool_call(
+                    call_id,
+                    &display_text,
+                    effective_is_error,
+                );
+                if let Some(card) = verification_line {
+                    if let (
+                        Some(rid),
+                        ChatLine::Verification {
                             report_id,
                             artifact_path,
-                        ),
-                        rid.clone(),
-                    );
+                            ..
+                        },
+                    ) = (live.active_dispatch_receipt_id.as_ref(), &card)
+                    {
+                        live.card_receipts.insert(
+                            super::verification_receipt_key(
+                                report_id,
+                                artifact_path,
+                            ),
+                            rid.clone(),
+                        );
+                    }
+                    upsert_verification_line(&mut live.projection.lines, card);
                 }
-                upsert_verification_line(&mut live.projection.lines, card);
             }
             // Drop the cached arguments either way; a failed call leaves the
             // file untouched, so only settled calls get a change row.
             let change =
                 take_file_change(&self.state.tool_args, session, call_id, &cwd);
-            if !is_error && let Some(change) = change {
+            if !live.active_turn_is_internal
+                && !is_error
+                && let Some(change) = change
+            {
                 live.projection.push_file_change(
                     change.path,
                     change.kind,
@@ -691,16 +707,34 @@ impl UiObserver {
         {
             self.state.report_storage_error();
         }
-        if let Some(status) = staged_status
-            && let Some(live) = lock(&self.state.live).get_mut(session)
-        {
-            live.status = status;
+        if let Some(status) = staged_status {
+            let defer = !matches!(
+                status,
+                TurnStatus::WaitingForUser | TurnStatus::DeliveryFailed
+            ) && {
+                let mut deferred = lock(&self.state.deferred_terminal_statuses);
+                if let Some(slot) = deferred.get_mut(session) {
+                    *slot = Some(status.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if !defer {
+                if matches!(status, TurnStatus::WaitingForUser) {
+                    lock(&self.state.deferred_terminal_statuses)
+                        .remove(session);
+                }
+                if let Some(live) = lock(&self.state.live).get_mut(session) {
+                    live.status = status;
+                }
+                self.state.push_update(AgentUpdate::Session {
+                    id: session.to_owned(),
+                });
+                self.notify_root_if_worker(session);
+                self.state.push_update(AgentUpdate::Sessions);
+            }
         }
-        self.state.push_update(AgentUpdate::Session {
-            id: session.to_owned(),
-        });
-        self.notify_root_if_worker(session);
-        self.state.push_update(AgentUpdate::Sessions);
     }
 }
 
@@ -1323,12 +1357,24 @@ pub(super) fn import_engine_sessions(
                     }
                 })
                 .collect::<BTreeSet<_>>();
+            let legacy_replies: BTreeSet<String> = record
+                .question_results
+                .iter()
+                .filter(|r| r.delivered_via_router_message)
+                .filter_map(|r| r.delivered_router_message_id.clone())
+                .collect();
+            let allow_all_work_batch = record.question_results.is_empty();
             if existing_ids != allowed {
-                let mut projected = project_messages_with_index(
+                let mut projected = project_messages_with_legacy(
                     &record.messages,
                     &allowed,
                     override_index.as_ref(),
                     None,
+                    if allow_all_work_batch {
+                        None
+                    } else {
+                        Some(&legacy_replies)
+                    },
                 );
                 append_missing_artifacts(
                     &mut projected.lines,
@@ -1415,11 +1461,23 @@ pub(super) fn import_engine_sessions(
             }
             continue;
         }
-        let mut projected = project_messages_with_index(
+        let legacy_replies: BTreeSet<String> = record
+            .question_results
+            .iter()
+            .filter(|r| r.delivered_via_router_message)
+            .filter_map(|r| r.delivered_router_message_id.clone())
+            .collect();
+        let allow_all_work_batch = record.question_results.is_empty();
+        let mut projected = project_messages_with_legacy(
             &record.messages,
             &allowed,
             override_index.as_ref(),
             None,
+            if allow_all_work_batch {
+                None
+            } else {
+                Some(&legacy_replies)
+            },
         );
         append_missing_artifacts(&mut projected.lines, &override_artifacts);
         bind_override_artifact_receipts(
@@ -1580,11 +1638,23 @@ pub(super) fn restore_existing_history(
                 latest = Some((row, index));
             }
             None if message.id.starts_with("submission-") => {
-                let recovered = project_messages_with_index(
+                let legacy_replies: BTreeSet<String> = record
+                    .question_results
+                    .iter()
+                    .filter(|r| r.delivered_via_router_message)
+                    .filter_map(|r| r.delivered_router_message_id.clone())
+                    .collect();
+                let allow_all_work_batch = record.question_results.is_empty();
+                let recovered = project_messages_with_legacy(
                     &record.messages[index..],
                     allowed,
                     overrides,
                     None,
+                    if allow_all_work_batch {
+                        None
+                    } else {
+                        Some(&legacy_replies)
+                    },
                 );
                 lines.extend(recovered.lines);
                 existing.card_receipts.extend(recovered.card_receipts);
@@ -1631,11 +1701,23 @@ pub(super) fn restore_existing_history(
         .map(str::trim)
         .filter(|rid| !rid.is_empty())
         .map(str::to_owned);
-    let mut recovered = project_messages_with_index(
+    let legacy_replies: BTreeSet<String> = record
+        .question_results
+        .iter()
+        .filter(|r| r.delivered_via_router_message)
+        .filter_map(|r| r.delivered_router_message_id.clone())
+        .collect();
+    let allow_all_work_batch = record.question_results.is_empty();
+    let mut recovered = project_messages_with_legacy(
         &record.messages[index + 1..],
         allowed,
         overrides,
         initial_receipt,
+        if allow_all_work_batch {
+            None
+        } else {
+            Some(&legacy_replies)
+        },
     );
     for line in &mut recovered.lines {
         if let ChatLine::Reasoning {
@@ -1885,8 +1967,25 @@ pub(super) fn project_messages_with_index(
     overrides: Option<&crate::delivery::OverrideIndex>,
     initial_receipt: Option<String>,
 ) -> ProjectedMessages {
+    project_messages_with_legacy(
+        messages,
+        allowed,
+        overrides,
+        initial_receipt,
+        None,
+    )
+}
+
+fn project_messages_with_legacy(
+    messages: &[Message],
+    allowed: &BTreeSet<String>,
+    overrides: Option<&crate::delivery::OverrideIndex>,
+    initial_receipt: Option<String>,
+    legacy_router_reply_ids: Option<&BTreeSet<String>>,
+) -> ProjectedMessages {
     let mut lines = Vec::new();
     let mut card_receipts = BTreeMap::new();
+    let mut in_work_event_batch = false;
     let mut current_receipt = initial_receipt
         .as_deref()
         .map(str::trim)
@@ -1898,6 +1997,11 @@ pub(super) fn project_messages_with_index(
         match message.role {
             Role::System => {}
             Role::User => {
+                in_work_event_batch = matches!(
+                    &message.source,
+                    MessageSource::SystemEvent { event_kind }
+                    if event_kind == "work_event_batch"
+                );
                 if matches!(message.source, MessageSource::User)
                     && !is_internal_resume_message(message)
                 {
@@ -1975,6 +2079,13 @@ pub(super) fn project_messages_with_index(
                 }
             }
             Role::Assistant => {
+                if in_work_event_batch
+                    && legacy_router_reply_ids.is_some_and(|allowed_ids| {
+                        !allowed_ids.contains(&message.id)
+                    })
+                {
+                    continue;
+                }
                 for block in &message.content {
                     match block {
                         ContentBlock::Text { text } => {

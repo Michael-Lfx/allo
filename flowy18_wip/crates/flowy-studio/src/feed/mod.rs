@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use flowy_agent::{ChatHistory, ChatLine, TurnStatus};
+use flowy_agent::{
+    ChatHistory, ChatLine, QuestionTurnPhase, QuestionTurnStatus, TurnStatus,
+};
 use flowy_i18n::I18n;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{
@@ -22,7 +24,8 @@ mod settlement;
 mod tests;
 
 #[cfg(test)]
-pub use bubbles::{sanitize_user_facing_bubble, tool_result_display_label};
+pub use bubbles::tool_result_display_label;
+pub use bubbles::{sanitize_user_facing_bubble, sanitize_user_facing_summary};
 pub use indicator::{WorkingIndicator, WorkingIndicatorEvent};
 #[cfg(test)]
 use settlement::collect_latest_deliverables;
@@ -61,6 +64,8 @@ pub struct ChatFeed {
     cached_has_trace_attention: bool,
     pub(in crate::feed) turn_attentions:
         HashMap<usize, Vec<flowy_agent::AttentionItem>>,
+    pub(in crate::feed) turn_question_statuses:
+        HashMap<usize, QuestionTurnStatus>,
     pub(in crate::feed) user_turn_ordinals: HashMap<usize, usize>,
     history: ChatHistory,
     suppress_trailing_stopped: bool,
@@ -214,6 +219,7 @@ impl ChatFeed {
             cached_session_artifacts: Vec::new(),
             cached_has_trace_attention: false,
             turn_attentions: HashMap::new(),
+            turn_question_statuses: HashMap::new(),
             user_turn_ordinals: HashMap::new(),
             history: ChatHistory::default(),
             suppress_trailing_stopped: false,
@@ -369,6 +375,25 @@ impl ChatFeed {
         history: ChatHistory,
         cx: &mut Context<'_, Self>,
     ) {
+        let next_statuses: HashMap<usize, QuestionTurnStatus> = history
+            .question_statuses
+            .iter()
+            .map(|qs| (qs.turn_index, qs.clone()))
+            .collect();
+        let mut changed_status_turns = Vec::new();
+        for (turn, prev) in &self.turn_question_statuses {
+            if next_statuses.get(turn) != Some(prev) {
+                changed_status_turns.push(*turn);
+            }
+        }
+        for (turn, next) in &next_statuses {
+            if self.turn_question_statuses.get(turn) != Some(next)
+                && !changed_status_turns.contains(turn)
+            {
+                changed_status_turns.push(*turn);
+            }
+        }
+        self.turn_question_statuses = next_statuses;
         let same_session =
             session.as_deref().unwrap_or_default() == self.session;
         let top = self.list.logical_scroll_top();
@@ -380,6 +405,20 @@ impl ChatFeed {
         });
         self.history = history;
         self.apply_projection(session, anchor, cx);
+        if !changed_status_turns.is_empty() {
+            let mut touched_any = false;
+            for (&row_ix, &turn_ix) in &self.user_turn_ordinals {
+                if changed_status_turns.contains(&turn_ix)
+                    && row_ix < self.lines.len()
+                {
+                    self.list.remeasure_items(row_ix..row_ix + 1);
+                    touched_any = true;
+                }
+            }
+            if touched_any {
+                cx.notify();
+            }
+        }
     }
 
     fn apply_projection(
@@ -389,8 +428,9 @@ impl ChatFeed {
         cx: &mut Context<'_, Self>,
     ) {
         let name = session.as_deref().unwrap_or_default();
-        let mut projection = Projection::build_live(
+        let mut projection = Projection::build_live_with_roles(
             &self.history.rows,
+            &self.history.roles,
             self.history.streaming,
             !self.history.status.is_busy(),
             self.history.pending_user_rows,
@@ -536,6 +576,157 @@ impl ChatFeed {
                 },
             });
         }
+    }
+
+    pub(in crate::feed) fn question_status_badge(
+        &self,
+        index: usize,
+        row_id: u64,
+    ) -> Option<gpui::AnyElement> {
+        let turn = self.user_turn_ordinals.get(&index)?;
+        let qs = self.turn_question_statuses.get(turn)?;
+        let status_label = if qs.phase == QuestionTurnPhase::Processing {
+            self.t("chat.question_processing")
+        } else {
+            let phase_text = match qs.phase {
+                QuestionTurnPhase::Processing => {
+                    self.t("chat.question_processing")
+                }
+                QuestionTurnPhase::Queued => self.t("chat.bg_work_queued"),
+                QuestionTurnPhase::Running => qs
+                    .stage_hint
+                    .as_deref()
+                    .and_then(|raw| {
+                        crate::pending_card::sanitize_public_progress_segment(
+                            raw,
+                            &|k| self.t(k),
+                        )
+                    })
+                    .unwrap_or_else(|| self.t("chat.status_running")),
+                QuestionTurnPhase::Retrying => self.t("chat.question_retrying"),
+                QuestionTurnPhase::WaitingForUser => {
+                    self.t("chat.status_waiting_for_user")
+                }
+                QuestionTurnPhase::Completed => self.t("chat.status_completed"),
+                QuestionTurnPhase::Stopped => self.t("chat.status_stopped"),
+                QuestionTurnPhase::Failed => self.t("chat.status_error"),
+                QuestionTurnPhase::NeedsVerification => {
+                    self.t("chat.status_needs_verification")
+                }
+            };
+            if qs.work_id.is_some() || qs.goal.is_some() {
+                let clean_goal =
+                    qs.goal.as_deref().map(str::trim).filter(|g| !g.is_empty());
+                let scheduled = clean_goal.map_or_else(
+                    || self.t("chat.question_scheduled"),
+                    |goal| {
+                        self.i18n.tf(
+                            "chat.question_scheduled_titled",
+                            &[("goal", goal)],
+                        )
+                    },
+                );
+                format!("{scheduled} · {phase_text}")
+            } else {
+                phase_text
+            }
+        };
+        let policy = self.theme.motion_policy();
+        let (leading, qs_fg, qs_border, qs_bg) = match qs.phase {
+            QuestionTurnPhase::Processing
+            | QuestionTurnPhase::Queued
+            | QuestionTurnPhase::Running
+            | QuestionTurnPhase::Retrying => (
+                crate::motion::live_dot(
+                    ("chat-question-dot", row_id),
+                    self.theme.status_active(),
+                    policy,
+                ),
+                self.theme.ink(),
+                self.theme.status_active().opacity(0.35),
+                self.theme.status_active_bg(),
+            ),
+            QuestionTurnPhase::WaitingForUser
+            | QuestionTurnPhase::NeedsVerification => (
+                div()
+                    .size(px(6.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(self.theme.status_attention())
+                    .into_any_element(),
+                self.theme.status_attention(),
+                self.theme.status_attention().opacity(0.45),
+                self.theme.status_attention_bg(),
+            ),
+            QuestionTurnPhase::Failed => (
+                div()
+                    .size(px(6.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(self.theme.danger())
+                    .into_any_element(),
+                self.theme.danger(),
+                self.theme.danger().opacity(0.45),
+                self.theme.danger_bg(),
+            ),
+            QuestionTurnPhase::Completed => (
+                flowy_ui::icons::check()
+                    .size(px(12.))
+                    .text_color(self.theme.status_verified())
+                    .into_any_element(),
+                self.theme.muted(),
+                self.theme.line(),
+                self.theme.soft().opacity(0.55),
+            ),
+            QuestionTurnPhase::Stopped => (
+                div()
+                    .size(px(6.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(self.theme.muted())
+                    .into_any_element(),
+                self.theme.muted(),
+                self.theme.line(),
+                self.theme.soft().opacity(0.55),
+            ),
+        };
+        Some(
+            div()
+                .w_full()
+                .pt(px(2.))
+                .flex()
+                .justify_start()
+                .child(
+                    div()
+                        .id(("chat-question-status", row_id))
+                        .debug_selector(|| "chat-question-status".to_owned())
+                        .role(gpui::Role::Status)
+                        .aria_label(status_label.clone())
+                        .max_w(px(560.))
+                        .px(self.theme.space(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(qs_border)
+                        .bg(qs_bg)
+                        .flex()
+                        .items_center()
+                        .gap(self.theme.space(6.))
+                        .child(leading)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(qs_fg)
+                                .child(status_label),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn sync_rows(

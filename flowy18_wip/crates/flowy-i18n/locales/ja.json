@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "外部データを一時的に取得できません。再試行してください",
   "chat.error_retry_timeout": "リクエストがタイムアウトしました。再試行または範囲を絞ってください",
   "chat.error_retry_generic": "タスクの処理が中断されました。再試行してください",
+  "chat.error_turn_limit_reached": "最終回答を完了する前にツール呼び出しの上限に達したため停止しました。",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "対象ファイルの位置または内容が変更されたため、再度確認してください。",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "ワークスペースを開く: {path}",
   "a11y.scroll_workspace_picker": "ワークスペース選択スクロール領域",
   "composer.pin_workspace": "ワークスペースを固定",
-  "composer.unpin_workspace": "ワークスペースの固定を解除"
+  "composer.unpin_workspace": "ワークスペースの固定を解除",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "利用可能なレポートまたは最終回答が生成されず、納品可能な成果物ファイルもありません。",
+  "chat.no_full_text_available": "今回は利用可能なレポートが生成されなかったため、貼り付けられる全文はありません。",
+  "chat.full_text_truncated_open_file": "元の内容が大きいかプレーンテキストではないため、ファイルを直接開いて確認してください：{name}",
+  "chat.choose_file_preview_prompt": "複数の結果ファイルスナップショットが利用可能です。開くものを選択してください："
 }

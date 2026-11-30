@@ -1161,7 +1161,9 @@ impl StudioPanel {
         });
 
         let summary_line = if shown_files.is_empty() {
-            live_hint.or_else(|| group.preview.clone())
+            live_hint.or_else(|| group.preview.clone()).map(|raw| {
+                crate::feed::sanitize_user_facing_summary(&raw, &|k| self.t(k))
+            })
         } else {
             None
         };
@@ -1431,7 +1433,7 @@ impl StudioPanel {
                             item,
                         );
                     let a11y = self.tf(
-                        "a11y.attention_target_titled",
+                        "a11y.board_attention_target_titled",
                         &[("title", label.as_str())],
                     );
                     chips = chips.child(
