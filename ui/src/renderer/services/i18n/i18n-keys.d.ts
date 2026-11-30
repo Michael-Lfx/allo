@@ -3742,6 +3742,7 @@ export type I18nKey =
   | 'learning.learningGraphFindingsFieldMints'
   | 'learning.learningGraphFindingsFieldNewAliases'
   | 'learning.learningGraphFindingsFieldNewConcepts'
+  | 'learning.learningGraphFindingsFieldProvenanceVoided'
   | 'learning.learningGraphFindingsFieldReview'
   | 'learning.learningGraphFindingsFieldReviewProblems'
   | 'learning.learningGraphFindingsFieldScope'
