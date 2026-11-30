@@ -899,6 +899,47 @@ pub(crate) fn voided_findings(voided: &[VoidedProvenanceRow]) -> Vec<super::Revi
         .collect()
 }
 
+/// 缺失行（挂号表自认无出处）→ findings 行（sf16 R-a；调用方走既有 j09
+/// warn 通道落库——与 [`normalization_findings`] / [`voided_findings`] 同
+/// 缝）。自认缺失却放行 = 机械校验 Err，所以缺失行只在**打回轮**出现，随
+/// 被拒批丢弃前在此落账；调用方传行级作废（sf13）过滤后的存活表。
+///
+/// field 用独立机器名 `missing-row`（m3 的缺口分类
+/// `concept_gaps::is_concept_gap` 按结构化标记识别，不依赖散文启发式）；node
+/// 填批内教该概念的节点标题（批内找不到回退「批」）。措辞三约束（票面 m3 回
+/// 灌机制）：概念名用「」引出——
+/// `gap_resolved` 靠它对照已教账退休；措辞逐字稳定——`same_gap` 靠它并组；
+/// issue/advice 带缺席词 + 教学依赖词——散文兜底路径同判（双保险）。term
+/// **不进「」**：引号段会被并进缺口判名集合，term 不在已教账会让缺口永不
+/// 退休。
+pub(crate) fn missing_row_findings(
+    rows: &[TermProvenance],
+    batch: &ProposedBatch,
+) -> Vec<super::ReviewFinding> {
+    rows.iter()
+        .filter(|row| row.source == TermSource::Missing)
+        .map(|row| {
+            let concept = row.concept.trim();
+            let node = batch
+                .nodes
+                .iter()
+                .find(|node| {
+                    node.teaches
+                        .iter()
+                        .any(|teaches| teaches.name.trim() == concept)
+                })
+                .map(|node| node.title.trim().to_owned())
+                .unwrap_or_else(|| "批".to_owned());
+            super::ReviewFinding {
+                node,
+                field: "missing-row".into(),
+                issue: format!("「{concept}」在挂号表中自认无出处（名词 {} 查无出处）", row.term.trim()),
+                advice: format!("后续批次可先教或先挂号「{concept}」，再承载依赖它的节点"),
+            }
+        })
+        .collect()
+}
+
 /// 行名词是否逐字来自定义原文。宽容面：去掉首尾空白与**尾随括注**（模型常
 /// 写「数（直线上点对应的数）」这类注释），其余逐字比对——允许改写的行会把
 /// 「名词」变成综述，审计面随之失真。`pub(crate)`：碎片裁决「范围外」机械核

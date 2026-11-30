@@ -2121,6 +2121,15 @@ pub(crate) async fn concept_review(
                             keep
                         });
                     }
+                    // sf16 R-a：缺失行（挂号表自认无出处）逐条留痕（field =
+                    // missing-row）——自认缺失却放行 = 机械校验 Err，所以缺失
+                    // 行只在打回轮出现，随被拒批丢弃前在此落账（与 rs2 归一
+                    // findings 同缝走 j09 通道）。取行级作废（sf13）过滤后的
+                    // 存活行：被作废行已从表里移除，不会变成欠账。
+                    normalization_findings.extend(provenance::missing_row_findings(
+                        &verdict.term_provenance,
+                        batch,
+                    ));
                     // Stage 1 报告模式：直出/同节点/在册未教留痕不挡门
                     // （pg0 实测直出 63.2%，等提示词校准后再翻 enforce）。
                     for message in &outcome.report_only {
