@@ -374,6 +374,54 @@ describe('quizSessionController 失败路径（u3 + u5 R2/R3：409 冲突通道 
     expect(closeRequests).toHaveLength(1);
   });
 
+  // sf5 R-b：409 分支之内按原因码分流（纪元守卫之后）。非未到期的 409 带了
+  // 原因码就说它自己的词典句——归档课不再是「任务进行中」。
+  test('sf5：start 409 带原因码（归档课）→ 词典专门句 toast；刷新与关闭通道照走', async () => {
+    const { controller, toasts, conflicts, closeRequests } = makeHarness({
+      quizStart: async () => {
+        throw new BackendHttpError({
+          method: 'POST',
+          path: '/api/learning/courses/course-1/quiz/start',
+          status: 409,
+          body: {
+            success: false,
+            error: 'Conflict: 课程已归档，恢复后可继续',
+            code: 'CONFLICT',
+            details: { kind: 'course.archived' },
+          },
+        });
+      },
+    });
+    expect(await controller.start()).toBe(false);
+    expect(controller.getState()).toEqual(initialQuizSessionState);
+    expect(toasts).toEqual(['learning.courseArchived']);
+    expect(toasts[0]).not.toBe('learning.conflictBusy');
+    expect(conflicts).toHaveLength(1);
+    expect(closeRequests).toHaveLength(1);
+  });
+
+  test('sf5：未到期报文漂移但 details 带 trigger → 仍给 quizNotDueHint（K 取 details.trigger）', async () => {
+    const { controller, toasts, conflicts, closeRequests } = makeHarness({
+      quizStart: async () => {
+        throw new BackendHttpError({
+          method: 'POST',
+          path: '/api/learning/courses/course-1/quiz/start',
+          status: 409,
+          body: {
+            success: false,
+            error: 'Conflict: quiz not due',
+            code: 'CONFLICT',
+            details: { kind: 'quiz.not_due', settled: 4, trigger: 6 },
+          },
+        });
+      },
+    });
+    expect(await controller.start()).toBe(false);
+    expect(toasts).toEqual(['learning.quizNotDueHint:{"trigger":6}']);
+    expect(conflicts).toHaveLength(1);
+    expect(closeRequests).toHaveLength(1);
+  });
+
   test('start 网络故障（传输面）→ error 相 + networkUnstable 文案，不触发冲突通道与自关（重试路径保留）', async () => {
     const { controller, conflicts, closeRequests } = makeHarness({
       quizStart: async () => {
