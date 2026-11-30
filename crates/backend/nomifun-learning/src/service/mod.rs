@@ -223,6 +223,17 @@ pub struct GrowthRunStats {
     pub review_fragments_rows: usize,
     pub review_fragments_unhandled: usize,
     pub review_fragments_degraded: bool,
+    /// 三值裁决分布（sf19 R-a）：被接受结论的裁决行按裁决词计数（和 =
+    /// `review_fragments_rows`）——v3c 噪声占比基线的数据源。
+    pub review_fragments_noise: usize,
+    pub review_fragments_noun: usize,
+    pub review_fragments_out_of_scope: usize,
+    /// 点名清单分源计数（sf19 R-a）：机械清单跨源全行按来源落桶（和 =
+    /// 清单行数；与 `review_fragments_total` 的合并渲染口径并存不互代）。
+    pub review_fragments_by_definition: usize,
+    pub review_fragments_by_node_title: usize,
+    pub review_fragments_by_intent: usize,
+    pub review_fragments_by_scope: usize,
     /// L1 名字形态提示读数（y01 生长侧）：`ng.mints.name_hint` 行数——
     /// 只提示不阻断（smoke 生长 OK 读数行 `name_hints={n}`）。
     pub name_hints: usize,
