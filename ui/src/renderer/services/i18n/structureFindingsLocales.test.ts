@@ -42,6 +42,9 @@ const FINDINGS_KEYS = [
   'learningGraphFindingsFieldProvenanceVoided',
   'learningGraphFindingsFieldNewConcepts',
   'learningGraphFindingsFieldNewAliases',
+  // sf16：打回轮落账的问题条（problem）与挂号表缺失行（missing-row）
+  'learningGraphFindingsFieldProblem',
+  'learningGraphFindingsFieldMissingRow',
 ] as const;
 
 /** Interpolations each string must keep in BOTH locales. */

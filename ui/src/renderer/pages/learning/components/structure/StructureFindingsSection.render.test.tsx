@@ -163,8 +163,9 @@ describe('StructureFindingsList render (m1)', () => {
 
   // 评审把 finding 挂在节点意图上（findings[].field 是自由文本，真数据出现过
   // intent）；未处置片段 / 评审问题转留痕 / 术语出处 / 新概念 / 新别名是降级
-  // 与归一通道的留痕类别——都该走词典，不把机器名甩给用户。
-  test('意图字段与降级 / 归一通道的字段机器名走词典', async () => {
+  // 与归一通道的留痕类别；行作废（sf13）/ 打回问题条与挂号表缺失行（sf16）
+  // 是机械通道的留痕类别——都该走词典，不把机器名甩给用户。
+  test('意图字段与降级 / 归一 / 机械通道的字段机器名走词典', async () => {
     const machineNames = [
       'intent',
       'fragments',
@@ -172,12 +173,15 @@ describe('StructureFindingsList render (m1)', () => {
       'term_provenance',
       'new_concepts',
       'new_aliases',
+      'provenance_voided',
+      'problem',
+      'missing-row',
     ];
     const html = await renderList(
       'zh-CN',
       machineNames.map((field, index) => finding({ seq: index, field, issue: `探针 ${index}` })),
     );
-    for (const label of ['意图', '片段', '评审问题', '术语出处', '新概念', '新别名']) {
+    for (const label of ['意图', '片段', '评审问题', '术语出处', '新概念', '新别名', '行作废', '打回问题', '缺失行']) {
       expect(html).toContain(label);
     }
     for (const machineName of machineNames) {
