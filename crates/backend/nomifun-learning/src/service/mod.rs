@@ -211,6 +211,9 @@ pub struct GrowthRunStats {
     pub review_provenance_registry_only: usize,
     pub review_provenance_direct_violations: usize,
     pub review_provenance_sibling_self_taught: usize,
+    /// 循环自证/自落行按行作废数（sf13）：一行过度执行不再连坐整表的频率
+    /// 真机可观察（off 臂恒零）。
+    pub review_provenance_voided: usize,
     /// Stage 1 执法档标签（enforce-all / covered-enforce / report-all；off 表
     /// 时缺席 = `off`）。
     pub review_provenance_stage1: String,

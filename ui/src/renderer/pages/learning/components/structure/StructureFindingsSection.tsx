@@ -33,6 +33,7 @@ const FIELD_LABEL_KEYS: Record<string, string> = {
   fragments: 'learning.learningGraphFindingsFieldFragments',
   review_problems: 'learning.learningGraphFindingsFieldReviewProblems',
   term_provenance: 'learning.learningGraphFindingsFieldTermProvenance',
+  provenance_voided: 'learning.learningGraphFindingsFieldProvenanceVoided',
   new_concepts: 'learning.learningGraphFindingsFieldNewConcepts',
   new_aliases: 'learning.learningGraphFindingsFieldNewAliases',
 };
