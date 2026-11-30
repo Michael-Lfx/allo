@@ -1443,6 +1443,81 @@ async fn run_json(
     Ok(ExitCode::SUCCESS)
 }
 
+/// 碎片裁决读数行段（m9 补接，sf19 R-a 扩列）：grow/loop OK 行的
+/// `[fragments: …]` 段单源——三值分布（verdicts=noise/noun/out_of_scope，
+/// 和 = rows）与分源计数（by_source=definition/node_title/intent/scope，
+/// 和 = 机械清单跨源全行数）随旧四值同行落列。
+fn fragments_readout_segment(stats: &nomifun_learning::GrowthRunStats) -> String {
+    format!(
+        "[fragments: total={} rows={} unhandled={} degraded={} \
+         verdicts=noise={} noun={} out_of_scope={} \
+         by_source=definition={} node_title={} intent={} scope={}]",
+        stats.review_fragments_total,
+        stats.review_fragments_rows,
+        stats.review_fragments_unhandled,
+        stats.review_fragments_degraded,
+        stats.review_fragments_noise,
+        stats.review_fragments_noun,
+        stats.review_fragments_out_of_scope,
+        stats.review_fragments_by_definition,
+        stats.review_fragments_by_node_title,
+        stats.review_fragments_by_intent,
+        stats.review_fragments_by_scope,
+    )
+}
+
+#[cfg(test)]
+mod fragments_readout_tests {
+    use super::fragments_readout_segment;
+
+    /// sf19 R-a 探针：碎片读数行段扩列——旧四值之外必须带三值分布
+    /// （`verdicts=`）与分源计数（`by_source=`）两个具名段（读数面非门禁，
+    /// 行文无逐字解析方——只在段形状层面钉死，防字段漏印）。
+    #[test]
+    fn fragments_readout_segment_carries_distribution_and_source_counts() {
+        let stats = nomifun_learning::GrowthRunStats {
+            attempts_used: 1,
+            stop_reason: "success".into(),
+            review_provenance_rows: 0,
+            review_provenance_invalid: 0,
+            review_provenance_retried: 0,
+            review_provenance_degraded: false,
+            review_provenance_external_hits: 0,
+            review_provenance_normalized: 0,
+            review_provenance_declared_rows: 0,
+            review_provenance_registry_only: 0,
+            review_provenance_direct_violations: 0,
+            review_provenance_sibling_self_taught: 0,
+            review_provenance_voided: 0,
+            review_provenance_stage1: "off".into(),
+            review_fragments_total: 2,
+            review_fragments_rows: 2,
+            review_fragments_unhandled: 0,
+            review_fragments_degraded: false,
+            review_fragments_noise: 1,
+            review_fragments_noun: 1,
+            review_fragments_out_of_scope: 0,
+            review_fragments_by_definition: 2,
+            review_fragments_by_node_title: 0,
+            review_fragments_by_intent: 0,
+            review_fragments_by_scope: 0,
+            name_hints: 0,
+            redraft_spliced: 0,
+            review_state: false,
+            review_state_injections: 0,
+            review_degraded: false,
+        };
+        let segment = fragments_readout_segment(&stats);
+        assert!(segment.contains("verdicts="), "读数段缺三值分布：{segment}");
+        assert!(segment.contains("by_source="), "读数段缺分源计数：{segment}");
+        assert!(
+            segment.contains("noise=1") && segment.contains("noun=1"),
+            "三值分布逐值落段：{segment}"
+        );
+        assert!(segment.contains("definition=2"), "分源计数逐源落段：{segment}");
+    }
+}
+
 /// `learning-smoke grow` / `loop`：生长冒烟（loop = 结构生成先行）。
 /// s1 判据（失败非零退出）：
 /// - 首批 assumes 全空（仅空登记表机械地板；账非空时由就绪即发布判据验覆盖）；
@@ -1588,38 +1663,37 @@ async fn run_grow(
         let stats = wiring.service.growth_run_stats();
         name_hints_last = stats.as_ref().map(|stats| stats.name_hints).unwrap_or(0);
         match stats {
-            Some(stats) => println!(
-                "  round {round}: batch #{seq}, {nodes} nodes, criteria green  \
-                 [retry: attempts_used={}, stop_reason={}]  \
-                 [provenance: rows={} invalid={} retried={} degraded={} external_hits={} normalized={} voided={} declared={} registry_only={} direct={} sibling={} stage1={}]  \
-                 [fragments: total={} rows={} unhandled={} degraded={}]  \
-                 [names: name_hints={}]  \
-                 [redraft_spliced={}]  \
-                 [review_state: {} injections={} review_degraded={}]",
-                stats.attempts_used,
-                stats.stop_reason,
-                stats.review_provenance_rows,
-                stats.review_provenance_invalid,
-                stats.review_provenance_retried,
-                stats.review_provenance_degraded,
-                stats.review_provenance_external_hits,
-                stats.review_provenance_normalized,
-                stats.review_provenance_voided,
-                stats.review_provenance_declared_rows,
-                stats.review_provenance_registry_only,
-                stats.review_provenance_direct_violations,
-                stats.review_provenance_sibling_self_taught,
-                stats.review_provenance_stage1,
-                stats.review_fragments_total,
-                stats.review_fragments_rows,
-                stats.review_fragments_unhandled,
-                stats.review_fragments_degraded,
-                stats.name_hints,
-                stats.redraft_spliced,
-                if stats.review_state { "on" } else { "off" },
-                stats.review_state_injections,
-                stats.review_degraded
-            ),
+            Some(stats) => {
+                let fragments_segment = fragments_readout_segment(&stats);
+                println!(
+                    "  round {round}: batch #{seq}, {nodes} nodes, criteria green  \
+                     [retry: attempts_used={}, stop_reason={}]  \
+                     [provenance: rows={} invalid={} retried={} degraded={} external_hits={} normalized={} voided={} declared={} registry_only={} direct={} sibling={} stage1={}]  \
+                     {fragments_segment}  \
+                     [names: name_hints={}]  \
+                     [redraft_spliced={}]  \
+                     [review_state: {} injections={} review_degraded={}]",
+                    stats.attempts_used,
+                    stats.stop_reason,
+                    stats.review_provenance_rows,
+                    stats.review_provenance_invalid,
+                    stats.review_provenance_retried,
+                    stats.review_provenance_degraded,
+                    stats.review_provenance_external_hits,
+                    stats.review_provenance_normalized,
+                    stats.review_provenance_voided,
+                    stats.review_provenance_declared_rows,
+                    stats.review_provenance_registry_only,
+                    stats.review_provenance_direct_violations,
+                    stats.review_provenance_sibling_self_taught,
+                    stats.review_provenance_stage1,
+                    stats.name_hints,
+                    stats.redraft_spliced,
+                    if stats.review_state { "on" } else { "off" },
+                    stats.review_state_injections,
+                    stats.review_degraded
+                );
+            }
             None => println!("  round {round}: batch #{seq}, {nodes} nodes, criteria green"),
         }
         // 批后对照读数（m10）：ready 前后并排的「后」半张——对照卡看批后

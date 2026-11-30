@@ -119,6 +119,66 @@ pub(crate) enum FragmentRuling {
     OutOfScope,
 }
 
+/// 三值裁决分布（sf19 R-a 扩列；读数面非门禁）：被接受结论的裁决行按裁决
+/// 词逐行落桶——`rows` 口径的细分（noise + noun + out_of_scope = rows），
+/// v3c 噪声占比基线的数据源。跨评审调用累加：[`FragmentReadout::merge`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct FragmentVerdictCounts {
+    /// 「噪声」裁决行数（放行）。
+    pub(crate) noise: usize,
+    /// 「名词」裁决行数（须打回并指名）。
+    pub(crate) noun: usize,
+    /// 「范围外」裁决行数（过机械核放行）。
+    pub(crate) out_of_scope: usize,
+}
+
+impl FragmentVerdictCounts {
+    /// 裁决行逐行按裁决词落桶（调用方 = 评审主路接受结论的 `fragments`
+    /// 数组；与 `rows` 同源同量，此处只读不改语义）。
+    pub(crate) fn of_rows(rows: &[FragmentVerdict]) -> Self {
+        let mut counts = Self::default();
+        for row in rows {
+            match row.verdict {
+                FragmentRuling::Noise => counts.noise += 1,
+                FragmentRuling::Noun => counts.noun += 1,
+                FragmentRuling::OutOfScope => counts.out_of_scope += 1,
+            }
+        }
+        counts
+    }
+}
+
+/// 点名清单分源计数（sf19 R-a 扩列；读数面非门禁）：机械清单**跨源全行**
+/// 按来源落桶（和 = 清单行数）——与 [`FragmentReadout::fragments`] 的合并
+/// 渲染口径并存不互代（合并把同词跨源折一行，分源计数保留来源构成）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct FragmentSourceCounts {
+    /// 提名（mints ∪ new_aliases）定义源行数。
+    pub(crate) definition: usize,
+    /// 节点显示名源行数。
+    pub(crate) node_title: usize,
+    /// 节点 intent 源行数。
+    pub(crate) intent: usize,
+    /// 节点 scope 源行数。
+    pub(crate) scope: usize,
+}
+
+impl FragmentSourceCounts {
+    /// 点名清单逐行按来源落桶（调用方 = 评审主路的机械清单全行）。
+    pub(crate) fn of_naming(naming: &[NameFragment]) -> Self {
+        let mut counts = Self::default();
+        for frag in naming {
+            match frag.source {
+                FragmentSource::Definition => counts.definition += 1,
+                FragmentSource::NodeTitle => counts.node_title += 1,
+                FragmentSource::Intent => counts.intent += 1,
+                FragmentSource::Scope => counts.scope += 1,
+            }
+        }
+        counts
+    }
+}
+
 /// 碎片裁决机械读数（smoke 输出 `fragments: total/rows/unhandled/degraded`
 /// 行的数据源；读数面非门禁）。跨评审调用累加：[`FragmentReadout::merge`]。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -132,6 +192,12 @@ pub(crate) struct FragmentReadout {
     pub(crate) unhandled: usize,
     /// 「名词却放行」类自相矛盾两连败 → Degraded 保守放行。
     pub(crate) degraded: bool,
+    /// 三值裁决分布（sf19 R-a）：被接受结论的裁决行按裁决词计数
+    /// （和 = `rows`）。
+    pub(crate) verdicts: FragmentVerdictCounts,
+    /// 点名清单分源计数（sf19 R-a）：机械清单跨源全行按来源落桶
+    /// （和 = 清单行数）。
+    pub(crate) by_source: FragmentSourceCounts,
 }
 
 impl FragmentReadout {
@@ -140,6 +206,13 @@ impl FragmentReadout {
         self.rows += other.rows;
         self.unhandled += other.unhandled;
         self.degraded |= other.degraded;
+        self.verdicts.noise += other.verdicts.noise;
+        self.verdicts.noun += other.verdicts.noun;
+        self.verdicts.out_of_scope += other.verdicts.out_of_scope;
+        self.by_source.definition += other.by_source.definition;
+        self.by_source.node_title += other.by_source.node_title;
+        self.by_source.intent += other.by_source.intent;
+        self.by_source.scope += other.by_source.scope;
     }
 }
 
@@ -297,10 +370,22 @@ pub(crate) fn validate_fragments(
                 // 指名等价类（rs6）：闭包 = {片段 term} ∪ 治理名词行 term，
                 // 任一命中即算指名。pass=true 第一臂分毫不动：判名词却放行
                 // 仍是自相矛盾（方向守恒——等价类不放行无指名的签字）。
+                // sf19 R-b（上游 #234 裁决 2）再加一路**机器读法**放宽：与
+                // 任一已被指名的清单片段互含（relates）也算指名——模型对短
+                // 内核词「射线」给足指名时，互含的长片段「射线张开」不再被
+                // 逐字核伪重复作废。只放宽 reject 轮的读法、不把 reject 变
+                // pass；边界由护栏钉死：部分重叠（互不包含）不算、无互含
+                // 关系的独立指名不覆盖。
+                let named_by_problems =
+                    |term: &str| problems.iter().any(|p| relates(&p.issue, term));
+                let covered_by_named_fragment = naming
+                    .iter()
+                    .any(|other| relates(&other.term, &frag.term) && named_by_problems(&other.term));
                 if pass
-                    || !problems
+                    || !(problems
                         .iter()
                         .any(|p| relates(&p.issue, &frag.term) || relates(&p.issue, &fv.term))
+                        || covered_by_named_fragment)
                 {
                     return Err(format!(
                         "片段「{}」判「名词」却放行或未在 problems 指名（自相矛盾）",
@@ -712,12 +797,71 @@ mod tests {
     #[test]
     fn readout_merges_accumulate() {
         let mut total = FragmentReadout::default();
-        total.merge(&FragmentReadout { fragments: 3, rows: 3, unhandled: 0, degraded: false });
-        total.merge(&FragmentReadout { fragments: 2, rows: 0, unhandled: 2, degraded: true });
+        total.merge(&FragmentReadout {
+            fragments: 3,
+            rows: 3,
+            unhandled: 0,
+            degraded: false,
+            verdicts: FragmentVerdictCounts { noise: 2, noun: 1, out_of_scope: 0 },
+            by_source: FragmentSourceCounts { definition: 2, node_title: 1, intent: 0, scope: 0 },
+        });
+        total.merge(&FragmentReadout {
+            fragments: 2,
+            rows: 0,
+            unhandled: 2,
+            degraded: true,
+            verdicts: FragmentVerdictCounts { noise: 0, noun: 0, out_of_scope: 0 },
+            by_source: FragmentSourceCounts { definition: 1, node_title: 0, intent: 1, scope: 0 },
+        });
         assert_eq!(
             total,
-            FragmentReadout { fragments: 5, rows: 3, unhandled: 2, degraded: true }
+            FragmentReadout {
+                fragments: 5,
+                rows: 3,
+                unhandled: 2,
+                degraded: true,
+                verdicts: FragmentVerdictCounts { noise: 2, noun: 1, out_of_scope: 0 },
+                by_source: FragmentSourceCounts {
+                    definition: 3,
+                    node_title: 1,
+                    intent: 1,
+                    scope: 0
+                },
+            }
         );
+    }
+
+    /// sf19 R-a 探针（红）：两值裁决夹具 → 三值分布逐值落桶（noise 1 +
+    /// noun 1，范围外 0）——读数面 v3c 噪声占比基线的数据源。
+    #[test]
+    fn verdict_distribution_counts_rows_by_ruling() {
+        let rows = vec![
+            verdict("线段", "噪声", "切词碎片"),
+            verdict("内角", "名词", "构件名词无出处"),
+        ];
+        let counts = FragmentVerdictCounts::of_rows(&rows);
+        assert_eq!(counts.noise, 1, "{counts:?}");
+        assert_eq!(counts.noun, 1, "{counts:?}");
+        assert_eq!(counts.out_of_scope, 0, "{counts:?}");
+    }
+
+    /// sf19 R-a 探针（红）：点名清单分源计数——跨源全行口径逐源落桶
+    /// （同词双源各计一行，和 = 清单行数；与 `fragments` 的合并渲染口径
+    /// 并存不互代）。
+    #[test]
+    fn naming_by_source_counts_rows_per_source() {
+        let naming = vec![
+            frag("线段", FragmentSource::Definition),
+            frag("顶点", FragmentSource::NodeTitle),
+            frag("方程", FragmentSource::Intent),
+            frag("方程", FragmentSource::Scope),
+            frag("边", FragmentSource::Scope),
+        ];
+        let counts = FragmentSourceCounts::of_naming(&naming);
+        assert_eq!(counts.definition, 1, "{counts:?}");
+        assert_eq!(counts.node_title, 1, "{counts:?}");
+        assert_eq!(counts.intent, 1, "{counts:?}");
+        assert_eq!(counts.scope, 2, "{counts:?}");
     }
 
     // ── 点名清单派生 ─────────────────────────────────────────────────────
@@ -1341,5 +1485,84 @@ mod tests {
         let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
             .unwrap_err();
         assert!(error.contains("未在 problems 指名"), "{error}");
+    }
+
+    // ── sf19 R-b 名词臂覆盖核放宽（上游 #234 裁决 2） ─────────────────────
+
+    /// 正例（sf19 R-b 探针，红）：片段「射线张开」判名词、problems 只逐字
+    /// 指名清单里更短的「射线」——互含（射线张开 ⊃ 射线）= 被指名的清单
+    /// 片段覆盖长片段。旧读法：problems 既不含「射线张开」、裁决行 term 也
+    /// 是「射线张开」本身 → 指名核逐字核伪，实质已指名的 reject 被整份
+    /// 打回（ Err）。放宽后：与任一已被指名的清单片段互含即算指名。
+    #[test]
+    fn named_shorter_fragment_covers_related_noun_fragment() {
+        let naming = vec![
+            frag("射线", FragmentSource::Definition),
+            frag("射线张开", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("射线", "名词", "像样领域名词，查无出处"),
+            verdict("射线张开", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「射线」查无出处，打回")];
+        assert_eq!(
+            validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default()),
+            Ok(vec![]),
+            "「射线」已被指名，互含的长片段「射线张开」不再重复打回"
+        );
+    }
+
+    /// 护栏①（sf19 R-b 反例，恒红行为钉）：部分重叠不算互含——「张开角」
+    /// 与「射线张开」只共享「张开」，双向都不包含（relates 均假），problems
+    /// 指名「张开角」不覆盖「射线张开」。放宽停在子串互含，不降到字符交叠。
+    #[test]
+    fn partial_overlap_without_containment_does_not_cover() {
+        let naming = vec![
+            frag("张开角", FragmentSource::Definition),
+            frag("射线张开", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("张开角", "名词", "像样领域名词，查无出处"),
+            verdict("射线张开", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「张开角」查无出处，打回")];
+        let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("射线张开"), "{error}");
+    }
+
+    /// 护栏②（sf19 R-b 反例，恒红行为钉）：独立点名的「内角和」不覆盖无
+    /// 互含关系的「边」——problems 指名 A 片段 ≠ 指名 B 片段（互不含则互
+    /// 不覆盖）。
+    #[test]
+    fn independent_named_fragment_is_not_covered_by_unrelated_naming() {
+        let naming = vec![
+            frag("边", FragmentSource::Definition),
+            frag("内角和", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("边", "名词", "像样领域名词，查无出处"),
+            verdict("内角和", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「内角和」查无出处，打回")];
+        let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("「边」"), "{error}");
+    }
+
+    /// 护栏③（sf19 R-b 反例，恒红行为钉）：pass 臂分毫不动——互含覆盖只
+    /// 放宽「reject 且已指名」的机器读法，判名词却签字放行（pass=true）仍
+    /// 自相矛盾（方向守恒）。
+    #[test]
+    fn named_fragment_coverage_does_not_open_the_pass_arm() {
+        let naming = vec![
+            frag("射线张开", FragmentSource::Definition),
+            frag("射线", FragmentSource::Definition),
+        ];
+        let verdicts = vec![verdict("射线张开", "名词", "像样领域名词，查无出处")];
+        let problems = vec![problem("缺口名词「射线」查无出处，打回")];
+        let error = validate_fragments(&verdicts, true, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("判「名词」却放行"), "{error}");
     }
 }
