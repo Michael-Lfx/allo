@@ -2,8 +2,8 @@
 id: sf22
 title: 空态分叉 + 时长轻注 + 机器标识清尾
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -76,3 +76,29 @@ part_of: map.md
 - **测试面**：无必红。`plainLanguageDictionary.test.ts:71` 钉了
   `learningGraphStructDoorRefsLabel` 文案，不要顺手删键。BlockDetail 现有
   测试不点开块详情。闸门：`check:i18n`。
+
+## Resolution
+
+**结论速览**：三 R 全落位，零后端改动（集成分支合并提交 `9ab7d5441`；票提交
+`a3c4e246b`，18 文件）。红→绿 15 例新测试；学习页
+`bun test --isolate src/renderer/pages/learning` **640 pass / 0 fail**
+（合并后主仓连跑 2 遍同读数；基线 625）；typecheck、i18n 服务 49 / 0、
+check:i18n 12605 键（+4 新增 −1 死键 + 3 改写）、check:motion 82/82、
+dead-css / button-layout-contract / error-surface-contract / theme 全过。
+
+- **R-a 空态分诊（按订正节用 `graph.blocked`，未用 sf20 gap）**：全部
+  completed → 「本课已学完」；satisfied 含 skipped → 中性「部分节点已跳过」
+  （不说学完）；就绪空 + `graph.blocked` 非空 → 列薄弱供给 + 「复习薄弱
+  节点」行动钮——**放内容区，折叠头部藏不住**（订正节的真无出路问题）；
+  残局兜底旧句。
+- **R-b 时长轻注**：`learningGraphNodeMinutes` → 「约 {{min}} 分钟（估）」
+  （LessonStudy 同键复用、死键 `minutes` 删）；`xpGaugeRemaining` →
+  「预计还需约 {{count}} 分钟」（内部词 `est` 清除）；`?? 10` 兜底不上屏
+  （分支判据改 primaryLesson）。
+- **R-c 机器标识（R11 默认）**：`BlockDetail` slug 行删；裸 door id 的 Tag
+  与 `GateCoverage` Tooltip / aria 改 terrain 判据摘要句；settings 裸
+  `{{algo}}` 改人话句、算法码收进 Tooltip（诊断不丢）。
+- **实现注**：`BlockDetail` 出判据需 terrain——经 `StructureGraphTab` →
+  Mindmap / RelationNet / RouteMap 加可缺席 `terrain?` prop 透传（票面未写
+  通路，取最小接线）；sf3 两用例因 aria 契约变化同步（改值即红类，票内一并
+  修）；455–462 定义检查族按订正节移出未动。
