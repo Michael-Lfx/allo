@@ -1,14 +1,13 @@
 use crate::{
     ArchiveError, DownloadBody, GitHubHandoff, HttpBytes, HttpText,
-    InstallTransport, MAX_PACKAGE_BYTES, NetTransport, ScanError, SkillId,
-    Store, StoreError, TransportError, classify_download, collect_tree_hashes,
-    content_hash_matches, extract_github_skill, extract_skill_zip,
-    normalize_relative, parse_skill_id, percent_encode, retry_delay, scan_tree,
-    sha256_hex,
+    InstallTransport, MAX_PACKAGE_BYTES, NetTransport, RegistryError,
+    ScanError, SkillId, Store, StoreError, TransportError, UNVERSIONED,
+    classify_download, content_hash_matches, extract_github_skill,
+    extract_skill_zip, parse_skill_id, percent_encode, project_installed,
+    retry_delay, scan_tree, sha256_hex,
 };
-use serde_json::Value;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +20,6 @@ use thiserror::Error;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallStep {
     Resolve,
-    Verify,
     Fetch,
     Hash,
     Scan,
@@ -33,7 +31,6 @@ impl InstallStep {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Resolve => "resolve",
-            Self::Verify => "verify",
             Self::Fetch => "fetch",
             Self::Hash => "hash",
             Self::Scan => "scan",
@@ -45,7 +42,6 @@ impl InstallStep {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "resolve" => Some(Self::Resolve),
-            "verify" => Some(Self::Verify),
             "fetch" => Some(Self::Fetch),
             "hash" => Some(Self::Hash),
             "scan" => Some(Self::Scan),
@@ -82,7 +78,6 @@ impl InstallOrigin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallProgress {
-    Verifying,
     Downloading,
     Validating,
     Scanning,
@@ -147,9 +142,8 @@ impl InstallRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallEvent {
-    Verified { ok: bool },
     Fetched,
-    Hashed { expected: String, actual: String },
+    Hashed { content_hash: String },
     Scanned,
     Staged,
     Committed,
@@ -157,10 +151,12 @@ pub enum InstallEvent {
 
 #[derive(Debug, Error)]
 pub enum InstallError {
-    #[error("skill verification rejected installation: {0}")]
+    #[error("skill operation rejected: {0}")]
     Rejected(String),
-    #[error("skill verification response is invalid: {0}")]
-    InvalidVerify(String),
+    #[error("skill metadata is invalid: {0}")]
+    InvalidMetadata(String),
+    #[error("skill manifest: {0}")]
+    Registry(#[from] RegistryError),
     #[error("skill transport: {0}")]
     Transport(#[from] TransportError),
     #[error("skill archive: {0}")]
@@ -171,29 +167,12 @@ pub enum InstallError {
     Store(#[from] StoreError),
     #[error("skill filesystem: {0}")]
     Io(#[from] io::Error),
-    #[error("content hash mismatch: expected {expected}, got {actual}")]
-    HashMismatch { expected: String, actual: String },
     #[error("event is not valid at install step {step:?}")]
     Unexpected { step: InstallStep },
     #[error("skill package content hash does not match: expected {expected}")]
     ContentHashMismatch { expected: String },
     #[error("skill is already installed at {0}")]
     AlreadyInstalled(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerifiedFile {
-    pub path: String,
-    pub sha256: String,
-    pub size: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerifyReceipt {
-    pub id: SkillId,
-    pub display_name: String,
-    pub summary: String,
-    pub files: Vec<VerifiedFile>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,20 +199,11 @@ pub fn advance(
 ) -> Result<InstallRecord, InstallError> {
     let mut next = record.clone();
     match (record.step, event) {
-        (InstallStep::Resolve, InstallEvent::Verified { ok: true }) => {
-            next.step = InstallStep::Verify;
-        }
-        (InstallStep::Resolve, InstallEvent::Verified { ok: false }) => {
-            return Err(InstallError::Rejected("verification failed".into()));
-        }
-        (InstallStep::Verify, InstallEvent::Fetched) => {
+        (InstallStep::Resolve, InstallEvent::Fetched) => {
             next.step = InstallStep::Fetch;
         }
-        (InstallStep::Fetch, InstallEvent::Hashed { expected, actual }) => {
-            if expected != actual {
-                return Err(InstallError::HashMismatch { expected, actual });
-            }
-            next.content_hash = actual;
+        (InstallStep::Fetch, InstallEvent::Hashed { content_hash }) => {
+            next.content_hash = content_hash;
             next.step = InstallStep::Hash;
         }
         (InstallStep::Hash, InstallEvent::Scanned) => {
@@ -250,10 +220,9 @@ pub fn advance(
     Ok(next)
 }
 
-#[must_use]
-pub fn verify_url(id: &SkillId) -> String {
+fn metadata_url(id: &SkillId) -> String {
     format!(
-        "https://clawhub.ai/api/v1/skills/{}/verify?ownerHandle={}&tag=latest",
+        "https://clawhub.ai/api/v1/skills/{}?ownerHandle={}",
         percent_encode(&id.slug),
         percent_encode(&id.owner_handle)
     )
@@ -269,140 +238,52 @@ pub fn download_url(id: &SkillId) -> String {
     )
 }
 
-pub fn accept_verify_body(body: &str) -> Result<(), InstallError> {
-    let value: Value = serde_json::from_str(body)
-        .map_err(|error| InstallError::InvalidVerify(error.to_string()))?;
-    let passed = value.get("ok").and_then(Value::as_bool) == Some(true)
-        && value.get("decision").and_then(Value::as_str) == Some("pass")
-        && value
-            .get("security")
-            .and_then(|security| security.get("status"))
-            .and_then(Value::as_str)
-            == Some("clean");
-    if passed {
-        Ok(())
-    } else {
-        Err(InstallError::Rejected(
-            "verify did not pass the security gate".into(),
-        ))
-    }
+#[derive(Deserialize)]
+struct SkillMetadata {
+    owner: MetadataOwner,
+    skill: MetadataSkill,
+    #[serde(rename = "latestVersion")]
+    latest_version: MetadataVersion,
 }
 
-pub fn parse_verify_body(
+#[derive(Deserialize)]
+struct MetadataOwner {
+    handle: String,
+}
+
+#[derive(Deserialize)]
+struct MetadataSkill {
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct MetadataVersion {
+    version: String,
+}
+
+fn parse_latest_id(
     body: &str,
     requested: &SkillId,
-) -> Result<VerifyReceipt, InstallError> {
-    let value: Value = serde_json::from_str(body)
-        .map_err(|error| InstallError::InvalidVerify(error.to_string()))?;
-    if value.get("ok").and_then(Value::as_bool) != Some(true)
-        || value.get("decision").and_then(Value::as_str) != Some("pass")
-    {
-        return Err(InstallError::Rejected(
-            "verify did not return ok=true and decision=pass".into(),
-        ));
-    }
-    let security = value
-        .get("security")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            InstallError::InvalidVerify("missing security".into())
-        })?;
-    if security.get("status").and_then(Value::as_str) != Some("clean") {
-        return Err(InstallError::Rejected(
-            "security status is not clean".into(),
-        ));
-    }
-    let owner = value
-        .get("publisherHandle")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            InstallError::InvalidVerify("missing publisherHandle".into())
-        })?;
-    let slug = value
-        .get("slug")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| InstallError::InvalidVerify("missing slug".into()))?;
-    let version = value
-        .get("version")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            InstallError::InvalidVerify("missing resolved version".into())
-        })?;
-    let id = parse_skill_id(owner, slug, version)
-        .map_err(|error| InstallError::InvalidVerify(error.to_string()))?;
+) -> Result<SkillId, InstallError> {
+    let metadata: SkillMetadata = serde_json::from_str(body)
+        .map_err(|error| InstallError::InvalidMetadata(error.to_string()))?;
+    let id = parse_skill_id(
+        &metadata.owner.handle,
+        &metadata.skill.slug,
+        &metadata.latest_version.version,
+    )
+    .map_err(|error| InstallError::InvalidMetadata(error.to_string()))?;
     if id.owner_handle != requested.owner_handle || id.slug != requested.slug {
-        return Err(InstallError::Rejected(
-            "verify identity does not match the requested skill".into(),
+        return Err(InstallError::InvalidMetadata(
+            "publisher or slug does not match the requested skill".into(),
         ));
     }
-    let files = value
-        .get("artifact")
-        .and_then(|artifact| artifact.get("files"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            InstallError::InvalidVerify("missing artifact files".into())
-        })?;
-    if files.is_empty() || files.len() > 200 {
-        return Err(InstallError::InvalidVerify(
-            "artifact file count is invalid".into(),
+    if id.version == UNVERSIONED {
+        return Err(InstallError::InvalidMetadata(
+            "missing published version".into(),
         ));
     }
-    let mut verified = Vec::with_capacity(files.len());
-    let mut total = 0_u64;
-    for file in files {
-        let path = file
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                InstallError::InvalidVerify("file path missing".into())
-            })?;
-        let sha256 = file
-            .get("sha256")
-            .and_then(Value::as_str)
-            .filter(|value| value.len() == 64)
-            .ok_or_else(|| {
-                InstallError::InvalidVerify("file sha256 missing".into())
-            })?;
-        let size =
-            file.get("size").and_then(Value::as_u64).ok_or_else(|| {
-                InstallError::InvalidVerify("file size missing".into())
-            })?;
-        total = total.saturating_add(size);
-        verified.push(VerifiedFile {
-            path: normalize_relative(path),
-            sha256: sha256.to_ascii_lowercase(),
-            size,
-        });
-    }
-    if total > MAX_PACKAGE_BYTES {
-        return Err(InstallError::Rejected(
-            "verified files exceed the package size cap".into(),
-        ));
-    }
-    if !verified.iter().any(|file| file.path == "SKILL.md") {
-        return Err(InstallError::Rejected("artifact has no SKILL.md".into()));
-    }
-    let display_name = value
-        .get("displayName")
-        .and_then(Value::as_str)
-        .unwrap_or(&id.slug)
-        .to_owned();
-    let summary = value
-        .get("card")
-        .and_then(|_| value.get("summary"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    Ok(VerifyReceipt {
-        id,
-        display_name,
-        summary,
-        files: verified,
-    })
+    Ok(id)
 }
 
 pub struct SkillInstaller<T> {
@@ -487,23 +368,22 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         previous: Option<&InstallRecord>,
         progress: &mut dyn FnMut(InstallProgress),
     ) -> Result<InstallOutcome, InstallError> {
-        progress(InstallProgress::Verifying);
-        let mut record = begin_community_install(requested);
-        let verify = self.fetch_verify(requested)?;
-        record.id = verify.id.clone();
-        record = advance(&record, InstallEvent::Verified { ok: true })?;
         progress(InstallProgress::Downloading);
-        let downloaded = self.fetch_package(&verify.id)?;
+        let id = if requested.version == UNVERSIONED {
+            self.fetch_latest_id(requested)?
+        } else {
+            requested.clone()
+        };
+        let mut record = begin_community_install(&id);
+        let downloaded = self.fetch_package(&id)?;
         record = advance(&record, InstallEvent::Fetched)?;
         progress(InstallProgress::Validating);
         let staging = self.staging_path();
-        let install_root = install_dir(&self.root, &verify.id);
+        let install_root = install_dir(&self.root, &id);
         if install_root.exists() {
             let store = Store::open(&self.db_path())?;
-            let recorded = store
-                .installed()?
-                .iter()
-                .any(|record| record.id == verify.id);
+            let recorded =
+                store.installed()?.iter().any(|record| record.id == id);
             if recorded {
                 return Err(InstallError::AlreadyInstalled(
                     install_root.display().to_string(),
@@ -511,6 +391,7 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
             }
             fs::remove_dir_all(&install_root)?;
         }
+        let guard = StagingGuard(Some(staging.clone()));
         let content_hash = match &downloaded {
             InstallPackage::Zip(bytes) => {
                 extract_skill_zip(bytes, &staging)?;
@@ -530,35 +411,25 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
                 handoff.content_hash.clone()
             }
         };
-        record = advance(
-            &record,
-            InstallEvent::Hashed {
-                expected: content_hash.clone(),
-                actual: content_hash.clone(),
-            },
-        )?;
-        let guard = StagingGuard(Some(staging.clone()));
-        verify_tree(&staging, &verify.files)?;
+        record = advance(&record, InstallEvent::Hashed { content_hash })?;
         progress(InstallProgress::Scanning);
         scan_tree(&staging)?;
+        let skill = project_installed(&staging, &record)?;
         record = advance(&record, InstallEvent::Scanned)?;
         record = advance(&record, InstallEvent::Staged)?;
         progress(InstallProgress::Committing);
+        let store = Store::open(&self.db_path())?;
         if let Some(parent) = install_root.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::rename(&staging, &install_root)?;
         guard.disarm();
         record = advance(&record, InstallEvent::Committed)?;
-        record.auto_invoke = false;
-        record.scripts_enabled = false;
-        record.content_hash = content_hash;
-        record.display_name = verify.display_name;
-        record.summary = verify.summary;
+        record.display_name = skill.name;
+        record.summary = skill.description;
         record.installed_at = unix_now();
         record.latest_version = Some(record.id.version.clone());
-        record.checked_at = Some(unix_now());
-        let store = Store::open(&self.db_path())?;
+        record.checked_at = Some(record.installed_at);
         let commit = if let Some(previous) =
             previous.filter(|previous| previous.id != record.id)
         {
@@ -581,11 +452,11 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         &self,
         record: &InstallRecord,
     ) -> Result<UpdateCheck, InstallError> {
-        let verify = self.fetch_verify(&record.id)?;
+        let latest = self.fetch_latest_id(&record.id)?;
         Ok(UpdateCheck {
             current: record.id.clone(),
-            latest: verify.id.clone(),
-            available: version_is_newer(&verify.id.version, &record.id.version),
+            available: version_is_newer(&latest.version, &record.id.version),
+            latest,
         })
     }
 
@@ -603,18 +474,19 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         Ok(())
     }
 
-    fn fetch_verify(
+    fn fetch_latest_id(
         &self,
         requested: &SkillId,
-    ) -> Result<VerifyReceipt, InstallError> {
-        let response = self.request_text_with_retry(&verify_url(requested))?;
+    ) -> Result<SkillId, InstallError> {
+        let response =
+            self.request_text_with_retry(&metadata_url(requested))?;
         if response.status != 200 {
             return Err(InstallError::Rejected(format!(
-                "verify HTTP status {}",
+                "metadata HTTP status {}",
                 response.status
             )));
         }
-        parse_verify_body(&response.body, requested)
+        parse_latest_id(&response.body, requested)
     }
 
     fn fetch_package(
@@ -758,45 +630,6 @@ impl Drop for StagingGuard {
     }
 }
 
-fn verify_tree(
-    root: &Path,
-    files: &[VerifiedFile],
-) -> Result<(), InstallError> {
-    let expected = files
-        .iter()
-        .map(|file| (file.path.clone(), file))
-        .collect::<BTreeMap<_, _>>();
-    let actual = collect_tree_hashes(root)?;
-    for path in expected.keys() {
-        if !actual.contains_key(path) {
-            return Err(InstallError::Rejected(format!(
-                "artifact file is missing: {path}"
-            )));
-        }
-    }
-    for (path, hash) in &actual {
-        let Some(file) = expected.get(path) else {
-            if is_clawhub_metadata(path) {
-                continue;
-            }
-            return Err(InstallError::Rejected(format!(
-                "unexpected artifact file: {path}"
-            )));
-        };
-        if hash != &file.sha256 {
-            return Err(InstallError::HashMismatch {
-                expected: file.sha256.clone(),
-                actual: hash.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn is_clawhub_metadata(path: &str) -> bool {
-    matches!(path, "skill-card.md" | "_meta.json")
-}
-
 fn version_is_newer(latest: &str, current: &str) -> bool {
     let parse = |value: &str| {
         value
@@ -822,8 +655,8 @@ pub fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CatalogTransport, HttpBytes, HttpText, UNVERSIONED};
-    use serde_json::json;
+    use crate::CatalogTransport;
+    use serde_json::{Value, json};
     use std::collections::VecDeque;
     use std::io::{Cursor, Write};
     use std::sync::Mutex;
@@ -853,15 +686,19 @@ mod tests {
     }
 
     struct FakeTransport {
-        verify: String,
+        metadata: String,
         package: Vec<u8>,
     }
 
     impl CatalogTransport for FakeTransport {
-        fn get_text(&self, _url: &str) -> Result<HttpText, TransportError> {
+        fn get_text(&self, url: &str) -> Result<HttpText, TransportError> {
+            assert_eq!(
+                url,
+                "https://clawhub.ai/api/v1/skills/demo?ownerHandle=owner"
+            );
             Ok(HttpText {
                 status: 200,
-                body: self.verify.clone(),
+                body: self.metadata.clone(),
                 retry_after_secs: None,
             })
         }
@@ -985,40 +822,21 @@ mod tests {
         writer.finish().unwrap().into_inner()
     }
 
-    fn verify_body(version: &str, package: &[u8]) -> String {
-        let mut archive = zip::ZipArchive::new(Cursor::new(package)).unwrap();
-        let mut skill = String::new();
-        std::io::Read::read_to_string(
-            &mut archive.by_name("SKILL.md").unwrap(),
-            &mut skill,
-        )
-        .unwrap();
+    fn metadata_body(version: &str) -> String {
         json!({
-            "ok": true,
-            "decision": "pass",
-            "publisherHandle": "owner",
-            "slug": "demo",
-            "version": version,
-            "displayName": "Demo",
-            "security": { "status": "clean" },
-            "artifact": {
-                "files": [{
-                    "path": "SKILL.md",
-                    "sha256": sha256_hex(skill.as_bytes()),
-                    "size": skill.len()
-                }]
-            }
+            "owner": { "handle": "owner" },
+            "skill": { "slug": "demo" },
+            "latestVersion": { "version": version }
         })
         .to_string()
     }
 
     #[test]
-    fn unversioned_verify_resolves_and_installs() {
-        let dir = TestDir::new("verified");
-        let package = package();
+    fn unversioned_skill_resolves_and_installs_without_verify() {
+        let dir = TestDir::new("unversioned");
         let transport = FakeTransport {
-            verify: verify_body("2.0.0", &package),
-            package,
+            metadata: metadata_body("2.0.0"),
+            package: package(),
         };
         let installer = SkillInstaller::new(dir.0.clone(), transport);
         let requested = parse_skill_id("owner", "demo", UNVERSIONED).unwrap();
@@ -1030,7 +848,7 @@ mod tests {
         assert_eq!(outcome.record.step, InstallStep::Commit);
         assert!(!outcome.record.auto_invoke);
         assert!(!outcome.record.scripts_enabled);
-        assert!(stages.contains(&InstallProgress::Verifying));
+        assert_eq!(stages.first(), Some(&InstallProgress::Downloading));
         assert!(stages.contains(&InstallProgress::Committing));
         let catalog = crate::load_installed(&dir.0).unwrap();
         assert_eq!(catalog.skills.len(), 1);
@@ -1044,9 +862,11 @@ mod tests {
     fn install_retries_rate_limits_once_after_server_delay() {
         let dir = TestDir::new("retry");
         let package = package();
-        let verify = verify_body("2.0.0", &package);
         let transport = QueueTransport::new(
-            vec![http_text(429, "", Some(2)), http_text(200, verify, None)],
+            vec![
+                http_text(429, "", Some(2)),
+                http_text(200, metadata_body("2.0.0"), None),
+            ],
             vec![
                 http_bytes(503, "application/zip", Vec::new(), Some(1)),
                 http_bytes(200, "application/zip", package, None),
@@ -1072,13 +892,11 @@ mod tests {
     fn community_install_state_machine_advances_in_order() {
         let id = parse_skill_id("owner", "demo", "1.0.0").unwrap();
         let mut record = begin_community_install(&id);
-        record = advance(&record, InstallEvent::Verified { ok: true }).unwrap();
         record = advance(&record, InstallEvent::Fetched).unwrap();
         record = advance(
             &record,
             InstallEvent::Hashed {
-                expected: "abc".into(),
-                actual: "abc".into(),
+                content_hash: "abc".into(),
             },
         )
         .unwrap();
@@ -1095,10 +913,9 @@ mod tests {
     #[test]
     fn install_update_swaps_versions_and_preserves_auto_invoke() {
         let dir = TestDir::new("update");
-        let package = package();
         let transport = FakeTransport {
-            verify: verify_body("2.0.0", &package),
-            package,
+            metadata: metadata_body("2.0.0"),
+            package: package(),
         };
         let installer = SkillInstaller::new(dir.0.clone(), transport);
         let store =
@@ -1125,7 +942,6 @@ mod tests {
     #[test]
     fn github_handoff_extracts_the_skill_subtree_and_checks_content_hash() {
         let dir = TestDir::new("github-handoff");
-        let package = package();
         let archive = github_archive();
         let handoff = json!({
             "sourceRef": "public-github",
@@ -1137,14 +953,14 @@ mod tests {
         })
         .to_string();
         let transport = QueueTransport::new(
-            vec![http_text(200, verify_body("2.0.0", &package), None)],
+            vec![],
             vec![
                 http_bytes(200, "application/json", handoff.into_bytes(), None),
                 http_bytes(200, "application/zip", archive, None),
             ],
         );
         let installer = SkillInstaller::new(dir.0.clone(), transport);
-        let requested = parse_skill_id("owner", "demo", UNVERSIONED).unwrap();
+        let requested = parse_skill_id("owner", "demo", "2.0.0").unwrap();
         let outcome = installer.install(&requested, &mut |_stage| {}).unwrap();
         assert_eq!(outcome.record.id.version, "2.0.0");
         assert!(outcome.record.content_hash.starts_with("sha256:"));
@@ -1152,17 +968,22 @@ mod tests {
     }
 
     #[test]
-    fn verify_requires_publisher_and_slug_from_the_response() {
-        let package = package();
+    fn metadata_requires_matching_publisher_and_slug() {
         let requested = parse_skill_id("owner", "demo", UNVERSIONED).unwrap();
         let body: Value =
-            serde_json::from_str(&verify_body("2.0.0", &package)).unwrap();
-        for field in ["publisherHandle", "slug"] {
+            serde_json::from_str(&metadata_body("2.0.0")).unwrap();
+        for (object, field) in [("owner", "handle"), ("skill", "slug")] {
             let mut missing = body.clone();
-            missing.as_object_mut().unwrap().remove(field);
+            missing[object].as_object_mut().unwrap().remove(field);
             assert!(matches!(
-                parse_verify_body(&missing.to_string(), &requested),
-                Err(InstallError::InvalidVerify(_))
+                parse_latest_id(&missing.to_string(), &requested),
+                Err(InstallError::InvalidMetadata(_))
+            ));
+            let mut mismatched = body.clone();
+            mismatched[object][field] = json!("other");
+            assert!(matches!(
+                parse_latest_id(&mismatched.to_string(), &requested),
+                Err(InstallError::InvalidMetadata(_))
             ));
         }
     }
@@ -1177,29 +998,21 @@ mod tests {
     }
 
     #[test]
-    fn verify_rejects_none_clean_security() {
+    fn metadata_requires_a_published_version() {
         let requested = parse_skill_id("owner", "demo", UNVERSIONED).unwrap();
-        let body = json!({
-            "ok": true,
-            "decision": "pass",
-            "publisherHandle": "owner",
-            "slug": "demo",
-            "version": "1.0.0",
-            "security": { "status": "warn" },
-            "artifact": { "files": [{
-                "path": "SKILL.md", "sha256": "0".repeat(64), "size": 1
-            }] }
-        })
-        .to_string();
-        assert!(parse_verify_body(&body, &requested).is_err());
+        for version in ["", UNVERSIONED] {
+            assert!(matches!(
+                parse_latest_id(&metadata_body(version), &requested),
+                Err(InstallError::InvalidMetadata(_))
+            ));
+        }
     }
 
     #[test]
     fn update_check_resolves_a_different_latest_version() {
-        let package = package();
         let transport = FakeTransport {
-            verify: verify_body("2.0.0", &package),
-            package,
+            metadata: metadata_body("2.0.0"),
+            package: package(),
         };
         let dir = TestDir::new("update-check");
         let installer = SkillInstaller::new(dir.0.clone(), transport);

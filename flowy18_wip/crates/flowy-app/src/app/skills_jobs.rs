@@ -252,7 +252,7 @@ impl FlowyApp {
         let key = saved_key.to_owned();
         self.skills.install = Some(InstallUi {
             key: key.clone(),
-            phase: InstallPhase::Verifying,
+            phase: InstallPhase::Downloading,
         });
         self.run_skill_job(
             move |root, notes| {
@@ -328,9 +328,6 @@ impl FlowyApp {
                         InstallNote::Progress(stage) => {
                             if let Some(install) = &mut app.skills.install {
                                 install.phase = match stage {
-                                    flowy_skills::InstallProgress::Verifying => {
-                                        InstallPhase::Verifying
-                                    }
                                     flowy_skills::InstallProgress::Downloading => {
                                         InstallPhase::Downloading
                                     }

@@ -52,7 +52,6 @@ pub(super) struct ShelfCard {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum InstallPhase {
-    Verifying,
     Downloading,
     Installing,
     Failed(String),
@@ -1698,7 +1697,6 @@ impl FlowyApp {
 
     fn install_phase_label(&self, phase: &InstallPhase) -> String {
         match phase {
-            InstallPhase::Verifying => self.t("skills.verifying"),
             InstallPhase::Downloading => self.t("skills.downloading"),
             InstallPhase::Installing => self.t("skills.installing"),
             InstallPhase::Failed(_) => self.t("skills.install_failed"),

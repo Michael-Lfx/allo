@@ -19,7 +19,6 @@ pub use archive::{
     content_hash_matches, extract_github_skill, extract_skill_zip,
     github_archive_allowed, sha256_hex,
 };
-pub(crate) use archive::{collect_tree_hashes, normalize_relative};
 pub use catalog::{
     CatalogError, CatalogPage, Category, parse_categories, parse_search_page,
     parse_skill_page,
@@ -27,9 +26,8 @@ pub use catalog::{
 pub use id::{IdError, SkillId, UNVERSIONED, parse_skill_id};
 pub use install::{
     InstallError, InstallEvent, InstallOrigin, InstallOutcome, InstallProgress,
-    InstallRecord, InstallStep, SkillInstaller, UpdateCheck, VerifiedFile,
-    VerifyReceipt, accept_verify_body, advance, begin_community_install,
-    cleanup_staging, download_url, install_dir, parse_verify_body, verify_url,
+    InstallRecord, InstallStep, SkillInstaller, UpdateCheck, advance,
+    begin_community_install, cleanup_staging, download_url, install_dir,
 };
 pub use market::{
     CachedShelf, MarketError, ShelfWindow, SkillMarket,
