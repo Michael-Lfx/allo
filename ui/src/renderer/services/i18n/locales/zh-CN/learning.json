@@ -782,5 +782,7 @@
   "courseArchived": "这门课已归档，恢复后才能继续",
   "courseNoStructure": "这门课还没有知识结构，请先生成",
   "capabilityNotConfigured": "还没有配置可用的模型，请先在设置里配置",
-  "lessonCancelNotSupported": "课时内容在后台生成，暂不支持取消"
+  "lessonCancelNotSupported": "课时内容在后台生成，暂不支持取消",
+  "sectionErrorTitle": "这一块暂时显示不了",
+  "xpReadoutStale": "XP 读数刷新失败，先展示上次的结果"
 }

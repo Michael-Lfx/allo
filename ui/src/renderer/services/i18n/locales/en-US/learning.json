@@ -782,5 +782,7 @@
   "courseArchived": "This course is archived. Restore it to continue.",
   "courseNoStructure": "This course has no knowledge structure yet. Generate it first.",
   "capabilityNotConfigured": "No usable model is configured yet. Set one up in Settings first.",
-  "lessonCancelNotSupported": "Lesson content is generated in the background and cannot be cancelled yet."
+  "lessonCancelNotSupported": "Lesson content is generated in the background and cannot be cancelled yet.",
+  "sectionErrorTitle": "This section failed to render.",
+  "xpReadoutStale": "Couldn't refresh the XP readout — showing the last known values."
 }

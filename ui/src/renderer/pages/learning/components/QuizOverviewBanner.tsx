@@ -40,8 +40,12 @@ const ROW_CLASS =
  * N/K 读数复用 quizProgressReading 词典键（与课程页入口同文案）。 */
 export function QuizOverviewBanner({
   onOpenCourse,
+  dataVersion = 0,
 }: {
   onOpenCourse: (courseId: string) => void;
+  /** 写点显式刷新令牌（sf6 R-a）：课程增删 / 改名等写点 bump 后重拉——
+   *  删课后不再列已删课程（挂载拉一次 + 令牌 bump 重拉，无轮询面不变）。 */
+  dataVersion?: number;
 }) {
   const { t } = useTranslation();
   const [courses, setCourses] = useState<QuizOverviewCourse[]>([]);
@@ -54,14 +58,16 @@ export function QuizOverviewBanner({
       const rows = await learningApi.quizOverview();
       if (seq === pullSeqRef.current) setCourses(rows);
     } catch {
-      // 拉取失败：横幅整块缺席（头部注释——感知面不渲染失败噪音）。
+      // 拉取失败：横幅整块缺席（头部注释——感知面不渲染失败噪音）；
+      // 重取失败保留旧值不清场（读数非门禁，缺席不损功能）。
     }
   }, []);
 
-  // 进页挂载拉一次；无定时器即无轮询面（读数非门禁，QuizEntryCard 同律）
+  // 进页挂载拉一次 + 写点令牌 bump 重拉；无定时器即无轮询面（读数非门禁，
+  // QuizEntryCard 同律）
   useEffect(() => {
     void pullOverview();
-  }, [pullOverview]);
+  }, [pullOverview, dataVersion]);
 
   const dueCourses = courses.filter((course) => course.due);
   // 有 due 课程才渲染：无 due（含拉取中/失败=空列表）整块不出现
