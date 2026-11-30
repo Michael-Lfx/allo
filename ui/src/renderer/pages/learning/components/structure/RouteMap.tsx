@@ -1,7 +1,7 @@
 import dagre from '@dagrejs/dagre';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BlockView, StructureView } from '../../types';
+import type { BlockView, StructureView, TerrainView } from '../../types';
 import { BlockDetail } from './BlockDetail';
 import { EDGE_COLORS, buildGroupPalette, edgeEndpoints } from './palette';
 
@@ -13,7 +13,14 @@ const H = 30;
  * 取子图，**传递闭包自动补前导防断裂**——补上的前导以虚线框 +「前导」角标
  * 显示；防环：补前导时按已访问集截断。
  */
-export function RouteMap({ structure }: { structure: StructureView }) {
+export function RouteMap({
+  structure,
+  terrain = null,
+}: {
+  structure: StructureView;
+  /** sf22 R-c：门口判据映射源（BlockDetail door id → 摘要句）；可缺席。 */
+  terrain?: TerrainView | null;
+}) {
   const { t } = useTranslation();
   const [spine, setSpine] = useState<string>('__all__');
   const [selected, setSelected] = useState<BlockView | null>(null);
@@ -203,7 +210,12 @@ export function RouteMap({ structure }: { structure: StructureView }) {
         </div>
       </div>
       {selected && (
-        <BlockDetail block={selected} structure={structure} onClose={() => setSelected(null)} />
+        <BlockDetail
+          block={selected}
+          structure={structure}
+          terrain={terrain}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );

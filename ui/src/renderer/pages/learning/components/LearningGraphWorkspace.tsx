@@ -848,6 +848,35 @@ const LearningGraphWorkspace: React.FC<{
   const readyCount = graph.ready_count;
   const readyStockFull = readyCount >= graph.ready_target;
 
+  // ── 空态分叉（sf22 R-a）：推荐集为空时的如实分诊 ──────────────────────
+  // 零节点走 DeclarationWindow，不在此列。旧句「暂无可学的节点」一句兜三种
+  // 情况且无出路——按真实原因分诊（影响面复核订正节）：
+  // ① 全部 completed → 「本课已学完」（终态最强，优先级最高）；
+  // ② 被 R 软闸挡住（graph.blocked 非空——订正节：数据源是 blocked 而非
+  //    sf20 的 prerequisite_gaps，后者只提示不挡）→ 指向薄弱供给节点 +
+  //    「复习薄弱节点」行动入口（行动口在内容区主推荐卡内，不依赖可折叠
+  //    头部可见——折叠头部藏不住出路）；
+  // ③ 满足集含 skipped（satisfies = Completed ∨ Skipped，models.rs）→
+  //    中性兜底（R11：如实，不说「学完」）；
+  // ④ 兜底旧句：以上皆非的残局（图数据在途 / 不一致）照旧如实呈现。
+  const lessonStatuses = lessons.map((lesson) => lesson.status);
+  const allLessonsCompleted =
+    lessonStatuses.length > 0 && lessonStatuses.every((status) => status === 'completed');
+  const allLessonsSatisfied =
+    lessonStatuses.length > 0 &&
+    lessonStatuses.every((status) => status === 'completed' || status === 'skipped');
+  const readyEmptyBlocked =
+    !allLessonsCompleted && graph.blocked.length > 0 && weakNodes.length > 0;
+  const readyEmptyDescription = allLessonsCompleted
+    ? t('learning.learningGraphReadyCompleted')
+    : readyEmptyBlocked
+      ? t('learning.learningGraphReadyBlocked', {
+          nodes: weakNodes.map((node) => node.title).join(t('learning.listSeparator')),
+        })
+      : allLessonsSatisfied
+        ? t('learning.learningGraphReadySkipped')
+        : t('learning.learningGraphReadyEmpty');
+
   // ── 顶条单一状态徽章（o6 呈现收敛）：结构生成 / 生长 / 自动准备三个
   // processing 态此前可并排亮三个 Tag——现在按优先级（结构生成 > 生长 >
   // 自动准备）只亮一个，一行只讲一件事。v2 的实时读数徽章仍是结构态的
@@ -1246,17 +1275,18 @@ const LearningGraphWorkspace: React.FC<{
                 <Text bold className='text-13px'>
                   {t('learning.learningGraphContinueTitle')}
                 </Text>
-                {primaryReadyId ? (
+                {/* 空态臂判据用 primaryLesson（非裸 id）：推荐首位不在节点
+                    集时不再落进「?? 10」潜伏兜底（sf22 R-b：兜底不上屏），
+                    而是走 sf22 R-a 的分诊空态。 */}
+                {primaryLesson ? (
                   <>
                     <div className='mt-6px text-14px font-600 leading-20px text-[var(--color-text-1)]'>
-                      {primaryLesson?.title}
+                      {primaryLesson.title}
                     </div>
                     <div className='mt-4px text-11px text-t-tertiary'>
-                      {t('learning.learningGraphNodeMinutes', {
-                        min: primaryLesson?.est ?? 10,
-                      })}
+                      {t('learning.learningGraphNodeMinutes', { min: primaryLesson.est })}
                     </div>
-                    {primaryLesson && !primaryLesson.generated && (
+                    {!primaryLesson.generated && (
                       <div className='mt-10px'>
                         <Button
                           type='primary'
@@ -1276,7 +1306,22 @@ const LearningGraphWorkspace: React.FC<{
                     )}
                   </>
                 ) : (
-                  <Empty description={t('learning.learningGraphReadyEmpty')} />
+                  /* sf22 R-a：分诊空态 + 软闸臂的内容区行动入口（软闸建议条
+                      在可折叠头部里，折叠时这里是唯一出路）。 */
+                  <div className='flex flex-col items-start gap-10px'>
+                    <Empty description={readyEmptyDescription} />
+                    {readyEmptyBlocked && (
+                      <Button
+                        size='small'
+                        type='primary'
+                        loading={busyId === 'review-session'}
+                        disabled={busyId !== null && busyId !== 'review-session'}
+                        onClick={() => onStartWeakReview(weakNodeIds)}
+                      >
+                        {t('learning.learningGraphWeakReviewAction')}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
               {/* 其他可学节点 */}

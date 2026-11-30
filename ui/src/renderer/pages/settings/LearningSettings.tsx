@@ -137,10 +137,14 @@ const LearningSettings: React.FC = () => {
                   onChange={setParametersDraft}
                 />
                 {unsupportedAlgo && (
+                  // sf22 R-c：裸算法码不再内插上屏——人话句提示，悬停 Tooltip
+                  // 保留原始码作诊断（值不吞）。
                   <div className='text-12px text-[var(--color-danger)]'>
-                    {t('learning.settings.fsrsParametersUnsupportedAlgo', {
-                      algo: unsupportedAlgo,
-                    })}
+                    <Tooltip content={unsupportedAlgo}>
+                      <span>
+                        {t('learning.settings.fsrsParametersUnsupportedAlgo')}
+                      </span>
+                    </Tooltip>
                   </div>
                 )}
                 <SettingsControlGroup>

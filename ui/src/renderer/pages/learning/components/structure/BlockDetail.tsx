@@ -1,8 +1,9 @@
-import { Tag, Typography } from '@arco-design/web-react';
-import { useMemo } from 'react';
+import { Tag, Tooltip, Typography } from '@arco-design/web-react';
+import { Fragment, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BlockView, StructureEdgeView, StructureView } from '../../types';
+import type { BlockView, StructureEdgeView, StructureView, TerrainView } from '../../types';
 import { buildGroupPalette } from './palette';
+import { criterionSummary } from './GateCoverage';
 
 const { Text } = Typography;
 
@@ -11,14 +12,19 @@ const { Text } = Typography;
  * 依赖层 + 门位标签（door_refs，m1 过门自检读侧）+ 关联关系（三型边，双向
  * 列出）+ 固定文案。点图上的块节点弹出。块 stage/tier 是落库稳定码——展示
  * 走 i18n 映射，未知码原样可见降级（en-US 红线）。
+ * sf22 R-c（R11 裁决）：机器标识下屏——slug 行删除；door_refs 裸 id 改门口
+ * 判据摘要句（terrain 映射；完整判据进 Tooltip）。terrain 缺席 / 旧快照 id
+ * 失配时裸 id 原样可见降级（不吞值）。
  */
 export function BlockDetail({
   block,
   structure,
+  terrain,
   onClose,
 }: {
   block: BlockView;
   structure: StructureView;
+  terrain: TerrainView | null;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -58,6 +64,12 @@ export function BlockDetail({
     tier === 'know' || tier === 'apply' || tier === 'teach'
       ? t(`learning.learningGraphTier_${tier}`)
       : tier;
+  // sf22 R-c：door id → 判据映射（terrain 单源；旧快照 id 失配 = 无映射，
+  // 裸 id 原样可见降级，不吞值）。
+  const doorById = useMemo(
+    () => new Map((terrain?.doors ?? []).map((door) => [door.id, door])),
+    [terrain]
+  );
 
   return (
     <div
@@ -95,14 +107,30 @@ export function BlockDetail({
           <Text type='secondary' className='text-11px'>
             {t('learning.learningGraphStructDoorRefsLabel')}
           </Text>
-          {block.door_refs.map((door) => (
-            <Tag key={door} size='small' color='green' className='!mx-0'>
-              {door}
-            </Tag>
-          ))}
+          {/* sf22 R-c（R11 裁决）：裸 door id 改判据摘要句——Tag 出截断判据，
+              完整判据句进 Tooltip；映射不到（旧快照）时裸 id 原样降级。 */}
+          {block.door_refs.map((door) => {
+            const matched = doorById.get(door);
+            const tag = (
+              <Tag size='small' color='green' className='!mx-0'>
+                {matched ? criterionSummary(matched.criterion) : door}
+              </Tag>
+            );
+            return matched ? (
+              <Tooltip
+                key={door}
+                content={t('learning.learningGraphGateDoorTooltip', {
+                  criterion: matched.criterion,
+                })}
+              >
+                {tag}
+              </Tooltip>
+            ) : (
+              <Fragment key={door}>{tag}</Fragment>
+            );
+          })}
         </div>
       )}
-      <div className='mt-6px text-11px text-t-tertiary'>slug: {block.slug}</div>
       {relations.length > 0 && (
         <div className='mt-8px flex flex-col gap-4px'>
           {relations.map((edge, index) => (

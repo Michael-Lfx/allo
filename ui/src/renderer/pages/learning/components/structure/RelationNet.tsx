@@ -1,7 +1,7 @@
 import dagre from '@dagrejs/dagre';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BlockView, StructureView, StructureEdgeView } from '../../types';
+import type { BlockView, StructureView, StructureEdgeView, TerrainView } from '../../types';
 import { BlockDetail } from './BlockDetail';
 import { EDGE_COLORS, HUB_COLOR, buildGroupPalette, edgeEndpoints } from './palette';
 
@@ -15,7 +15,14 @@ const H = 30;
  * 枢纽 Top10 琥珀描边；按主干隐藏、按关系过滤；未收录端点虚线菱形占位（防御；
  * 契约保证端点解析域 = 块表）。
  */
-export function RelationNet({ structure }: { structure: StructureView }) {
+export function RelationNet({
+  structure,
+  terrain = null,
+}: {
+  structure: StructureView;
+  /** sf22 R-c：门口判据映射源（BlockDetail door id → 摘要句）；可缺席。 */
+  terrain?: TerrainView | null;
+}) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<BlockView | null>(null);
   const [relationFilter, setRelationFilter] = useState<string>('__all__');
@@ -141,7 +148,12 @@ export function RelationNet({ structure }: { structure: StructureView }) {
         {unregistered.length > 0 ? ` · ${t('learning.learningGraphStructUnregistered', { count: unregistered.length })}` : ''}
       </span>
       {selected && (
-        <BlockDetail block={selected} structure={structure} onClose={() => setSelected(null)} />
+        <BlockDetail
+          block={selected}
+          structure={structure}
+          terrain={terrain}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );
