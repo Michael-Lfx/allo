@@ -1,6 +1,8 @@
-//! Two-table SQLite store. Each table has a technical `id` key and a
-//! database this version does not recognise is moved aside and replaced with
-//! an empty one.
+//! Two-table SQLite store.
+//!
+//! Each table has a technical `id` key and a public UUID column. A database
+//! at the previous version is migrated in place; one this version does not
+//! recognise is moved aside and replaced with an empty one.
 
 use std::error::Error;
 use std::fs;
@@ -11,10 +13,12 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 use crate::model::{
-    Access, Automation, AutomationId, Run, RunId, RunStatus, now_ms,
+    Access, Action, Automation, AutomationId, Grant, PausedReason, Run, RunId,
+    RunStatus, now_ms,
 };
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
+const PREVIOUS_SCHEMA_VERSION: i32 = 2;
 const SCHEMA: &str = "
 BEGIN;
 CREATE TABLE automations (
@@ -26,6 +30,8 @@ CREATE TABLE automations (
     trigger TEXT NOT NULL,
     access TEXT NOT NULL,
     enabled INTEGER NOT NULL,
+    paused_reason TEXT,
+    grant_json TEXT,
     next_run_at_ms INTEGER,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
@@ -41,17 +47,36 @@ CREATE TABLE runs (
     created_at_ms INTEGER NOT NULL,
     started_at_ms INTEGER,
     finished_at_ms INTEGER,
-    error TEXT
+    error TEXT,
+    output TEXT,
+    delivered_at_ms INTEGER
 );
 CREATE INDEX runs_by_automation ON runs (automation_id, created_at_ms);
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 COMMIT;
 ";
 
+/// v2 -> v3. Existing automations count as confirmed (their grant is built
+/// in Rust afterwards) and a disabled one was paused by the user. Finished
+/// runs are marked delivered so nothing from before the upgrade is written
+/// back to a conversation.
+const MIGRATE_V2_TO_V3: &str = "
+ALTER TABLE automations ADD COLUMN paused_reason TEXT;
+ALTER TABLE automations ADD COLUMN grant_json TEXT;
+ALTER TABLE runs ADD COLUMN output TEXT;
+ALTER TABLE runs ADD COLUMN delivered_at_ms INTEGER;
+UPDATE automations SET paused_reason =
+    CASE WHEN enabled = 1 THEN NULL ELSE 'user' END;
+UPDATE runs SET delivered_at_ms = finished_at_ms
+    WHERE finished_at_ms IS NOT NULL;
+";
+
 const AUTOMATION_COLUMNS: &str = "automation_id, conversation_id, title, action, \
-    trigger, access, enabled, next_run_at_ms, created_at_ms, updated_at_ms";
+    trigger, access, enabled, paused_reason, grant_json, next_run_at_ms, \
+    created_at_ms, updated_at_ms";
 const RUN_COLUMNS: &str = "run_id, automation_id, status, work_id, \
-    created_at_ms, started_at_ms, finished_at_ms, error";
+    created_at_ms, started_at_ms, finished_at_ms, error, output, \
+    delivered_at_ms";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -79,6 +104,11 @@ impl AutomationStore {
             fs::create_dir_all(parent)?;
         }
         let mut conn = Connection::open(path)?;
+        if user_version(&conn).ok() == Some(PREVIOUS_SCHEMA_VERSION)
+            && migrate_v2_to_v3(&mut conn).is_ok()
+        {
+            return Self::init(conn);
+        }
         // An unreadable file counts as unknown and is kept as a backup.
         if !is_current_or_empty(&conn).unwrap_or(false) {
             drop(conn);
@@ -110,13 +140,20 @@ impl AutomationStore {
     pub fn save(&self, automation: &Automation) -> Result<(), StoreError> {
         let action = serde_json::to_string(&automation.action)?;
         let trigger = serde_json::to_string(&automation.trigger)?;
+        let grant = automation
+            .grant
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         self.lock().execute(
             &format!(
                 "INSERT INTO automations ({AUTOMATION_COLUMNS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
                  ON CONFLICT (automation_id) DO UPDATE SET title = excluded.title, \
                  action = excluded.action, trigger = excluded.trigger, \
                  access = excluded.access, enabled = excluded.enabled, \
+                 paused_reason = excluded.paused_reason, \
+                 grant_json = excluded.grant_json, \
                  next_run_at_ms = excluded.next_run_at_ms, \
                  updated_at_ms = excluded.updated_at_ms"
             ),
@@ -128,6 +165,8 @@ impl AutomationStore {
                 trigger,
                 automation.access.as_str(),
                 automation.enabled,
+                automation.paused_reason.map(PausedReason::as_str),
+                grant,
                 automation.next_run_at_ms,
                 automation.created_at_ms,
                 automation.updated_at_ms,
@@ -201,7 +240,9 @@ impl AutomationStore {
         Ok(rows)
     }
 
-    /// Claims a still-current occurrence and records its run in one transaction.
+    /// Claims a still-current occurrence and records its run in one
+    /// transaction. The run may be a `Running` one or a `Skipped` / `Missed`
+    /// record; either way the next occurrence is moved to `next`.
     pub(crate) fn claim(
         &self,
         expected: &Automation,
@@ -238,7 +279,7 @@ impl AutomationStore {
     }
 
     /// Inserts or replaces the run. A run whose automation was deleted is
-    /// not written back.
+    /// not written back. A delivery time already stored is never cleared.
     pub fn save_run(&self, run: &Run) -> Result<(), StoreError> {
         Self::write_run(&self.lock(), run)
     }
@@ -247,13 +288,15 @@ impl AutomationStore {
         conn.execute(
             &format!(
                 "INSERT INTO runs ({RUN_COLUMNS}) \
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 \
                  WHERE EXISTS (SELECT 1 FROM automations WHERE automation_id = ?2) \
                  ON CONFLICT (run_id) DO UPDATE SET status = excluded.status, \
                  work_id = excluded.work_id, \
                  started_at_ms = excluded.started_at_ms, \
                  finished_at_ms = excluded.finished_at_ms, \
-                 error = excluded.error"
+                 error = excluded.error, \
+                 output = excluded.output, \
+                 delivered_at_ms = COALESCE(excluded.delivered_at_ms, runs.delivered_at_ms)"
             ),
             params![
                 run.id.to_string(),
@@ -264,9 +307,25 @@ impl AutomationStore {
                 run.started_at_ms,
                 run.finished_at_ms,
                 run.error,
+                run.output,
+                run.delivered_at_ms,
             ],
         )?;
         Ok(())
+    }
+
+    /// Records that the run's result was written back to the conversation.
+    /// Returns false if it was already delivered or no longer exists.
+    pub fn mark_delivered(
+        &self,
+        id: RunId,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.lock().execute(
+            "UPDATE runs SET delivered_at_ms = ?1 \
+             WHERE run_id = ?2 AND delivered_at_ms IS NULL",
+            params![now_ms, id.to_string()],
+        )? == 1)
     }
 
     pub fn run(&self, id: RunId) -> Result<Option<Run>, StoreError> {
@@ -304,17 +363,27 @@ impl AutomationStore {
         Ok(rows)
     }
 
-    /// Called once at startup: runs left `running` by the
-    /// previous process become `interrupted`. They are not retried.
+    /// Called once at startup: runs left `running` by the previous process
+    /// become `interrupted`. They are not retried. Returns the runs so the
+    /// host can write a failure message for each.
     pub fn mark_running_interrupted(
         &self,
         now_ms: i64,
-    ) -> Result<usize, StoreError> {
-        Ok(self.lock().execute(
+    ) -> Result<Vec<Run>, StoreError> {
+        let interrupted = self.runs("WHERE status = 'running'", [])?;
+        self.lock().execute(
             "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1 \
              WHERE status = 'running'",
             [now_ms],
-        )?)
+        )?;
+        Ok(interrupted
+            .into_iter()
+            .map(|mut run| {
+                run.status = RunStatus::Interrupted;
+                run.finished_at_ms = Some(now_ms);
+                run
+            })
+            .collect())
     }
 
     /// Keeps the newest `keep` runs of each automation; running runs are
@@ -346,6 +415,44 @@ fn is_current_or_empty(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(version == 0 && objects == 0)
 }
 
+/// Upgrades a version 2 database in one transaction. On any failure nothing
+/// is changed and the caller falls back to the backup path.
+fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(MIGRATE_V2_TO_V3)?;
+    let rows = {
+        let mut statement = tx.prepare(
+            "SELECT automation_id, action, access, created_at_ms FROM automations",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for (id, action, access, created_at_ms) in rows {
+        let action: Action = serde_json::from_str(&action)?;
+        let access = Access::parse(&access).unwrap_or_default();
+        let grant = serde_json::to_string(&Grant::confirm(
+            &action,
+            access,
+            created_at_ms,
+        ))?;
+        tx.execute(
+            "UPDATE automations SET grant_json = ?1 WHERE automation_id = ?2",
+            params![grant, id],
+        )?;
+    }
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn backup_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".bak-{}", now_ms()));
@@ -365,6 +472,20 @@ fn decode<T>(
     })
 }
 
+fn decode_optional<T>(
+    row: &Row<'_>,
+    index: usize,
+    parse: impl FnOnce(&str) -> ParseResult<T>,
+) -> rusqlite::Result<Option<T>> {
+    let text: Option<String> = row.get(index)?;
+    text.map(|text| {
+        parse(&text).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(index, Type::Text, error)
+        })
+    })
+    .transpose()
+}
+
 fn known<T>(value: Option<T>, text: &str) -> ParseResult<T> {
     value.ok_or_else(|| format!("unknown value {text:?}").into())
 }
@@ -378,9 +499,13 @@ fn automation_from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
         trigger: decode(row, 4, |text| Ok(serde_json::from_str(text)?))?,
         access: decode(row, 5, |text| known(Access::parse(text), text))?,
         enabled: row.get(6)?,
-        next_run_at_ms: row.get(7)?,
-        created_at_ms: row.get(8)?,
-        updated_at_ms: row.get(9)?,
+        paused_reason: decode_optional(row, 7, |text| {
+            known(PausedReason::parse(text), text)
+        })?,
+        grant: decode_optional(row, 8, |text| Ok(serde_json::from_str(text)?))?,
+        next_run_at_ms: row.get(9)?,
+        created_at_ms: row.get(10)?,
+        updated_at_ms: row.get(11)?,
     })
 }
 
@@ -394,6 +519,8 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
         started_at_ms: row.get(5)?,
         finished_at_ms: row.get(6)?,
         error: row.get(7)?,
+        output: row.get(8)?,
+        delivered_at_ms: row.get(9)?,
     })
 }
 

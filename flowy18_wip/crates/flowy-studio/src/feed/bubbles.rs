@@ -585,7 +585,8 @@ impl ChatFeed {
                     ))
                     .into_any_element()
             }
-            ChatLine::Assistant { text } => {
+            ChatLine::Assistant { text }
+            | ChatLine::AutomationResult { text } => {
                 let row_id = self.row_ids[index];
                 let is_streaming = self.projection.streaming == Some(index);
                 let is_ack = self.projection.ack_rows.contains(&index);
@@ -745,6 +746,34 @@ impl ChatFeed {
                     .child(label)
                     .into_any_element()
             }
+            ChatLine::Reminder { title, text } => div()
+                .id(("chat-reminder", self.row_ids[index]))
+                .w_full()
+                .min_w_0()
+                .px(self.theme.space(16.))
+                .py(self.theme.space(10.))
+                .rounded(px(14.))
+                .border_1()
+                .border_color(self.theme.accent().opacity(0.3))
+                .bg(self.theme.card())
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(self.theme.accent())
+                        .child(format!("⏰ {title}")),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(self.theme.ink())
+                        .whitespace_normal()
+                        .child(text.clone()),
+                )
+                .into_any_element(),
             ChatLine::TaskReceipt { task_id, goal } => {
                 let task_id = task_id.clone();
                 theme::Button::new(

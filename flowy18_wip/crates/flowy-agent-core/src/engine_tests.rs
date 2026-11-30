@@ -775,6 +775,75 @@ async fn history_save_failure_is_reported_to_the_host() {
     assert!(*recorder.storage_errors.lock().unwrap() >= 1);
 }
 
+fn automation_result(id: &str, text: &str) -> crate::types::Message {
+    crate::types::Message {
+        id: id.to_owned(),
+        role: crate::types::Role::User,
+        content: vec![ContentBlock::text(text)],
+        source: crate::types::MessageSource::SystemEvent {
+            event_kind: "automation_result".to_owned(),
+        },
+        display_text: None,
+        dispatch_receipt_id: None,
+    }
+}
+
+#[test]
+fn append_message_adds_once_without_a_turn_and_survives_reopening() {
+    let scratch = Scratch::new("append-message");
+    let recorder = Arc::new(Recorder::default());
+    let engine =
+        Engine::open(scratch.0.clone(), config(), recorder.clone()).unwrap();
+    engine.create_session("s1".into(), 1).unwrap();
+
+    assert!(
+        engine
+            .append_message("s1", automation_result("run-1", "report"))
+            .unwrap()
+    );
+    // The same id is never added twice.
+    assert!(
+        !engine
+            .append_message("s1", automation_result("run-1", "report"))
+            .unwrap()
+    );
+    assert_eq!(engine.session("s1").unwrap().messages.len(), 1);
+    // No turn ran for it.
+    assert!(recorder.finished.lock().unwrap().is_empty());
+
+    drop(engine);
+    let reopened = Engine::open(scratch.0.clone(), config(), recorder).unwrap();
+    let messages = reopened.session("s1").unwrap().messages;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text(), "report");
+}
+
+#[test]
+fn append_message_is_refused_while_a_turn_is_running() {
+    let scratch = Scratch::new("append-message-busy");
+    let engine = Engine::open(
+        scratch.0.clone(),
+        config(),
+        Arc::new(Recorder::default()),
+    )
+    .unwrap();
+    engine.create_session("s1".into(), 1).unwrap();
+    let mut record = engine.session("s1").unwrap();
+    record.status = TurnState::Running;
+    engine.insert_session(record).unwrap();
+
+    let error = engine
+        .append_message("s1", automation_result("run-1", "report"))
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(engine.session("s1").unwrap().messages.len(), 0);
+
+    let missing = engine
+        .append_message("nope", automation_result("run-2", "report"))
+        .unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+}
+
 #[test]
 fn session_title_is_persisted_in_history() {
     let scratch = Scratch::new("title");

@@ -3,8 +3,10 @@
 //! - Only a read-write Worker the user dispatched in a conversation gets the
 //!   automation tools; it creates automations owned by that conversation.
 //! - A due `AgentTask` dispatches a new Worker under the conversation's Router,
-//!   exactly like `dispatch_work`. When it ends, the Router's usual
-//!   `[WorkEventBatch]` announcement tells the user in that conversation.
+//!   exactly like `dispatch_work`. The Router does not announce it. When it
+//!   ends, the host writes the Worker's final text back to the conversation
+//!   as one block, into the model history and as a visible row, once the
+//!   conversation's running turn (if any) has ended.
 //! - A due `Reminder` is saved as a message in the conversation.
 //!
 //! - `automation_run_now` starts the same kind of run immediately (a test
@@ -16,17 +18,25 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use flowy_agent_core::{SessionRecord, SessionRole, WorkAccessMode};
+use flowy_agent_core::{
+    ContentBlock, Engine, Message, MessageSource, Role, SessionRecord,
+    SessionRole, WorkAccessMode,
+};
 use flowy_automation::{
     Access, Action, Automation, AutomationService, CancelToken as RunCancel,
-    RunExecutor, RunFuture, RunId, RunOutcome, RunReport,
+    DeliverFuture, Run, RunExecutor, RunFuture, RunId, RunOutcome, RunReport,
+    RunStatus,
 };
 
 use super::observer::persist_index;
 use super::router::DispatchWorkRequest;
+use super::work_events::extract_worker_submission_output;
 use super::{AgentHandle, ChatLine, Harness, lock};
 
 const POLL: Duration = Duration::from_millis(500);
+/// How many times a write-back waits for the conversation's running turn to
+/// end (about ten minutes at `POLL`).
+const DELIVER_ATTEMPTS: u32 = 1_200;
 /// How long a cancelled Worker may take to stop before the run is closed.
 const CANCEL_SETTLE: Duration = Duration::from_secs(30);
 /// Dispatch `request_id` prefix that marks Workers started by a run.
@@ -78,14 +88,24 @@ impl Harness {
     }
 
     fn started_by_run(&self, conversation: &str, worker_id: &str) -> bool {
-        let engine = lock(&self.engine).clone();
+        lock(&self.engine).clone().is_some_and(|engine| {
+            Self::is_run_worker(&engine, conversation, worker_id)
+        })
+    }
+
+    /// Whether `worker_id` was dispatched by an automation run in
+    /// `conversation`. Such a Worker reports through the run, not through the
+    /// Router's usual announcement.
+    pub(super) fn is_run_worker(
+        engine: &Engine,
+        conversation: &str,
+        worker_id: &str,
+    ) -> bool {
         engine
-            .and_then(|engine| {
-                engine.with_session(conversation, |router| {
-                    router.dispatch_requests.values().any(|record| {
-                        record.worker_id == worker_id
-                            && record.request_id.starts_with(RUN_REQUEST_PREFIX)
-                    })
+            .with_session(conversation, |router| {
+                router.dispatch_requests.values().any(|record| {
+                    record.worker_id == worker_id
+                        && record.request_id.starts_with(RUN_REQUEST_PREFIX)
                 })
             })
             .unwrap_or(false)
@@ -158,6 +178,84 @@ impl Harness {
             .map(|work| work.state)
     }
 
+    /// The Worker's final text for a finished run, if it produced any.
+    pub(super) fn run_output(&self, work_id: &str) -> Option<String> {
+        let engine = lock(&self.engine).clone()?;
+        let record = engine.session(work_id)?;
+        let live = lock(&self.state.live)
+            .get(work_id)
+            .map(|session| session.projection.lines.clone());
+        extract_worker_submission_output(&record, live.as_deref(), None)
+            .map(|(text, _)| text)
+            .filter(|text| !text.trim().is_empty())
+    }
+
+    /// Writes a finished run back to its conversation as one block: first
+    /// into the model history (so a follow-up question can read it), then as
+    /// a visible row. `WouldBlock` means the conversation is still running a
+    /// turn; the caller retries once it has ended. Writing the same run twice
+    /// adds nothing.
+    fn deliver_run(
+        &self,
+        automation: &Automation,
+        run: &Run,
+    ) -> std::io::Result<bool> {
+        const MAX_MODEL_CHARS: usize = 8_000;
+        let conversation = &automation.conversation_id;
+        let engine = lock(&self.engine)
+            .clone()
+            .ok_or_else(|| std::io::Error::other("engine unavailable"))?;
+        let body = run
+            .output
+            .clone()
+            .or_else(|| run.error.clone())
+            .unwrap_or_default();
+        let elapsed = match (run.started_at_ms, run.finished_at_ms) {
+            (Some(start), Some(end)) => {
+                format!(" · {}s", (end - start).max(0) / 1_000)
+            }
+            _ => String::new(),
+        };
+        let header = format!(
+            "⏰ {} · {}{elapsed}",
+            automation.title,
+            run.status.as_str()
+        );
+        let clipped: String = if body.chars().count() > MAX_MODEL_CHARS {
+            body.chars().take(MAX_MODEL_CHARS).chain(['…']).collect()
+        } else {
+            body.clone()
+        };
+        let message = Message {
+            id: format!("{RUN_REQUEST_PREFIX}{}", run.id),
+            role: Role::User,
+            content: vec![ContentBlock::text(format!(
+                "[Scheduled automation result]\n{header}\n\n{clipped}"
+            ))],
+            source: MessageSource::SystemEvent {
+                event_kind: "automation_result".to_owned(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+        };
+        if !engine.append_message(conversation, message)? {
+            return Ok(true);
+        }
+        let line = ChatLine::AutomationResult {
+            text: format!("**{header}**\n\n{body}"),
+        };
+        lock(&self.state.live)
+            .get_mut(conversation)
+            .filter(|session| session.role == SessionRole::Router)
+            .ok_or_else(|| std::io::Error::other("ROUTER_NOT_FOUND"))?
+            .projection
+            .lines
+            .push(line);
+        persist_index(&self.state).map_err(std::io::Error::other)?;
+        self.state.stream_changed(conversation);
+        Ok(true)
+    }
+
     /// Saves the fixed reminder in the conversation without a model turn.
     fn post_reminder(
         &self,
@@ -165,8 +263,9 @@ impl Harness {
         text: &str,
     ) -> Result<(), &'static str> {
         let conversation = &automation.conversation_id;
-        let line = ChatLine::Assistant {
-            text: format!("**{}**\n\n{text}", automation.title),
+        let line = ChatLine::Reminder {
+            title: automation.title.clone(),
+            text: text.to_owned(),
         };
         lock(&self.state.live)
             .get_mut(conversation)
@@ -189,8 +288,17 @@ struct AgentRunExecutor {
 impl RunExecutor for AgentRunExecutor {
     fn is_ready(&self, automation: &Automation) -> bool {
         self.harness.upgrade().is_some_and(|harness| {
-            let engine_ready = lock(&harness.engine).is_some();
-            engine_ready
+            let Some(engine) = lock(&harness.engine).clone() else {
+                return false;
+            };
+            // Backstop for a missed archive event: an archived conversation
+            // never gets a run.
+            let archived = engine
+                .with_session(&automation.conversation_id, |record| {
+                    record.archived
+                })
+                .unwrap_or(false);
+            !archived
                 && (matches!(automation.action, Action::Reminder { .. })
                     || harness.can_run_turns())
         })
@@ -211,6 +319,54 @@ impl RunExecutor for AgentRunExecutor {
                     self.dispatch(automation, run_id, prompt, &cancel).await
                 }
             }
+        })
+    }
+
+    fn deliver<'a>(
+        &'a self,
+        automation: &'a Automation,
+        run: &'a Run,
+    ) -> DeliverFuture<'a> {
+        Box::pin(async move {
+            if matches!(automation.action, Action::Reminder { .. })
+                || run.status == RunStatus::Running
+            {
+                return false;
+            }
+            // A test run that succeeded on the current definition enables
+            // the automation, before the result reaches the conversation.
+            if run.status == RunStatus::Succeeded
+                && matches!(automation.action, Action::AgentTask { .. })
+            {
+                let id = automation.id;
+                self.blocking(move |harness| {
+                    let service = lock(&harness.state.automation).clone();
+                    if let Some(service) = service {
+                        let _ = service.confirm_if_verified(id);
+                    }
+                })
+                .await;
+            }
+            for _ in 0..DELIVER_ATTEMPTS {
+                let (owned, finished) = (automation.clone(), run.clone());
+                match self
+                    .blocking(move |harness| {
+                        harness.deliver_run(&owned, &finished)
+                    })
+                    .await
+                {
+                    Some(Ok(done)) => return done,
+                    // The conversation is mid-turn: wait for it to end so
+                    // the result never lands inside a reply being written.
+                    Some(Err(error))
+                        if error.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        tokio::time::sleep(POLL).await;
+                    }
+                    _ => return false,
+                }
+            }
+            false
         })
     }
 }
@@ -278,7 +434,18 @@ impl AgentRunExecutor {
         let outcome = self
             .wait(&automation.conversation_id, &work_id, cancel)
             .await;
-        report(Some(work_id), outcome)
+        let output = if outcome == RunOutcome::Succeeded {
+            let work = work_id.clone();
+            self.blocking(move |harness| harness.run_output(&work))
+                .await
+                .flatten()
+        } else {
+            None
+        };
+        RunReport {
+            output,
+            ..report(Some(work_id), outcome)
+        }
     }
 
     async fn wait(
@@ -342,7 +509,7 @@ fn failed(message: &str) -> RunOutcome {
 }
 
 const fn report(work_id: Option<String>, outcome: RunOutcome) -> RunReport {
-    RunReport { work_id, outcome }
+    RunReport::new(work_id, outcome)
 }
 
 #[cfg(test)]

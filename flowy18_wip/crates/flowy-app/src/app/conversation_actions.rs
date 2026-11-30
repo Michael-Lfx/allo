@@ -348,6 +348,7 @@ impl FlowyApp {
         if let Err(key) = result {
             self.studio.update(cx, |panel, cx| panel.note(key, cx));
         } else {
+            self.set_conversation_automations_archived(session_id, archived);
             self.studio.update(cx, |panel, cx| {
                 if archived && was_active {
                     if in_studio {
@@ -396,6 +397,10 @@ impl FlowyApp {
         if let Err(key) = result {
             self.studio.update(cx, |panel, cx| panel.note(key, cx));
         } else {
+            self.set_conversation_automations_archived(
+                &entry.session_id,
+                false,
+            );
             let should_reopen = entry.was_viewing_active
                 && self.studio.read(cx).agent.active_session_id().is_none();
             self.studio.update(cx, |panel, cx| {
@@ -660,6 +665,11 @@ impl FlowyApp {
                     .find(|session| &session.id == id)
             })
             .map_or_default(|session| session.title);
+        let automation_count = self
+            .conversation_delete
+            .id
+            .as_deref()
+            .map_or(0, |id| self.conversation_automation_count(id));
         let dialog = ui::dialog(
             "conversation-delete-card",
             self.t("chat.delete_confirm.title"),
@@ -696,6 +706,20 @@ impl FlowyApp {
             .render(&self.theme)
             .whitespace_normal(),
         )
+        .when(automation_count > 0, |dialog| {
+            let count = automation_count.to_string();
+            dialog.child(
+                ui::Text::new(
+                    ui::TextRole::Body,
+                    self.tf(
+                        "chat.delete_confirm.automations",
+                        &[("count", count.as_str())],
+                    ),
+                )
+                .render(&self.theme)
+                .whitespace_normal(),
+            )
+        })
         .when_some(self.conversation_delete.error, |dialog, key| {
             dialog.child(
                 ui::Text::new(ui::TextRole::Body, self.t(key))

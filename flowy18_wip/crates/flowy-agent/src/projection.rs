@@ -67,6 +67,19 @@ pub enum ChatLine {
     Artifact {
         artifact_id: String,
     },
+    /// Fixed text posted by a reminder automation. Kept as its own row kind so
+    /// the turn-folding in the studio never merges repeated reminders into the
+    /// process block.
+    Reminder {
+        title: String,
+        text: String,
+    },
+    /// Result of an automation run written back to the conversation. Its own
+    /// row kind so the turn-folding in the studio never swallows it as an
+    /// intermediate `Assistant` message of the previous turn.
+    AutomationResult {
+        text: String,
+    },
     /// Verification conclusion card (§8.3): renders per-issue localized codes,
     /// short SHA-256 fingerprint, optional non-blocking L3 semantic hint, and
     /// explicit override confirmation state.

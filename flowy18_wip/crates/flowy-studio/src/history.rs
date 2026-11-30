@@ -101,6 +101,7 @@ impl Projection {
                     ChatLine::TaskReceipt { .. }
                         | ChatLine::Artifact { .. }
                         | ChatLine::Verification { .. }
+                        | ChatLine::AutomationResult { .. }
                 )
             });
             let turn_settled = !is_active_turn;
@@ -403,6 +404,37 @@ mod tests {
         let latest = Projection::build(&lines[..6], None, true, None);
         assert_eq!(latest.source_rows, [0, 1, 2, 4, 5]);
         assert_eq!(latest.hidden[&3], 1);
+    }
+
+    #[test]
+    fn automation_result_after_a_settled_turn_is_never_folded() {
+        let lines = [
+            ChatLine::User {
+                text: "schedule a report".into(),
+            },
+            ChatLine::ToolResult {
+                text: "saved".into(),
+                is_error: false,
+            },
+            ChatLine::Assistant {
+                text: "Scheduled.".into(),
+            },
+            ChatLine::AutomationResult {
+                text: "test run succeeded".into(),
+            },
+        ];
+        let live = Projection::build_live(&lines, None, true, 0, None);
+        // The run result stays a visible row and the turn's own reply is not
+        // swallowed into the process block because of it.
+        assert_eq!(live.source_rows, [0, 1, 2, 3]);
+        assert!(live.hidden.is_empty());
+        assert!(!live.process_rows.contains(&3));
+
+        let latest = Projection::build(&lines, None, true, None);
+        assert!(latest.source_rows.contains(&2));
+        assert!(latest.source_rows.contains(&3));
+        assert!(!latest.hidden.contains_key(&2));
+        assert!(!latest.hidden.contains_key(&3));
     }
 
     #[test]

@@ -159,6 +159,17 @@ impl crate::panel::StudioPanel {
                         rtl,
                     ));
                 }
+                ActivePopover::Automations => {
+                    column = column.child(theme::popover(
+                        "conversation-automations-popover",
+                        "conversation-automations-trigger",
+                        self.conversation_automations_popover(cx),
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    ));
+                }
                 ActivePopover::Credits => {
                     column = column.child(theme::popover(
                         "credit-card",
@@ -632,6 +643,9 @@ impl crate::panel::StudioPanel {
                                 }),
                             ),
                         )
+                    })
+                    .when(in_chat, |row| {
+                        row.children(self.conversation_automations_trigger(cx))
                     })
                     .children(deliverables_trigger)
                     .when(env_needs_attention, |row| {

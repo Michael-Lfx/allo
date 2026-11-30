@@ -110,6 +110,12 @@ fn main() {
                 println!("[{index}] tool_result: error={is_error} {text}");
             }
             ChatLine::Status { text } => println!("[{index}] status: {text}"),
+            ChatLine::Reminder { title, text } => {
+                println!("[{index}] reminder: {title}: {text}");
+            }
+            ChatLine::AutomationResult { text } => {
+                println!("[{index}] automation result: {text}");
+            }
             ChatLine::TaskReceipt { task_id, .. } => {
                 println!("[{index}] task receipt: {task_id}");
             }

@@ -1224,7 +1224,15 @@ impl Harness {
             if let Some(lease) = workspace_lease.as_mut() {
                 lease.release();
             }
+            // A Worker started by an automation run reports through the run:
+            // the host writes its result back itself, so neither the Router's
+            // announcement nor a per-question result applies.
+            let run_worker = session_role == SessionRole::Worker
+                && session_root_id.as_deref().is_some_and(|root| {
+                    root != id && Self::is_run_worker(&engine, root, &id)
+                });
             let saved_result = if !dep_superseded
+                && !run_worker
                 && session_role == SessionRole::Worker
                 && matches!(outcome, Ok(LoopOutcome::Completed))
                 && let Some(root_id) = session_root_id.as_deref()
@@ -1367,6 +1375,7 @@ impl Harness {
                 // surface immediately via UI pending cards and stop status
                 // pills without waking the Router LLM for noisy chatter.
                 let skip_router_inbox = result_storage_failed
+                    || run_worker
                     || matches!(
                         kind,
                         work_events::WorkEventKind::WaitingForUser

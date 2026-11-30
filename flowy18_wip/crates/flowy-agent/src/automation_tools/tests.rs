@@ -17,10 +17,7 @@ impl RunExecutor for Succeeds {
         _cancel: CancelToken,
     ) -> RunFuture<'a> {
         Box::pin(async {
-            RunReport {
-                work_id: Some("w-1".to_owned()),
-                outcome: RunOutcome::Succeeded,
-            }
+            RunReport::new(Some("w-1".to_owned()), RunOutcome::Succeeded)
         })
     }
 }
@@ -174,9 +171,31 @@ async fn tools_manage_this_conversations_automations() {
     .await;
     assert_eq!(created["conversation_id"], "r-1");
     assert_eq!(created["access"], "write");
-    assert!(created["next_run_at_ms"].is_i64());
-    assert!(created["next_run_local"].is_string());
+    // Created by the agent: paused and unscheduled until the user confirms.
+    assert_eq!(created["enabled"], false);
+    assert_eq!(created["paused_reason"], "unconfirmed");
+    assert!(created["next_run_at_ms"].is_null());
     let id = created["id"].clone();
+    // Confirming needs a successful test run of the saved definition.
+    let untested =
+        service.confirm(AutomationId::parse(id.as_str().unwrap()).unwrap());
+    assert!(matches!(untested, Err(ServiceError::NotVerified)));
+    service.set_signed_in(true);
+    call(&tools, "automation_run_now", json!({ "automation_id": id })).await;
+    for _ in 0..500 {
+        let history =
+            call(&tools, "automation_history", json!({ "automation_id": id }))
+                .await;
+        if history["runs"][0]["status"] == "succeeded" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let confirmed = service
+        .confirm(AutomationId::parse(id.as_str().unwrap()).unwrap())
+        .unwrap();
+    assert!(confirmed.enabled);
+    assert!(confirmed.next_run_at_ms.is_some());
 
     let listed = call(&tools, "automation_list", json!({})).await;
     assert_eq!(listed["automations"].as_array().unwrap().len(), 1);
@@ -206,7 +225,9 @@ async fn tools_manage_this_conversations_automations() {
     let history =
         call(&tools, "automation_history", json!({ "automation_id": id }))
             .await;
-    assert_eq!(history["runs"], json!([]));
+    // Only the test run that confirming required; nothing ran on schedule.
+    assert_eq!(history["runs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(history["runs"][0]["status"], "succeeded");
 
     let deleted =
         call(&tools, "automation_delete", json!({ "automation_id": id })).await;
@@ -235,11 +256,15 @@ async fn other_conversations_cannot_see_or_change_an_automation() {
         let result = call(&other, name, json!({ "automation_id": id })).await;
         assert_eq!(result["error"], "not_found", "{name}");
     }
-    assert!(
-        service
-            .get(AutomationId::parse(id.as_str().unwrap()).unwrap())
-            .unwrap()
-            .enabled
+    // Still there and untouched: other conversations could neither pause,
+    // delete nor otherwise change it.
+    let kept = service
+        .get(AutomationId::parse(id.as_str().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(kept.conversation_id, "r-1");
+    assert_eq!(
+        kept.paused_reason,
+        Some(flowy_automation::PausedReason::Unconfirmed)
     );
 }
 

@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [local-first-ui-v2.zh.md](local-first-ui-v2.zh.md) | 已实现并收尾（2026-11-25，分支 `feat/flowy-local-ui-v2` @ `a0fe5df13`，基线 `feat/flowy-v0-rc` @ `10b99bac0`） | Local-First UI v2 可视化工作台看板、居中流程图弹窗、4 筹码驾驶舱、`flowy-agent` 6+4 接口全闭环、模块拆解、外部打开安全门禁、ADR 权衡与踩坑溯源手册 |
 | [super-agent-ui-and-motion.zh.md](super-agent-ui-and-motion.zh.md) | 计划（2026-11-25 架构与交互定稿） | Super Agent 常驻助理/项目空间侧栏、全程实时折叠时间线、悬浮任务胶囊、GPUI 120fps 丝滑动效映射与双分支并行方案 |
+| [scheduled-task-conversation-binding.zh.md](scheduled-task-conversation-binding.zh.md) | 实施中（2026-11-30，数据层、独立运行与写回、对话内入口与列表、归档删除联动已完成） | 定时任务绑定对话：独立 agent 运行、结束后整块写回原对话、权限确认快照、归档暂停与删除联动、对话内列表展示与验收用例 |
 | [clawhub-skill-market.md](clawhub-skill-market.md) | 已实现（2026-11-23） | ClawHub 社区货架、官方 JSON、SQLite 缓存、审核过滤与安装门禁 |
 | [conversation-artifact-library-execution.zh.md](conversation-artifact-library-execution.zh.md) | 实施与验证中 | 代码链路、自动化证据、TC-01–35 与待完成原生/发行门禁 |
 | [conversation-artifact-library.zh.md](conversation-artifact-library.zh.md) | 计划（2026-11-21，产品范围已确认） | 首页对话文件交付、自动归集、独立存储、共享预览与来源定位的完整实施计划 |
