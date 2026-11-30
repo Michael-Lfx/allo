@@ -2,8 +2,8 @@
 id: sf15
 title: 别名打回带近邻与三条出路
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -63,3 +63,28 @@ part_of: map.md
   与单测 `:6951/:6964`；UI / MCP / smoke / api-types 都不消费。下游是
   `coach_redraft` 的 problems → `last` → 终局错误 → 任务 detail → 失败 Pill
   的 Tooltip（`GrowthTaskPill.tsx:67-70`）。
+
+## Resolution
+
+**结论速览**：三条全落地（集成分支合并提交 `7c033b95c`；票提交 `9876b7176`
+R-a 消息升级、`eea6d3e88` R-b 指纹收窄、`febf8e6bb` R-c 守卫剔除近邻段）。
+红→绿 4 例；合并后主仓验证：learning 两跑 **1213 / 0**（基线 1209 + 4）；
+零前端 / 零 nomifun-app 改动。
+
+- **R-a 消息升级**：`ng.aliases.not_reuse` 打回消息带定义近邻正名（top-3，
+  按 defnear reason 前缀「定义近邻」过滤——词面补位 / 名字近形零分候选
+  不进）+ 三条出路（候选臂验证过的措辞：照抄近邻正名直接引用 / 改走 mints
+  铸名 / 删提名改用登记表已有名）；零定义近邻保持现行消息；
+  `ng.aliases.no_neighbor` 未动（无近邻可带）。消息只进打回反馈
+  （coach_redraft → 终局错误 → 任务 detail），机器面裁决 / 转化零改动。
+- **R-b 指纹收窄（R10）**：别名臂早停指纹 = 仅被拒提名名
+  （`normalize_report(&names.join("\n"))`）——近邻段进消息后指纹不再漂移。
+- **R-c 守卫剔除（R10）**：点修守卫的点名探针钉「剔除近邻段的报告」——
+  标题含近邻正名的节点不再被误当「已点名」。
+- **实现注**：候选臂「`mints[].aliases` 即兴形状」疑点经核实为**合法契约
+  键**（`growth_contract.rs:29` MINT_KEYS + `ConceptMint` 字段 + 提示词
+  模板）——无异常，无需处理。指纹红测须在 R-a 之后写（升级前指纹不可能
+  漂移）——垂直切片真红；守卫红测用「整节点移除」（缺省开的点修回填会在
+  守卫前静默回填未点名改动）。多近邻连接形「A」「B」「C」探针未验（仅单
+  近邻案，如实注）。
+- **计量**：首编 1m51s；磁盘 59G → 58G。

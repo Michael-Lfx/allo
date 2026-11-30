@@ -126,3 +126,8 @@ part_of: ../map.md
   活跃行）、ng.aliases.required/atomic_name、迁移回填。
 - **验证**：learning 271 全绿、db 全套绿（含 077 迁移测试 2）、`cargo check
   --workspace` 干净、`bun run typecheck` 60 = 存量基线、`check:i18n` 过（11392 键）。
+
+> **2026-11-30 注记（sf15，纯追加）**：本票实施记录 :93-94 记为「固定文案」
+> 的别名打回消息（`ng.aliases.not_reuse`）已由 `learning-stability-foundation`
+> 的 sf15 升级——带定义近邻正名（top-3）与三条出路；早停指纹同步改为只取
+> 被拒提名名。原文保留作历史记录。
