@@ -4301,6 +4301,113 @@ mod tests {
         assert_eq!(review.provenance.retried, 1);
     }
 
+    /// sf16：缺失行落账（concept_review 级）。打回轮的挂号表缺失行（自认
+    /// 无出处）经 findings 留痕（field = `missing-row`，issue 用「」引概念
+    /// 名，node 填批内教该概念的节点标题）——此前随被拒批整批丢弃。同一张
+    /// 表里的自落行（term == concept）走 sf13 行级作废：缺失行取**作废过滤
+    /// 后的存活行**，被作废行不产缺失行留痕（它的留痕是 `provenance_voided`）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sf16_missing_rows_are_ledgered_as_findings_on_rejection() {
+        let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, None);
+        let _void =
+            crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+        let batch = ProposedBatch {
+            nodes: vec![ProposedNode {
+                title: "闷蒸基础".into(),
+                purpose: "p".into(),
+                intent: String::new(),
+                scope: String::new(),
+                est: Some(15),
+                difficulty: None,
+                teaches: vec![ConceptRefInput { name: "闷蒸".into(), tier: ConceptTier::Know }],
+                assumes: vec![ConceptRefInput {
+                    name: "向量基础".into(),
+                    tier: ConceptTier::Know,
+                }],
+            }],
+            mints: vec![ConceptMint {
+                canonical: "闷蒸".into(),
+                aliases: Vec::new(),
+                definition: "注水后静置排气的过程".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        // 打回轮：缺失行（闷蒸/静置排气）+ 自落行（闷蒸/闷蒸——sf13 行级作
+        // 废）。缺失行 + reject 自洽（放行会被机械校验直接 Err）。
+        let reply = serde_json::to_string(&serde_json::json!({
+            "verdict": "reject",
+            "problems": [
+                {"node": "闷蒸基础", "field": "teaches",
+                 "issue": "「闷蒸」在已教账中没出现，本批内容依赖它",
+                 "advice": "先教或先挂号闷蒸"}
+            ],
+            "term_provenance": [
+                {"concept": "闷蒸", "term": "静置排气", "source": "缺失"},
+                {"concept": "闷蒸", "term": "闷蒸", "source": "自教", "ref": "闷蒸"}
+            ]
+        }))
+        .unwrap();
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![reply].into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &batch,
+            &CoachContext::default(),
+            "",
+            &["向量基础".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        // 打回：problems 原样上抛（缺失行不打 problems——留痕通道独立）。
+        assert_eq!(review.problems.len(), 1, "{review:?}");
+        assert!(!review.degraded, "表有效，零降级：{review:?}");
+        // sf16 R-a：缺失行经 findings 留痕（field = missing-row）。
+        let missing: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.field == "missing-row")
+            .collect();
+        assert_eq!(missing.len(), 1, "缺失行逐行留痕：{review:?}");
+        assert_eq!(missing[0].node, "闷蒸基础", "node 填批内教该概念的节点标题：{missing:?}");
+        assert!(
+            missing[0].issue.contains("「闷蒸」"),
+            "issue 用「」引概念名（gap_resolved 靠它退休）：{}",
+            missing[0].issue
+        );
+        assert!(
+            missing[0].issue.contains("静置排气"),
+            "issue 点名缺失的名词：{}",
+            missing[0].issue
+        );
+        // sf13 联动：被作废的自落行不产缺失行留痕——它的留痕是
+        // provenance_voided；作废读数照记。
+        assert!(
+            review
+                .findings
+                .iter()
+                .all(|finding| finding.field != "missing-row"
+                    || !finding.issue.contains("自落")),
+            "被作废行不是缺失行留痕：{review:?}"
+        );
+        assert_eq!(review.provenance.voided_circular, 1, "自落行按行作废：{review:?}");
+        assert!(
+            review
+                .findings
+                .iter()
+                .any(|finding| finding.field == "provenance_voided"),
+            "被作废行走 sf13 留痕：{review:?}"
+        );
+    }
+
     fn legal_table() -> serde_json::Value {
         serde_json::json!([
             { "concept": "借用", "term": "所有权", "source": "已教", "ref": "所有权" },
