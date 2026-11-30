@@ -346,6 +346,14 @@ impl AgentHandle {
         session_id: Option<&str>,
     ) -> Result<(), &'static str> {
         let session_id = session_id.ok_or("chat.status_delivery_failed")?;
+        self.retry_delivery_for_submission(session_id, None)
+    }
+
+    pub(super) fn retry_delivery_for_submission(
+        &self,
+        session_id: &str,
+        submission_id: Option<&str>,
+    ) -> Result<(), &'static str> {
         let dispatch = lock(&self.inner.state.dispatch);
         let engine = lock(&self.inner.engine)
             .clone()
@@ -353,7 +361,11 @@ impl AgentHandle {
         let record = engine
             .session(session_id)
             .ok_or("chat.status_delivery_failed")?;
-        if record.delivery_commits.is_empty() {
+        let matches_submission = |commit: &DeliveryCommit| {
+            commit.completed_successfully
+                && submission_id.is_none_or(|id| commit.submission_id == id)
+        };
+        if !record.delivery_commits.iter().any(matches_submission) {
             return Err("chat.status_delivery_failed");
         }
         if record.status.is_busy()
@@ -370,6 +382,23 @@ impl AgentHandle {
             return Err("chat.status_delivery_failed");
         }
         let store = self.artifact_store()?;
+        let mut other_delivery_pending = false;
+        if let Some(selected) = submission_id {
+            for commit in &record.delivery_commits {
+                if commit.completed_successfully
+                    && commit.submission_id != selected
+                    && !store
+                        .has_delivery_marker(
+                            &commit.session_id,
+                            &commit.submission_id,
+                        )
+                        .map_err(|_| "notice.session_storage_failed")?
+                {
+                    other_delivery_pending = true;
+                    break;
+                }
+            }
+        }
         if let Some(session) = lock(&self.inner.state.live).get_mut(session_id)
         {
             session.status = TurnStatus::SavingFiles;
@@ -382,6 +411,7 @@ impl AgentHandle {
                 &self.inner.state,
                 &store,
                 &record,
+                submission_id,
             ) {
             log_storage_io_error(
                 "retry delivered artifacts",
@@ -397,7 +427,11 @@ impl AgentHandle {
             self.inner.state.stream_changed(session_id);
             Err("chat.status_delivery_failed")
         } else {
-            for commit in &record.delivery_commits {
+            for commit in record
+                .delivery_commits
+                .iter()
+                .filter(|c| matches_submission(c))
+            {
                 confirm_commit_audit(&self.inner.state.root, &store, commit);
                 let commit_receipt = record
                     .messages
@@ -413,14 +447,18 @@ impl AgentHandle {
             if let Some(session) =
                 lock(&self.inner.state.live).get_mut(session_id)
             {
-                session.projection.lines.retain(|line| {
-                    !matches!(
-                        line,
-                        ChatLine::Status { text }
-                            if text == "chat.status_delivery_failed"
-                    )
-                });
-                session.status = TurnStatus::Completed;
+                session.status = if other_delivery_pending {
+                    TurnStatus::DeliveryFailed
+                } else {
+                    session.projection.lines.retain(|line| {
+                        !matches!(
+                            line,
+                            ChatLine::Status { text }
+                                if text == "chat.status_delivery_failed"
+                        )
+                    });
+                    TurnStatus::Completed
+                };
                 session.turn_started_at = None;
                 session.updated_at = now_ms();
             }

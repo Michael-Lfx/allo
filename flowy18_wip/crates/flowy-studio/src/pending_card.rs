@@ -583,7 +583,7 @@ impl StudioPanel {
             };
             let expanded = self.expanded_reason_keys.contains(&item.event_key);
             let reason_key = item.event_key.clone();
-            let dismiss_sid = item.owner_session_id.clone();
+            let dismiss_sid = item.root_session_id.clone();
             let dismiss_key = item.event_key.clone();
             let dismiss_busy =
                 self.dismissing_attentions.contains(&item.event_key);
@@ -591,6 +591,7 @@ impl StudioPanel {
             let inspect_title = title.clone();
             let retry_receipt_id = item.receipt_id.clone();
             let retry_deliv_sid = item.owner_session_id.clone();
+            let retry_submission_id = item.submission_id.clone();
             let revise_root = item.root_session_id.clone();
             let revise_wid = item.owner_session_id.clone();
             let revise_title = title.clone();
@@ -802,6 +803,7 @@ impl StudioPanel {
                 let mut has_action = false;
                 if item.capabilities.can_retry_delivery {
                     has_action = true;
+                    let receipt = retry_receipt_id.clone();
                     actions_row = actions_row.child(
                         theme::Button::new(
                             ("cardless-retry-deliv", hash),
@@ -812,10 +814,15 @@ impl StudioPanel {
                         .render(
                             &self.theme,
                             cx.listener(move |panel, _, _, cx| {
-                                panel.retry_delivery_for_session(
-                                    &retry_deliv_sid,
-                                    cx,
-                                );
+                                if let Some(receipt) = receipt.as_deref() {
+                                    panel.retry_dead_receipt(receipt, cx);
+                                } else {
+                                    panel.retry_delivery_for_session(
+                                        &retry_deliv_sid,
+                                        retry_submission_id.clone(),
+                                        cx,
+                                    );
+                                }
                             }),
                         ),
                     );

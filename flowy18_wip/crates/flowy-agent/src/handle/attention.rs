@@ -82,21 +82,6 @@ pub enum AttentionTargetResolution {
     SessionMissing,
 }
 
-pub(super) fn has_unsettled_needs_verification_receipt(
-    root: &Path,
-    session_id: &str,
-) -> bool {
-    let queue = AcceptanceQueue::new(root.to_path_buf());
-    queue.all().unwrap_or_default().into_iter().any(|r| {
-        r.target_session_id.as_deref().or(r.session_hint.as_deref())
-            == Some(session_id)
-            && r.dead
-            && r.needs_verification
-            && r.completed_at_ms.is_none()
-            && !r.cancelled
-    })
-}
-
 fn short_fingerprint(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.as_bytes() {
@@ -443,7 +428,7 @@ fn collect_session_record_attentions(
                         can_resolve_card: false,
                         can_inspect_reason: true,
                         can_dismiss: true,
-                        can_retry_delivery: true,
+                        can_retry_delivery: r.dead && !r.quarantined,
                         can_retry_receipt: false,
                         can_revise: is_worker && !has_nv_receipt,
                         can_stop: false,
@@ -538,6 +523,11 @@ fn collect_session_record_attentions(
             .iter()
             .any(|(it, _)| it.kind == AttentionKind::DeliveryFailed)
     {
+        let delivery_submission = latest_sub.as_ref().filter(|id| {
+            rec.delivery_commits.iter().any(|commit| {
+                commit.completed_successfully && commit.submission_id == **id
+            })
+        });
         let key = format!(
             "delivery:{}:v{}:{}",
             rec.id,
@@ -558,7 +548,7 @@ fn collect_session_record_attentions(
                 receipt_id: None,
                 report_id: None,
                 origin_message_id: origin_default.clone(),
-                submission_id: latest_sub.clone(),
+                submission_id: delivery_submission.cloned(),
                 task_version: task_ver,
                 reason: "chat.status_delivery_failed".to_owned(),
                 known_results: known_results.clone(),
@@ -567,7 +557,7 @@ fn collect_session_record_attentions(
                     can_resolve_card: false,
                     can_inspect_reason: true,
                     can_dismiss: true,
-                    can_retry_delivery: true,
+                    can_retry_delivery: delivery_submission.is_some(),
                     can_retry_receipt: false,
                     can_revise: is_worker && !has_nv_receipt,
                     can_stop: false,
@@ -1126,12 +1116,8 @@ impl AgentHandle {
             }
             None
         };
-        let known_ids: BTreeSet<String> =
-            if target_rec.role == SessionRole::Router {
-                scope_records.iter().map(|r| r.id.clone()).collect()
-            } else {
-                BTreeSet::new()
-            };
+        let known_ids: BTreeSet<&str> =
+            scope_records.iter().map(|r| r.id.as_str()).collect();
         let live_map: HashMap<String, LiveAttnSnapshot> = {
             let live = lock(&self.inner.state.live);
             scope_records
@@ -1176,11 +1162,9 @@ impl AgentHandle {
             ));
         }
         if target_rec.role != SessionRole::Worker {
-            let known_refs: BTreeSet<&str> =
-                known_ids.iter().map(String::as_str).collect();
             out.extend(collect_orphan_receipt_attentions(
                 &target_rec,
-                &known_refs,
+                &known_ids,
                 &all_receipts,
                 verifier.as_ref(),
             ));
@@ -1220,10 +1204,21 @@ impl AgentHandle {
         let engine = lock(&self.inner.engine)
             .clone()
             .ok_or("notice.agent_failed")?;
-        let target_sid = if engine.session(session_id).is_some() {
-            session_id.to_owned()
-        } else {
+        if engine.session(session_id).is_none() {
             return Err("WORK_NOT_FOUND");
+        }
+        let item = self
+            .session_all_attention_items(session_id)
+            .into_iter()
+            .find_map(|(item, _)| (item.event_key == key).then_some(item))
+            .ok_or("notice.target_card_unavailable")?;
+        if !item.capabilities.can_dismiss {
+            return Err("notice.card_pending");
+        }
+        let target_sid = if engine.session(&item.owner_session_id).is_some() {
+            item.owner_session_id
+        } else {
+            item.root_session_id
         };
         let changed =
             engine.dismiss_attention(&target_sid, key).map_err(|_| {
@@ -1273,10 +1268,12 @@ impl AgentHandle {
             .collect();
 
         if let Some(cid) = card_id {
-            if let Some(found) = active_items
-                .iter()
-                .find(|item| item.card_id.as_deref() == Some(cid))
-            {
+            if let Some(found) = active_items.iter().find(|item| {
+                item.card_id.as_deref() == Some(cid)
+                    && owner_session_id
+                        .is_none_or(|id| item.owner_session_id == id)
+                    && event_key.is_none_or(|key| item.event_key == key)
+            }) {
                 return AttentionTargetResolution::Active(Box::new(
                     (*found).clone(),
                 ));
@@ -1292,13 +1289,27 @@ impl AgentHandle {
             };
         }
 
-        if let Some(ek) = event_key
-            && let Some(found) =
-                active_items.iter().find(|item| item.event_key == ek)
-        {
-            return AttentionTargetResolution::Active(Box::new(
-                (*found).clone(),
-            ));
+        if let Some(ek) = event_key {
+            if let Some(found) = active_items.iter().find(|item| {
+                item.event_key == ek
+                    && owner_session_id
+                        .is_none_or(|id| item.owner_session_id == id)
+                    && receipt_id
+                        .is_none_or(|id| item.receipt_id.as_deref() == Some(id))
+            }) {
+                return AttentionTargetResolution::Active(Box::new(
+                    (*found).clone(),
+                ));
+            }
+            let owner_title = owner_session_id
+                .and_then(|id| engine.session(id))
+                .map(|rec| clean_session_title(&rec, None));
+            return AttentionTargetResolution::AlreadyResolved {
+                detail_key: "notice.target_card_unavailable",
+                detail: owner_title.clone().unwrap_or_default(),
+                owner_session_id: owner_session_id.map(str::to_owned),
+                owner_title,
+            };
         }
 
         if let Some(rid) = receipt_id {
@@ -1374,8 +1385,8 @@ impl AgentHandle {
     pub fn session_turn_attentions(
         &self,
         session_id: &str,
+        items: &[AttentionItem],
     ) -> Vec<(usize, AttentionItem)> {
-        let items = self.session_attention_items(session_id);
         if items.is_empty() {
             return Vec::new();
         }
@@ -1411,14 +1422,14 @@ impl AgentHandle {
         }
         let fallback_turn = user_turn_count - 1;
         items
-            .into_iter()
+            .iter()
             .map(|item| {
                 let turn_idx = item
                     .origin_message_id
                     .as_deref()
                     .and_then(|o| origin_to_turn.get(o).copied())
                     .unwrap_or(fallback_turn);
-                (turn_idx, item)
+                (turn_idx, item.clone())
             })
             .collect()
     }

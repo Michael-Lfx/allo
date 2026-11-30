@@ -39,6 +39,8 @@ enum StickyFooterAction {
     },
     DeliveryFailed {
         retry_sid: String,
+        submission_id: String,
+        receipt_id: Option<String>,
     },
     OpenApprovalChat {
         open_sid: String,
@@ -170,12 +172,7 @@ impl StudioPanel {
         attns: &[flowy_agent::AttentionItem],
     ) -> Option<StickyFooterAction> {
         let approval = selected_branch
-            .filter(|b| matches!(b.phase, BranchPhase::NeedsApproval { .. }))
-            .or_else(|| {
-                group.branches.iter().find(|b| {
-                    matches!(b.phase, BranchPhase::NeedsApproval { .. })
-                })
-            });
+            .filter(|b| matches!(b.phase, BranchPhase::NeedsApproval { .. }));
         if let Some(branch) = approval
             && let BranchPhase::NeedsApproval {
                 report_id,
@@ -194,42 +191,43 @@ impl StudioPanel {
                     artifact_path: artifact_path.clone(),
                 });
             }
-            let matched_card = attns
-                .iter()
-                .find(|item| {
-                    item.kind == flowy_agent::AttentionKind::PendingCard
-                        && item.owner_session_id == action_sid
-                })
-                .or_else(|| {
-                    attns.iter().find(|item| {
-                        item.kind == flowy_agent::AttentionKind::PendingCard
-                    })
-                });
+            let mut cards = attns.iter().filter(|item| {
+                item.kind == flowy_agent::AttentionKind::PendingCard
+                    && item.owner_session_id == action_sid
+            });
+            let matched_card = cards.next()?;
+            if cards.next().is_some() {
+                return None;
+            }
             return Some(StickyFooterAction::OpenApprovalChat {
                 open_sid: group.session_id.clone(),
-                owner_sid: Some(
-                    matched_card
-                        .map_or(action_sid, |i| i.owner_session_id.clone()),
-                ),
-                card_id: matched_card.and_then(|i| i.card_id.clone()),
-                event_key: matched_card.map(|i| i.event_key.clone()),
+                owner_sid: Some(action_sid),
+                card_id: matched_card.card_id.clone(),
+                event_key: Some(matched_card.event_key.clone()),
             });
         }
 
         let delivery_fail = selected_branch
-            .filter(|b| matches!(b.phase, BranchPhase::DeliveryFailed))
-            .or_else(|| {
-                group
-                    .branches
-                    .iter()
-                    .find(|b| matches!(b.phase, BranchPhase::DeliveryFailed))
-            });
+            .filter(|b| matches!(b.phase, BranchPhase::DeliveryFailed));
         if let Some(branch) = delivery_fail {
             let retry_sid = branch
                 .owner_session_id
                 .clone()
                 .unwrap_or_else(|| group.session_id.clone());
-            return Some(StickyFooterAction::DeliveryFailed { retry_sid });
+            let mut deliveries = attns.iter().filter(|item| {
+                item.kind == flowy_agent::AttentionKind::DeliveryFailed
+                    && item.owner_session_id == retry_sid
+                    && item.capabilities.can_retry_delivery
+            });
+            let item = deliveries.next()?;
+            if deliveries.next().is_some() {
+                return None;
+            }
+            return Some(StickyFooterAction::DeliveryFailed {
+                retry_sid,
+                submission_id: item.submission_id.clone()?,
+                receipt_id: item.receipt_id.clone(),
+            });
         }
         None
     }
@@ -1760,7 +1758,11 @@ impl StudioPanel {
                     )
                     .into_any_element()
             }
-            StickyFooterAction::DeliveryFailed { retry_sid } => {
+            StickyFooterAction::DeliveryFailed {
+                retry_sid,
+                submission_id,
+                receipt_id,
+            } => {
                 let retrying = self.retrying_delivery.as_deref()
                     == Some(retry_sid.as_str());
                 footer
@@ -1781,8 +1783,16 @@ impl StudioPanel {
                         .render(
                             &self.theme,
                             cx.listener(move |panel, _, _, cx| {
-                                panel
-                                    .retry_delivery_for_session(&retry_sid, cx);
+                                if let Some(receipt_id) = receipt_id.as_deref()
+                                {
+                                    panel.retry_dead_receipt(receipt_id, cx);
+                                } else {
+                                    panel.retry_delivery_for_session(
+                                        &retry_sid,
+                                        Some(submission_id.clone()),
+                                        cx,
+                                    );
+                                }
                             }),
                         ),
                     )

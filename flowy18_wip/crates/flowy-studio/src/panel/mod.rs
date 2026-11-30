@@ -293,6 +293,7 @@ pub struct StudioPanel {
     pub(crate) board_generation: u64,
     pub(crate) last_board_refresh: Option<std::time::Instant>,
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,
+    last_chat_attention_refresh: Option<std::time::Instant>,
     pub(crate) last_trace_refresh: Option<std::time::Instant>,
     pub tiers: Vec<TierView>,
     pub i18n: I18n,
@@ -711,6 +712,7 @@ impl StudioPanel {
             board_generation: 0,
             last_board_refresh: None,
             last_popover_works_refresh: None,
+            last_chat_attention_refresh: None,
             last_trace_refresh: None,
             tiers: Vec::new(),
             i18n,
@@ -923,7 +925,7 @@ impl StudioPanel {
                 )
             });
         let prev_status = self.status.clone();
-        self.refresh_chat(cx);
+        self.refresh_chat_using_state(cx, structural_update);
         let status_changed = self.status != prev_status;
         if structural_update || status_changed {
             self.refresh_board_snapshot();
@@ -989,6 +991,14 @@ impl StudioPanel {
     }
 
     pub(crate) fn refresh_chat(&mut self, cx: &mut Context<'_, Self>) {
+        self.refresh_chat_using_state(cx, true);
+    }
+
+    fn refresh_chat_using_state(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        refresh_attention: bool,
+    ) {
         self.sync_quote_session();
         let session = self.agent.active_session_id();
         let history = self.agent.chat_history();
@@ -999,21 +1009,29 @@ impl StudioPanel {
             .is_some_and(|manifest| {
                 crate::pending_card::stop_handoff_has_details(&manifest)
             });
-        let session_for_attn = session.clone();
-        let (turn_attentions, active_attentions) =
-            session_for_attn.as_deref().map_or_else(
-                || (Vec::new(), Vec::new()),
-                |sid| {
-                    (
-                        self.agent.session_turn_attentions(sid),
-                        self.agent.session_attention_items(sid),
-                    )
-                },
-            );
-        self.active_attentions = active_attentions;
+        let turn_attentions = if refresh_attention
+            || status != self.status
+            || self
+                .last_chat_attention_refresh
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(400))
+        {
+            self.last_chat_attention_refresh = Some(std::time::Instant::now());
+            self.active_attentions =
+                session.as_deref().map_or_else(Vec::new, |sid| {
+                    self.agent.session_attention_items(sid)
+                });
+            Some(session.as_deref().map_or_else(Vec::new, |sid| {
+                self.agent
+                    .session_turn_attentions(sid, &self.active_attentions)
+            }))
+        } else {
+            None
+        };
         self.feed.update(cx, |feed, cx| {
             feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
-            feed.set_turn_attentions(turn_attentions, cx);
+            if let Some(turn_attentions) = turn_attentions {
+                feed.set_turn_attentions(turn_attentions, cx);
+            }
             feed.sync_history(session, history, cx);
         });
         self.sync_right_drawer_deliverables(cx);

@@ -1589,6 +1589,10 @@ impl Harness {
                 if let Some(target_id) = effective_target {
                     let worker =
                         verify_child_ownership(&engine, router_id, &target_id)?;
+                    super::queue::ensure_work_effects_settled(
+                        &self.state.root,
+                        &target_id,
+                    )?;
                     if !lock(&self.state.live).contains_key(&target_id) {
                         return Err("WORK_NOT_FOUND");
                     }

@@ -5437,6 +5437,22 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
                         "content": [{"type": "text", "text": "重试拉取数据"}],
                         "source": {"kind": "user"}
                     }]
+                },
+                {
+                    "id": "w-done-m",
+                    "title": "已经完成的任务",
+                    "titled": true,
+                    "updated_at": 401,
+                    "role": "worker",
+                    "root_session_id": "r-mixed",
+                    "status": {"kind": "idle"},
+                    "submission_outcomes": {"sub-done-m": {"kind": "completed"}},
+                    "messages": [{
+                        "id": "sub-done-m",
+                        "role": "user",
+                        "content": [{"type": "text", "text": "已完成的请求"}],
+                        "source": {"kind": "user"}
+                    }]
                 }
             ]
         })
@@ -5453,6 +5469,22 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
         .take(&nv_rcpt.id, "att-nvm-1", now, 60_000)
         .expect("take")
         .expect("claimed");
+    queue
+        .record_effect_dispatched(
+            &nv_rcpt.id,
+            "att-nvm-1",
+            flowy_agent::PendingExternalEffect {
+                attempt_id: "att-nvm-1".into(),
+                call_id: "fixture-effect".into(),
+                tool_name: "fixture_write".into(),
+                target_summary: String::new(),
+                args_hash: String::new(),
+                isolated_staging: false,
+                outcome: flowy_agent::EffectOutcome::Unknown,
+            },
+            now,
+        )
+        .expect("record pending effect");
     queue
         .bury_needs_verification(&nv_rcpt.id, "采集途中中断，写入未知", now + 1)
         .expect("bury");
@@ -5534,6 +5566,36 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
         panel.open_session("r-mixed", cx);
         panel.refresh_popover_works();
         panel.refresh_board_snapshot();
+        let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = checks.clone();
+        panel.agent.set_external_effect_verifier(Some(std::sync::Arc::new(move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            flowy_agent::EffectVerification::Unknown {
+                reason: "采集途中中断，写入未知".into(),
+            }
+        })));
+        panel.refresh_chat(cx);
+        assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
+        for _ in 0..3 {
+            panel.process_agent_updates(
+                vec![flowy_agent::AgentUpdate::Session { id: "r-mixed".into() }],
+                cx,
+            );
+        }
+        assert_eq!(
+            checks.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "plain streaming frames should reuse the current attention projection",
+        );
+        panel.agent.set_external_effect_verifier(None);
+        panel.open_task_target("w-done-m", cx);
+        assert!(matches!(
+            panel.inspected_work.as_ref(),
+            Some(crate::deliverables::InspectedWork::Session { id, .. })
+                if id == "w-done-m"
+        ));
+        assert!(panel.stale_attention_notice.is_none());
+        panel.close_right_sheet(cx);
         cx.notify();
     });
     draw(&mut vcx);

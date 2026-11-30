@@ -71,13 +71,20 @@ impl StudioPanel {
     pub(crate) fn sync_receipts(&mut self) {
         self.pending_receipts = self.agent.pending_acceptances();
         self.visible_receipts = self.agent.visible_acceptances();
-        self.all_attentions_map = self.agent.session_attention_map();
+        self.refresh_popover_works();
         if let Some(sid) = self.agent.active_session_id() {
-            self.active_attentions = self.agent.session_attention_items(&sid);
+            let root = self.agent.root_session_id(&sid);
+            self.active_attentions = self
+                .all_attentions_map
+                .get(&root)
+                .into_iter()
+                .flatten()
+                .filter(|item| root == sid || item.owner_session_id == sid)
+                .cloned()
+                .collect();
         } else {
             self.active_attentions.clear();
         }
-        self.refresh_popover_works();
     }
 
     /// Whether `path` is an existing safe local regular file allowed to launch
@@ -707,19 +714,17 @@ impl StudioPanel {
     ) {
         let root_id = self.agent.root_session_id(task_id);
         if self.agent.session_role(task_id) == flowy_agent::SessionRole::Worker
-            || !self.agent.session_attention_items(&root_id).is_empty()
         {
-            self.open_attention_target(
-                AttentionNavTarget {
-                    root_session_id: root_id,
-                    owner_session_id: Some(task_id.to_owned()),
-                    card_id: None,
-                    receipt_id: None,
-                    event_key: None,
-                    fallback_title: None,
-                },
-                cx,
-            );
+            let title = self
+                .agent
+                .child_works(&root_id)
+                .into_iter()
+                .find(|work| work.work_id == task_id)
+                .map_or_else(
+                    || self.t("chat.bg_task_fallback"),
+                    |work| work.title,
+                );
+            self.open_child_work_in_parent(&root_id, task_id, title, cx);
         } else {
             self.open_session(task_id, cx);
         }
@@ -888,6 +893,8 @@ impl StudioPanel {
             self.board_generation,
             &|key| i18n.t(key),
         );
+        self.all_attentions_map =
+            self.board_snapshot.session_attentions.clone();
         if let Some(selected_day) = self.board_day_filter
             && !self
                 .board_snapshot
@@ -927,7 +934,7 @@ impl StudioPanel {
         if self.surface == StudioSurface::Board {
             self.ensure_board_selection();
         }
-        self.refresh_popover_works();
+        self.refresh_popover_snapshot();
         if self.surface == StudioSurface::Board {
             self.refresh_board_lines_cache();
         }
@@ -1168,6 +1175,7 @@ impl StudioPanel {
     pub(crate) fn retry_delivery_for_session(
         &mut self,
         session_id: &str,
+        submission_id: Option<String>,
         cx: &mut Context<'_, Self>,
     ) {
         if self.retrying_delivery.is_some() {
@@ -1182,7 +1190,7 @@ impl StudioPanel {
         let job = cx.background_executor().spawn(async move {
             let result = agent.apply_card_action(CardAction::RetryDelivery {
                 session_id: job_target,
-                submission_id: None,
+                submission_id,
             });
             let updates = agent.drain_updates();
             (result, updates)

@@ -238,7 +238,7 @@ mod background_init_tests {
     }
 
     #[test]
-    fn retry_delivery_commits_the_durable_group_and_clears_failure() {
+    fn review_attention_retry_delivery_recovers_only_the_selected_submission() {
         use crate::artifact_store::PrepareArtifact;
 
         let root = std::env::temp_dir()
@@ -285,6 +285,23 @@ mod background_init_tests {
                 origin: SessionOrigin::Home,
             })
             .unwrap();
+        let other_output = root.join("outputs").join("submission-2");
+        std::fs::create_dir_all(&other_output).unwrap();
+        std::fs::write(other_output.join("other.md"), b"# other\n").unwrap();
+        let other = store
+            .prepare(PrepareArtifact {
+                source_root: other_output,
+                relative_path: "other.md".into(),
+                source_relative_path: "other.md".into(),
+                conversation_import: false,
+                session_id: "home".into(),
+                submission_id: "submission-2".into(),
+                tool_call_id: "call-2".into(),
+                delivery_key: "other".into(),
+                display_name: None,
+                origin: SessionOrigin::Home,
+            })
+            .unwrap();
         let mut record = engine.session("home").unwrap();
         record.delivery_commits.push(DeliveryCommit {
             session_id: "home".into(),
@@ -295,6 +312,11 @@ mod background_init_tests {
             origin: SessionOrigin::Home,
             origin_title_snapshot: "Home".into(),
             dependency: None,
+        });
+        record.delivery_commits.push(DeliveryCommit {
+            submission_id: "submission-2".into(),
+            artifact_ids: vec![other.artifact_id],
+            ..record.delivery_commits[0].clone()
         });
         engine.insert_session(record).unwrap();
         *lock(&handle.inner.engine) = Some(engine);
@@ -343,7 +365,17 @@ mod background_init_tests {
         if let Some(live) = lock(&state.live).get_mut("home") {
             live.status = TurnStatus::DeliveryFailed;
         }
-        handle.retry_delivery(Some("home")).unwrap();
+        let retry = |submission_id: &str| {
+            handle.apply_card_action(CardAction::RetryDelivery {
+                session_id: "home".into(),
+                submission_id: Some(submission_id.into()),
+            })
+        };
+        retry("submission-1").unwrap();
+        assert!(store.has_delivery_marker("home", "submission-1").unwrap());
+        assert!(!store.has_delivery_marker("home", "submission-2").unwrap());
+        assert_eq!(handle.turn_status(), TurnStatus::DeliveryFailed);
+        retry("submission-2").unwrap();
         // Read under the guard, then release it: the lock is a significant
         // drop, and holding it across the assertions serves nothing.
         let live_state = lock(&state.live);

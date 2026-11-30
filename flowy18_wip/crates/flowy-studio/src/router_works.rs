@@ -139,6 +139,10 @@ impl StudioPanel {
     /// background-worker updates — never inside `Render::render`.
     pub(crate) fn refresh_popover_works(&mut self) {
         self.all_attentions_map = self.agent.session_attention_map();
+        self.refresh_popover_snapshot();
+    }
+
+    pub(crate) fn refresh_popover_snapshot(&mut self) {
         self.popover_works = self.collect_popover_works();
         self.last_popover_works_refresh = Some(std::time::Instant::now());
     }
@@ -1261,7 +1265,9 @@ impl StudioPanel {
             .and_then(|i| i.receipt_id.clone());
         let dismiss_target = attn
             .filter(|i| i.capabilities.can_dismiss)
-            .map(|i| (i.owner_session_id.clone(), i.event_key.clone()));
+            .map(|i| (i.root_session_id.clone(), i.event_key.clone()));
+        let attention_target =
+            attn.map(crate::work_actions::AttentionNavTarget::from_item);
         let show_reason = matches!(
             work.state.as_str(),
             "needs_verification" | "failed" | "partial"
@@ -1385,12 +1391,19 @@ impl StudioPanel {
                         .render(
                             &self.theme,
                             cx.listener(move |panel, _, _, cx| {
-                                panel.open_child_work_in_parent(
-                                    &root_reason,
-                                    &wid_reason,
-                                    title_reason.clone(),
-                                    cx,
-                                );
+                                if let Some(target) = &attention_target {
+                                    panel.open_attention_target(
+                                        target.clone(),
+                                        cx,
+                                    );
+                                } else {
+                                    panel.open_child_work_in_parent(
+                                        &root_reason,
+                                        &wid_reason,
+                                        title_reason.clone(),
+                                        cx,
+                                    );
+                                }
                             }),
                         ),
                 )

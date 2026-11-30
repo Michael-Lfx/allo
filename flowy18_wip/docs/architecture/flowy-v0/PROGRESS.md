@@ -1282,3 +1282,13 @@ cargo check -p flowy-app : 0 error (0 UI files touched)
     - 无卡「待核实」/ 失败差异化动作与 23 语种 LF 对齐（[`locales/`](../../../crates/flowy-i18n/locales/)）：`chat-cardless-attention-stack` 展示 `查看原因`（已知结果、缺项、阻断/确定性/旧版无卡等待提示）、严格按宿主权限过滤可重投/改版按钮并提供单项 `不再提醒`；23 份 pure-LF 词典对称补充 21 键；
     - 回归新增：`ux07_unified_attention_dismiss_persistence_host_guards_and_zero_counter_deltas`、`ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and_independent_b`、`ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y`、`ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_updates_dot`。
   - **终版后全套验证（全部 Exit `0`）**：`cargo fmt --all -- --check` 0 diff；`cargo clippy --workspace --all-targets --locked -- -D warnings` 0 告警；`flowy-agent-core` **151/0/2**、`flowy-agent --test-threads=1` **343/0/4**、`flowy-i18n` **14/0/0**、`flowy-ui` **54+2/0**、`flowy-studio` **194/0/2**、`flowy-app --lib` **68/0/0**、`flowy-desktop` **1/0/0**；`bun flowy18_wip/scripts/check-fast.mjs --diff` 通过（`52` UI 夹具 + 全仓、`15` 文档/滚区夹具 + 全仓）；`cargo build --locked -p flowy-desktop --bin flowy-app` 构建 `C:\Users\38788\AppData\Local\Temp\flowy18-round2-target\debug\flowy-app.exe`（`86507520` bytes，SHA-256 `DFB716814B6116981A86DB63AD712B3DC222C663BE573B63F1C6248B0A76E011`）。S2（回复文案与过程折叠）依指示留待下一阶段。
+
+- **S1 独立审查返修（`fix/flowy-v0-unified-chat-review`，基于 `57b6dcce`）**
+  - 原实现新增三条反例均失败（Exit `101`）。复用旧 Worker 取得了续派收据，失效事件打开了同一收据的另一条提醒，定向重试为未选择的提交也写入了交付标记。
+  - 改版、既有 Worker 续派、恢复登记中的改版与严格绑定收据领取共用待核实语义。队列读取失败返回存储提示。已受理但尚未领取的任务继续等待核实。
+  - 交付重试按所选提交恢复。带收据的入口沿原收据收口，旧 Worker 缺失时可从归属会话单独关闭提醒。显式目标失效直接反馈，普通任务回执打开任务详情。
+  - 看板底栏仅在所选任务有唯一匹配时直接操作卡片或交付。多个候选仍可从看板待处理列表逐项进入。
+  - 流式更新复用最近一次提醒投影。结构或状态发生变化时重新读取，普通流式更新最多每 400 ms 再读一次。看板和队列复用同一份提醒快照。新增无头夹具计数验证单次刷新及普通流式帧。
+  - 全量回归为 Agent 345 项、Studio 194 项、App 68 项通过，6 项既有忽略。看板底栏收尾后复跑 9 条定向回归。三个 crate 与 Desktop 的 Clippy、格式及 UI 和文档门禁通过。
+  - Windows 桌面构建通过。独立候选 `C:/Users/38788/AppData/Local/Temp/flowy-unified-chat-review-target/debug/flowy-app.exe` 的 SHA-256 为 `94391E3DD1CC48C6368548CA63783E54E42C13E22CE895C76BFB9EBDB45AAF49`。
+  - Windows 原生 UIA、窄窗与前台键盘仍按桌面验收边界在隔离环境补验，使用本次返修单独构建的候选。见 [待验清单](BLOCKED.md) 第 7 节。

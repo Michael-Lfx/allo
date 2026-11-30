@@ -587,12 +587,14 @@ impl StudioPanel {
         let is_running = self.agent.busy_session_ids().iter().any(|s| s == id);
         let has_pending_cards = self.agent.session_has_pending_cards(id);
         let root_id = self.agent.root_session_id(id);
-        let session_attns: Vec<(flowy_agent::AttentionItem, bool)> = self
-            .agent
-            .session_all_attention_items(id)
-            .into_iter()
-            .filter(|(item, _)| item.owner_session_id == id)
-            .collect();
+        let session_attentions = self.agent.session_all_attention_items(id);
+        let needs_attention =
+            session_attentions.iter().any(|(_, dismissed)| !dismissed);
+        let session_attns: Vec<(flowy_agent::AttentionItem, bool)> =
+            session_attentions
+                .into_iter()
+                .filter(|(item, _)| item.owner_session_id == id)
+                .collect();
         let active_nv = session_attns.iter().any(|(item, dismissed)| {
             !*dismissed
                 && matches!(
@@ -602,7 +604,6 @@ impl StudioPanel {
                         | flowy_agent::AttentionKind::Partial
                 )
         });
-        let needs_attention = self.agent.session_needs_attention(id);
         let lines = self.agent.session_lines(id);
         let turn_status = self.agent.session_status(id);
         let work_status = self.agent.session_work_status(id);
@@ -925,11 +926,13 @@ impl StudioPanel {
             }
             _ => None,
         };
-        let dismiss_sid = item.owner_session_id.clone();
+        let dismiss_sid = item.root_session_id.clone();
         let dismiss_key = item.event_key.clone();
         let dismiss_busy = self.dismissing_attentions.contains(&item.event_key);
         let retry_rid = item.receipt_id.clone();
+        let retry_deliv_receipt = retry_rid.clone();
         let retry_deliv_sid = item.owner_session_id.clone();
+        let retry_submission_id = item.submission_id.clone();
         let revise_root = item.root_session_id.clone();
         let revise_wid = item.owner_session_id.clone();
         let revise_title = crate::ports::redact_trace_text(item.title.trim());
@@ -1024,10 +1027,17 @@ impl StudioPanel {
                             .render(
                                 &self.theme,
                                 cx.listener(move |panel, _, _, cx| {
-                                    panel.retry_delivery_for_session(
-                                        &retry_deliv_sid,
-                                        cx,
-                                    );
+                                    if let Some(receipt) =
+                                        retry_deliv_receipt.as_deref()
+                                    {
+                                        panel.retry_dead_receipt(receipt, cx);
+                                    } else {
+                                        panel.retry_delivery_for_session(
+                                            &retry_deliv_sid,
+                                            retry_submission_id.clone(),
+                                            cx,
+                                        );
+                                    }
                                 }),
                             ),
                         )
