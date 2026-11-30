@@ -11,6 +11,7 @@ import type {
 import { useQuizSession } from '../hooks/useQuizSession';
 import { ActivityInput } from './ActivityInput';
 import { answerText } from './reviewAnswerText';
+import { SectionBoundary } from './SectionBoundary';
 
 const { Text, Title } = Typography;
 
@@ -457,17 +458,22 @@ export function QuizSession({
       {(state.phase === 'answering' || state.phase === 'graded') &&
         state.round !== null &&
         current !== null && (
-        <QuizCard
-          question={current}
-          index={state.index}
-          total={state.round.questions.length}
-          response={response}
-          feedback={state.feedback}
-          busy={state.busy}
-          onResponse={setResponse}
-          onSubmit={() => void grade(response)}
-          onNext={next}
-        />
+        // 段级边界（sf6 R-b / R9）：只包表现层——作答草稿（response）在容器
+        // state、answers 在控制器，卡崩溃降级不丢已答内容；resetKey 按题
+        // 换代（activity_id），换题自动重挂新卡不带着旧错误。
+        <SectionBoundary resetKey={current.activity_id ?? undefined}>
+          <QuizCard
+            question={current}
+            index={state.index}
+            total={state.round.questions.length}
+            response={response}
+            feedback={state.feedback}
+            busy={state.busy}
+            onResponse={setResponse}
+            onSubmit={() => void grade(response)}
+            onNext={next}
+          />
+        </SectionBoundary>
       )}
       {state.phase === 'ready' && state.round !== null && (
         <div className='flex flex-col items-center gap-14px py-32px'>
@@ -484,7 +490,11 @@ export function QuizSession({
         // u4 R1/R4：全卷报告在容器内呈现（总净入账 + 逐节点对账 + 分级），
         // 「完成」才触发 onFinished（集成侧刷新 N/K 并卸载）；u9 R3：薄弱
         // 集非空时对账行后多一枚「开始薄弱复习」CTA（透传集成侧回调）。
-        <QuizReport report={state.report} onFinish={finish} onStartWeakReview={onStartWeakReview} />
+        // 段级边界（sf6 R-b / R9）：报告是表现层，回合已结算（数据在控制
+        // 器/后端），渲染崩溃降级零损失。
+        <SectionBoundary>
+          <QuizReport report={state.report} onFinish={finish} onStartWeakReview={onStartWeakReview} />
+        </SectionBoundary>
       )}
       {state.phase === 'completed' && (
         // finish 已交报告（onFinished 触发），集成侧随即卸载；此帧为兜底空态
