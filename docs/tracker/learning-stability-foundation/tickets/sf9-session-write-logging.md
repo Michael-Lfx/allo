@@ -2,8 +2,8 @@
 id: sf9
 title: 会话写口结构化日志——置位 / 判分 / 结算 / 开测 / 放弃各有入口出口行
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -63,3 +63,30 @@ course/lesson/round/user（脱敏）、结果、耗时：
   放弃 `:129`（调用方 `:461` 与 `course.rs:810`，无独立端点）；复习
   `review.rs:1356/:1525/:1198/:1094`；结算 `xp.rs:160`。
 - 与 sf7 耦合：入账行在事务内，桥结果行在 commit 后。
+
+## Resolution
+
+**结论速览**：八个写口全部落位（集成分支合并提交 `2e7fe84e8`；票提交
+`ec362d3b4` 置位 + 结算 + 桥、`1eb9747ed` quiz 四口、`7c37af02f` 复习四口）。
+统一 `target: "nomifun_learning"`；入口 / 出口成对；幂等空转与失败出口 warn；
+失败行带 sf5 的 `details.kind`；**零 user_id**；quiz 判分 `debug` 每题一行；
+新行避开 `reason="stale"` 既有整文本断言。红→绿 6 例（捕获范式
+`capture_thread_logs_at(DEBUG)` 新档，原 `capture_thread_logs` 改委托行为
+不变）。合并后主仓验证：learning 两跑 **1196 / 0**（基线 1190 + 6）、
+app `--lib learning_smoke::` 36 / 0（读数行未触及）、零前端改动。
+
+- **逐口**：置位（result=completed/skipped/unskipped/reset、seeded、
+  settlement、elapsed；冲突 warn）；quiz 开测（questions/variants/superseded）
+  + not-due 等失败 warn；判分 debug 每题一行；结算（nodes/recorded/absorbed/
+  earned_total/transition/`phase="post_commit"`）；放弃（scope、rows_affected）；
+  复习四口（rating/rating_source/advanced/settlement；门拦 warn
+  gate_blocked）；结算（`phase="in_tx"`、**锚吸收为 info**）；桥（既有 warn
+  保留 + 成功补 info `phase="post_commit"`）。
+- **协调者接受的偏离**：①settle_* 返回类型对齐 sf7 的 `SettlementOutcome`
+  （0 值入账不再误标「锚吸收」——4 调用点机械适配）；②`ensure_review_item`
+  改返 `Result<bool>` 给置位出口 seeded 计数（行为零变化）；③桥成功行是
+  新增（订正只要求统一既有 warn——为满足「每口出口行」验收，删一行即回退）。
+- **票外（未动）**：全 crate 5 处旧日志行用字面量 target（lesson.rs /
+  lesson_draft.rs / generation/lesson.rs / switches.rs 等）；`INSERT OR
+  IGNORE` 吞 CHECK 违约（sf7 已记）。
+- **计量**：首编 1m44s、增量 27–47s；磁盘 60G → 59G。
