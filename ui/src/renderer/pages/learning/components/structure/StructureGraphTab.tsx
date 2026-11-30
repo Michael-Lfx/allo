@@ -138,10 +138,11 @@ export function StructureGraphTab({
 
       {/* 切换器只控制图视图：画布与图注紧贴切换器（c4）。挂载三态段与过门
           自检是另外两组管理内容，放在图之后——夹在切换器与画布之间会被读
-          成「切换器控制的内容」。 */}
-      {tab === 'mindmap' && <Mindmap structure={structure} />}
-      {tab === 'net' && <RelationNet structure={structure} />}
-      {tab === 'route' && <RouteMap structure={structure} />}
+          成「切换器控制的内容」。terrain 透传（sf22 R-c）：块详情 door id →
+          判据摘要句的映射源。 */}
+      {tab === 'mindmap' && <Mindmap structure={structure} terrain={view.terrain} />}
+      {tab === 'net' && <RelationNet structure={structure} terrain={view.terrain} />}
+      {tab === 'route' && <RouteMap structure={structure} terrain={view.terrain} />}
       {tab === 'matrix' && <MatrixView structure={structure} />}
 
       <Text type='secondary' className='text-11px leading-16px'>

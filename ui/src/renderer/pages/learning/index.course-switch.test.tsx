@@ -521,8 +521,17 @@ const switchToCourseB = async () => {
   await flush();
 };
 
+// sf22 R-c：门口 aria 改判据摘要句（机器 id 退出 aria）——定位句柄随之从
+// 门口编号换为判据（夹具 terrain 的固定判据，两课同表）。
+const DOOR_CRITERIA: Record<string, string> = {
+  G1: '能独立完成项目起步',
+  G2: '能说清核心概念的边界',
+};
+
 const doorCheckbox = (doorId: string): HTMLInputElement | null =>
-  container.querySelector<HTMLInputElement>(`input[aria-label$=": ${doorId}"]`);
+  container.querySelector<HTMLInputElement>(
+    `input[aria-label$=": ${DOOR_CRITERIA[doorId] ?? doorId}"]`
+  );
 
 const click = async (element: Element) => {
   await act(async () => {

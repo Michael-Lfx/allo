@@ -984,7 +984,9 @@ export function LessonBlock({
       <div className='flex flex-wrap items-center gap-8px'>
         <Tag color={lessonStatusTagColors[current.status]}>{statusLabel(current.status, t)}</Tag>
         <Text type='secondary'>
-          {current.est} {t('learning.minutes')}
+          {/* sf22 R-b：时长轻注与学习图节点行同键——「约 … 分钟（估）」如实
+              披露估算本质，不再裸读数。 */}
+          {t('learning.learningGraphNodeMinutes', { min: current.est })}
         </Text>
       </div>
       {/* 容量反馈卡（y07）：仅生成期自报超容时呈现；选择只留痕、不结算 */}

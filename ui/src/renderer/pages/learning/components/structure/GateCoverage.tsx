@@ -112,7 +112,9 @@ export function GateCoverage({
         {terrain.doors.map((door) => {
           const blocks = blocksByDoor.get(door.id) ?? [];
           const declared = declaredDoors.has(door.id);
-          const doorAria = `${t('learning.learningGraphBasisDoorAria')}: ${door.id}`;
+          // sf22 R-c（R11 同口径）：aria 与 Tooltip 一并改判据摘要句——机器
+          // id 连诊断通道一起退场，可访问性面读人话。
+          const doorAria = `${t('learning.learningGraphBasisDoorAria')}: ${door.criterion}`;
           return (
             <div
               key={door.id}
@@ -143,8 +145,13 @@ export function GateCoverage({
                 />
               ) : null}
               {/* o4：门口机器 id 不再直出——Tag 出判据摘要句，完整判据同行
-                  可读，id 退到 aria（勾选框）与 Tooltip（悬停诊断可查）。 */}
-              <Tooltip content={door.id}>
+                  可读。sf22 R-c（R11 裁决：改摘要句，不保留裸 id）：Tooltip
+                  同改判据摘要句，id 不再作悬停诊断。 */}
+              <Tooltip
+                content={t('learning.learningGraphGateDoorTooltip', {
+                  criterion: door.criterion,
+                })}
+              >
                 <Tag
                   size='small'
                   color={door.kind === 'hard' ? 'orangered' : 'green'}

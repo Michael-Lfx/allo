@@ -60,7 +60,9 @@ describe('XpGaugeReadout 契约（c1：分母剔 skipped + ETA 语境）', () =>
       reading({ settled_nodes: 1, total_nodes: 4, remaining_est: 100, eta_days: 2, pace_xp: 5 })
     );
     expect(html).toContain('已结算 1/4 节点');
-    expect(html).toContain('剩余 100 est 分钟');
+    // sf22 R-b：剩余读数带「约 …」轻注，内部词 est 不再上屏。
+    expect(html).toContain('预计还需约 100 分钟');
+    expect(html).not.toContain('est');
     expect(html).toContain('现步伐约 2 天学完 · 按近 7 天均 5 XP');
   });
 
@@ -81,7 +83,7 @@ describe('XpGaugeReadout 契约（c1：分母剔 skipped + ETA 语境）', () =>
     );
     expect(html).toContain('无可计节点');
     expect(html).not.toContain('已结算 0/0');
-    expect(html).not.toContain('est 分钟');
+    expect(html).not.toContain('est');
   });
 
   test('正常臂（en-US）：双 locale 对称，步伐披露同在', () => {
@@ -90,7 +92,8 @@ describe('XpGaugeReadout 契约（c1：分母剔 skipped + ETA 语境）', () =>
       'en-US'
     );
     expect(html).toContain('1/4 nodes settled');
-    expect(html).toContain('100 est minutes left');
+    expect(html).toContain('About 100 minutes left');
+    expect(html).not.toContain('est');
     expect(html).toContain('~2 days to finish at current pace · 5 XP/day over the last 7 days');
   });
 
