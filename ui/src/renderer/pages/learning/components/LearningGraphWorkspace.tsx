@@ -28,7 +28,7 @@ import { TERMINAL_PHASES } from '../phaseMeta';
 import { batchStatusMeta, buildSystemActionRows } from '../systemActions';
 import { overloadedBadgeCount } from '../capacityFeedback';
 import { contentColumnWidth, STANDARD_GRAPH_MAX_WIDTH } from '../layout';
-import { statusLabel, errorMessage, isGenerationConflict, coalesceInFlight } from '../utils';
+import { statusLabel, errorMessage, isGenerationConflict, conflictReasonKind, coalesceInFlight } from '../utils';
 import {
   clearInFlight,
   inFlightIdsWithPrefix,
@@ -793,7 +793,15 @@ const LearningGraphWorkspace: React.FC<{
         // 效果当场可见，而不是等下次无关刷新。
         onRefresh();
       } catch (actionError) {
-        if (isGenerationConflict(actionError, `basis-declare-${detail.course.id}`)) {
+        if (conflictReasonKind(actionError) === 'generation.cancelled') {
+          // 用户取消（sf10 R-c）：queued 排队取消与 running 真取消（任务体认
+          // token）都以此收尾——中性提示「未写入、可重发」，不弹红色失败；
+          // 读数重拉由取消帧（basis_declare_cancelled）与 finally 的注册表
+          // 重算接手，这里再兜一次读数。
+          Message.info(t('learning.learningGraphBasisDeclareCancelled'));
+          const view = await learningApi.basisView(detail.course.id).catch(() => null);
+          if (view) setBasis(view);
+        } else if (isGenerationConflict(actionError, `basis-declare-${detail.course.id}`)) {
           // 槽锁 409（d6）：原始请求还在后台跑（切页重挂载后的竞态双击）——
           // 非阻塞提示 + 重拉读数，不弹原始 JSON 错误。
           Message.info(t('learning.inflightBasisToast'));
@@ -815,6 +823,30 @@ const LearningGraphWorkspace: React.FC<{
     },
     [detail.course.id, model.choice, onRefresh, refreshRegistryBusy, t]
   );
+
+  // 声明取消（sf10 R-c）：复用按任务键取消端点。键取自取消时刻的快照（终态
+  // 行会被重发替换，不持旧键）；queued 与 running 都能取消——排队取消由
+  // 等闸等待者醒来收口（零执行），在跑取消由任务体的检查点/竞速收口（整单
+  // 零写入）。
+  const [cancellingBasis, setCancellingBasis] = useState(false);
+  const cancelBasisDeclare = useCallback(async () => {
+    setCancellingBasis(true);
+    try {
+      const tasks = await learningApi.generationTasks();
+      const task = tasks.find(
+        (row) =>
+          row.course_id === detail.course.id &&
+          row.kind === 'basis_declare' &&
+          (row.state === 'running' || row.state === 'queued')
+      );
+      if (task) await learningApi.cancelGenerationTask(task.key);
+    } catch (cancelError) {
+      Message.error(errorMessage(t, cancelError));
+    } finally {
+      setCancellingBasis(false);
+      void refreshRegistryBusy();
+    }
+  }, [detail.course.id, refreshRegistryBusy, t]);
 
   // ── 手动补充节点 ────────────────────────────────────────────────────────
   const [growing, setGrowing] = useState(false);
@@ -1262,6 +1294,8 @@ const LearningGraphWorkspace: React.FC<{
               basisChecked={basisDraftChecked}
               onBasisCheckedChange={setBasisDraftChecked}
               onDeclare={(doors) => void declareBasis(doors)}
+              cancellingBasis={cancellingBasis}
+              onCancelDeclareBasis={() => void cancelBasisDeclare()}
               starting={growing}
               growthRunning={graph.growth_running}
               onStart={() => void grow()}
@@ -1477,6 +1511,8 @@ const LearningGraphWorkspace: React.FC<{
             onBasisCheckedChange={setBasisDraftChecked}
             onDeclareBasis={(doors) => void declareBasis(doors)}
             declaringBasis={basisDeclareBusy}
+            cancellingBasis={cancellingBasis}
+            onCancelDeclareBasis={() => void cancelBasisDeclare()}
           />
           {/* 评审留痕（m1）：独立自取数的默认折叠段，紧跟结构图——不放进上面
               Tab 的挂载卡「详情」折叠（挂载卡只在有挂载行时存在，没跑过挂载的

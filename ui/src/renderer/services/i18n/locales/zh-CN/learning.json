@@ -606,6 +606,7 @@
   "learningGraphBasisConfirmContent": "确认后，勾选的 {{count}} 项内容视为你已掌握：不再生成或安排这部分学习，也不计 XP。声明只能进行一次，确认后不可修改。",
   "learningGraphBasisConfirmOk": "确认声明",
   "learningGraphBasisDeclareFailed": "已会声明失败",
+  "learningGraphBasisDeclareCancelled": "已取消，本次未写入，可重新发起。",
   "learningGraphBasisCancel": "取消",
   "learningGraphBasisDeclaredDoors": "已声明 {{doorsCount}} 项入门检查（覆盖 {{count}} 个概念）",
   "learningGraphBasisDeclareNoop": "这些内容之前已声明过，本次没有变化。",

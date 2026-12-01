@@ -90,6 +90,8 @@ export function StructureGraphTab({
   onBasisCheckedChange,
   onDeclareBasis,
   declaringBasis,
+  cancellingBasis,
+  onCancelDeclareBasis,
 }: {
   view: LearningStructureView | null;
   basis?: BasisView | null;
@@ -101,6 +103,10 @@ export function StructureGraphTab({
   onBasisCheckedChange?: (doors: string[]) => void;
   onDeclareBasis?: (doors: string[]) => void;
   declaringBasis?: boolean;
+  /** 声明取消请求在途（sf10 R-c）。 */
+  cancellingBasis?: boolean;
+  /** 声明进行中的取消入口（sf10 R-c，透传过门自检卡）。 */
+  onCancelDeclareBasis?: () => void;
 }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<TabKey>('mindmap');
@@ -254,6 +260,8 @@ export function StructureGraphTab({
               onCheckedChange={onBasisCheckedChange}
               declaring={declaringBasis}
               onDeclare={onDeclareBasis}
+              cancelling={cancellingBasis}
+              onCancel={onCancelDeclareBasis}
             />
           </NomiCollapse.Item>
         </NomiCollapse>
