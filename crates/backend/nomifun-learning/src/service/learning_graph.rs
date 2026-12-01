@@ -95,6 +95,102 @@ fn parse_bool_pref(parsed: &serde_json::Value, default: bool) -> bool {
 /// 并非"两次即弃"的语义。
 const GROWTH_MAX_ATTEMPTS: usize = 3;
 
+/// 末轮打回源（sf17 R-2 终局种类判别的原料）：终局时 `stop_reason` 只有
+/// exhausted / early_stop 两值，分不清「门错耗尽」与「评审打回耗尽」——
+/// 本枚举记下**末轮**打回发生在哪个分支，与 `stop_reason` 组合成终局种类。
+/// None = 尚无任何打回（预算/取消先于首轮打回；防御性：正常预算耗尽前
+/// 必有打回）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum RejectSource {
+    #[default]
+    None,
+    /// 教练起草/重裁的输出契约或点修守卫打回（AttemptFail 收口）。
+    Draft,
+    /// 结构与语义门（gate_batch 报告）打回。
+    Gate,
+    /// 概念评审 problems 打回。
+    Review,
+    /// new_alias 未获复用裁决的机械守卫打回。
+    Alias,
+}
+
+/// sf17 R-2 终局留痕（读数面非门禁，零行为变化）：末轮打回源 + 评审打回
+/// 余量（problems 原文、rulings 索引、named/unnamed 计数）。每轮打回覆盖
+/// ——只留末轮，不留历史。R-4（拆分，数据闸）若做，末轮 problems/rulings
+/// 就是它的输入面；当前只有判别位与计数进 [`GrowthRunStats`] 读数。
+#[derive(Default)]
+struct TerminalTrace {
+    source: RejectSource,
+    review_problems: Vec<crate::learning_graph::ReviewProblem>,
+    review_rulings: HashMap<String, String>,
+    named_problems: usize,
+    unnamed_problems: usize,
+}
+
+impl TerminalTrace {
+    /// 非评审打回分支（起草契约 / 门 / 别名守卫）：换源并清评审余量——
+    /// 终局若停在这里，末轮没有评审 problems。
+    fn reset_to_non_review(&mut self, source: RejectSource) {
+        *self = Self {
+            source,
+            ..Self::default()
+        };
+    }
+
+    /// 评审打回分支（机械处置——裁决/转化/摘节点——后的真正打回余量）：
+    /// 记 problems / rulings 原文，并按 node 精确命中候选稿节点标题计
+    /// named/unnamed（批级 = node 空白、或对不上 → unnamed）。
+    fn record_review(
+        &mut self,
+        problems: &[crate::learning_graph::ReviewProblem],
+        rulings: &HashMap<String, String>,
+        candidate: &crate::learning_graph::ProposedBatch,
+    ) {
+        let titles: HashSet<&str> = candidate
+            .nodes
+            .iter()
+            .map(|node| node.title.trim())
+            .collect();
+        let named = problems
+            .iter()
+            .filter(|problem| {
+                !problem.node.trim().is_empty() && titles.contains(problem.node.trim())
+            })
+            .count();
+        *self = Self {
+            source: RejectSource::Review,
+            review_problems: problems.to_vec(),
+            review_rulings: rulings.clone(),
+            named_problems: named,
+            unnamed_problems: problems.len() - named,
+        };
+    }
+}
+
+/// 终局种类判别位（sf17 R-2）：`stop_reason` × 末轮打回源逐分支对号——
+/// success / budget_expired / cancelled 原样；exhausted / early_stop 按打
+/// 回源细分为 gate_* / draft_* / review_rejected_* / alias_*。只加信息
+/// 不改控制流：`stop_reason` 字符串本身逐字节不变。
+fn terminal_kind(stop_reason: &str, source: RejectSource) -> String {
+    match stop_reason {
+        "success" | "budget_expired" | "cancelled" => stop_reason.to_owned(),
+        other => {
+            let suffix = if other == "early_stop" {
+                "early_stop"
+            } else {
+                "exhausted"
+            };
+            match source {
+                RejectSource::Gate => format!("gate_{suffix}"),
+                RejectSource::Draft => format!("draft_{suffix}"),
+                RejectSource::Review => format!("review_rejected_{suffix}"),
+                RejectSource::Alias => format!("alias_{suffix}"),
+                RejectSource::None => other.to_owned(),
+            }
+        }
+    }
+}
+
 /// 自动补批墙钟预算（rs8，learnhub #257 `GrowBudget` 同构）：从自动补批
 /// 任务起算的墙钟上界。注入决策在
 /// [`LearningService::kick_growth_with_trigger`]——`None`（整个 Option 缺
@@ -2401,6 +2497,10 @@ impl LearningService {
         // 被系统抹平的可观察信号（smoke grow 读数行 `redraft_spliced={n}`；
         // off 臂恒零。读数面非门禁）。
         let mut redraft_spliced_total = 0usize;
+        // 终局留痕（sf17 R-2，读数面非门禁）：末轮打回源 + 评审打回余量，
+        // 每轮打回覆盖（只留末轮）——终局种类判别位与 named/unnamed 计数的
+        // 原料（R-4 拆分决策的判据数据）。
+        let mut terminal_trace = TerminalTrace::default();
         // 有状态复审（m5 #175C，learnhub prior_review/AttemptFail.review_history
         // 同构）：评审往返记录（点名集合 + 结论）随 attempt 传递，守卫违规/
         // 输出违约上抛时经 into_feedback 作独立段回灌重排；评审放行即清空
@@ -2630,6 +2730,8 @@ impl LearningService {
                 let candidate = match outcome {
                     Ok(candidate) => candidate,
                     Err(mut fail) => {
+                        // 终局留痕（sf17 R-2）：末轮打回源 = 起草/点修契约。
+                        terminal_trace.reset_to_non_review(RejectSource::Draft);
                         // 传输失败（y02）：原错误立即上抛——不写 feedback、
                         // 不进 should_stop_early、不占契约轮次。取消仍走既
                         // 有停止面（stats 留痕 + 中性终态），不混进传输日志。
@@ -2705,6 +2807,8 @@ impl LearningService {
             let mut outcome = self.gate_batch(course_id, &mut candidate).await?;
             name_hints_readout += outcome.name_hints;
             if !outcome.errors.is_empty() {
+                // 终局留痕（sf17 R-2）：末轮打回源 = 结构与语义门。
+                terminal_trace.reset_to_non_review(RejectSource::Gate);
                 let report = crate::learning_graph::format_gate_report(&outcome.errors);
                 tracing::warn!(
                     course = course_id.as_str(),
@@ -2975,6 +3079,10 @@ impl LearningService {
                 }
             }
             if !review.problems.is_empty() {
+                // 终局留痕（sf17 R-2）：末轮 = 评审打回——此刻 problems 是
+                // 机械处置（裁决/转化/摘节点）后的真正打回余量，candidate 是
+                // 评审所见的候选稿（t9 摘除后存活面），named/unnamed 按它计。
+                terminal_trace.record_review(&review.problems, &rulings, &candidate);
                 let report = crate::learning_graph::format_review_problems(&review.problems);
                 tracing::warn!(
                     course = course_id.as_str(),
@@ -3101,6 +3209,8 @@ impl LearningService {
                 }
             }
             if !reuse_failures.is_empty() {
+                // 终局留痕（sf17 R-2）：末轮打回源 = 别名复用守卫。
+                terminal_trace.reset_to_non_review(RejectSource::Alias);
                 let report = reuse_failures.join("\n");
                 tracing::warn!(
                     course = course_id.as_str(),
@@ -3195,9 +3305,41 @@ impl LearningService {
             stop_reason = "success";
             break;
         }
+        // 终局种类判别位（sf17 R-2/R-3，读数面非门禁，零行为变化）：
+        // stop_reason × 末轮打回源逐分支对号；评审打回终局携带末轮
+        // named/unnamed 计数，其余终局恒零。这些读数是 rs9 数据闸与
+        // sf17-R4 拆分决策的判据——「评审打回耗尽」终局里可拆占比显著
+        // 才做 R-4（末轮 problems 全部精确命中节点标题才拆）。
+        let terminal = terminal_kind(stop_reason, terminal_trace.source);
+        let review_rejected_terminal =
+            terminal == "review_rejected_exhausted" || terminal == "review_rejected_early_stop";
+        let terminal_named_problems = if review_rejected_terminal {
+            terminal_trace.named_problems
+        } else {
+            0
+        };
+        let terminal_unnamed_problems = if review_rejected_terminal {
+            terminal_trace.unnamed_problems
+        } else {
+            0
+        };
+        if terminal != "success" {
+            tracing::info!(
+                course = course_id.as_str(),
+                kind = %terminal,
+                named_problems = terminal_named_problems,
+                unnamed_problems = terminal_unnamed_problems,
+                problems = terminal_trace.review_problems.len(),
+                rulings = terminal_trace.review_rulings.len(),
+                "growth terminal disposition (sf17 R-2/R-3 readout)"
+            );
+        }
         self.record_growth_stats(
             attempts_used,
             stop_reason,
+            &terminal,
+            terminal_named_problems,
+            terminal_unnamed_problems,
             provenance_readout,
             fragment_readout,
             name_hints_readout,
@@ -3346,6 +3488,9 @@ impl LearningService {
         &self,
         attempts_used: usize,
         stop_reason: &str,
+        terminal_kind: &str,
+        terminal_named_problems: usize,
+        terminal_unnamed_problems: usize,
         provenance: crate::learning_graph::provenance::ProvenanceReadout,
         fragments: crate::learning_graph::fragment_verdict::FragmentReadout,
         name_hints: usize,
@@ -3358,6 +3503,9 @@ impl LearningService {
             *stats = Some(GrowthRunStats {
                 attempts_used,
                 stop_reason: stop_reason.to_owned(),
+                terminal_kind: terminal_kind.to_owned(),
+                terminal_named_problem_count: terminal_named_problems,
+                terminal_unnamed_problem_count: terminal_unnamed_problems,
                 review_provenance_rows: provenance.rows,
                 review_provenance_invalid: provenance.invalid,
                 review_provenance_retried: provenance.retried,
