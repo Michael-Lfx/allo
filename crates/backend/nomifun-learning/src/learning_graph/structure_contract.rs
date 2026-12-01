@@ -269,16 +269,32 @@ pub fn drop_unknown_top_keys(value: &mut Value) -> Vec<ContractViolation> {
 }
 
 /// 块 slug 撞名的机械消歧（sf18，生成门前）：首现保留，后续撞名者改名
-/// 「原 slug-2」。只动合法 slug 的重复（格式/空 slug 等其余 `gd.blocks.slug`
-/// 违规仍归红条条款，本票不动）；每处改写出一行 warn 留痕（不进重试反馈
-/// ——警告级只透出）。调用位 = `structure_gen` 门前删键之后、契约门之前：
-/// 消歧后过门已无重复，红条不触发；修补路径两条调用点不消歧，校验器红条
-/// 仍是兜底（票面订正节：重复 slug 落库会让 mount_index 折叠）。
+/// 「原 slug-n」（n 从 2 起取第一个空位）——空位判据看**全产物占用集**
+/// （全部原文 slug + 本次已派生的名），不盲加 `-2`：模型自写
+/// `foo, foo, foo-2` 时第二个 `foo` 得到 `foo-3`。只动合法 slug 的重复
+/// （格式/空 slug 等其余 `gd.blocks.slug` 违规仍归红条条款，本票不动）；
+/// 每处改写出一行 warn 留痕（不进重试反馈——警告级只透出）。调用位 =
+/// `structure_gen` 门前删键之后、契约门之前：消歧后过门已无重复，红条不
+/// 触发；修补路径两条调用点不消歧，校验器红条仍是兜底（票面订正节：重复
+/// slug 落库会让 mount_index 折叠）。
 pub fn dedupe_block_slugs(value: &mut Value) -> Vec<ContractViolation> {
     let mut violations = Vec::new();
     let Some(blocks) = value.get_mut("blocks").and_then(Value::as_array_mut) else {
         return violations;
     };
+    // 全文占用集预扫：派生名不得与任何一条原文 slug（含尚未轮到的）撞车，
+    // 也不得与本次已派生的名字撞车。
+    let mut occupied: HashSet<String> = blocks
+        .iter()
+        .map(|block| {
+            block
+                .get("slug")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        })
+        .collect();
     let mut seen: HashSet<String> = HashSet::new();
     for (index, block) in blocks.iter_mut().enumerate() {
         let slug = block
@@ -293,8 +309,18 @@ pub fn dedupe_block_slugs(value: &mut Value) -> Vec<ContractViolation> {
         if seen.insert(slug.clone()) {
             continue; // 首现保留
         }
-        let renamed = format!("{slug}-2");
+        let renamed = {
+            let mut n = 2;
+            loop {
+                let candidate = format!("{slug}-{n}");
+                if !occupied.contains(&candidate) {
+                    break candidate;
+                }
+                n += 1;
+            }
+        };
         block["slug"] = Value::String(renamed.clone());
+        occupied.insert(renamed.clone());
         violations.push(ContractViolation::warn(
             "gd.blocks.slug",
             format!("slug「{slug}」重复，blocks[{index}] 已机械消歧为「{renamed}」（首现保留）"),
@@ -2030,6 +2056,69 @@ mod tests {
         let codes = codes(&violations);
         assert!(codes.contains(&"gd.blocks.slug"), "{violations:?}");
         assert!(codes.contains(&"gd.blocks.spine_ref"));
+    }
+
+    /// sf18：slug 撞名的机械消歧不是盲加 `-2`——编号取「slug-n 的第一个
+    /// 空位」，空位判据看全产物占用集（含尚未轮到的原文 slug）。模型自写
+    /// `foo, foo, foo-2` 时第二个 `foo` 得到 `foo-3`（`-2` 已被第三条占用，
+    /// 盲加会制造新的撞名 → 红条照红）。首现保留；每处改写一行 warn 留痕
+    /// （不进重试反馈——警告级只透出）；slug 唯一的产物零改写（金样与既有
+    /// 挂载行零扰动）。
+    #[test]
+    fn duplicate_slug_dedupe_takes_the_first_free_suffix_not_blind_two() {
+        let mut value = json!({
+            "blocks": [
+                { "name": "甲", "slug": "foo" },
+                { "name": "乙", "slug": "foo" },
+                { "name": "丙", "slug": "foo-2" }
+            ]
+        });
+        let violations = dedupe_block_slugs(&mut value);
+        let slugs: Vec<&str> = value["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            slugs,
+            vec!["foo", "foo-3", "foo-2"],
+            "第二个 foo 取第一个空位 -3（-2 被第三条占用）: {slugs:?}"
+        );
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].code, "gd.blocks.slug");
+        assert!(
+            violations[0].warning,
+            "消歧只出 warn——structurally 进不了 format_violations 的红条重试反馈: {violations:?}"
+        );
+        assert!(
+            violations[0].message.contains("foo-3") && violations[0].message.contains("blocks[1]"),
+            "{}",
+            violations[0].message
+        );
+
+        // 首现保留：连续同名第二条才改。
+        let mut pair = json!({
+            "blocks": [
+                { "name": "甲", "slug": "bar" },
+                { "name": "乙", "slug": "bar" }
+            ]
+        });
+        let violations = dedupe_block_slugs(&mut pair);
+        let slugs: Vec<&str> = pair["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(slugs, vec!["bar", "bar-2"], "{slugs:?}");
+        assert_eq!(violations.len(), 1);
+
+        // slug 唯一：零改写、零留痕。
+        let mut clean = golden_structure();
+        let violations = dedupe_block_slugs(&mut clean);
+        assert!(violations.is_empty(), "{violations:?}");
+        assert_eq!(clean, golden_structure(), "唯一 slug 产物零扰动");
     }
 
     #[test]
