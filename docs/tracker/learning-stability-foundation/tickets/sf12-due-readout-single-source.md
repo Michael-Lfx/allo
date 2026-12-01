@@ -2,8 +2,8 @@
 id: sf12
 title: 到期读数单源片段 + quiz 选题活性过滤——徽章与队列口径一致
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -80,3 +80,34 @@ allo 悬空卡处理主体已有同构（删题同事务删卡 `service/lesson.r
 - **仓外镜像**：`scripts/seed-learning-triggers.mjs:965-968`（due 计数）需
   同步。
 - 零迁移；现有索引够用（推测：每张到期卡多 3 次主键查找）。
+
+## Resolution
+
+**结论速览**：可服务卡骨架片段统一四处 due 聚合口径（course×3 徽章 / 详情、
+memory×2、learning_graph 软闸）——连题目行 + 注册表白名单 + 归档 / 待修
+过滤；quiz 选题改专用清单（去退役 matching）+ 题级活性谓词（本报名下无卡
+或卡活）；**复习队列出队规则逐字未动**（收敛目标口径）。红→绿 7 例（含
+别名遮蔽护栏）；合并后主仓 learning **1224 / 0**（两遍，第二遍首跑 1 例
+tutorial 既有抖动重跑即绿——观察清单已在案）、app `--lib learning_smoke::`
+37 / 0 守卫。零迁移、零 i18n。
+
+- **片段形态**：`SERVED_CARD_FROM`（FROM/JOIN 骨架，**不带 learning_courses
+  join**——站点用 `m.course_id = c.course_id` 连外层别名，避免遮蔽）+
+  `served_kind_sql_list()`（运行时注册表派生，非 const）；course×3 /
+  memory×2 / 软闸换用。
+- **口径变化**：course 徽章改前 = 卡活性 + 课程启用（不连题目行、matching /
+  孤儿卡计入）→ 改后只降不升；软闸改前仅滤归档 → 改后加未待修 + 白名单 +
+  供给课现存启用（**归档供给课 due 归 0，前端转早练文案——已裁可接受**；
+  R 面全宽不动、被挡条目保留）。
+- **quiz**：专用清单 `quiz_kind_sql_list()`（客观 7 类 − matching，运行时
+  派生；**共享 `OBJECTIVE_KIND_SQL_LIST` 未动**——教新 XP / 题目管理共用）+
+  选题 SQL 加活性谓词；空计划面扩大走既有 sf5 `quiz.no_questions` 通道，
+  零新文案。
+- **协调者勘误的两处（均已核实）**：①任务书所指 seed 脚本 `:978/:1107`
+  实为 xp 事件 quiz 触发计数镜像（非选题谓词），无需改；due readout 镜像
+  在 `:965-968`，已同步。②票面红测「归档 / 待修卡计入徽章」在 course /
+  memory 侧已是绿（ADR-0017 t1 已滤）——真红在软闸（只滤归档），探针钉
+  软闸臂、徽章臂作一致守卫。
+- **票外（未动，另记）**：seed 脚本传统模式 CARD_PLANS 第 9 张绑
+  `undefined` 系既有疑点。
+- **计量**：首编约 3 分钟；磁盘 48G → 47G。
