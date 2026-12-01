@@ -100,11 +100,31 @@ impl ResolvedTheme {
     pub fn caption_size(self) -> Pixels {
         px(f32::from(self.options.font_size.saturating_sub(2).max(12)))
     }
+    /// Secondary helper and description copy size (tracks [`Self::caption_size`]).
+    pub fn helper_size(self) -> Pixels {
+        self.caption_size()
+    }
     pub fn body_size(self) -> Pixels {
         px(f32::from(self.options.font_size.max(12)))
     }
+    /// Single-line control and input line height (`base + 6px`, `14px -> 20px`).
+    pub fn control_line_height(self) -> Pixels {
+        self.body_size() + px(6.)
+    }
+    /// Multiline editor and paragraph line height (`1.5x` [`Self::body_size`]).
+    pub fn multiline_line_height(self) -> Pixels {
+        self.body_size() * 1.5
+    }
     pub fn label_size(self) -> Pixels {
         self.body_size()
+    }
+    /// Section heading size within pages and modals (`base + 1px`, default `15px`).
+    pub fn section_title_size(self) -> Pixels {
+        self.body_size() + px(1.)
+    }
+    /// Unified modal and page H1 heading size (`base + 6px`, default `20px`).
+    pub fn page_title_size(self) -> Pixels {
+        self.body_size() + px(6.)
     }
     pub fn heading_size(self) -> Pixels {
         self.body_size() * 1.5
@@ -132,7 +152,7 @@ impl ResolvedTheme {
         rgb(0x00ff_ab0f)
     }
     pub fn library_on_file(self) -> Rgba {
-        rgb(0x00ff_ffff)
+        rgb(0x00fa_faf8)
     }
     pub fn library_document(self) -> Rgba {
         rgb(0x004e_80ee)
@@ -159,7 +179,7 @@ impl ResolvedTheme {
         rgb(if self.dark { 0x003a_3a38 } else { 0x00e9_e9e9 })
     }
     pub fn card(self) -> Rgba {
-        rgb(if self.dark { 0x002c_2c2a } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x002c_2c2a } else { 0x00fc_fcfb })
     }
     pub fn ink(self) -> Rgba {
         rgb(if self.dark { 0x00f4_f3ef } else { 0x001c_1c1c })
@@ -211,11 +231,37 @@ impl ResolvedTheme {
     pub fn scrollbar_thumb_active(self) -> Rgba {
         self.ink().opacity(if self.dark { 0.64 } else { 0.56 })
     }
-    pub(crate) fn quiet_field_border(self) -> Rgba {
-        rgb(if self.dark { 0x0045_4543 } else { 0x00da_d8d3 })
+    /// Subtle 1px structural divider and light object-card stroke.
+    pub fn hairline(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.06)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.07)
+        }
     }
-    pub(crate) fn quiet_field_hover_border(self) -> Rgba {
-        rgb(if self.dark { 0x006a_6a66 } else { 0x00ad_aaa3 })
+    /// Default 1px border for inputs, selects, search boxes, and secondary buttons.
+    pub fn control_border(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.12)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.14)
+        }
+    }
+    /// Elevated 1px border when hovering or expanding interactive controls.
+    pub fn control_border_hover(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.22)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.24)
+        }
+    }
+    /// Crisp 1px outer ring separating modal shells and floating surfaces from scrims.
+    pub fn modal_border(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.14)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.10)
+        }
     }
     pub fn soft(self) -> Rgba {
         rgb(if self.dark { 0x0034_3432 } else { 0x00ef_eee9 })
@@ -233,18 +279,24 @@ impl ResolvedTheme {
         rgb(if self.dark { 0x00e0_7070 } else { 0x009f_2d2d })
     }
     pub fn on_ink(self) -> Rgba {
-        rgb(if self.dark { 0x001c_1c1a } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x001c_1c1a } else { 0x00fa_faf8 })
     }
     pub fn accent(self) -> Rgba {
         match self.options.accent {
-            Accent::Default | Accent::Blue => rgb(0x002e_68f5),
+            Accent::Default => {
+                rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
+            }
+            Accent::Blue => rgb(0x002e_68f5),
             other => self.swatch(other),
         }
     }
     pub fn on_accent(self) -> Rgba {
         match self.options.accent {
-            Accent::Green | Accent::Orange => rgb(0),
-            _ => rgb(0x00ff_ffff),
+            Accent::Default => {
+                rgb(if self.dark { 0x0012_2724 } else { 0x00fa_faf8 })
+            }
+            Accent::Green | Accent::Orange => rgb(0x000a_0a09),
+            _ => rgb(0x00fa_faf8),
         }
     }
     pub fn fill(self) -> Rgba {
@@ -257,13 +309,13 @@ impl ResolvedTheme {
     pub fn on_fill(self) -> Rgba {
         match self.options.accent {
             Accent::Default => self.on_ink(),
-            Accent::Green | Accent::Orange => rgb(0),
-            _ => rgb(0x00ff_ffff),
+            Accent::Green | Accent::Orange => rgb(0x000a_0a09),
+            _ => rgb(0x00fa_faf8),
         }
     }
-    /// Focus is a high-contrast interaction color, independent of decorative accent swatches.
+    /// Focus is a high-contrast teal interaction color, aligned with the default accent.
     pub fn focus_ring(self) -> Rgba {
-        rgb(if self.dark { 0x00a4_c2ff } else { 0x0017_4bb8 })
+        rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
     }
     pub fn swatch(self, accent: Accent) -> Rgba {
         match accent {
@@ -299,7 +351,7 @@ impl ResolvedTheme {
         let base = match size {
             ControlSize::Small => 28.,
             ControlSize::Medium => 32.,
-            ControlSize::Large => 40.,
+            ControlSize::Large => 36.,
         };
         let density = match self.options.density {
             Density::Compact => 0.,
@@ -316,14 +368,33 @@ impl ResolvedTheme {
             ControlSize::Large => 16.,
         })
     }
+    /// Backdrop scrim behind centered modal shells.
     pub fn scrim(self) -> Rgba {
-        rgb(0).opacity(if self.dark { 0.48 } else { 0.18 })
+        rgb(0x000a_0a09).opacity(if self.dark { 0.58 } else { 0.24 })
     }
-    pub const fn scrim_blur(self) -> Pixels {
-        px(4.)
+    /// Corner radius for single-line inputs, selects, buttons, and menu rows (`8px`).
+    pub const fn radius_control(self) -> Pixels {
+        px(8.)
     }
+    /// Corner radius for compact selector tiles and icon bases (`10px`).
+    pub const fn radius_tile(self) -> Pixels {
+        px(10.)
+    }
+    /// Corner radius for object cards, embedded form sections, and text areas (`12px`).
+    pub const fn radius_card(self) -> Pixels {
+        px(12.)
+    }
+    /// Corner radius for all modal shells and large floating panels (`16px`).
     pub const fn modal_radius(self) -> Pixels {
+        px(16.)
+    }
+    /// Corner radius for the primary chat composer container (`20px`).
+    pub const fn radius_composer(self) -> Pixels {
         px(20.)
+    }
+    /// Full pill corner radius for badges, status pills, and circular triggers (`999px`).
+    pub const fn radius_pill(self) -> Pixels {
+        px(999.)
     }
     pub fn modal_size(self, viewport: Size<Pixels>) -> Size<Pixels> {
         let scale = 2.0f32.mul_add(-MODAL_INSET, 1.);
@@ -340,7 +411,7 @@ impl ResolvedTheme {
             ControlVariant::Secondary => ControlColors {
                 background: self.soft(),
                 foreground: self.ink(),
-                border: self.line(),
+                border: self.control_border(),
                 hover: self.line(),
             },
             ControlVariant::Ghost => ControlColors {
@@ -351,7 +422,11 @@ impl ResolvedTheme {
             },
             ControlVariant::Danger => ControlColors {
                 background: self.danger(),
-                foreground: rgb(if self.dark { 0 } else { 0x00ff_ffff }),
+                foreground: rgb(if self.dark {
+                    0x000a_0a09
+                } else {
+                    0x00fa_faf8
+                }),
                 border: self.danger(),
                 hover: self.danger().opacity(0.9),
             },
@@ -361,7 +436,7 @@ impl ResolvedTheme {
         rgb(if self.dark { 0x0072_d8cb } else { 0x000f_766e })
     }
     pub fn auth_on_accent(self) -> Rgba {
-        rgb(if self.dark { 0x0012_2724 } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x0012_2724 } else { 0x00fa_faf8 })
     }
     pub fn auth_brand_canvas(self) -> Rgba {
         rgb(if self.dark { 0x0024_2422 } else { 0x00e8_e6e1 })
@@ -407,7 +482,7 @@ impl ResolvedTheme {
     }
     /// Elevated capsule surface for floating pills above the composer.
     pub fn pill_surface(self) -> Rgba {
-        rgb(if self.dark { 0x0028_2826 } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x0028_2826 } else { 0x00fc_fcfb })
     }
     /// Identity tint for spreadsheet deliverables (XLSX / CSV).
     pub fn file_kind_sheet(self) -> Rgba {
@@ -837,5 +912,70 @@ mod reference_tests {
                     < theme.scrollbar_thumb_active().a
             );
         }
+    }
+
+    #[test]
+    fn unified_tokens_radii_strokes_type_scale_and_teal_accent() {
+        let light = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Light,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        assert_eq!(light.accent(), rgb(0x000f_766e));
+        assert_eq!(dark.accent(), rgb(0x002d_d4bf));
+        assert_eq!(light.focus_ring(), rgb(0x000f_766e));
+        assert_eq!(dark.focus_ring(), rgb(0x002d_d4bf));
+
+        for theme in [light, dark] {
+            assert_eq!(theme.radius_control(), px(8.));
+            assert_eq!(theme.radius_tile(), px(10.));
+            assert_eq!(theme.radius_card(), px(12.));
+            assert_eq!(theme.modal_radius(), px(16.));
+            assert_eq!(theme.radius_composer(), px(20.));
+            assert_eq!(theme.radius_pill(), px(999.));
+
+            assert_eq!(theme.control_height(ControlSize::Small), px(28.));
+            assert_eq!(theme.control_height(ControlSize::Medium), px(32.));
+            assert_eq!(theme.control_height(ControlSize::Large), px(36.));
+
+            assert_eq!(theme.control_line_height(), px(20.));
+            assert_eq!(theme.multiline_line_height(), px(21.));
+            assert_eq!(theme.page_title_size(), px(20.));
+            assert_eq!(theme.section_title_size(), px(15.));
+            assert_eq!(theme.helper_size(), px(12.));
+
+            assert!(theme.hairline().a < theme.control_border().a);
+            assert!(theme.control_border().a < theme.control_border_hover().a);
+            assert!(theme.modal_border().a >= 0.09);
+
+            // Softened neutrals: avoid pure #000000 / #ffffff on core UI surfaces/text.
+            let pure_black = rgb(0x0000_0000);
+            let pure_white = rgb(0x00ff_ffff);
+            for color in [
+                theme.card(),
+                theme.canvas(),
+                theme.ink(),
+                theme.on_ink(),
+                theme.on_accent(),
+                theme.on_fill(),
+                theme.pill_surface(),
+            ] {
+                assert_ne!(color, pure_black);
+                assert_ne!(color, pure_white);
+            }
+        }
+
+        assert!((dark.scrim().a - 0.58).abs() < 0.001);
+        assert!((light.scrim().a - 0.24).abs() < 0.001);
     }
 }

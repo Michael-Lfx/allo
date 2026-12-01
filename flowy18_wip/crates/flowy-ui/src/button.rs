@@ -80,6 +80,7 @@ pub struct Button {
     trailing_icon: Option<AnyElement>,
     framed: bool,
     full_width: bool,
+    min_width: Option<gpui::Pixels>,
     toggled: Option<bool>,
 }
 impl Button {
@@ -99,6 +100,7 @@ impl Button {
             trailing_icon: None,
             framed: false,
             full_width: false,
+            min_width: None,
             toggled: None,
         }
     }
@@ -145,6 +147,11 @@ impl Button {
         self.full_width = true;
         self
     }
+    /// Sets a minimum button width (e.g. `px(72.)` to align sibling actions).
+    pub const fn min_width(mut self, value: gpui::Pixels) -> Self {
+        self.min_width = Some(value);
+        self
+    }
     pub fn render(
         self,
         theme: &ResolvedTheme,
@@ -158,6 +165,11 @@ impl Button {
             theme.soft()
         } else {
             colors.hover
+        };
+        let horizontal_padding = match self.size {
+            ControlSize::Small => px(10.),
+            ControlSize::Medium => px(12.),
+            ControlSize::Large => px(16.),
         };
         let loading = self.loading;
         let label = self.label.clone();
@@ -185,23 +197,21 @@ impl Button {
         )
         .border_1()
         .border_color(colors.border)
-        .min_h(theme.control_height(self.size))
+        .h(theme.control_height(self.size))
         .when(self.full_width, Styled::w_full)
-        .px(theme.control_padding(self.size))
-        .py(px(4.))
-        .rounded_lg()
+        .when_some(self.min_width, Styled::min_w)
+        .px(horizontal_padding)
+        .rounded(theme.radius_control())
         .flex()
         .items_center()
         .justify_center()
-        .gap_2()
+        .gap(px(6.))
+        .whitespace_nowrap()
         .bg(colors.background)
         .text_color(colors.foreground)
-        .text_size(theme.label_size())
-        .font_weight(if self.variant == ControlVariant::Primary {
-            gpui::FontWeight::SEMIBOLD
-        } else {
-            gpui::FontWeight::MEDIUM
-        })
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
+        .font_weight(gpui::FontWeight::MEDIUM)
         .when(self.framed, |el| toolbar_frame(el, *theme))
         .when(self.disabled, |el| el.opacity(0.5))
         .when(!self.disabled && !loading, move |el| {
@@ -230,9 +240,9 @@ fn toolbar_frame(
 ) -> InteractiveDiv {
     element
         .border_1()
-        .border_color(theme.chrome_line())
+        .border_color(theme.control_border())
         .bg(theme.card())
-        .rounded(px(10.))
+        .rounded(theme.radius_control())
 }
 impl std::fmt::Debug for Button {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -342,7 +352,7 @@ impl IconButton {
         .border_color(colors.border)
         .min_w(side)
         .min_h(side)
-        .rounded_lg()
+        .rounded(theme.radius_control())
         .flex()
         .items_center()
         .justify_center()

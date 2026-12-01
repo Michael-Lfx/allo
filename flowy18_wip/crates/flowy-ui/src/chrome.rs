@@ -1,17 +1,9 @@
 //! Toolbar chrome whose label metrics live with the control.
-use crate::{InteractiveDiv, ResolvedTheme, TypeMetrics, interactive, ui_font};
+use crate::{ControlSize, InteractiveDiv, ResolvedTheme, interactive, ui_font};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement,
     ParentElement, Role, SharedString, Stateful, Window, div, prelude::*, px,
 };
-
-fn control_text(element: Div, metrics: TypeMetrics) -> Div {
-    element
-        .font(ui_font())
-        .text_size(metrics.size)
-        .line_height(metrics.line_height)
-        .font_weight(metrics.weight)
-}
 
 #[must_use]
 pub struct ToolbarSearch {
@@ -34,26 +26,39 @@ impl ToolbarSearch {
     }
 
     pub fn render(self, theme: &ResolvedTheme) -> Div {
-        let metrics = theme.control_metrics();
+        let hover_border = theme.control_border_hover();
         div()
             .w(px(240.))
-            .h(px(32.))
+            .h(theme.control_height(ControlSize::Medium))
             .min_w(px(120.))
             .bg(theme.card())
             .border_1()
-            .border_color(theme.chrome_line())
-            .rounded(px(10.))
-            .px(px(10.))
+            .border_color(theme.control_border())
+            .hover(move |style| style.border_color(hover_border))
+            .rounded(theme.radius_control())
+            .px(px(12.))
+            .font(ui_font())
+            .text_size(theme.body_size())
+            .line_height(theme.control_line_height())
             .flex()
             .items_center()
             .gap(px(8.))
             .child(
                 crate::icons::search()
-                    .size(px(16.))
+                    .size(px(14.))
+                    .flex_none()
                     .text_color(theme.toolbar_icon()),
             )
             .child(
-                control_text(div().min_w_0().flex_1(), metrics)
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .font(ui_font())
+                    .text_size(theme.body_size())
+                    .line_height(theme.control_line_height())
                     .font_weight(FontWeight::NORMAL)
                     .text_color(theme.ink())
                     .child(
@@ -87,9 +92,9 @@ pub fn filter_chip(
     let mut chip = interactive(id, label.clone(), theme)
         .role(Role::Tab)
         .aria_selected(selected)
-        .h(px(32.))
+        .h(theme.control_height(ControlSize::Medium))
         .px(px(12.))
-        .rounded(px(8.))
+        .rounded(theme.radius_control())
         .flex()
         .items_center()
         .font(ui_font())
@@ -184,7 +189,7 @@ pub fn icon_segment_group(theme: &ResolvedTheme) -> Div {
         .bg(theme.chrome_track())
         .border_1()
         .border_color(theme.chrome_line())
-        .rounded(px(10.))
+        .rounded(theme.radius_tile())
 }
 
 pub fn icon_segment(

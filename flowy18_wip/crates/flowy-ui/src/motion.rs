@@ -16,6 +16,8 @@ use gpui::{
 
 use crate::{MotionPolicy, PrepaintBounds};
 
+/// Subtle fast opacity fade for hover tooltips and information popovers.
+pub const FAST_FADE: Duration = Duration::from_millis(90);
 /// High-frequency state change, such as selecting a chip.
 pub const FAST: Duration = Duration::from_millis(150);
 /// Medium change, such as swapping the example cards.
@@ -26,6 +28,8 @@ pub const SLOW: Duration = Duration::from_millis(320);
 pub const FLIP: Duration = Duration::from_millis(280);
 /// Pre-measured collapsible body expansion/collapse duration.
 pub const AUTO_HEIGHT: Duration = Duration::from_millis(220);
+/// Continuous GPU rotation period for spinning status/loading icons.
+pub const SPIN_ICON: Duration = Duration::from_millis(900);
 /// Subtle breathing liveness cycle when hovered or actively running.
 pub const PULSE: Duration = Duration::from_millis(2400);
 /// Progress-ring breathing cycle for active flowchart branches.
@@ -91,10 +95,10 @@ pub fn flip_glide() -> impl Fn(f32) -> f32 + 'static {
     cubic_bezier(0.22, 1.0, 0.36, 1.0)
 }
 
-/// Subtle damped arrival curve for pills and status counters,
-/// `cubic-bezier(0.18, 0.89, 0.32, 1.08)`.
+/// Monotonic ease-out arrival curve for pills and status counters without
+/// bounce overshoot, `cubic-bezier(0.18, 0.89, 0.32, 1.0)`.
 pub fn damped_pop() -> impl Fn(f32) -> f32 + 'static {
-    cubic_bezier(0.18, 0.89, 0.32, 1.08)
+    cubic_bezier(0.18, 0.89, 0.32, 1.0)
 }
 
 /// Smooth breathing wave `0 -> 1 -> 0` for conditional working/hover liveness.
@@ -368,9 +372,11 @@ mod tests {
 
     #[test]
     fn durations_follow_the_carbon_ladder() {
+        assert_eq!(FAST_FADE.as_millis(), 90);
         assert_eq!(FAST.as_millis(), 150);
         assert_eq!(MODERATE.as_millis(), 240);
         assert_eq!(SLOW.as_millis(), 320);
+        assert_eq!(SPIN_ICON.as_millis(), 900);
         assert!(SLOW.as_millis() < 800);
         assert!(FLIP.as_millis() < 400);
         assert!(AUTO_HEIGHT.as_millis() < 400);
@@ -408,6 +414,15 @@ mod tests {
         assert_monotonic(cubic_bezier(0.2, 0.0, 0.38, 0.9));
         assert_monotonic(out_quint());
         assert_monotonic(flip_glide());
+        assert_monotonic(damped_pop());
+        let pop = damped_pop();
+        for step in 0..=40 {
+            let value = pop(step as f32 / 40.0);
+            assert!(
+                value <= 1.001,
+                "damped_pop must not overshoot 1.0 at step {step}: {value}"
+            );
+        }
     }
 
     #[test]

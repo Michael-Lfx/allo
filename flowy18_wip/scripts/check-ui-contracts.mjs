@@ -30,6 +30,25 @@ const authoredColors = new Map([
   ["flowy-app/src/app/skills.rs", new Set(["skill_cover", "skill_hero", "skill_mark"])],
 ]);
 
+// Shrink-only allowlist of legacy inline Duration::from_* calls inside
+// Animation::new(...) / TimedTransformation::rotation(...) across UI crates.
+// Wave 2 removes dock.rs; new inline animation durations must stay at 0.
+const inlineMotionDurationAllowlist = new Map([
+  ["flowy-app/src/app/dock.rs", 1],
+]);
+
+// Shrink-only allowlist of legacy raw text_input(...) / text_area(...) calls
+// outside flowy-ui/src/controls.rs. Wave 2 migrates these to TextField,
+// TextAreaField, SearchField, or text_area_with_padding; new call sites
+// must stay at 0.
+const rawTextEditorAllowlist = new Map([
+  ["flowy-ui/src/chrome.rs", 1],
+  ["flowy-app/src/app/flex.rs", 1],
+  ["flowy-app/src/app/login.rs", 2],
+  ["flowy-studio/src/composer.rs", 1],
+  ["flowy-studio/src/automation.rs", 1],
+]);
+
 /** Preserve offsets while hiding Rust comments and literal contents. */
 function codeOnly(source) {
   const out = source.split("");
@@ -199,6 +218,41 @@ function inspect(path, source, prepared) {
     for (const match of code.matchAll(/\bcredits\s*:\s*2_?500\b|\bDAILY_GRANT\b/g)) add(match.index, "production credits must come from CreditsViewState, never a fabricated default or split");
     for (const match of code.matchAll(/\bRole::MenuItemRadio\b/g)) add(match.index, "Role::MenuItemRadio strips Windows UIA InvokePattern; keep clickable controls as Button");
     for (const match of code.matchAll(/\.aria_expanded\s*\(/g)) add(match.index, ".aria_expanded strips Windows UIA InvokePattern in gpui-pre 0.3.14; convey state visually");
+    const inlineMotionMatches = [];
+    for (const match of code.matchAll(/\b(?:Animation::new|TimedTransformation::rotation)\s*\(/g)) {
+      const open = match.index + match[0].length - 1;
+      const close = closing(code, open);
+      const args = code.slice(open + 1, close);
+      if (/\bDuration::from_(?:millis|secs|micros|nanos)\s*\(/.test(args)) {
+        inlineMotionMatches.push(match.index);
+      }
+    }
+    const allowedInlineMotion = inlineMotionDurationAllowlist.get(path) ?? 0;
+    if (inlineMotionMatches.length > allowedInlineMotion) {
+      for (const offset of inlineMotionMatches.slice(allowedInlineMotion)) {
+        add(
+          offset,
+          `inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (${inlineMotionMatches.length} > ${allowedInlineMotion}); use flowy_ui::motion constants`,
+        );
+      }
+    }
+    if (path !== "flowy-ui/src/controls.rs") {
+      const rawEditorMatches = [];
+      for (const match of code.matchAll(/\btext_(?:input|area)\s*\(/g)) {
+        const before = code.slice(Math.max(0, match.index - 8), match.index);
+        if (/(?:\bfn\s+|\.\s*)$/.test(before)) continue;
+        rawEditorMatches.push({ offset: match.index, name: match[0].replace(/\s*\($/, "") });
+      }
+      const allowedRawEditors = rawTextEditorAllowlist.get(path) ?? 0;
+      if (rawEditorMatches.length > allowedRawEditors) {
+        for (const item of rawEditorMatches.slice(allowedRawEditors)) {
+          add(
+            item.offset,
+            `raw ${item.name}() call exceeds baseline (${rawEditorMatches.length} > ${allowedRawEditors}); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}`,
+          );
+        }
+      }
+    }
     if (!ui) {
       const ranges = functions(code);
       for (const match of code.matchAll(/\b(?:rgb|rgba)\s*\(/g)) {
@@ -421,7 +475,20 @@ function selfTest() {
   assert.deepEqual(inspectWildcards("flowy-ui/src/lib.rs", "pub use context::*;"), []);
   assert.deepEqual(inspectWildcards("flowy-agent/src/foo.rs", "#[cfg(test)]\nmod tests;\nuse super::*;"), ["flowy-agent/src/foo.rs:3: avoid wildcard glob imports (super::*) in production modules"]);
   assert.deepEqual(inspectWildcards("flowy-agent/src/foo.rs", "#[cfg(test)]\nmod tests {\n    use super::*;\n}"), []);
-  console.log("UI contract scanner: 52 fixture assertions passed");
+  assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_millis(90)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]);
+  assert.deepEqual(inspect("flowy-ui/src/icons.rs", "fn spin() { TimedTransformation::rotation(std::time::Duration::from_millis(900), t); }"), ["flowy-ui/src/icons.rs:1: inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]);
+  assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(crate::motion::FAST); }"), []);
+  assert.deepEqual(inspect("flowy-app/src/app/dock.rs", "fn anim() { Animation::new(std::time::Duration::from_millis(1600)); }"), []);
+  assert.deepEqual(inspect("flowy-app/src/app/dock.rs", "fn anim() { Animation::new(Duration::from_millis(1600)); Animation::new(Duration::from_millis(120)); }"), ["flowy-app/src/app/dock.rs:1: inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (2 > 1); use flowy_ui::motion constants"]);
+  assert.deepEqual(inspect("flowy-studio/src/example.rs", "#[cfg(test)]\nfn test_anim() { Animation::new(Duration::from_millis(90)); }"), []);
+  assert.deepEqual(inspect("flowy-app/src/example.rs", "fn form() { text_input(\"a\", &s, &t); }"), ["flowy-app/src/example.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area(\"a\", &s, &t); }"), ["flowy-studio/src/example.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area_with_padding(\"a\", &s, &t, ui::editor_paddings()); }"), []);
+  assert.deepEqual(inspect("flowy-ui/src/controls.rs", "fn field() { text_input(\"a\", &s, &t); text_area(\"b\", &a, &t); }"), []);
+  assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { text_area(\"p\", &s, &t); }"), []);
+  assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { text_area(\"p\", &s, &t); text_area(\"p2\", &s2, &t); }"), ["flowy-studio/src/composer.rs:1: raw text_area() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-app/src/example.rs", "#[cfg(test)]\nfn test_form() { text_input(\"a\", &s, &t); }"), []);
+  console.log("UI contract scanner: 65 fixture assertions passed");
 }
 
 function rustFiles(directory) {

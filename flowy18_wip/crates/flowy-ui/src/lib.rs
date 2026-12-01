@@ -13,6 +13,7 @@ mod context;
 mod controls;
 
 mod feedback;
+mod layout;
 pub mod motion;
 mod overlays;
 pub mod scroll;
@@ -35,6 +36,9 @@ pub use chrome::{
 pub use context::*;
 pub use controls::*;
 pub use feedback::*;
+pub use layout::{
+    ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
+};
 pub use overlays::*;
 pub use scroll::{
     ScrollArea, ScrollbarAxis, ScrollbarMode, scroll_area, scroll_list_host,
