@@ -6807,7 +6807,8 @@ fn staged_stage_line(header: &str, stage: &str, stat: &StagedStageStat, tail: &s
     )
 }
 
-/// TOTAL 行（rs10 R-c）：单发 + 各轮 + 重试的合计；cache_ratio = in_cached/in。
+/// TOTAL 行（rs10 R-c）：分块臂（A/B/C 及其重试）的合计；单回合基线已单列
+/// `stage=SINGLE` 行，不计入 TOTAL。`cache_ratio = in_cached/in`。
 fn staged_total_line(
     header: &str,
     calls: usize,
@@ -7308,7 +7309,6 @@ struct StagedSampleReadout {
 /// 面累积于此，聚合轮收尾（[`finish_staged_sample`]）整体接管。
 struct StagedSampleState {
     header: String,
-    single_stat: StagedStageStat,
     single_table: Option<Vec<ProvenanceTuple>>,
     single_reject: bool,
     a_stat: StagedStageStat,
@@ -7323,6 +7323,29 @@ struct StagedSampleState {
     b_deaths: Vec<String>,
     /// 已发出的调用数（聚合轮的采样标记序号接续其后）。
     call_seq: u32,
+}
+
+/// 解析单回合基线回包：返回 `(verdict_word, single_table)`。
+/// `verdict_word` ∈ `pass | reject | NONJSON | absent`：`NONJSON` 仅限 JSON
+/// 解析失败；调用失败（无回包）或合法 JSON 缺有效 `verdict` 字段报
+/// `absent`；合法 JSON 即使缺 `term_provenance` 也按 `verdict` 字段如实分类。
+fn parse_single_reply(reply: Option<&str>) -> (&'static str, Option<Vec<ProvenanceTuple>>) {
+    let Some(reply) = reply else {
+        return ("absent", None);
+    };
+    let Some(value) = parse_reply_value(reply) else {
+        return ("NONJSON", None);
+    };
+    let verdict = match value.get("verdict").and_then(|v| v.as_str()) {
+        Some("pass") => "pass",
+        Some("reject") => "reject",
+        _ => "absent",
+    };
+    let table = value
+        .get("term_provenance")
+        .and_then(|v| v.as_array())
+        .map(|rows| provenance_tuples(rows));
+    (verdict, table)
 }
 
 /// 一次采样的完整编排（rs10 R-c）：单回合基线 1 发 + 挂号表轮（每块恰一次
@@ -7348,29 +7371,19 @@ async fn run_staged_sample(
     // ── 单回合基线（R-d 的 S 面 + R-e 的 LEAK single 面）：现行
     // concept_review_system()（进程开关）单发，system 不给覆盖。
     let mut single_stat = StagedStageStat::default();
-    let mut single_table: Option<Vec<ProvenanceTuple>> = None;
-    let mut single_reject = false;
-    {
-        call_seq += 1;
-        let (result, stat) = staged_call_once(
-            &completer,
-            sample_base * 1000 + call_seq,
-            model_override,
-            None,
-            &row.user,
-            usage_log,
-        )
-        .await;
-        single_stat.record(&stat);
-        if let Ok(reply) = result
-            && let Some(value) = parse_reply_value(&reply)
-        {
-            single_reject = value.get("verdict").and_then(|v| v.as_str()) == Some("reject");
-            if let Some(rows) = value.get("term_provenance").and_then(|v| v.as_array()) {
-                single_table = Some(provenance_tuples(rows));
-            }
-        }
-    }
+    call_seq += 1;
+    let (single_result, stat) = staged_call_once(
+        &completer,
+        sample_base * 1000 + call_seq,
+        model_override,
+        None,
+        &row.user,
+        usage_log,
+    )
+    .await;
+    single_stat.record(&stat);
+    let (single_verdict, single_table) = parse_single_reply(single_result.as_deref().ok());
+    let single_reject = single_verdict == "reject";
     println!(
         "{}",
         staged_stage_line(
@@ -7378,9 +7391,8 @@ async fn run_staged_sample(
             "SINGLE",
             &single_stat,
             &format!(
-                "rows_in={} verdict={}",
+                "rows_in={} verdict={single_verdict}",
                 single_table.as_ref().map_or(0, Vec::len),
-                if single_reject { "reject" } else if single_table.is_some() { "pass" } else { "NONJSON" },
             ),
         )
     );
@@ -7633,7 +7645,6 @@ async fn run_staged_sample(
 
     let state = StagedSampleState {
         header,
-        single_stat,
         single_table,
         single_reject,
         a_stat,
@@ -7686,7 +7697,6 @@ async fn finish_staged_sample(
 ) -> StagedSampleReadout {
     let StagedSampleState {
         header,
-        single_stat,
         single_table,
         single_reject,
         a_stat,
@@ -7703,8 +7713,8 @@ async fn finish_staged_sample(
     } = state;
     // ── 轮 C（聚合）：system_C = staged_review_system(Verdict, [])；user_C =
     // u0 +【已核定挂号表】冻结行逐字 +【已核定碎片裁决】+【未核定块】
-    // （violations 与未处置片段如实附上，不洗）。freeze=off 三块全无
-    // （对照臂：无已核定回灌）。
+    // （violations 与未处置片段如实附上，不洗）。未核定块两臂都带；两臂差异
+    // 仅在已核定回灌（freeze=off 不附【已核定挂号表】与【已核定碎片裁决】）。
     let system_c =
         nomifun_learning::staged_review_system(nomifun_learning::StagedReviewStage::Verdict, &[]);
     let mut user_c = row.user.clone();
@@ -7786,14 +7796,13 @@ async fn finish_staged_sample(
             &format!("verdict={verdict_word} problems={problems} reuse={reuse} findings={findings}"),
         )
     );
-    // TOTAL（rs10 R-c）：单发 + 各轮 + 重试的合计；cache_ratio = in_cached/in。
-    let mut total_tokens = single_stat.tokens;
-    total_tokens.merge(&a_stat.tokens);
+    // TOTAL（rs10 R-c）：只含分块臂（A/B/C 及其重试）；单回合基线已单列
+    // stage=SINGLE 行，不计入 TOTAL。cache_ratio = in_cached/in。
+    let mut total_tokens = a_stat.tokens;
     total_tokens.merge(&b_stat.tokens);
     total_tokens.merge(&c_stat.tokens);
-    let total_calls = single_stat.calls + a_stat.calls + b_stat.calls + c_stat.calls;
-    let total_elapsed =
-        single_stat.elapsed_ms + a_stat.elapsed_ms + b_stat.elapsed_ms + c_stat.elapsed_ms;
+    let total_calls = a_stat.calls + b_stat.calls + c_stat.calls;
+    let total_elapsed = a_stat.elapsed_ms + b_stat.elapsed_ms + c_stat.elapsed_ms;
     println!(
         "{}",
         staged_total_line(&header, total_calls, total_elapsed, &total_tokens)
@@ -8109,7 +8118,7 @@ mod staged_replay_tests {
         assert!(readout.concluded && readout.verdict_word == "pass");
         assert!(!readout.single_reject && !readout.staged_reject);
         assert_eq!(readout.frozen.len(), 1, "冻结行 = 挂号表轮接受的行");
-        assert_eq!(readout.calls, 4, "单发 + 三轮");
+        assert_eq!(readout.calls, 3, "TOTAL 只计分块臂三轮（A+B+C），不含单回合基线");
         assert!(readout.single_table.is_some(), "单发回包带表（S 面）");
     }
 
@@ -8176,6 +8185,7 @@ mod staged_replay_tests {
         assert!((v_retry - 1.0).abs() < 1e-9, "V_retry = {v_retry}");
         assert_eq!(readout.frozen_at_retry.len(), 1);
         assert_eq!(readout.frozen.len(), 2, "重试新增滤纸块被冻结");
+        assert_eq!(readout.calls, 5, "TOTAL 只计分块臂（A×3 含重试 + B + C），不含单回合基线");
         // V_frozen 的对照面：聚合轮回包不带表 → 改写率 0（冻结未被绕过）。
         assert!(readout.verdict_table.is_empty());
         assert_eq!(frozen_rewrite_ratio(&readout.frozen, &readout.verdict_table), 0.0);
@@ -8263,7 +8273,7 @@ mod staged_replay_tests {
             users[1].contains("1. 滤杯") && users[1].contains("2. 滤纸"),
             "整表轮 user 索取全部块"
         );
-        assert_eq!(readout.calls, 4);
+        assert_eq!(readout.calls, 3, "TOTAL 只计分块臂（整表一轮 + B + C），不含单回合基线");
         assert_eq!(readout.frozen.len(), 2);
         assert!(readout.concluded);
     }
@@ -8394,6 +8404,38 @@ mod staged_replay_tests {
         assert_eq!(parse_reply_value("```json\n{\"a\":1}\n```").unwrap()["a"], 1, "围栏剥一层");
         assert_eq!(parse_reply_value("  {\"a\":2}  ").unwrap()["a"], 2);
         assert!(parse_reply_value("这不是 JSON").is_none(), "呓语 = None");
+    }
+
+    /// SINGLE verdict 口径：合法 JSON 缺 `term_provenance` 时按 `verdict` 字段
+    /// 词分类（pass / reject），`NONJSON` 仅限 JSON 解析失败；调用失败（None）
+    /// 或合法 JSON 缺有效 `verdict` 报 `absent`。
+    #[test]
+    fn parse_single_reply_classifies_verdict_without_mislabeling_valid_json_as_nonjson() {
+        let (verdict, table) = parse_single_reply(Some(r#"{"verdict":"pass"}"#));
+        assert_eq!(verdict, "pass", "合法 JSON 缺表按 verdict=pass 分类，不报 NONJSON");
+        assert!(table.is_none());
+
+        let (verdict, table) = parse_single_reply(Some(r#"{"verdict":"reject"}"#));
+        assert_eq!(verdict, "reject", "合法 JSON 缺表按 verdict=reject 分类");
+        assert!(table.is_none());
+
+        let (verdict, table) = parse_single_reply(Some(
+            r#"{"verdict":"pass","term_provenance":[{"concept":"滤杯","term":"器具","source":"常识"}]}"#,
+        ));
+        assert_eq!(verdict, "pass");
+        assert_eq!(table.as_ref().map(Vec::len), Some(1));
+
+        let (verdict, table) = parse_single_reply(Some(r#"{"term_provenance":[]}"#));
+        assert_eq!(verdict, "absent", "合法 JSON 缺 verdict 报 absent，不报 NONJSON");
+        assert_eq!(table, Some(Vec::new()));
+
+        let (verdict, table) = parse_single_reply(Some("不是合法 JSON"));
+        assert_eq!(verdict, "NONJSON", "解析失败才报 NONJSON");
+        assert!(table.is_none());
+
+        let (verdict, table) = parse_single_reply(None);
+        assert_eq!(verdict, "absent", "传输失败/超时无回包报 absent，不报 NONJSON");
+        assert!(table.is_none());
     }
 
     /// 读数行形状单源（rs10 R-c/R-d/R-e）：三轮读数行（stage=A/B/C）与 TOTAL
