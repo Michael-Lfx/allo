@@ -400,6 +400,39 @@ describe('quizSessionController 失败路径（u3 + u5 R2/R3：409 冲突通道 
     expect(closeRequests).toHaveLength(1);
   });
 
+  test('sf11：start 409 quiz.no_questions → 词典句留窗可重试（不自动关窗），进度刷新照走', async () => {
+    const { controller, calls, toasts, conflicts, closeRequests } = makeHarness({
+      quizStart: async () => {
+        throw new BackendHttpError({
+          method: 'POST',
+          path: '/api/learning/courses/course-1/quiz/start',
+          status: 409,
+          body: {
+            success: false,
+            error: 'Conflict: quiz due but no covered node has objective questions',
+            code: 'CONFLICT',
+            details: { kind: 'quiz.no_questions' },
+          },
+        });
+      },
+    });
+    expect(await controller.start()).toBe(false);
+    const state = controller.getState();
+    // 留窗：error 相呈现词典句（容器有重试 + 关闭按钮），不再自关打回 loading
+    expect(state.phase).toBe('error');
+    expect(state.error).toBe('learning.quizNoQuestions');
+    expect(state.round).toBeNull();
+    expect(state.busy).toBe(false);
+    // toast 同句（errorMessage 单源），绝不落「任务进行中」
+    expect(toasts).toEqual(['learning.quizNoQuestions']);
+    expect(toasts[0]).not.toBe('learning.conflictBusy');
+    // 进度刷新照走：顺延事件已让服务端 N 归零，bump 后入口卡重拉即消隐
+    expect(conflicts).toHaveLength(1);
+    // sf11 核心：不自动关窗——用户自己关或重试
+    expect(closeRequests).toHaveLength(0);
+    expect(calls.grade).toHaveLength(0);
+  });
+
   test('sf5：未到期报文漂移但 details 带 trigger → 仍给 quizNotDueHint（K 取 details.trigger）', async () => {
     const { controller, toasts, conflicts, closeRequests } = makeHarness({
       quizStart: async () => {
