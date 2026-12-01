@@ -1,5 +1,6 @@
 use super::*;
 use super::open_judge::OpenJudgeInput;
+use crate::conflict;
 
 /// 课时进度的四态形态规则（原迁移 048 的表级 CHECK，ADR-0015 移到写路径）：
 /// not_started 双空、in_progress 有起点无终点、completed 双全、skipped 无终点
@@ -25,6 +26,38 @@ fn validate_progress_shape(
     }
 }
 
+/// 跳过标记（sq3 R-a）：AI 批改题的响应载体 `{"skipped":true}`。落库面
+/// 以 response_json 内的 marker 为准（信封 `$.response.skipped`，零迁移），
+/// 消费面剔除统一走 [`attempt_not_skipped_sql`] 同一谓词。
+pub(super) fn response_marks_skipped(response: &Value) -> bool {
+    response.get("skipped").and_then(Value::as_bool) == Some(true)
+}
+
+/// 跳过 attempt 的固定反馈文案（落库面；前端按 skipped 态渲染双语说明，
+/// 不渲染本字段——它是账本可读性 prose，不是学习者面文案）。
+const SKIPPED_ATTEMPT_FEEDBACK: &str =
+    "Skipped: this open question was not graded and is excluded from \
+     weak-set/XP/memory accounting.";
+
+/// 消费面剔除谓词（sq3 R-a 消费清单）：`alias` 是 learning_attempts 的
+/// SQL 别名。skipped attempt（response marker 命中）不进任何作答统计——
+/// 跳过 ≠ 作答 ≠ 失败。`json_extract` 对无 marker 行返回 NULL，
+/// `COALESCE(…, 0) = 0` 保证历史行/普通作答行恒通过（`NOT (… = 1)` 会被
+/// NULL 吞行，不可用）。
+pub(super) fn attempt_not_skipped_sql(alias: &str) -> String {
+    format!(
+        "COALESCE(json_extract({alias}.response_json, '$.response.skipped'), 0) = 0"
+    )
+}
+
+struct LessonProgressOutcome {
+    result: &'static str,
+    idempotent: bool,
+    seeded: Option<usize>,
+    settlement: Option<&'static str>,
+    earned_xp: Option<i64>,
+}
+
 impl LearningService {
 
     pub async fn update_lesson_progress(
@@ -33,8 +66,85 @@ impl LearningService {
         user_id: &UserId,
         status: LessonStatus,
     ) -> Result<(), AppError> {
-        let enrollment_id: Option<String> = sqlx::query_scalar(
-            "SELECT e.enrollment_id FROM learning_enrollments e \
+        let started = std::time::Instant::now();
+        tracing::info!(
+            target: "nomifun_learning",
+            lesson = lesson_id.as_str(),
+            status = status.as_str(),
+            "lesson progress update start"
+        );
+        let mut course_id: Option<String> = None;
+        match self
+            .update_lesson_progress_inner(lesson_id, user_id, status, &mut course_id)
+            .await
+        {
+            Ok(outcome) => {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                let phase = (status == LessonStatus::Completed).then_some("post_commit");
+                if outcome.idempotent {
+                    tracing::warn!(
+                        target: "nomifun_learning",
+                        course = course_id.as_deref(),
+                        lesson = lesson_id.as_str(),
+                        status = status.as_str(),
+                        result = outcome.result,
+                        idempotent = true,
+                        seeded = outcome.seeded,
+                        settlement = outcome.settlement,
+                        earned_xp = outcome.earned_xp,
+                        phase,
+                        elapsed_ms,
+                        "lesson progress update finished"
+                    );
+                } else {
+                    tracing::info!(
+                        target: "nomifun_learning",
+                        course = course_id.as_deref(),
+                        lesson = lesson_id.as_str(),
+                        status = status.as_str(),
+                        result = outcome.result,
+                        seeded = outcome.seeded,
+                        settlement = outcome.settlement,
+                        earned_xp = outcome.earned_xp,
+                        phase,
+                        elapsed_ms,
+                        "lesson progress update finished"
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let details_kind = conflict::error_kind(&error);
+                let result = if error.is_conflict() {
+                    "conflict"
+                } else {
+                    "failed"
+                };
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    course = course_id.as_deref(),
+                    lesson = lesson_id.as_str(),
+                    status = status.as_str(),
+                    result,
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "lesson progress update failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn update_lesson_progress_inner(
+        &self,
+        lesson_id: &LearningLessonId,
+        user_id: &UserId,
+        status: LessonStatus,
+        course_id_out: &mut Option<String>,
+    ) -> Result<LessonProgressOutcome, AppError> {
+        let enrollment_row: Option<(String, String)> = sqlx::query_as(
+            "SELECT e.enrollment_id, e.course_id FROM learning_enrollments e \
              JOIN learning_modules m ON m.course_id = e.course_id \
              JOIN learning_lessons l ON l.module_id = m.module_id \
              WHERE e.user_id = ? AND l.lesson_id = ?",
@@ -44,8 +154,11 @@ impl LearningService {
         .fetch_optional(&self.pool)
         .await
         .map_err(internal)?;
-        let enrollment_id = match enrollment_id {
-            Some(enrollment_id) => enrollment_id,
+        let enrollment_id = match enrollment_row {
+            Some((enrollment_id, course_id)) => {
+                *course_id_out = Some(course_id);
+                enrollment_id
+            }
             // First progress write joins implicitly: progress rows are
             // grouped under the enrollment, so create it on demand.
             None => {
@@ -58,21 +171,45 @@ impl LearningService {
                 .fetch_one(&self.pool)
                 .await
                 .map_err(internal)?;
+                *course_id_out = Some(course_id.clone());
                 let enrollment =
                     self.ensure_enrollment(&parse_id(course_id)?, user_id).await?;
                 enrollment.as_str().to_owned()
             }
         };
-        let existing_started: Option<i64> = sqlx::query_scalar(
-            "SELECT started_at FROM learning_lesson_progress \
+        let existing_row: Option<(Option<i64>, String)> = sqlx::query_as(
+            "SELECT started_at, status FROM learning_lesson_progress \
              WHERE enrollment_id = ? AND lesson_id = ?",
         )
         .bind(&enrollment_id)
         .bind(lesson_id.as_str())
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?
-        .flatten();
+        .map_err(internal)?;
+        let (existing_started, previous_status) = match existing_row {
+            Some((started_at, prev_status)) => (started_at, Some(prev_status)),
+            None => (None, None),
+        };
+        // 已结算/已完成的课时不可再置跳过（pg4：跳过 = 自报已会且未学；
+        // 已学完再置位是语义矛盾，也是「已学完 + 已跳过」双计的入口）。
+        // 撤销跳过（Skipped → NotStarted）不受限；存量重叠走读侧自愈。
+        if matches!(status, LessonStatus::Skipped) {
+            let settled: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM learning_xp_events \
+                 WHERE user_id = ? AND node_id = ? AND kind = 'node-completed' LIMIT 1",
+            )
+            .bind(user_id.as_str())
+            .bind(lesson_id.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(internal)?;
+            if previous_status.as_deref() == Some("completed") || settled.is_some() {
+                return Err(conflict::conflict(
+                    "这个课时已经学完，不需要跳过",
+                    conflict::LESSON_ALREADY_SETTLED,
+                ));
+            }
+        }
         let now = now_ms();
         let (started_at, completed_at) = match status {
             LessonStatus::NotStarted => (None, None),
@@ -83,6 +220,20 @@ impl LearningService {
             LessonStatus::Skipped => (existing_started, None),
         };
         validate_progress_shape(status, started_at, completed_at)?;
+        // 时区读取必须在 begin 之前（sf7）：事务内经 `&self.pool` 再取一条
+        // 连接——单连接池会空等 acquire_timeout（默认 30s）后被
+        // `tz_offset_minutes` 吞掉回默认值；生产 5 连接读旧快照无害，但
+        // 事务内不走 pool 是硬规矩。
+        let completing = status == LessonStatus::Completed;
+        let tz_offset_minutes = if completing {
+            Some(self.tz_offset_minutes().await)
+        } else {
+            None
+        };
+        // 课时完成三段——进度行、种卡、教新线账本——同一事务（sf7 R-a）：
+        // 任一段失败三段皆不落（此前三段分立，中途失败留「已完成但无卡无
+        // XP」半态）。首句即写，deferred 事务不经历先读后写的快照升级。
+        let mut transaction = self.pool.begin().await.map_err(internal)?;
         sqlx::query(
             "INSERT INTO learning_lesson_progress \
              (enrollment_id, lesson_id, status, started_at, completed_at, updated_at) \
@@ -97,35 +248,63 @@ impl LearningService {
         .bind(started_at)
         .bind(completed_at)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(internal)?;
-        if status == LessonStatus::Completed {
-            // Completing a lesson admits its objective questions into the
-            // review queue: seed one item per question due on the next review
-            // day (idempotent).
-            let enrollment = parse_id::<LearningEnrollmentId>(enrollment_id.clone())?;
-            let mut transaction = self.pool.begin().await.map_err(internal)?;
-            let tz_offset_minutes = self.tz_offset_minutes().await;
-            seed_lesson_review_items(
-                &mut transaction,
-                &enrollment,
-                lesson_id,
-                now,
-                tz_offset_minutes,
-            )
-            .await?;
-            transaction.commit().await.map_err(internal)?;
-            // 教新线 XP 结算（j05，幂等锚 = 节点一次性）：完成即按 est 计价
-            // 入 `learning_xp_events`，重复完成被锚吸收（不重复结算）。
-            self.settle_node_completed(user_id, lesson_id, now).await?;
+        let (seeded, settlement_label, earned_xp, pending_grant) = match tz_offset_minutes {
+            Some(tz_offset_minutes) => {
+                // Completing a lesson admits its objective questions into the
+                // review queue: seed one item per question due on the next review
+                // day (idempotent).
+                let enrollment = parse_id::<LearningEnrollmentId>(enrollment_id.clone())?;
+                let seeded = seed_lesson_review_items(
+                    &mut transaction,
+                    &enrollment,
+                    lesson_id,
+                    now,
+                    tz_offset_minutes,
+                )
+                .await?;
+                // 教新线 XP 结算（j05，幂等锚 = 节点一次性）：完成即按 est 计价
+                // 入 `learning_xp_events`，重复完成被锚吸收（不重复结算）。
+                let outcome = self
+                    .settle_node_completed(user_id, lesson_id, now, &mut transaction)
+                    .await?;
+                let label = outcome.label();
+                let earned_xp = outcome.earned_xp();
+                (Some(seeded), Some(label), earned_xp, outcome.into_grant())
+            }
+            None => (None, None, None, None),
+        };
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。锚吸收 / 0 值 = 无过桥义务。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
         }
         // 生长钩子（best-effort，ADR-0009 Amendment 1）：完成与跳过同为
         // satisfied，都会使就绪存量 −1——水位降到触发线以下就在后台补货。
         if matches!(status, LessonStatus::Completed | LessonStatus::Skipped) {
             self.maybe_kick_growth(user_id, lesson_id).await;
         }
-        Ok(())
+        let idempotent = previous_status.as_deref() == Some(status.as_str())
+            || (previous_status.is_none() && status == LessonStatus::NotStarted);
+        let result = match status {
+            LessonStatus::Completed => "completed",
+            LessonStatus::Skipped => "skipped",
+            LessonStatus::InProgress => "in_progress",
+            LessonStatus::NotStarted if previous_status.as_deref() == Some("skipped") => {
+                "unskipped"
+            }
+            LessonStatus::NotStarted => "reset",
+        };
+        Ok(LessonProgressOutcome {
+            result,
+            idempotent,
+            seeded,
+            settlement: settlement_label,
+            earned_xp,
+        })
     }
 
     pub async fn submit_attempt(
@@ -170,12 +349,26 @@ impl LearningService {
         // learner. The old silent fallback passed every non-empty answer
         // with a score of 1.0, hiding grading failures behind a fake
         // success.
-        let (score, feedback, missing_points) = if kind.is_ai_graded() {
+        // 跳过语义（sq3 R-a）：`{"skipped":true}` 只对 AI 批改题成立——
+        // 客观题是防刷门语义（作答即判分，无跳过面），API 面自守不依赖
+        // 前端自觉。跳过 = 零 LLM 调用、零判分，落库 score=0.0/passed=0
+        // + response marker + 固定反馈（schema 零迁移）；消费面（薄弱集/
+        // XP/记忆）按 marker 剔除。
+        if response_marks_skipped(&response) && !kind.is_ai_graded() {
+            return Err(AppError::BadRequest(format!(
+                "{} questions do not accept the skipped marker",
+                kind.as_str()
+            )));
+        }
+        let skipped = kind.is_ai_graded() && response_marks_skipped(&response);
+        let (score, feedback, missing_points, item_results) = if skipped {
+            (0.0, SKIPPED_ATTEMPT_FEEDBACK.to_owned(), Vec::new(), Vec::new())
+        } else if kind.is_ai_graded() {
             let answer = response.as_str().map(str::trim).unwrap_or_default();
             if answer.is_empty() {
                 // Always rejected: the evaluator errors on empty responses.
                 evaluate(kind, &config, &response)
-                    .map(|(score, feedback)| (score, feedback, Vec::new()))?
+                    .map(|(score, feedback, items)| (score, feedback, Vec::new(), items))?
             } else {
                 let lesson_title: String = row.try_get("lesson_title").map_err(internal)?;
                 let lesson_summary: String = row.try_get("lesson_summary").map_err(internal)?;
@@ -190,8 +383,10 @@ impl LearningService {
                         lesson_summary: &lesson_summary,
                         explanation: Some(&config.explanation),
                     };
+                    // AI 批改是整体判分语义，无逐项（pf1）：item_results 恒空。
                     self.judge_answer(input, provider_id.as_ref(), model.as_deref())
-                        .await?
+                        .await
+                        .map(|(score, feedback, missing)| (score, feedback, missing, Vec::new()))?
                 } else {
                     // 旧路径对照臂（`NOMI_LEARNING_OPEN_JUDGE=off`）：单次
                     // 裸调、无重试无超时、`{score,feedback}` 两键解析、
@@ -209,12 +404,12 @@ impl LearningService {
                     let (score, feedback) = self
                         .grade_open_answer(input, provider_id.as_ref(), model.as_deref())
                         .await?;
-                    (score, feedback, Vec::new())
+                    (score, feedback, Vec::new(), Vec::new())
                 }
             }
         } else {
-            evaluate(kind, &config, &response)
-                .map(|(score, feedback)| (score, feedback, Vec::new()))?
+            let (score, feedback, item_results) = evaluate(kind, &config, &response)?;
+            (score, feedback, Vec::new(), item_results)
         };
         let passed = score >= 0.6;
         let attempt_id = LearningAttemptId::new();
@@ -253,6 +448,11 @@ impl LearningService {
             feedback,
             // missing_points 走 API 层不落库（n4 D5/票面：零迁移）。
             missing_points,
+            // 逐项结果（pf1）同走 API 层不落库：判分即产出，随提交响应
+            // 透传；AI 批改题恒空，attempt 表零迁移。
+            item_results,
+            // 跳过语义（sq3）：响应面随 marker 透出，前端据此渲染已跳过态。
+            skipped,
         })
     }
 
@@ -283,7 +483,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("AI answer grading is not configured".into())
+                conflict::conflict(
+                    "AI answer grading is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         let system = if input.kind == ActivityKind::OpenQuestion {
             OPEN_QUESTION_GRADING_SYSTEM
@@ -442,11 +645,18 @@ fn parse_open_grading(raw: &str) -> Result<(f64, String), AppError> {
     Ok((reply.score, reply.feedback))
 }
 
+/// Rule-based judge for objective kinds. Returns `(score, feedback,
+/// item_results)` where `item_results` is the per-item correctness the
+/// judge already knows, aligned with the kind's response shape (pf1):
+/// matching per left-column row, ordering per position, and a single
+/// element for the single-result kinds (choice/true_false/fill/numeric/
+/// multi_choice whole-set). AI-graded kinds carry no items (empty vec) —
+/// their grading is holistic. Shape errors surface as `Err` as before.
 pub(super) fn evaluate(
     kind: ActivityKind,
     config: &StoredActivityConfig,
     response: &Value,
-) -> Result<(f64, String), AppError> {
+) -> Result<(f64, String, Vec<bool>), AppError> {
     // AI-graded kinds never enter this rule-based evaluator with a
     // meaningful score: reflection is graded by `grade_reflection`, and the
     // empty-response rejection for both AI-graded kinds is enforced here.
@@ -462,11 +672,34 @@ pub(super) fn evaluate(
         }
         // Unreachable in production: callers route AI-graded kinds to the
         // completer first and only fall back here for the empty check.
-        return Ok((1.0, config.explanation.clone()));
+        return Ok((1.0, config.explanation.clone(), Vec::new()));
     }
-    let correct = match kind {
-        ActivityKind::SingleChoice => response.as_str() == config.answer.as_str(),
-        ActivityKind::TrueFalse => response.as_bool() == config.answer.as_bool(),
+    // Per-item correctness (pf1): judged positionally against the stored
+    // answer. Positions past the stored answer are wrong (malformed shape
+    // stays a binary 0 without panicking). Shared by the ordering / matching
+    // / classify arms — one helper, one semantics (whole-correct = same
+    // length AND every position equal).
+    let positional_matches = |got: &[Value], want: &[Value]| -> (bool, Vec<bool>) {
+        let item_results: Vec<bool> = got
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                want.get(index)
+                    .is_some_and(|expected| item.as_str() == expected.as_str())
+            })
+            .collect();
+        let correct = got.len() == want.len() && item_results.iter().all(|ok| *ok);
+        (correct, item_results)
+    };
+    let (correct, item_results) = match kind {
+        ActivityKind::SingleChoice => {
+            let correct = response.as_str() == config.answer.as_str();
+            (correct, vec![correct])
+        }
+        ActivityKind::TrueFalse => {
+            let correct = response.as_bool() == config.answer.as_bool();
+            (correct, vec![correct])
+        }
         ActivityKind::Reflection | ActivityKind::OpenQuestion => unreachable!(
             "AI-graded kinds are handled above"
         ),
@@ -481,16 +714,18 @@ pub(super) fn evaluate(
                     "fill_in_blank response must not be empty".into(),
                 ));
             }
-            config.answer.as_array().is_some_and(|accepted| {
+            let correct = config.answer.as_array().is_some_and(|accepted| {
                 accepted.iter().any(|candidate| {
                     candidate
                         .as_str()
                         .is_some_and(|text| text.trim().eq_ignore_ascii_case(answer))
                 })
-            })
+            });
+            (correct, vec![correct])
         }
         // Order-insensitive selection: every picked option must be part of
         // the stored answer and every stored answer picked (exact set match).
+        // Whole-set semantics → a single element (pf1 minimal shape).
         ActivityKind::MultiChoice => {
             let Some(picked) = response.as_array() else {
                 return Err(AppError::BadRequest(
@@ -508,7 +743,8 @@ pub(super) fn evaluate(
                     .filter_map(|value| value.as_str().map(|text| text.trim().to_owned()))
                     .collect()
             };
-            normalize(picked) == normalize(expected)
+            let correct = normalize(picked) == normalize(expected);
+            (correct, vec![correct])
         }
         // |response − answer| ≤ tol (tiny epsilon when tol is absent so
         // decimal answers are not punished for float representation).
@@ -524,10 +760,12 @@ pub(super) fn evaluate(
                 ));
             };
             let tol = config.tol.unwrap_or(1e-9).max(1e-9);
-            (value - expected).abs() <= tol
+            let correct = (value - expected).abs() <= tol;
+            (correct, vec![correct])
         }
         // Sequence equality over the presented items (the UI shuffles
         // `options` for display; the response is the learner's order).
+        // Per-position correctness (pf1): which slot is misplaced is visible.
         ActivityKind::Ordering => {
             let Some(sequence) = response.as_array() else {
                 return Err(AppError::BadRequest(
@@ -539,13 +777,11 @@ pub(super) fn evaluate(
                     "ordering activity has a malformed stored answer".into(),
                 ));
             };
-            sequence.len() == expected.len()
-                && sequence
-                    .iter()
-                    .zip(expected.iter())
-                    .all(|(got, want)| got.as_str() == want.as_str())
+            let (correct, item_results) = positional_matches(sequence, expected);
+            (correct, item_results)
         }
         // Right-column values aligned with the left column (options).
+        // Per-row correctness (pf1): which row is mismatched is visible.
         ActivityKind::Matching => {
             let Some(alignment) = response.as_array() else {
                 return Err(AppError::BadRequest(
@@ -557,11 +793,25 @@ pub(super) fn evaluate(
                     "matching activity has a malformed stored answer".into(),
                 ));
             };
-            alignment.len() == expected.len()
-                && alignment
-                    .iter()
-                    .zip(expected.iter())
-                    .all(|(got, want)| got.as_str() == want.as_str())
+            let (correct, item_results) = positional_matches(alignment, expected);
+            (correct, item_results)
+        }
+        // classify（pf2 判别题）：逐对象类别精确比对——类别是短规范标签
+        // （校验闸已断近重复空间），逐位置比对公平。逐对象结果（pf1）：哪
+        // 个对象归错类可见，与 matching 同构。
+        ActivityKind::Classify => {
+            let Some(alignment) = response.as_array() else {
+                return Err(AppError::BadRequest(
+                    "classify response must be an array aligned with the objects".into(),
+                ));
+            };
+            let Some(expected) = config.answer.as_array() else {
+                return Err(AppError::Internal(
+                    "classify activity has a malformed stored answer".into(),
+                ));
+            };
+            let (correct, item_results) = positional_matches(alignment, expected);
+            (correct, item_results)
         }
     };
     let score = if correct { 1.0 } else { 0.0 };
@@ -572,7 +822,7 @@ pub(super) fn evaluate(
     } else {
         config.explanation.clone()
     };
-    Ok((score, feedback))
+    Ok((score, feedback, item_results))
 }
 
 /// Rates a review item `again` on a wrong/forgotten answer: reschedules the
@@ -626,26 +876,41 @@ pub(super) async fn update_mastery_and_review(
 /// Creates one review item per objective question of a lesson when the learner
 /// completes it, due on the next review day. Each question carries its own
 /// memory curve. Existing items keep their schedule untouched.
+/// pf5 注册表派生（消费点⑥）：`review_eligible=false` 的 deprecated 活动
+/// （首例 matching）不种卡——给永不抽出的活动种卡 = due 徽标虚高 + 死卡堆
+/// 积。客观题轨不变（AI 批改题仍不入队列）；清单从 ActivityKind::ALL ×
+/// capability 方法派生，不手写题型串。
 async fn seed_lesson_review_items(
     transaction: &mut Transaction<'_, Sqlite>,
     enrollment_id: &LearningEnrollmentId,
     lesson_id: &LearningLessonId,
     now: i64,
     tz_offset_minutes: i32,
-) -> Result<(), AppError> {
+) -> Result<usize, AppError> {
+    let reviewable_sql = ActivityKind::ALL
+        .iter()
+        .filter(|kind| kind.is_objective() && kind.review_eligible())
+        .map(|kind| format!("'{}'", kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
     let activity_ids: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT activity_id FROM learning_activities \
-         WHERE lesson_id = ? AND kind IN ({OBJECTIVE_KIND_SQL_LIST}) \
+         WHERE lesson_id = ? AND kind IN ({reviewable_sql}) \
          ORDER BY position, activity_id"
     ))
     .bind(lesson_id.as_str())
     .fetch_all(&mut **transaction)
     .await
     .map_err(internal)?;
+    let mut seeded = 0usize;
     for activity_id in activity_ids {
-        ensure_review_item(transaction, enrollment_id, &activity_id, now, tz_offset_minutes).await?;
+        if ensure_review_item(transaction, enrollment_id, &activity_id, now, tz_offset_minutes)
+            .await?
+        {
+            seeded += 1;
+        }
     }
-    Ok(())
+    Ok(seeded)
 }
 
 /// Creates the initial review item for one objective question, due at the
@@ -653,14 +918,14 @@ async fn seed_lesson_review_items(
 /// schedule untouched: in-course attempts never reschedule, only the review
 /// queue does. 种卡幂等显式化（三轮 t3）：已存在 = 跳过（幂等）；插入冲突
 /// （并发种卡的 UNIQUE(enrollment_id, activity_id) 违约）= fail loud 而非
-/// 静默吞掉——种卡是一次性事实，静默重置会污染调度。
+/// 静默吞掉——种卡是一次性事实，静默重置会污染调度。返回本次是否新建了卡。
 pub(super) async fn ensure_review_item(
     transaction: &mut Transaction<'_, Sqlite>,
     enrollment_id: &LearningEnrollmentId,
     activity_id: &str,
     now: i64,
     tz_offset_minutes: i32,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let exists: Option<String> = sqlx::query_scalar(
         "SELECT review_item_id FROM learning_review_items \
          WHERE enrollment_id = ? AND activity_id = ?",
@@ -671,7 +936,7 @@ pub(super) async fn ensure_review_item(
     .await
     .map_err(internal)?;
     if exists.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let review_item_id = LearningReviewItemId::new().into_string();
     let inserted = sqlx::query(
@@ -723,7 +988,7 @@ pub(super) async fn ensure_review_item(
     .execute(&mut **transaction)
     .await
     .map_err(internal)?;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

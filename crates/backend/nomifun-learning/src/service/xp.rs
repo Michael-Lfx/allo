@@ -15,6 +15,83 @@ pub trait CompanionXpSink: Send + Sync {
     async fn grant_learning_xp(&self, event_id: &str, delta_xp: i64) -> Result<(), AppError>;
 }
 
+/// 提交后待过桥的 companion 授予（sf7）：[`LearningService::record_settlement`]
+/// 在事务内**新入账且净入账非零**时交还调用方；调用方必须在事务 commit
+/// **之后**经 [`LearningService::bridge_grant`] 过桥。桥写的是另一个库
+/// （companion `memory.db`）——回滚后 companion 已入账、重试用新
+/// `generate_id()` 会双记，所以过桥义务绝不进事务。
+#[derive(Debug)]
+pub(super) struct PendingGrant {
+    event_id: String,
+    delta_xp: i64,
+}
+
+/// 账本写在调用方事务内的生效方式（[`LearningService::record_settlement`]
+/// 的返回）。
+#[derive(Debug)]
+pub(super) enum SettlementOutcome {
+    /// 幂等锚已存在：重复结算（重复完成 / 同卡同日重推 / 同日折叠）被
+    /// 吸收——零写入、零过桥义务。
+    Absorbed,
+    /// 新入账：`earned_xp` 如实携带（0 值事件也落账、不过桥）；`grant` 仅在
+    /// 净入账非零时存在。
+    Recorded {
+        earned_xp: i64,
+        grant: Option<PendingGrant>,
+    },
+}
+
+impl SettlementOutcome {
+    /// 折叠成过桥义务：锚吸收与新入账的 0 值事件都是 `None`。
+    pub(super) fn into_grant(self) -> Option<PendingGrant> {
+        match self {
+            Self::Absorbed => None,
+            Self::Recorded { grant, .. } => grant,
+        }
+    }
+
+    /// 结构化日志用结果标签。
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Absorbed => "absorbed",
+            Self::Recorded { .. } => "recorded",
+        }
+    }
+
+    /// 新入账的净值；被锚吸收时为 `None`。
+    pub(super) fn earned_xp(&self) -> Option<i64> {
+        match self {
+            Self::Absorbed => None,
+            Self::Recorded { earned_xp, .. } => Some(*earned_xp),
+        }
+    }
+}
+
+/// `SQLITE_BUSY_SNAPSHOT` 的扩展结果码（`SQLITE_BUSY | (2 << 8)`；sqlx 的
+/// `DatabaseError::code` 给的就是扩展码）。
+const SQLITE_BUSY_SNAPSHOT: &str = "517";
+
+/// 结算链事务内的 DB 错误映射（sf7 R4）：三条结算链都是 deferred 事务，
+/// 事务内先读后写、其间另有连接提交会得 `SQLITE_BUSY_SNAPSHOT`——busy
+/// handler 对它不生效，即时失败。这不是数据性失败，重试即可：映射成可
+/// 重试的 409（Conflict）而非 500；不引入 `BEGIN IMMEDIATE`（全仓零使用
+/// 的新模式）。其它数据库错误照旧 `internal`。当前三条链的事务首句都是
+/// 写语句（见各调用点），正常路径到不了这个错——映射挂在账本写点与回合
+/// 行写点上作安全网：将来若有人把读挪到它们前面，落败方拿到的是可重试
+/// 的 409 而不是 500。
+pub(super) fn settlement_db_error(error: sqlx::Error) -> AppError {
+    let busy_snapshot = error
+        .as_database_error()
+        .and_then(|database_error| database_error.code())
+        .is_some_and(|code| code == SQLITE_BUSY_SNAPSHOT);
+    if busy_snapshot {
+        return AppError::Conflict(
+            "learning settlement lost a concurrent write; retry".into(),
+        );
+    }
+    internal(error)
+}
+
 impl LearningService {
 
     /// 注入 companion 桥（组合根接线，接线期一次性）。缺省无桥。
@@ -29,13 +106,15 @@ impl LearningService {
     /// 分钟（j01 命名：DB 列保留 `estimated_minutes`）；授予阶梯按本课时的
     /// 客观题作答事实（distinct activity 口径：有作答 = answered，有通过
     /// 作答 = passed）。幂等锚 `node:{lesson_id}`（节点一次性事实——重复
-    /// 完成不重复结算，重学员走复习线计价）。
+    /// 完成不重复结算，重学员走复习线计价）。全部读写走调用方的事务
+    /// （sf7：与进度行、种卡同生共死）；返回提交后的过桥义务。
     pub(super) async fn settle_node_completed(
         &self,
         user_id: &UserId,
         lesson_id: &LearningLessonId,
         now: i64,
-    ) -> Result<(), AppError> {
+        transaction: &mut Transaction<'_, Sqlite>,
+    ) -> Result<SettlementOutcome, AppError> {
         let row = sqlx::query(
             "SELECT l.estimated_minutes, m.course_id \
              FROM learning_lessons l \
@@ -43,7 +122,7 @@ impl LearningService {
              WHERE l.lesson_id = ?",
         )
         .bind(lesson_id.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut **transaction)
         .await
         .map_err(internal)?
         .ok_or_else(|| AppError::NotFound(format!("lesson {lesson_id}")))?;
@@ -55,7 +134,7 @@ impl LearningService {
         )
         .bind(user_id.as_str())
         .bind(&course_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut **transaction)
         .await
         .map_err(internal)?;
         // 客观题总数只看课时；作答数按报名口径（无报名 = 零作答）。
@@ -68,7 +147,7 @@ impl LearningService {
              WHERE lesson_id = ? AND kind IN ({OBJECTIVE_KIND_SQL_LIST})"
         ))
         .bind(lesson_id.as_str())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut **transaction)
         .await
         .map_err(internal)?;
         let (answered, passed) = match &enrollment_id {
@@ -81,7 +160,7 @@ impl LearningService {
                 ))
                 .bind(enrollment_id)
                 .bind(lesson_id.as_str())
-                .fetch_one(&self.pool)
+                .fetch_one(&mut **transaction)
                 .await
                 .map_err(internal)?;
                 let passed: i64 = sqlx::query_scalar(&format!(
@@ -92,7 +171,7 @@ impl LearningService {
                 ))
                 .bind(enrollment_id)
                 .bind(lesson_id.as_str())
-                .fetch_one(&self.pool)
+                .fetch_one(&mut **transaction)
                 .await
                 .map_err(internal)?;
                 (answered, passed)
@@ -101,6 +180,7 @@ impl LearningService {
         };
         let settlement = Settlement::settle_node(base_est, total_questions, answered, passed);
         self.record_settlement(
+            &mut **transaction,
             user_id,
             &course_id,
             Some(lesson_id.as_str()),
@@ -117,6 +197,8 @@ impl LearningService {
     /// 基数 = max(题型当量, REVIEW_MIN_MINUTES)；授予按作答得分（自评 again
     /// = 承认遗忘 0 分）。幂等锚 `review:{course|custom}:{item_id}:{学习日}`
     /// ——同卡同学习日只结算一笔（推送门折叠保证同日只推进一次，锚兜底）。
+    /// 账本写入走调用方的事务（sf7：与 FSRS 推进同生共死）；返回提交后的
+    /// 过桥义务。
     pub(super) async fn settle_review_push(
         &self,
         user_id: &UserId,
@@ -128,7 +210,8 @@ impl LearningService {
         correct: bool,
         now: i64,
         tz_offset_minutes: i32,
-    ) -> Result<(), AppError> {
+        transaction: &mut Transaction<'_, Sqlite>,
+    ) -> Result<SettlementOutcome, AppError> {
         let settlement = Settlement::settle_review(kind, if correct { 1.0 } else { 0.0 });
         let course_segment = match course_id {
             Some(course_id) => course_id.to_string(),
@@ -139,6 +222,7 @@ impl LearningService {
             review_day_number(now, tz_offset_minutes)
         );
         self.record_settlement(
+            &mut **transaction,
             user_id,
             course_id.map(|id| id.as_str()).unwrap_or_default(),
             node_id.map(|id| id.as_str()),
@@ -154,11 +238,14 @@ impl LearningService {
         .await
     }
 
-    /// 落账 + 桥的唯一写点：条款先入（违约即错误，绝不写表），INSERT OR
-    /// IGNORE 兜幂等锚，净入账非零才过桥（0 值事件只落账不过桥）。桥失败
-    /// 只记 warn——学习账不回滚，companion 余额滞后由下次结算自然补偿。
-    pub(super) async fn record_settlement(
+    /// 账本的唯一写点（sf7 事务化）：条款先入（违约即错误，绝不写表），
+    /// INSERT OR IGNORE 兜幂等锚。接受执行器——调用方把自己的事务传进来，
+    /// 账本写入随调用方的事务同生共死；`rows_affected()` 就是「新入账还是
+    /// 被锚吸收」的唯一判据。**本函数不过桥**：净入账非零的新入账以
+    /// [`PendingGrant`] 交还，由调用方在 commit 之后兑现。
+    pub(super) async fn record_settlement<'e, E>(
         &self,
+        executor: E,
         user_id: &UserId,
         course_id: &str,
         node_id: Option<&str>,
@@ -167,11 +254,44 @@ impl LearningService {
         origin: &str,
         anchor: &str,
         now: i64,
-    ) -> Result<(), AppError> {
-        validate_settlement(kind, settlement)
-            .map_err(|message| AppError::Internal(format!("settlement clause: {message}")))?;
+    ) -> Result<SettlementOutcome, AppError>
+    where
+        E: sqlx::Executor<'e, Database = Sqlite>,
+    {
+        let started = std::time::Instant::now();
+        let course_field = (!course_id.is_empty()).then_some(course_id);
+        tracing::info!(
+            target: "nomifun_learning",
+            phase = "in_tx",
+            kind,
+            origin,
+            anchor,
+            course = course_field,
+            node = node_id,
+            "xp settlement start"
+        );
+        if let Err(message) = validate_settlement(kind, settlement) {
+            let error = AppError::Internal(format!("settlement clause: {message}"));
+            tracing::warn!(
+                target: "nomifun_learning",
+                phase = "in_tx",
+                kind,
+                origin,
+                anchor,
+                course = course_field,
+                node = node_id,
+                earned_xp = settlement.earned_xp,
+                xp_bonus = settlement.xp_bonus,
+                basis = settlement.basis.as_str(),
+                result = "failed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "xp settlement failed"
+            );
+            return Err(error);
+        }
         let event_id = generate_id();
-        let result = sqlx::query(
+        let result = match sqlx::query(
             "INSERT OR IGNORE INTO learning_xp_events \
              (event_id, user_id, ts, course_id, node_id, kind, earned_xp, xp_bonus, \
               basis, ratio, origin, anchor) \
@@ -180,7 +300,7 @@ impl LearningService {
         .bind(&event_id)
         .bind(user_id.as_str())
         .bind(now)
-        .bind(if course_id.is_empty() { None::<&str> } else { Some(course_id) })
+        .bind(course_field)
         .bind(node_id)
         .bind(kind)
         .bind(settlement.earned_xp)
@@ -189,21 +309,86 @@ impl LearningService {
         .bind(settlement.ratio)
         .bind(origin)
         .bind(anchor)
-        .execute(&self.pool)
+        .execute(executor)
         .await
-        .map_err(internal)?;
+        .map_err(settlement_db_error)
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    phase = "in_tx",
+                    kind,
+                    origin,
+                    anchor,
+                    course = course_field,
+                    node = node_id,
+                    earned_xp = settlement.earned_xp,
+                    xp_bonus = settlement.xp_bonus,
+                    basis = settlement.basis.as_str(),
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "xp settlement failed"
+                );
+                return Err(error);
+            }
+        };
         if result.rows_affected() == 0 {
-            // 幂等锚已存在：重复结算（重复完成/同卡同日重推）静默跳过。
-            return Ok(());
+            // 幂等锚已存在：重复结算（重复完成/同卡同日重推）锚吸收为 info，
+            // 事务相位同标 in_tx。
+            tracing::info!(
+                target: "nomifun_learning",
+                phase = "in_tx",
+                kind,
+                origin,
+                anchor,
+                course = course_field,
+                node = node_id,
+                earned_xp = settlement.earned_xp,
+                xp_bonus = settlement.xp_bonus,
+                basis = settlement.basis.as_str(),
+                result = "absorbed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "xp settlement finished"
+            );
+            return Ok(SettlementOutcome::Absorbed);
         }
-        if settlement.earned_xp != 0 {
-            self.bridge_grant(&event_id, settlement.earned_xp).await;
-        }
-        Ok(())
+        let has_grant = settlement.earned_xp != 0;
+        tracing::info!(
+            target: "nomifun_learning",
+            phase = "in_tx",
+            event_id = %event_id,
+            kind,
+            origin,
+            anchor,
+            course = course_field,
+            node = node_id,
+            earned_xp = settlement.earned_xp,
+            xp_bonus = settlement.xp_bonus,
+            basis = settlement.basis.as_str(),
+            result = "recorded",
+            has_grant,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "xp settlement finished"
+        );
+        Ok(SettlementOutcome::Recorded {
+            earned_xp: settlement.earned_xp,
+            // 0 值事件只落账不过桥。
+            grant: has_grant.then(|| PendingGrant {
+                event_id,
+                delta_xp: settlement.earned_xp,
+            }),
+        })
     }
 
-    /// Best-effort 桥调用；无桥（测试/CLI）或有桥失败都只记日志。
-    async fn bridge_grant(&self, event_id: &str, delta_xp: i64) {
+    /// Best-effort 桥调用（**只能在事务 commit 之后**，见
+    /// [`PendingGrant`]）；无桥（测试/CLI）或有桥失败都只记日志——
+    /// 「桥失败不回滚学习账」：`learning_xp_events` 是学习线真相，companion
+    /// 余额允许滞后。
+    pub(super) async fn bridge_grant(&self, grant: &PendingGrant) {
         let sink = self
             .companion_xp_sink
             .read()
@@ -212,12 +397,33 @@ impl LearningService {
         let Some(sink) = sink else {
             return;
         };
-        if let Err(error) = sink.grant_learning_xp(event_id, delta_xp).await {
-            tracing::warn!(
-                target: "nomifun_learning",
-                event_id, delta_xp, error = %error,
-                "companion xp bridge grant failed; learning ledger stays authoritative"
-            );
+        let started = std::time::Instant::now();
+        match sink.grant_learning_xp(&grant.event_id, grant.delta_xp).await {
+            Ok(()) => {
+                tracing::info!(
+                    target: "nomifun_learning",
+                    phase = "post_commit",
+                    event_id = %grant.event_id,
+                    delta_xp = grant.delta_xp,
+                    result = "granted",
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "companion xp bridge grant finished"
+                );
+            }
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    phase = "post_commit",
+                    event_id = %grant.event_id,
+                    delta_xp = grant.delta_xp,
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "companion xp bridge grant failed; learning ledger stays authoritative"
+                );
+            }
         }
     }
 
@@ -243,8 +449,9 @@ impl LearningService {
     }
 
     /// XP 读数（两把尺同源回放、互不换算）：今日 XP + 日目标（努力尺），
-    /// 结算节点/总节点/剩余 est/ETA（进度尺，现存且启用同筛）。纯投影，
-    /// 零新状态——ETA 绝不回写。
+    /// 结算节点/总节点/剩余 est/ETA（进度尺，现存且启用、剔 skipped 同筛
+    /// ——c1：f2 课程卡分母决议补齐消费面，跳过可逆、unskip 回尺）。纯
+    /// 投影，零新状态——ETA 绝不回写。
     pub async fn xp_reading(&self, user_id: &UserId) -> Result<XpReading, AppError> {
         let now = now_ms();
         let tz_offset_minutes = self.tz_offset_minutes().await;
@@ -262,28 +469,47 @@ impl LearningService {
         .map_err(internal)?;
         let goal = self.daily_xp_goal().await;
 
-        // 进度尺：分子分母同筛「现存且启用」（已归档 enabled = 0 与已删除
-        // 墓碑的课程都不进尺；历史面日历不过筛）。
-        let enabled_scope = "SELECT e.course_id FROM learning_enrollments e \
-             JOIN learning_courses c ON c.course_id = e.course_id \
-             WHERE e.user_id = ? AND c.deleted_at IS NULL AND c.enabled = 1";
+        // 进度尺：分子分母同筛「现存且启用，剔 skipped」（ADR-0017 前瞻面
+        // 共享口径 + c1/f2 分母决议：已归档 enabled = 0 与已删除墓碑的
+        // 课程都不进尺，当前被跳过的课时不进分母也不计剩余；历史面日历
+        // 不过筛）。进度行按报名归属过滤（enrollment → user）——与课程卡
+        // f2 skipped 子查询同形状，多用户库下他人进度不越尺。「现存且
+        // 启用」段收编共享片段 COURSE_ARRANGEMENT_JOIN（单源实现，报名行
+        // 别名 `e` 恰合片段依赖；谓词随片段落 JOIN ON，内连接与 WHERE
+        // 等价）。
+        let enabled_scope = format!(
+            "SELECT e.course_id FROM learning_enrollments e \
+             {COURSE_ARRANGEMENT_JOIN} \
+             WHERE e.user_id = ?"
+        );
+        let skipped_clause = skipped_not_settled_clause("p");
+        let skipped_scope = format!(
+            "SELECT p.lesson_id \
+             {SKIPPED_LESSON_FILTER} \
+             WHERE e.user_id = ? AND p.status = 'skipped' \
+               {skipped_clause}"
+        );
         let total_nodes: i64 = sqlx::query_scalar(&format!(
             "SELECT COUNT(*) FROM learning_lessons l \
              JOIN learning_modules m ON m.module_id = l.module_id \
-             WHERE m.course_id IN ({enabled_scope})"
+             WHERE m.course_id IN ({enabled_scope}) \
+               AND l.lesson_id NOT IN ({skipped_scope})"
         ))
+        .bind(user_id.as_str())
+        .bind(user_id.as_str())
         .bind(user_id.as_str())
         .fetch_one(&self.pool)
         .await
         .map_err(internal)?;
-        let settled_nodes: i64 = sqlx::query_scalar(
+        let settled_nodes: i64 = sqlx::query_scalar(&format!(
             "SELECT COUNT(DISTINCT node_id) FROM learning_xp_events \
              WHERE user_id = ? AND kind = 'node-completed' \
                AND node_id IS NOT NULL \
-               AND course_id IN (SELECT e.course_id FROM learning_enrollments e \
-                 JOIN learning_courses c ON c.course_id = e.course_id \
-                 WHERE e.user_id = ? AND c.deleted_at IS NULL AND c.enabled = 1)",
-        )
+               AND course_id IN ({enabled_scope}) \
+               AND node_id NOT IN ({skipped_scope})"
+        ))
+        .bind(user_id.as_str())
+        .bind(user_id.as_str())
         .bind(user_id.as_str())
         .bind(user_id.as_str())
         .fetch_one(&self.pool)
@@ -293,9 +519,12 @@ impl LearningService {
             "SELECT COALESCE(SUM(l.estimated_minutes), 0) FROM learning_lessons l \
              JOIN learning_modules m ON m.module_id = l.module_id \
              WHERE m.course_id IN ({enabled_scope}) \
+               AND l.lesson_id NOT IN ({skipped_scope}) \
                AND l.lesson_id NOT IN (SELECT node_id FROM learning_xp_events \
                  WHERE user_id = ? AND kind = 'node-completed' AND node_id IS NOT NULL)"
         ))
+        .bind(user_id.as_str())
+        .bind(user_id.as_str())
         .bind(user_id.as_str())
         .bind(user_id.as_str())
         .fetch_one(&self.pool)
@@ -303,7 +532,9 @@ impl LearningService {
         .map_err(internal)?;
 
         // ETA：过去 7 个学习日的日均 XP 为步伐（同量纲：1 XP = 1 est 分钟），
-        // 步伐为零（无历史）如实返回 null；绝不回写。
+        // pace_xp 照实透出供前端披露步伐基数。步伐近零（周 XP 低于地板）
+        // 时 eta_days 如实返回 null——巨大天数不直出（2026-11-17 真机实证：
+        // 周 XP ≈ 16 直出 191 天），由前端降级为「暂无步伐」；绝不回写。
         let pace_window_start = day_start - 6 * 86_400_000;
         let week_xp: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(earned_xp), 0) FROM learning_xp_events \
@@ -315,10 +546,12 @@ impl LearningService {
         .await
         .map_err(internal)?;
         let pace = week_xp as f64 / 7.0;
+        let pace_xp = pace.round() as i64;
         let eta_days = if remaining_est <= 0 {
             // 学完（有课且无剩余）= 0 天；空账（无课）没有 ETA 可言。
             (total_nodes > 0).then_some(0)
-        } else if pace <= 0.0 {
+        } else if week_xp < XP_PACE_MIN_WEEK_XP {
+            // 低步伐（含零步伐）：天数直出只会是几十上百天的噪声 → null。
             None
         } else {
             Some((remaining_est as f64 / pace).ceil() as i64)
@@ -333,6 +566,7 @@ impl LearningService {
             total_nodes,
             remaining_est,
             eta_days,
+            pace_xp,
         })
     }
 
@@ -389,7 +623,8 @@ impl LearningService {
     /// quiz 触发计数（q1 纯读投影，零新存储）：N = 距该课程**上次
     /// quiz 结算**之后的 `node-completed` 数（learnhub
     /// `settlements_since_last_quiz` 同语义——追加序为权威，账本 rowid 序
-    /// 即追加序；复习/quiz 账不推进触发进度，quiz 结算即清零重新积累）。
+    /// 即追加序；复习/quiz 账不推进触发进度，quiz 结算或空计划顺延
+    /// （sf11 R-b：`quiz-skipped` 同款复位）即清零重新积累）。
     /// 票面 COUNT 差公式（node − quiz）只在「每次积累满 K 必 quiz」的纪律
     /// 性使用下与本语义一致；quiz 后不满 K 的场景差公式会误报 due，故取
     /// 参考实码语义。
@@ -423,21 +658,15 @@ impl LearningService {
     }
 
     /// 每课程 N/K 读数（`GET /courses/{id}/quiz/progress`；读数面非门禁）。
-    /// 课程不在（未建或已删墓碑）= NotFound。
+    /// 课程不在（未建或已删墓碑）= NotFound；归档课保留读数但 `due=false`
+    /// （恢复后按自然时间回来，与聚合 overview 的启用态口径一致）。
     pub async fn quiz_progress(
         &self,
         user_id: &UserId,
         course_id: &LearningCourseId,
     ) -> Result<QuizProgressView, AppError> {
-        let exists: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM learning_courses \
-             WHERE course_id = ? AND deleted_at IS NULL",
-        )
-        .bind(course_id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(internal)?;
-        if exists.is_none() {
+        let liveness = self.course_liveness(course_id).await?;
+        if liveness == super::learning_graph::CourseLiveness::Missing {
             return Err(AppError::NotFound(format!("learning course {course_id}")));
         }
         let settled_count = self
@@ -447,7 +676,7 @@ impl LearningService {
         Ok(QuizProgressView {
             settled_count,
             trigger_count,
-            due,
+            due: due && liveness == super::learning_graph::CourseLiveness::Live,
         })
     }
 
@@ -500,10 +729,28 @@ impl LearningService {
 /// [`LearningService::quiz_overview`] 原本各写一份逐字相同的 NOT EXISTS
 /// 段，抽共享 const 保证改一处即两处；插值前后 SQL 逐字节等价（parity
 /// 测试不动）。
+///
+/// sf11 R-b：复位事件扩为 `kind IN ('quiz-completed','quiz-skipped')`——
+/// 空计划顺延（quiz.rs 空计划分支落的 `quiz-skipped`）也要清零重新积累，
+/// 否则纯阅读课 start 恒 409、触发计数永不复位、徽章永挂。其余账本读面
+/// 逐面核实无需改：`xp_reading` / 日历 / 打卡 / 课程卡是 SUM 或
+/// node-completed 计数——顺延事件 Trimmed 恰 0，SUM 加 0、日历 0 值不
+/// 显色、不进节点面；校准读回合表不读账本；跳过置位认 node-completed 且
+/// node_id 精确匹配，顺延事件 node_id 空不误伤。**迁移 `070` 的「kind
+/// 三线」注释因此过时**（迁移文件校验和不可改）——第四线 `quiz-skipped`
+/// （Trimmed 恰 0、anchor `quiz-skip:{course}:{node}`、node_id 空）以本
+/// 注释为记录。
 const QUIZ_SETTLED_SINCE_LAST_QUIZ: &str = "AND e.node_id IS NOT NULL \
    AND NOT EXISTS (SELECT 1 FROM learning_xp_events q \
      WHERE q.user_id = e.user_id AND q.course_id = e.course_id \
-       AND q.kind = 'quiz-completed' AND q.rowid > e.rowid)";
+       AND q.kind IN ('quiz-completed', 'quiz-skipped') AND q.rowid > e.rowid)";
+
+/// ETA 步伐地板（c1/R-d，起步值待校准）：近 7 个学习日 XP 总和低于此值 =
+/// 无有效学习节奏（日均 < 5 XP，约为缺省日目标 40 的 1/8、不足半条最小
+/// 课时 est 10 的结算）——此时「剩 est ÷ 日均」直出只会是几十上百天的
+/// 噪声（2026-11-17 真机实证：周 XP ≈ 16 → 直出 191 天），eta_days 返回
+/// null 由前端降级为「暂无步伐」。pace_xp 披露不受地板影响（照实透出）。
+const XP_PACE_MIN_WEEK_XP: i64 = 35;
 
 /// N/K 读数公共段（u6 修复消重）：trigger_count 恒等于触发阈值常量、
 /// due = settled ≥ 阈值——quiz_progress 与 quiz_overview 两处同源赋值。

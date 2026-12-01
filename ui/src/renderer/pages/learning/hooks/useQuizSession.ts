@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { learningApi } from '../api';
 import type { QuizGradeFeedback, QuizRoundReport, QuizRoundView } from '../types';
-import { errorMessage, quizNotDueTrigger, type Translate } from '../utils';
+import { conflictReasonKind, errorMessage, quizNotDueTrigger, type Translate } from '../utils';
 
 /** quiz 会话状态机（u3，票面 R1）：打开即 start → 回合态机
  * `{ phase, busy, round, index, answers, feedback, error }`。状态迁移全部
@@ -21,7 +21,9 @@ import { errorMessage, quizNotDueTrigger, type Translate } from '../utils';
  * - R6（生命周期）：`close()` 即弃回合（后端无取消端点，abandoned 语义由
  *   下次 start supersede 收口）；会话内不调 progress（N/K 读数由集成侧在
  *   会话结束回调后刷新；u5 R2 起冲突路径经 onConflict 通道刷新，本 hook
- *   依旧零 progress 直调）。
+ *   依旧零 progress 直调）。组卷在途同样可关（sf1 R-a）：close 自增轮次
+ *   纪元，在途那次 start 的迟到回包（成功 / 409）静默失效——不写态、不
+ *   toast、不回调。
  * - u5 R2/R3（开测边界）：start 409（due 门竞态）→ 未到期文案 toast +
  *   onConflict 进度刷新 + onRequestClose 关闭；`status !== 'active'` 的
  *   异常回合不进作答流（error 相如实呈现，出口即关闭）。
@@ -102,6 +104,13 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
   const notify = deps.notify ?? ((message: string) => Message.error(message));
 
   let state: QuizSessionState = initialQuizSessionState;
+  // 轮次纪元（sf1 R-a 迟到守卫）：close() 自增。start 在 await 之后比对——
+  // 不一致 = 这次开测已被关闭弃权，迟到的 quizStart 回包（成功 / 409 / 其它
+  // 失败）一律静默丢弃：不写态、不 notify、不 bump、不回调。守卫按纪元而
+  // 不是永久的 disposed 旗：hook 是「挂载即 start、卸载即 close」，StrictMode
+  // 双挂载是 start → close → start，永久旗会把第二次 start 拦死；纪元只
+  // 否决「关闭之前发起的那一轮」。
+  let epoch = 0;
   const emit = (next: QuizSessionState) => {
     state = next;
     onChange(next);
@@ -115,17 +124,30 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
      *
      * u5 边界门（失败三分法，互斥不叠加）：
      * - R2：409 Conflict（due 门竞态）不走重试相——quizNotDueHint 文案
-     *   （K 提取自 Conflict 报文，漂移回落 conflictBusy）+ onConflict 触发
-     *   进度刷新 + onRequestClose 关闭会话（onClose 语义）；
+     *   （K 提取自 Conflict 报文）+ onConflict 触发进度刷新 + onRequestClose
+     *   关闭会话（onClose 语义）；提不到 K 的 409 交 errorMessage 按原因码
+     *   映射（sf5：归档 / 无题 / 未配置各有专门句，无原因码回落 conflictBusy）；
+     *   sf11 在 409 之内再分一叉：quiz.no_questions（空计划顺延，后端已落
+     *   顺延事件复位计数）词典句 toast + 进度刷新照走，但落 error 相留窗
+     *   可关可重试，不自动关窗；
      * - R3：`status !== 'active'` 的异常回合（completed/abandoned）不进作答
      *   流——error 相如实呈现 quizRoundNotActive 专用文案，出口即关闭按钮
      *   （onClose 回课程页），不自动关窗（呈现先可见）；
-     * - 其余（网络/5xx 等）维持 error 相 + 重试不动。 */
+     * - 其余（网络/5xx 等）维持 error 相 + 重试不动。
+     *
+     * 迟到守卫（sf1 R-a）：组卷在途可关（关闭即弃权），await 之后的 success
+     * 与 catch 全程先比对轮次纪元——被弃权的那一轮静默返回 false。catch 的
+     * 分支次序是契约：① 纪元守卫 → ② 409 分支 → ③ 其它错误落 error 相；
+     * 后续按原因码细分 409 的改动（sf5 / sf11）落在 ② 之内，不得排到 ① 之前。 */
     async start(): Promise<boolean> {
       if (state.busy || (state.phase !== 'loading' && state.phase !== 'error')) return false;
+      const opening = epoch;
+      const superseded = () => opening !== epoch;
       emit({ ...initialQuizSessionState, busy: true });
       try {
         const round = await api.quizStart(courseId);
+        // ① 纪元守卫：已被 close 弃权的开测，迟到回包不写态
+        if (superseded()) return false;
         // R3 状态门：completed/abandoned 回合是契约外异常（supersede 语义本
         // 该发生在 start 内部）——如实呈现并引导回课程页，不进作答流
         if (round.status !== 'active') {
@@ -144,20 +166,38 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
         emit({ ...initialQuizSessionState, phase: 'answering', round });
         return true;
       } catch (startError) {
-        // R2：due 门竞态（409）——toast 未到期文案 + 进度刷新 + 关闭会话；
-        // 网络错误不走此路（维持 error 相 + 重试）
+        // ① 纪元守卫：已被 close 弃权的开测——不 notify、不 bump、不回调
+        if (superseded()) return false;
+        // ② R2：due 门竞态（409）——toast 未到期文案 + 进度刷新 + 关闭会话；
+        // 网络错误不走此路（维持 error 相 + 重试）。sf5：409 之内按原因码
+        // 分流——未到期（提得到 K）沿用 quizNotDueHint；其余交 errorMessage
+        // 单源按 `details.kind` 映射（归档课 / 无题 / 未配置…各有专门句，
+        // 无原因码仍落 conflictBusy）。刷新与关闭通道对各 409 照走。
+        // sf11：空计划顺延（quiz.no_questions）单独分支——后端已落
+        // `quiz-skipped` 顺延事件复位计数，toast 词典句 + onConflict 进度
+        // 刷新照走（bump 后入口卡重拉 N=0、徽章消隐），但**不自动关窗**：
+        // 落 error 相留窗（容器有重试 + 关闭按钮），如实呈现「本课暂无可
+        // 检测的题目」，由用户自己关或重试。
         if (isBackendHttpError(startError) && startError.status === 409) {
+          if (conflictReasonKind(startError) === 'quiz.no_questions') {
+            const message = errorMessage(t, startError);
+            notify(message);
+            emit({ ...initialQuizSessionState, phase: 'error', error: message });
+            deps.onConflict?.();
+            return false;
+          }
           const trigger = quizNotDueTrigger(startError);
           notify(
             trigger !== null
               ? t('learning.quizNotDueHint', { trigger })
-              : t('learning.conflictBusy')
+              : errorMessage(t, startError)
           );
           emit(initialQuizSessionState);
           deps.onConflict?.();
           deps.onRequestClose?.();
           return false;
         }
+        // ③ 其余失败（网络/5xx 等）→ error 相 + 重试
         emit({
           ...initialQuizSessionState,
           phase: 'error',
@@ -240,8 +280,10 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
     },
 
     /** 关闭会话（R6）：丢弃回合与全部反馈/收集态。后端无取消端点，abandoned
-     * 语义由下次 start supersede 收口。 */
+     * 语义由下次 start supersede 收口。组卷在途同样可关（sf1 R-a）：close 自增
+     * 轮次纪元，在途那次 start 的迟到回包随纪元失效（见 start 的守卫）。 */
     close(): void {
+      epoch += 1;
       emit(initialQuizSessionState);
     },
   };

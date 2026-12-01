@@ -15,6 +15,8 @@ export const typeLabelKeys = {
     manual: 'learning.learningGraphSystemActionTriggerManual',
     settlement: 'learning.learningGraphSystemActionTriggerSettlement',
     auto_refill: 'learning.learningGraphSystemActionTriggerAutoRefill',
+    growth_followup: 'learning.learningGraphSystemActionTriggerGrowthFollowup',
+    repair_followup: 'learning.learningGraphSystemActionTriggerRepairFollowup',
     unknown: 'learning.learningGraphSystemActionTriggerUnknown',
   },
   result: {

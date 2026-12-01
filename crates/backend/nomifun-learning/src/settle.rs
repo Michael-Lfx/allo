@@ -62,8 +62,8 @@ pub const QUIZ_PASS_RATIO: f64 = 0.6;
 pub const QUIZ_HALF_RATIO: f64 = 0.3;
 
 /// 题型工作量当量（分钟/题，起步值待校准；learnhub 1/2/3 骨架按认知负荷
-/// 分档）：单选/判断 = 1；多选/填空/数值/匹配/排序 = 2（构造完整答案集合
-/// 的作答与填空同级）；简答/开放/AI 批改 = 3。
+/// 分档）：单选/判断 = 1；多选/填空/数值/匹配/排序/判别 = 2（构造完整答案
+/// 集合的作答与填空同级）；简答/开放/AI 批改 = 3。
 pub const fn question_equivalent(kind: ActivityKind) -> i64 {
     match kind {
         ActivityKind::SingleChoice | ActivityKind::TrueFalse => 1,
@@ -71,7 +71,8 @@ pub const fn question_equivalent(kind: ActivityKind) -> i64 {
         | ActivityKind::FillInBlank
         | ActivityKind::Numeric
         | ActivityKind::Matching
-        | ActivityKind::Ordering => 2,
+        | ActivityKind::Ordering
+        | ActivityKind::Classify => 2,
         ActivityKind::Reflection | ActivityKind::OpenQuestion => 3,
     }
 }
@@ -336,6 +337,34 @@ mod tests {
                 "well-formed {kind}/{settlement:?} must pass"
             );
         }
+    }
+
+    /// sf11 R-a：顺延事件的形态过写侧条款——kind `quiz-skipped` + Trimmed
+    /// 恰 0 是合法结算（「没考成」如实落账、0 值不过桥的账面前置）；非 0
+    /// 伪装 Trimmed 仍被拒（条款与 kind 正交）。quiz 恒非负条款只挂
+    /// `quiz-completed`，不得外溢到顺延事件。
+    #[test]
+    fn quiz_skipped_trimmed_zero_settlement_is_well_formed() {
+        let skipped = Settlement {
+            earned_xp: 0,
+            xp_bonus: 0,
+            basis: SettlementBasis::Trimmed,
+            ratio: None,
+        };
+        assert!(
+            validate_settlement("quiz-skipped", &skipped).is_ok(),
+            "quiz-skipped + Trimmed 恰 0 必须放行"
+        );
+        let polluted = Settlement {
+            earned_xp: 5,
+            xp_bonus: 0,
+            basis: SettlementBasis::Trimmed,
+            ratio: None,
+        };
+        assert!(
+            validate_settlement("quiz-skipped", &polluted).is_err(),
+            "Trimmed 非 0 仍违约（顺延事件不得带 XP）"
+        );
     }
 
     #[test]

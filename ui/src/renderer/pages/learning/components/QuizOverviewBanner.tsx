@@ -23,9 +23,10 @@ const ROW_CLASS =
 
 /** 检测感知横幅（u7，grill 裁决 Q3 第一步）：学习首页的跨课程检测聚合——
  * 每行课程名 + N/K 读数 + due 标记。点行 = 直开该课程检测会话（u10 R2：
- * index.tsx 置 quizSessionCourseId + 跳课程页，QuizSession 经既有
- * renderQuizSession 在工作区上立即挂载；409 竞态由 QuizSession 既有
- * onConflict 通道兜，本组件零新逻辑）。
+ * index.tsx 记下「到站意图」+ 跳课程页，路由到站后意图落成 quizSessionCourseId，
+ * QuizSession 经既有 renderQuizSession 在工作区上挂载；详情加载失败或提前
+ * 离开时意图由 index.tsx 对账清位（sf1 R-c），不会在别的课程页上对旧课程
+ * 自动开测；409 竞态由 QuizSession 既有 onConflict 通道兜，本组件零新逻辑）。
  *
  * 渲染策略与 ReviewBanner **刻意不同**：复习每天天然有货（队列空也保留
  * 常驻入口），检测是稀事件——有 due 课程才渲染，无 due 整块缺席（不渲染
@@ -39,8 +40,12 @@ const ROW_CLASS =
  * N/K 读数复用 quizProgressReading 词典键（与课程页入口同文案）。 */
 export function QuizOverviewBanner({
   onOpenCourse,
+  dataVersion = 0,
 }: {
   onOpenCourse: (courseId: string) => void;
+  /** 写点显式刷新令牌（sf6 R-a）：课程增删 / 改名等写点 bump 后重拉——
+   *  删课后不再列已删课程（挂载拉一次 + 令牌 bump 重拉，无轮询面不变）。 */
+  dataVersion?: number;
 }) {
   const { t } = useTranslation();
   const [courses, setCourses] = useState<QuizOverviewCourse[]>([]);
@@ -53,14 +58,16 @@ export function QuizOverviewBanner({
       const rows = await learningApi.quizOverview();
       if (seq === pullSeqRef.current) setCourses(rows);
     } catch {
-      // 拉取失败：横幅整块缺席（头部注释——感知面不渲染失败噪音）。
+      // 拉取失败：横幅整块缺席（头部注释——感知面不渲染失败噪音）；
+      // 重取失败保留旧值不清场（读数非门禁，缺席不损功能）。
     }
   }, []);
 
-  // 进页挂载拉一次；无定时器即无轮询面（读数非门禁，QuizEntryCard 同律）
+  // 进页挂载拉一次 + 写点令牌 bump 重拉；无定时器即无轮询面（读数非门禁，
+  // QuizEntryCard 同律）
   useEffect(() => {
     void pullOverview();
-  }, [pullOverview]);
+  }, [pullOverview, dataVersion]);
 
   const dueCourses = courses.filter((course) => course.due);
   // 有 due 课程才渲染：无 due（含拉取中/失败=空列表）整块不出现

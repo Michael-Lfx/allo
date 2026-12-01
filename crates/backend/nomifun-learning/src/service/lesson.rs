@@ -1,4 +1,5 @@
 use super::*;
+use crate::conflict;
 
 /// 结构快照里的程度声明回执（内容生成的项目级 grounding；learning_scope 列
 /// 随结构改造退役——快照标量是新的单源）。无快照或标量为空返回空串。
@@ -286,7 +287,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed course generation is not configured".into())
+                conflict::conflict(
+                    "knowledge-backed course generation is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         let code = crate::generation::repair_figure(completer.as_ref(), None, language, &request.code, &error)
             .await
@@ -565,8 +569,9 @@ impl LearningService {
             return Err(AppError::NotFound(format!("course {course_id}")));
         }
         if row.try_get::<i64, _>("enabled").map_err(internal)? == 0 {
-            return Err(AppError::Conflict(
-                "课程已归档，恢复后可继续学习".into(),
+            return Err(conflict::conflict(
+                "课程已归档，恢复后可继续学习",
+                conflict::COURSE_ARCHIVED,
             ));
         }
 
@@ -629,12 +634,13 @@ impl LearningService {
         request: &GenerateLessonRequest,
     ) -> Result<LessonGenerationAccepted, AppError> {
         let target = self.load_lesson_generation_target(lesson_id).await?;
-        let task_key = self.generation_tasks.pre_register(
+        let registration = self.generation_tasks.pre_register(
             crate::service::KIND_LESSON,
             target.course_id.as_str(),
             Some(lesson_id.as_str()),
             &format!("课时内容 · {}", target.lesson_title),
         )?;
+        let task_key = registration.key().to_owned();
         // 登记时点的状态快照（queued | running）进 202 体；此后以轮询为准。
         let state = self
             .generation_tasks
@@ -648,9 +654,12 @@ impl LearningService {
         let owner = user_id.clone();
         let lid = lesson_id.clone();
         let req = request.clone();
-        let admission_key = task_key.clone();
         tokio::spawn(async move {
-            match service.generation_tasks.begin_registered(admission_key).await {
+            match service
+                .generation_tasks
+                .begin_registered(registration)
+                .await
+            {
                 Ok(task) => {
                     let _ = service
                         .run_lesson_generation_with_task(&owner, &lid, &req, task, target)
@@ -1065,8 +1074,9 @@ impl LearningService {
                     })?
                     .clone()
                     .ok_or_else(|| {
-                        AppError::Conflict(
-                            "knowledge-backed course generation is not configured".into(),
+                        conflict::conflict(
+                            "knowledge-backed course generation is not configured",
+                            conflict::CAPABILITY_NOT_CONFIGURED,
                         )
                     })?;
                 // 相位耗时读数（e1）：兜底管线经计数 completer 上报（调用数
@@ -1240,8 +1250,9 @@ impl LearningService {
             "module": context.module_title,
         }));
         let engine = self.lesson_engine().ok_or_else(|| {
-            AppError::Conflict(
-                "learning-graph lesson content generation requires the agent engine".into(),
+            conflict::conflict(
+                "learning-graph lesson content generation requires the agent engine",
+                conflict::CAPABILITY_NOT_CONFIGURED,
             )
         })?;
         let model_override = request.provider_id.as_ref().zip(request.model.as_deref());
@@ -1831,7 +1842,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed course generation is not configured".into())
+                conflict::conflict(
+                    "knowledge-backed course generation is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
 
         let grounding_refs = grounding
@@ -1880,7 +1894,7 @@ impl LearningService {
                 "sections": [section_key],
             }));
         }
-        self.persist_rewritten_section(lesson_id, section_key, &body, degraded)
+        self.persist_rewritten_section(&course_id, lesson_id, section_key, &body, degraded)
             .await?;
 
         let enrollment = self.enrollment_id_for(user_id, &course_id).await?;
@@ -1939,8 +1953,14 @@ impl LearningService {
         }
 
         // 手动编辑视为接管：降级兜底标记随人工正文清除。
-        self.persist_rewritten_section(lesson_id, section_key, &request.body_md, false)
-            .await?;
+        self.persist_rewritten_section(
+            &course_id,
+            lesson_id,
+            section_key,
+            &request.body_md,
+            false,
+        )
+        .await?;
 
         let enrollment = self.enrollment_id_for(user_id, &course_id).await?;
         self.lesson_view(lesson_id, enrollment.as_ref()).await
@@ -2005,8 +2025,15 @@ impl LearningService {
     /// （双读回退的文本同步）。`degraded` 标记当前正文是否为降级纯文字
     /// 兜底（ADR-0008）——AI 重写降级时置位，兑现承诺的重写与手动编辑
     /// 清除。单事务——节更新与 summary 拼装同生共死。
+    ///
+    /// sq2（R-b 改写面裁决落地）：提交后对被改节重跑一次词面扫描（零
+    /// LLM、复用提取层同一词表 + 跨节点承诺词表）——生成期正文闸此前
+    /// 不覆盖改写/手动编辑落库面。命中 → warning + tracing 留痕，**不
+    /// 阻断**用户操作（手动编辑是用户主权面；AI 重写走既有 degraded
+    /// 通道提示）。scope 缺席/空白（传统课与旧图档）= 零扫描。
     async fn persist_rewritten_section(
         &self,
+        course_id: &LearningCourseId,
         lesson_id: &LearningLessonId,
         section_key: &str,
         body: &str,
@@ -2055,7 +2082,47 @@ impl LearningService {
             .await
             .map_err(internal)?;
         transaction.commit().await.map_err(internal)?;
+        self.rescan_section_boundary(course_id, lesson_id, section_key, &body)
+            .await;
         Ok(())
+    }
+
+    /// sq2（R-b 改写面）：落库后对被改节重跑一次词面扫描（零 LLM——纯
+    /// 词面机械核对，复用 [`scope_findings`] 提取层同一词表 + 跨节点承诺
+    /// 词表）。命中 → warning + tracing 留痕，不阻断用户操作（手动编辑是
+    /// 用户主权面，AI 重写可走既有 degraded 通道提示——票面裁决原文）。
+    /// known_names 取课程名单喂提取层定词干/整词粒度；查询失败如实跳过
+    /// （留痕面不是硬门）。scope 缺席/空白（DB 默认空串）= 零扫描。
+    async fn rescan_section_boundary(
+        &self,
+        course_id: &LearningCourseId,
+        lesson_id: &LearningLessonId,
+        section_key: &str,
+        body: &str,
+    ) {
+        let scope: Option<String> = sqlx::query_scalar(
+            "SELECT scope FROM learning_lessons WHERE lesson_id = ?",
+        )
+        .bind(lesson_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let Some(scope) = scope.and_then(|scope| non_empty_column(scope)) else {
+            return;
+        };
+        let known_names = self.course_known_names(course_id).await.unwrap_or(None);
+        let known = known_names.as_deref().unwrap_or(&[]);
+        let hits = crate::learning_graph::scope_findings::rescan_body_messages(&scope, known, body);
+        if !hits.is_empty() {
+            tracing::warn!(
+                target: "nomifun_learning",
+                lesson_id = lesson_id.as_str(),
+                section_key,
+                hits = %hits.join("；"),
+                "section_boundary_rescan: 被改节命中教学范围排除词/跨节点承诺词表（留痕不阻断）"
+            );
+        }
     }
 
     /// 批量取一组课时的已生成节摘要（`status='ready'` 节的标题+要点，按
@@ -2182,9 +2249,15 @@ impl LearningService {
                 .map_err(internal)?;
             }
         }
-        sqlx::query(
+        // pg3 迟到写守卫：课时所属课程已删/归档 = 更新零行、整事务回滚
+        // （可见失败，不把内容写回墓碑课）。
+        let updated = sqlx::query(
             "UPDATE learning_lessons SET summary = ?, estimated_minutes = ?, content_generated = 1, \
-             capacity_note = ? WHERE lesson_id = ?",
+             capacity_note = ? \
+             WHERE lesson_id = ? AND module_id IN (\
+                 SELECT m.module_id FROM learning_modules m \
+                 JOIN learning_courses c ON c.course_id = m.course_id \
+                 WHERE c.deleted_at IS NULL AND c.enabled = 1)",
         )
         .bind(output.summary.trim())
         .bind(output.estimated_minutes)
@@ -2193,6 +2266,12 @@ impl LearningService {
         .execute(&mut *transaction)
         .await
         .map_err(internal)?;
+        if updated.rows_affected() == 0 {
+            return Err(conflict::conflict(
+                "课程已删除/归档，课时不再落库",
+                conflict::COURSE_ARCHIVED,
+            ));
+        }
 
         // Replace any prior partial activities (idempotent re-generation).
         sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
@@ -2214,7 +2293,7 @@ impl LearningService {
                 explanation: activity.explanation.clone(),
                 distractors: activity.distractors.clone(),
                 tol: activity.tol,
-                matches: matching_candidates(activity),
+                matches: pairing_candidates(activity),
                 difficulty: injected_difficulty.or(activity.difficulty),
                 evidence: activity
                     .evidence
@@ -2223,12 +2302,12 @@ impl LearningService {
                     .filter(|evidence| !evidence.is_empty())
                     .map(str::to_owned),
             };
-            // 「general」是提示词对跨节综合题的约定写法，落库归一为 NULL。
-            let section_key = activity
-                .section_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|key| !key.is_empty() && !key.eq_ignore_ascii_case("general"));
+            // sq4 绑定退役（R-b）：生成落库的新题 section_key 统一写 NULL——
+            // 绑定消费面已退役（后端零消费；前端收尾轮全收编、旧清单综合步
+            // 回退判 section_key===null，NULL 全量安全），「归练习轮」语义显
+            // 式化。列保留为存量兼容位（零迁移）；引擎侧绑定条款已撤（两线
+            // 契约一致），旧「general→NULL 归一」随之失去输入面，自报值一律
+            // 不落列。手动加题 INSERT 本就不带该列（同 NULL）。
             sqlx::query(
                 "INSERT INTO learning_activities (activity_id, lesson_id, kind, prompt, config_json, section_key, position) VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
@@ -2237,7 +2316,7 @@ impl LearningService {
             .bind(activity.kind.as_str())
             .bind(activity.prompt.trim())
             .bind(serde_json::to_string(&config).map_err(internal)?)
-            .bind(section_key)
+            .bind(Option::<String>::None)
             .bind(position as i64)
             .execute(&mut *transaction)
             .await
@@ -2326,6 +2405,21 @@ impl LearningService {
         .await
         .map_err(internal)?;
 
+        // pf5 注册表派生（消费点⑥ 同裁决）：deprecated 题型（review_eligible
+        // =false，首例 matching）不即时种卡——该卡永远不被抽队，而 due_today
+        // 徽标直数 review_items 行，种了 = 徽标虚高 + 死卡。活动本身照常创
+        // 建（自拟题型不受废弃约束）。
+        let seeds_review_item = completed.is_some()
+            && request.kind != ActivityKind::Reflection
+            && request.kind.review_eligible();
+        // 时区读取必须在 begin 之前（sf7）：事务内经 `&self.pool` 再取一条
+        // 连接——单连接池会空等 acquire_timeout（默认 30s）后被
+        // `tz_offset_minutes` 吞掉回默认值。
+        let tz_offset_minutes = if seeds_review_item {
+            Some(self.tz_offset_minutes().await)
+        } else {
+            None
+        };
         let activity_id = LearningActivityId::new();
         let mut transaction = self.pool.begin().await.map_err(internal)?;
         sqlx::query(
@@ -2342,20 +2436,97 @@ impl LearningService {
         .execute(&mut *transaction)
         .await
         .map_err(internal)?;
-        if completed.is_some() && request.kind != ActivityKind::Reflection {
-            let now = now_ms();
-            let tz_offset_minutes = self.tz_offset_minutes().await;
-            ensure_review_item(
+        if let Some(tz_offset_minutes) = tz_offset_minutes {
+            let _ = ensure_review_item(
                 &mut transaction,
                 &enrollment,
                 activity_id.as_str(),
-                now,
+                now_ms(),
                 tz_offset_minutes,
             )
             .await?;
         }
         transaction.commit().await.map_err(internal)?;
 
+        self.lesson_view(lesson_id, Some(&enrollment)).await
+    }
+
+    /// sq5 救济面：删除课时内一道题（存量坏题的下架路径）。权属校验照既有
+    /// lesson 路由惯例（create_lesson_activity / set_question_tags 同款
+    /// join：activity 须属本课时、课时须属本用户已报名课程；不存在/不属于/
+    /// 未报名 404 三态合一，不泄露存在性）。级联裁决（票面 Terms R-a）：
+    /// - `learning_review_items` 删（卡随题走——题没了卡还出队会炸 join，
+    ///   且 due_today 徽标直数 review_items 行，死卡 = 徽标虚高；硬删复用
+    ///   单卡删除语义（delete_review_item），不用 archive 墓碑——墓碑是课
+    ///   程级删除的账本保全形态，单题救济无此需要；已删课程的卡由课程级
+    ///   清理覆盖，本路由对已 purge 的题本就 404，不双删）；
+    /// - `learning_question_tags` 删（随题；course 命名空间，purge_course_
+    ///   content 先子后父同款；自拟题走 custom 命名空间不受影响）；
+    /// - `learning_attempts` 保留（作答事实 = 学习账本，课程删除「账本独立
+    ///   于内容」ADR-0017 族先例；attempt 挂空题 id 的读数面处置已对码：
+    ///   digest/xp/quiz 读数全部 activities 驱动或 inner-join，悬挂 id 天然
+    ///   剔除，前瞻面零改动，账本行原样留档）。
+    /// 级联不越界：兄弟题及其卡/标签原样；错位（activity 不在本 lesson）
+    /// 与重复删除同 404（delete_review_item / delete_course 幂等收口惯例）。
+    /// 返回删除后的最新课时视图——前端一次调用即收敛练习轮/收编面。
+    pub async fn delete_lesson_activity(
+        &self,
+        user_id: &UserId,
+        lesson_id: &LearningLessonId,
+        activity_id: &LearningActivityId,
+    ) -> Result<LessonView, AppError> {
+        let mut transaction = self.pool.begin().await.map_err(internal)?;
+        // 权属校验：课时须属于本用户已报名课程。
+        let enrollment_id: String = sqlx::query_scalar(
+            "SELECT e.enrollment_id FROM learning_enrollments e \
+             JOIN learning_modules m ON m.course_id = e.course_id \
+             JOIN learning_lessons l ON l.module_id = m.module_id \
+             WHERE e.user_id = ? AND l.lesson_id = ?",
+        )
+        .bind(user_id.as_str())
+        .bind(lesson_id.as_str())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| AppError::NotFound(format!("learning lesson {lesson_id}")))?;
+        // 错位前置（activity 须属本课时）：不依赖回滚语义，先定位后动手。
+        sqlx::query_scalar::<_, String>(
+            "SELECT activity_id FROM learning_activities \
+             WHERE activity_id = ? AND lesson_id = ?",
+        )
+        .bind(activity_id.as_str())
+        .bind(lesson_id.as_str())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| AppError::NotFound(format!("learning activity {activity_id}")))?;
+        // 先子后父（purge_course_content 同款次序）：卡随题走（限本用户报
+        // 名，多课程报名互不越界）。
+        sqlx::query(
+            "DELETE FROM learning_review_items WHERE activity_id = ? AND enrollment_id = ?",
+        )
+        .bind(activity_id.as_str())
+        .bind(&enrollment_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(internal)?;
+        // 标签随题删（course 命名空间）。
+        sqlx::query(
+            "DELETE FROM learning_question_tags WHERE question_id = ? AND source = 'course'",
+        )
+        .bind(activity_id.as_str())
+        .execute(&mut *transaction)
+        .await
+        .map_err(internal)?;
+        // 题本体删。
+        sqlx::query("DELETE FROM learning_activities WHERE activity_id = ? AND lesson_id = ?")
+            .bind(activity_id.as_str())
+            .bind(lesson_id.as_str())
+            .execute(&mut *transaction)
+            .await
+            .map_err(internal)?;
+        transaction.commit().await.map_err(internal)?;
+        let enrollment: LearningEnrollmentId = parse_id(enrollment_id)?;
         self.lesson_view(lesson_id, Some(&enrollment)).await
     }
 
@@ -2370,6 +2541,22 @@ impl LearningService {
         lesson_id: &LearningLessonId,
         request: GenerateLessonActivityRequest,
     ) -> Result<GeneratedLessonActivity, AppError> {
+        // deprecated 题型退出生成契约（pf5 注册表，pf2/F1 bank 面收口）：
+        // LLM 单题装配面不再为 deprecated 题型出题——变式面早已按题型跳过
+        //（quiz 变式臂「matching kind has no variant generator」），本闸封
+        // 手动加题预览的残余入口。闸在所有 DB/补全工作之前。自拟题面
+        //（create_lesson_activity）不受废弃约束，照旧放行。
+        if !request.kind.llm_generatable() {
+            let hint = request
+                .kind
+                .replaced_by()
+                .map(|replacement| format!("; use {} instead", replacement.as_str()))
+                .unwrap_or_default();
+            return Err(AppError::UnprocessableEntity(format!(
+                "activity kind {} is deprecated and no longer generated{hint}",
+                request.kind.as_str()
+            )));
+        }
         // The lesson must belong to a course the learner is enrolled in;
         // generation is a read-only preview, so no enrollment is created.
         let enrolled: Option<String> = sqlx::query_scalar(
@@ -2459,7 +2646,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning course completer lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed course generation is not configured".into())
+                conflict::conflict(
+                    "knowledge-backed course generation is not configured",
+                    conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })?;
         let model_override = request.provider_id.as_ref().zip(request.model.as_deref());
         let activity = generate_lesson_activity(
@@ -2770,22 +2960,26 @@ fn render_forbidden_descendants(descendants: &[(String, String, String)]) -> Str
     text
 }
 
-/// Matching questions expose their right-column candidates to the UI (a
-/// scrambled copy is rendered per client); every other kind stores none.
-pub(super) fn matching_candidates(activity: &crate::models::ActivityPack) -> Vec<String> {
-    if activity.kind != ActivityKind::Matching {
-        return Vec::new();
+/// 配对类题型的候选值集（落 `matches` 列发 UI；命名如实——本函数兼返
+/// matching 与 classify 两型的候选，不只服务 matching）：matching = 右列
+/// 候选（answer 自身值集，保序——客户端渲染时本地打乱防对齐泄漏）；
+/// classify（pf2）= 类别标签集合（categories，存储序不打乱——类别集不是
+/// 对齐泄漏）。其余题型不存候选。
+pub(super) fn pairing_candidates(activity: &crate::models::ActivityPack) -> Vec<String> {
+    match activity.kind {
+        ActivityKind::Matching => activity
+            .answer
+            .as_array()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ActivityKind::Classify => activity.categories.clone(),
+        _ => Vec::new(),
     }
-    activity
-        .answer
-        .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Shared payload validation for course activities and custom questions so
@@ -2823,6 +3017,9 @@ pub(super) fn validate_question_payload(
         answer: answer.clone(),
         explanation: explanation.to_owned(),
         distractors,
+        // 手工编辑面没有 categories 字段（判别题不在自拟/编辑白名单——
+        // pf2 白名单面不动）：恒空，classify 在形状闸即被拒。
+        categories: Vec::new(),
         tol: None,
         section_key: None,
         difficulty: None,
@@ -2833,7 +3030,7 @@ pub(super) fn validate_question_payload(
     // fill_in_blank keeps its distractor rule through validate_shape; the
     // numeric tol is learner-authored so it rides in the config as given.
     // 手工编辑面没有 evidence 字段：保留原值（t2 证据回引不随编辑抹除）。
-    let matches = matching_candidates(&pack);
+    let matches = pairing_candidates(&pack);
     let config = StoredActivityConfig {
         options: pack.options,
         answer: pack.answer,

@@ -1,5 +1,9 @@
 import { useTranslation } from 'react-i18next';
-import { isBackendHttpError, isBackendRequestError } from '@/common/adapter/httpBridge';
+import {
+  isBackendHttpError,
+  isBackendRequestError,
+  type BackendHttpError,
+} from '@/common/adapter/httpBridge';
 import {
   ARCHIVE_STABLE_DAYS,
   ARCHIVE_STABLE_REVIEW_COUNT,
@@ -131,12 +135,16 @@ export function loadVisibleQuestionColumns(): string[] {
  * 映射网络句，其余一律通用失败句。后端错误原文（含契约门报文）一律不上
  * UI，只在 console.debug 留诊断。语义与 d7 的 409 拦截路径（inflightTaskToast
  * 同水位）对齐——d7 拦截先行命中时根本不会走到这里，零改动保留。
+ *
+ * sf5 R-b 修订其中一条：409 先取 `details.kind`（后端稳定原因码）查词典，
+ * 未命中才落 status 兜底 `conflictBusy`——归档课 / 未配置 / 已取消不再被
+ * 说成「任务进行中」。原文仍只进 console；o1 不翻案。
  */
 export function errorMessage(t: Translate, error: unknown): string {
   // 诊断原文只进 console；UI 面永远是词典整句。
   console.debug('[learning:errorMessage] mapped to friendly copy, raw:', error);
   if (isBackendHttpError(error)) {
-    if (error.status === 409) return t('learning.conflictBusy');
+    if (error.status === 409) return conflictMessage(t, error);
     if (error.status === 404) return t('learning.contentMissing');
     if (error.status >= 500) return t('learning.serviceUnavailable');
     return t('learning.actionFailed');
@@ -146,6 +154,49 @@ export function errorMessage(t: Translate, error: unknown): string {
     return t('learning.networkUnstable');
   }
   return t('learning.actionFailed');
+}
+
+/** 409 原因码 → 词典键（sf5）。键串是后端 `details.kind` 的线缆契约，单源在
+ * `crates/backend/nomifun-learning/src/conflict.rs`——两边增删必须同步。
+ * `quiz.not_due` 不在本表：它要插值 K，见 [`conflictMessage`]。 */
+const CONFLICT_REASON_KEYS: Readonly<Record<string, string>> = {
+  'generation.cancelled': 'learning.genCancelled',
+  'quiz.no_questions': 'learning.quizNoQuestions',
+  'quiz.round_superseded': 'learning.quizRoundNotActive',
+  'lesson.already_settled': 'learning.lessonAlreadySettled',
+  'course.archived': 'learning.courseArchived',
+  'course.no_structure': 'learning.courseNoStructure',
+  'capability.not_configured': 'learning.capabilityNotConfigured',
+  'lesson.cancel_not_supported': 'learning.lessonCancelNotSupported',
+};
+
+/** 409 的原因码（`BackendHttpError.details.kind`）。无 `details`、`details`
+ * 不是 object、`kind` 不是字符串，或根本不是 409 / HTTP 错误 → null。 */
+export function conflictReasonKind(error: unknown): string | null {
+  if (!isBackendHttpError(error) || error.status !== 409) return null;
+  const details: unknown = error.details;
+  if (details === null || typeof details !== 'object') return null;
+  const kind = (details as { kind?: unknown }).kind;
+  return typeof kind === 'string' ? kind : null;
+}
+
+/** 409 的人面句：先按原因码查词典；`quiz.not_due` 的 K 优先取
+ * `details.trigger`，提不到再正则抠报文（[`quizNotDueTrigger`]）；原因码未
+ * 命中 / 两处都提不到 K → status 兜底 `conflictBusy`。 */
+function conflictMessage(t: Translate, error: BackendHttpError): string {
+  const kind = conflictReasonKind(error);
+  if (kind === 'quiz.not_due') {
+    const details: unknown = error.details;
+    const numericTrigger =
+      details !== null && typeof details === 'object' ? (details as { trigger?: unknown }).trigger : undefined;
+    const trigger =
+      typeof numericTrigger === 'number' && Number.isFinite(numericTrigger)
+        ? numericTrigger
+        : quizNotDueTrigger(error);
+    if (trigger !== null) return t('learning.quizNotDueHint', { trigger });
+  }
+  const key = kind === null ? undefined : CONFLICT_REASON_KEYS[kind];
+  return key === undefined ? t('learning.conflictBusy') : t(key);
 }
 
 /**
@@ -171,6 +222,40 @@ export function isGenerationConflict(error: unknown, keyFragment?: string): bool
   if (!message.includes('CONFLICT') && !message.includes('(409)')) return false;
   if (!message.includes('already running')) return false;
   return keyFragment ? message.includes(keyFragment) : true;
+}
+
+/** 在途合并（sf4）：把「同一读数的重取」包成一个入口。在途期间再次调用不另
+ * 起请求，只记一次收尾重跑——在途那次的读数可能早于本次触发（与
+ * useGrowthTaskPills 的 rerun 同一语义），落定后紧接着再取一次，读数才追上
+ * 最后一个触发；在途窗口内的多次触发合并成这一收尾一次。重连抖动（断线 →
+ * 重连 → 又断 → 又连）因此至多「在途一次 + 收尾一次」。run 的失败照常上抛
+ * （有收尾重跑时先重跑）；调用方自带失败处理。 */
+export function coalesceInFlight<T>(run: () => Promise<T>): () => Promise<T> {
+  let inFlight: Promise<T> | null = null;
+  let rerun = false;
+  return () => {
+    if (inFlight) {
+      rerun = true;
+      return inFlight;
+    }
+    const started = (async (): Promise<T> => {
+      for (;;) {
+        rerun = false;
+        try {
+          const result = await run();
+          if (!rerun) return result;
+        } catch (error) {
+          if (!rerun) throw error;
+        }
+      }
+    })();
+    inFlight = started;
+    const release = () => {
+      if (inFlight === started) inFlight = null;
+    };
+    void started.then(release, release);
+    return started;
+  };
 }
 
 /** 题目表单校验；返回 i18n 键，校验通过返回 null */

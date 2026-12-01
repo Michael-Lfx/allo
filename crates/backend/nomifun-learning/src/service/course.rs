@@ -170,7 +170,7 @@ impl LearningService {
                         explanation: activity.explanation.clone(),
                         distractors: activity.distractors.clone(),
                         tol: activity.tol,
-                        matches: super::lesson::matching_candidates(activity),
+                        matches: super::lesson::pairing_candidates(activity),
                         difficulty: activity.difficulty,
                         evidence: activity
                             .evidence
@@ -218,7 +218,12 @@ impl LearningService {
         // 各消费面按「现存且启用」口径自筛（三轮 g3），目录本身不藏归档课。
         // due_today 徽标（t1，ADR-0017 可服务性计数面）：归档课卡不可复服务，
         // 计数如实滤归档——子查询接外层现存课 c 补 enabled = 1（deleted_at 外层已滤）。
-        let rows = sqlx::query(
+        // sf12 单源口径：徽章与出队面同一活性链——接可服务卡骨架（题目行
+        // 存在 + 注册表白名单，退役 matching 存量卡不再虚高），课程关联走
+        // 外层 `c` 经 `m.course_id`（骨架刻意不连 courses，防别名遮蔽）。
+        let served_kinds = served_kind_sql_list();
+        let skipped_clause = skipped_not_settled_clause("l");
+        let rows = sqlx::query(&format!(
             "SELECT c.course_id, c.title, c.description, c.domain, c.course_kind, c.source_kb_id, c.source_kb_ids, c.version, c.updated_at, \
                     c.learning_goal, c.samples_meta_json, c.enabled, c.course_source_plan_json, \
                     EXISTS(SELECT 1 FROM learning_enrollments e \
@@ -231,19 +236,25 @@ impl LearningService {
                      JOIN learning_lessons l ON l.lesson_id = p.lesson_id \
                      JOIN learning_modules m ON m.module_id = l.module_id \
                      WHERE e.user_id = ? AND m.course_id = c.course_id AND p.status = 'completed') AS completed_lessons, \
+                    (SELECT COUNT(*) {SKIPPED_LESSON_FILTER} \
+                     JOIN learning_lessons l ON l.lesson_id = p.lesson_id \
+                     JOIN learning_modules m ON m.module_id = l.module_id \
+                     WHERE e.user_id = ? AND m.course_id = c.course_id AND p.status = 'skipped' \
+                       {skipped_clause}) AS skipped_lessons, \
                     (SELECT COUNT(DISTINCT x.node_id) FROM learning_xp_events x \
                      WHERE x.course_id = c.course_id AND x.user_id = ? \
                        AND x.kind = 'node-completed' AND x.node_id IS NOT NULL) AS settled_nodes, \
                     (SELECT COALESCE(SUM(x.earned_xp), 0) FROM learning_xp_events x \
                      WHERE x.course_id = c.course_id AND x.user_id = ?) AS total_xp, \
-                    (SELECT COUNT(*) FROM learning_review_items r \
-                     JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
-                     WHERE e.user_id = ? AND e.course_id = c.course_id AND c.enabled = 1 \
+                    (SELECT COUNT(*) {SERVED_CARD_FROM} \
+                     WHERE e.user_id = ? AND m.course_id = c.course_id AND c.enabled = 1 \
                        AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
-                       AND r.due_at <= ?) AS due_today \
+                       AND r.due_at <= ? AND a.kind IN ({served_kinds})) AS due_today \
              FROM learning_courses c WHERE c.deleted_at IS NULL \
              ORDER BY c.updated_at DESC, c.course_id",
-        )
+        ))
+        .bind(user_id.as_str())
+        .bind(user_id.as_str())
         .bind(user_id.as_str())
         .bind(user_id.as_str())
         .bind(user_id.as_str())
@@ -272,7 +283,12 @@ impl LearningService {
         let user_value = user_id.map(UserId::as_str);
         // due_today 徽标（t1，ADR-0017 可服务性计数面）：归档课卡不可复服务，
         // 计数如实滤归档——子查询接外层现存课 c 补 enabled = 1（deleted_at 外层已滤）。
-        let row = sqlx::query(
+        // sf12 单源口径：徽章与出队面同一活性链——接可服务卡骨架（题目行
+        // 存在 + 注册表白名单，退役 matching 存量卡不再虚高），课程关联走
+        // 外层 `c` 经 `m.course_id`（骨架刻意不连 courses，防别名遮蔽）。
+        let served_kinds = served_kind_sql_list();
+        let skipped_clause = skipped_not_settled_clause("l");
+        let row = sqlx::query(&format!(
             "SELECT c.course_id, c.title, c.description, c.domain, c.course_kind, c.source_kb_id, c.source_kb_ids, c.version, c.updated_at, \
                     c.learning_goal, c.samples_meta_json, c.enabled, c.course_source_plan_json, \
                     EXISTS(SELECT 1 FROM learning_enrollments e \
@@ -285,16 +301,20 @@ impl LearningService {
                      JOIN learning_lessons l ON l.lesson_id = p.lesson_id \
                      JOIN learning_modules m ON m.module_id = l.module_id \
                      WHERE e.user_id = ? AND m.course_id = c.course_id AND p.status = 'completed') AS completed_lessons, \
+                    (SELECT COUNT(*) {SKIPPED_LESSON_FILTER} \
+                     JOIN learning_lessons l ON l.lesson_id = p.lesson_id \
+                     JOIN learning_modules m ON m.module_id = l.module_id \
+                     WHERE e.user_id = ? AND m.course_id = c.course_id AND p.status = 'skipped' \
+                       {skipped_clause}) AS skipped_lessons, \
                     (SELECT COUNT(DISTINCT x.node_id) FROM learning_xp_events x \
                      WHERE x.course_id = c.course_id AND x.user_id = ? \
                        AND x.kind = 'node-completed' AND x.node_id IS NOT NULL) AS settled_nodes, \
                     (SELECT COALESCE(SUM(x.earned_xp), 0) FROM learning_xp_events x \
                      WHERE x.course_id = c.course_id AND x.user_id = ?) AS total_xp, \
-                    (SELECT COUNT(*) FROM learning_review_items r \
-                     JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
-                     WHERE e.user_id = ? AND e.course_id = c.course_id AND c.enabled = 1 \
+                    (SELECT COUNT(*) {SERVED_CARD_FROM} \
+                     WHERE e.user_id = ? AND m.course_id = c.course_id AND c.enabled = 1 \
                        AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
-                       AND r.due_at <= ?) AS due_today, \
+                       AND r.due_at <= ? AND a.kind IN ({served_kinds})) AS due_today, \
                     (SELECT COUNT(*) FROM learning_lessons l \
                      JOIN learning_modules m ON m.module_id = l.module_id \
                      WHERE m.course_id = c.course_id \
@@ -302,7 +322,9 @@ impl LearningService {
                        AND trim(l.capacity_note) <> '') AS overloaded_lessons \
              FROM learning_courses c \
              WHERE c.course_id = ? AND c.deleted_at IS NULL",
-        )
+        ))
+        .bind(user_value)
+        .bind(user_value)
         .bind(user_value)
         .bind(user_value)
         .bind(user_value)
@@ -440,12 +462,12 @@ impl LearningService {
             // completed, so every row already represents a due-able card.
             // ADR-0017 可服务性计数面（t1）：接共享「现存且启用」片段滤归档——
             // 归档课卡不可复服务，计数如实归零（与 due_reviews 队列同口径）。
+            // sf12 单源口径：再接可服务卡骨架（题目行存在 + 注册表白名单）。
             sqlx::query_scalar(&format!(
-                "SELECT COUNT(*) FROM learning_review_items r \
-                 JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+                "SELECT COUNT(*) {SERVED_CARD_FROM} \
                  {COURSE_ARRANGEMENT_JOIN} \
                  WHERE r.enrollment_id = ? AND r.due_at <= ? AND r.archived_at IS NULL \
-                 AND r.edit_pending_at IS NULL",
+                 AND r.edit_pending_at IS NULL AND a.kind IN ({served_kinds})",
             ))
             .bind(enrollment_id.as_str())
             .bind(now_ms())
@@ -743,6 +765,18 @@ impl LearningService {
         course_id: &LearningCourseId,
         _user_id: &UserId,
     ) -> Result<(), AppError> {
+        // pg3：草稿清点在 purge 之前做——purge 删掉课时行后，lesson→draft
+        // 反查会落空。先做一次存在性预检，避免给不存在的课清草稿。
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT course_id FROM learning_courses WHERE course_id = ?")
+                .bind(course_id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(internal)?;
+        if exists.is_none() {
+            return Err(AppError::NotFound(format!("course {course_id}")));
+        }
+        let cleared_drafts = self.clear_lesson_drafts_for_course(course_id).await?;
         let mut transaction = self.pool.begin().await.map_err(internal)?;
         let exists: Option<String> =
             sqlx::query_scalar("SELECT course_id FROM learning_courses WHERE course_id = ?")
@@ -753,6 +787,10 @@ impl LearningService {
         if exists.is_none() {
             return Err(AppError::NotFound(format!("course {course_id}")));
         }
+        // pg3 删课收尾：取消可取消的在途任务（在跑 lesson 任务保留，发布
+        // 路径有墓碑守卫）+ 清内存唤醒。放在事务内做（纯内存，不占 DB）。
+        let cancelled_tasks = self.cancel_course_generation_tasks(course_id);
+        self.clear_course_wakes(course_id);
         let now = now_ms();
         // 死卡打标（t3 R1②，ADR-0017）：该课 activities 即将被 purge，其
         // 复习卡按「账本永远保留」留存，但永不复服务——purge 之前打
@@ -775,12 +813,14 @@ impl LearningService {
         .map_err(internal)?;
         // active 回合废弃（t3 R1①，ADR-0017）：正测到一半的课不留幽灵
         // 回合；supersede 同款形态，写路径单源在 quiz::abandon_active_rounds。
-        super::quiz::abandon_active_rounds(&mut *transaction, None, course_id.as_str(), now)
+        let _ = super::quiz::abandon_active_rounds(&mut *transaction, None, course_id.as_str(), now)
             .await?;
-        // 课程内容八表单源 purge（t2 R1，与 delete_courses_by_title 同一张
-        // 清单）——复习保留的只是题目数据，不靠课时行续命。孤儿课时曾把
-        // 新课的入口层向上顶（全局已教账把幽灵供给当真），这条语义从根上
-        // 掐掉污染源。
+        // 课程内容八表 + 课程观测/结构六表单源 purge（t2 R1/pg3，与
+        // delete_courses_by_title 同一张清单）——复习保留的只是题目数据，
+        // 不靠课时行续命。孤儿课时曾把新课的入口层向上顶（全局已教账把
+        // 幽灵供给当真），这条语义从根上掐掉污染源。观测/结构表（growth
+        // batches / mounts / findings / repairs / maintenance / system
+        // actions）也按 course_id 清掉，避免删课后残留可读审计行。
         purge_course_content(&mut transaction, course_id.as_str()).await?;
         // 软删除：课程行留作墓碑（名称即标识、deleted_at 即删除状态位），
         // 遗留数据凭 course_id 归账，后续清理时有据可查。墓碑统一形态
@@ -798,6 +838,12 @@ impl LearningService {
         .await
         .map_err(internal)?;
         transaction.commit().await.map_err(internal)?;
+        tracing::info!(
+            course = course_id.as_str(),
+            cancelled_tasks,
+            cleared_drafts,
+            "course deleted; in-flight tasks/wakes/drafts cleaned"
+        );
         Ok(())
     }
 
@@ -884,7 +930,7 @@ impl LearningService {
 
 }
 
-/// 课程内容 purge 清单（t2 R1 单源）：软删（[`LearningService::delete_course`]，
+/// 课程内容 + 观测/结构 purge 清单（t2 R1/pg3 单源）：软删（[`LearningService::delete_course`]，
 /// 墓碑语义）与硬删（[`LearningService::delete_courses_by_title`]，教程种子
 /// 替换）共用同一张清单，差异只在账本面与课程行处置。物理外键被合同禁用
 /// （`id_schema_contract::validate_no_physical_foreign_keys`），完整性只能由
@@ -899,7 +945,7 @@ async fn purge_course_content(
     transaction: &mut Transaction<'_, Sqlite>,
     course_id: &str,
 ) -> Result<(), AppError> {
-    const PURGE_SQL: [&str; 8] = [
+    const PURGE_SQL: [&str; 14] = [
         // 分节内容（t2 补齐）：软硬删此前都缺——课时行删后节行成孤儿。
         "DELETE FROM learning_lesson_sections WHERE lesson_id IN (\
             SELECT l.lesson_id FROM learning_lessons l \
@@ -929,6 +975,16 @@ async fn purge_course_content(
         // 已会声明锚随课删（m2，逻辑引用 Cascade 的应用侧执行面——声明是本
         // 课事实；铸出的概念留池不受影响，「声明可撤、概念不灭」）。
         "DELETE FROM learning_basis_declarations WHERE course_id = ?",
+        // pg3：课程级观测/结构表（都带 course_id；不在内容八表里，删课后
+        // 残留会污染审计面/迟到写读面）。growth batches 是生长档案，mounts
+        // 是导航事实，findings/repairs 是维护审计，maintenance_state 是水位，
+        // system_actions 是调度账本——全部随课清。
+        "DELETE FROM learning_growth_batches WHERE course_id = ?",
+        "DELETE FROM learning_structure_mounts WHERE course_id = ?",
+        "DELETE FROM learning_structure_findings WHERE course_id = ?",
+        "DELETE FROM learning_structure_repairs WHERE course_id = ?",
+        "DELETE FROM learning_maintenance_state WHERE course_id = ?",
+        "DELETE FROM learning_system_actions WHERE course_id = ?",
     ];
     for sql in PURGE_SQL {
         sqlx::query(sql)
@@ -1000,7 +1056,7 @@ pub(crate) fn validate_pack(pack: &CoursePack) -> Result<(), AppError> {
                         "activity prompt is required".into(),
                     ));
                 }
-                // Shared per-kind shape rules (all nine kinds) with the
+                // Shared per-kind shape rules (all ten kinds) with the
                 // manual-authoring bounds (2-5 options).
                 if let Err(error) = activity.validate_shape((2, 5), true) {
                     return Err(AppError::BadRequest(error));
@@ -1074,6 +1130,8 @@ fn course_summary_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<CourseSummar
         enrolled: row.try_get::<i64, _>("enrolled").map_err(internal)? != 0,
         total_lessons: row.try_get("total_lessons").map_err(internal)?,
         completed_lessons: row.try_get("completed_lessons").map_err(internal)?,
+        // f2：跳过读数单源——进度分母的剔除项（前端 total − skipped，钳 ≥0）。
+        skipped_lessons: row.try_get("skipped_lessons").map_err(internal)?,
         enabled: row.try_get::<i64, _>("enabled").map_err(internal)? != 0,
         // 进度尺 = 结算口径（j05 账本落地）：结算节点数；账本无记录（存量
         // 课程/未结算）回退完成数——不因切换口径把卡片进度归零。

@@ -22,7 +22,8 @@ use crate::models::{
     GenerateCourseRequest, GenerateLessonActivityRequest,
     GenerateLessonRequest, MemoryCalibrationBin, MountRoundSummary,
     QuizGradeFeedback, QuizOverviewCourse, QuizProgressView, QuizRoundReport, QuizRoundView,
-    RateReviewRequest, RepairFigureRequest, RepairFigureResponse, SetTagsRequest, StructureRepairSummary, SubmitAttemptRequest,
+    RateReviewRequest, RepairFigureRequest, RepairFigureResponse, SetTagsRequest,
+    StructureFindingsView, StructureRepairSummary, SubmitAttemptRequest,
     UpdateLessonProgressRequest, UpdateLessonSectionBodyRequest, UpdateQuestionRequest,
     XpCalendar, XpReading,
 };
@@ -90,6 +91,13 @@ pub fn learning_routes(state: LearningRouterState) -> Router {
             "/api/learning/courses/{id}/graph/structure",
             get(get_structure_view),
         )
+        // 评审留痕读侧（m1）：最近留痕按 seq 倒序 + limit（缺省 50、上限
+        // 200）；纯读零 LLM 零写——不推水位、不触发任何回合。课程不存在/
+        // 软删 404，归档课仍可读。
+        .route(
+            "/api/learning/courses/{id}/graph/structure/findings",
+            get(get_structure_findings),
+        )
         // 已会声明（Declared Known，m2）：勾选门口 → 按声明铸概念（不落节点）
         // + 读数 + 撤销（概念留池）。off 开关 = 409 如实拒绝（service 侧执法）。
         .route(
@@ -131,6 +139,14 @@ pub fn learning_routes(state: LearningRouterState) -> Router {
         .route(
             "/api/learning/lessons/{id}/activities/generate",
             post(generate_lesson_activity),
+        )
+        // sq5 救济面：删除课时内一道题（存量坏题下架）。级联 = 卡随题走
+        // （review_items/question_tags 删、attempts 账本保留），权属校验照
+        // 既有 lesson 路由惯例（404 三态合一）；返回删除后的最新课时视图，
+        // 前端一次调用即收敛练习轮/收编面。
+        .route(
+            "/api/learning/lessons/{id}/activities/{activity_id}",
+            delete(delete_lesson_activity),
         )
         .route("/api/learning/figures/repair", post(repair_figure))
         .route(
@@ -392,6 +408,32 @@ async fn get_structure_view(
     Ok(Json(ApiResponse::ok(
         state.service.structure_view(&course_id).await?,
     )))
+}
+
+/// 评审留痕读侧（m1）：最近留痕按 seq 倒序 + limit（缺省 50、上限 200，
+/// 归一在 service）；纯读零 LLM。课程不存在/软删 404，归档课仍可读。前端
+/// 结构图页签的留痕段以 WS growth_* / structure_mount_* / structure_repair_*
+/// 帧触发重取本接口（生长回合追加留痕、修补回合读过留痕后推水位；挂载帧
+/// 与系统动作簿同组监听）。
+async fn get_structure_findings(
+    State(state): State<LearningRouterState>,
+    Extension(_user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    Query(query): Query<StructureFindingsQuery>,
+) -> Result<Json<ApiResponse<StructureFindingsView>>, AppError> {
+    let course_id = parse_id::<LearningCourseId>(id)?;
+    let limit = query
+        .limit
+        .unwrap_or(crate::service::SYSTEM_ACTION_DEFAULT_LIMIT);
+    Ok(Json(ApiResponse::ok(
+        state.service.structure_findings(&course_id, limit).await?,
+    )))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StructureFindingsQuery {
+    #[serde(default)]
+    limit: Option<i64>,
 }
 
 async fn graph_concepts(
@@ -719,6 +761,24 @@ async fn generate_lesson_activity(
         state
             .service
             .generate_lesson_activity(&user.id, &id, request)
+            .await?,
+    )))
+}
+
+/// sq5 救济面：`DELETE /api/learning/lessons/{id}/activities/{activity_id}`。
+/// 权属校验与级联在 service 面（lesson.rs delete_lesson_activity）；响应 =
+/// 删除后的最新课时视图（练习轮/收编面一次调用收敛）。
+async fn delete_lesson_activity(
+    State(state): State<LearningRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((id, activity_id)): Path<(String, String)>,
+) -> Result<Json<ApiResponse<crate::models::LessonView>>, AppError> {
+    let id = parse_id::<LearningLessonId>(id)?;
+    let activity_id = parse_id::<LearningActivityId>(activity_id)?;
+    Ok(Json(ApiResponse::ok(
+        state
+            .service
+            .delete_lesson_activity(&user.id, &id, &activity_id)
             .await?,
     )))
 }

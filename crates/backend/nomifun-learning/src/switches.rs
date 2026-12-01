@@ -105,6 +105,53 @@ pub fn lesson_history_compact_enabled() -> bool {
     lesson_history_compact_enabled_value(std::env::var(LESSON_HISTORY_COMPACT_SWITCH_ENV).ok().as_deref())
 }
 
+/// 调用留痕挂载开关（o2，`NOMI_LEARNING_CALL_ARCHIVE`）：未设/off/0/false =
+/// 关（生产缺省——挂载面零改动）；显式其它取值 = 开。开 = 生产/dev 接线把
+/// LiveLearningCompleter 包进 ArchivingCompleter（`observation/learning-dev/
+/// run-*/calls.jsonl` 逐调用一行，system/user/response 全文 + per-call
+/// usage）。与 learning-smoke 的挂载（必挂）同机制不同目录，互不混写。
+pub const CALL_ARCHIVE_SWITCH_ENV: &str = "NOMI_LEARNING_CALL_ARCHIVE";
+
+/// 调用留痕开关判定（取值注入面，纯函数——测试不触进程 env）。
+pub fn call_archive_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 调用留痕开关的进程读数（[`call_archive_enabled_value`] 同款语义）。
+pub fn call_archive_enabled() -> bool {
+    call_archive_enabled_value(std::env::var(CALL_ARCHIVE_SWITCH_ENV).ok().as_deref())
+}
+
+/// live 调用档案开关（rs1，`NOMI_LEARNING_LIVE_ARCHIVE`）：行内含 prompt/
+/// 回包全文，隐私面要求关臂零写入零建目录（不是只不落盘不采集）。按日
+/// 目录（`observation/learning-live/YYYY-MM-DD/`，live 无 run 概念）。取值
+/// 三臂：显式 off/0/false = 关（任何渠道缺省之上的隐私总闸——dev 渠道
+/// 缺省 on 也压不住显式 off）；显式其它取值 = 开；未设 = 调用方注入的
+/// 渠道缺省（渠道判定缝在 app 层 `crate::channel`，stable 缺省关、dev
+/// 渠道缺省 on 供真机法证随开随查——env 名与取值语义单源住址仍在本
+/// 文件，app 层只注入缺省值）。与 o2 的 [`CALL_ARCHIVE_SWITCH_ENV`]（按
+/// run，learning-dev/）同缝不同目录：接线处本开关优先，二者皆开不双层
+/// 包（写放大）。
+pub const LIVE_ARCHIVE_SWITCH_ENV: &str = "NOMI_LEARNING_LIVE_ARCHIVE";
+
+/// live 档案开关判定（取值注入面，纯函数——测试不触进程 env）。`value`
+/// = None 是「未设」臂，返回调用方按渠道注入的 `unset_default`。
+pub fn live_archive_enabled_value(value: Option<&str>, unset_default: bool) -> bool {
+    match value {
+        Some(value) => !is_off_switch_value(value),
+        None => unset_default,
+    }
+}
+
+/// live 档案开关的进程读数：`unset_default` 由调用方按渠道注入
+/// （stable = false；dev 渠道 = true）。
+pub fn live_archive_enabled_with_unset_default(unset_default: bool) -> bool {
+    live_archive_enabled_value(
+        std::env::var(LIVE_ARCHIVE_SWITCH_ENV).ok().as_deref(),
+        unset_default,
+    )
+}
+
 /// 开放题评审执行器开关（n5 机制面开关臂，`NOMI_LEARNING_OPEN_JUDGE`）：
 /// 未设或其它取值 = 新评审链（重试环 N=2 带原因回灌 + 90s 显式超时 +
 /// complete_json_with_thinking 通道 + schema 互斥校验）；off/0/false =
@@ -277,9 +324,215 @@ pub fn variant_v2_enabled_value(value: Option<&str>) -> bool {
     value.map(|value| !is_off_switch_value(value)).unwrap_or(true)
 }
 
+/// 自动补批墙钟预算的秒数开关（rs8，learnhub #257
+/// `AUTO_REFILL_GROW_BUDGET_SECS` 同款语义）：从自动补批任务起算的墙钟
+/// 上界，到点后不再发起新的起草/评审/重裁——已过全部门的批本尝试照常
+/// 落位，未过门的批可见失败（缺口点名）。预算只注入自动补批臂
+/// （settlement / auto_refill 两个触发源）的 `run_growth`；手动 grow 不
+/// 注入——上游同款区分：自动触发的无界尾巴发生在用户不在场的后台，
+/// 可预测性比完成率重要。取值：未设 = **关**（预算不注入——见下）；设正
+/// 整数秒 = 该预算窗口；`0` = 关；非法值（非数字/负数）回退「关」并 warn
+/// 一次留痕（与 rs7 就绪目标开关同律）。
+///
+/// **缺省关的依据（2026-11-24 真机 A/B，rs8 票 Resolution）**：600s 缺省在
+/// allo 上把一轮「慢但能成」的自动补批截成了失败（起草 252s + 评审 301s +
+/// 重裁 145s 即到点，3 个在途节点作废）。allo 单次评审思考 ~5 分钟，一次
+/// 返工就吃满 10 分钟——上游 #257 的 600 建立在他们批次更小、单次评审更快
+/// 的形态上。预算的收益（给无界尾巴设上界）尚无数据证明，故缺省不设；
+/// 开关保留为运维面，缺省值待 ADR-0018 落地后（评审输入减约三分之一）的
+/// 新数据再定。
+pub const AUTO_REFILL_BUDGET_SECS_ENV: &str = "NOMI_LEARNING_AUTO_REFILL_BUDGET_SECS";
+
+/// 预算缺省：关（`None`——预算不注入）。曾为 600（learnhub #257 同款），
+/// 2026-11-24 真机读数后改关，依据见环境变量常量文档。
+pub const AUTO_REFILL_BUDGET_DEFAULT_SECS: Option<u64> = None;
+
+/// 非法取值的 warn 一次性留痕（进程级一次——逐次 warn 会在每次读数刷日
+/// 志；多份不同非法值只记首份，运维面足够定位。与
+/// [`warn_invalid_ready_target_once`] 同律同形）。
+fn warn_invalid_auto_refill_budget_secs_once(raw: &str) {
+    static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+    WARN_ONCE.call_once(|| {
+        tracing::warn!(
+            raw,
+            "NOMI_LEARNING_AUTO_REFILL_BUDGET_SECS 非法（合法域：非负整数的秒数），回退缺省（关）"
+        );
+    });
+}
+
+/// 预算秒数判定（取值注入面，纯函数——测试不触进程 env）：`None` = 关
+/// （预算不注入），`Some(secs)` = 预算窗口秒数；未设与非法值同为缺省
+/// （关；非法值留痕见 [`warn_invalid_auto_refill_budget_secs_once`]）。
+pub fn auto_refill_budget_secs_value(value: Option<&str>) -> Option<u64> {
+    match value {
+        None => AUTO_REFILL_BUDGET_DEFAULT_SECS,
+        Some(raw) => match raw.trim().parse::<u64>() {
+            Ok(0) => None,
+            Ok(secs) => Some(secs),
+            // 非法值回退缺省（与「未设」同窗——返回值面不漂）并 warn 一次
+            // 留痕：坏配置可定位，不静默。
+            Err(_) => {
+                warn_invalid_auto_refill_budget_secs_once(raw);
+                AUTO_REFILL_BUDGET_DEFAULT_SECS
+            }
+        },
+    }
+}
+
+/// 自动补批墙钟预算秒数（未设 = 关；设正整数秒 = 该窗口；`0` = 关；非法值
+/// 回退关并 warn 一次留痕）。
+pub fn auto_refill_budget_secs() -> Option<u64> {
+    auto_refill_budget_secs_value(std::env::var(AUTO_REFILL_BUDGET_SECS_ENV).ok().as_deref())
+}
+
 /// 变式链 V2 是否开启（未设 = 开；显式非 off 取值 = 开）。
 pub fn variant_v2_enabled() -> bool {
     variant_v2_enabled_value(std::env::var(VARIANT_V2_SWITCH_ENV).ok().as_deref())
+}
+
+// ── rs7 就绪目标单旋钮（learning-review-subtraction 波）────────────────────
+
+/// rs7 就绪目标开关环境变量（`NOMI_LEARNING_READY_TARGET`）：单旋钮联动调
+/// 学习图的节奏常数——未设 = 5/3 现行为（零变化）；设 N（合法域 2-5）→
+/// 就绪目标 = N、触发水位 = max(N-2, 1)（保持 trigger = target − 2 的既有
+/// 水位关系，单开关不双调）；越界/非法 → 回退缺省并 warn 一次留痕。批上限
+/// MAX_BATCH_NODES 不联动（rs7 不碰批上限：批大小由缺口决定，目标小了批
+/// 自然小）。
+pub const READY_TARGET_SWITCH_ENV: &str = "NOMI_LEARNING_READY_TARGET";
+
+/// 就绪节点补货目标的缺省值（learnhub 的「7」→ allo 吸收时降至 5，门与
+/// 提示词同源的唯一数字，ADR-0009；rs7 真机 A/B 若 3 档胜出按 R-c 改此处
+/// 并续写调参史）。
+pub const DEFAULT_READY_TARGET: usize = 5;
+
+/// 水位联动规则单源（rs7）：trigger = max(target − 2, 1)——target=5 得
+/// 历史常数 3；target=2 时下限 1 兜底（0 水位 = 永不自动补批，禁之）。
+pub fn ready_trigger_for_target(target: usize) -> usize {
+    target.saturating_sub(2).max(1)
+}
+
+/// 非法/越界取值的 warn 一次性留痕（进程级一次——逐次 warn 会在每次读数
+/// 刷日志；多份不同非法值只记首份，运维面足够定位）。
+fn warn_invalid_ready_target_once(raw: &str) {
+    static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+    WARN_ONCE.call_once(|| {
+        tracing::warn!(
+            raw,
+            "NOMI_LEARNING_READY_TARGET 非法/越界（合法域：2-5 的整数），回退缺省 5/3"
+        );
+    });
+}
+
+/// 就绪目标开关判定（取值注入面，纯函数——测试不触进程 env）：未设 =
+/// [`DEFAULT_READY_TARGET`]；合法域 2-5（首尾空白宽容）照设；越界/非法
+/// 回退缺省（留痕见 [`warn_invalid_ready_target_once`]）。
+pub fn ready_target_value(value: Option<&str>) -> usize {
+    let Some(raw) = value else {
+        return DEFAULT_READY_TARGET;
+    };
+    match raw.trim().parse::<usize>() {
+        Ok(target) if (2..=5).contains(&target) => target,
+        _ => {
+            warn_invalid_ready_target_once(raw);
+            DEFAULT_READY_TARGET
+        }
+    }
+}
+
+/// 就绪目标的进程读数（[`ready_target_value`] 同款语义）。
+pub fn ready_target() -> usize {
+    ready_target_value(std::env::var(READY_TARGET_SWITCH_ENV).ok().as_deref())
+}
+
+/// 触发水位的进程读数（联动 [`ready_trigger_for_target`]——单旋钮不双调）。
+pub fn ready_trigger() -> usize {
+    ready_trigger_for_target(ready_target())
+}
+
+// ── m3 概念缺口回灌教练（learning-maintenance-loop 波）────────────────────
+
+/// 概念缺口回灌开关（m3，`NOMI_LEARNING_COACH_FINDINGS_INPUT`）：**缺省
+/// on**——真机 A/B（2026-11-26，同一门课十二轮配对快照）通过后才翻：开臂
+/// 4/6 轮补出了缺口概念（24 个「轮 × 概念」格中 10 个），关臂 0/6，两模型
+/// 方向一致；评审打回率 6/10 对 5/9 持平，重裁各 2 次，无跑偏节点。显式
+/// off / 0 / false = 关（教练上下文不读评审留痕，提示词逐字节回基线）；其它
+/// 取值（on/1/true/…）= 开（service 装配教练上下文时从 findings 表取概念缺口，
+/// 渲染为教练面专属的【未处置概念缺口（评审留痕）】块）。回退：置
+/// `NOMI_LEARNING_COACH_FINDINGS_INPUT=off`。
+pub const COACH_FINDINGS_INPUT_SWITCH_ENV: &str = "NOMI_LEARNING_COACH_FINDINGS_INPUT";
+
+/// 概念缺口回灌开关判定（**缺省开**——取值语义与 [`verify_batch_enabled_value`]
+/// 反向，见常量注记；取值注入面，纯函数——测试不触进程 env）：未设 = 开；
+/// 显式 off 取值 = 关。
+pub fn coach_findings_input_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(true)
+}
+
+/// 概念缺口回灌开关的进程读数（[`coach_findings_input_enabled_value`] 同款语义）。
+pub fn coach_findings_input_enabled() -> bool {
+    coach_findings_input_enabled_value(std::env::var(COACH_FINDINGS_INPUT_SWITCH_ENV).ok().as_deref())
+}
+
+/// 挂号表循环自证行作废开关（sf13，`NOMI_LEARNING_PROVENANCE_VOID_CIRCULAR`）：
+/// **缺省 on（机械必然项）**——真机 pg1 第 1 批评审回包里一行 term≠concept
+/// 循环自证把 24 行整表打废（带死因重试模型原样保留该行 → Degraded 放行且
+/// 评审实际没做），行级作废是评审链能做实事的前提；执法档改动，留可回退面。
+/// 取值三态（[`verify_batch_enabled_value`] 同款 DEFAULT 常量形态）：未设 =
+/// 缺省 on；显式 on/1/true/… = 开（永远生效）；显式 off/0/false = 关——
+/// 循环自证/自落行回到整表 Err 基线（逐字节，测试钉），伪已教 staged 档
+/// report-only 一并收回。off 臂回退条件见票面（「该打不打」的放行即回放臂
+/// 方向锚翻转时置 off）。
+pub const PROVENANCE_VOID_CIRCULAR_SWITCH_ENV: &str = "NOMI_LEARNING_PROVENANCE_VOID_CIRCULAR";
+
+/// 循环自证行作废开关判定（取值注入面，纯函数——测试不触进程 env）。缺省
+/// on（机械必然项）：未设 = 作废出口；显式 off 取值 = 基线逐字节。
+pub fn provenance_void_circular_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(true)
+}
+
+/// 循环自证行作废开关的进程读数（[`provenance_void_circular_enabled_value`]
+/// 同款语义）。
+pub fn provenance_void_circular_enabled() -> bool {
+    provenance_void_circular_enabled_value(
+        std::env::var(PROVENANCE_VOID_CIRCULAR_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
+/// 禁换指与修法排序的提示词开关（sf14，`NOMI_LEARNING_NO_REFERENCE_SWAP`）：
+/// **缺省 on（sf14 正式 A/B 达标——收尾提交统一翻 on，只改
+/// [`NO_REFERENCE_SWAP_DEFAULT`]）**。取值三态：未设 = 走缺省（on）；
+/// 显式 on/1/true/… = 开（永远生效）；显式 off/0/false = 关（永远生效）。
+/// on 臂三件（模型可见面，全部提示词，探针已真模型验证的候选文本）：
+/// ①评审面「裁名词」的修法菜单改「教 ≻ 用语表 ≻ 改写（末位，不得换指）」
+///（[`crate::learning_graph::concept_review_system`] 碎片契约的名词行）；
+/// ②合成 advice（未处置碎片 report-only / enforce 两档）同步排序并禁换指
+///（「移出本批」四字两臂都不得出现——t9 机械摘节点触发词）；
+/// ③教练面「铸名≠供给」条尾新增两条——改写定义绕开出处不得换指 +
+/// scope/intent 承诺动作的批内兄弟禁供给（[`crate::learning_graph::coach_system`]）。
+/// off 臂 = 三处逐字节基线（差分型测试钉）。
+pub const NO_REFERENCE_SWAP_SWITCH_ENV: &str = "NOMI_LEARNING_NO_REFERENCE_SWAP";
+
+/// 禁换指开关缺省：**on（sf14 正式 A/B 达标，2026-11-30 收尾提交翻 on）**。
+/// 依据 = 正式 A/B（40 次真模型调用，读数 `sf-probe/logs/sf14-formal-ab.md`）：
+/// M3 方向锚 11/15 vs off 10/15 且逐夹具 on ≥ off−1；M4 护栏全守（放行锚
+/// 打回率、降级率、「移出本批」计数均不升，elapsed 均值 −13%）；M1 方向性
+/// 达标（on 臂 problems 全部「教」居首、改写居首归零）。票面 Resolution 见
+/// `docs/tracker/learning-stability-foundation/tickets/sf14-no-reference-swap.md`。
+pub const NO_REFERENCE_SWAP_DEFAULT: bool = true;
+
+/// 禁换指开关判定（取值注入面，纯函数——测试不触进程 env）：未设 =
+/// [`NO_REFERENCE_SWAP_DEFAULT`]；显式非 off 取值 = 开；显式 off 取值 = 关。
+pub fn no_reference_swap_enabled_value(value: Option<&str>) -> bool {
+    value
+        .map(|value| !is_off_switch_value(value))
+        .unwrap_or(NO_REFERENCE_SWAP_DEFAULT)
+}
+
+/// 禁换指开关的进程读数（[`no_reference_swap_enabled_value`] 同款语义）。
+pub fn no_reference_swap_enabled() -> bool {
+    no_reference_swap_enabled_value(
+        std::env::var(NO_REFERENCE_SWAP_SWITCH_ENV).ok().as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -374,6 +627,45 @@ mod tests {
         }
     }
 
+    /// 调用留痕挂载开关（o2）：**缺省 off**（生产缺省——正式包挂载面零
+    /// 改动）；显式非 off 取值 = 开。纯函数面测试（不触进程 env）。
+    #[test]
+    fn call_archive_switch_defaults_off_and_requires_explicit_on() {
+        assert!(!call_archive_enabled_value(None), "未设 = 关（生产缺省——挂载面零改动）");
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!call_archive_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(call_archive_enabled_value(Some(value)), "{value:?} = 开（挂 ArchivingCompleter）");
+        }
+    }
+
+    /// live 调用档案开关（rs1）：显式 off 系 = 关（任何渠道缺省之上都是
+    /// 隐私总闸——行内含 prompt/回包全文，off 时必须零写入）；显式其它
+    /// 取值 = 开；未设 = 调用方注入的渠道缺省（stable 缺省关，dev 渠道
+    /// 缺省 on——渠道判定缝在 app 层，本文件只单源管取值语义）。
+    /// 纯函数面测试（不触进程 env）。
+    #[test]
+    fn live_archive_switch_explicit_off_wins_and_unset_takes_injected_default() {
+        // 未设臂：渠道缺省注入面（两臂都钉——stable=off / dev=on）。
+        assert!(!live_archive_enabled_value(None, false), "未设 + stable 缺省 = 关");
+        assert!(live_archive_enabled_value(None, true), "未设 + dev 渠道缺省 = on");
+        // 显式 off 取值 = 关（dev 缺省 on 也压不住显式 off——隐私总闸）。
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(
+                !live_archive_enabled_value(Some(value), true),
+                "{value:?} = 关（显式 off 压过渠道缺省）"
+            );
+        }
+        // 显式非 off 取值 = 开（stable 缺省 off 也压不住显式 on——取证总闸）。
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                live_archive_enabled_value(Some(value), false),
+                "{value:?} = 开（显式 on 压过 stable 缺省）"
+            );
+        }
+    }
+
     /// 课时历史压缩开关（u06）：**缺省 off**（高风险项——压缩伤跨节一致性
     /// 的风险未证伪前不缺省开）；显式非 off 取值 = 开。与 u05 同为纯函数面
     /// 测试（不触进程 env）。
@@ -385,6 +677,73 @@ mod tests {
         }
         for value in ["on", "1", "true", "yes"] {
             assert!(lesson_history_compact_enabled_value(Some(value)), "{value:?} = 开");
+        }
+    }
+
+    /// 概念缺口回灌开关（m3）：**缺省 on**（真机 A/B 通过后才翻——缺口概念
+    /// 覆盖率 4/6 轮对 0/6，打回率不升）；显式 off 取值 = 关。与 u06 同为
+    /// 纯函数面测试（不触进程 env）。
+    #[test]
+    fn coach_findings_input_switch_defaults_on_and_can_be_turned_off() {
+        assert!(
+            coach_findings_input_enabled_value(None),
+            "未设 = 开（缺省 on，A/B 通过）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(
+                !coach_findings_input_enabled_value(Some(value)),
+                "{value:?} = 关（显式关闭，回到改动前行为）"
+            );
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                coach_findings_input_enabled_value(Some(value)),
+                "{value:?} = 开（设了但非 off 取值即算显式开——与 o2 同款语义）"
+            );
+        }
+    }
+
+    /// 循环自证行作废开关（sf13）：**缺省 on（机械必然项）**；显式 off 取值
+    /// = 关（基线逐字节回退臂）。纯函数面测试（不触进程 env）。
+    #[test]
+    fn provenance_void_circular_switch_defaults_on_and_off_restores_baseline() {
+        assert!(
+            provenance_void_circular_enabled_value(None),
+            "未设 = 作废出口（缺省 on，机械必然项）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(
+                !provenance_void_circular_enabled_value(Some(value)),
+                "{value:?} = 关（显式 off 永远生效——基线逐字节回退臂）"
+            );
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                provenance_void_circular_enabled_value(Some(value)),
+                "{value:?} = 开（显式 on 永远生效）"
+            );
+        }
+    }
+
+    /// 禁换指开关（sf14）：**缺省 on（正式 A/B 达标——收尾提交翻 on）**；
+    /// 显式 on/off 永远生效（三态判定）。纯函数面测试（不触进程 env）。
+    #[test]
+    fn no_reference_swap_switch_defaults_on_and_explicit_values_always_win() {
+        assert!(
+            no_reference_swap_enabled_value(None),
+            "未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(
+                !no_reference_swap_enabled_value(Some(value)),
+                "{value:?} = 关（显式 off 永远生效——基线逐字节回退臂）"
+            );
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                no_reference_swap_enabled_value(Some(value)),
+                "{value:?} = 开（显式 on 永远生效）"
+            );
         }
     }
 
@@ -467,6 +826,100 @@ mod tests {
         }
         for value in ["on", "1", "true", "yes", ""] {
             assert!(variant_v2_enabled_value(Some(value)), "{value:?} = 变式 V2");
+        }
+    }
+
+    /// rs7 就绪目标开关（纯函数面——不触进程 env）：未设 = 缺省 5；合法域
+    /// 2-5 照设（首尾空白宽容）；越界（0/1/6/7/大数）与非法（"abc"/空串/
+    /// 负数）一律回退缺省 5 并 warn 一次留痕。
+    #[test]
+    fn ready_target_switch_value_domain_and_fallback() {
+        // 未设 = 缺省 5（零变化臂）。
+        assert_eq!(ready_target_value(None), 5, "未设 = 缺省 5/3 现行为");
+        // 合法域 2-5 照设。
+        for (raw, want) in [("2", 2), ("3", 3), ("4", 4), ("5", 5), (" 3 ", 3)] {
+            assert_eq!(ready_target_value(Some(raw)), want, "{raw:?} = 合法域照设");
+        }
+        // 越界/非法 → 回退缺省 5。
+        for raw in ["0", "1", "6", "7", "-1", "abc", "", "  ", "5.5", "٣"] {
+            assert_eq!(
+                ready_target_value(Some(raw)),
+                5,
+                "{raw:?} = 越界/非法回退缺省"
+            );
+        }
+    }
+
+    /// rs7 水位联动规则单源：trigger = max(target − 2, 1)——5 → 3（历史
+    /// 常数逐字节）、4 → 2、3 → 1、2 → 1（下限兜底：0 水位 = 永不自动补批，
+    /// 禁之）；缺省目标铸出的水位必须等于历史常数 3。
+    #[test]
+    fn ready_trigger_linkage_is_target_minus_two_floored_at_one() {
+        for (target, want) in [(2, 1), (3, 1), (4, 2), (5, 3)] {
+            assert_eq!(
+                ready_trigger_for_target(target),
+                want,
+                "target={target} → trigger=max(target−2, 1)"
+            );
+        }
+        assert_eq!(
+            ready_trigger_for_target(DEFAULT_READY_TARGET),
+            3,
+            "缺省目标 5 → 历史水位常数 3（未设开关 = 零变化）"
+        );
+    }
+
+    /// rs7 进程读数三件套（env 是进程全局态：`#[serial]` + Drop 恢复守卫
+    /// ——写 env 的测试必须串行，仓库铁律）：未设 = 5/3；设 3 → 3/1；设
+    /// 2 → 2/1；设 4 → 4/2；越界 7 / 非法 "abc" → 回退 5/3。
+    #[test]
+    #[serial_test::serial]
+    fn ready_target_env_reader_follows_switch_with_fallback() {
+        let cases: &[(&str, usize, usize)] = &[
+            ("3", 3, 1),
+            ("2", 2, 1),
+            ("4", 4, 2),
+            ("5", 5, 3),
+            ("7", 5, 3),
+            ("abc", 5, 3),
+        ];
+        for (raw, want_target, want_trigger) in cases {
+            let _guard = switch_env_guard(READY_TARGET_SWITCH_ENV, Some(raw));
+            assert_eq!(ready_target(), *want_target, "{raw:?} → target");
+            assert_eq!(ready_trigger(), *want_trigger, "{raw:?} → trigger 联动");
+        }
+        // 未设臂：5/3 历史常数（零变化）。
+        let _guard = switch_env_guard(READY_TARGET_SWITCH_ENV, None);
+        assert_eq!(ready_target(), 5, "未设 → 缺省 target 5");
+        assert_eq!(ready_trigger(), 3, "未设 → 缺省 trigger 3");
+    }
+
+    /// 自动补批墙钟预算秒数（rs8）：未设 = **关**（None——2026-11-24 真机
+    /// A/B 后缺省改关，依据见环境变量常量文档）；`0` = 关；非法值回退关；
+    /// 设正整数秒 = 直通。纯函数面测试（不触进程 env——env 窗口会泄漏进
+    /// 并行生长测试）。
+    #[test]
+    fn auto_refill_budget_secs_defaults_to_off_and_positive_values_pass_through() {
+        assert_eq!(
+            auto_refill_budget_secs_value(None),
+            None,
+            "未设 = 关（预算不注入）——600 缺省曾把慢而能成的自动补批截成失败"
+        );
+        assert_eq!(auto_refill_budget_secs_value(Some("0")), None, "0 = 关");
+        assert_eq!(auto_refill_budget_secs_value(Some(" 0 ")), None, "空白宽容的 0 同样 = 关");
+        for bad in ["abc", "-1", "1.5", "600s", ""] {
+            assert_eq!(
+                auto_refill_budget_secs_value(Some(bad)),
+                None,
+                "{bad:?} 非法 = 回退关（与未设同窗）"
+            );
+        }
+        for good in ["1", "600", "1200", " 1800 "] {
+            assert_eq!(
+                auto_refill_budget_secs_value(Some(good)),
+                Some(good.trim().parse::<u64>().unwrap()),
+                "{good:?} 合法 = 直通"
+            );
         }
     }
 }

@@ -129,12 +129,89 @@ const SEGMENTED_EXAMPLES_PLANNING_CN: &str = "\n- 分段例组（R18，规划面
 
 /// 干扰项五型菜单的图线孪生（y06，learnhub #201；CN 版进活动契约，长菜单
 /// 不进工具描述）：每型只在正文材料足以支撑自然负例时使用；fill_in_blank
-/// 既有近义干扰与必填 distractors 不动，ordering / matching / numeric 不适用。
-const DISTRACTOR_MENU_CN: &str = "\n- 干扰项五型（R21，选择题面）：single_choice / multi_choice / true_false 的诱惑项按五型设计——近邻负例（只破一个条件）、部分条件满足（满足部分条件却写成全部满足）、判联错配（结论对但对象或关系错）、表述转换陷阱（量词/方向/范围被同义改写悄悄翻转）、集合关系检查（子集/超集/相交/相离混淆）。每型只在正文材料足以支撑一个自然负例时使用，正文没有该对照就不写。fill_in_blank 的近义干扰与必填 distractors 规则不变；ordering / matching / numeric 不适用。适用时优先自然负例，无自然负例不得硬造。";
+/// 既有近义干扰与必填 distractors 不动，ordering / numeric 不适用（matching
+/// 已废弃退出生成契约，pf5——不再出现在任何 LLM 面文本，契约一致性测试钉）。
+const DISTRACTOR_MENU_CN: &str = "\n- 干扰项五型（R21，选择题面）：single_choice / multi_choice / true_false 的诱惑项按五型设计——近邻负例（只破一个条件）、部分条件满足（满足部分条件却写成全部满足）、判联错配（结论对但对象或关系错）、表述转换陷阱（量词/方向/范围被同义改写悄悄翻转）、集合关系检查（子集/超集/相交/相离混淆）。每型只在正文材料足以支撑一个自然负例时使用，正文没有该对照就不写。fill_in_blank 的近义干扰与必填 distractors 规则不变；ordering / numeric 不适用。适用时优先自然负例，无自然负例不得硬造。classify 判别题同走负例语法：objects 取近邻与边界对象，按性质特征可区分，不拿明显无关对象凑数。";
+
+/// 单元组织（pf4 学习观教学法吸收 R-a，SKILL.md/textbook-teaching 单元划分
+/// 原文锚点）：节序列围绕可辨识的概念或可应用的关系组织，不机械按来源
+/// 推进；描述侧「要认出什么/从什么推测什么」与 R20 完备性三面同源（引用
+/// 不展开），练习验证=未讲过的新情况（SKILL.md 五步循环语义）。y06 先例：
+/// 与写作成色块同命（content_discipline_v2 off 时整条摘除）。
+const UNIT_ORGANIZATION_CN: &str = "\n- 单元组织：节序列围绕一个可辨识的概念或可应用的关系组织，而非机械地一页一课；concept/summary 节回答「要认出什么、从什么推测什么」（三面照旧），practice 节用未讲过的新情况验证（概念域照取材池条款）。";
+
+/// 正文写作三条（pf4 学习观教学法吸收 R-b，textbook-teaching 原文锚点）：
+/// 概念的条件/性质区分（逐项核对不混写）、推导依据标注（关键等号/不等号/
+/// 近似号各有什么依据）与模型边界（省略了哪些因素及为何此处可省略，与推导
+/// 依据并一行控篇幅）、例子下上对齐（与概念逐项对应不只报名目）+ 例题收尾
+/// 提取通用结构 + 换材料而非无限同义解释。「选有区分力的正负例或近邻对比」
+/// 由 pf3 对比例组条款承载（同语义不另起炉灶）。y06 先例：与写作成色块
+/// 同命。
+const TEACHING_METHOD_WRITING_CN: &str = "
+- 条件与性质分开说：逐项核对——「属于概念的条件」与「属于之后可推出的性质」分开陈述，不混写。
+- 推导依据标注：关键等号、不等号、近似号各有什么依据，步骤旁写明；简化或近似处说明解释省略了哪些因素及为何此处可省略。
+- 例子下上对齐：例子与概念逐项对应，每个特征指得出落在例中哪处，不只报名目；例题收尾提取本例的通用结构，指出换掉哪些表面细节仍可使用；同类例子换材料，而非无限同义解释。
+";
 
 /// 题库两考向（y06，learnhub #202）：认一认与推一推都要有份量——取向不是
-/// 题量配额（9 种题型 + 多样性 + reflection/open 配额已定，绝不加数）。
+/// 题量配额（生成契约 9 种题型 + 多样性 + reflection/open 配额已定，绝不加数）。
 const QUESTION_COVERAGE_CN: &str = "\n- 两个考向都要有份量（R20，题库面）：认一认（名称与边界）与推一推（结论与成立条件）两类问题在题组里都要有份量；这是取向不是题量配额，不为凑数加题。";
+
+/// 判别类内容的节与练习模板（pf3 判别练习节 v1 指导面，上游 textbook-teaching
+/// / 对比材料学原文锚点）：正文侧对比例组语法——近邻正负例只破一个条件、
+/// 按类别间集合关系组织（包含时用共有 + 独有对象）、负例揭示边界；题库侧
+/// classify 判别题优先。pf4 已声明变更：验证题可控差异原则 + 六型清单原随
+/// 本条款落地，pf4 R-c 升为全题型通用条款（VERIFICATION_DISCIPLINE_CN）后
+/// 从本条款挪出——判别条款只保留判别专属语法。词汇纪律（pf3 R-c）：条款
+/// 面向生成模型，用「判别/分类判断」措辞，书内术语不上生成面（测试钉反向
+/// 断言——生成面无源可抄，学习者面不透传）。y06 先例：与写作成色块同命
+/// （content_discipline_v2 off 时整条摘除）。
+const DISCRIMINATION_TEMPLATE_CN: &str = "\n- 判别类内容的节与练习模板：教学习者「辨认对象属于哪个类别」的内容（值落在哪类存储、情境属于哪类问题），概念/例题节的叙述用对比例组承载判别依据——近邻正负例只破一个条件（两例除目标特征外其余相同），对比例组按类别间的集合关系组织（一个类别包含另一个时，例组用共有对象 + 被包含类独有对象对比），负例要揭示边界（差哪个条件、为什么落到界外），不只拿明显无关的对象充当反例；practice 节的能力目标写成「能判断 X 属于哪个类别」，题库优先产 classify 判别题——categories 用正文实际建立的类别轴、objects 用正文出现过的对象、解析写按哪个特征判定。";
+
+/// 验证题纪律（pf4 学习观教学法吸收 R-c，textbook-teaching 原文锚点）：
+/// 可控差异原则全题型通用（题目只增加可控差异，失败可定位）+ 验证题六型
+/// 清单进 practice 配比。pf3 时两者随判别模板条款落地（判别绑定版），本票
+/// 升为通用并挪出（已声明变更——pf3/pf4 条款测试同步钉归属）。
+const VERIFICATION_DISCIPLINE_CN: &str = "\n- 验证题纪律（全题型通用）：题目只增加可控差异，避免把大量新先修知识引入验证，使失败无法定位；practice 验证题可选类型：新对象分类、对照情境、条件变化、结果预测、推导补步、实际操作。";
+
+/// 联结类题目材料语法（pf4 学习观教学法吸收 R-c，上游「依据→目标→条件」
+/// 联结材料语法）：ordering / fill_in_blank 考推理链的联结，每空/每序位
+/// 对应一个可从已教依据推出的环节。既有近义干扰规则不变；判别类
+/// （single_choice / true_false / classify）的负例语法由 R21 菜单与 pf3
+/// 判别模板条款承载，本条只管联结轴。
+const LINKING_MATERIALS_CN: &str = "\n- 联结类题目（ordering / fill_in_blank）的材料按「依据 → 目标 → 条件」组织：每空每序位对应一个可从已教依据推出的环节，条件给足、不让学习者凭空猜；既有近义干扰规则不变。";
+
+/// sq1 题面自足条款（agent 线【活动契约】注入，无开关恒在）：作答材料在
+/// 题面原样重述、禁裸指代——裸指代题刷卡卡面（题面+选项+课时标题）不可
+/// 答，且审计机械门（`activity_prompt_dangling_reference` danger）会把
+/// 它打回。词表与 nomifun-learning 的机械门词表
+///（`DANGLING_REFERENCE_TERMS`）逐词同源，三面一致性测试钉住（pf5/F1
+/// 先例扩面；传统线英文条款 `STEM_SELF_CONTAINED_RULE` 同票同款）。
+const ACTIVITY_STEM_SELF_CONTAINED_CN: &str = "\n- 题面自足：作答所需的一切材料（代码段、数据、剧情、图示内容）必须在题面原样重述；禁止裸指代「演示中/上例/前文/例题中/如图所示/上一节/前一章」指向课内其它节而不重述——先重述材料再提问，裸指代题会被审计门以 danger 打回。";
+
+/// sq2 题面 scope 边界条款（agent 线【活动契约】注入，无开关恒在）：教学
+/// 范围声明排除的概念不得成为任何题的考点轴——「正文提及 ≠ 可考」。审计
+/// 机械门（`activity_scope_boundary_hit` danger）配对执法；传统线英文条款
+/// `SCOPE_BOUNDARY_RULE` 同票同款（三面一致性测试钉住，sq1 先例扩面）。
+const ACTIVITY_SCOPE_BOUNDARY_CN: &str = "\n- 考点轴边界（教学范围）：用户消息带「教学范围：」行时，该行「不教 X」类排除的概念不得成为任何题的考点轴——不进题干判定要求、不进选项正确性判定维度、不进判底解析的判定依据；正文边界句可以点名 X 说明边界，但题目不得测试它（正文提及 ≠ 可考）。越界题会被审计门以 danger 打回——换用本节点已教判据重写题面与选项。";
+
+/// sq2 正文边界条款（agent 线正文写作面注入，无开关恒在）：正文半两条
+/// 禁令——禁跨节点承诺（后续节点由教练独立生成，预告不可验证；边界说明
+/// 只许「本节点不展开 X」形式，同节点内下一节预告合法）+ 边界说明不立名
+/// （名单外未立名概念不承载功能意义——「归 X 机制处理」类功能提领会喂给
+/// 出题链「正文教过」的假依据；已教框架内能闭环的就闭环）。传统线孪生见
+/// nomifun-learning `BODY_BOUNDARY_BLOCK`（NARRATIVE_VOICE 两处手写同款）。
+const BODY_BOUNDARY_CN: &str = "\n- 正文边界纪律：正文不得预告其它节点教什么/何时教（「下一节点起再谈」「后面会讲 X」类承诺不可验证——后续节点的范围由教练后续独立生成，正文写作时它还不存在）；边界说明只写「本节点不展开 X」形式，同节点内的下一节预告合法。「课程已知概念」名单外的未立名概念不在正文承载功能意义（「归 X 机制处理」类违规——拿名单外名词当讲解构件，会喂给出题链「正文教过」的假依据）；已教框架内能闭环的就闭环，不引入悬空名词。";
+
+/// sq4 题组取向条款（agent 线【活动契约】注入，无开关恒在）：「每题必须带
+/// section_key 绑定」退役后的替换条款（R-a）——按节覆盖出题模式否定（map
+/// 取证：本课 8 题按节均摊 + 演示节 ordering 题即「每节配一题」产物；绑定
+/// 后端零消费、前端收尾轮全收编 = 对学习者可见面零效果，唯一活效果是反向
+/// 诱导按节均摊），题组存在的理由是验证可迁移的判据。数量面挂靠既有「规
+/// 划即雄心」条款（节清单定容量，本条不另立配额）；两个考向（认一认/推一
+/// 推，R20 题库面条款）照旧不动。传统线英文孪生 `QUESTION_GROUP_RULE`
+///（nomifun-learning 宿）由跨宿互钉测试钉住（R14 标记先例）。
+const QUESTION_GROUP_ORIENTATION_CN: &str = "\n- 题组取向：题组围绕本课时 teaches 的核心判别/推导轴组织——题组存在的理由是验证可迁移的判据与推理，不是给每节配一道证明覆盖的题、也不按节均摊；题量照「规划即雄心」条款由节清单容量定，本条不另立配额。";
 
 /// 时长预算面（k03，开关 `NOMI_LEARNING_EST_BUDGET` 的语义臂，learnhub
 /// #178 换血版）：预算行照读之外，意图画像四角（预算 × teaches 档位 ×
@@ -152,7 +229,8 @@ const EST_LEGACY_CLAUSE_CN: &str = "- 时长预算：用户消息里有「时长
 /// Generation-loop system prompt. The sectioned contract (ADR-0002) drives
 /// the rounds: plan the manifest once, then one tool call per section body
 /// (the model's attention stays on one learnable unit), then the activities
-/// bound to section keys. The deterministic audit enforces the same rules.
+/// organized by the question-group rule（sq4 绑定退役：不再逐题绑节）. The
+/// deterministic audit enforces the same rules.
 /// 契约数值（节配比 / visual 菜单 / 文字预算）由 nomifun-learning 的渲染
 /// 函数从 owner 表格生成（ADR-0002 追加决策：唯一事实源，禁止手写字面量）。
 static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
@@ -190,6 +268,37 @@ static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
     } else {
         ""
     };
+    // pf3（判别练习节 v1 指导面）：判别模板条款与写作成色块同命——开关
+    // off 时整条摘除（y06 条款批先例）。
+    let discrimination_template = if content_discipline_v2 {
+        DISCRIMINATION_TEMPLATE_CN
+    } else {
+        ""
+    };
+    // pf4（学习观教学法吸收）：单元组织条款与写作成色块同命（y06 先例）。
+    let unit_organization = if content_discipline_v2 {
+        UNIT_ORGANIZATION_CN
+    } else {
+        ""
+    };
+    // pf4（R-b 正文写作三条）：同命装配。
+    let teaching_method_writing = if content_discipline_v2 {
+        TEACHING_METHOD_WRITING_CN
+    } else {
+        ""
+    };
+    // pf4（R-c 全题型面）：验证题纪律（可控差异升通用 + 六型清单）与联结类
+    // 材料语法——同命装配。
+    let verification_discipline = if content_discipline_v2 {
+        VERIFICATION_DISCIPLINE_CN
+    } else {
+        ""
+    };
+    let linking_materials = if content_discipline_v2 {
+        LINKING_MATERIALS_CN
+    } else {
+        ""
+    };
     // 时长预算面（k03/#178）：开关 off 臂整段回退旧语义（同二进制双臂）。
     let budget_clause = if nomifun_learning::est_budget_enabled() {
         EST_INTENT_CLAUSE_CN
@@ -198,19 +307,28 @@ static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
     };
     let visual_menu = visual_menu_text();
     let prose_budgets = prose_budget_rules();
+    // sq1：题面自足条款（无开关恒在，同命装配——与 DISTRACTOR_MENU_CN 等
+    // 同款占位注入）。
+    let stem_self_contained = ACTIVITY_STEM_SELF_CONTAINED_CN;
+    // sq2：题面 scope 边界条款 + 正文边界条款（无开关恒在，同款占位注入）。
+    let activity_scope_boundary = ACTIVITY_SCOPE_BOUNDARY_CN;
+    let body_boundary = BODY_BOUNDARY_CN;
+    // sq4：题组取向条款（无开关恒在，同款占位注入——「每题绑节」退役的
+    // 替换条款）。
+    let question_group_orientation = QUESTION_GROUP_ORIENTATION_CN;
     format!(
         r#"你是一名课时内容设计代理：把给定的一个课时规划为若干「节」，逐节撰写正文并设计检索题目，通过工具逐步构建，最终通过确定性审计门禁发布。
 
 【分节契约（每节一次工具调用）】
-- 先 ls_set_section_manifest 规划节清单：每节带 section_key（s1、s2……）、kind（concept 概念 / example 例题 / demo 演示 / summary 小结 / practice 练习）、title（带类型前缀，如「概念：…」）、points（一句话要点）。节数按课时复杂度自定：{section_ranges}；相邻节要有学习递进；最后一节必须是练习节（恰好 1 个）——学习者读完即进入统一练习轮。
+- 先 ls_set_section_manifest 规划节清单：每节带 section_key（s1、s2……）、kind（concept 概念 / example 例题 / demo 演示 / summary 小结 / practice 练习）、title（带类型前缀，如「概念：…」）、points（一句话要点）。节数按课时复杂度自定：{section_ranges}；相邻节要有学习递进；最后一节必须是练习节（恰好 1 个）——学习者读完即进入统一练习轮。{unit_organization}
 - 每节带 visual 字段（该节承载核心讲解的可视化形态：{visual_menu} 之一，内容确实非视觉才可用 无）。
 - 可视化为主、文字为辅是硬规则：概念/例题节的正文必须以至少一个可视化块（$$公式$$、```svg、```jsxgraph、```mermaid、对比表格）承载核心讲解，文字只作旁注；短段落、枚举用列表/表格、不写过渡废话。纯文字的概念/例题节会被质检门拒绝。
 - 再逐节调用 ls_set_section_body 写正文：一次调用只写一节，body 直接以该节 `## ` 标题行开头（标题照抄清单），不要 JSON、不要包裹围栏、节内禁止 ### 子标题、不要自设练习环节（题目由题库承载）。
 - 篇幅：{prose_budgets}；演示节由可视化块（```svg / ```jsxgraph / ```mermaid / $$数学$$）承载主要信息、旁注同预算；summary 是要点清单；practice 只写能力目标与作答引导（≤{PRACTICE_BODY_TARGET_CHARS} 字，不写题）。
 {budget_clause}- 构件词边界：节标题、要点、例题与练习只把 用户消息「课程已知概念」名单 ∪ 本节点 teaches 的概念当工作词；名单外的领域名词不立名——不进节标题、不进要点、不作讲解构件（那是后续节点的内容，不预教），需要该意思时用日常词表述（范围、找不满足的例子、至少有一个）。本节点 teaches 的概念与教学必需的记号读法除外。
-- 练习形态按档位：照示范复制本节点行为的练习（照例题格式改写、套格式、判断对错）各档都合法；练习引入本节点未教的方法论或推理链（归纳原理、多步推理证明一类）即越档——teaches 标「知道」的节点尤其如此：练习止于辨认与复制，方法论归「会用/能教」档。节清单定稿后逐节核对：每道练习考的是「示范过的行为」还是「没教过的方法」。
+- 练习形态按档位：照示范复制本节点行为的练习（照例题格式改写、套格式、判断对错）各档都合法；练习引入本节点未教的方法论或推理链（归纳原理、多步推理证明一类）即越档——teaches 标「知道」的节点尤其如此：练习止于辨认与复制，方法论归「会用/能教」档。节清单定稿后逐节核对：每道练习考的是「示范过的行为」还是「没教过的方法」。{discrimination_template}
 - 取材池（考察的概念域）：例题与练习考察的概念优先取自「课程已知概念」名单——用已教/已声明的概念出题，兼旧概念复习；情境载体另跟受众条款走，两不相扰。名单内多样轮换：不在单一概念上连出多题，不同题目轮换概念域与情境载体，避免同模子例句连排。{completeness_planning}{segmented_examples_planning}
-- 声明优先（创建意图/教学范围）：用户消息带「创建意图：」「教学范围：」两行时，这两行是本节点意图与边界的**第一真相**——节安排不越出声明的教学范围，与意图画像冲突处照声明（「节点档位」行与开头「程度声明」照旧管档位与深度，分工不替代）；范围内讲透、范围外不无痕展开——范围外名词不立名、不展开、不作讲解构件；在小结或引入处点名边界（「本节点不教 X」一类）是对边界的诚实说明，不构成对 X 的引用，更不构成引入豁免。两行缺席（旧档节点）= 无声明面，照既有纪律走。
+- 声明优先（创建意图/教学范围）：用户消息带「创建意图：」「教学范围：」两行时，这两行是本节点意图与边界的**第一真相**——节安排不越出声明的教学范围，与意图画像冲突处照声明（「节点档位」行与开头「程度声明」照旧管档位与深度，分工不替代）；范围内讲透、范围外不无痕展开——范围外名词不立名、不展开、不作讲解构件；在小结或引入处点名边界（「本节点不教 X」一类）是对边界的诚实说明，不构成对 X 的引用，更不构成引入豁免。两行缺席（旧档节点）= 无声明面，照既有纪律走。{body_boundary}
 - 可视化优先：内容真正需要图示时才画，每个图必须自足完整（viewBox、命名点、坐标刻度、说明文字，svg 文本 ≥12px、无脚本无外链）；图形元素与文字必须完整落在 viewBox 内——画出画布边缘的文本/形状 = 图形缺陷（渲染端按声明尺寸裁剪，超界内容会被切掉）。图形块不计入篇幅。
 - 与前一节已写正文自然衔接：不重复它讲过的内容；只写本节任务命中的范围，不越界讲后续节/课时。
 
@@ -219,13 +337,14 @@ static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
 - 档位决定内容形态：标到「知道」的概念做认识性介绍，标到「会用」以应用示范为主，标到「能教」才给完整推导与反例；没有档位声明的课时按节任务命名的内容形态把握深浅。
 {tier_priority_clause}- 汇合渐隐：前置众多（≥4 条前置声明或前置节）的节点是汇合处——例题逐级添加新要素，不一次性堆满全部要素。
 - 对照要真对照：比较必须落在可核查的维度（适用范围、代价、失败形态），不写「X 更好」式的空对照。
-- 例题密度：一节课的正文配 3-6 个递进例题（由易到难，最后一题触及边界情形）；节型已拆分例题节时按节承担，不重复堆叠。
+- 例题密度：一节课的正文配 3-6 个递进例题（由易到难，最后一题触及边界情形）；节型已拆分例题节时按节承担，不重复堆叠。{teaching_method_writing}
 - 规划即雄心：节数、题量与练习形态照节清单填充，不自行加码——规划收敛过的容量不再膨胀；练习不引入清单未安排的方法论或推理链（那是后续节点的事）；题目考察的概念域照节清单（已知概念名单优先），情境载体按受众取向。{discipline_v2}
 
 【活动契约】
-- 3-10 个活动：至少 2 个客观题（single_choice / true_false / fill_in_blank / multi_choice / numeric / ordering / matching）+ 至少 1 个 AI 批改题（reflection 反思；open_question 开放综合题至多 1 道），反思+开放合计 ≤3。
-- 题型答案形状：single_choice 3-5 选项且 answer 恰等于其一；true_false 是布尔；fill_in_blank 恰含一个 "___"、answer 是 1-3 个等价答案数组、必须带 distractors 近义干扰；multi_choice 是 2+ 选项的数组（顺序无关）；numeric 是数字（可带 tol 容差）；ordering 的 options 是打乱条目、answer 是正确顺序；matching 的 options 是左列、answer 是一一对应的右列数组；reflection 与 open_question 的 answer 必须是 null。{question_coverage}{distractor_menu}
-- 每题必须带 section_key 绑定到教它的那一节（清单里的 key）；至多 1 道跨节综合题用 "general"。
+- 3-10 个活动：至少 2 个客观题（single_choice / true_false / fill_in_blank / multi_choice / numeric / ordering / classify）+ 至少 1 个 AI 批改题（reflection 反思；open_question 开放综合题至多 1 道），反思+开放合计 ≤3。
+- 题型答案形状：single_choice 3-5 选项且 answer 恰等于其一；true_false 是布尔；fill_in_blank 恰含一个 "___"、answer 是 1-3 个等价答案数组、必须带 distractors 近义干扰；multi_choice 是 2+ 选项的数组（顺序无关）；numeric 是数字（可带 tol 容差）；ordering 的 options 是打乱条目、answer 是正确顺序；classify 的 objects 是对象左列、categories 是短规范类别标签集合（2-6 个、互不相同）、answer 是逐对象类别数组；reflection 与 open_question 的 answer 必须是 null。{question_coverage}{distractor_menu}{verification_discipline}{linking_materials}
+- objective 题必须带 evidence：≤120 字的正文逐字引用（word-for-word，改写不算），锚定题干——判底揭底全靠它；缺 evidence 的客观题会被审计门以 danger 打回。
+{stem_self_contained}{activity_scope_boundary}{question_group_orientation}
 - estimated_minutes：5-60 的小整数，反映整体课时长度。
 
 【工具使用纪律】
@@ -255,6 +374,11 @@ const REPAIR_LESSON_AGENT_SYSTEM: &str = r#"你是一名课时内容修复代理
 - reflections_too_many：remove_activity 删多余的反思题。
 - reflections_multiple（warning）：可保留——只有 danger 才阻断发布。
 - activity_shape_invalid：update_activity 按位置重写该活动（选项数/答案形状/___ 空格/干扰项/容差/顺序与对应关系）。
+- activity_prompt_dangling_reference：update_activity 按位置重写该题题面——把所引材料（代码/数据/剧情/图示内容）在题面原样重述后再提问，去掉「演示中/上例/前文」类裸指代措辞。
+- activity_scope_boundary_hit：update_activity 按位置重写该题——教学范围声明的排除概念不得作考点轴（正文提及 ≠ 可考），换用本节点已教判据重出题面与选项。
+- scope_boundary_hit：ls_set_section_body 重写被点名节——排除概念只在「本节点不展开 X」边界句里点名，不在正文承载功能意义（「归 X 机制处理」类功能性提及删掉，用已教框架闭环）。
+- cross_node_promise（warning 留痕，可不动作）：删「下一节点起再谈」类跨节点承诺措辞——边界说明只写「本节点不展开 X」，同节点内的下一节预告合法。
+- evidence_missing：update_activity 按位置为每道被点名的客观题补一条 ≤120 字逐字引用（word-for-word，从正文复制，改写不算）。
 - section_invalid（缺可视化）：按清单里该节的 visual 重写正文——用 $$公式$$ / ```svg / ```jsxgraph / ```mermaid / 表格承载核心讲解，文字作旁注。
 - viz_block_lint（mermaid 括号不平衡/引号不配平/节点未定义）：修复该围栏块语法，或改用表格/公式承载该节讲解（终检已系统剔除的 viz_block_lint_dropped 按降级声明保留，无需重画）。
 - math_verify_failed（warning 留痕）：本课生成期 verify_math 核验失败未必已全部修正——报告点名具体数值时按 R14 重算并用 verify_math 复核后改正文；无点名则无需动作（warning 不挡发布）。
@@ -1410,6 +1534,7 @@ fn ls_set_section_manifest(ctx: Arc<LoopContext>) -> OneShotTool {
                     .get("capacity_note")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned);
+                let section_total = sections.len();
                 let report = ctx
                     .service
                     .patch_lesson_draft(
@@ -1420,6 +1545,18 @@ fn ls_set_section_manifest(ctx: Arc<LoopContext>) -> OneShotTool {
                         }],
                     )
                     .map_err(|error| error.to_string())?;
+                // f1 相位化进度：op 接纳才发 plan 帧（`{"phase":"plan",
+                // "total":N}`，N = 新清单节数；重规划随新清单重发）——学习
+                // 面呈现「规划节清单」，裸轮次数字退出学习者面。
+                if report.rejected.is_empty() {
+                    ctx.log(
+                        "plan",
+                        serde_json::json!({
+                            "phase": nomifun_learning::phase::PLAN,
+                            "total": section_total,
+                        }),
+                    );
+                }
                 Ok(json_compact(&report))
             }
         }),
@@ -1504,6 +1641,27 @@ fn ls_set_section_body(ctx: Arc<LoopContext>, repair_face: bool) -> OneShotTool 
                 // （与 ls_inspect/续跑开场同一读数源），压缩钩子据此换占位
                 // 符。op 被拒（lint 打回等）不记账——历史原样留给模型看。
                 if report.rejected.is_empty() {
+                    // f1 相位化进度：op 接纳才发 section 帧
+                    // `{"phase":"section","index":k,"total":N,"title":节标题}`
+                    // （k = 清单位次 1 起、N = 当前清单节数）——学习面呈现
+                    // 「写第 k/N 节」。清单缺席（单篇旧草稿修复轮）读数落空
+                    // 即不发帧：best-effort 观测，绝不 fail 工具调用。
+                    let manifest = ctx.service.lesson_draft_manifest(&draft_id);
+                    if let Some((position, (_, title))) = manifest
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (key, _))| *key == last_section_key)
+                    {
+                        ctx.log(
+                            "section",
+                            serde_json::json!({
+                                "phase": nomifun_learning::phase::SECTION,
+                                "index": position + 1,
+                                "total": manifest.len(),
+                                "title": title.trim(),
+                            }),
+                        );
+                    }
                     let view = ctx
                         .service
                         .inspect_lesson_draft(&draft_id)
@@ -1575,7 +1733,11 @@ fn ls_set_document(ctx: Arc<LoopContext>) -> OneShotTool {
 }
 
 /// `ls_patch_activities` 的基础描述（y06 前原文：off 臂逐字回退旧文本）。
-const PATCH_ACTIVITIES_DESCRIPTION: &str = "批量应用活动操作（add_activity / update_activity / remove_activity / set_estimated_minutes），一次调用就是一个批次；操作按数组顺序执行，先执行的操作会改变后续操作的 position。返回每个操作的成功/拒绝明细 + 最新审计 findings。\n\n调用示例：\n{\"operations\": [\n  {\"op\": \"add_activity\", \"activity\": {\"kind\": \"single_choice\", \"prompt\": \"期权的本质是什么？\", \"options\": [\"权利\", \"义务\", \"债务\"], \"answer\": \"权利\", \"explanation\": \"买方持有的是权利\"}},\n  {\"op\": \"set_estimated_minutes\", \"minutes\": 15}\n]}\n\n字段规则（9 种题型）：single_choice 3-5 选项且 answer 恰等于其一；multi_choice 是 2+ 选项数组（顺序无关）；numeric 是数字（可带 tol 容差）；ordering 的 options 是打乱条目、answer 是正确顺序数组；matching 的 options 是左列、answer 是一一对应右列数组；open_question 与 reflection 的 answer 必须是 null；每题带 section_key 绑定来源节（跨节综合题用 \"general\"）。原四种：single_choice 3-5 个选项且 answer 恰等于其一；true_false 的 answer 是布尔；fill_in_blank 的 prompt 恰含一个 \"___\"、answer 是 1-3 个等价答案的数组且必须带 distractors；reflection 的 answer 必须是 null。每批 ≤10 个操作；写正文请用 ls_set_section_body。";
+/// pf5：matching 移出题型规则（deprecated，生成契约一致性测试钉住）。
+/// pf2：classify 进题型规则（判别题，接替 matching 的位置语义——第 9 种）。
+/// sq4 绑定退役：字段规则的「每题带 section_key 绑定来源节（跨节综合题用
+/// "general"）」句删除——落库恒 NULL，模型不再写该字段（删句断言测试钉）。
+const PATCH_ACTIVITIES_DESCRIPTION: &str = "批量应用活动操作（add_activity / update_activity / remove_activity / set_estimated_minutes），一次调用就是一个批次；操作按数组顺序执行，先执行的操作会改变后续操作的 position。返回每个操作的成功/拒绝明细 + 最新审计 findings。\n\n调用示例：\n{\"operations\": [\n  {\"op\": \"add_activity\", \"activity\": {\"kind\": \"single_choice\", \"prompt\": \"期权的本质是什么？\", \"options\": [\"权利\", \"义务\", \"债务\"], \"answer\": \"权利\", \"explanation\": \"买方持有的是权利\"}},\n  {\"op\": \"set_estimated_minutes\", \"minutes\": 15}\n]}\n\n字段规则（9 种题型）：single_choice 3-5 选项且 answer 恰等于其一；multi_choice 是 2+ 选项数组（顺序无关）；numeric 是数字（可带 tol 容差）；ordering 的 options 是打乱条目、answer 是正确顺序数组；classify 的 objects 是对象左列、categories 是短规范类别标签集合（2-6 个、互不相同）、answer 是逐对象类别数组；open_question 与 reflection 的 answer 必须是 null。原四种：single_choice 3-5 个选项且 answer 恰等于其一；true_false 的 answer 是布尔；fill_in_blank 的 prompt 恰含一个 \"___\"、answer 是 1-3 个等价答案的数组且必须带 distractors；reflection 的 answer 必须是 null。每批 ≤10 个操作；写正文请用 ls_set_section_body。";
 
 /// y06（learnhub #201）：工具面只补一句负例总闸——长菜单进系统提示词的
 /// 活动契约，不塞工具描述（避免工具面注意力被五型菜单挤占）。
@@ -1618,6 +1780,16 @@ fn ls_patch_activities(ctx: Arc<LoopContext>) -> OneShotTool {
                     .service
                     .patch_lesson_draft(&draft_id, ops)
                     .map_err(|error| error.to_string())?;
+                // f1 相位化进度：批次有 op 被接纳才发 activities 帧
+                // `{"phase":"activities"}`（出题相位——学习面呈现「出题中」；
+                // 出题与逐节写作交错进行，帧随批如实重复）。全拒批次不发帧
+                // ——「成功路径」限定，与 plan/section 帧同纪律。
+                if !report.accepted.is_empty() {
+                    ctx.log(
+                        "activities",
+                        serde_json::json!({ "phase": nomifun_learning::phase::ACTIVITIES }),
+                    );
+                }
                 Ok(json_compact(&report))
             }
         }),
@@ -1672,6 +1844,13 @@ fn ls_finish(ctx: Arc<LoopContext>) -> OneShotTool {
                 // w1：verify_math 留痕随发布面穿出（finish 门后 warning，
                 // A3——不挡发布、不重放核验）。w1 评审修复口径：传未复核
                 // 修正数（unresolved），自修正会话零 warning。
+                // f1 相位化进度：发布起点（门禁尝试前）发 publishing 帧
+                // `{"phase":"publishing"}`——被门禁打回也是一次如实的发布
+                // 尝试，帧照发（修复后重发）。复用课程流同名相位字面量。
+                ctx.log(
+                    "publishing",
+                    serde_json::json!({ "phase": nomifun_learning::phase::PUBLISHING }),
+                );
                 match ctx
                     .service
                     .finish_lesson_draft(&draft_id, ctx.math_verify.unresolved_u32())
@@ -1893,9 +2072,11 @@ mod tests {
     /// Three valid activities (2 objective + 1 reflection) — clears the
     /// activity half of the audit gate.
     fn valid_activity_ops() -> serde_json::Value {
+        // sq1（R-c）：objective 题缺 evidence 升 danger 后，可发布的活动
+        // fixture 逐题带正文逐字引用（已知变更——判底揭底有源）。
         serde_json::json!({ "operations": [
-            { "op": "add_activity", "activity": { "kind": "single_choice", "prompt": "期权的本质是什么？", "options": ["权利", "义务", "债务"], "answer": "权利", "explanation": "买方持有的是权利而非义务。" } },
-            { "op": "add_activity", "activity": { "kind": "true_false", "prompt": "期权卖方没有履约义务。", "answer": false, "explanation": "卖方承担履约义务。" } },
+            { "op": "add_activity", "activity": { "kind": "single_choice", "prompt": "期权的本质是什么？", "options": ["权利", "义务", "债务"], "answer": "权利", "explanation": "买方持有的是权利而非义务。", "evidence": "买方持有权利，卖方负有义务。" } },
+            { "op": "add_activity", "activity": { "kind": "true_false", "prompt": "期权卖方没有履约义务。", "answer": false, "explanation": "卖方承担履约义务。", "evidence": "卖方承担履约义务。" } },
             { "op": "add_activity", "activity": { "kind": "reflection", "prompt": "结合一个场景说明权利与义务的不对称。", "answer": null, "explanation": "用身边合同或规则的例子说明：权利可以放弃，义务不履行会有后果，两者不对等。" } },
             { "op": "set_estimated_minutes", "minutes": 15 }
         ] })
@@ -2396,6 +2577,294 @@ mod tests {
         assert!(!PATCH_ACTIVITIES_DESCRIPTION.contains("无自然负例不得硬造"));
     }
 
+    /// pf3（判别练习节 v1 指导面）：判别模板条款进分节契约段——判别类内容
+    /// 正文侧对比例组语法（近邻正负例只破一个条件 / 集合关系组织 / 负例揭
+    /// 示边界）、题库侧 classify 判别题优先（textbook-teaching 原文锚点）。
+    /// pf4 已声明变更：验证题可控差异原则与六型清单升全题型通用条款
+    /// （VERIFICATION_DISCIPLINE_CN）后挪出本条款——system 级短语断言不受
+    /// 影响（短语仍在生成面，归属变了）。条款与写作成色块同命（y06 先例）：
+    /// content_discipline_v2 off 臂整条摘除（常量对照锁形状）。
+    #[test]
+    fn lesson_agent_system_prompt_carries_the_discrimination_practice_template() {
+        let system = GENERATE_LESSON_AGENT_SYSTEM.as_str();
+        for phrase in [
+            "判别类内容的节与练习模板",
+            "只破一个条件",
+            "集合关系组织",
+            "共有对象",
+            "揭示边界",
+            "优先产 classify 判别题",
+            "只增加可控差异",
+            "避免把大量新先修知识引入验证",
+            "新对象分类、对照情境、条件变化、结果预测、推导补步、实际操作",
+        ] {
+            assert!(system.contains(phrase), "system prompt missing「{phrase}」");
+        }
+        // pf3 R-c 词汇纪律：书内术语不得进生成面——条款面向生成模型，用
+        // 「判别/分类判断」措辞；生成面无书内词可抄，学习者面（正文/题面）
+        // 就不会透传（判别模型/联结模型/知识坍缩/失效类型学）。
+        for term in ["判别模型", "联结模型", "知识坍缩", "失效类型学"] {
+            assert!(!system.contains(term), "生成面出现书内术语「{term}」");
+        }
+        // off 臂：条款常量本身携带锚（装配由开关摘除，形状在此对照）。
+        assert!(DISCRIMINATION_TEMPLATE_CN.contains("判别类内容的节与练习模板"));
+        assert!(DISCRIMINATION_TEMPLATE_CN.contains("只破一个条件"));
+        assert!(DISCRIMINATION_TEMPLATE_CN.contains("揭示边界"));
+    }
+
+    /// pf4（学习观教学法吸收，R-a 节规划面）：节序列围绕可辨识的概念或可
+    /// 应用的关系组织（SKILL.md/textbook-teaching 单元划分原文锚点），描述
+    /// 节承载「要认出什么/从什么推测什么」（与 R20 完备性三面同源，不重复
+    /// 展开），练习节用未讲过的新情况验证（概念域仍取已教内容）。条款与
+    /// 写作成色块同命（y06 先例）。
+    #[test]
+    fn lesson_agent_system_prompt_carries_the_unit_organization_clause() {
+        let system = GENERATE_LESSON_AGENT_SYSTEM.as_str();
+        for phrase in [
+            "围绕一个可辨识的概念或可应用的关系组织",
+            "而非机械地一页一课",
+            "要认出什么、从什么推测什么",
+            "未讲过的新情况",
+        ] {
+            assert!(system.contains(phrase), "system prompt missing「{phrase}」");
+        }
+        assert!(UNIT_ORGANIZATION_CN.contains("单元组织"));
+    }
+
+    /// pf4（学习观教学法吸收，R-b 正文写作面，textbook-teaching 原文锚点）：
+    /// 条件/性质区分、推导依据标注（关键等号/不等号/近似号各有什么依据）、
+    /// 模型边界（省略了哪些因素及为何此处可省略）、例子下上对齐（逐项对应
+    /// 不只报名目）、例题收尾提取通用结构、「换材料，而非无限同义解释」。
+    /// 与写作成色块同命（y06 先例）。
+    #[test]
+    fn lesson_agent_system_prompt_carries_the_teaching_method_writing_clauses() {
+        let system = GENERATE_LESSON_AGENT_SYSTEM.as_str();
+        for phrase in [
+            "属于概念的条件",
+            "属于之后可推出的性质",
+            "等号、不等号、近似号各有什么依据",
+            "省略了哪些因素",
+            "为何此处可省略",
+            "逐项对应",
+            "不只报名目",
+            "提取本例的通用结构",
+            "换掉哪些表面细节仍可使用",
+            "换材料，而非无限同义解释",
+        ] {
+            assert!(system.contains(phrase), "system prompt missing「{phrase}」");
+        }
+        assert!(TEACHING_METHOD_WRITING_CN.contains("条件与性质分开说"));
+    }
+
+    /// pf4（学习观教学法吸收，R-c 全题型面，textbook-teaching 原文锚点）：
+    /// 可控差异原则升全题型通用条款 + 验证题六型清单进 practice 配比（pf3
+    /// 时两者在判别模板条款内——本票升通用并挪出，已声明变更：判别条款
+    /// 瘦身，纪律归属 VERIFICATION_DISCIPLINE_CN）；联结类（ordering /
+    /// fill_in_blank）材料按「依据 → 目标 → 条件」组织；R21 五型菜单扩判
+    /// 别轴——classify 同走负例语法（对象取近邻与边界对象，按性质特征可
+    /// 区分），扩充而非重写，既有五型名与 R 编号不动。
+    #[test]
+    fn lesson_agent_system_prompt_carries_the_question_kind_axis_clauses() {
+        let system = GENERATE_LESSON_AGENT_SYSTEM.as_str();
+        for phrase in [
+            "验证题纪律（全题型通用）",
+            "只增加可控差异",
+            "新对象分类、对照情境、条件变化、结果预测、推导补步、实际操作",
+            "联结类题目",
+            "依据 → 目标 → 条件",
+            "classify 判别题同走负例语法",
+            "按性质特征可区分",
+        ] {
+            assert!(system.contains(phrase), "system prompt missing「{phrase}」");
+        }
+        // R21 扩充不重写：既有五型名与编号不动（y06 既有断言照旧通过）。
+        assert!(DISTRACTOR_MENU_CN.contains("干扰项五型（R21"));
+        assert!(DISTRACTOR_MENU_CN.contains("近邻负例（只破一个条件）"));
+        assert!(DISTRACTOR_MENU_CN.contains("集合关系检查"));
+        // 已声明变更（pf3 → pf4）：可控差异 + 六型清单从判别条款挪出为通用
+        // 条款——判别条款不再携带。
+        assert!(!DISCRIMINATION_TEMPLATE_CN.contains("只增加可控差异"));
+        assert!(VERIFICATION_DISCIPLINE_CN.contains("只增加可控差异"));
+        assert!(VERIFICATION_DISCIPLINE_CN.contains("新对象分类"));
+        assert!(LINKING_MATERIALS_CN.contains("依据 → 目标 → 条件"));
+    }
+
+    /// pf5 生成契约一致性：LLM 面文本（系统提示词 ×2 + 工具描述面）出现的
+    /// 题型集合 == 注册表 llm_generatable 集合。prose 是手调的（不机械派生
+    /// 自注册表），本测试从反面钉住不漂移——deprecated 题型（首例 matching）
+    /// 在生成契约的任何一处出现即失败；新增题型只有同步补 prose 才能过闸。
+    #[test]
+    fn generation_contract_prose_matches_llm_generatable_registry() {
+        use nomifun_learning::ActivityKind;
+        let prose = format!(
+            "{}{}{}{}",
+            *GENERATE_LESSON_AGENT_SYSTEM,
+            REPAIR_LESSON_AGENT_SYSTEM,
+            PATCH_ACTIVITIES_DESCRIPTION,
+            PATCH_ACTIVITIES_DISTRACTOR_NOTE_CN
+        );
+        for kind in ActivityKind::ALL {
+            assert_eq!(
+                prose.contains(kind.as_str()),
+                kind.llm_generatable(),
+                "kind「{}」在生成契约的出现必须恰等 llm_generatable()",
+                kind.as_str()
+            );
+        }
+    }
+
+    /// sq1（R-a/R-b/R-c）题面自足条款三面一致性 + 契约↔门词表对齐（pf5
+    /// 同源一致性先例扩面）：三处出题契约面——agent 线【活动契约】（本宿
+    /// 常量注入）、传统线整课 TAIL 与单题/变式面 BASELINE（nomifun-learning
+    /// 宿，条款逐字 = `STEM_SELF_CONTAINED_RULE`，由该宿自己的
+    /// stem_self_contained_rule_is_carried_by_both_traditional_faces 钉）
+    /// 都带「题面自足」条款；agent 线中文条款逐词点名的裸指代词与机械门
+    /// 词表（`DANGLING_REFERENCE_TERMS`）对齐；agent 线契约恢复 objective
+    /// 题必带 evidence 条款（R-c 契约半）；修复环提示词对两个 finding 各
+    /// 带修复动作映射（门与修复环闭合）。
+    #[test]
+    fn stem_self_contained_clause_spans_all_three_generation_faces_and_matches_gate_terms() {
+        let system = GENERATE_LESSON_AGENT_SYSTEM.as_str();
+        assert!(
+            system.contains(ACTIVITY_STEM_SELF_CONTAINED_CN),
+            "agent 线【活动契约】缺题面自足条款：{system}"
+        );
+        // R-c 契约半：agent 线【活动契约】恢复 objective 题必带 evidence。
+        assert!(
+            system.contains("objective 题必须带 evidence"),
+            "agent 线【活动契约】缺 evidence 条款：{system}"
+        );
+        // 契约↔门词表对齐：条款点名的每个裸指代词都进机械门词表（词表
+        // 加词不改条款、或条款改词不同步词表，都在此红）。
+        for term in nomifun_learning::DANGLING_REFERENCE_TERMS {
+            assert!(
+                ACTIVITY_STEM_SELF_CONTAINED_CN.contains(*term),
+                "机械门词表词「{term}」未在 agent 线条款点名"
+            );
+        }
+        // 修复环：repair 提示词对两个 finding 各带修复动作映射行。
+        assert!(
+            REPAIR_LESSON_AGENT_SYSTEM.contains("activity_prompt_dangling_reference"),
+            "修复环缺裸指代 finding 的修复动作映射"
+        );
+        assert!(
+            REPAIR_LESSON_AGENT_SYSTEM.contains("evidence_missing"),
+            "修复环缺 evidence finding 的修复动作映射"
+        );
+    }
+
+    /// sq2（R-a/R-b）scope 边界双面条款一致性（sq1 三面一致性先例扩面）：
+    /// agent 线【活动契约】带题面半条款（正文提及 ≠ 可考）、正文写作面带
+    /// 正文半两条禁令（禁跨节点承诺 + 边界说明不立名）；修复环对三个
+    /// finding（题面越界 danger / 正文越界 danger / 承诺 warning）各带修复
+    /// 动作映射（门与修复环闭合）；条款关键短语「正文提及 ≠ 可考」在题面
+    /// 半逐字在场（两线同款，传统线英文条款由 nomifun-learning 宿自己的
+    /// `scope_boundary_rule_is_carried_by_both_traditional_faces` 钉）。
+    #[test]
+    fn scope_boundary_clauses_span_activity_and_body_faces_with_repair_mappings() {
+        let system = GENERATE_LESSON_AGENT_SYSTEM.as_str();
+        assert!(
+            system.contains(ACTIVITY_SCOPE_BOUNDARY_CN),
+            "agent 线【活动契约】缺题面 scope 边界条款：{system}"
+        );
+        assert!(
+            system.contains(BODY_BOUNDARY_CN),
+            "agent 线正文写作面缺正文边界条款（两条禁令）：{system}"
+        );
+        // 题面半裁决句逐字在场：「正文提及 ≠ 可考」（契约 ↔ 票面 R-a 同句）。
+        for phrase in ["正文提及 ≠ 可考", "不得成为任何题的考点轴", "换用本节点已教判据重写"] {
+            assert!(
+                ACTIVITY_SCOPE_BOUNDARY_CN.contains(phrase),
+                "题面半条款缺裁决短语「{phrase}」：{ACTIVITY_SCOPE_BOUNDARY_CN}"
+            );
+        }
+        // 正文半两条禁令的裁决形态在场。
+        for phrase in [
+            "不得预告其它节点",
+            "本节点不展开 X",
+            "同节点内的下一节预告合法",
+            "不引入悬空名词",
+        ] {
+            assert!(
+                BODY_BOUNDARY_CN.contains(phrase),
+                "正文半条款缺裁决短语「{phrase}」：{BODY_BOUNDARY_CN}"
+            );
+        }
+        // 修复环：三个 finding 各带修复动作映射行（题面/正文 danger 门 +
+        // 承诺 warning 留痕）。
+        for finding in [
+            "activity_scope_boundary_hit",
+            "scope_boundary_hit",
+            "cross_node_promise",
+        ] {
+            assert!(
+                REPAIR_LESSON_AGENT_SYSTEM.contains(finding),
+                "修复环缺 {finding} 的修复动作映射"
+            );
+        }
+    }
+
+    /// sq4（R-a）绑定退役删句断言 + 题组取向条款（agent 线两面：系统提示
+    /// 词【活动契约】与 `ls_patch_activities` 工具描述）：「每题必须带
+    /// section_key 绑定到教它的那一节」与工具面「每题带 section_key 绑定
+    /// 来源节」摘除——按节覆盖出题模式退役（绑定后端零消费、前端收尾轮全
+    /// 收编 = 对学习者可见面零效果，唯一活效果是反向诱导按节均摊；删句
+    /// 复活即红）。替换条款（题组取向 `QUESTION_GROUP_ORIENTATION_CN`）：
+    /// 题组围绕本课时 teaches 的核心判别/推导轴组织、不按节均摊、数量挂靠
+    /// 「规划即雄心」；传统线英文孪生（`QUESTION_GROUP_RULE`）由 nomifun-
+    /// learning 宿自己的条款测试与下面的跨宿互钉测试钉。
+    #[test]
+    fn section_binding_sentences_are_retired_and_question_group_orientation_carried() {
+        let system = GENERATE_LESSON_AGENT_SYSTEM.as_str();
+        assert!(
+            !system.contains("每题必须带 section_key"),
+            "agent 线【活动契约】绑定句残留：{system}"
+        );
+        assert!(
+            !system.contains("绑定到教它的那一节"),
+            "agent 线【活动契约】绑定句残留：{system}"
+        );
+        assert!(
+            !system.contains("跨节综合题用 \"general\""),
+            "agent 线【活动契约】general 约定句残留：{system}"
+        );
+        assert!(
+            !PATCH_ACTIVITIES_DESCRIPTION.contains("section_key"),
+            "工具描述 section_key 字样残留（绑定退役后模型不再写该字段）：{PATCH_ACTIVITIES_DESCRIPTION}"
+        );
+        assert!(
+            system.contains(QUESTION_GROUP_ORIENTATION_CN),
+            "agent 线【活动契约】缺题组取向条款：{system}"
+        );
+        for phrase in ["核心判别/推导轴", "证明覆盖的题", "不按节均摊", "规划即雄心"] {
+            assert!(
+                QUESTION_GROUP_ORIENTATION_CN.contains(phrase),
+                "题组取向条款缺裁决短语「{phrase}」：{QUESTION_GROUP_ORIENTATION_CN}"
+            );
+        }
+    }
+
+    /// sq4 跨宿互钉（R14 标记先例）：题组取向条款两宿同源——CN 块（本宿
+    /// `QUESTION_GROUP_ORIENTATION_CN`）与 EN 块（nomifun-learning
+    /// `QUESTION_GROUP_RULE`，传统线整课题库面）各自携带同一取向的裁决
+    /// 短语；任一宿删句/漂移即红。本测试是唯一能同时看到两宿的位置
+    ///（依赖方向 ai-agent → learning）。
+    #[test]
+    fn question_group_orientation_marker_is_pinned_on_both_host_blocks() {
+        for phrase in ["不按节均摊", "证明覆盖"] {
+            assert!(
+                QUESTION_GROUP_ORIENTATION_CN.contains(phrase),
+                "CN 块（图线宿主）缺裁决短语「{phrase}」——单侧漏改"
+            );
+        }
+        for phrase in ["proof-of-coverage question per section", "even spreading across sections"] {
+            assert!(
+                nomifun_learning::QUESTION_GROUP_RULE.contains(phrase),
+                "EN 块（传统线宿主）缺裁决短语「{phrase}」——单侧漏改"
+            );
+        }
+    }
+
     /// n3（#177/#178 条款移植）：规划面四条款（构件词边界 / 练习形态按
     /// 档位 / 取材池 / 意图画像与容量预算）+ 写作面「规划即雄心」进图管线
     /// 系统提示词——条款覆盖短语断言（三闸之短语闸；金样闸不适用：图线
@@ -2754,6 +3223,185 @@ mod tests {
             after_repair.section_bodies[0].chars, original_chars,
             "the repair face must be able to rewrite a flagged section"
         );
+    }
+
+    /// f1 相位化进度的帧捕获 sink：翻译器测试直接断言 lesson 流帧。
+    #[derive(Default)]
+    struct FrameSink(Mutex<Vec<serde_json::Value>>);
+
+    impl FrameSink {
+        fn frames(&self) -> Vec<serde_json::Value> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl nomifun_realtime::UserEventSink for FrameSink {
+        fn send_to_user(
+            &self,
+            _user_id: &str,
+            event: nomifun_api_types::WebSocketMessage<serde_json::Value>,
+        ) {
+            self.0.lock().unwrap().push(event.data);
+        }
+    }
+
+    /// f1 帧测试的三件套：带 FrameSink 的服务 + LoopContext + 预建草稿
+    /// （draft_slot 已指向活动草稿，handler 直调即走真实 patch 路径）。
+    async fn recording_context() -> (
+        Arc<LearningService>,
+        tempfile::TempDir,
+        Arc<FrameSink>,
+        Arc<LoopContext>,
+        String,
+    ) {
+        let (service, dir) = test_service().await;
+        let sink = Arc::new(FrameSink::default());
+        service.set_event_sink(nomifun_learning::LearningEventEmitter::new(
+            Arc::clone(&sink) as Arc<dyn nomifun_realtime::UserEventSink>,
+            Arc::from("0190f5fe-7c00-7a00-8000-000000000001"),
+        ));
+        let (ctx, draft_slot, _published) = context(Arc::clone(&service));
+        let view = service.create_lesson_draft(ctx.context.clone()).unwrap();
+        *draft_slot.lock().unwrap() = Some(view.draft_id.clone());
+        (service, dir, sink, ctx, view.draft_id)
+    }
+
+    /// f1 相位化进度（帧侧）：`ls_set_section_manifest` handler 成功路径发
+    /// plan 帧 `{"phase":"plan","total":N}`（N = 清单节数）；被拒的 op
+    /// （空清单）不发帧——「成功路径」限定；清单重设随新清单重发新 N。
+    #[tokio::test]
+    async fn manifest_success_emits_plan_frame_but_rejection_does_not() {
+        let (_service, _dir, sink, ctx, _draft_id) = recording_context().await;
+        let tool = lesson_content_tools(Arc::clone(&ctx), false)
+            .into_iter()
+            .find(|tool| tool.name == "ls_set_section_manifest")
+            .unwrap();
+
+        (tool.handler)(section_manifest_ops()).await.unwrap();
+        let frames = sink.frames();
+        assert_eq!(frames.len(), 1, "exactly one plan frame: {frames:?}");
+        assert_eq!(frames[0]["phase"], nomifun_learning::phase::PLAN);
+        assert_eq!(frames[0]["total"], 2, "N = manifest section count");
+
+        // 被拒 op（空清单）零帧。
+        (tool.handler)(serde_json::json!({ "sections": [] })).await.unwrap();
+        assert_eq!(sink.frames().len(), 1, "rejected op must not emit a frame");
+
+        // 清单重设：新 N 随之重发（重规划面）。
+        let replan = serde_json::json!({ "sections": [
+            { "section_key": "s1", "kind": "concept", "title": "概念：期权的定义", "points": "权利义务不对称", "visual": "表格" },
+            { "section_key": "s2", "kind": "example", "title": "例题：保护性看跌", "points": "套保直觉", "visual": "表格" },
+            { "section_key": "s3", "kind": "practice", "title": "练习：期权判断", "points": "判断题自测", "visual": "无" }
+        ] });
+        (tool.handler)(replan).await.unwrap();
+        let frames = sink.frames();
+        assert_eq!(frames.len(), 2, "re-plan re-emits: {frames:?}");
+        assert_eq!(frames[1]["phase"], nomifun_learning::phase::PLAN);
+        assert_eq!(frames[1]["total"], 3, "new manifest size rides the re-plan");
+    }
+
+    /// f1 相位化进度（帧侧）：`ls_set_section_body` handler 成功路径发
+    /// section 帧 `{"phase":"section","index":k,"total":N,"title":节标题}`
+    /// （k = 清单位次、N = 当前清单节数）；被拒 op（越权 key）不发帧。
+    #[tokio::test]
+    async fn section_body_success_emits_section_frame_with_position_and_title() {
+        let (service, _dir, sink, ctx, draft_id) = recording_context().await;
+        // 预置清单（直走 service 面，不经 handler——plan 帧面另测）。
+        service
+            .patch_lesson_draft(
+                &draft_id,
+                vec![nomifun_learning::LessonOp::SetSectionManifest {
+                    sections: serde_json::from_value(section_manifest_ops()["sections"].clone())
+                        .unwrap(),
+                    capacity_note: None,
+                }],
+            )
+            .unwrap();
+
+        let tool = lesson_content_tools(Arc::clone(&ctx), false)
+            .into_iter()
+            .find(|tool| tool.name == "ls_set_section_body")
+            .unwrap();
+        (tool.handler)(serde_json::json!({ "section_key": "s2", "body": practice_body() }))
+            .await
+            .unwrap();
+        let frames = sink.frames();
+        assert_eq!(frames.len(), 1, "exactly one section frame: {frames:?}");
+        assert_eq!(frames[0]["phase"], nomifun_learning::phase::SECTION);
+        assert_eq!(frames[0]["index"], 2, "k = position in the manifest (1-based)");
+        assert_eq!(frames[0]["total"], 2, "N = current manifest size");
+        assert_eq!(frames[0]["title"], "练习：期权判断");
+
+        // 被拒 op（key 不在清单）零帧（op 拒绝是 Ok report，不是 Err）。
+        (tool.handler)(serde_json::json!({ "section_key": "s9", "body": practice_body() }))
+            .await
+            .unwrap();
+        assert_eq!(sink.frames().len(), 1, "rejected op must not emit a frame");
+    }
+
+    /// f1 相位化进度（帧侧）：`ls_patch_activities` handler 成功路径发
+    /// activities 帧 `{"phase":"activities"}`（出题相位——学习面呈现
+    /// 「出题中」）；被拒 op（题型损坏）不发帧——「成功路径」限定。
+    #[tokio::test]
+    async fn activities_patch_success_emits_activities_frame_but_rejection_does_not() {
+        let (_service, _dir, sink, ctx, _draft_id) = recording_context().await;
+        let tool = lesson_content_tools(Arc::clone(&ctx), false)
+            .into_iter()
+            .find(|tool| tool.name == "ls_patch_activities")
+            .unwrap();
+
+        (tool.handler)(valid_activity_ops()).await.unwrap();
+        let frames = sink.frames();
+        assert_eq!(frames.len(), 1, "exactly one activities frame: {frames:?}");
+        assert_eq!(frames[0]["phase"], nomifun_learning::phase::ACTIVITIES);
+
+        // 被拒 op（分钟数越界）零帧（op 拒绝是 Ok report，不是 Err）。
+        (tool.handler)(serde_json::json!({ "operations": [
+            { "op": "set_estimated_minutes", "minutes": 1000 }
+        ] }))
+        .await
+        .unwrap();
+        assert_eq!(sink.frames().len(), 1, "rejected op must not emit a frame");
+    }
+
+    /// f1 相位化进度（帧侧）：`ls_finish` handler 在发布起点（门禁尝试前）
+    /// 发 publishing 帧 `{"phase":"publishing"}`——门禁拒绝（danger findings
+    /// 仍在，发布打回修复环）也是一次如实的发布尝试，帧照发；发布成功后
+    /// publish_ok 帧紧随。此前 publishing 相位只存在于课程流（大纲组装
+    /// 起点），课时流从未到达——学习面「发布」相位缺位。
+    #[tokio::test]
+    async fn finish_emits_publishing_frame_at_the_publish_start() {
+        let (service, _dir, sink, ctx, draft_id) = recording_context().await;
+        let tool = lesson_content_tools(Arc::clone(&ctx), false)
+            .into_iter()
+            .find(|tool| tool.name == "ls_finish")
+            .unwrap();
+
+        // 第一次尝试：门禁拒绝（草稿尚无正文与活动）——publishing 帧照发，
+        // handler 返回阻塞报告（Err）。
+        let blocked = (tool.handler)(serde_json::json!({})).await.unwrap_err();
+        assert!(blocked.contains("danger"), "gate blocks a bare draft: {blocked}");
+        let frames = sink.frames();
+        assert_eq!(frames.len(), 1, "blocked gate still emits publishing: {frames:?}");
+        assert_eq!(frames[0]["phase"], nomifun_learning::phase::PUBLISHING);
+
+        // 补齐草稿（直走 service 面，op 复用既有合法活动样张）→ 第二次
+        // ls_finish 发布成功——publishing 帧再次发出（每次发布尝试都从
+        // 起点如实报相位）。
+        let body = "这是一个足够长的正文段落，用于通过课时级文档契约的长度下限要求。".repeat(12);
+        let mut ops: Vec<nomifun_learning::LessonOp> =
+            serde_json::from_value(valid_activity_ops()["operations"].clone()).unwrap();
+        ops.insert(
+            0,
+            nomifun_learning::LessonOp::SetDocument {
+                document: format!("## 描述\n{body}\n## 例子\n{body}\n## 验证\n{body}\n"),
+            },
+        );
+        service.patch_lesson_draft(&draft_id, ops).unwrap();
+        (tool.handler)(serde_json::json!({})).await.unwrap();
+        let frames = sink.frames();
+        assert_eq!(frames.len(), 2, "publish attempt re-emits: {frames:?}");
+        assert_eq!(frames[1]["phase"], nomifun_learning::phase::PUBLISHING);
     }
 
     /// verify_math 工具 op（w1/蓝图 4.2）handler 直调样：解析边界是 Err

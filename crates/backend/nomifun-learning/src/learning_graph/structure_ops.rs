@@ -751,9 +751,7 @@ pub(crate) async fn run_repair_round(
     let max_attempts = super::structure_gen::MAX_ATTEMPTS;
     for attempt in 1..=max_attempts {
         if cancel.is_some_and(|token| token.is_cancelled()) {
-            return Err(AppError::Conflict(
-                crate::service::CANCELLED_MESSAGE.to_owned(),
-            ));
+            return Err(crate::conflict::cancelled());
         }
         let prompt = super::structure_prompts::assemble(
             &super::structure_prompts::STRUCTURE_REPAIR,
@@ -771,6 +769,7 @@ pub(crate) async fn run_repair_round(
         let raw = crate::generation::complete_json_coach(
             completer,
             model_override,
+            "structure_repair",
             REPAIR_SYSTEM,
             &prompt.text,
             crate::generation::STRUCTURE_MAX_TOKENS,
@@ -1251,7 +1250,7 @@ mod tests {
                 _: Option<f32>,
             ) -> Result<String, AppError> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err(AppError::Timeout("json coach call exceeded 480s".into()))
+                Err(AppError::Timeout("coach call timed out".into()))
             }
         }
         let completer = Failing(std::sync::atomic::AtomicUsize::new(0));

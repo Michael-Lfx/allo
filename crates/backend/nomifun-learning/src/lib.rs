@@ -1,4 +1,5 @@
 mod completer;
+mod conflict;
 mod envelope;
 mod learning_graph;
 mod course_outline;
@@ -16,21 +17,26 @@ mod tutorial;
 mod verify_math;
 
 pub use switches::{
-    is_auto_refill_disabled_value, is_off_switch_value, is_task_gate_disabled_value,
-    lexicon_enforce_enabled, lexicon_enforce_enabled_value, lesson_history_compact_enabled,
+    call_archive_enabled, call_archive_enabled_value, is_auto_refill_disabled_value,
+    is_off_switch_value, is_task_gate_disabled_value, lexicon_enforce_enabled,
+    lexicon_enforce_enabled_value, lesson_history_compact_enabled,
     lesson_history_compact_enabled_value, open_judge_enabled, open_judge_enabled_value,
     switch_env_guard, verify_batch_enabled, verify_batch_enabled_value, ANTI_LOOP_SWITCH_ENV,
-    AUTO_REFILL_SWITCH_ENV, EST_BUDGET_SWITCH_ENV, LESSON_HISTORY_COMPACT_SWITCH_ENV,
-    LEXICON_ENFORCE_SWITCH_ENV, OPEN_JUDGE_SWITCH_ENV, REDRAFT_SPLICE_SWITCH_ENV,
-    REVIEW_CONTEXT_V2_SWITCH_ENV, TASK_GATE_SWITCH_ENV, TIER_PRIORITY_SWITCH_ENV,
-    VARIANT_V2_SWITCH_ENV, VERIFY_BATCH_SWITCH_ENV, anti_loop_enabled, anti_loop_enabled_value,
-    est_budget_enabled, est_budget_enabled_value, redraft_splice_enabled,
-    redraft_splice_enabled_value, review_context_v2_enabled, review_context_v2_enabled_value,
-    tier_priority_enabled, tier_priority_enabled_value, variant_v2_enabled,
-    variant_v2_enabled_value,
+    AUTO_REFILL_SWITCH_ENV, CALL_ARCHIVE_SWITCH_ENV, EST_BUDGET_SWITCH_ENV,
+    LESSON_HISTORY_COMPACT_SWITCH_ENV, LEXICON_ENFORCE_SWITCH_ENV, LIVE_ARCHIVE_SWITCH_ENV,
+    OPEN_JUDGE_SWITCH_ENV, REDRAFT_SPLICE_SWITCH_ENV, REVIEW_CONTEXT_V2_SWITCH_ENV,
+    TASK_GATE_SWITCH_ENV, TIER_PRIORITY_SWITCH_ENV, VARIANT_V2_SWITCH_ENV,
+    VERIFY_BATCH_SWITCH_ENV, anti_loop_enabled, anti_loop_enabled_value, est_budget_enabled,
+    est_budget_enabled_value, live_archive_enabled_value,
+    live_archive_enabled_with_unset_default, redraft_splice_enabled,
+    redraft_splice_enabled_value, review_context_v2_enabled,
+    review_context_v2_enabled_value, tier_priority_enabled, tier_priority_enabled_value,
+    variant_v2_enabled, variant_v2_enabled_value, coach_findings_input_enabled,
+    coach_findings_input_enabled_value, COACH_FINDINGS_INPUT_SWITCH_ENV,
+    no_reference_swap_enabled, no_reference_swap_enabled_value, NO_REFERENCE_SWAP_SWITCH_ENV,
 };
 
-pub use completer::{LearningCompleter, LlmUsageDelta, LlmUsageMeter};
+pub use completer::{CallUsage, LearningCompleter, LlmUsageDelta, LlmUsageMeter};
 
 pub use events::LearningEventEmitter;
 pub use events::{EVENT_COURSE_GENERATION, EVENT_LESSON_GENERATION, phase};
@@ -62,9 +68,14 @@ pub use generation::variant_readings;
 // R14 EN 块随开关常量再导出（w1 评审修复）：ai-agent 的跨宿互钉测试经
 // crate 根引用（generation 模块私有，类型/常量公开先例同 SampleDisclosure）。
 // y06 的 `DISTRACTOR_MENU_BLOCK` 同因再导出：R21 标记需要在两宿同时可见
-// （EN 题库面 / CN 图线活动契约）。
+// （EN 题库面 / CN 图线活动契约）。sq1 的 `STEM_SELF_CONTAINED_RULE` 与
+// `DANGLING_REFERENCE_TERMS` 同因再导出：题面自足条款与机械门词表要在
+// ai-agent 宿的三面一致性测试里对齐。sq2 的 `SCOPE_BOUNDARY_RULE` 同因
+// 再导出：题面 scope 边界条款跨宿一致性测试用。sq4 的 `QUESTION_GROUP_RULE`
+// 同因再导出：题组取向条款（绑定退役替换条款）跨宿互钉测试用。
 pub use generation::{
-    CONTENT_DISCIPLINE_V2_BLOCK, CONTENT_DISCIPLINE_V2_SWITCH_ENV, DISTRACTOR_MENU_BLOCK,
+    CONTENT_DISCIPLINE_V2_BLOCK, CONTENT_DISCIPLINE_V2_SWITCH_ENV, DANGLING_REFERENCE_TERMS,
+    DISTRACTOR_MENU_BLOCK, QUESTION_GROUP_RULE, SCOPE_BOUNDARY_RULE, STEM_SELF_CONTAINED_RULE,
     content_discipline_v2_enabled, is_content_discipline_v2_disabled_value,
 };
 pub use generation::{
@@ -88,6 +99,23 @@ pub use generation::{
 };
 
 pub use learning_graph::ConceptTier;
+/// rs5 R-b 病历回放缝（smoke review-replay 臂）：录制批 + 臂内装配面直通
+/// 评审单函数；批/上下文/铸名类型随行导出供臂内装配（零服务端状态）。
+pub use learning_graph::{
+    CoachContext, ConceptMint, ProposedBatch, ProposedNode, ReplayFragmentReadout,
+    ReplayProvenanceReadout, ReplayReviewVerdict,
+    REVIEW_FRAGMENTS_SWITCH_ENV, REVIEW_PROVENANCE_SWITCH_ENV, replay_concept_review,
+};
+/// T1 档案重放缝（smoke review-replay --replay-archive 臂）：录制评审 user 原样
+/// 重发、只读模型原始结论的薄函数与其读数。
+pub use learning_graph::{ReplayRawReply, ReplayRawReview, replay_review_with_raw_user};
+/// sf24 通用探针回放缝（smoke prompt-replay）：教练 / 评审两通道、system 可
+/// 覆盖、只调一次、回包原文返回——不解析、不过门、不重试。
+pub use learning_graph::{RawCallChannel, replay_raw_call};
+/// sf24 探针的装配单源（R-b）：重裁 user 全文与教练面概念缺口块——探针与
+/// 实验侧离线装配合成输入时与生产模板同源，不另抄一份。
+pub use learning_graph::{concept_gap_block, redraft_user};
+pub use learning_graph::ConceptRefInput;
 pub use learning_graph::basis_declaration::{
     BASIS_DECLARATION_SWITCH_ENV, DECLARATION_SOURCE, DECLARATION_SYSTEM, DeclaredConceptView,
     is_basis_declaration_disabled_value,
@@ -128,7 +156,7 @@ pub use models::{
 };
 pub use models::{
     MaintenanceCourseOutcome, MaintenanceNeedsView, MaintenanceSettings, MaintenanceTickReport,
-    LearningTaskGateReadout, GrowthVerdictView,
+    LearningTaskGateReadout, GrowthVerdictView, MountRoundSummary,
 };
 pub use service::{
     DEFAULT_AUTO_REFILL_ENABLED, DEFAULT_MAINTENANCE_ENABLED, DEFAULT_MAINTENANCE_INTERVAL_MINUTES,
@@ -143,7 +171,9 @@ pub use models::{
 /// learning（A1），ai-agent 工具 handler 直调——零新依赖。
 pub use verify_math::{ClaimVerdict, ExprError, MathClaim, eval_expr, verify_claim};
 pub use routes::learning_routes;
-pub use service::{CompanionXpSink, GrowthRunStats, LearningService};
+pub use service::{
+    CompanionXpSink, GrowthRunStats, GrowthWake, LearningService, RepairFollowupWake,
+};
 /// 课时生成双模面（e4）：异步臂 202 响应体 + 门面重试环读数（smoke 判据）。
 pub use service::{LessonGenerationAccepted, LessonRunStats};
 /// 判分观测面脱敏占位（n4 D9）：smoke grade 档注册进 `ArchivingCompleter`

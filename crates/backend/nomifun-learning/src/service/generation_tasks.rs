@@ -23,6 +23,14 @@
 //!   任何退出路径都不泄漏容量（选 RAII 而非 catch_unwind：任务体是 async
 //!   future，catch_unwind 需逐 poll 包 AssertUnwindSafe；tokio::spawn 边界
 //!   本就隔离 panic，RAII 覆盖 panic/abort/早退全部路径且零逐点代码）。
+//! - **弃窗兜底（sf8）**：登记凭证 [`PreRegisteredTask`] 武装持有——登记
+//!   落位（queued / off 臂 running）与守卫构造之间的弃窗（等闸等待者被弃、
+//!   登记后 spawn 首次 poll 前被弃）由凭证 Drop 回收：queued → cancelled +
+//!   排队读数回收（与排队取消同款落账）；off 臂 running 是「登记未起跑」
+//!   形态，同样迁 cancelled（不走 cancel 的 lesson 拒绝面——那里挡的是
+//!   在跑任务体，这里没有任务体）。交接点（准入迁移 running、guard 构造
+//!   前，同一 poll 内）解除武装——正常收尾归 [`GenerationTaskGuard`]，凭证
+//!   永不取消已接续的任务。
 //! - **排序**：注册序 `AtomicU64` 倒序（活跃置顶，同秒稳定）。
 //! - **真取消**：每个任务一枚 token；任务体在检查点轮询 + 经
 //!   [`CancellationCompleter`] 在 LLM 调用内 `select!` 真中断（中断 = 断
@@ -253,6 +261,52 @@ impl Drop for GenerationTaskGuard {
     }
 }
 
+/// 两段式登记的武装凭证（sf8 弃窗兜底）：[`GenerationTaskRegistry::
+/// pre_register`] 返回——记录已落位（过闸 = queued，off 臂 = running）但
+/// 守卫尚未构造的窗口由它看住。被弃（登记后 spawn 前调用方死亡、spawn
+/// 任务首次 poll 前被弃、等闸等待者拿到许可前被弃）即 drop →
+/// [`GenerationTaskRegistry::abandon`] 把记录迁 cancelled——修前这些弃窗
+/// 会留下一条永无人接续的 queued/running 记录（同键永久 409）。
+///
+/// 武装窗内记录不可能已有守卫：解除武装（[`PreRegisteredTask::disarm`]）
+/// 先于 [`GenerationTaskGuard`] 构造且同 poll 内完成——running 的正常收尾
+/// 归既有守卫，凭证永不取消已接续的任务（map §七不变量）。
+pub(crate) struct PreRegisteredTask {
+    registry: Arc<GenerationTaskRegistry>,
+    key: String,
+    /// true = 武装（drop 即回收）；交接点 [`Self::disarm`] 置 false。
+    armed: bool,
+}
+
+impl PreRegisteredTask {
+    fn armed(registry: Arc<GenerationTaskRegistry>, key: String) -> Self {
+        Self {
+            registry,
+            key,
+            armed: true,
+        }
+    }
+
+    /// 登记键（快照面 / 取消面 / 202 体的任务键）。
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// 交接点解除武装：记录已迁 running、守卫即将构造——此后 drop 不再
+    /// 回收（否则会取消刚迁 running 的任务）。
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PreRegisteredTask {
+    fn drop(&mut self) {
+        if self.armed {
+            self.registry.abandon(&self.key);
+        }
+    }
+}
+
 /// 进程内注册表。内存态：重启即清（在跑任务本就随进程消亡，终态留痕由
 /// 批行/草稿等持久面承担）。
 pub(crate) struct GenerationTaskRegistry {
@@ -351,24 +405,26 @@ impl GenerationTaskRegistry {
         node_id: Option<&str>,
         topic: &str,
     ) -> Result<GenerationTaskGuard, AppError> {
-        let key = self.pre_register(kind, course_id, node_id, topic)?;
-        self.begin_registered(key).await
+        let registration = self.pre_register(kind, course_id, node_id, topic)?;
+        self.begin_registered(registration).await
     }
 
     /// 登记（快路径，不等待准入）：同步落 `queued` 记录（gate off = 直落
     /// running，与 [`Self::begin`] 同临界区语义）+ 排队读数 + begin 观测行，
-    /// 立即返回任务键。准入等待与 body 执行由调用方经 [`Self::begin_registered`]
+    /// 立即返回**武装登记凭证**（[`PreRegisteredTask`]，任务键经 `key()`）。
+    /// 准入等待与 body 执行由调用方把凭证交给 [`Self::begin_registered`]
     /// 在**任意任务生命周期**接续——e4 课时后台化即：HTTP 请求只登记（202
     /// 秒回，满闸也不等），spawn 出的脱离任务再等准入、跑完 body（断连不
-    /// 取消）。同键已有 `queued|running` 记录 = Conflict（防双击双跑，与
-    /// begin 同面）。
+    /// 取消）。凭证被弃而不接续 = 登记回收（queued/running → cancelled，
+    /// sf8 弃窗兜底；见类型注释）。同键已有 `queued|running` 记录 =
+    /// Conflict（防双击双跑，与 begin 同面）。
     pub(crate) fn pre_register(
-        &self,
+        self: &Arc<Self>,
         kind: &'static str,
         course_id: &str,
         node_id: Option<&str>,
         topic: &str,
-    ) -> Result<String, AppError> {
+    ) -> Result<PreRegisteredTask, AppError> {
         let key = Self::key(kind, course_id, node_id);
         let token = CancellationToken::new();
         let gated = self.gate.is_some();
@@ -416,16 +472,19 @@ impl GenerationTaskRegistry {
             "at": now_ms(),
         })
         .to_string());
-        Ok(key)
+        Ok(PreRegisteredTask::armed(Arc::clone(self), key))
     }
 
-    /// 接续一个已登记任务（[`Self::pre_register`] 的下半程）：等闸准入 +
-    /// 同锁复查终态，返回任务 guard。排队期取消 = Err（取消冲突文案，body
-    /// 零执行，终态已由取消侧落账）。
+    /// 接续一个已登记任务（[`Self::pre_register`] 的下半程）：消费武装凭证，
+    /// 等闸准入 + 同锁复查终态，返回任务 guard。凭证在此期间仍武装——
+    /// 等闸等待者被弃（断连 / 任务 abort）即回收登记（sf8 R-a）。排队期
+    /// 取消 = Err（取消冲突文案，body 零执行，终态已由取消侧落账；凭证
+    /// 随 Err 退场，回收面对终态是无操作）。
     pub(crate) async fn begin_registered(
         self: &Arc<Self>,
-        key: String,
+        registration: PreRegisteredTask,
     ) -> Result<GenerationTaskGuard, AppError> {
+        let key = registration.key().to_owned();
         // 任务令牌在登记时已入册（cancel 触发的就是它）：guard 持同一枚，
         // 两臂一致。
         let token = {
@@ -480,7 +539,7 @@ impl GenerationTaskRegistry {
                         // 排队读数已由取消侧（cancel 的 queued 分支）回收——
                         // 这里只是等待者退场，不是状态迁移，不重复回收。
                         drop(acquired);
-                        return Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned()));
+                        return Err(crate::conflict::cancelled());
                     }
                     if acquired.is_some() {
                         // 准入迁移（queued → running）：排队读数随之回收。
@@ -494,6 +553,11 @@ impl GenerationTaskRegistry {
                 GatePermit::acquire(self, acquired.expect("loop breaks only after acquire"))
             }
         };
+        // —— 交接点（sf8）：解除武装先于守卫构造。迁移 running 与解除武装
+        // 之间没有 await（同一 poll 内连续执行），不存在弃窗；解除后凭证
+        // drop 不再回收——记录已 running，收尾归 GenerationTaskGuard。
+        let mut registration = registration;
+        registration.disarm();
         Ok(GenerationTaskGuard {
             registry: Arc::clone(self),
             key,
@@ -599,8 +663,9 @@ impl GenerationTaskRegistry {
             return Ok(None);
         }
         if record.kind == KIND_LESSON {
-            return Err(AppError::Conflict(
-                "课时内容生成暂不支持远程取消：任务已后台运行（断连不中断），取消接线另议".into(),
+            return Err(crate::conflict::conflict(
+                "课时内容生成暂不支持远程取消：任务已后台运行（断连不中断），取消接线另议",
+                crate::conflict::LESSON_CANCEL_NOT_SUPPORTED,
             ));
         }
         record.state = STATE_CANCELLED;
@@ -610,17 +675,55 @@ impl GenerationTaskRegistry {
         Ok(Some(STATE_CANCELLED))
     }
 
-    /// 取消全部在跑/排队任务（legacy 全局取消端点的转发面；在跑 lesson 跳过，
-    /// 排队 lesson 安全可取）。返回实际取消数。
-    pub(crate) fn cancel_running(&self) -> usize {
+    /// 登记凭证被弃的回收面（sf8 弃窗兜底）：只回收「无人接续」的登记——
+    /// 武装窗内不可能已有守卫（解除武装先于守卫构造），因此：
+    /// - `queued`（过闸等闸窗被弃）：终态 cancelled + 排队读数回收，与
+    ///   排队取消同款落账（token 一并触发——等待者已退场，无害）；
+    /// - `running`（off 臂登记后、守卫构造前的直跑形态被弃）：从未起跑，
+    ///   迁 cancelled 安全——不走 [`Self::cancel`] 的 lesson 拒绝面（那里
+    ///   挡的是在跑任务体，这里没有任务体）。
+    /// 终态首写即定：已终态（排队取消胜出等）原样保留。不发 finish 观测行
+    /// （queued → cancelled 本就不发；是否补发「另议」，票面外不动）。
+    fn abandon(&self, key: &str) {
+        // Drop 路径（unwind 中也可能走）：锁中毒时静默放行（与 set_step
+        // 同款宽面）——回收兜底不把第一场 panic 升级成 double panic。
+        let Ok(mut tasks) = self.tasks.lock() else {
+            return;
+        };
+        let Some(record) = tasks.get_mut(key) else {
+            return;
+        };
+        match record.state {
+            STATE_QUEUED => {
+                record.state = STATE_CANCELLED;
+                record.detail = Some("排队等待中断（等待者退出）".into());
+                record.step = None;
+                record.token.cancel();
+                let queued_before = self.gate_queued.fetch_sub(1, AtomicOrdering::SeqCst);
+                debug_assert!(queued_before > 0, "queued counter underflow");
+            }
+            STATE_RUNNING => {
+                // 只可能出现在 off 臂登记窗（闸关时 pre_register 直落
+                // running）：从未起跑，取消安全——不走 cancel 的 lesson
+                // 拒绝面（那里挡的是在跑任务体，这里没有任务体）。过闸臂
+                // 的迁移 running 与解除武装同 poll 内完成，武装窗见不到。
+                record.state = STATE_CANCELLED;
+                record.detail = Some("任务中断（登记未接续）".into());
+                record.step = None;
+                record.token.cancel();
+            }
+            _ => {}
+        }
+    }
+
+    /// 取消谓词命中的任务（`cancel_for_course` / `cancel_running` 共用锁→
+    /// 筛选→逐个 cancel 的同一形状）。
+    fn cancel_matching(&self, matches: impl Fn(&str, &TaskRecord) -> bool) -> usize {
         let keys: Vec<String> = {
             let tasks = self.tasks.lock().expect("generation task registry poisoned");
             tasks
                 .iter()
-                .filter(|(_, record)| {
-                    (record.state == STATE_RUNNING && record.kind != KIND_LESSON)
-                        || record.state == STATE_QUEUED
-                })
+                .filter(|(key, record)| matches(key, record))
                 .map(|(key, _)| key.clone())
                 .collect()
         };
@@ -631,6 +734,26 @@ impl GenerationTaskRegistry {
             }
         }
         cancelled
+    }
+
+    /// 取消某课程的全部可取消任务（删课收尾；key = `{kind}:{course_id}:{node}`）。
+    /// 在跑 lesson 任务不可远程取消，保持原样（发布路径有墓碑守卫）；
+    /// 排队 lesson 安全可取。返回实际取消数。
+    pub(crate) fn cancel_for_course(&self, course_id: &str) -> usize {
+        self.cancel_matching(|key, record| {
+            key.split(':').nth(1) == Some(course_id)
+                && ((record.state == STATE_RUNNING && record.kind != KIND_LESSON)
+                    || record.state == STATE_QUEUED)
+        })
+    }
+
+    /// 取消全部在跑/排队任务（legacy 全局取消端点的转发面；在跑 lesson 跳过，
+    /// 排队 lesson 安全可取）。返回实际取消数。
+    pub(crate) fn cancel_running(&self) -> usize {
+        self.cancel_matching(|_, record| {
+            (record.state == STATE_RUNNING && record.kind != KIND_LESSON)
+                || record.state == STATE_QUEUED
+        })
     }
 
     /// 快照（活跃置顶、注册序倒序；终态随后同序）。活跃 = queued ∪ running
@@ -1014,7 +1137,8 @@ mod tests {
         assert_eq!(snapshot[1].key, "growth:a:-");
     }
 
-    /// 课时任务如实拒绝远程取消（循环内 token 接线的显式差异）。
+    /// 课时任务如实拒绝远程取消（循环内 token 接线的显式差异）。sf5：拒绝
+    /// 带原因码 `lesson.cancel_not_supported`——报文不变，前端按码给专门句。
     #[tokio::test]
     async fn lesson_tasks_refuse_cancellation() {
         let registry = gated_registry();
@@ -1022,7 +1146,17 @@ mod tests {
             .begin(KIND_LESSON, "c", Some("l"), "t")
             .await
             .unwrap();
-        assert!(registry.cancel("lesson:c:l").is_err());
+        let error = registry.cancel("lesson:c:l").unwrap_err();
+        assert_eq!(error.status_code(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(
+            error.error_details().and_then(|details| details.get("kind").cloned()),
+            Some(serde_json::json!("lesson.cancel_not_supported")),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().starts_with("Conflict: 课时内容生成暂不支持远程取消"),
+            "报文不变: {error}"
+        );
     }
 
     /// m7 并发上限：6 任务同时提交，5 跑 1 排队；排队行带 FIFO 位次与
@@ -1287,9 +1421,10 @@ mod tests {
         assert!(gate.wait_arrived(TASK_GATE_LIMIT, Duration::from_secs(5)).await);
 
         // 满闸：pre_register 不等准入，queued 记录同步可见。
-        let key = registry
+        let registration = registry
             .pre_register(KIND_LESSON, "c", Some("l"), "detached")
             .expect("register must not wait for admission");
+        let key = registration.key().to_owned();
         assert_eq!(key, "lesson:c:l");
         let view = registry
             .snapshot()
@@ -1309,7 +1444,7 @@ mod tests {
             let registry = Arc::clone(&registry);
             let gate = Arc::clone(&gate);
             tokio::spawn(async move {
-                let guard = registry.begin_registered(key).await?;
+                let guard = registry.begin_registered(registration).await?;
                 gate.arrive();
                 gate.wait_open(Duration::from_secs(10))
                     .await
@@ -1343,9 +1478,10 @@ mod tests {
         let gate = TestGate::new();
         let fillers = fill_capacity(&registry, Arc::clone(&gate), "a", TASK_GATE_LIMIT);
         assert!(gate.wait_arrived(TASK_GATE_LIMIT, Duration::from_secs(5)).await);
-        let key = registry.pre_register(KIND_LESSON, "c", None, "t").unwrap();
+        let registration = registry.pre_register(KIND_LESSON, "c", None, "t").unwrap();
+        let key = registration.key().to_owned();
         assert_eq!(registry.cancel(&key).unwrap(), Some(STATE_CANCELLED));
-        let result = registry.begin_registered(key).await;
+        let result = registry.begin_registered(registration).await;
         let error = match result {
             Ok(_) => panic!("queued cancel must surface as the cancel conflict"),
             Err(error) => error,
@@ -1513,7 +1649,17 @@ mod tests {
         });
         let wrapper = CancellationCompleter::new(&inner, token);
         let result = wrapper.complete(None, "s", "u", 8).await;
-        assert!(result.is_err_and(|error| error.to_string().contains(CANCELLED_MESSAGE)));
+        // sf5：取消是带原因码的 409——报文不变，`details.kind` 说明是取消。
+        let error = result.expect_err("cancelled call must fail");
+        assert!(
+            error.to_string().starts_with(&format!("Conflict: {CANCELLED_MESSAGE}")),
+            "报文不变: {error}"
+        );
+        assert_eq!(
+            error.error_details().and_then(|details| details.get("kind").cloned()),
+            Some(serde_json::json!("generation.cancelled")),
+            "{error:?}"
+        );
         assert_eq!(inner.calls.load(Ordering::SeqCst), 1, "inner ran exactly once");
     }
 
@@ -1634,6 +1780,121 @@ mod tests {
         assert_eq!(usage.input_chars, ("sysusr".chars().count()) as u64);
         assert_eq!(usage.output_chars, ("sysusrreply".chars().count()) as u64);
     }
+
+    /// sf8 R-a（G9 残余）：等闸等待者在拿到许可前被弃（HTTP 客户端断开 =
+    /// abort 弃 future，守卫尚未构造）→ 记录落终态、排队读数归零、同键可
+    /// 重新发起。修前记录永留 queued：同键永久 409，只能手动取消或重启。
+    #[tokio::test]
+    async fn aborted_gate_waiter_lands_cancelled_and_frees_the_key() {
+        let registry = gated_registry();
+        let gate = TestGate::new();
+        let fillers = fill_capacity(&registry, Arc::clone(&gate), "a", TASK_GATE_LIMIT);
+        assert!(gate.wait_arrived(TASK_GATE_LIMIT, Duration::from_secs(5)).await);
+
+        let waiter = {
+            let registry = Arc::clone(&registry);
+            let gate = Arc::clone(&gate);
+            tokio::spawn(async move {
+                let guard = registry.begin(KIND_GROWTH, "victim", None, "t").await?;
+                gate.arrive();
+                gate.wait_open(Duration::from_secs(10))
+                    .await
+                    .map_err(AppError::Conflict)?;
+                guard.finish_done("victim done");
+                Ok::<(), AppError>(())
+            })
+        };
+        assert!(
+            wait_state(&registry, "growth:victim:-", STATE_QUEUED, Duration::from_secs(5)).await,
+            "等待者应停在 queued（许可未到手）"
+        );
+        // 断连等价：弃掉等待者 future——此刻许可未到手、守卫未构造。
+        waiter.abort();
+        let join = waiter.await;
+        assert!(
+            join.as_ref().is_err_and(tokio::task::JoinError::is_cancelled),
+            "等待者被弃: {join:?}"
+        );
+
+        let view = registry
+            .snapshot()
+            .into_iter()
+            .find(|task| task.key == "growth:victim:-")
+            .expect("被弃等待者的记录仍在册");
+        assert_eq!(
+            view.state, STATE_CANCELLED,
+            "被弃等待者必须落终态（修前永留 queued）：{:?}",
+            registry.snapshot()
+        );
+        assert_eq!(
+            registry.gate_readout().queued,
+            0,
+            "排队读数随被弃等待者回收（修前滞留 1）：{:?}",
+            registry.gate_readout()
+        );
+
+        // 同键可重新发起（修前 queued 在册 = Conflict 409）。放行占位腾出
+        // 容量后新任务应直接准入跑完。
+        gate.open();
+        for handle in fillers {
+            handle.await.unwrap().unwrap();
+        }
+        let retry = registry
+            .begin(KIND_GROWTH, "victim", None, "retry")
+            .await
+            .expect("被弃终态后同键必须可重新发起");
+        retry.finish_done("retry done");
+        let readout = registry.gate_readout();
+        assert_eq!(readout.running, 0, "被弃等待者从不占在跑读数");
+        assert_eq!(readout.queued, 0, "重试任务已准入（排队归零）");
+    }
+
+    /// sf8 R-c（同类残余）：off 臂（闸关）两段式登记——pre_register 直落
+    /// running 行——之后、spawn 任务首次 poll 前被弃：登记凭证被弃把记录
+    /// 迁 cancelled。修前记录永留 running（同键永久 409；lesson 在跑拒绝
+    /// 面也碰不得它——这里没有任务体，取消安全）。
+    #[tokio::test]
+    async fn abandoned_off_gate_registration_lands_cancelled_not_running() {
+        let registry = Arc::new(GenerationTaskRegistry::with_gate(false, TASK_GATE_LIMIT));
+        let registration = registry
+            .pre_register(KIND_LESSON, "c", Some("l"), "detached")
+            .expect("register must not wait for admission");
+        let key = registration.key().to_owned();
+        assert_eq!(key, "lesson:c:l");
+        let view = registry
+            .snapshot()
+            .into_iter()
+            .find(|task| task.key == key)
+            .expect("off 臂登记同步可见");
+        assert_eq!(
+            view.state, STATE_RUNNING,
+            "off 臂登记即 running（直跑形态，前提面）"
+        );
+
+        // spawn 前调用方死亡：凭证弃而不接续。
+        drop(registration);
+        let view = registry
+            .snapshot()
+            .into_iter()
+            .find(|task| task.key == key)
+            .expect("被弃登记的记录仍在册");
+        assert_eq!(
+            view.state, STATE_CANCELLED,
+            "被弃登记必须落终态（修前永留 running）：{:?}",
+            registry.snapshot()
+        );
+        assert_eq!(view.detail.as_deref(), Some("任务中断（登记未接续）"));
+        let readout = registry.gate_readout();
+        assert_eq!(readout.running, 0, "从未起跑的任务不占在跑读数");
+        assert_eq!(readout.queued, 0, "off 臂无排队读数");
+
+        // 同键可重新发起（终态记录被替换）。
+        let retry = registry
+            .begin(KIND_LESSON, "c", Some("l"), "retry")
+            .await
+            .expect("被弃终态后同键必须可重新发起");
+        retry.finish_done("retry done");
+    }
 }
 
 /// 取消包装 completer（三轮 t2 真中断）：每个 LLM 调用与取消令牌
@@ -1658,7 +1919,7 @@ impl<'a> CancellationCompleter<'a> {
         future: impl std::future::Future<Output = Result<String, AppError>>,
     ) -> Result<String, AppError> {
         tokio::select! {
-            _ = self.token.cancelled() => Err(AppError::Conflict(CANCELLED_MESSAGE.to_owned())),
+            _ = self.token.cancelled() => Err(crate::conflict::cancelled()),
             result = future => result,
         }
     }
@@ -1824,5 +2085,47 @@ impl LearningCompleter for CountingCompleter<'_> {
             .complete_json_with_thinking(model_override, system, user, max_tokens, temperature)
             .await;
         self.count(input, result).await
+    }
+}
+
+#[cfg(test)]
+mod course_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_for_course_only_cancels_that_courses_active_tasks() {
+        let registry = Arc::new(GenerationTaskRegistry::with_gate(false, TASK_GATE_LIMIT));
+        // 登记凭证住测试体（武装）：被弃即回收——这里要的是「在册活跃」。
+        let _a = registry
+            .pre_register(KIND_GROWTH, "course-a", None, "a")
+            .unwrap();
+        let _a2 = registry
+            .pre_register(KIND_STRUCTURE, "course-a", None, "a2")
+            .unwrap();
+        let _b = registry
+            .pre_register(KIND_GROWTH, "course-b", None, "b")
+            .unwrap();
+
+        assert_eq!(registry.cancel_for_course("course-a"), 2);
+        let snapshot = registry.snapshot();
+        let state = |key: &str| {
+            snapshot
+                .iter()
+                .find(|row| row.key == key)
+                .map(|row| row.state.as_str())
+                .unwrap_or("")
+        };
+        assert_eq!(state("growth:course-a:-"), STATE_CANCELLED);
+        assert_eq!(state("structure:course-a:-"), STATE_CANCELLED);
+        assert_eq!(state("growth:course-b:-"), STATE_RUNNING);
+    }
+
+    #[test]
+    fn running_lesson_task_stays_uncancellable_but_queued_lesson_is_taken() {
+        let registry = Arc::new(GenerationTaskRegistry::with_gate(false, TASK_GATE_LIMIT));
+        let _lesson = registry
+            .pre_register(KIND_LESSON, "course-a", Some("lesson-1"), "l")
+            .unwrap();
+        assert_eq!(registry.cancel_for_course("course-a"), 0, "running lesson 保留");
     }
 }

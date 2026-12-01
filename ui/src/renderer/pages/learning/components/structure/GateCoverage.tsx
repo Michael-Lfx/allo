@@ -36,6 +36,8 @@ export function GateCoverage({
   onCheckedChange,
   declaring = false,
   onDeclare,
+  cancelling = false,
+  onCancel,
 }: {
   structure: StructureView;
   terrain: TerrainView;
@@ -44,6 +46,10 @@ export function GateCoverage({
   onCheckedChange?: (doors: string[]) => void;
   declaring?: boolean;
   onDeclare?: (doors: string[]) => void;
+  /** 取消请求在途（取消钮转圈，sf10 R-c）。 */
+  cancelling?: boolean;
+  /** 声明进行中的取消入口（按任务键取消端点，queued 与 running 都认）。 */
+  onCancel?: () => void;
 }) {
   const { t } = useTranslation();
   const blocksByDoor = useMemo(() => {
@@ -61,7 +67,13 @@ export function GateCoverage({
   const declaredDoors = useMemo(() => new Set(basis?.doors ?? []), [basis]);
   const frozen = basis !== null && basis.declarations > 0;
   const interactive = !frozen && onDeclare !== undefined && onCheckedChange !== undefined;
-  const pendingSelection = checked.filter((door) => !declaredDoors.has(door));
+  // 提交防御（sf3 R-b）：待声明 = 当前候选门口集内的勾选。勾选集由工作区
+  // 持有并跨挂载点共享——上游状态若残留了不属于本课地形的门口编号，不随
+  // 声明外发；只剩外来编号时无可声明项（确认钮禁用）。
+  const candidateDoors = useMemo(() => new Set(terrain.doors.map((door) => door.id)), [terrain.doors]);
+  const pendingSelection = checked.filter(
+    (door) => candidateDoors.has(door) && !declaredDoors.has(door)
+  );
 
   const confirmDeclare = () => {
     if (pendingSelection.length === 0 || !onDeclare) return;
@@ -106,7 +118,9 @@ export function GateCoverage({
         {terrain.doors.map((door) => {
           const blocks = blocksByDoor.get(door.id) ?? [];
           const declared = declaredDoors.has(door.id);
-          const doorAria = `${t('learning.learningGraphBasisDoorAria')}: ${door.id}`;
+          // sf22 R-c（R11 同口径）：aria 与 Tooltip 一并改判据摘要句——机器
+          // id 连诊断通道一起退场，可访问性面读人话。
+          const doorAria = `${t('learning.learningGraphBasisDoorAria')}: ${door.criterion}`;
           return (
             <div
               key={door.id}
@@ -137,8 +151,13 @@ export function GateCoverage({
                 />
               ) : null}
               {/* o4：门口机器 id 不再直出——Tag 出判据摘要句，完整判据同行
-                  可读，id 退到 aria（勾选框）与 Tooltip（悬停诊断可查）。 */}
-              <Tooltip content={door.id}>
+                  可读。sf22 R-c（R11 裁决：改摘要句，不保留裸 id）：Tooltip
+                  同改判据摘要句，id 不再作悬停诊断。 */}
+              <Tooltip
+                content={t('learning.learningGraphGateDoorTooltip', {
+                  criterion: door.criterion,
+                })}
+              >
                 <Tag
                   size='small'
                   color={door.kind === 'hard' ? 'orangered' : 'green'}
@@ -202,6 +221,14 @@ export function GateCoverage({
               onClick={confirmDeclare}
             >
               {t('learning.learningGraphBasisDeclareButton', { count: pendingSelection.length })}
+            </Button>
+          )}
+          {/* 声明进行中的取消钮（sf10 R-c）：真取消接 token——任务体在 LLM
+              边界与事务边界认取消，整单零写入、中性终态可重发。queued 与
+              running 都走同一个按任务键取消端点。 */}
+          {declaring && onCancel && (
+            <Button size='small' status='danger' loading={cancelling} onClick={onCancel}>
+              {t('learning.genCancel')}
             </Button>
           )}
         </div>

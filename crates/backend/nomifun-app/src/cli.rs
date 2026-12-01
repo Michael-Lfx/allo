@@ -359,6 +359,15 @@ pub enum Command {
     },
 }
 
+/// `learning-smoke prompt-replay` 的通道（sf24）：`coach` = 教练（起草 / 重裁
+/// 同一份 system），`review` = 概念评审——决定未给 `--system-file` 时用哪份
+/// 正式提示词、输出上限用哪一个。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum PromptReplayChannel {
+    Coach,
+    Review,
+}
+
 /// `learning-smoke` 的子命令（s1 四档：structure / json / grow / loop +
 /// j07 的 content 读数面 + q1 的 quiz 触发面）。
 #[derive(Debug, Clone, Subcommand)]
@@ -591,6 +600,89 @@ pub enum LearningSmokeCommand {
         #[arg(long)]
         model: Option<String>,
     },
+    /// 病历回放臂（rs5 R-b）：两夹具批（reject=三角形折叠 / pass=干净三节点）
+    /// 过真实评审 N 跑（N=3，常量可调），断言打回方向不翻转，flaky 率写进
+    /// readout（锁方向口径：不达 100% 照记）。读数面非门禁——方向翻转只在
+    /// readout 如实留痕（EXIT 保持 0）；唯一硬判据 = 两夹具评审全灭（全部
+    /// 降级缺席）。运行必挂 ArchivingCompleter（per-run elapsed/reasoning
+    /// 读数取自 calls.jsonl 增量行）。
+    ReviewReplay {
+        /// SQLite 库路径（缺省从零临时库）。
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Provider id（与 --model 成对）。
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名（与 --provider 成对）。
+        #[arg(long)]
+        model: Option<String>,
+        /// T1 模式（训练轮逐代重测，票 t1-training-wheels-retest）：夹具换成
+        /// 真实批 A（打回锚）/ 真实批 B（放行锚）/ 三角形折叠批（打回锚，对照），
+        /// 每夹具 5 跑，读数带臂名。臂由两个表义务开关的进程环境变量判定：
+        /// `NOMI_LEARNING_REVIEW_PROVENANCE` / `NOMI_LEARNING_REVIEW_FRAGMENTS`
+        /// 都不设 = on 臂，都设 off = off 臂，只关一个 = 报错退出。
+        #[arg(long)]
+        t1: bool,
+        /// 档案重放模式（T1 实验用）：读真机生长留档的调用档案（calls.jsonl），
+        /// 把 `--rows` 指定行里**当时评审实际收到的 user 原文**原样重发；system
+        /// 不用档案里的，由正式代码按当前进程的开关生成。不装配评审上下文、
+        /// 不跑机械校验、不重试——观测的是模型在给定输入下写出来的原始结论。
+        /// 每行采样 2 次，读数带臂名（臂判定同 `--t1`）。不传 = 现有行为不变。
+        #[arg(long, requires = "rows", conflicts_with = "t1")]
+        replay_archive: Option<PathBuf>,
+        /// 档案重放取哪些行（0 基行号，逗号分隔）；须与 `--replay-archive` 同用。
+        /// 越界或不可解析的行报错退出，不静默跳过。
+        #[arg(long, value_delimiter = ',', requires = "replay_archive")]
+        rows: Vec<usize>,
+    },
+    /// 通用探针（sf24）：把调用档案（calls.jsonl）里选中的行原样重发，读模型
+    /// 对给定输入的原始回包——候选提示词 / 候选反馈文本 / 候选缺口行在
+    /// 正式实现之前先量「LLM 到底怎么回」。每次采样带采样标记（独立样本，
+    /// 不被服务端缓存回放）；原始回包照常落观测档案（calls.jsonl）。读数面
+    /// 非门禁，唯一硬判据 = 全部采样都没拿到回包才非零退出。
+    PromptReplay {
+        /// 调用档案路径（calls.jsonl，行形状同 `review-replay --replay-archive`）。
+        #[arg(long)]
+        replay_archive: PathBuf,
+        /// 重放哪些行（0 基行号，逗号分隔）。越界或不可解析的行报错退出。
+        #[arg(long, value_delimiter = ',', required = true)]
+        rows: Vec<usize>,
+        /// 通道：coach | review。缺省按每个档案行的 system 头自动判（含「你是
+        /// 一名学习图教练」= coach，含「你是一名概念评审员」= review；判不出
+        /// 报错退出）。决定未给 --system-file 时用哪份正式提示词、输出上限。
+        #[arg(long)]
+        channel: Option<PromptReplayChannel>,
+        /// 用此文件的全文替换 system（候选提示词臂；逐字节使用）。缺省 =
+        /// 当前进程开关生成的正式提示词。
+        #[arg(long)]
+        system_file: Option<PathBuf>,
+        /// 在 user 的 --insert-before 锚串之前逐字节插入此文件内容（候选缺口
+        /// 行臂）。
+        #[arg(long, requires = "insert_before")]
+        insert_file: Option<PathBuf>,
+        /// --insert-file 的锚串：插在 user 里第一个该锚串之前。找不到 = 报错
+        /// 退出，不静默跳过。
+        #[arg(long, requires = "insert_file")]
+        insert_before: Option<String>,
+        /// 用此文件内容整体替换 user 里从「【打回问题，逐条修复】」起到
+        /// 「【修订纪律】」之前的整段（候选反馈文本臂；替换范围含段头本身——
+        /// 要保留段头请把它写进文件）。任一锚串找不到 = 报错退出，不静默跳过。
+        #[arg(long)]
+        problems_file: Option<PathBuf>,
+        /// 每行采样数。
+        #[arg(long, default_value_t = 5)]
+        runs: usize,
+        /// SQLite 库路径（缺省从零临时库，没有 provider 凭据；指开发库的
+        /// 快照副本时可解出已配置的 provider）。
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Provider id（与 --model 成对）。
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名（与 --provider 成对）。
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 #[cfg(test)]
@@ -754,6 +846,268 @@ mod tests {
             ])
             .is_err(),
             "--triage-only 与 --plan-only 互斥"
+        );
+    }
+
+    #[test]
+    fn learning_smoke_review_replay_parses_provider_model_pair() {
+        // rs5 R-b 臂：--db + --provider/--model 成对形态解析。
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "review-replay",
+            "--db",
+            "/dev/smoke.sqlite",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-5",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::ReviewReplay {
+            db,
+            provider,
+            model,
+            t1,
+            ..
+        } = command
+        else {
+            panic!("expected review-replay");
+        };
+        assert_eq!(db, Some(PathBuf::from("/dev/smoke.sqlite")));
+        assert_eq!(provider.as_deref(), Some("openai"));
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+        assert!(!t1, "缺省不进 T1 模式");
+
+        // 缺省形态（从零临时库）也合法。
+        let cli = Cli::try_parse_from(["nomicore", "learning-smoke", "review-replay"]).unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        assert!(matches!(command, super::LearningSmokeCommand::ReviewReplay { .. }));
+    }
+
+    /// T1 模式是显式 opt-in：`--t1` 才置位，可与 --db/--provider/--model 并用；
+    /// 不传 = 默认模式。
+    #[test]
+    fn learning_smoke_review_replay_t1_flag_is_opt_in() {
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "review-replay",
+            "--t1",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-5",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::ReviewReplay { t1, provider, model, .. } = command else {
+            panic!("expected review-replay");
+        };
+        assert!(t1, "--t1 进 T1 模式");
+        assert_eq!(provider.as_deref(), Some("openai"));
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+
+        let cli = Cli::try_parse_from(["nomicore", "learning-smoke", "review-replay"]).unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::ReviewReplay { t1, .. } = command else {
+            panic!("expected review-replay");
+        };
+        assert!(!t1, "不传 --t1 = 默认模式");
+    }
+
+    /// sf24 探针子命令 `prompt-replay`：全旗标形态解析——档案 + 行号 + 通道 +
+    /// 三处文件覆盖 + 采样数 + 库 / provider / model。
+    #[test]
+    fn learning_smoke_prompt_replay_parses_the_full_probe_shape() {
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "prompt-replay",
+            "--replay-archive",
+            "/obs/learning-live/2026-11-24/calls.jsonl",
+            "--rows",
+            "2,9,10",
+            "--channel",
+            "coach",
+            "--system-file",
+            "/prompts/coach-system.txt",
+            "--insert-file",
+            "/prompts/gap-block.txt",
+            "--insert-before",
+            "【概念登记表",
+            "--problems-file",
+            "/prompts/feedback.txt",
+            "--runs",
+            "3",
+            "--db",
+            "/snap/smoke.sqlite",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-5",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::PromptReplay {
+            replay_archive,
+            rows,
+            channel,
+            system_file,
+            insert_file,
+            insert_before,
+            problems_file,
+            runs,
+            db,
+            provider,
+            model,
+        } = command
+        else {
+            panic!("expected prompt-replay");
+        };
+        assert_eq!(
+            replay_archive,
+            PathBuf::from("/obs/learning-live/2026-11-24/calls.jsonl")
+        );
+        assert_eq!(rows, [2, 9, 10], "--rows 逗号分隔");
+        assert_eq!(channel, Some(super::PromptReplayChannel::Coach));
+        assert_eq!(system_file, Some(PathBuf::from("/prompts/coach-system.txt")));
+        assert_eq!(insert_file, Some(PathBuf::from("/prompts/gap-block.txt")));
+        assert_eq!(insert_before.as_deref(), Some("【概念登记表"));
+        assert_eq!(problems_file, Some(PathBuf::from("/prompts/feedback.txt")));
+        assert_eq!(runs, 3);
+        assert_eq!(db, Some(PathBuf::from("/snap/smoke.sqlite")));
+        assert_eq!(provider.as_deref(), Some("openai"));
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+    }
+
+    /// 最小形态：只有档案 + 行号也合法——通道、三处覆盖、库与模型都缺省，
+    /// 采样数缺省 5；不给 `--channel` = None（按档案行 system 头自动判）。
+    #[test]
+    fn learning_smoke_prompt_replay_minimal_shape_defaults_everything_optional() {
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "nomicore",
+                    "learning-smoke",
+                    "prompt-replay",
+                    "--replay-archive",
+                    "/obs/calls.jsonl",
+                    "--rows",
+                    "1",
+                ]
+                .iter()
+                .copied()
+                .chain(extra.iter().copied()),
+            )
+            .unwrap()
+        };
+        let Command::LearningSmoke { command } =
+            parse(&["--channel", "review"]).command.expect("subcommand required")
+        else {
+            panic!("expected learning-smoke");
+        };
+        assert!(matches!(
+            command,
+            super::LearningSmokeCommand::PromptReplay {
+                rows,
+                channel: Some(super::PromptReplayChannel::Review),
+                system_file: None,
+                insert_file: None,
+                insert_before: None,
+                problems_file: None,
+                runs: 5,
+                db: None,
+                provider: None,
+                model: None,
+                ..
+            } if rows == vec![1]
+        ));
+
+        let Command::LearningSmoke { command } = parse(&[]).command.expect("subcommand required")
+        else {
+            panic!("expected learning-smoke");
+        };
+        assert!(matches!(
+            command,
+            super::LearningSmokeCommand::PromptReplay { channel: None, .. }
+        ));
+    }
+
+    /// 用法错误在解析期就拦下（不等到开库、调模型）：`--replay-archive` 与
+    /// `--rows` 必填；`--insert-file` 与 `--insert-before` 成对；`--channel`
+    /// 只认 coach | review。
+    #[test]
+    fn learning_smoke_prompt_replay_rejects_usage_errors_at_parse_time() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["nomicore", "learning-smoke", "prompt-replay"]
+                    .iter()
+                    .copied()
+                    .chain(args.iter().copied()),
+            )
+        };
+        let kind = |args: &[&str]| match parse(args) {
+            Ok(_) => panic!("must be a usage error: {args:?}"),
+            Err(error) => error.kind(),
+        };
+
+        assert_eq!(
+            kind(&["--replay-archive", "/obs/calls.jsonl"]),
+            ErrorKind::MissingRequiredArgument,
+            "--rows 必填"
+        );
+        assert_eq!(
+            kind(&["--rows", "1"]),
+            ErrorKind::MissingRequiredArgument,
+            "--replay-archive 必填"
+        );
+        assert_eq!(
+            kind(&[
+                "--replay-archive",
+                "/obs/calls.jsonl",
+                "--rows",
+                "1",
+                "--insert-file",
+                "/g.txt",
+            ]),
+            ErrorKind::MissingRequiredArgument,
+            "--insert-file 须与 --insert-before 同用"
+        );
+        assert_eq!(
+            kind(&[
+                "--replay-archive",
+                "/obs/calls.jsonl",
+                "--rows",
+                "1",
+                "--insert-before",
+                "【概念登记表",
+            ]),
+            ErrorKind::MissingRequiredArgument,
+            "--insert-before 须与 --insert-file 同用"
+        );
+        assert_eq!(
+            kind(&[
+                "--replay-archive",
+                "/obs/calls.jsonl",
+                "--rows",
+                "1",
+                "--channel",
+                "reviewer",
+            ]),
+            ErrorKind::InvalidValue,
+            "--channel 只认 coach | review"
         );
     }
 

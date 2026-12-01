@@ -70,7 +70,57 @@ const NEW_KEYS: Record<string, { zh: string; en: string }> = {
     en: 'The service is temporarily unavailable.',
   },
   systemActionReasonUnknown: { zh: '未知原因', en: 'Unknown reason.' },
+  // sf2 首载失败错误态：整页错误卡标题 / 课程位错误态的返回钮（与工作区的
+  // learning.back「返回课程」区分开）。
+  pageLoadFailed: {
+    zh: '学习页加载失败',
+    en: 'Failed to load the learning page.',
+  },
+  backToCourseList: { zh: '返回课程列表', en: 'Back to course list' },
+  // sf5：409 原因码词典句（新增六键；generation.cancelled / quiz.round_superseded
+  // 复用既有 genCancelled / quizRoundNotActive，见 REASON_CODES）。
+  quizNoQuestions: {
+    zh: '本课暂无可检测的题目',
+    en: 'This course has no questions to test yet.',
+  },
+  lessonAlreadySettled: { zh: '这节课已经学完了', en: 'You have already finished this lesson.' },
+  courseArchived: {
+    zh: '这门课已归档，恢复后才能继续',
+    en: 'This course is archived. Restore it to continue.',
+  },
+  courseNoStructure: {
+    zh: '这门课还没有知识结构，请先生成',
+    en: 'This course has no knowledge structure yet. Generate it first.',
+  },
+  capabilityNotConfigured: {
+    zh: '还没有配置可用的模型，请先在设置里配置',
+    en: 'No usable model is configured yet. Set one up in Settings first.',
+  },
+  lessonCancelNotSupported: {
+    zh: '课时内容在后台生成，暂不支持取消',
+    en: 'Lesson content is generated in the background and cannot be cancelled yet.',
+  },
 };
+
+/** sf5 首批原因码（后端 `details.kind`，单源在
+ * crates/backend/nomifun-learning/src/conflict.rs）→ 词典句。人面固定句 =
+ * 独立事实源，票面措辞直书。 */
+const REASON_CODES: Record<string, { zh: string; en: string }> = {
+  'generation.cancelled': { zh: '生成已取消', en: 'Generation cancelled' },
+  'quiz.no_questions': NEW_KEYS.quizNoQuestions,
+  'quiz.round_superseded': {
+    zh: '该轮检测已结束或已被新一轮取代，关闭后会回到课程页，可重新开始',
+    en: 'This round has ended or been replaced by a newer one — closing returns to the course page to start again.',
+  },
+  'lesson.already_settled': NEW_KEYS.lessonAlreadySettled,
+  'course.archived': NEW_KEYS.courseArchived,
+  'course.no_structure': NEW_KEYS.courseNoStructure,
+  'capability.not_configured': NEW_KEYS.capabilityNotConfigured,
+  'lesson.cancel_not_supported': NEW_KEYS.lessonCancelNotSupported,
+};
+
+const conflict409 = (details: unknown, message = 'Conflict: raw backend detail') =>
+  httpError(409, { success: false, error: message, code: 'CONFLICT', details });
 
 const initTestI18n = async (locale: 'zh-CN' | 'en-US') => {
   const instance = createInstance();
@@ -95,7 +145,10 @@ const httpError = (status: number, body: unknown = { error: 'raw backend detail'
   new BackendHttpError({ method: 'POST', path: '/api/learning/some-endpoint', status, body });
 
 describe('errorMessage 单源映射矩阵', () => {
-  test('409 → 通用冲突句（d7 拦截路径保留既有友好文案，零改动）', async () => {
+  // sf5 R-b 修订 o1 的「409 一律 conflictBusy」：带原因码的 409 先查原因码
+  // 词典（见下方 describe）；无原因码的 409 才落 status 兜底。后端原文仍只
+  // 进 console、isGenerationConflict 四处零改动——o1 不翻案。
+  test('409 无原因码 → 通用冲突句（status 兜底；d7 拦截路径同水位）', async () => {
     const zh = await tOf('zh-CN');
     const en = await tOf('en-US');
     expect(errorMessage(zh, httpError(409))).toBe(NEW_KEYS.conflictBusy.zh);
@@ -148,6 +201,85 @@ describe('errorMessage 单源映射矩阵', () => {
   });
 });
 
+describe('409 原因码映射（sf5 R-b：先取 details.kind 查词典，未命中落 status 兜底）', () => {
+  test('归档课的 409 → 「这门课已归档，恢复后才能继续」，不再是「任务进行中」', async () => {
+    const zh = await tOf('zh-CN');
+    const en = await tOf('en-US');
+    const error = conflict409({ kind: 'course.archived' }, 'Conflict: 课程已归档，恢复后可继续');
+    expect(errorMessage(zh, error)).toBe('这门课已归档，恢复后才能继续');
+    expect(errorMessage(zh, error)).not.toBe(NEW_KEYS.conflictBusy.zh);
+    expect(errorMessage(en, error)).toBe('This course is archived. Restore it to continue.');
+    expect(errorMessage(en, error)).not.toBe(NEW_KEYS.conflictBusy.en);
+  });
+
+  test('每个首批原因码一句词典句（zh-CN + en-US）；后端原文不出现在映射结果', async () => {
+    const zh = await tOf('zh-CN');
+    const en = await tOf('en-US');
+    for (const [kind, expected] of Object.entries(REASON_CODES)) {
+      const error = conflict409({ kind }, `Conflict: raw ${kind} 后端原文`);
+      expect(errorMessage(zh, error)).toBe(expected.zh);
+      expect(errorMessage(en, error)).toBe(expected.en);
+      expect(errorMessage(zh, error)).not.toContain('raw');
+      expect(errorMessage(zh, error)).not.toContain('后端原文');
+      expect(errorMessage(en, error)).not.toContain('raw');
+    }
+  });
+
+  test('quiz.not_due → quizNotDueHint，trigger 取 details.trigger（报文漂移也照常）', async () => {
+    const zh = await tOf('zh-CN');
+    const en = await tOf('en-US');
+    const drifted = conflict409({ kind: 'quiz.not_due', settled: 2, trigger: 6 }, 'Conflict: quiz not due');
+    expect(errorMessage(zh, drifted)).toBe('尚未到期，新学满 6 个节点后开放检测');
+    expect(errorMessage(en, drifted)).toBe(
+      'Not due yet — unlocks after 6 new nodes are learned'
+    );
+    // details 不带数值时正则兜底抠报文
+    const regexFallback = conflict409(
+      { kind: 'quiz.not_due' },
+      'Conflict: quiz not due: 4/9 settlements since last quiz'
+    );
+    expect(errorMessage(zh, regexFallback)).toBe('尚未到期，新学满 9 个节点后开放检测');
+    // 两处都提不到 K → status 兜底
+    const noTrigger = conflict409({ kind: 'quiz.not_due' }, 'Conflict: quiz not due');
+    expect(errorMessage(zh, noTrigger)).toBe(NEW_KEYS.conflictBusy.zh);
+  });
+
+  test('无 details 的 409 仍 conflictBusy；未知原因码 / details 非 object 也落兜底', async () => {
+    const zh = await tOf('zh-CN');
+    const en = await tOf('en-US');
+    expect(errorMessage(zh, httpError(409))).toBe(NEW_KEYS.conflictBusy.zh);
+    expect(errorMessage(en, httpError(409))).toBe(NEW_KEYS.conflictBusy.en);
+    expect(errorMessage(zh, conflict409({ kind: 'generation.busy' }))).toBe(NEW_KEYS.conflictBusy.zh);
+    expect(errorMessage(zh, conflict409({ kind: 'some.future.code' }))).toBe(
+      NEW_KEYS.conflictBusy.zh
+    );
+    expect(errorMessage(zh, conflict409(null))).toBe(NEW_KEYS.conflictBusy.zh);
+    expect(errorMessage(zh, conflict409('course.archived'))).toBe(NEW_KEYS.conflictBusy.zh);
+    expect(errorMessage(zh, conflict409({ kind: 42 }))).toBe(NEW_KEYS.conflictBusy.zh);
+    expect(errorMessage(zh, conflict409({}))).toBe(NEW_KEYS.conflictBusy.zh);
+  });
+
+  test('原因码只在 409 上生效：带 details.kind 的 404 / 5xx 仍走各自的 status 句', async () => {
+    const zh = await tOf('zh-CN');
+    expect(errorMessage(zh, httpError(404, { error: 'x', code: 'X', details: { kind: 'course.archived' } }))).toBe(
+      NEW_KEYS.contentMissing.zh
+    );
+    expect(errorMessage(zh, httpError(503, { error: 'x', code: 'X', details: { kind: 'course.archived' } }))).toBe(
+      NEW_KEYS.serviceUnavailable.zh
+    );
+  });
+
+  test('en-US 原因码句零中文', async () => {
+    const en = await tOf('en-US');
+    for (const kind of Object.keys(REASON_CODES)) {
+      expect(errorMessage(en, conflict409({ kind }))).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    expect(errorMessage(en, conflict409({ kind: 'quiz.not_due', trigger: 6 }, 'Conflict: quiz not due: 0/6'))).not.toMatch(
+      /[\u4e00-\u9fff]/
+    );
+  });
+});
+
 describe('新词典 key 双语对称（红线 2，真实词典 JSON 遍历）', () => {
   test('新增 key 在 zh-CN 与 en-US 均为票面固定句', () => {
     const zh = learningZh as Record<string, unknown>;
@@ -185,6 +317,15 @@ describe('新词典 key 双语对称（红线 2，真实词典 JSON 遍历）', 
     const zh = Object.keys(learningZh as Record<string, unknown>).sort();
     const en = Object.keys(learningEn as Record<string, unknown>).sort();
     expect(en).toEqual(zh);
+  });
+
+  test('sf5：复用的两个既有键双语在场且与原因码表逐字一致（generation.cancelled / quiz.round_superseded）', () => {
+    const zh = learningZh as Record<string, unknown>;
+    const en = learningEn as Record<string, unknown>;
+    expect(zh['genCancelled']).toBe(REASON_CODES['generation.cancelled'].zh);
+    expect(en['genCancelled']).toBe(REASON_CODES['generation.cancelled'].en);
+    expect(zh['quizRoundNotActive']).toBe(REASON_CODES['quiz.round_superseded'].zh);
+    expect(en['quizRoundNotActive']).toBe(REASON_CODES['quiz.round_superseded'].en);
   });
 });
 

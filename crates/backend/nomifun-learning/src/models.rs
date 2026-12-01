@@ -1149,7 +1149,9 @@ impl ComplexityTier {
         }
     }
 
-    /// 每内容节的出题数。
+    /// 每内容节的出题数。sq4 绑定退役：不再驱动生成配额（build_activities_
+    /// prompt 的每节配额句已删，题量改由题组取向条款与课时规模定）——保留
+    /// 为档位表的完整性位。
     pub const fn questions_per_section(self) -> usize {
         match self {
             Self::Low => 2,
@@ -1426,7 +1428,10 @@ pub struct ActivityPack {
     pub kind: ActivityKind,
     #[serde(default, deserialize_with = "de_string_or_empty")]
     pub prompt: String,
-    #[serde(default, deserialize_with = "de_vec_string_or_empty")]
+    /// 选择/排序/匹配/判别的条目列。classify（pf2）的 LLM 契约键是
+    /// `objects`（对象左列）——alias 双读兼容契约键名，存储与视图面沿用
+    /// options（matching 左列同款）。
+    #[serde(default, alias = "objects", deserialize_with = "de_vec_string_or_empty")]
     pub options: Vec<String>,
     #[serde(default)]
     pub answer: Value,
@@ -1436,12 +1441,20 @@ pub struct ActivityPack {
     /// quantities), forcing fine discrimination. Only fill_in_blank uses it.
     #[serde(default, deserialize_with = "de_vec_string_or_empty")]
     pub distractors: Vec<String>,
+    /// 判别维度类别标签集合（pf2，仅 classify）：2-6 个短规范标签、normalize
+    /// 后 pairwise distinct。随候选管道（`candidate_values`）落 matches 列发
+    /// UI；其余题型为空。旧包容缺，serde 缺省。
+    #[serde(default, deserialize_with = "de_vec_string_or_empty")]
+    pub categories: Vec<String>,
     /// Accepted deviation for numeric answers (|response − answer| ≤ tol).
     /// Only numeric uses it; absent means exact match (floats compared with
     /// a tiny epsilon).
     #[serde(default)]
     pub tol: Option<f64>,
-    /// 来源节的 section_key（如 s2）。None = 跨节综合题（通用）。
+    /// 来源节的 section_key（如 s2）。sq4 绑定退役：生成面不再产出绑定——
+    /// 落库恒 NULL（见 `persist_lesson_output`，引擎自报值一律不落列），字
+    /// 段保留为存量数据/旧引擎输出的兼容位（serde 缺省）。None = 未绑节
+    /// （退役后即全部新题；旧清单综合步回退仍以 null 判通用题）。
     #[serde(default)]
     pub section_key: Option<String>,
     /// 难度分档 1-3（1 概念辨析 / 2 应用 / 3 综合陷阱）。e5 消解案后**不
@@ -1470,7 +1483,15 @@ pub enum ActivityKind {
     /// 排序题：options 是打乱后的条目，answer 是正确顺序的条目数组。
     Ordering,
     /// 匹配题：options 是左列条目，answer 是与 options 一一对应的右列值数组。
+    /// deprecated（pf5/R-a2）：自由右列 × 逐位置精确比对会结构性误判语义
+    /// 近重复候选，判别场景由 classify 承接；存量判分/渲染/账本保留。
     Matching,
+    /// 判别题（pf2）：objects 是具体对象左列（serde 契约键，alias 落
+    /// options），categories 是判别维度的短规范类别标签集合（2-6 个、
+    /// normalize 后 pairwise distinct），answer 是逐对象类别数组（与
+    /// objects 一一对应）。候选 = 短标签，近重复长句候选在题型上不可能
+    /// 再出现（探针设计缺陷的题型级消除）。
+    Classify,
     /// 开放题：answer 为 null，走 AI 批改（0-10 分制，≥6 及格）。
     OpenQuestion,
 }
@@ -1486,6 +1507,7 @@ impl ActivityKind {
             Self::Numeric => "numeric",
             Self::Ordering => "ordering",
             Self::Matching => "matching",
+            Self::Classify => "classify",
             Self::OpenQuestion => "open_question",
         }
     }
@@ -1502,12 +1524,74 @@ impl ActivityKind {
                 | Self::Numeric
                 | Self::Ordering
                 | Self::Matching
+                | Self::Classify
         )
     }
 
     /// AI 批改的题型（answer 为 null，空回答被拒绝）。
     pub const fn is_ai_graded(self) -> bool {
         matches!(self, Self::Reflection | Self::OpenQuestion)
+    }
+
+    /// 全部十种题型——题型注册表（pf5）的遍历枚举源：SQL 派生清单、契约
+    /// 一致性测试与审计都从这里枚举。废弃/能力变更 = 改 capability 方法
+    /// 的单点操作；「新增题型」不是单点——除本表与 serde/try_from 外还须
+    /// 同步 validate_shape、判分 evaluate 分支、渲染分支与生成契约 prose
+    ///（bank 契约块/TAIL——一致性测试钉住漏补）。
+    pub const ALL: [ActivityKind; 10] = [
+        Self::SingleChoice,
+        Self::TrueFalse,
+        Self::Reflection,
+        Self::FillInBlank,
+        Self::MultiChoice,
+        Self::Numeric,
+        Self::Ordering,
+        Self::Matching,
+        Self::Classify,
+        Self::OpenQuestion,
+    ];
+
+    /// 题型注册表（pf5）：deprecated = 存量兼容保留（判分 evaluate 臂/渲染
+    /// 分支/已作答 attempt 与账本原样不动），但新生成契约不再提供、不计节
+    /// 完成门槛、复习抽题不再出队。matching 是第一例，接替者 classify
+    /// （pf2 落地）。消费面一律从本表派生，不做一次性清单。
+    pub const fn is_deprecated(self) -> bool {
+        matches!(self, Self::Matching)
+    }
+
+    /// deprecated 题型的接替者（pf2 落地 classify 后收窄为 `ActivityKind`）。
+    /// active 题型为 None。
+    pub const fn replaced_by(self) -> Option<ActivityKind> {
+        match self {
+            Self::Matching => Some(Self::Classify),
+            _ => None,
+        }
+    }
+
+    /// 进生成契约（LLM 出题面提供该题型）。deprecated 题型退出新生成契约
+    /// ——生成 prose 面手调、由契约一致性测试钉住与注册表相等。
+    pub const fn llm_generatable(self) -> bool {
+        !self.is_deprecated()
+    }
+
+    /// 计节完成门槛（练习轮出题面）。deprecated 题型不入作答轮——节内全
+    /// deprecated 时轮空，完成门槛天然放行（全 deprecated 节自动视为完成）。
+    pub const fn counts_toward_section(self) -> bool {
+        !self.is_deprecated()
+    }
+
+    /// 进复习抽题（复习队列出队该题型的卡）。deprecated 题型存量卡原样
+    /// 保留（账本零触碰），只是不再被抽到；种卡面（OBJECTIVE_KIND_SQL_LIST）
+    /// 与自拟题白名单不受本表约束。
+    pub const fn review_eligible(self) -> bool {
+        !self.is_deprecated()
+    }
+
+    /// 逐项反馈能力（pf1 挂靠点）：reflection/open_question 是 AI 批改的
+    /// 整体判分语义，没有逐项结果；其余题型（含 deprecated matching 的存量
+    /// 判分）支持逐项。
+    pub const fn per_item_feedback(self) -> bool {
+        !matches!(self, Self::Reflection | Self::OpenQuestion)
     }
 }
 
@@ -1716,6 +1800,66 @@ impl ActivityPack {
                     ));
                 }
             }
+            ActivityKind::Classify => {
+                // objects（对象左列，alias 落 options）：逐行非空即可——
+                // 对象是具体实例，允许长短句；判别约束全部压在 categories
+                // 的形状上（候选 = 短标签，近重复长句候选在题型上不可能
+                // 再出现）。
+                if self.options.is_empty()
+                    || self.options.iter().any(|object| object.trim().is_empty())
+                {
+                    return Err(format!(
+                        "classify \"{}\" needs non-empty objects in the left column (the \"objects\" key), got {} entries",
+                        self.prompt,
+                        self.options.len()
+                    ));
+                }
+                // categories：2-6 个短规范标签，normalize（trim + 小写）后
+                // pairwise distinct——字面 distinct 恰能过字面查重的近重复
+                // 形态在此被机械拒绝；单类别没有判别维度，探针价值为零。
+                let distinct_categories = {
+                    let mut seen = std::collections::HashSet::new();
+                    self.categories.iter().all(|category| {
+                        !category.trim().is_empty()
+                            && seen.insert(category.trim().to_lowercase())
+                    })
+                };
+                if !(2..=6).contains(&self.categories.len()) || !distinct_categories {
+                    return Err(format!(
+                        "classify \"{}\" needs 2-6 distinct non-empty short canonical category labels (categories, pairwise distinct after normalization), got {}",
+                        self.prompt,
+                        self.categories.len()
+                    ));
+                }
+                let Some(answers) = self.answer.as_array() else {
+                    return Err(format!(
+                        "classify \"{}\" answer must be a JSON array of category labels aligned with the objects",
+                        self.prompt
+                    ));
+                };
+                if answers.len() != self.options.len() {
+                    return Err(format!(
+                        "classify \"{}\" answer needs one category per object ({} != {})",
+                        self.prompt,
+                        answers.len(),
+                        self.options.len()
+                    ));
+                }
+                for answer in answers {
+                    let Some(text) = answer.as_str() else {
+                        return Err(format!(
+                            "classify \"{}\" answer items must be category label strings",
+                            self.prompt
+                        ));
+                    };
+                    if !self.categories.iter().any(|category| category == text) {
+                        return Err(format!(
+                            "classify \"{}\" answer must only use the given categories (\"{text}\" is not one)",
+                            self.prompt
+                        ));
+                    }
+                }
+            }
             ActivityKind::Matching => {
                 if self.options.len() < 2 || !distinct_options {
                     return Err(format!(
@@ -1814,6 +1958,7 @@ impl TryFrom<&str> for ActivityKind {
             "numeric" => Ok(Self::Numeric),
             "ordering" => Ok(Self::Ordering),
             "matching" => Ok(Self::Matching),
+            "classify" => Ok(Self::Classify),
             "open_question" => Ok(Self::OpenQuestion),
             other => Err(format!("unsupported activity kind: {other}")),
         }
@@ -1968,6 +2113,10 @@ pub struct CourseSummary {
     pub enrolled: bool,
     pub total_lessons: i64,
     pub completed_lessons: i64,
+    /// 跳过课时读数（f2）：本用户本课 `status='skipped'` 的课时数——进度
+    /// 分母在前端派生为 `total_lessons − skipped_lessons`（可计课时；全跳
+    /// → 分母 0 呈「—」不渲染进度条）。跳过可逆，读数随 unskip 回落。
+    pub skipped_lessons: i64,
     /// 课程级「现存且启用」口径（三轮 g3）：`false` = 已归档（可逆暂停），
     /// 安排面（到期队列/就绪推荐/生成入口）不再出现本课，历史面如实保留。
     pub enabled: bool,
@@ -2194,6 +2343,24 @@ pub struct GraphBlockedView {
     pub due_count: i64,
 }
 
+/// 前置缺口读侧提示（sf20，情形 A「建议先学 X」，零 LLM 零重排）：一条 =
+/// 就绪候选的某条 assumes 指向的概念，其供给节点（教它的节点）该学习者
+/// 未学完也未跳过。**只提示**——不进就绪谓词、不挡、零重排（检测/处置
+/// 分离铁律）；与 [`GraphBlockedView`]（语义「供给已遗忘」）分开：缺口
+/// 语义是「供给从未学过」，未学节点没有复习卡，不进薄弱条。
+#[derive(Debug, Clone, Serialize)]
+pub struct GraphPrerequisiteGapView {
+    /// 有缺口的就绪候选节点。
+    pub lesson_id: LearningLessonId,
+    pub title: String,
+    /// 供给节点（教该候选所假定概念的节点，跨课程）。
+    pub supplier_lesson_id: LearningLessonId,
+    pub supplier_title: String,
+    /// 供给节点所属课程标题：跨课程供给 `Some`（前端只展示课程名、不跳转），
+    /// 同课程 `None`（前端原位跳转该节点）。
+    pub supplier_course_title: Option<String>,
+}
+
 /// 学习结构读侧投影（`GET /courses/{id}/graph/structure`，wayfinder 票 t1）：
 /// 200 恒答、`structure: null` = 未生成（Missing 合法空状态，生成中态由 WS
 /// structure_* 事件表达）。投影运行时重算、永不落盘；**严格课程内**——只读
@@ -2355,7 +2522,12 @@ pub struct LearningGraphView {
     pub recommended: Vec<LearningLessonId>,
     /// R 软闸建议（≤3 条，按供给节点回忆率升序）。
     pub blocked: Vec<GraphBlockedView>,
-    /// 当前就绪存量与水位契约（补货目标 7 / 自动触发线 3）。
+    /// 前置缺口提示（sf20，只提示不挡）：候选 assumes 指向的供给节点该
+    /// 学习者未学完也未跳过。不进就绪谓词、零重排；`user_id` 为 None 时
+    /// 恒空（缺口是「该学习者」的读侧）。
+    pub prerequisite_gaps: Vec<GraphPrerequisiteGapView>,
+    /// 当前就绪存量与水位契约（目标/水位随 `NOMI_LEARNING_READY_TARGET`
+    /// 单旋钮联动，rs7；未设 = 5/3 历史常数）。
     pub ready_count: usize,
     pub ready_target: usize,
     pub ready_trigger: usize,
@@ -2400,6 +2572,43 @@ pub struct SystemActionView {
     /// 手动动作的操作者；自动动作（timer/settlement/auto_refill）为 NULL。
     pub actor_user_id: Option<String>,
     pub at: i64,
+}
+
+/// 评审留痕读侧的一行（m1，`GET /courses/{id}/graph/structure/findings`）：
+/// 生长评审 / 预算留痕照表透出（`learning_structure_findings`，只增审计面）。
+/// source / field 是机器名（Rust 写侧单源），人面文案由前端 i18n 承担；
+/// node / issue / advice 是模型写的自由文本原文，读侧不改写。
+/// `read_by_repair` = `seq <= 修补水位`——只表示**修补回合读过这条**，不表示
+/// 问题已解决（applied 与 noop 都推水位）。自增 `id` 不透出（x06：不可移植，
+/// 水位不锚它）。读侧宽容：未知 source / field 原样透出，不报错。
+#[derive(Debug, Clone, Serialize)]
+pub struct StructureFindingView {
+    /// 每课程单调游标（水位锚本列而非自增 id）。
+    pub seq: i64,
+    /// 留痕落表时刻（ms）；同一批共用一个值。
+    pub ts: i64,
+    pub source: String,
+    /// 上下文锚：节点标题或块 slug；空串 = 全课面（预算留痕恒空）。
+    pub node: String,
+    /// 被点名的字段机器名；空串 = 未点名字段（预算留痕恒空）。
+    pub field: String,
+    pub issue: String,
+    /// 可为空串（预算留痕恒空）。
+    pub advice: String,
+    pub read_by_repair: bool,
+}
+
+/// 评审留痕读侧（m1）：最近的留痕按 seq 倒序 + 三个读数。`total` = 本课
+/// 全部留痕行数（不随 limit 截断变——前端据此如实说「最近 N 条 · 共 M
+/// 条」）；`watermark` = 当前修补水位（无状态行 = 0）；`unread` = 水位之后
+/// 的行数（修补回合尚未读过的留痕）。展示与水位解耦：不按水位过滤，否则
+/// 一次 noop 回合就能让可见面清空。
+#[derive(Debug, Clone, Serialize)]
+pub struct StructureFindingsView {
+    pub findings: Vec<StructureFindingView>,
+    pub total: i64,
+    pub watermark: i64,
+    pub unread: i64,
 }
 
 /// 批次内的一个节点行。
@@ -2765,7 +2974,8 @@ pub struct ActivityView {
     pub kind: ActivityKind,
     pub prompt: String,
     pub options: Vec<String>,
-    /// Matching questions only: scrambled right-column candidates.
+    /// matching 右列候选（存储序，前端渲染时打乱）/ classify 类别标签集合
+    /// （pf2，存储序不打乱）；其余题型为空。
     #[serde(default)]
     pub matches: Vec<String>,
     pub position: i64,
@@ -2800,6 +3010,17 @@ pub struct AttemptResult {
     /// 容缺（旧档位回放），对旧客户端是纯增量字段。
     #[serde(default)]
     pub missing_points: Vec<String>,
+    /// 逐项判分结果（pf1）：与题型对齐的 bool 数组——matching 逐行、
+    /// ordering 逐位、choice/fill/numeric/multi_choice 单元素；AI 批改题
+    /// 恒空。API 层承载不落库（missing_points 同款零迁移）；`serde(default)`
+    /// = 反序列化面容缺（旧档位回放），对旧客户端是纯增量字段。
+    #[serde(default)]
+    pub item_results: Vec<bool>,
+    /// 跳过语义（sq3）：本次提交是 `{"skipped":true}` 记下的 skipped
+    /// attempt——未判分（零 LLM 调用），score/passed 恒 0，不计薄弱集/
+    /// XP/记忆面。恒随响应透出（普通作答为 false）；API 层承载，落库面
+    /// 以 response marker 为准（零迁移）。
+    pub skipped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2871,7 +3092,7 @@ pub struct ReviewQuestion {
     pub kind: ActivityKind,
     pub prompt: String,
     pub options: Vec<String>,
-    /// Matching questions only: right-column candidates (order preserved).
+    /// matching 右列候选（保序）/ classify 类别标签集合（pf2）；其余题型为空。
     #[serde(default)]
     pub matches: Vec<String>,
 }
@@ -2906,6 +3127,11 @@ pub struct ReviewAnswerResult {
     /// recorded for accuracy/diagnostics, but scheduling and the review log
     /// are untouched.
     pub advanced: bool,
+    /// 逐项判分结果（pf1）：与题型对齐的 bool 数组（matching 逐行、
+    /// ordering 逐位、单结果题型单元素）；「忘记」申报与 AI 批改题恒空。
+    /// API 层承载不落库，对旧客户端是纯增量字段。
+    #[serde(default)]
+    pub item_results: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2954,16 +3180,24 @@ pub struct XpReading {
     /// Whether today's XP has reached the goal.
     pub goal_achieved: bool,
     /// Progress gauge numerator: settled nodes within existing-and-enabled
-    /// courses (same filter as the denominator).
+    /// courses, excluding currently-skipped lessons (same filter as the
+    /// denominator; c1/f2 shared gauge scope).
     pub settled_nodes: i64,
     /// Progress gauge denominator: lessons of the user's existing-and-enabled
-    /// courses.
+    /// courses, excluding currently-skipped ones (skip is reversible — unskip
+    /// returns the lesson to the gauge; c1/f2 shared denominator).
     pub total_nodes: i64,
-    /// Remaining est minutes of unsettled lessons in the same scope.
+    /// Remaining est minutes of unsettled, non-skipped lessons in the same
+    /// scope.
     pub remaining_est: i64,
     /// Days to finish at the trailing-7-review-day pace; `null` when there is
-    /// no pace signal yet (or nothing remains → 0). Never written back.
+    /// no pace signal yet (week XP below the pace floor, or nothing remains →
+    /// 0). Never written back.
     pub eta_days: Option<i64>,
+    /// Trailing-7-review-day daily pace in XP (week XP ÷ 7, rounded) —
+    /// disclosed alongside the ETA so the day count is auditable. Reported
+    /// as-is even when `eta_days` is `null` (below the pace floor).
+    pub pace_xp: i64,
 }
 
 /// XP 日历的单日桶（学习日 02:00 翻转）：净入账，负账如实，含零桶。
@@ -3026,7 +3260,8 @@ pub struct QuizRoundQuestionView {
     pub prompt: String,
     /// 选择题选项（非选择型为空）。
     pub options: Vec<String>,
-    /// 匹配题右列候选（打乱后；非匹配型为空）。
+    /// matching 右列候选（打乱后）/ classify 类别标签集合（pf2，存储序）；
+    /// 其余题型为空。
     #[serde(default)]
     pub matches: Vec<String>,
     /// 题目所属学习节点（quiz 跨节点会话逐题携带）。
@@ -3271,7 +3506,7 @@ pub struct GrowthVerdictView {
     pub verdict: String,
     /// 就绪存量（水位口径，裁决输入原样回显）。
     pub ready_count: usize,
-    /// 触发水位（READY_TRIGGER，与门同源的唯一数字）。
+    /// 触发水位（`ready_trigger`，与门同源的唯一数字；rs7 随单旋钮联动）。
     pub trigger: usize,
     /// 开关合力（环境闸 ∧ 设置开关）。
     pub enabled: bool,
@@ -3496,10 +3731,10 @@ pub(crate) struct StoredActivityConfig {
     /// Old rows lack it, so it defaults on read.
     #[serde(default)]
     pub tol: Option<f64>,
-    /// Matching questions only: the right-column candidate values (the
-    /// answer's own values, order preserved) sent to the UI so the learner
-    /// can pick a match per left item without seeing the alignment.
-    /// Old rows lack it, so it defaults on read.
+    /// Right-column candidate values sent to the UI so the learner can pick
+    /// one candidate per left item without seeing the alignment:
+    /// matching = 右列候选（answer 自身值集，保序）；classify（pf2）= 类别
+    /// 标签集合（categories，2-6 个）。Old rows lack it, so it defaults on read.
     #[serde(default)]
     pub matches: Vec<String>,
     /// 难度档 1-3（e5 消解案：装配面从节点 teaches 档位铸值注入，quiz tier
@@ -4002,5 +4237,83 @@ mod viz_lint_tests {
             degraded.validate_body().is_ok(),
             "degraded 节豁免 demo 硬门"
         );
+    }
+}
+
+#[cfg(test)]
+mod activity_kind_registry_tests {
+    //! 题型注册表（pf5）：ActivityKind capability 方法表的十 kind 全量单测。
+    //! 首例数据 = matching deprecated（接替 classify）——生成契约/节完成门槛/
+    //! 复习抽题全关、存量判分与逐项反馈保留；其余九 kind active 全能力，
+    //! reflection/open_question 无逐项反馈（AI 批改整体判分语义）。classify
+    //! （pf2 判别题专有题型）= active 全能力：逐对象判分天然带逐项结果。
+    //! 与前端 activityKindRegistry.ts 同源对齐，改任一侧须回改另一侧。
+
+    use super::*;
+
+    /// 独立真值表（字面源，不派生自实现）：十 kind × 五能力逐条对账。
+    const EXPECTED: [(
+        ActivityKind,
+        bool, // is_deprecated
+        bool, // llm_generatable
+        bool, // counts_toward_section
+        bool, // review_eligible
+        bool, // per_item_feedback
+    ); 10] = [
+        (ActivityKind::SingleChoice, false, true, true, true, true),
+        (ActivityKind::TrueFalse, false, true, true, true, true),
+        (ActivityKind::Reflection, false, true, true, true, false),
+        (ActivityKind::FillInBlank, false, true, true, true, true),
+        (ActivityKind::MultiChoice, false, true, true, true, true),
+        (ActivityKind::Numeric, false, true, true, true, true),
+        (ActivityKind::Ordering, false, true, true, true, true),
+        (ActivityKind::Classify, false, true, true, true, true),
+        (ActivityKind::Matching, true, false, false, false, true),
+        (ActivityKind::OpenQuestion, false, true, true, true, false),
+    ];
+
+    #[test]
+    fn all_ten_kinds_are_enumerated_and_round_trip() {
+        assert_eq!(ActivityKind::ALL.len(), 10, "ALL 是注册表遍历的唯一枚举源");
+        for (kind, _, _, _, _, _) in EXPECTED {
+            assert_eq!(ActivityKind::try_from(kind.as_str()), Ok(kind));
+            assert!(ActivityKind::ALL.contains(&kind), "{} 缺席 ALL", kind.as_str());
+        }
+    }
+
+    #[test]
+    fn registry_descriptor_table_matches_literal_truth() {
+        for (kind, deprecated, llm, section, review, per_item) in EXPECTED {
+            assert_eq!(kind.is_deprecated(), deprecated, "{}", kind.as_str());
+            assert_eq!(kind.llm_generatable(), llm, "{}", kind.as_str());
+            assert_eq!(kind.counts_toward_section(), section, "{}", kind.as_str());
+            assert_eq!(kind.review_eligible(), review, "{}", kind.as_str());
+            assert_eq!(kind.per_item_feedback(), per_item, "{}", kind.as_str());
+        }
+    }
+
+    #[test]
+    fn deprecated_kinds_carry_replacement_and_active_kinds_do_not() {
+        for (kind, deprecated, _, _, _, _) in EXPECTED {
+            if deprecated {
+                assert!(
+                    kind.replaced_by().is_some(),
+                    "deprecated {} 必须留痕接替者",
+                    kind.as_str()
+                );
+            } else {
+                assert_eq!(kind.replaced_by(), None, "{}", kind.as_str());
+            }
+        }
+        // pf2 落地 classify 后接替者收窄为枚举值（不再是字符串留痕）。
+        assert_eq!(ActivityKind::Matching.replaced_by(), Some(ActivityKind::Classify));
+    }
+
+    #[test]
+    fn deprecated_kind_keeps_legacy_faces_objective_and_gradable() {
+        // 存量兼容面保留：deprecated matching 仍是规则判卷客观题（evaluate
+        // Matching 臂 / 复习卡映射原样）——注册表只收敛消费面，不动判分。
+        assert!(ActivityKind::Matching.is_objective());
+        assert!(!ActivityKind::Matching.is_ai_graded());
     }
 }

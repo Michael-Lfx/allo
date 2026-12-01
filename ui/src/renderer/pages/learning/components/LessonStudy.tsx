@@ -17,13 +17,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { ipcBridge } from '@/common';
+import type { ILearningLessonGenerationEvent } from '@/common/adapter/ipcBridge';
 import { parseKnowledgeBaseId } from '@/common/types/ids';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import MarkdownEditor from '@renderer/pages/conversation/Preview/components/editors/MarkdownEditor';
 import Markdown, { InlineMarkdown } from '@renderer/components/Markdown';
 import { learningApi } from '../api';
+import { STRUCTURE_PILL_POLL_MS } from '../constants';
+import { formatGrowthElapsed } from '../growthTaskPill';
 import { CapacityFeedbackCard } from './CapacityFeedbackCard';
 import {
+  ACTIVITY_SKIP_RESPONSE,
   buildSteps,
   canGoToStep,
   lessonProgressLine,
@@ -31,7 +35,7 @@ import {
   stepActivities,
   stepLocked,
 } from '../model';
-import { PHASE } from '../phaseMeta';
+import { PHASE, TERMINAL_PHASES } from '../phaseMeta';
 import type {
   Activity,
   AttemptRecord,
@@ -49,7 +53,10 @@ import { LessonQuestionDialog } from './LessonQuestionDialog';
 const { Text, Paragraph } = Typography;
 
 /// 逐题练习块（测试缝：导出供 missingPointsTitle 双语断言单测直接渲染判
-/// 错结果面，InlineRenderBoundary 先例同款）。
+/// 错结果面，InlineRenderBoundary 先例同款）。sq3：AI 批改题（reflection/
+/// open_question）未作答卡出「跳过」钮（客观题不加——防刷门语义，后端
+/// skip 守卫镜像自守）；已跳过态呈中性徽标 + 重答入口（attempt 追加式，
+/// 重答走既有提交流），danger 红评语与缺失要点块不再出现。
 export function ActivityBlock({
   activity,
   disabled,
@@ -57,6 +64,7 @@ export function ActivityBlock({
   result,
   initialResponse,
   onSubmit,
+  onDelete,
 }: {
   activity: Activity;
   disabled: boolean;
@@ -65,9 +73,22 @@ export function ActivityBlock({
   /** 回看已答题时回显提交过的作答（组件重挂载后本地输入态已丢） */
   initialResponse?: unknown;
   onSubmit: (activity: Activity, response: unknown) => void;
+  /** sq5 救济面：删题主入口（练习轮/题目卡管理位「删除本题」）。确认框与
+   * API 在容器面（LessonBlock deleteActivity，Modal.confirm 惯例）；缺席 =
+   * 旧调用面零变化。已答态照常在场——救济的典型场景就是答完才发现题坏。 */
+  onDelete?: (activity: Activity) => void;
 }) {
   const { t } = useTranslation();
-  const [response, setResponse] = useState<unknown>(initialResponse);
+  const aiGraded = activity.kind === 'reflection' || activity.kind === 'open_question';
+  const skipped = result?.skipped === true;
+  // 重答入口（sq3 R-b 裁决：允许重答）：本地覆写已跳过态，输入/提交回到
+  // 未作答形态；重答提交是追加 attempt，不覆盖既有跳过行（账本只增不改）。
+  const [reanswering, setReanswering] = useState(false);
+  const skippedView = skipped && !reanswering;
+  const interactive = reanswering || !disabled;
+  const [response, setResponse] = useState<unknown>(
+    skippedView ? undefined : initialResponse
+  );
   const hasResponse =
     typeof response === 'string'
       ? response.trim().length > 0
@@ -85,20 +106,58 @@ export function ActivityBlock({
         options={activity.options}
         matches={activity.matches}
         value={response}
-        disabled={disabled}
+        disabled={!interactive}
+        itemResults={skippedView ? undefined : result?.item_results}
         onChange={setResponse}
       />
       <div className='mt-12px flex items-center gap-10px'>
         <Button
           type='primary'
           size='small'
-          disabled={!hasResponse || disabled}
+          disabled={!hasResponse || !interactive}
           loading={loading}
-          onClick={() => onSubmit(activity, response)}
+          onClick={() => {
+            setReanswering(false);
+            onSubmit(activity, response);
+          }}
         >
           {t('learning.submit')}
         </Button>
-        {result && (
+        {/* 跳过钮（sq3 R-b）：只在 AI 批改题未作答卡（含重答态）出现；已
+            跳过态与客观题不加（防刷门语义——跳过是开放式题的精力逃生门，
+            不是通用旁路）。 */}
+        {aiGraded && !skippedView && interactive && (!result || reanswering) && (
+          <Button
+            size='small'
+            disabled={loading}
+            onClick={() => onSubmit(activity, ACTIVITY_SKIP_RESPONSE)}
+          >
+            {t('learning.activitySkipButton')}
+          </Button>
+        )}
+        {skippedView && (
+          <div className='flex flex-wrap items-center gap-8px'>
+            <Text type='secondary'>{t('learning.activitySkippedBadge')}</Text>
+            <Text type='secondary' className='text-12px'>
+              {t('learning.activitySkippedHint')}
+            </Text>
+            <Button size='mini' onClick={() => setReanswering(true)}>
+              {t('learning.activitySkipReanswer')}
+            </Button>
+          </div>
+        )}
+        {onDelete && (
+          <Button
+            size='mini'
+            type='text'
+            status='danger'
+            className='ml-auto'
+            onClick={() => onDelete(activity)}
+          >
+            {t('learning.activityDelete')}
+          </Button>
+        )}
+        {result && !skippedView && (
           <div>
             <Text type={result.passed ? 'success' : 'error'}>
               {result.passed ? t('learning.correct') : t('learning.incorrect')}
@@ -246,11 +305,14 @@ function PracticeRound({
   busyId,
   attemptResults,
   onAttempt,
+  onDelete,
 }: {
   activities: Activity[];
   busyId: string | null;
   attemptResults: Record<string, AttemptRecord>;
   onAttempt: (activity: Activity, response: unknown) => void;
+  /** 删题主入口透传（sq5）：当前题与回看列表的题目卡都在场 */
+  onDelete?: (activity: Activity) => void;
 }) {
   const { t } = useTranslation();
   // 前缀扫描而非计数：乱序的已答记录（如诊断写入同一题）不会让游标跳题
@@ -291,6 +353,7 @@ function PracticeRound({
             result={attemptResults[activity.id]}
             initialResponse={attemptResults[activity.id]?.response}
             onSubmit={onAttempt}
+            onDelete={onDelete}
           />
         ))}
       </div>
@@ -307,6 +370,7 @@ function PracticeRound({
         result={attemptResults[current.id]}
         initialResponse={attemptResults[current.id]?.response}
         onSubmit={onAttempt}
+        onDelete={onDelete}
       />
       <div className='flex items-center justify-end gap-8px'>
         <Button size='small' disabled={idx === 0} onClick={() => setCursor(idx - 1)}>
@@ -438,6 +502,7 @@ function SectionedLessonBody({
   onSuggestRewriteSection,
   onEditSection,
   sectionBusyKey,
+  onDeleteActivity,
 }: {
   lesson: Lesson;
   busyId: string | null;
@@ -450,9 +515,13 @@ function SectionedLessonBody({
   /** 手动编辑（ADR-0007）：有正文的内容节打开编辑对话框 */
   onEditSection?: (section: Section) => void;
   sectionBusyKey?: string | null;
+  /** 删题主入口透传（sq5）：练习轮与旧清单/综合步的题目卡都在场 */
+  onDeleteActivity?: (activity: Activity) => void;
 }) {
   const { t } = useTranslation();
   const sections = lesson.sections;
+  // sq4 绑定退役：新生成题 section_key 全 NULL（落库恒 NULL，绑定消费面
+  // 退役）——通用题读数只剩旧清单存量语义（null 判据照旧，零行为变化）。
   const generalActivities = lesson.activities.filter(
     (activity) => activity.section_key === null
   );
@@ -461,7 +530,8 @@ function SectionedLessonBody({
   // 可回）。门禁是本地 UI 态不作持久化（ADR-0002：节不新增持久化完成状
   // 态），刷新后重来；无题的练习节不拦。
   const steps = buildSteps(sections, lesson.activities);
-  // 旧清单（无练习节）: 内容节下直接挂各自绑定的题；新规范题目全部归练习轮
+  // 旧清单（无练习节）: 内容节下按 section_key 挂各自绑定的题（存量数据
+  // 兼容；sq4 绑定退役后新题全 NULL，不进此臂）；新规范题目全部归练习轮
   const hasPractice = sections.some((section) => section.kind === 'practice');
   const [current, setCurrent] = useState(0);
   // 课时切换时回到第一节
@@ -533,8 +603,9 @@ function SectionedLessonBody({
       {step.section ? (
         step.section.kind === 'practice' ? (
           // 新规范：练习节 = 一等练习轮(learnhub),内容节只读;练习节可穿插
-          // 在内容节之间,各轮只出自己绑定的题,综合题随最后一轮收尾;轮内
-          // 逐题推进,全部作答完才放行节步进(见下方门禁)。
+          // 在内容节之间,收尾练习轮全收编(sq4 绑定退役:新题 section_key 全
+          // NULL,「全收编」语义显式化;更早练习节出自己题的分支=旧契约形态,
+          // 留存量数据兼容);轮内逐题推进,全部作答完才放行节步进(见下方门禁)。
           <div className='flex flex-col gap-10px'>
             <Markdown>{step.section.body_md}</Markdown>
             <PracticeRound
@@ -542,6 +613,7 @@ function SectionedLessonBody({
               busyId={busyId}
               attemptResults={attemptResults}
               onAttempt={onAttempt}
+              onDelete={onDeleteActivity}
             />
           </div>
         ) : (
@@ -636,6 +708,7 @@ function SectionedLessonBody({
                     result={attemptResults[activity.id]}
                     initialResponse={attemptResults[activity.id]?.response}
                     onSubmit={onAttempt}
+                    onDelete={onDeleteActivity}
                   />
                 ))}
               </div>
@@ -656,6 +729,7 @@ function SectionedLessonBody({
               result={attemptResults[activity.id]}
               initialResponse={attemptResults[activity.id]?.response}
               onSubmit={onAttempt}
+              onDelete={onDeleteActivity}
             />
           ))}
         </div>
@@ -744,9 +818,32 @@ export function LessonBlock({
       cancelled = true;
     };
   }, [lesson.id, lesson.generated]);
-  // 按需生成课时的行内迷你进度：按 lesson 过滤 round/audit 事件，
-  // 一行文本轻量更新（不展开完整 timeline）；终态事件清空文本
-  const [progressText, setProgressText] = useState<string | null>(null);
+  // 按需生成课时的行内迷你进度：按 lesson 过滤相位事件，一行文本轻量
+  // 更新（不展开完整 timeline）；终态事件清空文本。
+  // f1 相位化：文案由 model.lessonProgressLine 单源产出——plan → 「规划节
+  // 清单」；section → 「写第 k/N 节」；activities → 「出题中」；publishing
+  // → 「发布中」（发布帧不再清行）；audit 按环区分（生成环质量检查 /
+  // 修复环修复审校）；裸 round 兜底通用「生成中」，轮次数字不再上学习者
+  // 面。耗时照 structure 徽章的计时模式：started 起表、生成期间 interval
+  // 刷新（STRUCTURE_PILL_POLL_MS 一拍，共享常量）、终态停表清零（本组件
+  // 只存最近一帧进度事件，elapsed 变化经 useMemo 重算文案）；M2：全部
+  // 相位帧统一拼共享耗时后缀（lessonProgressLine 内单源拼装）。
+  const [progressEvent, setProgressEvent] =
+    useState<ILearningLessonGenerationEvent | null>(null);
+  const [genStartedAt, setGenStartedAt] = useState<number | null>(null);
+  const [genElapsed, setGenElapsed] = useState<string | null>(null);
+  useEffect(() => {
+    if (genStartedAt == null) return;
+    const tick = () =>
+      setGenElapsed(formatGrowthElapsed(Math.floor((Date.now() - genStartedAt) / 1000)));
+    tick();
+    const timer = setInterval(tick, STRUCTURE_PILL_POLL_MS);
+    return () => clearInterval(timer);
+  }, [genStartedAt]);
+  const progressText = useMemo(
+    () => (progressEvent ? lessonProgressLine(progressEvent, t, genElapsed) : null),
+    [progressEvent, genElapsed, t]
+  );
   // t3 降级披露：grounding 帧报「源库不可达 → 快照兜底」时，生成期间显示一行
   // 提示——课时照常生成，但用户该知道这次没读库（新一次生成重置）。
   const [groundingDegraded, setGroundingDegraded] = useState(false);
@@ -755,25 +852,28 @@ export function LessonBlock({
       if (event.lesson_id && event.lesson_id !== lesson.id) return;
       if (event.phase === PHASE.grounding) {
         setGroundingDegraded(event.degraded === true);
-      } else if (event.phase === 'started') {
-        // 新一次生成从零开始：上一轮的降级状态不残留。
+      } else if (event.phase === PHASE.started) {
+        // 新一次生成从零开始：上一轮的降级状态与计时表不残留。
         setGroundingDegraded(false);
-      } else if (event.phase === 'round') {
-        setProgressText(
-          `${t('learning.lessonGenRunning')} · ${t('learning.lessonGenRound', { round: event.round ?? '' })}`
-        );
-      } else if (event.phase === 'audit') {
-        setProgressText(
-          `${t('learning.lessonGenRunning')} · ${t('learning.lessonGenAudit', {
-            danger: event.danger ?? 0,
-            warning: event.warning ?? 0,
-          })}`
-        );
-      } else if (event.phase === 'completed' || event.phase === 'failed') {
-        setProgressText(null);
+        setGenStartedAt(Date.now());
+        setGenElapsed(formatGrowthElapsed(0));
+        setProgressEvent(event);
+      } else if (TERMINAL_PHASES.has(event.phase)) {
+        setProgressEvent(null);
+        setGenStartedAt(null);
+        setGenElapsed(null);
+      } else if (
+        event.phase === PHASE.plan ||
+        event.phase === PHASE.section ||
+        event.phase === PHASE.activities ||
+        event.phase === PHASE.publishing ||
+        event.phase === PHASE.round ||
+        event.phase === PHASE.audit
+      ) {
+        setProgressEvent(event);
       }
     });
-  }, [lesson.id, t]);
+  }, [lesson.id]);
   // 单节重写：一次有界调用（确定性管线），返回的最新课时详情整体替换
   // 本地详情（sections 随之更新），无需整页刷新。feedback 为可选学习
   // 建议（ADR-0007），留空即同分布重生成。
@@ -815,6 +915,32 @@ export function LessonBlock({
     } finally {
       setsectionBusyKey(null);
     }
+  };
+  // sq5 救济面：删题主入口（练习轮/题目卡管理位「删除本题」）。确认对话
+  // 框照既有删除惯例（QuestionManager confirmDelete 同款形态：danger 主键
+  // + 成功/失败回执；单题级不进危险区）；级联面（卡随题走、作答账本保留）
+  // 在后端 service。成功后以返回的最新课时详情整体替换本地详情（rewrite
+  // 同款一次调用收敛练习轮/收编面），onRefresh 让大纲与 due 徽标同步。
+  const deleteActivity = (activity: Activity) => {
+    Modal.confirm({
+      title: t('learning.activityDeleteConfirmTitle'),
+      content: t('learning.activityDeleteConfirmHint'),
+      okButtonProps: { status: 'danger' },
+      onOk: async () => {
+        try {
+          const updated = await learningApi.deleteLessonActivity(
+            effectiveLesson.id,
+            activity.id
+          );
+          setDetailLesson(updated);
+          Message.success(t('learning.activityDeleteDone'));
+          onRefresh();
+        } catch (deleteError) {
+          // o1：错误文案走 errorMessage 单源映射，原始报文不进人面。
+          Message.error(errorMessage(t, deleteError));
+        }
+      },
+    });
   };
   if (!lesson.generated) {
     return (
@@ -858,7 +984,9 @@ export function LessonBlock({
       <div className='flex flex-wrap items-center gap-8px'>
         <Tag color={lessonStatusTagColors[current.status]}>{statusLabel(current.status, t)}</Tag>
         <Text type='secondary'>
-          {current.est} {t('learning.minutes')}
+          {/* sf22 R-b：时长轻注与学习图节点行同键——「约 … 分钟（估）」如实
+              披露估算本质，不再裸读数。 */}
+          {t('learning.learningGraphNodeMinutes', { min: current.est })}
         </Text>
       </div>
       {/* 容量反馈卡（y07）：仅生成期自报超容时呈现；选择只留痕、不结算 */}
@@ -881,6 +1009,7 @@ export function LessonBlock({
             onSuggestRewriteSection={(section) => setRewriteDialogSection(section)}
             onEditSection={(section) => setEditDialogSection(section)}
             sectionBusyKey={sectionBusyKey}
+            onDeleteActivity={deleteActivity}
           />
           {rewriteDialogSection && (
             <SectionRewriteDialog
@@ -916,6 +1045,7 @@ export function LessonBlock({
                   result={attemptResults[activity.id]}
                   initialResponse={attemptResults[activity.id]?.response}
                   onSubmit={onAttempt}
+                  onDelete={deleteActivity}
                 />
               ))}
             </div>

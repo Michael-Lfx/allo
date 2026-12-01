@@ -198,6 +198,25 @@ mod tests {
         assert!(resp.details.is_none());
     }
 
+    /// sf5：第二个序列化点自动跟随——带原因码的冲突经 `ErrorResponse` 出体
+    /// 时仍是 `Conflict: …` / `CONFLICT`，`details` 原样带出。
+    #[test]
+    fn test_error_response_from_detailed_conflict_keeps_code_and_carries_details() {
+        let resp = ErrorResponse::from(AppError::conflict_with_details(
+            "课程已归档",
+            serde_json::json!({ "kind": "course.archived" }),
+        ));
+        assert!(!resp.success);
+        assert_eq!(resp.error, "Conflict: 课程已归档");
+        assert_eq!(resp.code, "CONFLICT");
+        assert_eq!(
+            resp.details,
+            Some(serde_json::json!({ "kind": "course.archived" }))
+        );
+        let json = serde_json::to_value(&resp).unwrap();
+        assert_eq!(json["details"]["kind"], "course.archived");
+    }
+
     #[test]
     fn test_error_response_new_with_details() {
         let resp = ErrorResponse::new_with_details(

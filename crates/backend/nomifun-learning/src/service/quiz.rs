@@ -9,9 +9,10 @@
 //!    `plan_json`（DB 即服务端，两者同纪律）——start 投影判底零字段，判底
 //!    只随 [`quiz_grade`] 的反馈下发（判分已定，揭示不破红线）。
 //! 2. **首写为终**：completed 是单向转移（`UPDATE … WHERE status =
-//!    'active'` 兜并发——后到者的结算被 XP 账本 anchor 吸收，回合行不被
-//!    折叠后事实改写）；被新回合取代的 active 回合标 abandoned（learnhub
-//!    内存会话簿「重启即弃」的落表显式化）。
+//!    'active'` 兜并发——落败方的整笔事务回滚：账本零残留、不过桥，回合行
+//!    不被折叠后事实改写）；被新回合取代的 active 回合标 abandoned（learnhub
+//!    内存会话簿「重启即弃」的落表显式化）。逐节点落账与回合行同一事务
+//!    （sf7 R-b），过桥在 commit 之后。
 //! 3. **同日折叠**（learnhub `quiz_settled_on_day` 语义）：同课程同节点同
 //!    学习日只结算一笔（anchor = `quiz:{course}:{node}:{day}`）——coverage
 //!    保持、earned 空，不重复计薪；判据 = 账本 anchor 存在性。
@@ -68,14 +69,15 @@
 
 use std::collections::HashMap;
 
-use super::progress::evaluate;
+use super::progress::{attempt_not_skipped_sql, evaluate};
 use super::*;
+use crate::conflict;
 
 use crate::models::{
     QuizCalibrationPoint, QuizGradeFeedback, QuizRoundNodeReport, QuizRoundQuestionView,
     QuizRoundReport, QuizRoundView,
 };
-use crate::settle::{Settlement, QUIZ_QUESTION_BUDGET, QUIZ_TRIGGER_SETTLEMENTS};
+use crate::settle::{Settlement, SettlementBasis, QUIZ_QUESTION_BUDGET, QUIZ_TRIGGER_SETTLEMENTS};
 
 /// 回合行文档代际（x09）：plan/answers/report 三载荷共享一个行级版本。
 const QUIZ_ROUND_DOC_VERSION: i64 = 1;
@@ -131,11 +133,34 @@ pub(super) async fn abandon_active_rounds<'e, E>(
     scoped_user: Option<&UserId>,
     course_id: &str,
     now: i64,
-) -> Result<(), AppError>
+) -> Result<u64, AppError>
 where
     E: sqlx::Executor<'e, Database = Sqlite>,
 {
-    validate_round_shape("abandoned", Some(now), None, None, None)?;
+    let started = std::time::Instant::now();
+    let scope = if scoped_user.is_some() {
+        "user"
+    } else {
+        "course"
+    };
+    tracing::info!(
+        target: "nomifun_learning",
+        course = course_id,
+        scope,
+        "quiz rounds abandon start"
+    );
+    if let Err(error) = validate_round_shape("abandoned", Some(now), None, None, None) {
+        tracing::warn!(
+            target: "nomifun_learning",
+            course = course_id,
+            scope,
+            result = "failed",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            error = %error,
+            "quiz rounds abandon failed"
+        );
+        return Err(error);
+    }
     let sql = if scoped_user.is_some() {
         "UPDATE learning_quiz_rounds SET status = 'abandoned', finished_at = ? \
          WHERE user_id = ? AND course_id = ? AND status = 'active'"
@@ -147,12 +172,31 @@ where
     if let Some(user_id) = scoped_user {
         query = query.bind(user_id.as_str());
     }
-    query
-        .bind(course_id)
-        .execute(executor)
-        .await
-        .map_err(internal)?;
-    Ok(())
+    let result = match query.bind(course_id).execute(executor).await.map_err(internal) {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::warn!(
+                target: "nomifun_learning",
+                course = course_id,
+                scope,
+                result = "failed",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                error = %error,
+                "quiz rounds abandon failed"
+            );
+            return Err(error);
+        }
+    };
+    let rows_affected = result.rows_affected();
+    tracing::info!(
+        target: "nomifun_learning",
+        course = course_id,
+        scope,
+        rows_affected,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "quiz rounds abandoned"
+    );
+    Ok(rows_affected)
 }
 
 /// 选题快照行（plan_json 元素；kind 是审计面快照，判分与定价都以题源现行
@@ -196,9 +240,9 @@ struct VariantPayload {
 
 /// 候选节点的弱项读数（账面回放派生；见模块文档「弱先七档」）。
 #[derive(Debug, Default)]
-struct NodeSignal {
+pub(super) struct NodeSignal {
     /// 候选节点（lesson ULID；ULID 兜底破平键）。
-    node: String,
+    pub(super) node: String,
     escalated: bool,
     /// 节点真保留率 `Σ(review−lapse) / Σreview`；`None` = 无推进样本。
     retention: Option<f64>,
@@ -210,7 +254,64 @@ struct NodeSignal {
     /// 节点卡最小 FSRS 预测可提取性；`None` = 无卡可预测。
     min_r: Option<f64>,
     /// 最近触及时点（作答/推进最大时戳）；`None` = 从未触及。
-    touch_ms: Option<i64>,
+    /// sq3：skipped attempt 不刷新触及——跳过不是作答。
+    pub(super) touch_ms: Option<i64>,
+}
+
+struct QuizStartOutcome {
+    view: QuizRoundView,
+    variants: usize,
+    superseded: u64,
+}
+
+struct QuizCompleteOutcome {
+    report: QuizRoundReport,
+    recorded: usize,
+    absorbed: usize,
+}
+
+/// quiz 选题专用题型清单（sf12 R-b）：库存单源仍挂
+/// [`OBJECTIVE_KIND_SQL_LIST`]（教新 XP 比例、题目管理列表共用——原地删
+/// matching 会改含 matching 题课时的 XP 金额、让存量 matching 题从题目
+/// 管理消失），quiz 面在运行时按注册表（`review_eligible`）过滤 deprecated
+/// （首例 matching）。种卡清单含 classify、此处不含的既有漂移不在本票
+/// 处置（map §十 R13 另票裁决）——解析按清单字面，不补不删。
+fn quiz_kind_sql_list() -> String {
+    OBJECTIVE_KIND_SQL_LIST
+        .split(',')
+        .filter_map(|piece| {
+            let kind = piece.trim().trim_matches('\'');
+            if kind.is_empty() {
+                return None;
+            }
+            match ActivityKind::try_from(kind) {
+                Ok(kind) if kind.review_eligible() => Some(format!("'{}'", kind.as_str())),
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod quiz_kind_list_tests {
+    use super::*;
+
+    #[test]
+    fn quiz_kind_list_drops_deprecated_and_keeps_objective_inventory() {
+        let list = quiz_kind_sql_list();
+        assert!(list.contains("'single_choice'"), "{list}");
+        assert!(list.contains("'ordering'"), "{list}");
+        assert!(
+            !list.contains("matching"),
+            "退役 matching 不得进 quiz 清单: {list}"
+        );
+        assert_eq!(
+            list.matches('\'').count() / 2,
+            6,
+            "清单字面 = 客观 7 类 − matching: {list}"
+        );
+    }
 }
 
 impl LearningService {
@@ -221,12 +322,87 @@ impl LearningService {
         user_id: &UserId,
         course_id: &LearningCourseId,
     ) -> Result<QuizRoundView, AppError> {
+        let started = std::time::Instant::now();
+        tracing::info!(
+            target: "nomifun_learning",
+            course = course_id.as_str(),
+            "quiz round start start"
+        );
+        let mut due_passed: Option<bool> = None;
+        match self.quiz_start_inner(user_id, course_id, &mut due_passed).await {
+            Ok(outcome) => {
+                tracing::info!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = outcome.view.round_id.as_str(),
+                    due = true,
+                    questions = outcome.view.questions.len(),
+                    variants = outcome.variants,
+                    superseded = outcome.superseded,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "quiz round started"
+                );
+                Ok(outcome.view)
+            }
+            Err(error) => {
+                let details_kind = conflict::error_kind(&error);
+                let result = if error.is_conflict() {
+                    "conflict"
+                } else {
+                    "failed"
+                };
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    due = due_passed,
+                    result,
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "quiz round start failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn quiz_start_inner(
+        &self,
+        user_id: &UserId,
+        course_id: &LearningCourseId,
+        due_passed: &mut Option<bool>,
+    ) -> Result<QuizStartOutcome, AppError> {
+        // 归档课不触发检测（ADR-0017/聚合 overview 同口径）：直连 start 也
+        // 明确 409，而不是靠 due=false 落成"not due"的含糊冲突。
+        match self.course_liveness(course_id).await? {
+            super::learning_graph::CourseLiveness::Live => {}
+            super::learning_graph::CourseLiveness::Missing => {
+                return Err(AppError::NotFound(format!("learning course {course_id}")));
+            }
+            super::learning_graph::CourseLiveness::Archived => {
+                *due_passed = Some(false);
+                return Err(conflict::conflict(
+                    "课程已归档，恢复后可继续",
+                    conflict::COURSE_ARCHIVED,
+                ));
+            }
+        }
         let progress = self.quiz_progress(user_id, course_id).await?;
+        *due_passed = Some(progress.due);
         if !progress.due {
-            return Err(AppError::Conflict(format!(
-                "quiz not due: {}/{} settlements since last quiz",
-                progress.settled_count, progress.trigger_count
-            )));
+            // 报文格式不变（CLI smoke 运行期断言 `quiz not due: N/K`）；原因码
+            // 与 N/K 数值走 details（前端填「满 K 次」槽位，不再抠报文）。
+            return Err(conflict::conflict_with(
+                format!(
+                    "quiz not due: {}/{} settlements since last quiz",
+                    progress.settled_count, progress.trigger_count
+                ),
+                conflict::QUIZ_NOT_DUE,
+                &[
+                    ("settled", progress.settled_count),
+                    ("trigger", progress.trigger_count),
+                ],
+            ));
         }
         let now = now_ms();
         let nodes = self.quiz_settled_nodes(user_id, course_id.as_str()).await?;
@@ -282,6 +458,9 @@ impl LearningService {
         // 回合收集序）——以「避免与以下题面重复」清单附给后续变式提示词；
         // 命中不加硬门，只记 `variant_same_stem_hits` 读数（见变式装配处）。
         let mut round_stems: Vec<String> = Vec::new();
+        // sf12 R-b 选题活性：quiz 专用题型清单（OBJECTIVE_KIND_SQL_LIST 运行
+        // 时过滤 deprecated，见 quiz_kind_sql_list）+ 题级活性谓词。
+        let quiz_kinds = quiz_kind_sql_list();
         for node in &selected {
             let rows = sqlx::query(&format!(
                 "SELECT a.activity_id, a.kind, a.prompt, a.config_json, l.title AS node_title, \
@@ -294,11 +473,16 @@ impl LearningService {
                          WHERE i.activity_id = a.activity_id AND e.user_id = ?) AS last_reviewed \
                  FROM learning_activities a \
                  JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
-                 WHERE a.lesson_id = ? AND a.kind IN ({OBJECTIVE_KIND_SQL_LIST})"
+                 WHERE a.lesson_id = ? AND a.kind IN ({quiz_kinds}) \
+                   AND NOT EXISTS (SELECT 1 FROM learning_review_items r \
+                                    WHERE r.activity_id = a.activity_id AND r.enrollment_id = ? \
+                                      AND (r.archived_at IS NOT NULL \
+                                           OR r.edit_pending_at IS NOT NULL))"
             ))
             .bind(enrollment_id.as_deref().unwrap_or_default())
             .bind(user_id.as_str())
             .bind(node)
+            .bind(enrollment_id.as_deref().unwrap_or_default())
             .fetch_all(&self.pool)
             .await
             .map_err(internal)?;
@@ -417,8 +601,42 @@ impl LearningService {
             .flat_map(|(items, _)| items.iter().cloned())
             .collect();
         if plan.is_empty() {
-            return Err(AppError::Conflict(
-                "quiz due but no covered node has objective questions".into(),
+            // sf11 R-a：空计划（纯阅读课全零题 / 混合课零题节点占满预算）
+            // 先落一笔 `quiz-skipped` 顺延事件再回 409——否则触发计数只有
+            // `quiz-completed` 能复位、start 恒 409，徽章永挂（死环）。事件
+            // 形态（票面订正节）：Trimmed 恰 0（条款放行、0 值不过桥）、
+            // node_id 空、course_id 必填，anchor = 课程×末位已结算节点——
+            // 相邻窗口节点集不相交（node-completed 每节点恰一笔），末位天
+            // 然不同，同日多次顺延与跨日均不撞，`INSERT OR IGNORE` 不吞第
+            // 二笔。写点走 sf7 的 [`LearningService::record_settlement`]（单
+            // 条独立写，无需事务包裹；`phase="in_tx"` 日志面照常）。传输形
+            // 态保留 409 + 原因码（sf5），前端按码分支不自动关窗。due 门
+            // 保证窗口 ≥ K 笔，`nodes.last()` 实为必现；理论缺席时退回裸
+            // 409（行为与顺延前逐字一致）。
+            if let Some(last_node) = nodes.last() {
+                let settlement = Settlement {
+                    earned_xp: 0,
+                    xp_bonus: 0,
+                    basis: SettlementBasis::Trimmed,
+                    ratio: None,
+                };
+                let anchor = format!("quiz-skip:{}:{last_node}", course_id.as_str());
+                self.record_settlement(
+                    &self.pool,
+                    user_id,
+                    course_id.as_str(),
+                    None,
+                    "quiz-skipped",
+                    &settlement,
+                    "quiz-skip",
+                    &anchor,
+                    now,
+                )
+                .await?;
+            }
+            return Err(conflict::conflict(
+                "quiz due but no covered node has objective questions",
+                conflict::QUIZ_NO_QUESTIONS,
             ));
         }
         // 跨节点交错（learnhub 同款：第 1 槽全体节点 → 第 2 槽……同节点题
@@ -444,7 +662,8 @@ impl LearningService {
         // supersede：既有 active 回合标 abandoned（重开 = 新回合；被取代
         // 回合的作答/结算零痕迹是合法态——learnhub「重启即弃」同义）。
         // 废弃写路径单源在 [`abandon_active_rounds`]（t3：删除收尾同用）。
-        abandon_active_rounds(&self.pool, Some(user_id), course_id.as_str(), now).await?;
+        let superseded =
+            abandon_active_rounds(&self.pool, Some(user_id), course_id.as_str(), now).await?;
         let round_id = generate_id();
         let plan_json = serde_json::to_string(&ordered_plan)
             .map_err(|error| AppError::Internal(format!("quiz plan: {error}")))?;
@@ -475,14 +694,22 @@ impl LearningService {
             }
             return Err(internal(error));
         }
-        Ok(QuizRoundView {
-            round_id,
-            course_id: course_id.clone(),
-            status: "active".into(),
-            settled_count: progress.settled_count,
-            trigger_count: QUIZ_TRIGGER_SETTLEMENTS,
-            budget: QUIZ_QUESTION_BUDGET,
-            questions: ordered_views,
+        let variants = ordered_plan
+            .iter()
+            .filter(|item| matches!(item.origin, QuizItemOrigin::Variant))
+            .count();
+        Ok(QuizStartOutcome {
+            view: QuizRoundView {
+                round_id,
+                course_id: course_id.clone(),
+                status: "active".into(),
+                settled_count: progress.settled_count,
+                trigger_count: QUIZ_TRIGGER_SETTLEMENTS,
+                budget: QUIZ_QUESTION_BUDGET,
+                questions: ordered_views,
+            },
+            variants,
+            superseded,
         })
     }
 
@@ -490,6 +717,55 @@ impl LearningService {
     /// 回合必须 active；判底随反馈下发（判分已定）。变式判分走 plan 内的
     /// 判分底（不查 `learning_activities`）。
     pub async fn quiz_grade(
+        &self,
+        user_id: &UserId,
+        course_id: &LearningCourseId,
+        round_id: &str,
+        activity_id: &str,
+        response: &Value,
+    ) -> Result<QuizGradeFeedback, AppError> {
+        let started = std::time::Instant::now();
+        let feedback_result = self
+            .quiz_grade_inner(user_id, course_id, round_id, activity_id, response)
+            .await;
+        // sf9：判分纯读零落账——每题一行 debug（sf5 409 的 details.kind 若
+        // 在手也一并记字段，不做额外映射）。
+        match &feedback_result {
+            Ok(feedback) => {
+                tracing::debug!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    activity = activity_id,
+                    correct = feedback.correct,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "quiz round graded"
+                );
+            }
+            Err(error) => {
+                let details_kind = conflict::error_kind(error);
+                let result = if error.is_conflict() {
+                    "conflict"
+                } else {
+                    "failed"
+                };
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    activity = activity_id,
+                    result,
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "quiz round grade failed"
+                );
+            }
+        }
+        feedback_result
+    }
+
+    async fn quiz_grade_inner(
         &self,
         user_id: &UserId,
         course_id: &LearningCourseId,
@@ -507,7 +783,9 @@ impl LearningService {
                 ))
             })?;
         let (kind, config) = self.item_kind_and_config(item).await?;
-        let (score, explanation) = evaluate(kind, &config, response)?;
+        // 逐项结果（pf1）是练习/复习作答面的增量；检测卷判分面维持
+        // 对错 + 揭底形状，不透出逐项。
+        let (score, explanation, _) = evaluate(kind, &config, response)?;
         Ok(QuizGradeFeedback {
             activity_id: parse_id(activity_id.to_owned())?,
             correct: score >= 1.0,
@@ -519,8 +797,9 @@ impl LearningService {
 
     /// 全卷结算（q2 收口 + q3 校准）：逐覆盖节点 `settle_quiz` → 一笔
     /// `quiz-completed` 落 `learning_xp_events`（anchor 幂等 + 同日折叠）→
-    /// 逐题校准点与回合行落盘（首写为终）。作答必满（quiz 必作答，测量
-    /// 语义）。
+    /// 逐题校准点与回合行落盘（首写为终）。逐节点账与回合行同一事务，
+    /// companion 桥在 commit 之后逐笔兑现（sf7）。作答必满（quiz 必作答，
+    /// 测量语义）。
     pub async fn quiz_complete(
         &self,
         user_id: &UserId,
@@ -528,12 +807,71 @@ impl LearningService {
         round_id: &str,
         answers: &HashMap<String, Value>,
     ) -> Result<QuizRoundReport, AppError> {
+        let started = std::time::Instant::now();
+        tracing::info!(
+            target: "nomifun_learning",
+            course = course_id.as_str(),
+            round = round_id,
+            answered = answers.len(),
+            "quiz round settlement start"
+        );
+        match self
+            .quiz_complete_inner(user_id, course_id, round_id, answers)
+            .await
+        {
+            Ok(outcome) => {
+                tracing::info!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    nodes = outcome.report.covered.len(),
+                    recorded = outcome.recorded,
+                    absorbed = outcome.absorbed,
+                    earned_total = outcome.report.earned_xp,
+                    transition = "active->completed",
+                    phase = "post_commit",
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "quiz round settlement finished"
+                );
+                Ok(outcome.report)
+            }
+            Err(error) => {
+                let details_kind = conflict::error_kind(&error);
+                let result = if error.is_conflict() {
+                    "conflict"
+                } else {
+                    "failed"
+                };
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    course = course_id.as_str(),
+                    round = round_id,
+                    transition = "none",
+                    result,
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "quiz round settlement failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn quiz_complete_inner(
+        &self,
+        user_id: &UserId,
+        course_id: &LearningCourseId,
+        round_id: &str,
+        answers: &HashMap<String, Value>,
+    ) -> Result<QuizCompleteOutcome, AppError> {
         let now = now_ms();
         let (status, plan_json) = self.load_round_row(user_id, course_id, round_id).await?;
         if status != "active" {
-            return Err(AppError::Conflict(format!(
-                "quiz round {round_id} is already {status} (first write wins)"
-            )));
+            return Err(conflict::conflict(
+                format!("quiz round {round_id} is already {status} (first write wins)"),
+                conflict::QUIZ_ROUND_SUPERSEDED,
+            ));
         }
         let plan: Vec<QuizPlanItem> = serde_json::from_str(&plan_json)
             .map_err(|error| AppError::Internal(format!("quiz plan: {error}")))?;
@@ -567,7 +905,7 @@ impl LearningService {
         let mut by_node: HashMap<String, NodeAgg> = HashMap::new();
         for item in &plan {
             let (kind, config) = self.item_kind_and_config(item).await?;
-            let (score, _) = evaluate(kind, &config, &answers[&item.activity])?;
+            let (score, _, _) = evaluate(kind, &config, &answers[&item.activity])?;
             let correct = score >= 1.0;
             // 校准点（q3）：作答时点该题卡的预测可提取性（变式/无卡 =
             // None，不入预测均值——learnhub CalibrationPoint 同形）。
@@ -600,27 +938,29 @@ impl LearningService {
         }
 
         // 逐覆盖节点结算：同日折叠（anchor 在场 = coverage 保持不重复计薪）。
+        // 时区读取在任何事务之前（sf7：事务内不走 pool）。
         let tz_offset_minutes = self.tz_offset_minutes().await;
         let day = review_day_number(now, tz_offset_minutes);
+        // 逐节点落账与回合行同一事务（sf7 R-b）：此前逐节点各自提交、最后才
+        // 改回合行——中途失败留半卷账（触发计数按最后一次检测事件清零，
+        // 未覆盖节点不再进候选）。现在任一笔账或回合行写失败则整卷回滚；
+        // 「新入账还是被锚吸收」以 INSERT OR IGNORE 的 rows_affected 为唯一
+        // 判据。首句即写（INSERT OR IGNORE 也是写语句），deferred 事务不经历
+        // 先读后写的快照升级。
+        let mut transaction = self.pool.begin().await.map_err(internal)?;
         let mut covered = Vec::new();
         let mut earned_total = 0i64;
+        let mut recorded = 0usize;
+        let mut absorbed = 0usize;
+        let mut grants = Vec::new();
         for node in &order {
             let agg = &by_node[node];
             let anchor = format!("quiz:{}:{node}:{day}", course_id.as_str());
-            let settled: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM learning_xp_events WHERE user_id = ? AND anchor = ?",
-            )
-            .bind(user_id.as_str())
-            .bind(&anchor)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(internal)?;
-            let earned_xp = if settled > 0 {
-                None
-            } else {
-                let settlement = Settlement::settle_quiz(&agg.kinds, agg.correct, agg.answered)
-                    .map_err(|message| AppError::Internal(format!("quiz settlement: {message}")))?;
-                self.record_settlement(
+            let settlement = Settlement::settle_quiz(&agg.kinds, agg.correct, agg.answered)
+                .map_err(|message| AppError::Internal(format!("quiz settlement: {message}")))?;
+            let outcome = self
+                .record_settlement(
+                    &mut *transaction,
                     user_id,
                     course_id.as_str(),
                     Some(node),
@@ -631,7 +971,17 @@ impl LearningService {
                     now,
                 )
                 .await?;
-                Some(settlement.earned_xp)
+            let earned_xp = match outcome {
+                // 折叠：coverage 保持、earned 空（不重复计薪）。
+                SettlementOutcome::Absorbed => {
+                    absorbed += 1;
+                    None
+                }
+                SettlementOutcome::Recorded { earned_xp, grant } => {
+                    recorded += 1;
+                    grants.extend(grant);
+                    Some(earned_xp)
+                }
             };
             earned_total += earned_xp.unwrap_or(0);
             covered.push(QuizRoundNodeReport {
@@ -645,7 +995,7 @@ impl LearningService {
         }
 
         // 首写为终：只有 active → completed 的单向转移；并发落败方拿
-        // Conflict（其结算已被 anchor 吸收，账本仍一致）。
+        // Conflict，其整笔事务随 Drop 回滚（账本零残留、不过桥）。
         let report_json = serde_json::to_string(&covered)
             .map_err(|error| AppError::Internal(format!("quiz report: {error}")))?;
         let answers_json = serde_json::to_string(answers)
@@ -667,19 +1017,30 @@ impl LearningService {
         .bind(&report_json)
         .bind(earned_total)
         .bind(round_id)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
-        .map_err(internal)?;
+        .map_err(settlement_db_error)?;
         if result.rows_affected() == 0 {
-            return Err(AppError::Conflict(format!(
-                "quiz round {round_id} is already completed (first write wins)"
-            )));
+            return Err(conflict::conflict(
+                format!("quiz round {round_id} is already completed (first write wins)"),
+                conflict::QUIZ_ROUND_SUPERSEDED,
+            ));
         }
-        Ok(QuizRoundReport {
-            round_id: round_id.to_owned(),
-            course_id: course_id.clone(),
-            earned_xp: earned_total,
-            covered,
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        for grant in &grants {
+            self.bridge_grant(grant).await;
+        }
+        Ok(QuizCompleteOutcome {
+            report: QuizRoundReport {
+                round_id: round_id.to_owned(),
+                course_id: course_id.clone(),
+                earned_xp: earned_total,
+                covered,
+            },
+            recorded,
+            absorbed,
         })
     }
 
@@ -762,7 +1123,8 @@ impl LearningService {
     // ------------------------------------------------------------- 内部件
 
     /// 弱先信号的账面回放（零新存储；七档见模块文档）。
-    async fn covered_node_signals(
+    /// sq3：作答面触及流剔 skipped attempt——跳过不是作答，不刷新节点触及。
+    pub(super) async fn covered_node_signals(
         &self,
         user_id: &UserId,
         nodes: &[String],
@@ -839,14 +1201,16 @@ impl LearningService {
                 signal.touch_ms = Some(signal.touch_ms.map_or(last, |current| current.max(last)));
             }
         }
-        // 作答面：最近触及（attempts 流）。
+        // 作答面：最近触及（attempts 流）。sq3：跳过标记行剔出触及流。
+        let not_skipped = attempt_not_skipped_sql("at");
         let attempt_sql = format!(
             "SELECT a.lesson_id AS node, MAX(at.created_at) AS last_attempt \
              FROM learning_attempts at \
              JOIN learning_activities a ON a.activity_id = at.activity_id \
              WHERE at.enrollment_id IN \
                (SELECT enrollment_id FROM learning_enrollments WHERE user_id = ?) \
-               AND a.lesson_id IN ({placeholders}) GROUP BY a.lesson_id"
+               AND a.lesson_id IN ({placeholders}) AND {not_skipped} \
+             GROUP BY a.lesson_id"
         );
         let mut attempt_query = sqlx::query(&attempt_sql).bind(user_id.as_str());
         for node in nodes {
@@ -1076,9 +1440,10 @@ impl LearningService {
     ) -> Result<Vec<QuizPlanItem>, AppError> {
         let (status, plan_json) = self.load_round_row(user_id, course_id, round_id).await?;
         if status != "active" {
-            return Err(AppError::Conflict(format!(
-                "quiz round {round_id} is {status}; grading needs an active round"
-            )));
+            return Err(conflict::conflict(
+                format!("quiz round {round_id} is {status}; grading needs an active round"),
+                conflict::QUIZ_ROUND_SUPERSEDED,
+            ));
         }
         serde_json::from_str(&plan_json)
             .map_err(|error| AppError::Internal(format!("quiz plan: {error}")))
@@ -1199,7 +1564,9 @@ fn variant_stored_config(
         explanation: pack.explanation.clone(),
         distractors: pack.distractors.clone(),
         tol: pack.tol,
-        matches: Vec::new(),
+        // 变式与原题同型：matching 右列候选 / classify 类别集合（pf2）随
+        // 候选管道照带（其余题型为空）。
+        matches: super::lesson::pairing_candidates(pack),
         difficulty: bank_difficulty,
         evidence: pack
             .evidence
@@ -1319,6 +1686,7 @@ mod tests {
             explanation: "sqrt of mean square".into(),
             distractors: vec![],
             tol,
+            categories: Vec::new(),
             section_key: None,
             difficulty: None,
             evidence: evidence.map(str::to_owned),

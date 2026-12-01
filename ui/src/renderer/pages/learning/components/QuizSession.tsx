@@ -11,8 +11,14 @@ import type {
 import { useQuizSession } from '../hooks/useQuizSession';
 import { ActivityInput } from './ActivityInput';
 import { answerText } from './reviewAnswerText';
+import { SectionBoundary } from './SectionBoundary';
 
 const { Text, Title } = Typography;
+
+/** 有作答稿（与 ReviewCard 同口径）：字符串去空白判空，0/false/[] 等合法
+ *  作答不误伤。QuizCard 的提交门与容器的关闭确认判据（sf1 R-d）共用。 */
+const hasResponseValue = (response: unknown): boolean =>
+  typeof response === 'string' ? response.trim().length > 0 : response !== undefined;
 
 /** 测验会话单题卡（u3 R2/R3，骨架照 ReviewCard 形态）。props 自足、显式
  * 传入（渲染测试同 ReviewSession.stem.render.test 直接装配）；容器
@@ -41,9 +47,7 @@ export function QuizCard({
   onNext: () => void;
 }) {
   const { t } = useTranslation();
-  // 与 ReviewCard 同口径：字符串去空白判空，0/false 等合法作答不误伤
-  const hasResponse =
-    typeof response === 'string' ? response.trim().length > 0 : response !== undefined;
+  const hasResponse = hasResponseValue(response);
   const grading = feedback !== null;
   const answerTextValue = feedback === null ? '' : answerText(feedback.answer, question.kind, question.options, t);
   return (
@@ -324,10 +328,11 @@ export interface QuizSessionProps {
   /** u5 R2：会话内 start 409（due 门竞态）的进度刷新通道——集成侧 bump
    * quizProgressToken 让入口卡重拉 N/K（与 onFinished 同款令牌）。 */
   onConflict?: () => void;
-  /** 用户中途关闭会话（含报告相直接关窗，放弃报告视图零刷新）：已结算回合
-   * 不回滚（后端无取消端点，abandoned 语义由下次 start supersede 收口），
-   * 集成侧据此卸载本组件。u5 R2：start 409 后控制器经 onRequestClose 复用
-   * 本回调关闭会话（关闭语义单出口）。 */
+  /** 用户中途关闭会话：组卷在途（关闭即弃权）、无作答、已交卷的 report 相
+   * （放弃报告视图零刷新）都是直接关——已结算回合不回滚（后端无取消端点，
+   * abandoned 语义由下次 start supersede 收口），集成侧据此卸载本组件。有未
+   * 交卷作答时先经容器内确认（sf1 R-d），确认后才走到这里。u5 R2：start 409
+   * 后控制器经 onRequestClose 复用本回调关闭会话（关闭语义单出口）。 */
   onClose: () => void;
   /** u9 R3：报告相「开始薄弱复习」CTA（薄弱集 = quizWeakNodeIds(covered)，
    * 分级 ≤ half 的 node_id 集合）。挂载形态裁决（票面授权）：集成侧先关
@@ -343,7 +348,10 @@ export interface QuizSessionProps {
  * 相（结算报告在容器内呈现），「完成」按钮才触发 onFinished（u4 R4 收口
  * 链路）。u5：loading 相呈现组卷等待文案（R1）；409（R2）与异常回合
  * （R3）的分流在控制器，容器只透传 onConflict/onRequestClose。挂载接线由
- * 集成收口（u2 独立票）——本组件不自触发开测以外的入口。 */
+ * 集成收口（u2 独立票）——本组件不自触发开测以外的入口。
+ * 出口（sf1，取代 u3 时期「在途请求期不关窗、关闭即弃」的口径）：组卷在途
+ * 可关（R-a，关闭即弃权）；有未交卷作答先确认（R-d，叉号与 ESC 同入口），
+ * 无作答与已交卷的 report 相直接关；有未交卷作答期间挂 beforeunload。 */
 export function QuizSession({
   courseId,
   onFinished,
@@ -364,11 +372,52 @@ export function QuizSession({
   useEffect(() => {
     setResponse(undefined);
   }, [current?.activity_id]);
-  // 在途请求期不关窗（判分/结算请求面单飞，ReviewSession busyId 同款纪律）
+  // 未交卷的作答（sf1 R-d 判据，按相限定）：只看作答 / 判分 / 待交卷三相。
+  // 判据是「收集器里有题」或「当前题填了草稿」——第一题填了未判分时收集器
+  // 还是空的，只看收集器会静默丢草稿。report 相的 index 与收集器都还在
+  // （finish 不复位），但回合已结算、关闭零损失，不算未交卷。
+  const unsavedWork =
+    (state.phase === 'answering' || state.phase === 'graded' || state.phase === 'ready') &&
+    (Object.keys(state.answers).length > 0 || hasResponseValue(response));
+  // 离场护栏（sf1 R-d）：有未交卷作答时拦 beforeunload，由宿主弹原生确认
+  // （刷新 / 关标签 / 外跳）。覆盖面有限，不宣称兜住全部离场路径：路由是
+  // HashRouter，用不了 useBlocker——站内后退丢作答拦不住；桌面宿主关窗走
+  // ipcBridge.windowControls.close，是否触发 beforeunload 未经验证（倾向不
+  // 触发）。仓内先例：videoCanvas canvas-director-workbench。
+  // useEffect必要性：护栏随「是否有未交卷作答」挂卸。
+  useEffect(() => {
+    if (!unsavedWork) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [unsavedWork]);
+  // 关闭门（sf1 R-a，取代原「在途请求期不关窗」）：start 在途（loading 相 +
+  // busy）可关——组卷是最多 15 节点串行的变式 LLM 调用，关闭即弃权，迟到的
+  // quizStart 回包由控制器的轮次纪元守卫静默丢弃；判分/结算请求面保持单飞、
+  // 在途不可关（ReviewSession busyId 同款纪律）。
+  // 关闭确认（sf1 R-d）：有未交卷作答先确认（叉号与 ESC 同走本入口）；无
+  // 作答、组卷 / 错误相、已交卷的 report 相直接关。
   const cancel = () => {
-    if (state.busy) return;
-    close();
-    onClose();
+    if (state.busy && state.phase !== 'loading') return;
+    const discard = () => {
+      close();
+      onClose();
+    };
+    if (!unsavedWork) {
+      discard();
+      return;
+    }
+    Modal.confirm({
+      title: t('learning.quizAbandonConfirmTitle'),
+      content: t('learning.quizAbandonConfirmContent'),
+      okText: t('learning.quizAbandonConfirmOk'),
+      cancelText: t('common.cancel'),
+      okButtonProps: { status: 'danger' },
+      onOk: discard,
+    });
   };
   return (
     <Modal
@@ -409,17 +458,22 @@ export function QuizSession({
       {(state.phase === 'answering' || state.phase === 'graded') &&
         state.round !== null &&
         current !== null && (
-        <QuizCard
-          question={current}
-          index={state.index}
-          total={state.round.questions.length}
-          response={response}
-          feedback={state.feedback}
-          busy={state.busy}
-          onResponse={setResponse}
-          onSubmit={() => void grade(response)}
-          onNext={next}
-        />
+        // 段级边界（sf6 R-b / R9）：只包表现层——作答草稿（response）在容器
+        // state、answers 在控制器，卡崩溃降级不丢已答内容；resetKey 按题
+        // 换代（activity_id），换题自动重挂新卡不带着旧错误。
+        <SectionBoundary resetKey={current.activity_id ?? undefined}>
+          <QuizCard
+            question={current}
+            index={state.index}
+            total={state.round.questions.length}
+            response={response}
+            feedback={state.feedback}
+            busy={state.busy}
+            onResponse={setResponse}
+            onSubmit={() => void grade(response)}
+            onNext={next}
+          />
+        </SectionBoundary>
       )}
       {state.phase === 'ready' && state.round !== null && (
         <div className='flex flex-col items-center gap-14px py-32px'>
@@ -436,7 +490,11 @@ export function QuizSession({
         // u4 R1/R4：全卷报告在容器内呈现（总净入账 + 逐节点对账 + 分级），
         // 「完成」才触发 onFinished（集成侧刷新 N/K 并卸载）；u9 R3：薄弱
         // 集非空时对账行后多一枚「开始薄弱复习」CTA（透传集成侧回调）。
-        <QuizReport report={state.report} onFinish={finish} onStartWeakReview={onStartWeakReview} />
+        // 段级边界（sf6 R-b / R9）：报告是表现层，回合已结算（数据在控制
+        // 器/后端），渲染崩溃降级零损失。
+        <SectionBoundary>
+          <QuizReport report={state.report} onFinish={finish} onStartWeakReview={onStartWeakReview} />
+        </SectionBoundary>
       )}
       {state.phase === 'completed' && (
         // finish 已交报告（onFinished 触发），集成侧随即卸载；此帧为兜底空态

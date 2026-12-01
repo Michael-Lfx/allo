@@ -16,18 +16,19 @@ import {
   Tooltip,
   Typography,
 } from '@arco-design/web-react';
+import { IconDown, IconRight } from '@arco-design/web-react/icon';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { ipcBridge } from '@/common';
-import { BackendHttpError } from '@/common/adapter/httpBridge';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import NomiCollapse from '@/renderer/components/base/NomiCollapse';
 import { lessonStatusTagColors } from '../model';
+import { TERMINAL_PHASES } from '../phaseMeta';
 import { batchStatusMeta, buildSystemActionRows } from '../systemActions';
 import { overloadedBadgeCount } from '../capacityFeedback';
 import { contentColumnWidth, STANDARD_GRAPH_MAX_WIDTH } from '../layout';
-import { statusLabel, errorMessage, isGenerationConflict } from '../utils';
+import { statusLabel, errorMessage, isGenerationConflict, conflictReasonKind, coalesceInFlight } from '../utils';
 import {
   clearInFlight,
   inFlightIdsWithPrefix,
@@ -39,6 +40,11 @@ import {
   saveStructurePresentedWatermark,
   shouldPresentStructure,
 } from '../structurePresentation';
+import {
+  loadGraphHeaderCollapsed,
+  saveGraphHeaderCollapsed,
+} from '../headerCollapse';
+import { resolveHeaderScrollCollapse } from '../headerCollapseScroll';
 import {
   hasActiveStructureRow,
   startStructureReadoutPolling,
@@ -59,6 +65,7 @@ import type {
   LearningStructureView,
   Lesson,
   LessonStatus,
+  QuizProgressView,
   SystemActionView,
 } from '../types';
 import { LessonBlock } from './LessonStudy';
@@ -67,9 +74,42 @@ import { CourseArchivedBadge, CourseRenameButton } from './CourseCard';
 import LearningModelSelector, { useLearningAutogenModel } from './LearningModelSelector';
 import ContentWidthToggle, { useWideContentLayout } from './ContentWidthToggle';
 import { StructureGraphTab } from './structure/StructureGraphTab';
+import { StructureFindingsLoader } from './structure/StructureFindingsSection';
 import { DeclarationWindow } from './structure/DeclarationWindow';
 
 const { Text, Title, Paragraph } = Typography;
+
+/** C1 检测读数失败重试的延时（2s）：首拉失败不立即按 not-due 收臂——
+ * 给一次缓冲窗口内的重试，仍失败才落隐藏臂（命名常量，测试按同节拍推进）。 */
+const QUIZ_PROGRESS_RETRY_DELAY_MS = 2_000;
+
+/** 修补 / 挂载回合的终态帧（m2）：结构改了、挂载变了，结构投影随之重取。开始
+ * 帧不在其中——那一刻投影还没变。 */
+const STRUCTURE_ROUND_TERMINAL_FRAMES: ReadonlySet<string> = new Set([
+  'structure_repair_completed',
+  'structure_repair_failed',
+  'structure_repair_cancelled',
+  'structure_mount_completed',
+  'structure_mount_failed',
+  'structure_mount_cancelled',
+]);
+
+/** 终态帧后的注册表再核节拍与上限（sf4 R-a）：后端先广播终态帧、后写注册表
+ * 终态行（lesson.rs：emit 在 run 内，finish 在 run 返回之后；completed 与 finish
+ * 之间还隔着落盘），紧随帧的那次快照可能仍读到在途。仍报在途就隔一拍再核，
+ * 有限次——再核期间真有新一轮在跑（快照如实报 running）则按上限停手，读数
+ * 保持「在途」不说谎。 */
+const REGISTRY_SETTLE_DELAY_MS = 500;
+const REGISTRY_SETTLE_RECHECKS = 3;
+
+/** 任务门读数：注册表快照行 ∪ 会话级在途标记（d6/d7）。 */
+type RegistryBusy = {
+  basis: boolean;
+  structure: boolean;
+  mount: boolean;
+  repair: boolean;
+  lessons: Set<string>;
+};
 
 /** 顶条在跑态徽章（o6 顶条单一状态；F7 去重）：同一枚 processing Tag 渲染
  * 结构生成（v2 实时读数徽章）/ 生长 / 自动准备三种态——文案由调用方渲染，
@@ -96,6 +136,10 @@ const LearningGraphWorkspace: React.FC<{
   /** 测验进度刷新令牌（u6）：与 CourseWorkspace 同款——进页初值，会话
    * 结束/冲突回调后 index.tsx bump，QuizEntryCard 随之重拉 N/K。 */
   quizProgressToken: number;
+  /** 任务门重同步令牌（sf4 R-a）：课时生成吃到 409 后 index.tsx bump，工作区
+   * 据此重算注册表在途面（挂载期那一次与首值 0 合并，不重复请求）。缺省 0 =
+   * 无重同步信号。 */
+  taskGateResyncToken?: number;
   onBack: () => void;
   onProgress: (lesson: Lesson, status: LessonStatus) => void;
   onAttempt: (activity: Activity, response: unknown) => void;
@@ -112,6 +156,7 @@ const LearningGraphWorkspace: React.FC<{
   busyId,
   attemptResults,
   quizProgressToken,
+  taskGateResyncToken = 0,
   onBack,
   onProgress,
   onAttempt,
@@ -134,6 +179,115 @@ const LearningGraphWorkspace: React.FC<{
     () => new Map(lessons.map((lesson) => [lesson.id, lesson])),
     [lessons]
   );
+  // 最新节点集（sf4）：课时通道订阅只按课程 id 建一次，帧到来时经 ref 判
+  // 「这个课时属不属于本课」——页面每次刷新 detail 都会换一张新 Map，放进
+  // 订阅的依赖里会让再核循环随刷新中途失效。
+  const lessonsByIdRef = React.useRef(lessonsById);
+  lessonsByIdRef.current = lessonsById;
+  // 零节点 = 首批未生长（e3 声明窗分支；原读点在早退之后，f3 因检测区
+  // 渲染门与检测读数拉取都挂在它上，上提到 hooks 区——hooks 不可跨早退）。
+  const zeroNodes = lessons.length === 0;
+
+  // ── 知识检测 due 判定上提（f3 Q4）：渲染条件从「恒渲染、卡内自降级」改
+  // 为「due 才整段渲染」——not-due 时语境句 + 入口卡 ≈100px 纯死空间，整
+  // 段不渲染；「已就绪」主信号由学习首页横幅承担。数据源照抄 QuizEntryCard
+  // （quizProgress + 进页/令牌 bump 各拉一次、无轮询），读数经 progress 外
+  // 供下发，避免同端点双请求。C1：拉取失败 ≠ not-due——按 not-due 同臂静
+  // 默消失会让真 due 的检测入口蒸发（临时抖动即永久丢卡），故失败先延时
+  // 重试恰一次（2s 节拍），仍失败才落隐藏臂（不为检测读数另设失败面）。
+  // 存在性语义沿用：归档 / 零节点不拉不渲染。
+  const [quizProgress, setQuizProgress] = useState<QuizProgressView | null>(null);
+  const quizEntryRenderable = !zeroNodes && detail.course.enabled;
+  useEffect(() => {
+    if (!quizEntryRenderable) return;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const pull = (isRetry: boolean) => {
+      learningApi
+        .quizProgress(detail.course.id)
+        .then((view) => {
+          if (!cancelled) setQuizProgress(view);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          if (isRetry) {
+            setQuizProgress(null);
+            return;
+          }
+          retryTimer = setTimeout(() => pull(true), QUIZ_PROGRESS_RETRY_DELAY_MS);
+        });
+    };
+    pull(false);
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+    };
+  }, [quizEntryRenderable, detail.course.id, quizProgressToken]);
+
+  // ── 头部折叠（f3 Q5；a3 修订）：标题块 + 目标段 + 知识结构/生长控制条收
+  // 进一行摘要条；默认展开、per-course 持久化（localStorage，存取注入式可
+  // 降级——headerCollapse.ts）。processing（结构生成 / 生长 / 自动准备）
+  // **不进折叠判定**——后台运行不剥夺用户折叠控制权；徽章在展开/折叠两态
+  // 照常渲染（信息不丢），processingPrimary 只作徽章/次要行渲染源。返回
+  // 行 / 检测区 / Tabs 常驻折叠区之外；折叠区是 Tabs 之上的自然流（shrink-0
+  // 语义保留，d1 高链不受影响）。折叠态含模型选择等右列控件一并收起——
+  // 展开即回，不在摘要条复刻（摘要条只留课程名 + 结构摘要 + processing
+  // 徽章 + 展开钮）。
+  const [headerCollapsed, setHeaderCollapsed] = useState<boolean>(() =>
+    loadGraphHeaderCollapsed(detail.course.id)
+  );
+  // ── 滚动自动折叠临时层（a1）：auto 折叠 + 用户否决臂。**不落盘**——滚动
+  // 深度是视口语境不是偏好，存储层（headerCollapse.ts）只承载手动 chevron
+  // 的 f3 持久语义；有效折叠 = persisted ∪ auto（a3 修订：processing 不进
+  // 判定）。触发源只挂学习 Tab 正文阅读容器（rAF 节流，输出变化才
+  // setState）；否决臂 = auto 折叠态点展开钮，滚回顶部阈值区由状态机复位；
+  // 切课 / 切 TabPane / 卸载清零。
+  const [scrollAuto, setScrollAuto] = useState({ collapsed: false, override: false });
+  // 课程切换重读持久值（useState 初始化只在挂载跑一次）；a1：切课同步清
+  // 滚动临时态（临时层不跨课存活）。
+  useEffect(() => {
+    setHeaderCollapsed(loadGraphHeaderCollapsed(detail.course.id));
+    setScrollAuto({ collapsed: false, override: false });
+  }, [detail.course.id]);
+  // rAF 回调读现态用 ref（事件闭包可能滞后一拍——点击展开与待发 rAF 竞态
+  // 时不得用过期 persisted 覆盖否决臂）。
+  const headerCollapsedRef = React.useRef(headerCollapsed);
+  useEffect(() => {
+    headerCollapsedRef.current = headerCollapsed;
+  }, [headerCollapsed]);
+  const scrollRafRef = React.useRef<number | null>(null);
+  const handleReadingScroll = React.useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    if (scrollRafRef.current !== null) return;
+    // currentTarget 在事件处理外即失效，scrollTop 必须同步捕获。
+    const { scrollTop } = event.currentTarget;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      setScrollAuto((prev) => {
+        const next = resolveHeaderScrollCollapse({
+          scrollTop,
+          persisted: headerCollapsedRef.current,
+          collapsed: prev.collapsed,
+          override: prev.override,
+        });
+        // 输出不变即复用现态对象——滚动流不逐帧重渲染。
+        return next.collapsed === prev.collapsed && next.override === prev.override
+          ? prev
+          : next;
+      });
+    });
+  }, []);
+  // 卸载兜底：取消待发 rAF（组件亡则临时态随之亡）。
+  useEffect(
+    () => () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    },
+    []
+  );
+  // 切 TabPane 清临时态（阅读语境切走即弃；学习页签回来后由下一次滚动
+  // 重新起步）。
+  useEffect(() => {
+    setScrollAuto({ collapsed: false, override: false });
+  }, [activeTab]);
 
   // 后台结构生成/生长的 WS 事件触发刷新：结构启动翻出「生成中」徽章、
   // 画完立即上屏、终结（完成/失败/取消）落定状态——思考化之后结构与生长
@@ -229,10 +383,26 @@ const LearningGraphWorkspace: React.FC<{
   // 快照轮询终态的接棒柄：指向下方 WS 效应内的 load 闭包（保留课程切换的
   // cancelled 守卫——装载路径只此一份，快照终态面不另写第二条）。
   const structureLoadRef = React.useRef<() => void>(() => undefined);
+  // 任务门重算入口（sf4）：身份恒定，多路触发——挂载 / 课程帧 / 课时终态帧再核 /
+  // 快照终态 / 409 / 重连——都走它，并在途合并：在途时来的触发不另起请求，合并
+  // 成收尾一次，免得同刻重复请求、也免得先发后到的旧快照盖掉新读数。真正的
+  // 落定体定义在下方「在途恢复」段，经 ref 取最新：写在它前面的结构生成 / 挂载
+  // / 修补三个回调，与只依赖课程 id 的订阅 effect，闭包里捕获的永远是这个恒定
+  // 入口——落定体加了依赖，它们也不会读到旧闭包。
+  const commitRegistryBusyRef = React.useRef<() => Promise<RegistryBusy>>(async () => ({
+    basis: false,
+    structure: false,
+    mount: false,
+    repair: false,
+    lessons: new Set(),
+  }));
+  const [refreshRegistryBusy] = useState(
+    () => coalesceInFlight((): Promise<RegistryBusy> => commitRegistryBusyRef.current())
+  );
 
   useEffect(() => {
     let cancelled = false;
-    const load = () => {
+    const load = () =>
       learningApi
         .graphStructure(detail.course.id)
         .then((view) => {
@@ -248,12 +418,15 @@ const LearningGraphWorkspace: React.FC<{
             setStructureError(errorMessage(t, loadError));
           }
         });
-    };
     structureLoadRef.current = load;
     load();
     // 结构生成的开始/终结帧驱动「生成中」状态机，终结即重取投影。
     // 失败必须显式清 running——否则首次生成失败会永久停在「生成中…」
     // （快照仍为 null，load 里无法自行消解）。
+    // 修补 / 挂载的终态帧同样重取投影（m2）：定时臂跑起来之后，修补与修补后
+    // 重挂会在后台改结构、改挂载——只听生成帧的话，结构图页签会停在修补前
+    // 的图和过期的「待重新检查」横幅上，直到用户手动做点什么。这里只重取投
+    // 影，不动运行旗（修补 / 挂载的在跑态另有注册表快照与会话旗）。
     const off = ipcBridge.learning.courseGeneration.on((event) => {
       if (event.course_id !== detail.course.id) return;
       if (event.event === 'structure_started') setStructureRunningWs(true);
@@ -262,10 +435,16 @@ const LearningGraphWorkspace: React.FC<{
         setStructureRunningWs(false);
         load();
       }
+      if (STRUCTURE_ROUND_TERMINAL_FRAMES.has(event.event ?? '')) load();
     });
+    // 重连重取（sf4 R-b）：帧不重放，断线期间结构生成 / 修补 / 挂载落地的
+    // 改动只能重读投影追上。重连触发的重取走在途合并：抖动期不叠着发。
+    const refetch = coalesceInFlight(load);
+    const offReconnected = ipcBridge.conversation.reconnected.on(() => void refetch());
     return () => {
       cancelled = true;
       off();
+      offReconnected();
     };
   }, [detail.course.id, t]);
 
@@ -283,8 +462,15 @@ const LearningGraphWorkspace: React.FC<{
       // 反馈（此前 200 kicked=true 静默吞掉，「生成中」Tag 卡死到刷新）；
       // 其余失败同样走非阻塞 toast（c2 口径，o1 收编：错误文案由
       // errorMessage 单源映射，不再强弹窗打断）。
-      if (actionError instanceof BackendHttpError && actionError.status === 409) {
+      // sf5：专门句只给「同类生成确实在跑」（isGenerationConflict，报文含
+      // already running）；其它 409（已归档 / 未配置 / 已取消…）走 errorMessage
+      // 按原因码映射——此前任何 409 都说「结构生成已在进行中」。
+      if (isGenerationConflict(actionError)) {
         Message.warning(t('learning.learningGraphStructureConflict'));
+        // 任一 409 之后重算任务门（sf4 R-a）：挡回的真相多半是结构任务已在
+        // 跑（别的页签 / 断线窗口里开的）——注册表行跟上，徽章回到「生成中」，
+        // 而不是留着「尚未生成 + 可点」等人再点一次。
+        void refreshRegistryBusy();
       } else {
         // F2：失败 toast 带各自动作标题（notify 面原生 title 两行），不再
         // 五处同文分不清哪个动作失败；正文仍是 errorMessage 单源映射句。
@@ -343,6 +529,8 @@ const LearningGraphWorkspace: React.FC<{
       await refetchStructure();
     } catch (actionError) {
       if (isGenerationConflict(actionError, `learning-mount-${detail.course.id}`)) {
+        // 槽锁 409（sf4 R-a）：挡回的真相是挂载任务已在跑——非阻塞提示 +
+        // 重拉投影，注册表读数由下方 finally 的落定重算跟上。
         Message.info(t('learning.inflightTaskToast'));
         await refetchStructure();
       } else {
@@ -356,8 +544,13 @@ const LearningGraphWorkspace: React.FC<{
     } finally {
       clearInFlight(`mount:${detail.course.id}`);
       setMounting(false);
+      // 落定重算（sf4 并入 sf6，declareBasis 同款收尾）：终态帧可能先于本
+      // 响应到达——帧触发的重算读到未清的会话在途标记，把 registryBusy.mount
+      // 钉在「在途」；这里清标记后补一次重算，否则按钮转圈到重挂。409 臂的
+      // 重算需求也由它覆盖（标记已清，注册表行照常并入）。
+      void refreshRegistryBusy();
     }
-  }, [detail.course.id, refetchStructure, t]);
+  }, [detail.course.id, refetchStructure, refreshRegistryBusy, t]);
 
   // 结构修补回合（j09）：按留痕与观察修补结构；皆空时后端如实 skipped。
   const repairStructure = useCallback(async () => {
@@ -371,6 +564,7 @@ const LearningGraphWorkspace: React.FC<{
       await refetchStructure();
     } catch (actionError) {
       if (isGenerationConflict(actionError, `learning-repair-${detail.course.id}`)) {
+        // 槽锁 409（sf4 R-a）：同挂载——提示 + 重拉投影，读数由 finally 跟上。
         Message.info(t('learning.inflightTaskToast'));
         await refetchStructure();
       } else {
@@ -384,40 +578,46 @@ const LearningGraphWorkspace: React.FC<{
     } finally {
       clearInFlight(`repair:${detail.course.id}`);
       setRepairing(false);
+      // 落定重算（sf4 并入 sf6）：同挂载——终态帧先到时帧触发的重算读到
+      // 未清的会话标记，这里清标记后补算一次。
+      void refreshRegistryBusy();
     }
-  }, [detail.course.id, refetchStructure, t]);
+  }, [detail.course.id, refetchStructure, refreshRegistryBusy, t]);
 
   // ── 在途恢复（d6/d7）：组件本地在途态随路由卸载即丢——服务端真相（生成
   // 任务注册表快照）∪ 会话级 pending 标记取并集，挂载与课程事件帧时重算。
   // 声明（d6 起 basis_declare 也进注册表）/挂载/修补按 course 匹配，课时内容
   // 生成按 node_id（= lessonId）匹配。
-  const [registryBusy, setRegistryBusy] = useState<{
-    basis: boolean;
-    structure: boolean;
-    mount: boolean;
-    repair: boolean;
-    lessons: Set<string>;
-  }>({ basis: false, structure: false, mount: false, repair: false, lessons: new Set() });
-  const refreshRegistryBusy = useCallback(async () => {
+  const [registryBusy, setRegistryBusy] = useState<RegistryBusy>({
+    basis: false,
+    structure: false,
+    mount: false,
+    repair: false,
+    lessons: new Set(),
+  });
+  // 重算的请求-落定体：会话级在途先同步置位，快照回来再并上注册表行；落定后
+  // 返回读数（终态帧后的再核要判「这个课时是否仍在途」，见下方订阅）。
+  const commitRegistryBusy = useCallback(async (): Promise<RegistryBusy> => {
     const courseId = detail.course.id;
     const sessionBasis = isInFlight(`basis:${courseId}`);
     const sessionMount = isInFlight(`mount:${courseId}`);
     const sessionRepair = isInFlight(`repair:${courseId}`);
     const sessionLessons = inFlightIdsWithPrefix(`lesson:${courseId}:`);
-    setRegistryBusy({
+    const sessionOnly: RegistryBusy = {
       basis: sessionBasis,
       structure: false,
       mount: sessionMount,
       repair: sessionRepair,
       lessons: sessionLessons,
-    });
+    };
+    setRegistryBusy(sessionOnly);
     try {
       const tasks = await learningApi.generationTasks();
       const active = tasks.filter(
         (task) =>
           task.course_id === courseId && (task.state === 'running' || task.state === 'queued')
       );
-      setRegistryBusy({
+      const settled: RegistryBusy = {
         basis: sessionBasis || active.some((task) => task.kind === 'basis_declare'),
         // structure 类补位（G3 失忆面）：d7 的 active 过滤四类恰好漏了本尊
         // ——刷新后结构明明在跑却呈现「尚未生成 + 可点生成按钮（点了才
@@ -431,14 +631,59 @@ const LearningGraphWorkspace: React.FC<{
             .filter((task) => task.kind === 'lesson' && task.node_id)
             .map((task) => task.node_id as string),
         ]),
-      });
+      };
+      setRegistryBusy(settled);
+      return settled;
     } catch {
       // 快照不可达：保留会话级 pending（上方已先按 session 置位）。
+      return sessionOnly;
     }
   }, [detail.course.id]);
+  // 落定体交给恒定入口（定义见上方 refreshRegistryBusy 处）。
+  commitRegistryBusyRef.current = commitRegistryBusy;
+  // 挂载即重算；令牌 bump（课时生成吃到 409）同样重算（sf4 R-a）。
   useEffect(() => {
     void refreshRegistryBusy();
-  }, [refreshRegistryBusy]);
+  }, [refreshRegistryBusy, taskGateResyncToken]);
+  // 任务门重同步订阅（sf4 R-a / R-b）：
+  // - 课时通道终态帧 → 重算 + 注册表落定前的有限再核。课时生成在跑时离开再返
+  //   回，挂载时按注册表记为忙；任务落定后只有这一路通知到达（轮询随页面卸载
+  //   已不在）——听到即重算，否则失败 / 取消后按钮一直转圈到重挂。终态集 = 相位
+  //   单源的核心终态三态（TERMINAL_PHASES，含 cancelled）；终态只由注册表快照
+  //   落定，帧只是「该重算了」的通知。
+  // - 重连成功 → 重算：断线期间的帧不重放，注册表行只能重取追上。
+  useEffect(() => {
+    let disposed = false;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    const resyncLesson = async (lessonId: string): Promise<void> => {
+      for (let check = 0; check <= REGISTRY_SETTLE_RECHECKS; check += 1) {
+        if (check > 0) {
+          await new Promise<void>((resolve) => {
+            settleTimer = setTimeout(resolve, REGISTRY_SETTLE_DELAY_MS);
+          });
+          if (disposed) return;
+        }
+        const busy = await refreshRegistryBusy();
+        if (disposed || !busy.lessons.has(lessonId)) return;
+      }
+    };
+    const off = ipcBridge.learning.lessonGeneration.on((event) => {
+      if (!TERMINAL_PHASES.has(event.phase)) return;
+      const lessonId = event.lesson_id;
+      // 课时帧不带 course_id：按本课节点集归属过滤，别的课的终态帧不重算。
+      if (lessonId === undefined || !lessonsByIdRef.current.has(lessonId)) return;
+      void resyncLesson(lessonId);
+    });
+    const offReconnected = ipcBridge.conversation.reconnected.on(() => {
+      void refreshRegistryBusy();
+    });
+    return () => {
+      disposed = true;
+      off();
+      offReconnected();
+      if (settleTimer !== null) clearTimeout(settleTimer);
+    };
+  }, [detail.course.id, refreshRegistryBusy]);
 
   // structureRunning 三源并集（G3）：WS 旗（不重放，刷新即丢）∪ 注册表快照
   // 行（上字段补位）。既有 load() 消解不动（投影非空才清 WS 旗）；快照源
@@ -487,7 +732,7 @@ const LearningGraphWorkspace: React.FC<{
 
   useEffect(() => {
     let cancelled = false;
-    const load = () => {
+    const load = () =>
       learningApi
         .basisView(detail.course.id)
         .then((view) => {
@@ -497,7 +742,6 @@ const LearningGraphWorkspace: React.FC<{
           // 读数缺席不挡结构 Tab：保留 null（声明入口按未声明渲染）。
           if (!cancelled) setBasis(null);
         });
-    };
     load();
     // 声明/生长经 WS course-generation 流（basis_declared 复用既有事件面）
     // 驱动重拉；后端纠错通道撤销（basis_revoked）同样会被读数接住。
@@ -505,15 +749,21 @@ const LearningGraphWorkspace: React.FC<{
       if (event.course_id === detail.course.id) {
         load();
         // 任一课程帧都可能改变注册表在途面（basis_declared / mount/repair
-        // 终态帧等）——重算派生（d6/d7）。
+        // 终态帧等）——重算派生（d6/d7）。重算入口身份恒定（见其定义处）：
+        // 本 effect 只随课程 id 重建，不会读到旧闭包。
         void refreshRegistryBusy();
       }
     });
+    // 重连重取（sf4 R-b）：同上，声明 / 撤销若落在断线窗口里只能重读追上
+    // （重连触发的重取走在途合并）。
+    const refetch = coalesceInFlight(load);
+    const offReconnected = ipcBridge.conversation.reconnected.on(() => void refetch());
     return () => {
       cancelled = true;
       off();
+      offReconnected();
     };
-  }, [detail.course.id]);
+  }, [detail.course.id, refreshRegistryBusy]);
 
   const declareBasis = useCallback(
     async (doors: string[]) => {
@@ -543,7 +793,15 @@ const LearningGraphWorkspace: React.FC<{
         // 效果当场可见，而不是等下次无关刷新。
         onRefresh();
       } catch (actionError) {
-        if (isGenerationConflict(actionError, `basis-declare-${detail.course.id}`)) {
+        if (conflictReasonKind(actionError) === 'generation.cancelled') {
+          // 用户取消（sf10 R-c）：queued 排队取消与 running 真取消（任务体认
+          // token）都以此收尾——中性提示「未写入、可重发」，不弹红色失败；
+          // 读数重拉由取消帧（basis_declare_cancelled）与 finally 的注册表
+          // 重算接手，这里再兜一次读数。
+          Message.info(t('learning.learningGraphBasisDeclareCancelled'));
+          const view = await learningApi.basisView(detail.course.id).catch(() => null);
+          if (view) setBasis(view);
+        } else if (isGenerationConflict(actionError, `basis-declare-${detail.course.id}`)) {
           // 槽锁 409（d6）：原始请求还在后台跑（切页重挂载后的竞态双击）——
           // 非阻塞提示 + 重拉读数，不弹原始 JSON 错误。
           Message.info(t('learning.inflightBasisToast'));
@@ -565,6 +823,30 @@ const LearningGraphWorkspace: React.FC<{
     },
     [detail.course.id, model.choice, onRefresh, refreshRegistryBusy, t]
   );
+
+  // 声明取消（sf10 R-c）：复用按任务键取消端点。键取自取消时刻的快照（终态
+  // 行会被重发替换，不持旧键）；queued 与 running 都能取消——排队取消由
+  // 等闸等待者醒来收口（零执行），在跑取消由任务体的检查点/竞速收口（整单
+  // 零写入）。
+  const [cancellingBasis, setCancellingBasis] = useState(false);
+  const cancelBasisDeclare = useCallback(async () => {
+    setCancellingBasis(true);
+    try {
+      const tasks = await learningApi.generationTasks();
+      const task = tasks.find(
+        (row) =>
+          row.course_id === detail.course.id &&
+          row.kind === 'basis_declare' &&
+          (row.state === 'running' || row.state === 'queued')
+      );
+      if (task) await learningApi.cancelGenerationTask(task.key);
+    } catch (cancelError) {
+      Message.error(errorMessage(t, cancelError));
+    } finally {
+      setCancellingBasis(false);
+      void refreshRegistryBusy();
+    }
+  }, [detail.course.id, refreshRegistryBusy, t]);
 
   // ── 手动补充节点 ────────────────────────────────────────────────────────
   const [growing, setGrowing] = useState(false);
@@ -597,9 +879,41 @@ const LearningGraphWorkspace: React.FC<{
   }
   const readyCount = graph.ready_count;
   const readyStockFull = readyCount >= graph.ready_target;
-  // 声明窗口（e3）：零节点（结构完成、首批未生长）时学习 Tab 落在门口
-  // 声明画面——生长不再自动抢跑，首批由「开始学习」显式触发。
-  const zeroNodes = lessons.length === 0;
+  // sf20 前置缺口：选中课时的 (候选, 供给) 缺口行——只提示不挡（不进就绪
+  // 谓词、零重排）。`?? []` 是对旧快照/强转夹具的宽容读取（DTO 镜像手工
+  // 维护，字段自 sf20 起才下发）。
+  const selectedGaps = (graph.prerequisite_gaps ?? []).filter(
+    (gapRow) => gapRow.lesson_id === selectedLesson?.id
+  );
+
+  // ── 空态分叉（sf22 R-a）：推荐集为空时的如实分诊 ──────────────────────
+  // 零节点走 DeclarationWindow，不在此列。旧句「暂无可学的节点」一句兜三种
+  // 情况且无出路——按真实原因分诊（影响面复核订正节）：
+  // ① 全部 completed → 「本课已学完」（终态最强，优先级最高）；
+  // ② 被 R 软闸挡住（graph.blocked 非空——订正节：数据源是 blocked 而非
+  //    sf20 的 prerequisite_gaps，后者只提示不挡）→ 指向薄弱供给节点 +
+  //    「复习薄弱节点」行动入口（行动口在内容区主推荐卡内，不依赖可折叠
+  //    头部可见——折叠头部藏不住出路）；
+  // ③ 满足集含 skipped（satisfies = Completed ∨ Skipped，models.rs）→
+  //    中性兜底（R11：如实，不说「学完」）；
+  // ④ 兜底旧句：以上皆非的残局（图数据在途 / 不一致）照旧如实呈现。
+  const lessonStatuses = lessons.map((lesson) => lesson.status);
+  const allLessonsCompleted =
+    lessonStatuses.length > 0 && lessonStatuses.every((status) => status === 'completed');
+  const allLessonsSatisfied =
+    lessonStatuses.length > 0 &&
+    lessonStatuses.every((status) => status === 'completed' || status === 'skipped');
+  const readyEmptyBlocked =
+    !allLessonsCompleted && graph.blocked.length > 0 && weakNodes.length > 0;
+  const readyEmptyDescription = allLessonsCompleted
+    ? t('learning.learningGraphReadyCompleted')
+    : readyEmptyBlocked
+      ? t('learning.learningGraphReadyBlocked', {
+          nodes: weakNodes.map((node) => node.title).join(t('learning.listSeparator')),
+        })
+      : allLessonsSatisfied
+        ? t('learning.learningGraphReadySkipped')
+        : t('learning.learningGraphReadyEmpty');
 
   // ── 顶条单一状态徽章（o6 呈现收敛）：结构生成 / 生长 / 自动准备三个
   // processing 态此前可并排亮三个 Tag——现在按优先级（结构生成 > 生长 >
@@ -626,7 +940,7 @@ const LearningGraphWorkspace: React.FC<{
   const processingSecondaryParts: string[] = [];
   if (processingPrimary !== null) {
     if (graph.growth_running && processingPrimary !== 'growth') {
-      processingSecondaryParts.push(t('learning.learningGraphGrowing'));
+      processingSecondaryParts.push(t('learning.learningGraphAddingNodes'));
     }
     if (autoPreparing && processingPrimary !== 'auto') {
       processingSecondaryParts.push(t('learning.learningGraphAutoPreparing'));
@@ -638,6 +952,54 @@ const LearningGraphWorkspace: React.FC<{
     if (structureSummaryText) processingSecondaryParts.push(structureSummaryText);
   }
   const processingSecondaryLine = processingSecondaryParts.join(' · ');
+
+  // S2 共享徽章渲染面：processingPrimary 三分支（结构生成实时读数徽章 /
+  // 生长 / 自动准备）的 Tag 装配——展开头部与折叠摘要条两处消费同一份，
+  // 不再复制三元级联。null = 无 processing 态（展开臂落到结构读数链，
+  // 折叠臂不渲染）。渲染结果与抽离前逐字节一致。
+  const processingBadge =
+    processingPrimary === 'structure' ? (
+      // v2 实时读数徽章：文案与插值仍出自 structureBadge（数据源不动）。
+      <ProcessingStateTag>
+        {t(structureBadge.key, 'vars' in structureBadge ? structureBadge.vars : undefined)}
+      </ProcessingStateTag>
+    ) : processingPrimary === 'growth' ? (
+      <ProcessingStateTag>{t('learning.learningGraphAddingNodes')}</ProcessingStateTag>
+    ) : processingPrimary === 'auto' ? (
+      <ProcessingStateTag>{t('learning.learningGraphAutoPreparing')}</ProcessingStateTag>
+    ) : null;
+
+  // ── 头部折叠派生面（f3 Q5；a3 修订 + a1 临时层合并）：processing 不再是
+  // 否决输入——后台运行（结构生成 / 生长 / 自动准备，含本地 growing 在途）
+  // 不强制展开、不禁用折叠钮；徽章两态照常渲染（强制展开的初衷已由摘要条
+  // 自身兜底徽章满足），processingPrimary 保留作徽章/次要行渲染源。
+  // 有效折叠 = persisted ∪ auto（滚动临时层，a1）。
+  const headerExpanded = !(headerCollapsed || scrollAuto.collapsed);
+  const collapseHeader = () => {
+    if (headerExpanded) {
+      // 展开 → 折叠：手动 chevron 走 f3 持久层语义（偏好落盘），临时态清零。
+      saveGraphHeaderCollapsed(detail.course.id, true);
+      setHeaderCollapsed(true);
+      setScrollAuto({ collapsed: false, override: false });
+    } else {
+      // 折叠 → 展开：清持久条目；从 auto 折叠态点出 → 否决臂置位（本滚动
+      // 周期压制自动折叠，滚回顶部阈值区由状态机复位）。
+      saveGraphHeaderCollapsed(detail.course.id, false);
+      setHeaderCollapsed(false);
+      setScrollAuto((prev) =>
+        prev.collapsed ? { collapsed: false, override: true } : { ...prev, collapsed: false }
+      );
+    }
+  };
+  // 摘要条文本：结构就绪 → structureSummaryText；读侧其余态（失败 / 拉取
+  // 中 / 未生成）复用结构条同名案文——折叠不吞状态，只收版面。
+  const headerSummaryText =
+    structureSummaryText ??
+    (structureError
+      ? t('learning.learningGraphStructureLoadFailed')
+      : structure === null
+        ? t('learning.learningGraphStructureTitle')
+        : t('learning.learningGraphStructureMissing'));
 
   // 离场兜底臂挂载（零节点 + 拉到新结构 → 呈现一次；见 presentStructureOnce）。
   const zeroNodesAutoPresentedRef = React.useRef(false);
@@ -652,13 +1014,22 @@ const LearningGraphWorkspace: React.FC<{
       <div
         className={`mx-auto flex h-full w-full flex-col gap-10px ${contentColumnWidth(wideContent, STANDARD_GRAPH_MAX_WIDTH)}`}
       >
-      {/* 头部：返回 + 标题/Beta + 学习目标 + 模型选择（对齐传统课程工作区） */}
+      {/* 头部：返回 + 标题/Beta + 学习目标 + 模型选择（对齐传统课程工作区）。
+          f3 Q5：标题块 + 目标段 + 知识结构/生长控制条（含软闸 Alert）收进可
+          折叠头部——默认展开、per-course 持久化（a3 修订：processing 不再
+          强制展开，徽章两态照常渲染）；收起后一行摘要条（课程名 + 结构摘要
+          + 展开钮）。返回行常驻折叠区之外。 */}
       <Button type='text' className='self-start !px-0' onClick={onBack}>
         {t('learning.back')}
       </Button>
+      {headerExpanded ? (
+      <React.Fragment>
       <div className='flex flex-wrap items-start justify-between gap-12px'>
         <div className='min-w-0 flex-1'>
           <div className='flex items-center gap-8px'>
+            {/* a2 重修（真机 FAIL 教训）：收起钮从标题左侧裸图标移到行尾
+                右侧控件排 + 文字标签「收起头部」（icon+text，与折叠态展
+                开钮同处行尾——两钮同侧，位置规则「切换恒在行尾」）。 */}
             <Title heading={3} className='!m-0'>
               {detail.course.title}
             </Title>
@@ -678,11 +1049,28 @@ const LearningGraphWorkspace: React.FC<{
               </Tooltip>
             )}
           </div>
-          {graph.goal.trim() !== '' && (
+          {/* f3 Q6 目标段去重：goal trim 后与 title 逐字相同（建课时逐字
+              复读标题的常见形态）不渲染——白占一行 ~60px；不做相似度阈值。 */}
+          {graph.goal.trim() !== '' && graph.goal.trim() !== detail.course.title.trim() && (
             <Paragraph className='!mb-0 !mt-4px text-t-secondary'>{graph.goal}</Paragraph>
           )}
         </div>
         <div className='flex shrink-0 items-center gap-8px'>
+          {/* a2 重修：收起钮=行尾控件排首位的文字钮（icon+text）——裸图标
+              真机 FAIL（不显眼），文字标签根治发现性；展开态与折叠态的
+              切换钮统一行尾右侧。 */}
+          <Button
+            size='small'
+            type='text'
+            aria-label={t('learning.learningGraphHeaderCollapse')}
+            aria-expanded={true}
+            onClick={collapseHeader}
+          >
+            <span className='flex items-center gap-4px'>
+              <IconDown className='shrink-0 text-14px' />
+              {t('learning.learningGraphHeaderCollapse')}
+            </span>
+          </Button>
           {!detail.course.enabled && (
             <Button
               size='small'
@@ -716,18 +1104,8 @@ const LearningGraphWorkspace: React.FC<{
           <Text bold className='text-13px'>
             {t('learning.learningGraphStructureTitle')}
           </Text>
-          {processingPrimary === 'structure' ? (
-            // v2 实时读数徽章：文案与插值仍出自 structureBadge（数据源不动）。
-            <ProcessingStateTag>
-              {t(
-                structureBadge.key,
-                'vars' in structureBadge ? structureBadge.vars : undefined
-              )}
-            </ProcessingStateTag>
-          ) : processingPrimary === 'growth' ? (
-            <ProcessingStateTag>{t('learning.learningGraphGrowing')}</ProcessingStateTag>
-          ) : processingPrimary === 'auto' ? (
-            <ProcessingStateTag>{t('learning.learningGraphAutoPreparing')}</ProcessingStateTag>
+          {processingBadge !== null ? (
+            processingBadge
           ) : structureError ? (
             <Text type='secondary' className='text-12px'>
               {t('learning.learningGraphStructureLoadFailed')}
@@ -837,18 +1215,48 @@ const LearningGraphWorkspace: React.FC<{
           />
         )}
       </div>
+      </React.Fragment>
+      ) : (
+      /* 折叠摘要条（f3 Q5；a3 修订；a2 重修）：一行收纳标题块 + 目标段 +
+          结构/生长控制条。课程名（truncate）+ 结构摘要（structureSummaryText；
+          读侧其余态复用结构条文案，折叠不吞状态）+ processing 徽章（后台
+          运行时在此兜底渲染——徽章不被折叠吞）+ 展开钮。a2 重修（真机
+          FAIL 教训）：裸图标改 icon+text 文字钮「展开头部」置于行尾——
+          与展开态收起钮同处行尾右侧，切换恒在行尾；文字标签根治发现性。
+          shrink-0 自然流于 Tabs 之上（d1 高链不变）；钮恒可点（a3：后台
+          运行不禁用）。 */
+      <div className='flex shrink-0 flex-wrap items-center gap-8px'>
+        <span className='min-w-0 max-w-360px truncate text-[var(--color-text-1)]'>
+          {detail.course.title}
+        </span>
+        {processingBadge}
+        <Text type='secondary' className='min-w-0 text-12px'>
+          {headerSummaryText}
+        </Text>
+        <Button
+          type='text'
+          size='small'
+          aria-label={t('learning.learningGraphHeaderExpand')}
+          aria-expanded={false}
+          onClick={collapseHeader}
+        >
+          <span className='flex items-center gap-4px'>
+            <IconRight className='shrink-0 text-14px' />
+            {t('learning.learningGraphHeaderExpand')}
+          </span>
+        </Button>
+      </div>
+      )}
 
-      {/* 知识检测入口（u10 R5，自 u6 学习 Tab 两栏区之后上移）：页签头部
-          区——知识结构/生长控制条（含软闸建议条）之下、Tabs 之上，自然流
-          位置恒可见、不随两栏区内容滚动没入。QuizEntryCard 自带 N/K 读数
-          与开测按钮（quiz* 既有词条）；回向语境句原样随迁——图工作区推荐
-          = 前向学新，检测 = 回向考已结算节点，方向由文案点破。存在性语义
-          原样随迁：归档课程不渲染也不拉读数（与 CourseWorkspace 挂点同
-          存在性语义）；零节点臂（声明窗分支）同样不渲染——原挂点即在学习
-          Tab 非零节点分支内，上移后显式补 !zeroNodes 保持等价。头部区是
-          Tabs 之上的自然流：shrink-0 保证极矮视口下压缩的是 Tabs 的 flex-1
-          内容区（各 Pane 自管滚动，d1 高链不变），入口本体不被挤压变形。 */}
-      {!zeroNodes && detail.course.enabled && (
+      {/* 知识检测入口（u10 R5 上移页签头部区；f3 Q4 改版——due 判定上提，
+          not-due 整段不渲染）：未到期时语境句 + 入口卡 ≈100px 纯死空间，
+          无任何可执行动作，整段让位正文；due 时整卡自然出现，「已就绪」
+          主信号由学习首页横幅承担（u10 R2 点行直开检测会话）。正式替代
+          u10 R5「入口恒可见」摆位。读数经 progress 外供下发（工作区已拉，
+          卡内不再双请求）；QuizEntryCard 本体语义不动（CourseWorkspace 挂
+          点原样）。存在性语义沿用：归档 / 零节点不渲染也不拉读数。挂点
+          仍在折叠区之外、Tabs 之上（shrink-0 自然流，d1 高链不变）。 */}
+      {quizEntryRenderable && quizProgress?.due === true && (
         <section className='flex shrink-0 flex-col gap-4px'>
           <Text type='secondary' className='text-12px'>
             {t('learning.quizGraphEntryContext')}
@@ -857,6 +1265,7 @@ const LearningGraphWorkspace: React.FC<{
             courseId={detail.course.id}
             refreshToken={quizProgressToken}
             onStartQuiz={onStartQuiz}
+            progress={quizProgress}
           />
         </section>
       )}
@@ -885,6 +1294,8 @@ const LearningGraphWorkspace: React.FC<{
               basisChecked={basisDraftChecked}
               onBasisCheckedChange={setBasisDraftChecked}
               onDeclare={(doors) => void declareBasis(doors)}
+              cancellingBasis={cancellingBasis}
+              onCancelDeclareBasis={() => void cancelBasisDeclare()}
               starting={growing}
               growthRunning={graph.growth_running}
               onStart={() => void grow()}
@@ -904,17 +1315,18 @@ const LearningGraphWorkspace: React.FC<{
                 <Text bold className='text-13px'>
                   {t('learning.learningGraphContinueTitle')}
                 </Text>
-                {primaryReadyId ? (
+                {/* 空态臂判据用 primaryLesson（非裸 id）：推荐首位不在节点
+                    集时不再落进「?? 10」潜伏兜底（sf22 R-b：兜底不上屏），
+                    而是走 sf22 R-a 的分诊空态。 */}
+                {primaryLesson ? (
                   <>
                     <div className='mt-6px text-14px font-600 leading-20px text-[var(--color-text-1)]'>
-                      {primaryLesson?.title}
+                      {primaryLesson.title}
                     </div>
                     <div className='mt-4px text-11px text-t-tertiary'>
-                      {t('learning.learningGraphNodeMinutes', {
-                        min: primaryLesson?.est ?? 10,
-                      })}
+                      {t('learning.learningGraphNodeMinutes', { min: primaryLesson.est })}
                     </div>
-                    {primaryLesson && !primaryLesson.generated && (
+                    {!primaryLesson.generated && (
                       <div className='mt-10px'>
                         <Button
                           type='primary'
@@ -934,7 +1346,22 @@ const LearningGraphWorkspace: React.FC<{
                     )}
                   </>
                 ) : (
-                  <Empty description={t('learning.learningGraphReadyEmpty')} />
+                  /* sf22 R-a：分诊空态 + 软闸臂的内容区行动入口（软闸建议条
+                      在可折叠头部里，折叠时这里是唯一出路）。 */
+                  <div className='flex flex-col items-start gap-10px'>
+                    <Empty description={readyEmptyDescription} />
+                    {readyEmptyBlocked && (
+                      <Button
+                        size='small'
+                        type='primary'
+                        loading={busyId === 'review-session'}
+                        disabled={busyId !== null && busyId !== 'review-session'}
+                        onClick={() => onStartWeakReview(weakNodeIds)}
+                      >
+                        {t('learning.learningGraphWeakReviewAction')}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
               {/* 其他可学节点 */}
@@ -968,7 +1395,10 @@ const LearningGraphWorkspace: React.FC<{
                   <Empty description={t('learning.learningGraphContentEmpty')} />
                 </div>
               ) : (
-                <div className='h-full overflow-y-auto p-16px'>
+                <div className='h-full overflow-y-auto p-16px' onScroll={handleReadingScroll}>
+                  {/* a1 触发源唯一挂点（见上方容器 onScroll）：正文阅读容器
+                      的滚动深度驱动头部自动折叠；大纲列表 / 其它页签滚动不
+                      触发。 */}
                   <div className='flex flex-wrap items-center gap-8px'>
                     <Title heading={4} className='!m-0'>
                       {selectedLesson.title}
@@ -986,21 +1416,59 @@ const LearningGraphWorkspace: React.FC<{
                       </Tag>
                     )}
                     <span className='flex-1' />
-                    <Button
-                      size='small'
-                      disabled={busyId !== null}
-                      onClick={() =>
-                        onProgress(
-                          selectedLesson,
-                          selectedLesson.status === 'skipped' ? 'not_started' : 'skipped'
-                        )
-                      }
-                    >
-                      {selectedLesson.status === 'skipped'
-                        ? t('learning.learningGraphUnskip')
-                        : t('learning.learningGraphSkip')}
-                    </Button>
+                    {selectedLesson.status !== 'completed' && (
+                      <Button
+                        size='small'
+                        disabled={busyId !== null}
+                        onClick={() =>
+                          onProgress(
+                            selectedLesson,
+                            selectedLesson.status === 'skipped' ? 'not_started' : 'skipped'
+                          )
+                        }
+                      >
+                        {selectedLesson.status === 'skipped'
+                          ? t('learning.learningGraphUnskip')
+                          : t('learning.learningGraphSkip')}
+                      </Button>
+                    )}
                   </div>
+                  {/* sf20 前置缺口行内标签（R6 默认裁决：课时级、上限 3 条 +
+                      「还有 N 条」；情形 A「建议先学 X」，零 LLM 零重排）。与
+                      薄弱条分开：weakNodes 语义是「去复习供给节点」（有卡），
+                      缺口的供给从未学过（无卡），不并入。点击供给标签 =
+                      openNode 原位跳转；跨课程供给不在本课 lessonsById，
+                      openNode no-op——标签带课程名，不做假跳转（同软闸守卫）。 */}
+                  {selectedGaps.length > 0 && (
+                    <div className='mt-4px flex flex-wrap items-center gap-4px'>
+                      <Text type='secondary' className='text-12px'>
+                        {t('learning.learningGraphGapLead')}
+                      </Text>
+                      {selectedGaps.slice(0, 3).map((gapRow) => (
+                        <Tag
+                          key={`${gapRow.lesson_id}:${gapRow.supplier_lesson_id}`}
+                          size='small'
+                          color='orange'
+                          className='!mx-0 cursor-pointer'
+                          onClick={() => openNode(gapRow.supplier_lesson_id)}
+                        >
+                          {gapRow.supplier_course_title === null
+                            ? gapRow.supplier_title
+                            : t('learning.learningGraphGapCrossCourse', {
+                                node: gapRow.supplier_title,
+                                course: gapRow.supplier_course_title,
+                              })}
+                        </Tag>
+                      ))}
+                      {selectedGaps.length > 3 && (
+                        <span className='text-11px text-t-tertiary'>
+                          {t('learning.learningGraphGapMore', {
+                            count: selectedGaps.length - 3,
+                          })}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className='mt-12px'>
                     <LessonBlock
                       lesson={selectedLesson}
@@ -1043,7 +1511,13 @@ const LearningGraphWorkspace: React.FC<{
             onBasisCheckedChange={setBasisDraftChecked}
             onDeclareBasis={(doors) => void declareBasis(doors)}
             declaringBasis={basisDeclareBusy}
+            cancellingBasis={cancellingBasis}
+            onCancelDeclareBasis={() => void cancelBasisDeclare()}
           />
+          {/* 评审留痕（m1）：独立自取数的默认折叠段，紧跟结构图——不放进上面
+              Tab 的挂载卡「详情」折叠（挂载卡只在有挂载行时存在，没跑过挂载的
+              课程会永远看不到留痕）。纯读面：零 LLM、不推水位、不触发回合。 */}
+          <StructureFindingsLoader courseId={detail.course.id} />
         </Tabs.TabPane>
       </Tabs>
       </div>

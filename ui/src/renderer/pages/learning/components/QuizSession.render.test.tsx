@@ -227,7 +227,7 @@ describe('QuizReport 结算报告呈现（u4 R1）', () => {
   test('总净入账 + 准确率 + 逐节点对账行（node_name/answered/correct/earned_xp）+ 完成按钮', async () => {
     const markup = await renderReport(makeReport([makeNode()]));
     expect(markup).toContain('本卷结算');
-    expect(markup).toContain('净入账 30 XP');
+    expect(markup).toContain('净得 30 XP');
     expect(markup).toContain('准确率 90%');
     expect(markup).toContain('实数系');
     expect(markup).toContain('作答 10 · 答对 9');
@@ -252,7 +252,7 @@ describe('QuizReport 结算报告呈现（u4 R1）', () => {
     expect(markup).not.toContain('+0 XP');
     expect(markup).toContain('+12 XP');
     // 总净入账 = 后端 Σ（折叠不计薪已扣），前端原样呈现不重算
-    expect(markup).toContain('净入账 12 XP');
+    expect(markup).toContain('净得 12 XP');
   });
 
   test('逐题校准点 questions[] 不呈现（已落盘喂校准面，R3 裁决记录制）', async () => {
@@ -299,19 +299,19 @@ describe('QuizReport 分级边界（u4 R2：镜像 settle.rs 0.9/0.6/0.3，恰�
     expect(markup).toContain('优秀');
     expect(markup).toContain('几乎全对');
     expect(markup).not.toContain('通过');
-    expect(markup).not.toContain('半额入账');
+    expect(markup).not.toContain('半额计分');
   });
 
   test('准确率 0.6 恰好命中 pass：通过', async () => {
     const markup = await renderReport(makeReport([makeNode({ answered: 10, correct: 6 })]));
     expect(markup).toContain('通过');
     expect(markup).not.toContain('优秀');
-    expect(markup).not.toContain('半额入账');
+    expect(markup).not.toContain('半额计分');
   });
 
-  test('准确率 0.3 恰好命中 half：半额入账', async () => {
+  test('准确率 0.3 恰好命中 half：半额计分', async () => {
     const markup = await renderReport(makeReport([makeNode({ answered: 10, correct: 3 })]));
-    expect(markup).toContain('半额入账');
+    expect(markup).toContain('半额计分');
     expect(markup).not.toContain('优秀');
     expect(markup).not.toContain('需巩固');
   });

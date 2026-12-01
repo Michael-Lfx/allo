@@ -79,6 +79,18 @@ pub enum AppError {
     #[error("Conflict: {0}")]
     Conflict(String),
 
+    /// A conflict that carries structured details (by convention a stable
+    /// `kind`, plus optional fields) so clients can branch on a machine
+    /// reason instead of matching display text.
+    ///
+    /// Wire-compatible with [`AppError::Conflict`]: same HTTP status (409),
+    /// same machine code (`CONFLICT`), and the display string is byte-for-byte
+    /// `Conflict: {message}` — the two share one format string on purpose.
+    /// Sites that only ask "is this a conflict?" should use
+    /// [`AppError::is_conflict`] rather than naming either variant.
+    #[error("Conflict: {0}")]
+    ConflictWithDetails(String, Value),
+
     /// A public turn lost the Conversation's durable admission race. The
     /// status/code remain compatible with generic conflicts, while the
     /// structured details let clients reconcile and retry the same operation
@@ -168,6 +180,21 @@ impl AppError {
         Self::ConversationDelete(ConversationDeleteErrorKind::Pending)
     }
 
+    /// A [`AppError::Conflict`] that also carries structured `details`.
+    pub fn conflict_with_details(message: impl Into<String>, details: Value) -> Self {
+        Self::ConflictWithDetails(message.into(), details)
+    }
+
+    /// True for the two generic conflict variants — plain [`AppError::Conflict`]
+    /// and the detailed [`AppError::ConflictWithDetails`]. The dedicated 409
+    /// variants (`ConversationDelete`, `ProviderInUse`,
+    /// `ConversationTurnAdmissionConflict`) have their own codes and are not
+    /// included, so this is the exact equivalent of matching `Conflict(_)`
+    /// before the detailed variant existed.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Conflict(_) | Self::ConflictWithDetails(..))
+    }
+
     /// HTTP status code for this error variant.
     pub fn status_code(&self) -> StatusCode {
         match self {
@@ -176,6 +203,7 @@ impl AppError {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::ConflictWithDetails(..) => StatusCode::CONFLICT,
             Self::ConversationTurnAdmissionConflict => StatusCode::CONFLICT,
             Self::ConversationDelete(kind) => kind.status_code(),
             Self::ProviderInUse(_) => StatusCode::CONFLICT,
@@ -207,6 +235,7 @@ impl AppError {
                 }
             }
             Self::Conflict(_) => "CONFLICT",
+            Self::ConflictWithDetails(..) => "CONFLICT",
             Self::ConversationTurnAdmissionConflict => "CONFLICT",
             Self::ConversationDelete(kind) => kind.code(),
             Self::ProviderInUse(_) => "PROVIDER_IN_USE",
@@ -235,6 +264,7 @@ impl AppError {
                 Some(workspace_path_whitespace_details(path, "runtime"))
             }
             Self::ProviderInUse(details) => Some(json!({ "usages": details.usages })),
+            Self::ConflictWithDetails(_, details) => Some(details.clone()),
             Self::ConversationDelete(kind) => Some(kind.details()),
             Self::ConversationTurnAdmissionConflict => Some(json!({
                 "kind": "conversation_turn_admission",
@@ -491,6 +521,76 @@ mod tests {
                 "reconcile": "conversation.get",
             })
         );
+    }
+
+    /// sf5：带原因码的冲突与等价裸 `Conflict` 在线缆面逐项相同（HTTP 状态 /
+    /// 机器码 / Display 逐字），只多一个 `details`——按报文判定冲突的落点
+    /// （日志、`skipped_busy`、取消识别）因此不漂移。
+    #[test]
+    fn conflict_with_details_matches_plain_conflict_on_the_wire() {
+        let detailed = AppError::conflict_with_details(
+            "课程已归档",
+            json!({ "kind": "course.archived" }),
+        );
+        let plain = AppError::Conflict("课程已归档".into());
+        assert_eq!(detailed.status_code(), StatusCode::CONFLICT);
+        assert_eq!(detailed.status_code(), plain.status_code());
+        assert_eq!(detailed.error_code(), "CONFLICT");
+        assert_eq!(detailed.error_code(), plain.error_code());
+        assert_eq!(detailed.to_string(), "Conflict: 课程已归档");
+        assert_eq!(detailed.to_string(), plain.to_string());
+    }
+
+    /// sf5：原因码经 `details` 通道出体；裸 `Conflict` 的 `details` 仍恒
+    /// `None`（既有语义不动）。
+    #[test]
+    fn conflict_with_details_exposes_details_and_plain_conflict_stays_bare() {
+        assert_eq!(
+            AppError::conflict_with_details(
+                "quiz not due: 2/6",
+                json!({ "kind": "quiz.not_due", "settled": 2, "trigger": 6 })
+            )
+            .error_details(),
+            Some(json!({ "kind": "quiz.not_due", "settled": 2, "trigger": 6 }))
+        );
+        assert_eq!(AppError::Conflict("x".into()).error_details(), None);
+    }
+
+    /// sf5：HTTP 体 = 裸 Conflict 的体 + `details`（status 409、code CONFLICT、
+    /// error 文本逐字相同）。
+    #[tokio::test]
+    async fn conflict_with_details_response_body_keeps_conflict_envelope() {
+        let response = AppError::conflict_with_details(
+            "课程已归档",
+            json!({ "kind": "course.archived" }),
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let detailed: Value = serde_json::from_slice(&body).unwrap();
+
+        let response = AppError::Conflict("课程已归档".into()).into_response();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let plain: Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(detailed["success"], false);
+        assert_eq!(detailed["error"], plain["error"]);
+        assert_eq!(detailed["code"], plain["code"]);
+        assert_eq!(detailed["code"], "CONFLICT");
+        assert_eq!(detailed["details"], json!({ "kind": "course.archived" }));
+        assert!(plain.get("details").is_none());
+    }
+
+    /// sf5：只按「是不是冲突」分流的落点用 `is_conflict`，两种冲突变体同答；
+    /// 其它同为 409 的专用变体不计入（既有 `Conflict(_)` 匹配面的逐字等价）。
+    #[test]
+    fn is_conflict_answers_for_both_generic_conflict_variants_only() {
+        assert!(AppError::Conflict("x".into()).is_conflict());
+        assert!(AppError::conflict_with_details("x", json!({ "kind": "k" })).is_conflict());
+        assert!(!AppError::NotFound("x".into()).is_conflict());
+        assert!(!AppError::BadRequest("x".into()).is_conflict());
+        assert!(!AppError::ConversationTurnAdmissionConflict.is_conflict());
+        assert!(!AppError::ProviderUnavailable("x".into()).is_conflict());
     }
 
     #[tokio::test]

@@ -4,14 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/** 图工作区的知识检测入口挂点（u6 挂点、u10 R5 上移）：入口挂在页签头部
- * 区——知识结构/生长控制条（含软闸建议条）之下、Tabs 之前，自然流位置
- * 恒可见；前向推荐（继续学习）与回向检测（知识检测）靠语境句区分方向。
+/** 图工作区的知识检测入口挂点（u6 挂点、u10 R5 上移，f3 Q4 改版）：入口
+ * 挂在页签头部区——知识结构/生长控制条（含软闸建议条）之下、Tabs 之前。
+ * f3 Q4 裁决（正式替代 u10 R5「入口恒可见」摆位）：due 判定上提到工作区
+ * ——not-due 时语境句 + 入口卡整段不渲染（未到期整卡 ≈100px 纯死空间，
+ * 无任何可执行动作）；due 时整卡自然出现，「已就绪」主信号由学习首页
+ * 横幅承担。读数数据源照抄 QuizEntryCard（quizProgress + 进页/令牌各拉
+ * 一次），经 progress 外供 prop 下发避免同端点双请求。
  * 用例面：①due 态——入口卡渲染 N/K 读数 + 开测可点（onStartQuiz 透传）
- * 且位于结构条之后 Tabs 之前；②not-due 态——按钮禁用 + 未到期提示；
- * ③归档课程（enabled=0）不渲染也不拉读数（与 CourseWorkspace 挂点同
- * 存在性语义，上移后原样保留）；④en-US 态——语境句/读数/开测钮同走
- * 词典零中文回落（QuizOverviewBanner.render.test 双语模式）。
+ * 且位于结构条之后 Tabs 之前，读数恰拉一次；②not-due 态——整段不渲染
+ * （语境句/未到期提示/开测钮全部缺席）；③归档课程（enabled=0）不渲染
+ * 也不拉读数（与 CourseWorkspace 挂点同存在性语义，上移后原样保留）；
+ * ④en-US 态——语境句/读数/开测钮同走词典零中文回落
+ * （QuizOverviewBanner.render.test 双语模式）。
  * jsdom 宿主：CourseWorkspace.quiz-entry.test 同仪式——进度经
  * learningApi.quizProgress 逐用例打补丁并还原（HTTP 边界）；图工作区挂载
  * 期的结构/声明/注册表/补批判定读数一概打补丁（补批判定必须拒绝，防自动
@@ -137,6 +142,7 @@ const graphDetail = (enabled: boolean): CourseDetail =>
       enrolled: true,
       total_lessons: 1,
       completed_lessons: 0,
+      skipped_lessons: 0,
       enabled,
       settled_or_completed: 0,
       due_today: 0,
@@ -192,13 +198,15 @@ const graphDetail = (enabled: boolean): CourseDetail =>
 const noop = () => undefined;
 
 /** 挂载图工作区：返回进度拉取计数、开测回调计数与标记读取器。
- * quizProgress 按用例注入 due 态；挂载期其余读数（结构投影/声明/注册表
- * 快照/补批判定）统一打离场补丁——growthVerdict 必须拒绝（防自动补批
- * POST 真发），结构投影给 Missing 空投影（合法空状态）。 */
+ * quizProgress 按用例注入 due 态（progressImpl 在场时以它为准——C1 失败
+ * 重试用例需要「首拉失败/重试成功」的脚本化实现）；挂载期其余读数（结构
+ * 投影/声明/注册表快照/补批判定）统一打离场补丁——growthVerdict 必须拒绝
+ * （防自动补批 POST 真发），结构投影给 Missing 空投影（合法空状态）。 */
 const mountGraphWorkspace = async (
   enabled: boolean,
   progress: { settled_count: number; trigger_count: number; due: boolean },
-  locale: 'zh-CN' | 'en-US' = 'zh-CN'
+  locale: 'zh-CN' | 'en-US' = 'zh-CN',
+  progressImpl?: () => Promise<{ settled_count: number; trigger_count: number; due: boolean }>
 ) => {
   if (root) {
     await act(async () => {
@@ -210,6 +218,7 @@ const mountGraphWorkspace = async (
   let pulls = 0;
   learningApi.quizProgress = async () => {
     pulls += 1;
+    if (progressImpl) return progressImpl();
     return progress;
   };
   learningApi.graphStructure = async () =>
@@ -302,7 +311,7 @@ describe('LearningGraphWorkspace 知识检测入口挂点（u6）', () => {
     expect(markup).toContain('继续学习');
     expect(markup).toContain('节点甲');
     // N/K 读数与开测按钮
-    expect(markup).toContain('距上次检测已积累 8/6 次学新结算');
+    expect(markup).toContain('距上次检测已新学 8/6 个节点');
     const startButton = buttonWithText('开始检测');
     expect(startButton).not.toBeNull();
     expect(startButton!.disabled).toBe(false);
@@ -312,22 +321,19 @@ describe('LearningGraphWorkspace 知识检测入口挂点（u6）', () => {
     expect(starts()).toBe(1);
   });
 
-  test('not-due 态：入口卡渲染未到期提示，开测按钮禁用', async () => {
+  test('not-due 态（f3 Q4）：语境句与入口卡整段不渲染（无死空间），读数仍拉一次', async () => {
     const { pulls, starts, html } = await mountGraphWorkspace(true, {
       settled_count: 2,
       trigger_count: 6,
       due: false,
     });
+    // 工作区上提的 due 判定恰拉一次（入口卡经 progress 外供不再自拉）
     expect(pulls()).toBe(1);
     const markup = html();
-    expect(markup).toContain('距上次检测已积累 2/6 次学新结算');
-    expect(markup).toContain('尚未到期，满 6 次学新结算后开放检测');
-    const startButton = buttonWithText('开始检测');
-    expect(startButton).not.toBeNull();
-    expect(startButton!.disabled).toBe(true);
-    await act(async () => {
-      startButton!.click();
-    });
+    // 整段不渲染：回向语境句、未到期提示、开测按钮全部缺席
+    expect(markup).not.toContain('检测与推荐方向相反');
+    expect(markup).not.toContain('尚未到期');
+    expect(markup).not.toContain('开始检测');
     expect(starts()).toBe(0);
   });
 
@@ -341,7 +347,7 @@ describe('LearningGraphWorkspace 知识检测入口挂点（u6）', () => {
     const markup = html();
     // 回向语境句与读数、开测钮全部走 en-US 词典
     expect(markup).toContain('Quizzes run opposite to recommendations');
-    expect(markup).toContain('8/6 new-lesson settlements');
+    expect(markup).toContain('8/6 new nodes learned');
     const startButton = buttonWithText('Start quiz');
     expect(startButton).not.toBeNull();
     expect(startButton!.disabled).toBe(false);
@@ -364,5 +370,86 @@ describe('LearningGraphWorkspace 知识检测入口挂点（u6）', () => {
     const markup = html();
     expect(markup).not.toContain('开始检测');
     expect(markup).not.toContain('检测与推荐方向相反');
+  });
+});
+
+// ── C1：due 门拉取失败重试 ────────────────────────────────────────────────
+// 拉取失败 ≠ not-due：按 not-due 同臂静默消失会让真 due 的检测入口蒸发
+// （临时网络抖动即永久丢卡，直到下次令牌 bump）。补救：一次延时重试
+// （QUIZ_PROGRESS_RETRY_DELAY_MS），仍失败才落隐藏臂——失败面不新设，
+// 隐藏语义保持。
+describe('LearningGraphWorkspace 知识检测 due 门：拉取失败重试（C1）', () => {
+  const timers = (bunTest as unknown as { jest: FakeTimerApi }).jest;
+
+  interface FakeTimerApi {
+    useFakeTimers: () => void;
+    useRealTimers: () => void;
+    clearAllTimers: () => void;
+    advanceTimersByTime: (milliseconds: number) => void;
+  }
+
+  /** 冲刷微任务队列（structurePillWatch.test 同仪式）：重试 promise 链
+   * 逐跳推进，随后 act 内落 React 状态。 */
+  const flushPromises = async () => {
+    for (let hop = 0; hop < 20; hop += 1) await Promise.resolve();
+  };
+
+  afterEach(() => {
+    timers.clearAllTimers();
+    timers.useRealTimers();
+  });
+
+  test('失败 → 一次延时重试成功 → 入口卡照常渲染（恰拉 2 次）', async () => {
+    timers.useFakeTimers();
+    let calls = 0;
+    const { pulls, html } = await mountGraphWorkspace(
+      true,
+      { settled_count: 8, trigger_count: 6, due: true },
+      'zh-CN',
+      () => {
+        calls += 1;
+        if (calls === 1) return Promise.reject(new Error('transient (test fixture)'));
+        return Promise.resolve({ settled_count: 8, trigger_count: 6, due: true });
+      }
+    );
+    // 首拉失败：隐藏臂（不渲染入口卡），此时尚未重试。
+    expect(pulls()).toBe(1);
+    expect(html()).not.toContain('开始检测');
+    // 节拍前不重试。
+    timers.advanceTimersByTime(1999);
+    await flushPromises();
+    expect(pulls()).toBe(1);
+    // 重试触发（2s 节拍）→ 成功 → 入口卡出现。
+    timers.advanceTimersByTime(1);
+    await flushPromises();
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(pulls()).toBe(2);
+    expect(html()).toContain('距上次检测已新学 8/6 个节点');
+    expect(buttonWithText('开始检测')).not.toBeNull();
+  });
+
+  test('失败 → 重试仍失败 → 落隐藏臂（整段不渲染，恰拉 2 次不再重试）', async () => {
+    timers.useFakeTimers();
+    const { pulls, html } = await mountGraphWorkspace(
+      true,
+      { settled_count: 8, trigger_count: 6, due: true },
+      'zh-CN',
+      () => Promise.reject(new Error('down (test fixture)'))
+    );
+    expect(pulls()).toBe(1);
+    timers.advanceTimersByTime(2000);
+    await flushPromises();
+    await act(async () => {
+      await flushPromises();
+    });
+    // 重试恰一次：仍失败 → 隐藏臂收敛，不再续拍。
+    expect(pulls()).toBe(2);
+    expect(html()).not.toContain('开始检测');
+    expect(html()).not.toContain('检测与推荐方向相反');
+    timers.advanceTimersByTime(10_000);
+    await flushPromises();
+    expect(pulls()).toBe(2);
   });
 });

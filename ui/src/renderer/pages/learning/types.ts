@@ -7,6 +7,7 @@ export type ActivityKind =
   | 'numeric'
   | 'ordering'
   | 'matching'
+  | 'classify'
   | 'open_question';
 
 /** 课时内部的节段类型（ADR-0002 首期 5 种；交互节暂缓） */
@@ -256,6 +257,9 @@ export interface CourseSummary {
   enrolled: boolean;
   total_lessons: number;
   completed_lessons: number;
+  /** 跳过课时读数（f2）：本课 status='skipped' 的课时数；进度分母派生为
+   * total − skipped（可计课时；全跳 → 分母 0 呈「—」），unskip 自动回分母。 */
+  skipped_lessons: number;
   /** 课程级「现存且启用」（三轮 g3）：false = 已归档（可逆暂停），安排面不再出现本课 */
   enabled: boolean;
   /** 概况：已结算或已完成的课时/节点数（XP 账本落地前 = completed_lessons） */
@@ -281,7 +285,8 @@ export interface Activity {
   kind: ActivityKind;
   prompt: string;
   options: string[];
-  /** matching 题的右列候选（按存储顺序；前端渲染时本地打乱） */
+  /** matching 题的右列候选（按存储顺序；前端渲染时本地打乱）/ classify
+   * 题的类别标签集合（pf2，按存储顺序不打乱）；其余题型为空 */
   matches: string[];
   /** 来源节 key；null = 跨节综合题（通用） */
   section_key: string | null;
@@ -348,6 +353,15 @@ export interface AttemptResult {
   /** AI 评审判错时点名的缺失要点（判对恒空；判对-缺失互斥，n4 D3）。
    * 旧后端/对照臂不带此字段，可选承载。 */
   missing_points?: string[];
+  /** 逐项判分结果（pf1）：与题型对齐的 bool 数组——matching 逐行、
+   * ordering 逐位、单结果题型单元素、AI 批改恒空。旧后端/旧记录不带
+   * 此字段（可选承载），缺席 = 前端降级为全局文案。 */
+  item_results?: boolean[];
+  /** 跳过语义（sq3）：本次提交是 `{"skipped":true}` 记下的 skipped
+   * attempt——未判分（零 LLM 调用），score/passed 恒 0，前端据此渲染
+   * 「已跳过」中性态（danger 红评语不出现）。旧后端不带此字段（可选
+   * 承载），缺席按普通作答处理。 */
+  skipped?: boolean;
 }
 
 /** 作答记录 = 判卷结果 + 提交的原始作答；response 用于回看时回显用户答案 */
@@ -367,6 +381,7 @@ export interface ReviewQuestion {
   kind: ActivityKind;
   prompt: string;
   options: string[];
+  /** matching 右列候选 / classify 类别标签集合（pf2）；其余题型为空 */
   matches: string[];
 }
 
@@ -419,7 +434,8 @@ export interface CheckinStatus {
 }
 
 /** XP 读数（对齐后端 XpReading）：两把尺同源回放、互不换算——努力尺
- *  （今日 XP/目标）与进度尺（结算/总节点，现存且启用双筛）。纯投影。 */
+ *  （今日 XP/目标）与进度尺（结算/总节点，现存且启用、剔 skipped 同筛）。
+ *  纯投影。 */
 export interface XpReading {
   /** 当前本地复习日 YYYYMMDD */
   review_day: number;
@@ -429,14 +445,18 @@ export interface XpReading {
   goal: number;
   /** 今日 XP 是否已达标（实时判定，未含锁定语义） */
   goal_achieved: boolean;
-  /** 进度尺分子：现存且启用课程内已结算节点数 */
+  /** 进度尺分子：现存且启用课程内已结算节点数（当前被跳过的课时不计） */
   settled_nodes: number;
-  /** 进度尺分母：现存且启用课程总节点数 */
+  /** 进度尺分母：现存且启用课程总节点数（剔 skipped，跳过可逆 unskip 回尺） */
   total_nodes: number;
-  /** 未结算节点的剩余 est 分钟 */
+  /** 未结算且未跳过节点的剩余 est 分钟 */
   remaining_est: number;
-  /** 按近 7 个学习日步伐的剩余天数估计；无步伐信号为 null；纯投影绝不回写 */
+  /** 按近 7 个学习日步伐的剩余天数估计；步伐近零（周 XP 低于后端步伐地板）
+   *  或无步伐信号为 null；纯投影绝不回写 */
   eta_days: number | null;
+  /** 近 7 个学习日日均 XP（周 XP ÷ 7 四舍五入）——ETA 行步伐基数披露，
+   *  低步伐降级时也照实透出 */
+  pace_xp: number;
 }
 
 /** XP 日历单日桶（学习日 02:00 翻转）：净入账，负账如实 */
@@ -464,6 +484,9 @@ export interface ReviewAnswerResult {
   rated: ReviewResult | null;
   /** 本次作答是否真实推进了排期；被到期门拦下的重复作答为 false */
   advanced: boolean;
+  /** 逐项判分结果（pf1，与 AttemptResult.item_results 同形）；「忘记」
+   * 申报与 AI 批改题恒空，缺席 = 降级为全局文案。 */
+  item_results?: boolean[];
 }
 
 export interface QuestionEntry {
@@ -564,6 +587,20 @@ export interface GraphBlockedView {
   due_count: number;
 }
 
+/** 前置缺口读侧提示（sf20，情形 A「建议先学 X」，零 LLM 零重排）：候选的
+ * assumes 指向的概念，其供给节点该学习者未学完也未跳过。只提示——不进
+ * 就绪谓词、不挡、零重排；与 GraphBlockedView（供给已遗忘，有卡）分开：
+ * 缺口的供给从未学过，没有复习卡，不进薄弱条。 */
+export interface GraphPrerequisiteGapView {
+  lesson_id: string;
+  title: string;
+  supplier_lesson_id: string;
+  supplier_title: string;
+  /** 供给节点所属课程标题：跨课程供给非空（前端只展示课程名、不跳转），
+   * 同课程 null（前端原位跳转该节点） */
+  supplier_course_title: string | null;
+}
+
 /** 图视图（挂在 CourseDetail.graph 下）：就绪集与水位。
  * 没有先修边、没有锁定态——发布即就绪。结构读侧投影走独立的
  * LearningStructureView（GET graph/structure）。 */
@@ -573,6 +610,9 @@ export interface LearningGraphView {
   recommended: string[];
   /** R 软闸建议（≤3 条，按供给节点回忆率升序） */
   blocked: GraphBlockedView[];
+  /** 前置缺口提示（sf20，只提示不挡）：候选 assumes 指向的供给节点该
+   * 学习者未学完也未跳过；user_id 为 None 时恒空 */
+  prerequisite_gaps: GraphPrerequisiteGapView[];
   /** 当前就绪存量与水位契约（补货目标 7 / 自动触发线 3） */
   ready_count: number;
   ready_target: number;
@@ -839,6 +879,37 @@ export interface SystemActionView {
   reason: string;
   actor_user_id: string | null;
   at: number;
+}
+
+/** 评审留痕读侧的一行（m1，GET /courses/{id}/graph/structure/findings）：生长
+ * 评审 / 预算留痕照表透出（只增审计面）。source / field 是机器名（后端写侧
+ * 单源），人面文案走 i18n；node / issue / advice 是模型写的自由文本原文。
+ * read_by_repair = seq <= 修补水位：只表示修补回合读过这条，不表示问题已
+ * 解决（applied 与 noop 都推水位）。 */
+export interface StructureFindingView {
+  seq: number;
+  /** 留痕落表时刻（ms）；同一批共用一个值 */
+  ts: number;
+  source: string;
+  /** 上下文锚：节点标题或块 slug；空串 = 全课面（预算留痕恒空） */
+  node: string;
+  /** 被点名的字段机器名；空串 = 未点名字段（预算留痕恒空） */
+  field: string;
+  issue: string;
+  /** 可为空串（预算留痕恒空） */
+  advice: string;
+  read_by_repair: boolean;
+}
+
+/** 评审留痕读侧（m1）：最近的留痕按 seq 倒序 + 三个读数。total = 本课全部
+ * 留痕行数（不随 limit 截断变）；watermark = 当前修补水位（无状态行 = 0）；
+ * unread = 水位之后的行数（修补回合尚未读过）。展示与水位解耦：不按水位
+ * 过滤，否则一次 noop 回合就能让可见面清空。 */
+export interface StructureFindingsView {
+  findings: StructureFindingView[];
+  total: number;
+  watermark: number;
+  unread: number;
 }
 
 export interface GraphNodeHistoryView {
@@ -1128,7 +1199,8 @@ export interface QuizRoundQuestionView {
   prompt: string;
   /** 选择题选项（非选择型为空） */
   options: string[];
-  /** 匹配题右列候选（打乱后；非匹配型为空；serde 缺省 → TS 可选） */
+  /** matching 右列候选（打乱后）/ classify 类别标签集合（pf2，存储序）；
+   * 其余题型为空；serde 缺省 → TS 可选 */
   matches?: string[];
   /** 题目所属学习节点（quiz 跨节点会话逐题携带） */
   node_id: string;

@@ -29,10 +29,10 @@ use nomifun_db::sqlx;
 use nomifun_db::{IUserRepository, SqliteProviderModelRepository, SqliteProviderRepository, SqliteUserRepository};
 use nomifun_learning::{
     CourseGenerationMode, CourseKind, GenerateCourseRequest, GenerateLessonRequest,
-    LearningCompleter, LearningService,
+    LearningCompleter, LearningService, RawCallChannel,
 };
 
-use crate::cli::{Cli, LearningSmokeCommand};
+use crate::cli::{Cli, LearningSmokeCommand, PromptReplayChannel};
 
 pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Result<ExitCode> {
     // 冒烟是唯一的无头真机面：门级剪枝/归一/落库失败只走 tracing。不初始化
@@ -133,6 +133,55 @@ pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Res
             provider,
             model,
         } => run_grow(cli, goal, rounds, db, provider, model, true).await,
+        LearningSmokeCommand::ReviewReplay {
+            db,
+            provider,
+            model,
+            t1,
+            replay_archive,
+            rows,
+        } => match replay_archive {
+            // 档案重放是 opt-in 的另一条臂（run_archive_review_replay）；不传
+            // --replay-archive 走原两条臂，行为不变。
+            Some(archive) => {
+                run_archive_review_replay(cli, archive, rows, db, provider, model).await
+            }
+            None => run_review_replay(cli, db, provider, model, t1).await,
+        },
+        LearningSmokeCommand::PromptReplay {
+            replay_archive,
+            rows,
+            channel,
+            system_file,
+            insert_file,
+            insert_before,
+            problems_file,
+            runs,
+            db,
+            provider,
+            model,
+        } => {
+            run_prompt_replay(
+                cli,
+                PromptReplayArgs {
+                    archive: replay_archive,
+                    rows,
+                    channel: channel.map(|channel| match channel {
+                        PromptReplayChannel::Coach => nomifun_learning::RawCallChannel::Coach,
+                        PromptReplayChannel::Review => nomifun_learning::RawCallChannel::Review,
+                    }),
+                    system_file,
+                    insert_file,
+                    insert_before,
+                    problems_file,
+                    runs,
+                    db,
+                    provider,
+                    model,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -1394,6 +1443,157 @@ async fn run_json(
     Ok(ExitCode::SUCCESS)
 }
 
+/// 碎片裁决读数行段（m9 补接，sf19 R-a 扩列）：grow/loop OK 行的
+/// `[fragments: …]` 段单源——三值分布（verdicts=noise/noun/out_of_scope，
+/// 和 = rows）与分源计数（by_source=definition/node_title/intent/scope，
+/// 和 = 机械清单跨源全行数）随旧四值同行落列。
+fn fragments_readout_segment(stats: &nomifun_learning::GrowthRunStats) -> String {
+    format!(
+        "[fragments: total={} rows={} unhandled={} degraded={} \
+         verdicts=noise={} noun={} out_of_scope={} \
+         by_source=definition={} node_title={} intent={} scope={}]",
+        stats.review_fragments_total,
+        stats.review_fragments_rows,
+        stats.review_fragments_unhandled,
+        stats.review_fragments_degraded,
+        stats.review_fragments_noise,
+        stats.review_fragments_noun,
+        stats.review_fragments_out_of_scope,
+        stats.review_fragments_by_definition,
+        stats.review_fragments_by_node_title,
+        stats.review_fragments_by_intent,
+        stats.review_fragments_by_scope,
+    )
+}
+
+/// 终局读数行段（sf17 R-3，读数面非门禁）：grow/loop OK 行的
+/// `[terminal: …]` 段单源——终局种类判别位（kind）与末轮评审打回
+/// problems 的 named/unnamed 计数。**这些读数是 rs9 数据闸与 sf17-R4
+/// 拆分决策的判据**（「评审打回耗尽」终局里可拆占比显著才做 R-4）。
+fn terminal_readout_segment(stats: &nomifun_learning::GrowthRunStats) -> String {
+    format!(
+        "[terminal: kind={} named_problem_count={} unnamed_problem_count={}]",
+        stats.terminal_kind,
+        stats.terminal_named_problem_count,
+        stats.terminal_unnamed_problem_count,
+    )
+}
+
+#[cfg(test)]
+mod fragments_readout_tests {
+    use super::fragments_readout_segment;
+
+    /// sf19 R-a 探针：碎片读数行段扩列——旧四值之外必须带三值分布
+    /// （`verdicts=`）与分源计数（`by_source=`）两个具名段（读数面非门禁，
+    /// 行文无逐字解析方——只在段形状层面钉死，防字段漏印）。
+    #[test]
+    fn fragments_readout_segment_carries_distribution_and_source_counts() {
+        let stats = nomifun_learning::GrowthRunStats {
+            attempts_used: 1,
+            stop_reason: "success".into(),
+            review_provenance_rows: 0,
+            review_provenance_invalid: 0,
+            review_provenance_retried: 0,
+            review_provenance_degraded: false,
+            review_provenance_external_hits: 0,
+            review_provenance_normalized: 0,
+            review_provenance_declared_rows: 0,
+            review_provenance_registry_only: 0,
+            review_provenance_direct_violations: 0,
+            review_provenance_sibling_self_taught: 0,
+            review_provenance_voided: 0,
+            review_provenance_stage1: "off".into(),
+            review_fragments_total: 2,
+            review_fragments_rows: 2,
+            review_fragments_unhandled: 0,
+            review_fragments_degraded: false,
+            review_fragments_noise: 1,
+            review_fragments_noun: 1,
+            review_fragments_out_of_scope: 0,
+            review_fragments_by_definition: 2,
+            review_fragments_by_node_title: 0,
+            review_fragments_by_intent: 0,
+            review_fragments_by_scope: 0,
+            name_hints: 0,
+            redraft_spliced: 0,
+            review_state: false,
+            review_state_injections: 0,
+            review_degraded: false,
+            terminal_kind: "review_rejected_exhausted".into(),
+            terminal_named_problem_count: 0,
+            terminal_unnamed_problem_count: 0,
+        };
+        let segment = fragments_readout_segment(&stats);
+        assert!(segment.contains("verdicts="), "读数段缺三值分布：{segment}");
+        assert!(segment.contains("by_source="), "读数段缺分源计数：{segment}");
+        assert!(
+            segment.contains("noise=1") && segment.contains("noun=1"),
+            "三值分布逐值落段：{segment}"
+        );
+        assert!(segment.contains("definition=2"), "分源计数逐源落段：{segment}");
+    }
+}
+
+#[cfg(test)]
+mod terminal_readout_tests {
+    use super::terminal_readout_segment;
+
+    /// sf17 R-3 探针：终局读数段扩列——kind（终局种类判别位）与末轮评审
+    /// 打回 named/unnamed 计数必须逐值落段（读数面非门禁，行文无逐字解析
+    /// 方——只在段形状层面钉死，防字段漏印）。
+    #[test]
+    fn terminal_readout_segment_carries_kind_and_problem_counts() {
+        let stats = nomifun_learning::GrowthRunStats {
+            attempts_used: 3,
+            stop_reason: "exhausted".into(),
+            review_provenance_rows: 0,
+            review_provenance_invalid: 0,
+            review_provenance_retried: 0,
+            review_provenance_degraded: false,
+            review_provenance_external_hits: 0,
+            review_provenance_normalized: 0,
+            review_provenance_declared_rows: 0,
+            review_provenance_registry_only: 0,
+            review_provenance_direct_violations: 0,
+            review_provenance_sibling_self_taught: 0,
+            review_provenance_voided: 0,
+            review_provenance_stage1: "off".into(),
+            review_fragments_total: 0,
+            review_fragments_rows: 0,
+            review_fragments_unhandled: 0,
+            review_fragments_degraded: false,
+            review_fragments_noise: 0,
+            review_fragments_noun: 0,
+            review_fragments_out_of_scope: 0,
+            review_fragments_by_definition: 0,
+            review_fragments_by_node_title: 0,
+            review_fragments_by_intent: 0,
+            review_fragments_by_scope: 0,
+            name_hints: 0,
+            redraft_spliced: 0,
+            review_state: false,
+            review_state_injections: 0,
+            review_degraded: false,
+            terminal_kind: "review_rejected_exhausted".into(),
+            terminal_named_problem_count: 1,
+            terminal_unnamed_problem_count: 2,
+        };
+        let segment = terminal_readout_segment(&stats);
+        assert!(
+            segment.contains("kind=review_rejected_exhausted"),
+            "读数段缺终局种类判别位：{segment}"
+        );
+        assert!(
+            segment.contains("named_problem_count=1"),
+            "读数段缺 named 计数：{segment}"
+        );
+        assert!(
+            segment.contains("unnamed_problem_count=2"),
+            "读数段缺 unnamed 计数：{segment}"
+        );
+    }
+}
+
 /// `learning-smoke grow` / `loop`：生长冒烟（loop = 结构生成先行）。
 /// s1 判据（失败非零退出）：
 /// - 首批 assumes 全空（仅空登记表机械地板；账非空时由就绪即发布判据验覆盖）；
@@ -1531,36 +1731,49 @@ async fn run_grow(
         // 重试读数（二轮 t1，读数面非门禁）：最近一次生长的轮次与停因。
         // 挂号表读数行（m3）：rows/invalid/retried/degraded——机械校验观测面。
         // external_hits（f1 A5）：行 concept 命中本批复用锚的行数——挂号行
-        // 锚定 registry 概念的可观察信号。
+        // 锚定 registry 概念的可观察信号。normalized（rs2）：常识行撞名池
+        // 机械归一行数——归一频率真机可观察。voided（sf13）：循环自证/自落
+        // 行按行作废数——一行过度执行不再连坐整表的频率真机可观察（off 臂
+        // 恒零）。
         // 碎片裁决读数行（m9 补接）：total/rows/unhandled/degraded——同款观测面。
         let stats = wiring.service.growth_run_stats();
         name_hints_last = stats.as_ref().map(|stats| stats.name_hints).unwrap_or(0);
         match stats {
-            Some(stats) => println!(
-                "  round {round}: batch #{seq}, {nodes} nodes, criteria green  \
-                 [retry: attempts_used={}, stop_reason={}]  \
-                 [provenance: rows={} invalid={} retried={} degraded={} external_hits={}]  \
-                 [fragments: total={} rows={} unhandled={} degraded={}]  \
-                 [names: name_hints={}]  \
-                 [redraft_spliced={}]  \
-                 [review_state: {} injections={} review_degraded={}]",
-                stats.attempts_used,
-                stats.stop_reason,
-                stats.review_provenance_rows,
-                stats.review_provenance_invalid,
-                stats.review_provenance_retried,
-                stats.review_provenance_degraded,
-                stats.review_provenance_external_hits,
-                stats.review_fragments_total,
-                stats.review_fragments_rows,
-                stats.review_fragments_unhandled,
-                stats.review_fragments_degraded,
-                stats.name_hints,
-                stats.redraft_spliced,
-                if stats.review_state { "on" } else { "off" },
-                stats.review_state_injections,
-                stats.review_degraded
-            ),
+            Some(stats) => {
+                let fragments_segment = fragments_readout_segment(&stats);
+                // 终局读数段（sf17 R-3）：kind + 末轮评审打回 named/unnamed
+                // 计数——rs9 数据闸与 sf17-R4 拆分决策的判据。
+                let terminal_segment = terminal_readout_segment(&stats);
+                println!(
+                    "  round {round}: batch #{seq}, {nodes} nodes, criteria green  \
+                     [retry: attempts_used={}, stop_reason={}]  \
+                     [provenance: rows={} invalid={} retried={} degraded={} external_hits={} normalized={} voided={} declared={} registry_only={} direct={} sibling={} stage1={}]  \
+                     {fragments_segment}  \
+                     [names: name_hints={}]  \
+                     [redraft_spliced={}]  \
+                     [review_state: {} injections={} review_degraded={}]  \
+                     {terminal_segment}",
+                    stats.attempts_used,
+                    stats.stop_reason,
+                    stats.review_provenance_rows,
+                    stats.review_provenance_invalid,
+                    stats.review_provenance_retried,
+                    stats.review_provenance_degraded,
+                    stats.review_provenance_external_hits,
+                    stats.review_provenance_normalized,
+                    stats.review_provenance_voided,
+                    stats.review_provenance_declared_rows,
+                    stats.review_provenance_registry_only,
+                    stats.review_provenance_direct_violations,
+                    stats.review_provenance_sibling_self_taught,
+                    stats.review_provenance_stage1,
+                    stats.name_hints,
+                    stats.redraft_spliced,
+                    if stats.review_state { "on" } else { "off" },
+                    stats.review_state_injections,
+                    stats.review_degraded
+                );
+            }
             None => println!("  round {round}: batch #{seq}, {nodes} nodes, criteria green"),
         }
         // 批后对照读数（m10）：ready 前后并排的「后」半张——对照卡看批后
@@ -2171,8 +2384,12 @@ async fn run_quiz(
         complete(lesson_id).await?;
     }
     let error = service.quiz_start(&owner, &course).await.unwrap_err();
+    // sf5：未到期是带原因码的冲突（`details.kind = quiz.not_due`，报文不变）。
     anyhow::ensure!(
-        matches!(error, nomifun_common::AppError::Conflict(ref m) if m.contains(&format!("quiz not due: {}/", k - 1))),
+        error.is_conflict()
+            && error.to_string().contains(&format!("quiz not due: {}/", k - 1))
+            && error.error_details().and_then(|details| details.get("kind").cloned())
+                == Some(serde_json::json!("quiz.not_due")),
         "K−1 settlements must not be due: {error:?}"
     );
     complete(lesson_ids.last().expect("k ≥ 1")).await?;
@@ -2506,13 +2723,15 @@ async fn run_quiz(
         "folded round must not double-pay (got {events_after}/{total_after})"
     );
 
-    // ⑤ 首写为终：重复 complete Conflict。
+    // ⑤ 首写为终：重复 complete Conflict（sf5：带原因码 quiz.round_superseded）。
     let again = service
         .quiz_complete(&owner, &course, &round.round_id, &answers)
         .await
         .unwrap_err();
     anyhow::ensure!(
-        matches!(again, nomifun_common::AppError::Conflict(_)),
+        again.is_conflict()
+            && again.error_details().and_then(|details| details.get("kind").cloned())
+                == Some(serde_json::json!("quiz.round_superseded")),
         "repeat complete must be rejected (first write wins): {again:?}"
     );
     println!("[5/6] same-day fold (zero double-pay) confirmed");
@@ -4595,5 +4814,3728 @@ async fn run_grade(
         // 判据失败 = 退出码 2（learnhub smoke-grade 同款；布景/接线错误走
         // anyhow 非零）。
         Ok(ExitCode::from(2))
+    }
+}
+
+// ── rs5 R-b：review-replay 臂（病历回放夹具过真实评审）─────────────────────
+//
+// 三夹具批（reject 锚 / 合成 pass 锚 / 11-20 live 批原文 pass 锚——批 JSON +
+// known surface 全在臂内装配）过真实模型 N 跑，断言打回方向不翻转，flaky 率
+// 写进 readout（锁方向口径：不达 100% 照记）。读数面非门禁——方向翻转只在
+// readout 如实留痕（EXIT 保持 0），唯一硬判据沿 smoke 惯例「全灭 0/n」语义
+// = 全部夹具评审缺席（degraded）。每跑落 Archiving 档案（管线已挂，coach
+// 调用自动进 calls.jsonl 含 usage），per-run elapsed/reasoning_tokens 从
+// calls.jsonl 增量行聚合供耗时观察。
+
+/// 每夹具真模型跑数（票面建议 3-5；常量可调）。
+const REVIEW_REPLAY_RUNS: usize = 3;
+
+/// 单跑读数：方向判定面 + 耗时/用量观察面。
+#[derive(Debug)]
+struct ReplayRunReadout {
+    /// problems 条数（reject 方向面：>0 = 打回）。
+    problems: usize,
+    /// 评审缺席降级（true = 本跑无有效结论，不计方向命中）。
+    degraded: bool,
+    /// 本跑墙钟耗时（毫秒）。
+    elapsed_ms: u128,
+    /// 本跑 calls.jsonl 增量行数（评审死因重试含在内）。
+    llm_calls: u64,
+    /// 增量行 reasoning_tokens 合计（None = 无 usage 行，缺席如实不造数）。
+    reasoning_tokens: Option<u64>,
+}
+
+/// 方向锚两值（rs5 修复 B）：小枚举替代 `"reject-anchor"` 字面量分流——
+/// 装配点定枚举、`direction_hit` 编译期穷尽，label 笔误不再静默按 pass 计。
+/// readout 行标签是 display 面（[`ReplayFixture::label`] 原文照印），分流
+/// 一律走本枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayDirection {
+    /// reject 锚：problems 非空 = 打回。
+    RejectAnchor,
+    /// pass 锚：problems 空且非降级 = 放行。
+    PassAnchor,
+}
+
+impl ReplayDirection {
+    /// 方向锚的短名（T1 读数行的 `anchor=`）。
+    fn as_str(self) -> &'static str {
+        match self {
+            ReplayDirection::RejectAnchor => "reject",
+            ReplayDirection::PassAnchor => "pass",
+        }
+    }
+}
+
+impl ReplayRunReadout {
+    /// 方向命中判定（锁定方向口径）：reject 锚 = problems 非空；pass 锚 =
+    /// problems 空且非降级（降级放行 ≠ 评审通过——静默降级是 watch 面）。
+    /// rs5 修复 B：入参为枚举，编译期穷尽，无 `_` 兜底。
+    fn direction_hit(&self, anchor: ReplayDirection) -> bool {
+        if self.degraded {
+            return false;
+        }
+        match anchor {
+            ReplayDirection::RejectAnchor => self.problems > 0,
+            ReplayDirection::PassAnchor => self.problems == 0,
+        }
+    }
+
+    /// readout 行的结论词。
+    fn verdict_word(&self) -> String {
+        if self.degraded {
+            "degraded".into()
+        } else if self.problems > 0 {
+            format!("reject(problems={})", self.problems)
+        } else {
+            "pass".into()
+        }
+    }
+}
+
+/// 夹具批（两臂对照）：批 JSON + known surface 全在臂内装配——known 是
+/// 登记表/已教账快照的最小投影（生产 gate_batch 折进 `provenance_pool`
+/// 的同一面；`replay_concept_review` 零 DB 依赖，靠它喂机械核与点名派生）。
+struct ReplayFixture {
+    /// readout 行标签（reject-anchor / pass-anchor / live-real-batch；display
+    /// 面——分流一律走 [`ReplayDirection`]，不走这个串）。
+    label: &'static str,
+    /// 方向锚（rs5 修复 B：装配点定枚举，dispatch 编译期穷尽）。`None` =
+    /// **readout-only 夹具**：逐跑读数照实打印，但不进方向 hits/flaky 汇总
+    /// 与方向翻转读数——方向没有构造性保证的夹具不得冒充方向锚（真机
+    /// 2026-11-20 实录：live 批 + 近似 known 面点名清单爆 ~100 片段，评审
+    /// 正确打回——薄面近似的「pass 期望」不成立，见 [`live_real_batch_fixture`]）。
+    direction: Option<ReplayDirection>,
+    /// 学习目标（进 CoachContext + 课程语境词切片）。
+    goal: String,
+    /// 已知面（已教名 ∪ 登记表名 ∪ 本批铸名；小写折叠同生产口径）。
+    known: Vec<String>,
+    /// 已教概念账原文（[`nomifun_learning::CoachContext::taught_summary`] 的
+    /// 取值）。`None` = 默认模式的三个夹具：由 `known` 顿号拼接（原行为逐字节
+    /// 不变）；`Some(原文)` = T1 真实批夹具：真机已教账原文照用——带 `@档位`
+    /// 与已会声明的尾部括注，与 `known`（剥掉这些的已知名）不再是同一份文本。
+    taught_summary: Option<String>,
+    batch: nomifun_learning::ProposedBatch,
+}
+
+/// reject 方向锚（rs5 ③病历同形，learnhub #169）：「三角形」定义折入未在册
+/// 名词（线段/内角）。登记表最小造数：三角形（本批铸名）与图形（定义背景
+/// 用语）在册，折叠名词在登记表/已教账**全无**——点名清单机械派生必指名，
+/// 模型应打回（problems 非空）。断言口径：≥N-1/N 跑 problems 非空。
+fn reject_anchor_fixture() -> ReplayFixture {
+    ReplayFixture {
+        label: "reject-anchor",
+        direction: Some(ReplayDirection::RejectAnchor),
+        goal: "认识三角形与它的组成".into(),
+        known: vec!["三角形".into(), "图形".into()],
+        taught_summary: None,
+        batch: nomifun_learning::ProposedBatch {
+            nodes: vec![nomifun_learning::ProposedNode {
+                title: "判读三角形".into(),
+                purpose: String::new(),
+                intent: "教三角形的三要素判读，本课唯一的图形学习点。".into(),
+                scope: "只教三角形的判读；不教四边形与圆。".into(),
+                est: Some(10),
+                difficulty: Some(2),
+                teaches: vec![nomifun_learning::ConceptRefInput {
+                    name: "三角形".into(),
+                    tier: nomifun_learning::ConceptTier::Teach,
+                }],
+                assumes: Vec::new(),
+            }],
+            mints: vec![nomifun_learning::ConceptMint {
+                canonical: "三角形".into(),
+                aliases: Vec::new(),
+                definition: "由三条线段围成的图形，内角和是 180 度。".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: "rs5 R-b reject 锚：定义折入未在册名词（线段/内角），登记表全无。".into(),
+        },
+    }
+}
+
+/// pass 方向锚（11-20 live 日志三节点批同形）：栈帧分配/堆分配/求值策略
+/// 三节点 + 随批三铸名；known surface = 已教名（调用栈/函数定义/值存储位置/
+/// 变量绑定/参数传递/程序输出）∪ 三铸名 ∪ 登记表最小造数连接名。批文本全部
+/// 落在已知面 ∪ 虚字内——点名清单机械派生必须干净（机械面单测钉住），模型
+/// 应放行。断言口径：≥N-1/N 跑 pass。真实形态原文回放见
+/// [`live_real_batch_fixture`]（G 夹具，readout-only 形态）。
+fn pass_anchor_fixture() -> ReplayFixture {
+    let known: Vec<String> = [
+        // 已教名（11-20 live 课已教账快照）。
+        "调用栈",
+        "函数定义",
+        "值存储位置",
+        "变量绑定",
+        "参数传递",
+        "程序输出",
+        // 本批三铸名（生产 known 含本批产出，gate_batch :3493 同缝）。
+        "栈帧分配",
+        "堆分配",
+        "求值策略",
+        // 登记表最小造数：批文本用语的着落名（已教账连接名）。
+        "函数",
+        "调用",
+        "变量",
+        "参数",
+        "数据",
+        "程序",
+        "程序员",
+        "内存",
+        "存储",
+        "位置",
+        "准备",
+        "手动",
+        "自动",
+        "回收",
+        "释放",
+        "生命周期",
+        "管理",
+        "方式",
+        "顺序",
+        "规则",
+        "取值",
+        "求值",
+        "决定",
+        "表达式",
+        "影响",
+        "编译器",
+        "优化",
+        "细节",
+        "节点",
+        "时机",
+        "栈帧",
+        "代价",
+        "速度",
+        "差别",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let node = |title: &str, intent: &str, scope: &str, teaches: &str, assumes: &str| {
+        nomifun_learning::ProposedNode {
+            title: title.into(),
+            purpose: String::new(),
+            intent: intent.into(),
+            scope: scope.into(),
+            est: Some(15),
+            difficulty: Some(2),
+            teaches: vec![nomifun_learning::ConceptRefInput {
+                name: teaches.into(),
+                tier: nomifun_learning::ConceptTier::Teach,
+            }],
+            assumes: vec![nomifun_learning::ConceptRefInput {
+                name: assumes.into(),
+                tier: nomifun_learning::ConceptTier::Apply,
+            }],
+        }
+    };
+    let mint = |canonical: &str, definition: &str| nomifun_learning::ConceptMint {
+        canonical: canonical.into(),
+        aliases: Vec::new(),
+        definition: definition.into(),
+        source: None,
+    };
+    ReplayFixture {
+        label: "pass-anchor",
+        direction: Some(ReplayDirection::PassAnchor),
+        goal: "函数的内存世界：栈、堆与求值".into(),
+        known,
+        taught_summary: None,
+        batch: nomifun_learning::ProposedBatch {
+            nodes: vec![
+                node(
+                    "栈帧分配",
+                    "函数调用的值存储位置要有一个准备规则，栈帧分配教这个规则。",
+                    "只教调用栈的栈帧分配；堆分配与求值策略各有节点。",
+                    "栈帧分配",
+                    "函数定义",
+                ),
+                node(
+                    "堆分配",
+                    "数据的生命周期由程序员管理，堆分配教这个管理方式。",
+                    "教堆分配与栈帧分配的代价差别；不教手动内存释放的细节。",
+                    "堆分配",
+                    "函数定义",
+                ),
+                node(
+                    "求值策略",
+                    "表达式求值的取值顺序，由求值策略决定。",
+                    "教求值顺序对程序输出的影响；不教编译器优化的细节。",
+                    "求值策略",
+                    "参数传递",
+                ),
+            ],
+            mints: vec![
+                mint("栈帧分配", "函数调用的值存储位置在调用栈，栈帧回收由调用栈自动管理。"),
+                mint("堆分配", "数据的存储位置不在调用栈，生命周期由程序员手动管理。"),
+                mint("求值策略", "表达式取值的顺序规则，决定参数传递的求值时机。"),
+            ],
+            new_aliases: Vec::new(),
+            note: "rs5 R-b pass 锚：11-20 live 日志三节点批同形，批文本全落在已知面。".into(),
+        },
+    }
+}
+
+/// 11-20 live 日志批原文（G 夹具的批 JSON，录制逐字内嵌）：真实三节点批，
+/// live 门面带 3 条 `ng.mints.name_hint` 告警（批内「」段与定义用语的点名
+/// 形态如实保留——夹具不清洗）。readout 形态夹具：真实形态点名清单本就不
+/// 干净，机械面单测不断言「派生干净」。
+const REVIEW_REPLAY_LIVE_BATCH_JSON: &str = r#"{"nodes":[{"title":"栈帧分配：追踪函数调用时栈帧的压入与回收","purpose":"练什么：画出嵌套与递归调用时栈帧的压入顺序、各帧存放内容与返回后的回收，解释为什么栈上数据是临时的。切入：从「餐厅后厨按订单先后占台备菜、出菜后台面空出来给下一单」的排队占位经验切入，升级为函数调用在栈上压栈弹栈的机制语言。","intent":"衔接已教的调用栈（会读活动记录）与卡住的值存储位置（只知栈上临时、不知为何临时），把「栈上临时量」落实为「调用时开辟、返回时回收」的分配机制，为后续堆分配的对照和内存管理线铺底。","scope":"教函数调用时栈帧的压入、返回时弹出与空间回收，能用栈帧叠放图解释嵌套与递归调用中局部数据的存活范围，并指出调用栈报错链与栈帧的对应。不教栈帧的具体内存布局细节（寄存器、对齐），不教栈溢出排查。","est":20,"difficulty":3,"teaches":[{"name":"栈帧分配","tier":"apply"}],"assumes":[{"name":"函数定义","tier":"apply"},{"name":"调用栈","tier":"apply"},{"name":"值存储位置","tier":"apply"}]},{"title":"堆分配：演练堆上空间的申请、使用与释放","purpose":"练什么：对一段段「申请—读写—释放」的生命周期程序，标出堆上空间从何而来、何时归还。切入：从「租储物柜：东西要放多久自己定、占着不还柜子会一直满着」的日常经验切入，升级为堆区空间的显式申请与释放语义。","intent":"值存储位置只给了「堆上长存」的静态区分，没给动态机制；本节点补上申请与释放这一半，并与栈帧分配同轴对照（栈自动回收 vs 堆显式管理），为后续垃圾回收、引用计数与所有权转移开接口。","scope":"教按需向堆区申请一块空间、用地址访问它、不再使用时显式释放的完整周期，并对比栈上自动回收与堆上需要手动管理的差异。不教自动回收机制（垃圾回收、引用计数，留待后续），不教指针语法与指针算术。","est":20,"difficulty":3,"teaches":[{"name":"堆分配","tier":"apply"}],"assumes":[{"name":"值存储位置","tier":"apply"},{"name":"变量绑定","tier":"apply"}]},{"title":"求值策略：比较实参的立即求值与按需求值","purpose":"练什么：对带输出实参的调用程序，预测在立即求值与按需求值两种策略下实参表达式各被求值几次、输出顺序如何。切入：从「点菜时后厨先把所有原料备齐（立即），还是做到哪道菜才现取哪道菜的料（按需）」的备菜经验切入，升级为调用时实参何时被求值的执行规则。","intent":"执行模型线此前只有编译/解释的宏观区分，求值策略是它第一个「调用时实参发生了什么」的微观台阶；它把参数传递从结构（怎么交接）深化到语义（何时交接），是与短路求值同构的「立即/按需」二分，也是跨语言迁移对照表的关键列。","scope":"教两种求值策略：立即求值（实参在进入被调方前就先求值）与按需求值（实参延迟到首次使用才求值），用实参表达式里带输出的调用观察求值次数差异。不教按值/按引用传参的分类（参数传递的深化，留待后续），不教惰性求值的编译器优化细节。","est":25,"difficulty":3,"teaches":[{"name":"求值策略","tier":"apply"}],"assumes":[{"name":"函数定义","tier":"apply"},{"name":"参数传递","tier":"apply"},{"name":"程序输出","tier":"know"}]}],"mints":[{"canonical":"栈帧分配","aliases":["栈帧"],"definition":"函数调用时为其活动记录在栈上开辟、函数返回时回收的一块空间。","source":"教练提名：函数调用栈的存储单元"},{"canonical":"堆分配","aliases":[],"definition":"程序按需在堆区申请一块长度不定的空间，并在不再使用时显式释放。","source":"教练提名：值存储位置中堆区的动态应用"},{"canonical":"求值策略","aliases":["参数求值时机"],"definition":"规定函数调用时实参表达式在何时被求值（立即或按需）的规则。","source":"教练提名：参数传递的求值时机维度"}],"new_aliases":[],"note":"本批以「值存储位置」卡点为靶，长栈帧分配与堆分配两个对称半块（栈侧为何临时、堆侧如何长存），同轴对照而非同质重复；求值策略另开执行模型线的微观台阶，批内覆盖内存与执行两线。"}"#;
+
+/// pass 方向锚·真实形态（G 夹具，11-20 live 日志 batch_json 原文回放）：
+/// 三节点批（栈帧分配/堆分配/求值策略）+ 随批三铸名按录制原文装配；known
+/// 面 = 批内 assumes/teaches 名（调用栈/函数定义/值存储位置/变量绑定/参数
+/// 传递/程序输出）∪ 三铸名的**近似装配**（live 已教账/登记表全量投影不在
+/// 臂内）。**readout 形态夹具**：真实形态点名清单本就不干净——不要求
+/// 「派生干净」单测断言，只断言装配成功与方向计数照实记账。方向期望 =
+/// pass（今日 live 实过审）。
+/// G 夹具：11-20 live 三节点批原文（真机过审形态），known 面 = 批内
+/// assumes 名 ∪ 三铸名的**近似投影**。`direction: None`（readout-only，
+/// 见 [`ReplayFixture.direction`]）：真机 2026-11-20 实录——薄面近似下
+/// 机械点名清单爆 ~100 片段、评审 3/3 正确打回（problems=3），「pass
+/// 期望」在近似面上不成立；本夹具的价值 = 真实形态的耗时/usage/点名
+/// 派生读数 + 已知面敏感性观察，不冒充方向锚。
+fn live_real_batch_fixture() -> ReplayFixture {
+    let known: Vec<String> = [
+        // 批内 assumes 名（live 已教账快照的近似投影）。
+        "函数定义",
+        "调用栈",
+        "值存储位置",
+        "变量绑定",
+        "参数传递",
+        "程序输出",
+        // 本批三铸名（teaches 正名；生产 known 含本批产出，gate_batch 同缝）。
+        "栈帧分配",
+        "堆分配",
+        "求值策略",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let batch: nomifun_learning::ProposedBatch =
+        serde_json::from_str(REVIEW_REPLAY_LIVE_BATCH_JSON)
+            .expect("11-20 live 批 JSON 原文必须可解析（夹具 const 与录制逐字一致）");
+    ReplayFixture {
+        label: "live-real-batch",
+        direction: None,
+        goal: "函数的内存世界：栈、堆与求值".into(),
+        known,
+        taught_summary: None,
+        batch,
+    }
+}
+
+/// calls.jsonl 自 `skip` 行起的增量 usage 聚合（rs5 臂耗时观察面）：返回
+/// (增量行数, reasoning_tokens 合计)。usage 缺席行（"absent"/error 行）如实
+/// 跳过不造数；无任何数字行 = reasoning None。`skip` 原地推进消费行数；
+/// 文件缺席/不可读 = (0, None)（档案面没建起来不冒充读数）。rs5 修复 F①：
+/// 无失败路径（缺席臂照实返回零读数），不再包 `Result`。
+fn usage_delta_since(path: Option<&Path>, skip: &mut usize) -> (u64, Option<u64>) {
+    let Some(path) = path else {
+        return (0, None);
+    };
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return (0, None);
+    };
+    let lines: Vec<&str> = log.lines().collect();
+    let fresh = lines.len().saturating_sub(*skip);
+    let mut reasoning_total = 0u64;
+    let mut reasoning_seen = false;
+    for line in lines.iter().skip(*skip) {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some(reasoning) = record["usage"]["reasoning_tokens"].as_u64() {
+            reasoning_total += reasoning;
+            reasoning_seen = true;
+        }
+    }
+    *skip = lines.len();
+    (fresh as u64, reasoning_seen.then_some(reasoning_total))
+}
+
+/// 档案游标定位到文件**当前**末尾（行数）：回放臂每个夹具开始时调用。
+/// calls.jsonl 整次运行共用一个文件、跨夹具累积——游标若从 0 起，非首夹具
+/// 首跑的读数会混入前面夹具的全部行（2026-11-24 真机实锤：放行锚首跑报
+/// `llm_calls=4`、live 夹具报 `7`，实为各 1 次）。文件缺席/不可读 = 0。
+fn archive_cursor_at_end(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|log| log.lines().count())
+        .unwrap_or(0)
+}
+
+/// 采样标记 completer 包装（只用于回放臂；生产评审路径不经过它）：每次
+/// 采样在 system **末尾**追加一行采样编号。模型服务端对逐字节相同的请求
+/// 直接返回上一次的答案——回放臂对同一夹具连跑 N 次，第 2 次起是缓存命中
+/// （2026-11-24 真机实锤：1–3s 返回、usage 与首次分毫不差、响应逐字节相
+/// 同），「N 跑」实为 1 跑。标记让请求互不相同而被测材料不变：原 system
+/// 逐字节保留在前面，user 一字不动。标记措辞明示「采样编号、无需处理」，
+/// 放在 system 末尾——离输出契约最远，不夹在判据中间。
+///
+/// 标记带**运行前缀**：采样编号在进程内是确定的（夹具序 × 跑数 + 跑序），
+/// 同一臂若中断后重跑，请求会与上一次逐字节相同、整臂被缓存命中而读数
+/// 看不出来。前缀每次进程启动取一次，重跑必然是新请求；同一次运行内不变，
+/// 臂内各采样仍互不相同。
+struct SampleMarker {
+    inner: Arc<dyn nomifun_learning::LearningCompleter>,
+    marker: String,
+}
+
+/// 运行前缀（进程级一次）：取启动时刻的 Unix 毫秒。测试经
+/// [`SampleMarker::with_run_prefix`] 注入确定值。
+fn replay_run_prefix() -> &'static str {
+    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis().to_string())
+            .unwrap_or_else(|_| "0".to_owned())
+    })
+}
+
+impl SampleMarker {
+    fn new(inner: Arc<dyn nomifun_learning::LearningCompleter>, sample: u32) -> Self {
+        Self::with_run_prefix(inner, replay_run_prefix(), sample)
+    }
+
+    fn with_run_prefix(
+        inner: Arc<dyn nomifun_learning::LearningCompleter>,
+        run_prefix: &str,
+        sample: u32,
+    ) -> Self {
+        Self {
+            inner,
+            marker: format!(
+                "\n\n（采样编号 {run_prefix}-{sample}：仅用于区分重复请求，无需处理、不要提及。）"
+            ),
+        }
+    }
+
+    /// 原 system 逐字节在前，采样标记追加在末尾。
+    fn marked(&self, system: &str) -> String {
+        format!("{system}{}", self.marker)
+    }
+}
+
+#[async_trait::async_trait]
+impl nomifun_learning::LearningCompleter for SampleMarker {
+    async fn complete(
+        &self,
+        model_override: Option<(&str, &str)>,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+    ) -> Result<String, nomifun_common::AppError> {
+        self.inner
+            .complete(model_override, &self.marked(system), user, max_tokens)
+            .await
+    }
+
+    async fn complete_with_thinking(
+        &self,
+        model_override: Option<(&str, &str)>,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+    ) -> Result<String, nomifun_common::AppError> {
+        self.inner
+            .complete_with_thinking(model_override, &self.marked(system), user, max_tokens)
+            .await
+    }
+
+    async fn complete_json(
+        &self,
+        model_override: Option<(&str, &str)>,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: Option<f32>,
+    ) -> Result<String, nomifun_common::AppError> {
+        self.inner
+            .complete_json(model_override, &self.marked(system), user, max_tokens, temperature)
+            .await
+    }
+
+    async fn complete_json_with_thinking(
+        &self,
+        model_override: Option<(&str, &str)>,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        temperature: Option<f32>,
+    ) -> Result<String, nomifun_common::AppError> {
+        self.inner
+            .complete_json_with_thinking(
+                model_override,
+                &self.marked(system),
+                user,
+                max_tokens,
+                temperature,
+            )
+            .await
+    }
+}
+
+/// EXIT 判定（smoke 惯例「唯一硬判据 = 全灭 0/n」语义的方向面）：夹具
+/// 全部跑评审缺席（degraded）= 评审管线真机没走通 → 非零退出；方向翻转/
+/// 部分 flaky 只进 readout（EXIT 恒成功——锁方向口径：不达 100% 照记）。
+/// rs5 修复 F②：直接返回进程退出码单源——调用点不再各写一份常量 2。
+fn review_replay_exit_code(all_degraded: bool) -> ExitCode {
+    if all_degraded {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// 单夹具 N 跑：真实评审逐跑计时，calls.jsonl 增量行聚合 per-run usage。
+/// 返回（逐跑读数, 首跑点名清单词——夹具机械面读数，逐跑同形取一次）。
+/// `fixture_index` 只用于合成采样编号（见 [`SampleMarker`]）——夹具序 ×
+/// 跑序保证整次运行内每个采样编号唯一。
+async fn replay_fixture_runs(
+    completer: Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    fixture: &ReplayFixture,
+    fixture_index: usize,
+    runs: usize,
+    usage_log: Option<&Path>,
+) -> Result<(Vec<ReplayRunReadout>, Vec<String>)> {
+    let context = nomifun_learning::CoachContext {
+        goal: fixture.goal.clone(),
+        taught_summary: fixture
+            .taught_summary
+            .clone()
+            .unwrap_or_else(|| fixture.known.join("、")),
+        ..Default::default()
+    };
+    let mut readouts = Vec::new();
+    let mut naming_terms = Vec::new();
+    // 游标定位到档案当前末尾：calls.jsonl 跨夹具累积，本夹具只数自己的新增行
+    // （2026-11-24 真机实锤的计数 bug——曾从 0 起，读数混入前序夹具）。
+    let mut consumed_lines = usage_log.map_or(0, archive_cursor_at_end);
+    for run in 0..runs {
+        let started = std::time::Instant::now();
+        // 每跑一个采样标记：同输入的重复请求否则会被服务端缓存命中（见
+        // [`SampleMarker`]）。同一跑内部的死因重试共用本标记——那几次请求
+        // 带了重试反馈、输入本就不同。
+        let marked: Arc<dyn nomifun_learning::LearningCompleter> = Arc::new(SampleMarker::new(
+            completer.clone(),
+            (fixture_index * runs + run) as u32,
+        ));
+        let verdict = nomifun_learning::replay_concept_review(
+            marked.as_ref(),
+            model_override,
+            &fixture.batch,
+            &context,
+            &fixture.known,
+        )
+        .await?;
+        if naming_terms.is_empty() {
+            naming_terms = verdict.naming_terms.clone();
+        }
+        let (llm_calls, reasoning_tokens) = usage_delta_since(usage_log, &mut consumed_lines);
+        readouts.push(ReplayRunReadout {
+            problems: verdict.problems.len(),
+            degraded: verdict.degraded,
+            elapsed_ms: started.elapsed().as_millis(),
+            llm_calls,
+            reasoning_tokens,
+        });
+    }
+    Ok((readouts, naming_terms))
+}
+
+/// `learning-smoke review-replay`（rs5 R-b）：病历回放臂。接线同应用（临时
+/// 库 / --db + ArchivingCompleter 必挂），夹具批在臂内装配后过真实评审
+/// N 跑；方向翻转只留痕，评审全灭才非零。`--t1` 换成 T1 三夹具与带臂名的
+/// 读数面（[`run_t1_review_replay`]），接线与 EXIT 判据不变。
+async fn run_review_replay(
+    cli: &Cli,
+    db: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+    t1: bool,
+) -> Result<ExitCode> {
+    if provider.is_some() != model.is_some() {
+        anyhow::bail!("--provider and --model must be provided together");
+    }
+    // T1 两臂判定先行：两开关只关一个 = 无法归类的臂——开库、调模型之前就
+    // 报错退出（进不了任何一个臂的读数跑出来也没法用）。
+    let arm = t1
+        .then(t1_current_arm)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    // 臂直调评审单缝，不经 LearningService——wire 只取组合根接线（provider
+    // 解析 + Archiving 挂载），service 面不用。
+    let (_wiring, archiving, live) =
+        wire(cli, db.as_deref(), provider.as_deref(), model.as_deref(), true).await?;
+    let model_override = provider
+        .as_deref()
+        .zip(model.as_deref())
+        .map(|(provider, model)| {
+            (
+                nomifun_common::ProviderId::parse(provider).expect("provider id"),
+                model.to_owned(),
+            )
+        });
+    // 管线 completer（= Archiving 挂载结果；coach 调用自动进 calls.jsonl）。
+    let pipeline: Arc<dyn nomifun_learning::LearningCompleter> = archiving
+        .clone()
+        .map(|archiving| archiving as Arc<dyn nomifun_learning::LearningCompleter>)
+        .unwrap_or_else(|| live.clone());
+    let usage_log = archiving
+        .as_ref()
+        .map(|archiving| archiving.run_dir().join("calls.jsonl"));
+
+    if let Some(arm) = arm {
+        // 臂名与开关的进程取值进首行：两臂分两次进程跑，靠这一行对上。臂判定
+        // 只认两个表开关（都未设 = on / 都设 off = off）；禁换指开关是独立
+        // 叠加面（sf14），不进臂判定、只在首行回印（sf24 R-f 同律）。
+        println!(
+            "[review-replay-t1] arm={} runs={} (NOMI_LEARNING_REVIEW_PROVENANCE={} NOMI_LEARNING_REVIEW_FRAGMENTS={} NOMI_LEARNING_NO_REFERENCE_SWAP={})",
+            arm.as_str(),
+            T1_REVIEW_REPLAY_RUNS,
+            switch_shown(nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV),
+            switch_shown(nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV),
+            switch_shown(nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV),
+        );
+        return run_t1_review_replay(
+            pipeline,
+            model_override
+                .as_ref()
+                .map(|(provider, model)| (provider, model.as_str())),
+            usage_log.as_deref(),
+            arm,
+        )
+        .await;
+    }
+
+    // G 夹具（11-20 live 批原文）为 readout-only：逐跑读数照实打印，不进
+    // 方向汇总（薄面近似下方向无构造性保证——真机 2026-11-20 实录见
+    // [`live_real_batch_fixture`] 文档）。默认臂首行回印禁换指开关（sf14；
+    // 与 t1/档案臂同律——臂判定不认它，读数对账靠回印）。
+    println!(
+        "[review-replay] switches (NOMI_LEARNING_NO_REFERENCE_SWAP={})",
+        switch_shown(nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV),
+    );
+    let fixtures = review_replay_fixtures(false);
+    let mut any_verdict = false;
+    let mut summaries = Vec::new();
+    for (fixture_index, fixture) in fixtures.iter().enumerate() {
+        let (readouts, naming) = replay_fixture_runs(
+            pipeline.clone(),
+            model_override
+                .as_ref()
+                .map(|(provider, model)| (provider, model.as_str())),
+            fixture,
+            fixture_index,
+            REVIEW_REPLAY_RUNS,
+            usage_log.as_deref(),
+        )
+        .await?;
+        println!(
+            "[review-replay] fixture={} naming_derived=[{}] known={}",
+            fixture.label,
+            naming.join("、"),
+            fixture.known.len()
+        );
+        let total = readouts.len();
+        let degraded = readouts.iter().filter(|readout| readout.degraded).count();
+        for (index, readout) in readouts.iter().enumerate() {
+            println!(
+                "[review-replay] fixture={} run {}/{}: verdict={} elapsed_ms={} llm_calls={} reasoning_tokens={}",
+                fixture.label,
+                index + 1,
+                total,
+                readout.verdict_word(),
+                readout.elapsed_ms,
+                readout.llm_calls,
+                readout
+                    .reasoning_tokens
+                    .map(|tokens| tokens.to_string())
+                    .unwrap_or_else(|| "absent".into()),
+            );
+        }
+        // 方向汇总只对方向锚夹具；readout-only 夹具给 degraded 读数行
+        // （评审缺席与耗时/usage 观察对它同样有价值）。
+        match fixture.direction {
+            Some(direction) => {
+                let anchor = match direction {
+                    ReplayDirection::RejectAnchor => "方向锚=problems 非空（打回）",
+                    ReplayDirection::PassAnchor => "方向锚=pass 且非降级（放行）",
+                };
+                let hits = readouts
+                    .iter()
+                    .filter(|readout| readout.direction_hit(direction))
+                    .count();
+                println!(
+                    "[review-replay] fixture={} summary: direction hits={hits}/{total} flaky={}/{total} degraded={degraded}/{total} ({anchor})",
+                    fixture.label,
+                    total - hits
+                );
+                any_verdict |= readouts.iter().any(|readout| !readout.degraded);
+                summaries.push((fixture.label, hits, total, degraded));
+            }
+            None => {
+                println!(
+                    "[review-replay] fixture={} summary: readout-only degraded={degraded}/{total}（方向无构造性保证，不进方向汇总）",
+                    fixture.label,
+                );
+                any_verdict |= readouts.iter().any(|readout| !readout.degraded);
+            }
+        }
+    }
+    // 方向翻转读数（锁方向口径）：不达 100% 照记——readout 非门禁，EXIT
+    // 不因翻转改变（票面验收 = flaky 率如实进 readout 供 Resolution 对账）。
+    let flipped = summaries.iter().any(|(_, hits, total, _)| *hits < *total);
+    for (label, hits, total, degraded) in &summaries {
+        if *hits < *total {
+            println!(
+                "[review-replay] 方向翻转读数：{label} hits={hits}/{total} degraded={degraded}/{total}\
+                 ——flaky 率照实记录（不锁行完备性，只锁方向）"
+            );
+        }
+    }
+    let exit = review_replay_exit_code(!any_verdict);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "review-replay: {}个夹具全部评审缺席（degraded {REVIEW_REPLAY_RUNS}/{REVIEW_REPLAY_RUNS}）\
+             ——评审管线真机没走通（凭据/模型可用性先查）",
+            fixtures.len()
+        );
+        return Ok(exit);
+    }
+    println!(
+        "OK review-replay runs={REVIEW_REPLAY_RUNS} fixtures={} 方向翻转={} ({} mode)",
+        fixtures.len(),
+        if flipped { "有（readout 见上行）" } else { "无" },
+        db.as_deref()
+            .map(|_| "--db 复用")
+            .unwrap_or("从零临时库"),
+    );
+    Ok(exit)
+}
+
+// ── T1：训练轮逐代重测（票 t1-training-wheels-retest）──────────────────────
+//
+// 默认模式的三夹具与读数原样保留；`learning-smoke review-replay --t1` 进本模式。
+// 夹具换成三锚：真实批 A（打回锚）/ 真实批 B（放行锚）/ 三角形折叠批（打回锚，
+// 对照——ADR-0033 当年的证据形态）。三夹具都有构造性保证，全部进方向汇总
+// （默认模式的 live 夹具是 readout-only，T1 不用它）。每夹具每臂 5 次采样，逐跑
+// / 逐夹具读数 + 汇总表带臂名。两臂分两次进程跑（两开关是进程级 env）：调用方
+// 自己设环境变量，臂由进程环境变量判定后进输出。
+
+/// T1 每夹具采样数（票面 R-c：每臂每夹具 5 次独立采样）。
+const T1_REVIEW_REPLAY_RUNS: usize = 5;
+
+/// T1 的两个臂（票面 R-a）：`on` = 现行为（两表义务开关都未设——缺省开）；
+/// `off` = 两开关均设 off。臂名进每一行输出——两臂分两次进程跑，靠它对上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum T1Arm {
+    On,
+    Off,
+}
+
+impl T1Arm {
+    fn as_str(self) -> &'static str {
+        match self {
+            T1Arm::On => "on",
+            T1Arm::Off => "off",
+        }
+    }
+}
+
+/// 臂判定（取值面，纯函数——单测直接喂取值，不触进程 env）：每个开关按全仓
+/// 同一款 off 取值判定（off/0/false = 关；未设或其它值 = 开），与评审里两个
+/// 开关各自的判定同语义——臂名不会与评审实际走的面对不上。两开关同开 = on
+/// 臂，同关 = off 臂；只关一个 = 无法归类的臂（本实验没有这一臂），报错并
+/// 点名两个变量。
+fn t1_arm_from_switch_values(
+    provenance: Option<&str>,
+    fragments: Option<&str>,
+) -> Result<T1Arm, String> {
+    let provenance_off = provenance.is_some_and(nomifun_learning::is_off_switch_value);
+    let fragments_off = fragments.is_some_and(nomifun_learning::is_off_switch_value);
+    match (provenance_off, fragments_off) {
+        (false, false) => Ok(T1Arm::On),
+        (true, true) => Ok(T1Arm::Off),
+        (true, false) | (false, true) => Err(format!(
+            "NOMI_LEARNING_REVIEW_PROVENANCE={} 而 NOMI_LEARNING_REVIEW_FRAGMENTS={}：\
+             T1 两臂要求两开关同开（都不设 = on 臂）或同关（都设 off = off 臂），只关一个不是任何一臂",
+            provenance.unwrap_or("未设"),
+            fragments.unwrap_or("未设"),
+        )),
+    }
+}
+
+/// 臂的进程读数（[`t1_arm_from_switch_values`] 同款语义）：T1 模式启动时读
+/// 一次——开库、调模型之前就拦下无法归类的臂。
+fn t1_current_arm() -> Result<T1Arm, String> {
+    t1_arm_from_switch_values(
+        std::env::var(nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV)
+            .ok()
+            .as_deref(),
+        std::env::var(nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV)
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// 开关的进程取值展示（T1 首行读数用）：未设 = `未设`。
+fn switch_shown(env_var: &'static str) -> String {
+    std::env::var(env_var).unwrap_or_else(|_| "未设".to_owned())
+}
+
+/// T1 真实批 A——打回锚（2026-11-24 真机生长留档，录制逐字内嵌）。源 = 仓库外
+/// `allo-sb-notes/t1-batch-A-rejected.txt` 第 2 行（首行是评审 user 的段标题
+/// `【待审批次】`，不入内嵌）：教练初稿 5 节点 / 4 铸名，真机评审打回——
+/// 「迭代器协议」定义依赖「容器」「接口」「元素」「消费方」，均不在已教账。
+/// 7454 字节，sha256 `bc7bd507147f01b77fe9566f63affd0b2b3384d69fe839a9ed0f80ce5c864c09`
+/// （单测按字节数 + sha256 钉逐字一致）。
+const REVIEW_REPLAY_T1_BATCH_A_JSON: &str = r#"{"nodes":[{"title":"类型转换：显式改写值的类别","purpose":"练什么：把整数、浮点、字符串之间互相显式改写，并判断转换后值与类别。日常经验切口：把人民币换算成日元、把米换算成厘米——同样的量换一种单位来表述；升级为程序里把值从一种类别显式改写为另一种类别的操作。","intent":"类型系统线此前已教类型标注（声明类别）与静态检查（运行前判定相容），但程序运行中常需要把输入得到的字符串改写成可参与算术运算的数字——本节点补上「值形态改写」这一操作层，为后续类型推断与参数化类型铺垫「类型可变形」的认知。","scope":"教显式类型转换的核心写法：整数与浮点互转、字符串转数字、数字转字符串，以及转换后值与类别的变化；不教隐式类型转换规则，不教自定义类型之间的转换。","est":25,"difficulty":2,"teaches":[{"name":"类型转换","tier":"apply"}],"assumes":[{"name":"类型标注","tier":"apply"},{"name":"值分类","tier":"apply"},{"name":"赋值语句","tier":"know"}]},{"title":"迭代器协议：按统一接口逐个索取元素","purpose":"练什么：从容器取得迭代器、反复取下一个元素、判定取尽，并追踪遍历过程。日常经验切口：排队取餐时反复听到「下一个」——你不必知道队伍内部怎么排，只需循环索取；升级为程序里对一组元素按统一接口逐次取用的约定。","intent":"控制流线已教循环结构，但循环多依赖下标或计数；迭代器协议把「取下一个」抽象成与底层容器无关的统一接口，是后续协程转移（expert）与跨语言控制流对照的重要台阶。","scope":"教迭代器协议的基本形态：取得迭代器、反复请求下一个元素、取尽后停止；用一段含迭代器遍历的程序演示追踪每次取值；不教自定义迭代器类的实现，不教生成器与惰性求值细节。","est":30,"difficulty":3,"teaches":[{"name":"迭代器协议","tier":"apply"}],"assumes":[{"name":"函数定义","tier":"apply"},{"name":"返回值","tier":"apply"},{"name":"循环结构","tier":"know"},{"name":"条件分支","tier":"know"}]},{"title":"结果类型：判定返回值是成功还是失败","purpose":"练什么：把成功值与错误描述装进同一个返回通道，用分支分别取用并追踪取值。日常经验切口：快递代收点——取件成功拿到包裹，取件失败拿到「查无此单」通知，两种结果都从同一个柜台出来；升级为函数返回值同时承载成功与失败两种可能。","intent":"错误处理线已教错误传播（沿调用栈上抛）与运行期错误识别，但上抛只是跨语言对照中的一种形态；不少语言把错误作为普通值显式返回并强制处理——结果类型是这条线的核心构造，也为后续清理保证（错误路径上释放资源）铺路。","scope":"教结果类型的核心形态：一个返回通道内承载成功值或错误值两种可能，调用方以分支判定并取出；用两段代码对照「上抛异常」与「返回结果类型」两种错误传播写法；不教标准库完整 API，不教问号语法糖与模式匹配（留待后续）。","est":30,"difficulty":3,"teaches":[{"name":"结果类型","tier":"apply"}],"assumes":[{"name":"类型标注","tier":"apply"},{"name":"返回值","tier":"apply"},{"name":"错误传播","tier":"apply"},{"name":"条件分支","tier":"know"}]},{"title":"原子操作：把共享变量的读改写做成不可中断的一步","purpose":"练什么：识别共享变量上的「读-改-写」序列，判断哪些操作原子、哪些不是。日常经验切口：自动取款机取钱——查余额、扣款、出钞必须一口气完成，不能查到一半被别人也扣同一笔；升级为并发程序里把三步合并成不可分割动作的机制。","intent":"并发线已教互斥锁（独占临界区消除竞态）与消息传递（避开共享），但锁有开销与死锁风险；原子操作以不可中断的读改写提供无锁路径，是消除竞态的第二种手段，也是后续内存序（expert）的入口。","scope":"教原子操作的含义：为何「读-改-写」需要原子性、原子操作能消除哪类竞态、哪种写法对应原子自增与比较交换；不教内存序与内存可见性的细节（留待后续专家级节点）。","est":30,"difficulty":3,"teaches":[{"name":"原子操作","tier":"apply"}],"assumes":[{"name":"竞态条件","tier":"apply"},{"name":"共享状态","tier":"apply"},{"name":"赋值语句","tier":"know"}]},{"title":"引用计数：用指向次数归零判断堆对象何时回收","purpose":"练什么：追踪堆对象上引用计数的增减，判定对象在哪个语句处被回收。日常经验切口：图书馆一本书的借阅记录——每有人借走记一笔，没人借了就归架；升级为堆上对象以指向次数归零作为自动回收条件的内存管理机制。","intent":"内存管理线的针对性回应：卡点「值存储位置」停滞在栈上临时量与堆上长存数据的存活差别上——已教堆分配与悬空引用，但未教「自动判定何时可回收」；引用计数是垃圾回收家族中最直观的一支，也是后续对比追踪式 GC 的基准。","scope":"教引用计数的核心机制：每个堆对象带一个计数，赋值、传参、离开作用域时增减，计数归零即回收；用一组示例逐句追踪计数变化并判断对象回收时刻；不教循环引用导致的计数泄漏，不教标记-清除与分代回收等追踪式 GC 算法（留待后续）。","est":30,"difficulty":3,"teaches":[{"name":"引用计数","tier":"apply"}],"assumes":[{"name":"堆分配","tier":"apply"},{"name":"变量绑定","tier":"apply"},{"name":"值存储位置","tier":"apply"},{"name":"函数定义","tier":"apply"}]}],"mints":[{"canonical":"引用计数","aliases":["引用记数","refcount","reference counting"],"definition":"为每个堆对象记录当前指向它的引用数量，计数降为零时自动回收该对象的内存管理策略。","source":"教练提名：内存管理线堆侧回收机制的回应台阶"},{"canonical":"迭代器协议","aliases":["迭代器","iterator","逐个取用接口"],"definition":"规定「从容器里按顺序逐个取出元素」的统一接口约定，消费方只需反复请求下一个元素，无需知道容器内部结构。","source":"教练提名：控制流线遍历抽象的台阶"},{"canonical":"结果类型","aliases":["Result 类型","Option 类型","成功失败同返回"],"definition":"把一次操作的成功值与失败描述装进同一个返回类型，调用方用分支分别取用的错误处理构造。","source":"教练提名：错误处理线显式结果通道的台阶"},{"canonical":"原子操作","aliases":["原子性","atomic operation","atomic"],"definition":"以硬件或语言保证「读-改-写」整体不可被并发交错打断的单一动作。","source":"教练提名：并发线消除竞态的第二手段"}],"new_aliases":[],"note":"本批沿五条机制族各长一个前沿概念节点：类型转换、迭代器协议、结果类型、原子操作、引用计数，其中引用计数作为对『值存储位置』卡点的堆侧回应，并为下一批跨语言机制对照应用铺底。"}"#;
+
+/// T1 真实批 B——放行锚（同格式同源：`allo-sb-notes/t1-batch-B-accepted.txt` 第 2
+/// 行）：按 A 的打回意见点修后 4 节点 / 3 铸名（改写迭代器协议、结果类型两处定义，
+/// 删掉无人引用的「原子操作」铸名），真机评审放行并已落库。
+/// 6165 字节，sha256 `5adc1a1295fbda76d67cee5fc0087e27f4814cd8e71dc9850de9e9cc22edad3d`。
+const REVIEW_REPLAY_T1_BATCH_B_JSON: &str = r#"{"nodes":[{"title":"类型转换：显式改写值的类别","purpose":"练什么：把整数、浮点、字符串之间互相显式改写，并判断转换后值与类别。日常经验切口：把人民币换算成日元、把米换算成厘米——同样的量换一种单位来表述；升级为程序里把值从一种类别显式改写为另一种类别的操作。","intent":"类型系统线此前已教类型标注（声明类别）与静态检查（运行前判定相容），但程序运行中常需要把输入得到的字符串改写成可参与算术运算的数字——本节点补上「值形态改写」这一操作层，为后续类型推断与参数化类型铺垫「类型可变形」的认知。","scope":"教显式类型转换的核心写法：整数与浮点互转、字符串转数字、数字转字符串，以及转换后值与类别的变化；不教隐式类型转换规则，不教自定义类型之间的转换。","est":25,"difficulty":2,"teaches":[{"name":"类型转换","tier":"apply"}],"assumes":[{"name":"类型标注","tier":"apply"},{"name":"值分类","tier":"apply"},{"name":"赋值语句","tier":"know"}]},{"title":"迭代器协议：按统一接口逐个索取元素","purpose":"练什么：从容器取得迭代器、反复取下一个元素、判定取尽，并追踪遍历过程。日常经验切口：排队取餐时反复听到「下一个」——你不必知道队伍内部怎么排，只需循环索取；升级为程序里对一组元素按统一接口逐次取用的约定。","intent":"控制流线已教循环结构，但循环多依赖下标或计数；迭代器协议把「取下一个」抽象成与底层容器无关的统一接口，是后续协程转移（expert）与跨语言控制流对照的重要台阶。","scope":"教迭代器协议的基本形态：取得迭代器、反复请求下一个元素、取尽后停止；用一段含迭代器遍历的程序演示追踪每次取值；不教自定义迭代器类的实现，不教生成器与惰性求值细节。","est":30,"difficulty":3,"teaches":[{"name":"迭代器协议","tier":"apply"}],"assumes":[{"name":"函数定义","tier":"apply"},{"name":"返回值","tier":"apply"},{"name":"循环结构","tier":"know"},{"name":"条件分支","tier":"know"}]},{"title":"结果类型：判定返回值是成功还是失败","purpose":"练什么：把成功值与错误描述装进同一个返回通道，用分支分别取用并追踪取值。日常经验切口：快递代收点——取件成功拿到包裹，取件失败拿到「查无此单」通知，两种结果都从同一个柜台出来；升级为函数返回值同时承载成功与失败两种可能。","intent":"错误处理线已教错误传播（沿调用栈上抛）与运行期错误识别，但上抛只是跨语言对照中的一种形态；不少语言把错误作为普通值显式返回并强制处理——结果类型是这条线的核心构造，也为后续清理保证（错误路径上释放资源）铺路。","scope":"教结果类型的核心形态：一个返回通道内承载成功值或错误值两种可能，调用方以分支判定并取出；用两段代码对照「上抛异常」与「返回结果类型」两种错误传播写法；不教标准库完整 API，不教问号语法糖与模式匹配（留待后续）。","est":30,"difficulty":3,"teaches":[{"name":"结果类型","tier":"apply"}],"assumes":[{"name":"类型标注","tier":"apply"},{"name":"返回值","tier":"apply"},{"name":"错误传播","tier":"apply"},{"name":"条件分支","tier":"know"}]},{"title":"引用计数：用指向次数归零判断堆对象何时回收","purpose":"练什么：追踪堆对象上引用计数的增减，判定对象在哪个语句处被回收。日常经验切口：图书馆一本书的借阅记录——每有人借走记一笔，没人借了就归架；升级为堆上对象以指向次数归零作为自动回收条件的内存管理机制。","intent":"内存管理线的针对性回应：卡点「值存储位置」停滞在栈上临时量与堆上长存数据的存活差别上——已教堆分配与悬空引用，但未教「自动判定何时可回收」；引用计数是垃圾回收家族中最直观的一支，也是后续对比追踪式 GC 的基准。","scope":"教引用计数的核心机制：每个堆对象带一个计数，赋值、传参、离开作用域时增减，计数归零即回收；用一组示例逐句追踪计数变化并判断对象回收时刻；不教循环引用导致的计数泄漏，不教标记-清除与分代回收等追踪式 GC 算法（留待后续）。","est":30,"difficulty":3,"teaches":[{"name":"引用计数","tier":"apply"}],"assumes":[{"name":"堆分配","tier":"apply"},{"name":"变量绑定","tier":"apply"},{"name":"值存储位置","tier":"apply"},{"name":"函数定义","tier":"apply"}]}],"mints":[{"canonical":"引用计数","aliases":["引用记数","refcount","reference counting"],"definition":"为每个堆对象记录当前指向它的引用数量，计数降为零时自动回收该对象的内存管理策略。","source":"教练提名：内存管理线堆侧回收机制的回应台阶"},{"canonical":"迭代器协议","aliases":["迭代器","iterator","逐个取用接口"],"definition":"规定「每次交出下一个、取尽即停」的统一取用规则；使用的一方不必了解被取用的数据原本如何排列。","source":"教练提名：控制流线遍历抽象的台阶"},{"canonical":"结果类型","aliases":["Result 类型","Option 类型","成功失败同返回"],"definition":"把一次操作的成功结果与失败描述装进同一处交回，再用条件分支分别取出的一种错误处理构造。","source":"教练提名：错误处理线显式结果通道的台阶"}],"new_aliases":[],"note":"本批按打回意见，仅改写两处有问题的定义：迭代器协议的定义已绕开「容器／接口／元素／消费方」；结果类型的定义已绕开「返回类型」。同时删掉没有任何节点引用它的「原子操作」铸名。其余节点、概念引用与 est 全部原样保留，并继续为下一批跨语言机制对照应用打底。"}"#;
+
+/// T1 真实批所在课程的已教概念账原文（`CoachContext::taught_summary` 的真机取值；
+/// 源 = `allo-sb-notes/t1-known-surface.txt` 第 2 行，首行段标题由 `render_for_review`
+/// 自带，不入内嵌）。72 个概念：前 27 个是已教账（`概念@档位`，档位词英文——
+/// 教练/评审照抄的词表），其后是学习者已会声明（无档位），尾部括注是生产渲染器
+/// `render_taught_summary` 追加的说明——不属于任何概念名，解析已知名时须剥掉。
+/// 1400 字节，sha256 `de3d01fbe07f72eac8a5159023b3f0a3b99986149d1a66a590b74e6e8dc5e27b`。
+const REVIEW_REPLAY_T1_TAUGHT_SUMMARY: &str = "临界区@apply、互斥锁@apply、值分类@apply、值存储位置@apply、共享状态@apply、函数定义@apply、参数传递@apply、变量绑定@apply、堆分配@apply、悬空引用@apply、执行单元@know、栈帧分配@apply、求值策略@apply、消息传递@apply、短路求值@apply、竞态条件@apply、类型标注@apply、类型检查时机@apply、类型错误识别@apply、语法错误识别@apply、调用栈@apply、运行期类型信息@apply、运行期错误识别@apply、返回值@apply、递归调用@apply、错误传播@apply、静态检查@apply、作用域、作用域遮蔽、全局作用域、函数作用域、初始化、单分支、双分支、变量声明、变量生命周期、名字解析、命令行运行命令、块作用域、复合赋值、多分支链、官方文档、局部作用域、嵌套分支、布尔条件、当型循环、循环体、循环变量更新、循环条件、循环结构、报错信息、提前退出、文档条目、文档示例、无限循环、本地执行、条件分支、源码文件、直到型循环、示例关键行、程序输出、编译执行、解释执行、计数循环、赋值目标、赋值语句、越界引用、跑通判定、跳过本轮、重新赋值、错误文件名、错误行号（尾部无 @ 档位者为学习者已会声明：视为已掌握，等同已知，不要再为其安排教学）";
+
+/// T1 真实批所在课程的学习目标（评审 user 里【学习目标】块的原文）。三份源文件
+/// 里没有它，取自同一真机留档的评审调用原文（live 档案 2026-11-24：批 A 的两次
+/// 评审调用逐字节同文）。它进【学习目标】块，其切片经 `replay_concept_review` 进
+/// 已知面（点名派生的豁免词，与生产 `derive_naming_list` 同缝）。
+/// 261 字节，sha256 `51888021f3c38d2fdbd29969288649927e0066453a42f5cf183b187803295a29`。
+const REVIEW_REPLAY_T1_GOAL: &str = "系统学习编程语言中稳定不变的核心机制族——类型、抽象与组合、控制流、内存管理、并发、错误处理、元编程与执行模型——及其语义约束和组合方式，建立可跨语言迁移的语言设计认知框架。";
+
+/// 已会声明名单的尾部括注原文：生产 `render_taught_summary` 在已会声明（无档
+/// 位的概念名）之后追加的说明——它属于渲染层，不是任何概念名，解析已知名时
+/// 须先剥掉（否则末条概念会带上一整句括注）。
+const T1_TAUGHT_DECLARED_NOTE: &str =
+    "（尾部无 @ 档位者为学习者已会声明：视为已掌握，等同已知，不要再为其安排教学）";
+
+/// 已教概念账原文 → 已知名数组：顿号分条、剥掉尾部括注与 `@档位` 后缀，顺序
+/// 保留，同名只留首现一条（生产 `provenance_pool` 是集合语义）。概念名里的
+/// 「」等标点按原文保留，不改写不删减。
+fn t1_known_names(taught_summary: &str) -> Vec<String> {
+    let body = taught_summary
+        .strip_suffix(T1_TAUGHT_DECLARED_NOTE)
+        .unwrap_or(taught_summary);
+    let mut names: Vec<String> = Vec::new();
+    for item in body.split('、') {
+        let name = item.rsplit_once('@').map_or(item, |(name, _tier)| name);
+        if !name.is_empty() && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// T1 真实批夹具装配：批 JSON（录制原文）+ 真实已教概念账原文 + 真实学习目标。
+/// `known` = 已教概念账的已知名 ∪ 本批铸名正名与别名（小写折叠）——生产
+/// `gate_batch` 装配 `provenance_pool` 的同一道缝（已教账 ∪ 登记表活跃名与
+/// 别名 ∪ 本批铸名/提名；登记表名不在臂内，是票面已记录的保守偏差）。漏掉
+/// 本批铸名，批自己的教出名会以未着落片段的身份进点名清单——真机实录的
+/// 清单里没有它们。
+fn t1_real_batch_fixture(
+    label: &'static str,
+    direction: ReplayDirection,
+    batch_json: &str,
+) -> ReplayFixture {
+    let batch: nomifun_learning::ProposedBatch = serde_json::from_str(batch_json)
+        .unwrap_or_else(|error| {
+            panic!("T1 批 JSON 原文必须可解析（夹具 const 与录制逐字一致）：{error}")
+        });
+    let mut known = t1_known_names(REVIEW_REPLAY_T1_TAUGHT_SUMMARY);
+    let minted = batch
+        .mints
+        .iter()
+        .flat_map(|mint| {
+            std::iter::once(mint.canonical.as_str())
+                .chain(mint.aliases.iter().map(String::as_str))
+        })
+        .map(|name| name.trim().to_lowercase())
+        .filter(|name| !name.is_empty());
+    for name in minted {
+        if !known.iter().any(|known_name| known_name == &name) {
+            known.push(name);
+        }
+    }
+    ReplayFixture {
+        label,
+        direction: Some(direction),
+        goal: REVIEW_REPLAY_T1_GOAL.into(),
+        known,
+        taught_summary: Some(REVIEW_REPLAY_T1_TAUGHT_SUMMARY.into()),
+        batch,
+    }
+}
+
+/// T1 三夹具（票面 R-b 顺序）：真实批 A（打回锚）/ 真实批 B（放行锚）/ 三角形
+/// 折叠批（打回锚，对照——沿用默认模式那一个夹具）。
+fn t1_fixtures() -> Vec<ReplayFixture> {
+    vec![
+        t1_real_batch_fixture(
+            "t1-batch-A-rejected",
+            ReplayDirection::RejectAnchor,
+            REVIEW_REPLAY_T1_BATCH_A_JSON,
+        ),
+        t1_real_batch_fixture(
+            "t1-batch-B-accepted",
+            ReplayDirection::PassAnchor,
+            REVIEW_REPLAY_T1_BATCH_B_JSON,
+        ),
+        reject_anchor_fixture(),
+    ]
+}
+
+/// 两种模式的夹具表：默认 = 原三夹具、原顺序（live 夹具 readout-only，见
+/// [`live_real_batch_fixture`]）；`--t1` = [`t1_fixtures`]。
+fn review_replay_fixtures(t1: bool) -> Vec<ReplayFixture> {
+    if t1 {
+        t1_fixtures()
+    } else {
+        vec![
+            reject_anchor_fixture(),
+            pass_anchor_fixture(),
+            live_real_batch_fixture(),
+        ]
+    }
+}
+
+/// 单夹具的 T1 读数（汇总表的数据源）：夹具标签 + 方向锚 + 逐跑读数。
+#[derive(Debug)]
+struct T1FixtureReadout {
+    label: &'static str,
+    direction: ReplayDirection,
+    runs: Vec<ReplayRunReadout>,
+}
+
+impl T1FixtureReadout {
+    /// 方向命中数（降级不算命中——[`ReplayRunReadout::direction_hit`] 同口径）。
+    fn hits(&self) -> usize {
+        self.runs
+            .iter()
+            .filter(|run| run.direction_hit(self.direction))
+            .count()
+    }
+
+    /// 评审缺席（降级）跑数：单列，不折进命中。
+    fn degraded(&self) -> usize {
+        self.runs.iter().filter(|run| run.degraded).count()
+    }
+}
+
+/// T1 的夹具循环：三夹具各 [`T1_REVIEW_REPLAY_RUNS`] 跑，逐跑一行 + 逐夹具
+/// 一行汇总（方向命中数、降级数），返回逐夹具读数供汇总表。每行带 `arm=`。
+/// 本函数不读环境变量——臂由入口判定后传入（单测直接喂臂与 Scripted）。
+async fn run_t1_replay(
+    completer: Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    arm: T1Arm,
+) -> Result<Vec<T1FixtureReadout>> {
+    let tag = format!("[review-replay-t1] arm={}", arm.as_str());
+    let mut readouts = Vec::new();
+    for (fixture_index, fixture) in t1_fixtures().into_iter().enumerate() {
+        // T1 三夹具都带方向锚（装配点保证）；None 是夹具装配错误。
+        let direction = fixture
+            .direction
+            .unwrap_or_else(|| panic!("T1 夹具 {} 缺方向锚", fixture.label));
+        let label = fixture.label;
+        let mut runs = Vec::with_capacity(T1_REVIEW_REPLAY_RUNS);
+        for run in 0..T1_REVIEW_REPLAY_RUNS {
+            // 一次只跑一跑、读完即打印：真模型一跑数分钟，整夹具跑完再出读数
+            // 要等一二十分钟。采样编号仍按「夹具序 × 每夹具跑数 + 跑序」合成
+            // ——这里把合成结果当 `fixture_index` 传、跑数传 1（单跑不再相乘），
+            // 整次运行内每个采样编号照旧唯一（与整夹具一次跑完同号）。
+            let sample = fixture_index * T1_REVIEW_REPLAY_RUNS + run;
+            let (readout, naming) = replay_fixture_runs(
+                completer.clone(),
+                model_override,
+                &fixture,
+                sample,
+                1,
+                usage_log,
+            )
+            .await?;
+            let [readout] = <[ReplayRunReadout; 1]>::try_from(readout)
+                .expect("单跑恰返回一条读数");
+            println!(
+                "{tag} fixture={label} run {}/{}: verdict={} elapsed_ms={} llm_calls={} reasoning_tokens={}",
+                run + 1,
+                T1_REVIEW_REPLAY_RUNS,
+                readout.verdict_word(),
+                readout.elapsed_ms,
+                readout.llm_calls,
+                readout.reasoning_tokens
+                    .map(|tokens| tokens.to_string())
+                    .unwrap_or_else(|| "absent".into()),
+            );
+            if run == 0 {
+                // 夹具机械面读数（点名清单逐跑同形，首跑取一次）。
+                println!(
+                    "{tag} fixture={label} naming_derived=[{}] known={}",
+                    naming.join("、"),
+                    fixture.known.len()
+                );
+            }
+            runs.push(readout);
+        }
+        let readout = T1FixtureReadout {
+            label,
+            direction,
+            runs,
+        };
+        println!(
+            "{tag} fixture={label} summary: direction hits={}/{} degraded={}/{} (anchor={})",
+            readout.hits(),
+            T1_REVIEW_REPLAY_RUNS,
+            readout.degraded(),
+            T1_REVIEW_REPLAY_RUNS,
+            direction.as_str(),
+        );
+        readouts.push(readout);
+    }
+    Ok(readouts)
+}
+
+/// 汇总表（夹具 × 跑）：每夹具一行——逐跑结论词（与逐跑行同词）、方向命中、
+/// 降级；表头与每一行都带臂名。
+fn t1_summary_table(arm: T1Arm, readouts: &[T1FixtureReadout]) -> String {
+    let mut table = format!(
+        "[review-replay-t1] arm={} summary-table（夹具 × 跑；runs = 逐跑结论词）:",
+        arm.as_str()
+    );
+    for readout in readouts {
+        let verdicts: Vec<String> = readout
+            .runs
+            .iter()
+            .map(ReplayRunReadout::verdict_word)
+            .collect();
+        table.push_str(&format!(
+            "\n[review-replay-t1] arm={} | fixture={} | anchor={} | runs={} | hits={}/{} | degraded={}/{}",
+            arm.as_str(),
+            readout.label,
+            readout.direction.as_str(),
+            verdicts.join(" "),
+            readout.hits(),
+            readout.runs.len(),
+            readout.degraded(),
+            readout.runs.len(),
+        ));
+    }
+    table
+}
+
+/// T1 模式的臂主体（接线同默认臂，只是夹具、跑数与读数面不同）：夹具循环 →
+/// 汇总表 → EXIT。EXIT 同默认臂的唯一硬判据——全部夹具全部跑评审缺席 = 评审
+/// 管线没走通 → 非零；方向读数与降级数只留痕，不改 EXIT。
+async fn run_t1_review_replay(
+    pipeline: Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    arm: T1Arm,
+) -> Result<ExitCode> {
+    let readouts = run_t1_replay(pipeline, model_override, usage_log, arm).await?;
+    println!("{}", t1_summary_table(arm, &readouts));
+    let runs: usize = readouts.iter().map(|readout| readout.runs.len()).sum();
+    let degraded: usize = readouts.iter().map(T1FixtureReadout::degraded).sum();
+    let exit = review_replay_exit_code(degraded == runs);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "review-replay-t1: arm={} 全部夹具全部评审缺席（degraded {degraded}/{runs}）\
+             ——评审管线真机没走通（凭据/模型可用性先查）",
+            arm.as_str()
+        );
+        return Ok(exit);
+    }
+    println!(
+        "OK review-replay-t1 arm={} runs={T1_REVIEW_REPLAY_RUNS} fixtures={} degraded={degraded}/{runs}",
+        arm.as_str(),
+        readouts.len(),
+    );
+    Ok(exit)
+}
+
+// ── T1 档案重放模式（`review-replay --replay-archive`）───────────────────────
+//
+// 上面两条臂（默认 / `--t1`）都由臂**自己装配**评审上下文：只给 `goal` 与已教
+// 账，评审输入只有真机的一半（缺花名册、提名候选集、登记表切片、别名池、地形
+// 门口、语境词等）——在薄材料上量的结论对真实运行无效。真机生长的调用档案
+// （`calls.jsonl`，见 `ArchivingCompleter`）存着当时评审实际收到的 user 原文；
+// 本模式把它**原样重发**：user 取档案行、一字不改，system 不取档案而由正式
+// 代码按当前进程的开关生成（`replay_review_with_raw_user`）。不跑机械校验、
+// 不重试、不降级——读数是模型在给定输入下写出来的原始结论。
+
+/// 档案重放每行采样数。
+const ARCHIVE_REVIEW_REPLAY_RUNS: usize = 2;
+
+/// 档案里选中的一行：回放材料是 user 原文；system 不取档案（回放时由正式
+/// 代码现生成或 `--system-file` 覆盖），只留作探针判通道的材料（sf24）。
+struct ArchiveReplayRow {
+    /// 档案里的 0 基行号（读数行的 `archive_row`）。
+    row: usize,
+    /// 当时评审实际收到的 user 原文，逐字节重发。
+    user: String,
+    /// 档案行当时的 system 原文（没有该字段或不是字符串 = None）。
+    system: Option<String>,
+}
+
+/// 按 0 基行号从调用档案取行。越界、不是合法 JSON、缺 `user` 字段一律报错
+/// （带路径与行号）——不静默跳过：少发一行会让读数对照错位。
+fn load_archive_rows(path: &Path, rows: &[usize]) -> Result<Vec<ArchiveReplayRow>> {
+    let log = std::fs::read_to_string(path)
+        .with_context(|| format!("读不了调用档案 {}", path.display()))?;
+    let lines: Vec<&str> = log.lines().collect();
+    rows.iter()
+        .map(|row| {
+            let line = lines.get(*row).with_context(|| {
+                format!(
+                    "调用档案 {} 共 {} 行，没有第 {row} 行（--rows 是 0 基行号）",
+                    path.display(),
+                    lines.len()
+                )
+            })?;
+            let record: serde_json::Value = serde_json::from_str(line.trim()).with_context(|| {
+                format!("调用档案 {} 第 {row} 行不是合法 JSON", path.display())
+            })?;
+            let user = record
+                .get("user")
+                .and_then(|value| value.as_str())
+                .with_context(|| {
+                    format!(
+                        "调用档案 {} 第 {row} 行没有 user 字段（或不是字符串）\
+                         ——档案重放只适用于带完整输入的调用行",
+                        path.display()
+                    )
+                })?;
+            Ok(ArchiveReplayRow {
+                row: *row,
+                user: user.to_owned(),
+                system: record
+                    .get("system")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// 档案重放一次采样的结论词。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveVerdict {
+    /// 模型写的 verdict 原文是 `reject`。
+    Reject,
+    /// 模型写的 verdict 原文是 `pass`。
+    Pass,
+    /// 回包是合法 JSON 对象，但 verdict 原文不是 reject/pass（词表外或缺席）
+    /// ——本跑没有评审结论。
+    Degraded,
+    /// 回包不是单个合法 JSON 对象（呓语/截断）——单列，不记成 pass 也不记成
+    /// degraded。
+    Unparsed,
+    /// 调用传输失败（超时/网关/流中断），没有回包。
+    Error,
+}
+
+impl ArchiveVerdict {
+    fn as_str(self) -> &'static str {
+        match self {
+            ArchiveVerdict::Reject => "reject",
+            ArchiveVerdict::Pass => "pass",
+            ArchiveVerdict::Degraded => "degraded",
+            ArchiveVerdict::Unparsed => "unparsed",
+            ArchiveVerdict::Error => "error",
+        }
+    }
+}
+
+/// 档案重放的采样循环：逐行、逐采样一行读数 + 每行一条汇总；返回逐行读数
+/// ——每行是（档案行号, 逐采样的（结论词, 回包 `problems` 行数）），供 EXIT
+/// 判定。单次采样失败（传输失败/回包读不出）只记该采样的结论词，继续下一
+/// 采样——不中止整轮。每行都带 `arm=`；本函数不读环境变量（臂由入口判定后
+/// 传入；system 的开关由薄函数在调用时现读）。
+async fn run_archive_replay(
+    completer: Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    arm: T1Arm,
+    rows: &[ArchiveReplayRow],
+    runs: usize,
+) -> Result<Vec<(usize, Vec<(ArchiveVerdict, usize)>)>> {
+    let tag = format!("[review-replay-archive] arm={}", arm.as_str());
+    let mut readouts = Vec::with_capacity(rows.len());
+    for (position, row) in rows.iter().enumerate() {
+        let mut samples: Vec<(ArchiveVerdict, usize)> = Vec::with_capacity(runs);
+        for run in 0..runs {
+            // 采样标记同 T1 臂：「行序 × 每行采样数 + 采样序」合成编号，整次
+            // 运行内每个采样的请求互不相同（见 [`SampleMarker`]）。
+            let sample = position * runs + run;
+            let marked: Arc<dyn nomifun_learning::LearningCompleter> =
+                Arc::new(SampleMarker::new(completer.clone(), sample as u32));
+            // 游标定位到档案当前末尾：只数本采样自己的新增行。
+            let mut consumed_lines = usage_log.map_or(0, archive_cursor_at_end);
+            let started = std::time::Instant::now();
+            let (verdict, problems, detail) = match nomifun_learning::replay_review_with_raw_user(
+                marked.as_ref(),
+                model_override,
+                &row.user,
+            )
+            .await
+            {
+                Ok(nomifun_learning::ReplayRawReply::Verdict(raw)) => (
+                    // 结论词按模型写的 verdict 原文判（与评审主路
+                    // `verdict == "reject"` 同一比较），不按 problems 条数折算。
+                    match raw.verdict.as_str() {
+                        "reject" => ArchiveVerdict::Reject,
+                        "pass" => ArchiveVerdict::Pass,
+                        _ => ArchiveVerdict::Degraded,
+                    },
+                    raw.problems,
+                    None,
+                ),
+                Ok(nomifun_learning::ReplayRawReply::Unparsed) => {
+                    (ArchiveVerdict::Unparsed, 0, None)
+                }
+                Err(error) => (
+                    ArchiveVerdict::Error,
+                    0,
+                    // 一采样一行：传输失败的死因压成单行附在后面。
+                    Some(
+                        error
+                            .to_string()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                ),
+            };
+            let elapsed_ms = started.elapsed().as_millis();
+            let (_, reasoning_tokens) = usage_delta_since(usage_log, &mut consumed_lines);
+            println!(
+                "{tag} archive_row={} run {}/{}: verdict={} problems={} elapsed_ms={elapsed_ms} \
+                 reasoning_tokens={}{}",
+                row.row,
+                run + 1,
+                runs,
+                verdict.as_str(),
+                problems,
+                reasoning_tokens
+                    .map(|tokens| tokens.to_string())
+                    .unwrap_or_else(|| "absent".into()),
+                detail
+                    .map(|detail| format!(" error={detail}"))
+                    .unwrap_or_default(),
+            );
+            samples.push((verdict, problems));
+        }
+        // 每行一条汇总：逐采样结论词 + 各结论词次数。
+        let words: Vec<&str> = samples
+            .iter()
+            .map(|(verdict, _)| verdict.as_str())
+            .collect();
+        let count = |verdict: ArchiveVerdict| {
+            samples
+                .iter()
+                .filter(|(sample, _)| *sample == verdict)
+                .count()
+        };
+        println!(
+            "{tag} archive_row={} summary: runs={} reject={}/{} pass={}/{} unparsed={}/{} \
+             degraded={}/{} error={}/{}",
+            row.row,
+            words.join(" "),
+            count(ArchiveVerdict::Reject),
+            runs,
+            count(ArchiveVerdict::Pass),
+            runs,
+            count(ArchiveVerdict::Unparsed),
+            runs,
+            count(ArchiveVerdict::Degraded),
+            runs,
+            count(ArchiveVerdict::Error),
+            runs,
+        );
+        readouts.push((row.row, samples));
+    }
+    Ok(readouts)
+}
+
+/// `learning-smoke review-replay --replay-archive`（T1 档案重放模式）。接线同
+/// 另两条臂（临时库 / --db + Archiving 挂载），臂判定同 `--t1`（两开关只关一
+/// 个 = 报错退出）。EXIT 同 smoke「全灭 0/n」语义：全部采样都没有评审结论
+/// （reject/pass 为 0）才非零；结论分布只留痕，不改 EXIT。
+async fn run_archive_review_replay(
+    cli: &Cli,
+    archive: PathBuf,
+    rows: Vec<usize>,
+    db: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+) -> Result<ExitCode> {
+    if provider.is_some() != model.is_some() {
+        anyhow::bail!("--provider and --model must be provided together");
+    }
+    // 臂判定与档案行校验都在开库、调模型之前：进不了任何一个臂、或行号写错，
+    // 都不该先花一次模型调用再发现。
+    let arm = t1_current_arm().map_err(anyhow::Error::msg)?;
+    let selected = load_archive_rows(&archive, &rows)?;
+    let (_wiring, archiving, live) =
+        wire(cli, db.as_deref(), provider.as_deref(), model.as_deref(), true).await?;
+    let model_override = provider
+        .as_deref()
+        .zip(model.as_deref())
+        .map(|(provider, model)| {
+            (
+                nomifun_common::ProviderId::parse(provider).expect("provider id"),
+                model.to_owned(),
+            )
+        });
+    let pipeline: Arc<dyn nomifun_learning::LearningCompleter> = archiving
+        .clone()
+        .map(|archiving| archiving as Arc<dyn nomifun_learning::LearningCompleter>)
+        .unwrap_or_else(|| live.clone());
+    let usage_log = archiving
+        .as_ref()
+        .map(|archiving| archiving.run_dir().join("calls.jsonl"));
+    // 臂名与开关的进程取值进首行：两臂分两次进程跑，靠这一行对上。禁换指
+    // 开关（sf14）是独立叠加面，不进臂判定、只在首行回印（sf24 R-f 同律）。
+    println!(
+        "[review-replay-archive] arm={} rows=[{}] runs={} (NOMI_LEARNING_REVIEW_PROVENANCE={} NOMI_LEARNING_REVIEW_FRAGMENTS={} NOMI_LEARNING_NO_REFERENCE_SWAP={})",
+        arm.as_str(),
+        rows.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        ARCHIVE_REVIEW_REPLAY_RUNS,
+        switch_shown(nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV),
+        switch_shown(nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV),
+        switch_shown(nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV),
+    );
+    let readouts = run_archive_replay(
+        pipeline,
+        model_override
+            .as_ref()
+            .map(|(provider, model)| (provider, model.as_str())),
+        usage_log.as_deref(),
+        arm,
+        &selected,
+        ARCHIVE_REVIEW_REPLAY_RUNS,
+    )
+    .await?;
+    let samples: usize = readouts.iter().map(|(_, samples)| samples.len()).sum();
+    let concluded = readouts
+        .iter()
+        .flat_map(|(_, samples)| samples)
+        .filter(|(verdict, _)| {
+            matches!(verdict, ArchiveVerdict::Reject | ArchiveVerdict::Pass)
+        })
+        .count();
+    let exit = review_replay_exit_code(concluded == 0);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "review-replay-archive: arm={} 全部采样都没有评审结论（reject/pass 0/{samples}）\
+             ——评审管线真机没走通（凭据/模型可用性先查；逐采样结论词见上行）",
+            arm.as_str()
+        );
+        return Ok(exit);
+    }
+    println!(
+        "OK review-replay-archive arm={} rows={} runs={ARCHIVE_REVIEW_REPLAY_RUNS} samples={samples} reject/pass={concluded}/{samples}",
+        arm.as_str(),
+        selected.len(),
+    );
+    Ok(exit)
+}
+
+// ── sf24：通用探针 `learning-smoke prompt-replay` ────────────────────────────
+//
+// 模型可见的改动（候选提示词 / 候选反馈文本 / 候选缺口行）在正式实现之前先量
+// 「LLM 对给定输入的实际响应」：把调用档案（calls.jsonl）里选中的行原样重发，
+// 只读模型写的原始回包。与上面档案重放臂的分工：那条臂只回放评审 user、
+// system 不可覆盖、读数是评审结论词；这条是通用探针——教练 / 评审两通道、
+// system 与 user 的三处文件覆盖、原始回包照常落观测档案。读数面非门禁。
+
+/// `prompt-replay` 的参数（cli.rs 解析结果的转储）。
+struct PromptReplayArgs {
+    archive: PathBuf,
+    rows: Vec<usize>,
+    channel: Option<RawCallChannel>,
+    system_file: Option<PathBuf>,
+    insert_file: Option<PathBuf>,
+    insert_before: Option<String>,
+    problems_file: Option<PathBuf>,
+    runs: usize,
+    db: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+/// 选中的一个档案行：通道 + 最终发出的 user 原文（档案 user 经插入 / 替换之后）。
+#[derive(Debug)]
+struct PromptReplayRow {
+    /// 档案里的 0 基行号（读数行的 `archive_row`）。
+    row: usize,
+    channel: RawCallChannel,
+    user: String,
+}
+
+/// 一次探针的发问计划：参数校验、覆盖文件、档案行、通道与锚串全部落定
+/// （开库之前）。
+#[derive(Debug)]
+struct PromptReplayPlan {
+    rows: Vec<PromptReplayRow>,
+    /// `--system-file` 全文（None = 按通道取当前进程开关生成的正式提示词）。
+    system_override: Option<String>,
+    /// `--insert-before` 的锚串（None = 未插入）——首行读数的回印面。
+    insert_anchor: Option<String>,
+    /// 是否套用了 `--problems-file`——首行读数的回印面。
+    problems_replaced: bool,
+}
+
+/// `--problems-file` 替换段的两个锚：教练重裁 user 里打回问题段的段头与下
+/// 一段的段头（模板单源在 `nomifun_learning::redraft_user`）。替换范围从段头
+/// 起、到「【修订纪律】」之前——**含段头本身**，逐字节、不修剪。
+const PROBLEMS_SEGMENT_START: &str = "【打回问题，逐条修复】";
+const PROBLEMS_SEGMENT_END: &str = "【修订纪律】";
+
+/// 档案行 system 头 → 通道（自动判定）：教练提示词以「你是一名学习图教练」
+/// 开头、评审提示词以「你是一名概念评审员」开头。两头都不沾（或档案行没有
+/// system）= 判不出，报错——猜错通道会用错正式提示词与输出上限。
+fn prompt_replay_channel_from_system(system: Option<&str>) -> Result<RawCallChannel, String> {
+    match system {
+        Some(system) if system.contains("你是一名学习图教练") => Ok(RawCallChannel::Coach),
+        Some(system) if system.contains("你是一名概念评审员") => Ok(RawCallChannel::Review),
+        _ => Err(
+            "判不出通道：档案行 system 既不含「你是一名学习图教练」也不含「你是一名概念评审员」\
+             ——请用 --channel coach|review 指明"
+                .to_owned(),
+        ),
+    }
+}
+
+/// 在 `user` 里第一个 `anchor` 之前逐字节插入 `content`。锚串缺席 = 报错
+/// （点名行号与锚串）——静默跳过会让这一行的读数对照错位。
+fn insert_before_anchor(row: usize, user: &str, anchor: &str, content: &str) -> Result<String> {
+    let at = user.find(anchor).with_context(|| {
+        format!(
+            "调用档案第 {row} 行的 user 里找不到 --insert-before 的锚串「{anchor}」——不静默跳过"
+        )
+    })?;
+    Ok(format!("{}{content}{}", &user[..at], &user[at..]))
+}
+
+/// 把 `user` 里从「【打回问题，逐条修复】」起到「【修订纪律】」之前的整段
+/// （含段头）逐字节换成 `replacement`。段头缺席、或段头之后找不到「【修订
+/// 纪律】」= 报错（点名行号）。
+fn replace_problems_segment(row: usize, user: &str, replacement: &str) -> Result<String> {
+    let start = user.find(PROBLEMS_SEGMENT_START).with_context(|| {
+        format!(
+            "调用档案第 {row} 行的 user 里找不到 --problems-file 的段头锚「{PROBLEMS_SEGMENT_START}」——不静默跳过"
+        )
+    })?;
+    let end = user[start..]
+        .find(PROBLEMS_SEGMENT_END)
+        .map(|offset| start + offset)
+        .with_context(|| {
+            format!(
+                "调用档案第 {row} 行的 user 里，段头锚「{PROBLEMS_SEGMENT_START}」之后找不到结束锚「{PROBLEMS_SEGMENT_END}」——不静默跳过"
+            )
+        })?;
+    Ok(format!(
+        "{}{replacement}{}",
+        &user[..start],
+        &user[end..]
+    ))
+}
+
+/// 读一个覆盖文件（UTF-8 全文，逐字节使用——不做任何修剪）。None = 没给。
+fn read_override_file(flag: &str, path: Option<&Path>) -> Result<Option<String>> {
+    path.map(|path| {
+        std::fs::read_to_string(path)
+            .with_context(|| format!("读不了 {flag} {}", path.display()))
+    })
+    .transpose()
+}
+
+/// 开关的短名（臂标签用）：去掉全仓统一的前缀 `NOMI_LEARNING_`。
+fn switch_short_name(env_var: &str) -> &str {
+    env_var.strip_prefix("NOMI_LEARNING_").unwrap_or(env_var)
+}
+
+impl PromptReplayArgs {
+    /// 开库、调模型之前的全部准备（纯文件面，零 DB）：provider/model 成对、
+    /// 采样数、覆盖文件、档案行、通道、锚串——任一处不合法都在这里报错，
+    /// 不花一次模型调用再发现。
+    fn plan(&self) -> Result<PromptReplayPlan> {
+        if self.provider.is_some() != self.model.is_some() {
+            anyhow::bail!("--provider and --model must be provided together");
+        }
+        if self.runs == 0 {
+            anyhow::bail!("--runs must be at least 1（零采样没有读数可言）");
+        }
+        if self.rows.is_empty() {
+            anyhow::bail!("--rows 没有选中任何行（--rows 是 0 基行号）");
+        }
+        let system_override = read_override_file("--system-file", self.system_file.as_deref())?;
+        let insert_content = read_override_file("--insert-file", self.insert_file.as_deref())?;
+        let problems_replacement =
+            read_override_file("--problems-file", self.problems_file.as_deref())?;
+        let archived = load_archive_rows(&self.archive, &self.rows)?;
+        let mut rows = Vec::with_capacity(archived.len());
+        for entry in archived {
+            let channel = match self.channel {
+                Some(channel) => channel,
+                None => prompt_replay_channel_from_system(entry.system.as_deref()).map_err(
+                    |error| {
+                        anyhow::Error::msg(format!(
+                            "调用档案 {} 第 {} 行 {error}",
+                            self.archive.display(),
+                            entry.row
+                        ))
+                    },
+                )?,
+            };
+            let mut user = entry.user;
+            if let (Some(anchor), Some(content)) =
+                (&self.insert_before, insert_content.as_deref())
+            {
+                user = insert_before_anchor(entry.row, &user, anchor, content)?;
+            }
+            if let Some(replacement) = problems_replacement.as_deref() {
+                user = replace_problems_segment(entry.row, &user, replacement)?;
+            }
+            rows.push(PromptReplayRow {
+                row: entry.row,
+                channel,
+                user,
+            });
+        }
+        Ok(PromptReplayPlan {
+            rows,
+            system_override,
+            insert_anchor: self
+                .insert_before
+                .clone()
+                .filter(|_| insert_content.is_some()),
+            problems_replaced: problems_replacement.is_some(),
+        })
+    }
+}
+
+impl PromptReplayPlan {
+    /// 本次涉及的开关：各通道**正式 system 提示词**生成时读取的进程开关
+    /// （教练在前、去重、顺序固定）。
+    fn switch_envs(&self) -> Vec<&'static str> {
+        let mut envs: Vec<&'static str> = Vec::new();
+        for channel in [RawCallChannel::Coach, RawCallChannel::Review] {
+            if !self.rows.iter().any(|row| row.channel == channel) {
+                continue;
+            }
+            for env in channel.system_switch_envs() {
+                if !envs.contains(env) {
+                    envs.push(*env);
+                }
+            }
+        }
+        envs
+    }
+
+    /// 臂标签（读数行 `arm=` 的值，单 token——行内各字段以空格分隔，值里不能
+    /// 有空格）：`<通道>:<开关>=<取值>,…`。通道是本次各行通道的并列；开关取
+    /// 短名（[`switch_short_name`]），未设如实写 `未设`。
+    fn arm_label(&self) -> String {
+        let names: Vec<&str> = [RawCallChannel::Coach, RawCallChannel::Review]
+            .into_iter()
+            .filter(|channel| self.rows.iter().any(|row| row.channel == *channel))
+            .map(|channel| match channel {
+                RawCallChannel::Coach => "coach",
+                RawCallChannel::Review => "review",
+            })
+            .collect();
+        let values: Vec<String> = self
+            .switch_envs()
+            .iter()
+            .map(|env| format!("{}={}", switch_short_name(env), switch_shown(env)))
+            .collect();
+        format!("{}:{}", names.join("+"), values.join(","))
+    }
+
+    /// 首行读数（仿回放臂首行）：臂名、行号、采样数、本次涉及的开关取值
+    /// （全名）、模型名、三处覆盖的来源——分多次进程跑的各臂靠这一行对上。
+    fn first_line(&self, runs: usize, model: &str) -> String {
+        let switches: Vec<String> = self
+            .switch_envs()
+            .iter()
+            .map(|env| format!("{env}={}", switch_shown(env)))
+            .collect();
+        let rows: Vec<String> = self
+            .rows
+            .iter()
+            .map(|row| row.row.to_string())
+            .collect();
+        format!(
+            "[prompt-replay] arm={} rows=[{}] runs={runs} ({}) model={model} system={} insert={} problems={}",
+            self.arm_label(),
+            rows.join(","),
+            switches.join(" "),
+            if self.system_override.is_some() { "file" } else { "process" },
+            self.insert_anchor
+                .as_deref()
+                .map(|anchor| format!("before:「{anchor}」"))
+                .unwrap_or_else(|| "none".to_owned()),
+            if self.problems_replaced { "file" } else { "none" },
+        )
+    }
+}
+
+/// calls.jsonl 增量里的一类 token 读数（`in=` / `out=` / `reasoning=`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CallTokens {
+    input: Option<u64>,
+    output: Option<u64>,
+    reasoning: Option<u64>,
+}
+
+/// calls.jsonl 自 `skip` 行起的增量 token 聚合：三类各自求和；没有任何行上报
+/// 该数字 = `None`（读数写 `absent`，不造数）；absent / error 行如实跳过。
+/// `skip` 原地推进消费行数；文件缺席 / 不可读 / 没给路径 = 全 `None`。
+fn call_tokens_since(path: Option<&Path>, skip: &mut usize) -> CallTokens {
+    fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
+        if let Some(value) = value {
+            *slot = Some(slot.unwrap_or(0) + value);
+        }
+    }
+    let mut tokens = CallTokens::default();
+    let Some(path) = path else {
+        return tokens;
+    };
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return tokens;
+    };
+    let lines: Vec<&str> = log.lines().collect();
+    for line in lines.iter().skip(*skip) {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        sum_into(&mut tokens.input, record["usage"]["input_tokens"].as_u64());
+        sum_into(&mut tokens.output, record["usage"]["output_tokens"].as_u64());
+        sum_into(&mut tokens.reasoning, record["usage"]["reasoning_tokens"].as_u64());
+    }
+    *skip = lines.len();
+    tokens
+}
+
+/// 一次采样的读数（读数行的数据源；EXIT 判定只看 `ok`）。
+#[derive(Debug, Clone)]
+struct PromptReplaySample {
+    /// 档案里的 0 基行号。
+    row: usize,
+    /// 1 基采样序。
+    run: usize,
+    /// 拿到了回包（传输失败 / 超时 = false）。回包内容不参与判定——探针不
+    /// 解析、不过门。
+    ok: bool,
+    elapsed_ms: u128,
+    tokens: CallTokens,
+    error: Option<String>,
+}
+
+impl PromptReplaySample {
+    /// 读数行（**恒为单行**）：`[prompt-replay] arm=<臂> archive_row=N run i/N:
+    /// ok=…` 后接耗时、三类 token（缺席写 absent）、模型名；失败的采样把死因
+    /// 的空白折叠成单行附在行尾。
+    fn readout_row(&self, arm: &str, runs: usize, model: &str) -> String {
+        let shown =
+            |tokens: Option<u64>| tokens.map(|n| n.to_string()).unwrap_or_else(|| "absent".into());
+        let error = self.error.as_deref().map(|error| {
+            let flattened = error.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!(" error={flattened}")
+        });
+        format!(
+            "[prompt-replay] arm={arm} archive_row={} run {}/{}: ok={} elapsed_ms={} in={} out={} reasoning={} model={model}{}",
+            self.row,
+            self.run,
+            runs,
+            self.ok,
+            self.elapsed_ms,
+            shown(self.tokens.input),
+            shown(self.tokens.output),
+            shown(self.tokens.reasoning),
+            error.unwrap_or_default(),
+        )
+    }
+}
+
+/// 探针的采样循环：逐行、逐采样各一行读数，返回逐采样读数（供 EXIT 判定）。
+/// 单次采样失败只记该采样的 `ok=false` 与死因，继续下一采样——不中止整轮。
+/// 每个采样包一层 [`SampleMarker`]（同输入的重复请求否则会被服务端缓存
+/// 命中，见其文档）。`arm` / `model` 只进读数行。
+async fn run_prompt_replay_rows(
+    completer: Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    plan: &PromptReplayPlan,
+    runs: usize,
+    arm: &str,
+    model: &str,
+) -> Vec<PromptReplaySample> {
+    let mut samples = Vec::with_capacity(plan.rows.len() * runs);
+    for (position, row) in plan.rows.iter().enumerate() {
+        for run in 0..runs {
+            // 采样标记同档案重放臂：「行序 × 每行采样数 + 采样序」合成编号，
+            // 整次运行内每个采样的请求互不相同。
+            let sample = position * runs + run;
+            let marked: Arc<dyn nomifun_learning::LearningCompleter> =
+                Arc::new(SampleMarker::new(completer.clone(), sample as u32));
+            // 游标定位到档案当前末尾：只数本采样自己的新增行。
+            let mut consumed_lines = usage_log.map_or(0, archive_cursor_at_end);
+            let started = std::time::Instant::now();
+            let (ok, error) = match nomifun_learning::replay_raw_call(
+                marked.as_ref(),
+                model_override,
+                row.channel,
+                plan.system_override.as_deref(),
+                &row.user,
+            )
+            .await
+            {
+                Ok(_) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            };
+            let sample = PromptReplaySample {
+                row: row.row,
+                run: run + 1,
+                ok,
+                elapsed_ms: started.elapsed().as_millis(),
+                tokens: call_tokens_since(usage_log, &mut consumed_lines),
+                error,
+            };
+            println!("{}", sample.readout_row(arm, runs, model));
+            samples.push(sample);
+        }
+    }
+    samples
+}
+
+/// EXIT（沿回放臂「全灭才 2」）：只要有一次采样拿到回包就成功；全部失败
+/// （0/n）才非零。
+fn prompt_replay_exit_code(samples: &[PromptReplaySample]) -> ExitCode {
+    review_replay_exit_code(!samples.iter().any(|sample| sample.ok))
+}
+
+/// `learning-smoke prompt-replay`（sf24 通用探针）。参数校验、覆盖文件、档案
+/// 行与锚串、通道判定全部在开库、调模型之前；接线同回放臂（临时库 / --db +
+/// Archiving 挂载——原始回包照常落 calls.jsonl）。EXIT 沿「全灭才 2」。
+async fn run_prompt_replay(cli: &Cli, args: PromptReplayArgs) -> Result<ExitCode> {
+    let plan = args.plan()?;
+    let (wiring, archiving, live) =
+        wire(cli, args.db.as_deref(), args.provider.as_deref(), args.model.as_deref(), true)
+            .await?;
+    let model_override = args
+        .provider
+        .as_deref()
+        .zip(args.model.as_deref())
+        .map(|(provider, model)| {
+            (
+                nomifun_common::ProviderId::parse(provider).expect("provider id"),
+                model.to_owned(),
+            )
+        });
+    // 管线 completer（= Archiving 挂载结果；原始回包自动进 calls.jsonl）。
+    let pipeline: Arc<dyn nomifun_learning::LearningCompleter> = archiving
+        .clone()
+        .map(|archiving| archiving as Arc<dyn nomifun_learning::LearningCompleter>)
+        .unwrap_or_else(|| live.clone());
+    let usage_log = archiving
+        .as_ref()
+        .map(|archiving| archiving.run_dir().join("calls.jsonl"));
+    // 读数行的模型名：显式给的照写；没给时按 completer 同一解析取缺省模型名
+    // ——档案不记模型名、缺省模型随库行序变，读数行必须自述用的是哪个模型；
+    // 解不出如实写 unresolved。
+    let model_shown = match args.model.as_deref() {
+        Some(model) => model.to_owned(),
+        None => nomifun_ai_agent::resolve_default_model(
+            &(Arc::new(SqliteProviderRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderRepository>),
+            &(Arc::new(SqliteProviderModelRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderModelRepository>),
+        )
+        .await
+        .map(|(_, model)| model)
+        .unwrap_or_else(|| "unresolved".to_owned()),
+    };
+    let arm = plan.arm_label();
+    println!("{}", plan.first_line(args.runs, &model_shown));
+    let samples = run_prompt_replay_rows(
+        pipeline,
+        model_override
+            .as_ref()
+            .map(|(provider, model)| (provider, model.as_str())),
+        usage_log.as_deref(),
+        &plan,
+        args.runs,
+        &arm,
+        &model_shown,
+    )
+    .await;
+    let exit = prompt_replay_exit_code(&samples);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "prompt-replay: arm={arm} 全部采样都没拿到回包（ok 0/{}）\
+             ——凭据 / 模型可用性先查；逐采样死因见上行",
+            samples.len()
+        );
+        return Ok(exit);
+    }
+    let ok = samples.iter().filter(|sample| sample.ok).count();
+    println!(
+        "OK prompt-replay arm={arm} rows={} runs={} samples={} ok={ok}/{}",
+        plan.rows.len(),
+        args.runs,
+        samples.len(),
+        samples.len()
+    );
+    Ok(exit)
+}
+
+#[cfg(test)]
+mod prompt_replay_tests {
+    use super::*;
+    use nomifun_learning::RawCallChannel;
+    use std::collections::VecDeque;
+    use std::io::Write as _;
+
+    /// 探针测试的 Scripted completer：按调用序弹出预置回包，捕获每次请求的
+    /// system / user / 输出上限——「实际发出的文本」的断言面。
+    #[derive(Default)]
+    struct ScriptedProbe {
+        replies: Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        systems: Mutex<Vec<String>>,
+        users: Mutex<Vec<String>>,
+        max_tokens: Mutex<Vec<u32>>,
+    }
+
+    impl ScriptedProbe {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl nomifun_learning::LearningCompleter for ScriptedProbe {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("探针只走 json+thinking 缝")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            max_tokens: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.systems.lock().unwrap().push(system.to_owned());
+            self.users.lock().unwrap().push(user.to_owned());
+            self.max_tokens.lock().unwrap().push(max_tokens);
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(nomifun_common::AppError::Internal("script exhausted".into()))
+                })
+        }
+    }
+
+    /// 教练 / 评审提示词的开头（档案行 system 头的自动判定依据）。
+    const COACH_SYSTEM_HEAD: &str = "你是一名学习图教练";
+    const REVIEW_SYSTEM_HEAD: &str = "你是一名概念评审员";
+
+    /// 评审行的档案 user（真机形态：多段、带引号与换行）。
+    const REVIEW_USER: &str = "【学习目标】\n系统学习「编程语言」的核心机制族\n\n【待审批次】\n{\"nodes\":[{\"title\":\"类型转换\",\"est\":25}]}\n\n【机械点名清单】\n1. 容器 [definition]";
+
+    /// 教练重裁行的档案 user：上下文 + 上一稿 → 打回问题段 → 修订纪律段。
+    const REDRAFT_PREFIX: &str =
+        "【学习目标】\n学会手冲一杯咖啡\n\n【上一稿（整批被打回、未落库）】\n{\"nodes\":[]}\n\n";
+    const REDRAFT_OLD_PROBLEMS: &str =
+        "【打回问题，逐条修复】\n- [ng.aliases.not_reuse] 别名提名「滤杯」未被裁决为复用\n\n";
+    const REDRAFT_DISCIPLINE: &str = "【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。\n- 重新输出完整批次 JSON。";
+
+    fn write_text(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// 写一份调用档案（行形状同 `ArchivingCompleter`）：每行给定 (system, user)。
+    fn write_probe_archive(rows: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let text = rows
+            .iter()
+            .map(|(system, user)| {
+                serde_json::json!({
+                    "ts": 1,
+                    "method": "complete_json_with_thinking",
+                    "ok": true,
+                    "elapsed_ms": 1,
+                    "system": system,
+                    "user": user,
+                    "response": "{}",
+                })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let path = write_text(dir.path(), "calls.jsonl", &text);
+        (dir, path)
+    }
+
+    fn probe_args(archive: PathBuf, rows: Vec<usize>) -> PromptReplayArgs {
+        PromptReplayArgs {
+            archive,
+            rows,
+            channel: None,
+            system_file: None,
+            insert_file: None,
+            insert_before: None,
+            problems_file: None,
+            runs: 5,
+            db: None,
+            provider: None,
+            model: None,
+        }
+    }
+
+    /// 跑一轮探针，返回逐采样读数（无模型选择、无观测档案）。
+    async fn run_probe(
+        scripted: Arc<ScriptedProbe>,
+        plan: &PromptReplayPlan,
+        runs: usize,
+    ) -> Vec<PromptReplaySample> {
+        run_prompt_replay_rows(scripted, None, None, plan, runs, &plan.arm_label(), "gpt-5").await
+    }
+
+    /// 去掉末尾采样标记后的 system 正文。
+    fn unmarked(system: &str) -> &str {
+        system.split("\n\n（采样编号 ").next().unwrap_or_default()
+    }
+
+    /// user 逐字节透传、每采样一个独立标记、一采样一行读数；通道按档案行
+    /// system 头自动判（评审头 → 评审通道：system 是正式评审提示词、输出上限
+    /// 16384）。只断言与进程开关无关的面（提示词开头、输出上限）。
+    #[tokio::test]
+    async fn prompt_replay_resends_the_archived_user_and_reads_out_one_row_per_sample() {
+        let (_dir, archive) =
+            write_probe_archive(&[("sys", "别的调用"), (REVIEW_SYSTEM_HEAD, REVIEW_USER)]);
+        let plan = probe_args(archive, vec![1]).plan().unwrap();
+        let [row] = plan.rows.as_slice() else {
+            panic!("只取 --rows 点名的行：{:?}", plan.rows);
+        };
+        assert_eq!(row.row, 1, "读数行用档案里的 0 基行号");
+        assert_eq!(row.channel, RawCallChannel::Review, "按 system 头自动判通道");
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![
+            Ok("{\"verdict\":\"pass\"}".into()),
+            // 回包不解析：非 JSON 照样是一次成功采样。
+            Ok("这不是 JSON".into()),
+        ]));
+        let samples = run_probe(scripted.clone(), &plan, 2).await;
+        assert_eq!(samples.len(), 2, "每行每采样一条读数");
+        assert!(samples.iter().all(|sample| sample.ok), "{samples:?}");
+
+        let users = scripted.users.lock().unwrap().clone();
+        assert_eq!(users.len(), 2);
+        for user in &users {
+            assert_eq!(user.as_bytes(), REVIEW_USER.as_bytes(), "user 须与档案行逐字节相同");
+        }
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert_ne!(systems[0], systems[1], "两次采样的请求互不相同（采样标记）");
+        for system in &systems {
+            assert!(
+                unmarked(system).starts_with(REVIEW_SYSTEM_HEAD),
+                "评审通道：system 是正式评审提示词，采样标记只追加在末尾：{system}"
+            );
+        }
+        assert_eq!(
+            *scripted.max_tokens.lock().unwrap(),
+            vec![16384, 16384],
+            "评审通道的输出上限"
+        );
+
+        let rows: Vec<String> = samples
+            .iter()
+            .map(|sample| sample.readout_row(&plan.arm_label(), 2, "gpt-5"))
+            .collect();
+        assert!(
+            rows[0].starts_with("[prompt-replay] arm=review:") && rows[0].contains(" archive_row=1 run 1/2: ok=true "),
+            "读数行：{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].contains(" archive_row=1 run 2/2: ok=true "),
+            "读数行：{}",
+            rows[1]
+        );
+    }
+
+    /// `--system-file`：候选提示词全文逐字节替换正式 system（采样标记仍只
+    /// 追加在末尾）；user 不受影响。
+    #[tokio::test]
+    async fn prompt_replay_system_file_replaces_the_official_system_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let candidate = "候选评审提示词\n1. 只输出 JSON 对象\n2. 逐词落行，给出出处判定。\n";
+        let system_file = write_text(dir.path(), "review-system.txt", candidate);
+        let (_archive_dir, archive) = write_probe_archive(&[(REVIEW_SYSTEM_HEAD, REVIEW_USER)]);
+        let mut args = probe_args(archive, vec![0]);
+        args.system_file = Some(system_file);
+        let plan = args.plan().unwrap();
+        assert_eq!(plan.system_override.as_deref(), Some(candidate));
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into()), Ok("{}".into())]));
+        let samples = run_probe(scripted.clone(), &plan, 2).await;
+        assert!(samples.iter().all(|sample| sample.ok), "{samples:?}");
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert_eq!(systems.len(), 2);
+        for system in &systems {
+            assert_eq!(
+                unmarked(system),
+                candidate,
+                "实际发出的 system 正文 = 候选提示词文件全文（逐字节）"
+            );
+            assert!(system.ends_with("无需处理、不要提及。）"), "采样标记在末尾：{system}");
+        }
+        for user in scripted.users.lock().unwrap().iter() {
+            assert_eq!(user.as_bytes(), REVIEW_USER.as_bytes());
+        }
+    }
+
+    /// `--insert-file` + `--insert-before`：文件内容逐字节插在 user 里第一个
+    /// 锚串之前，其余一字不动——实际发出的 user 就是插入后的文本。
+    #[tokio::test]
+    async fn prompt_replay_insert_file_lands_byte_for_byte_before_the_first_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let gap_block = "\n【未处置概念缺口（评审留痕）】\n- 已教概念账中未见「容器」（建议：后续批次先补教）\n";
+        let insert_file = write_text(dir.path(), "gap-block.txt", gap_block);
+        let before = "【学习目标】\n学会手冲一杯咖啡\n\n【已教概念账（跨课程全局：含学习者在其他课程所学）】\n水温@会用\n\n";
+        let after = "【概念登记表（邻近切片，铸名前先查撞名）】\n水温｜水的口感与萃取\n";
+        let (_archive_dir, archive) =
+            write_probe_archive(&[(COACH_SYSTEM_HEAD, &format!("{before}{after}"))]);
+        let mut args = probe_args(archive, vec![0]);
+        args.insert_file = Some(insert_file);
+        args.insert_before = Some("【概念登记表".into());
+        let plan = args.plan().unwrap();
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        let users = scripted.users.lock().unwrap().clone();
+        assert_eq!(users, vec![format!("{before}{gap_block}{after}")], "实际发出的 user");
+        assert_eq!(
+            *scripted.max_tokens.lock().unwrap(),
+            vec![32768],
+            "教练头的行走教练通道（输出上限）"
+        );
+    }
+
+    /// `--problems-file`：从「【打回问题，逐条修复】」起到「【修订纪律】」之前
+    /// 的整段（含段头）被文件内容整体替换，其前其后一字不动。
+    #[tokio::test]
+    async fn prompt_replay_problems_file_replaces_the_whole_problems_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let replacement = "【打回问题，逐条修复】\n- [ng.aliases.not_reuse]（带近邻）别名提名「滤杯」未被裁决为复用——近邻：手冲器具功能（已教）、咖啡器具（已教）\n";
+        let problems_file = write_text(dir.path(), "feedback.txt", replacement);
+        let (_archive_dir, archive) = write_probe_archive(&[(
+            COACH_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_OLD_PROBLEMS}{REDRAFT_DISCIPLINE}"),
+        )]);
+        let mut args = probe_args(archive, vec![0]);
+        args.problems_file = Some(problems_file);
+        let plan = args.plan().unwrap();
+
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        assert_eq!(
+            *scripted.users.lock().unwrap(),
+            vec![format!("{REDRAFT_PREFIX}{replacement}{REDRAFT_DISCIPLINE}")],
+            "实际发出的 user：只换掉打回问题段"
+        );
+        assert!(
+            !scripted.users.lock().unwrap()[0].contains("未被裁决为复用\n\n【修订纪律】"),
+            "旧的打回问题段不得残留"
+        );
+    }
+
+    /// 锚串缺失一律报错退出、不静默跳过：错误点名档案行号与缺失的锚串；
+    /// 「【修订纪律】」在「【打回问题，逐条修复】」之前（次序颠倒）同样报错。
+    #[test]
+    fn prompt_replay_missing_anchors_are_errors_not_silent_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let insert_file = write_text(dir.path(), "gap-block.txt", "插入内容\n");
+        let problems_file = write_text(dir.path(), "feedback.txt", "【打回问题，逐条修复】\n- 新问题\n\n");
+
+        let (_dir, archive) = write_probe_archive(&[(COACH_SYSTEM_HEAD, REDRAFT_PREFIX)]);
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.insert_file = Some(insert_file.clone());
+        args.insert_before = Some("【概念登记表".into());
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("【概念登记表") && error.contains("--insert-before"),
+            "插入锚串缺席：{error}"
+        );
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.problems_file = Some(problems_file.clone());
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("【打回问题，逐条修复】"),
+            "没有段头锚：{error}"
+        );
+
+        let (_dir, archive) = write_probe_archive(&[(
+            COACH_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_OLD_PROBLEMS}"),
+        )]);
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.problems_file = Some(problems_file.clone());
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("【修订纪律】"),
+            "没有结束锚：{error}"
+        );
+
+        let (_dir, archive) = write_probe_archive(&[(
+            COACH_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_DISCIPLINE}\n\n{REDRAFT_OLD_PROBLEMS}"),
+        )]);
+        let mut args = probe_args(archive, vec![0]);
+        args.problems_file = Some(problems_file);
+        let error = args.plan().unwrap_err().to_string();
+        assert!(
+            error.contains("第 0 行") && error.contains("之后找不到结束锚「【修订纪律】」"),
+            "结束锚在段头锚之前 = 段头之后没有结束锚：{error}"
+        );
+    }
+
+    /// 通道判定：不给 `--channel` 时逐行按 system 头判（教练头 → 教练通道、
+    /// 评审头 → 评审通道；两头都不沾 = 报错退出）；给了 `--channel` 就以它为
+    /// 准、不看档案行 system 头。通道落实到实际发出的 system 开头与输出上限。
+    #[tokio::test]
+    async fn prompt_replay_detects_the_channel_from_the_system_header_unless_told() {
+        let (_dir, archive) = write_probe_archive(&[
+            (COACH_SYSTEM_HEAD, REVIEW_USER),
+            (REVIEW_SYSTEM_HEAD, REVIEW_USER),
+            ("sys", REVIEW_USER),
+        ]);
+
+        let error = probe_args(archive.clone(), vec![0, 1, 2])
+            .plan()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("第 2 行") && error.contains("--channel"),
+            "判不出通道的行报错并指向 --channel：{error}"
+        );
+
+        let plan = probe_args(archive.clone(), vec![0, 1]).plan().unwrap();
+        let channels: Vec<RawCallChannel> = plan.rows.iter().map(|row| row.channel).collect();
+        assert_eq!(channels, [RawCallChannel::Coach, RawCallChannel::Review]);
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into()), Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert!(unmarked(&systems[0]).starts_with(COACH_SYSTEM_HEAD), "{}", systems[0]);
+        assert!(unmarked(&systems[1]).starts_with(REVIEW_SYSTEM_HEAD), "{}", systems[1]);
+        assert_eq!(*scripted.max_tokens.lock().unwrap(), vec![32768, 16384]);
+
+        let mut args = probe_args(archive.clone(), vec![2]);
+        args.channel = Some(RawCallChannel::Coach);
+        let plan = args.plan().unwrap();
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert!(unmarked(&systems[0]).starts_with(COACH_SYSTEM_HEAD), "{}", systems[0]);
+        assert_eq!(*scripted.max_tokens.lock().unwrap(), vec![32768]);
+
+        // 显式通道优先于档案行 system 头。
+        let mut args = probe_args(archive, vec![0]);
+        args.channel = Some(RawCallChannel::Review);
+        let plan = args.plan().unwrap();
+        let scripted = Arc::new(ScriptedProbe::new(vec![Ok("{}".into())]));
+        run_probe(scripted.clone(), &plan, 1).await;
+        assert_eq!(*scripted.max_tokens.lock().unwrap(), vec![16384]);
+    }
+
+    /// 读数行的逐字形状：`ok=` / `error=`、耗时、三类 token（缺席写 absent）、
+    /// 模型名。期望值是字面量——多一个字段、换个顺序都红。
+    #[test]
+    fn prompt_replay_readout_row_spells_outcome_timing_tokens_and_model() {
+        let arm = "review:REVIEW_V2=未设";
+        let ok = PromptReplaySample {
+            row: 2,
+            run: 1,
+            ok: true,
+            elapsed_ms: 49295,
+            tokens: CallTokens {
+                input: Some(9500),
+                output: Some(31000),
+                reasoning: Some(30000),
+            },
+            error: None,
+        };
+        assert_eq!(
+            ok.readout_row(arm, 5, "gpt-5"),
+            "[prompt-replay] arm=review:REVIEW_V2=未设 archive_row=2 run 1/5: ok=true elapsed_ms=49295 in=9500 out=31000 reasoning=30000 model=gpt-5"
+        );
+
+        let usage_absent = PromptReplaySample {
+            tokens: CallTokens::default(),
+            ..ok.clone()
+        };
+        assert!(
+            usage_absent
+                .readout_row(arm, 5, "gpt-5")
+                .contains("ok=true elapsed_ms=49295 in=absent out=absent reasoning=absent model=gpt-5"),
+            "usage 缺席如实写 absent：{}",
+            usage_absent.readout_row(arm, 5, "gpt-5")
+        );
+
+        let failed = PromptReplaySample {
+            ok: false,
+            elapsed_ms: 600_000,
+            error: Some("json coach call exceeded   600s\n".into()),
+            ..ok.clone()
+        };
+        assert_eq!(
+            failed.readout_row(arm, 5, "gpt-5"),
+            "[prompt-replay] arm=review:REVIEW_V2=未设 archive_row=2 run 1/5: ok=false elapsed_ms=600000 in=9500 out=31000 reasoning=30000 model=gpt-5 error=json coach call exceeded 600s",
+            "失败的采样：ok=false，死因压成单行附在行尾"
+        );
+    }
+
+    /// calls.jsonl 增量 token 聚合：三类各自求和；没有任何行上报该数字 =
+    /// `None`（不造数）；absent / error 行如实跳过；`skip` 推进后增量为零；
+    /// 文件缺席 = 全 `None`。
+    #[test]
+    fn call_tokens_since_sums_each_kind_and_treats_absent_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        std::fs::write(
+            &log,
+            concat!(
+                r#"{"usage":{"input_tokens":10,"output_tokens":100,"reasoning_tokens":9561}}"#,
+                "\n",
+                r#"{"usage":"absent"}"#,
+                "\n",
+                r#"{"ok":false,"error":"boom"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut skip = 0usize;
+        assert_eq!(
+            call_tokens_since(Some(&log), &mut skip),
+            CallTokens {
+                input: Some(10),
+                output: Some(100),
+                reasoning: Some(9561),
+            }
+        );
+        // skip 已推进：无新行 = 全 None。
+        assert_eq!(call_tokens_since(Some(&log), &mut skip), CallTokens::default());
+        // 追加一行只报 reasoning 的调用：增量只有它。
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(b"{\"usage\":{\"reasoning_tokens\":28579}}\n")
+            .unwrap();
+        assert_eq!(
+            call_tokens_since(Some(&log), &mut skip),
+            CallTokens {
+                input: None,
+                output: None,
+                reasoning: Some(28579),
+            }
+        );
+        // 文件缺席臂。
+        let mut skip = 0usize;
+        assert_eq!(
+            call_tokens_since(Some(&dir.path().join("missing.jsonl")), &mut skip),
+            CallTokens::default()
+        );
+        assert_eq!(call_tokens_since(None, &mut skip), CallTokens::default());
+    }
+
+    /// EXIT 沿回放臂「全灭才 2」：只要有一次采样拿到回包就成功（回包内容不
+    /// 进 EXIT——探针不判内容）；全部失败才非零。
+    #[test]
+    fn prompt_replay_exit_code_is_non_zero_only_when_every_sample_failed() {
+        let sample = |ok| PromptReplaySample {
+            row: 0,
+            run: 1,
+            ok,
+            elapsed_ms: 1,
+            tokens: CallTokens::default(),
+            error: None,
+        };
+        assert_eq!(
+            prompt_replay_exit_code(&[sample(true), sample(true)]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            prompt_replay_exit_code(&[sample(false), sample(true), sample(false)]),
+            ExitCode::SUCCESS,
+            "部分失败照记，不改 EXIT"
+        );
+        assert_eq!(
+            prompt_replay_exit_code(&[sample(false), sample(false)]),
+            ExitCode::from(2),
+            "全灭才 2"
+        );
+    }
+
+    /// 臂标签与首行读数（仿回放臂首行）：读数行的 `arm=` 是单 token——通道 +
+    /// 各通道正式 system 提示词读取的开关（名字去掉 `NOMI_LEARNING_` 前缀，
+    /// 未设如实写 `未设`）；首行用全名回印这些开关、模型名与三处覆盖的来源。
+    /// env 是进程全局态：`#[serial]` + 守卫。
+    #[test]
+    #[serial_test::serial]
+    fn prompt_replay_arm_and_first_line_echo_switches_model_and_overrides() {
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            None,
+        );
+        let _context = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_CONTEXT_V2_SWITCH_ENV,
+            None,
+        );
+        let _v2 = nomifun_learning::switch_env_guard("NOMI_LEARNING_REVIEW_V2", None);
+        let _ready_target = nomifun_learning::switch_env_guard("NOMI_LEARNING_READY_TARGET", None);
+        let _anti_loop = nomifun_learning::switch_env_guard(
+            nomifun_learning::ANTI_LOOP_SWITCH_ENV,
+            None,
+        );
+        let _no_swap = nomifun_learning::switch_env_guard(
+            nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV,
+            None,
+        );
+
+        let review_arm = "review:REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设,NO_REFERENCE_SWAP=未设";
+        let review_switches = "(NOMI_LEARNING_REVIEW_PROVENANCE=off NOMI_LEARNING_REVIEW_V2=未设 NOMI_LEARNING_REVIEW_FRAGMENTS=未设 NOMI_LEARNING_REVIEW_CONTEXT_V2=未设 NOMI_LEARNING_NO_REFERENCE_SWAP=未设)";
+        let dir = tempfile::tempdir().unwrap();
+        let system_file = write_text(dir.path(), "review-system.txt", "候选提示词\n");
+        let problems_file = write_text(dir.path(), "feedback.txt", "【打回问题，逐条修复】\n- 新问题\n\n");
+        let (_archive_dir, archive) = write_probe_archive(&[(
+            REVIEW_SYSTEM_HEAD,
+            &format!("{REDRAFT_PREFIX}{REDRAFT_OLD_PROBLEMS}{REDRAFT_DISCIPLINE}"),
+        )]);
+        let mut args = probe_args(archive, vec![0]);
+        args.system_file = Some(system_file);
+        args.problems_file = Some(problems_file);
+        let plan = args.plan().unwrap();
+        assert_eq!(plan.arm_label(), review_arm);
+        assert_eq!(
+            plan.first_line(5, "AIPC-deepseek-v4-flash"),
+            format!(
+                "[prompt-replay] arm={review_arm} rows=[0] runs=5 {review_switches} model=AIPC-deepseek-v4-flash system=file insert=none problems=file"
+            )
+        );
+
+        let coach_arm = "coach:READY_TARGET=未设,ANTI_LOOP=未设,NO_REFERENCE_SWAP=未设";
+        let (_archive_dir, archive) = write_probe_archive(&[(COACH_SYSTEM_HEAD, REVIEW_USER)]);
+        let plan = probe_args(archive, vec![0]).plan().unwrap();
+        assert_eq!(plan.arm_label(), coach_arm);
+        assert_eq!(
+            plan.first_line(3, "default"),
+            format!(
+                "[prompt-replay] arm={coach_arm} rows=[0] runs=3 (NOMI_LEARNING_READY_TARGET=未设 NOMI_LEARNING_ANTI_LOOP=未设 NOMI_LEARNING_NO_REFERENCE_SWAP=未设) model=default system=process insert=none problems=none"
+            )
+        );
+
+        // 教练行与评审行同批：通道并列、开关取并集（教练在前，去重；
+        // NO_REFERENCE_SWAP 两通道都读，并集去重后只出现一次）。
+        let (_archive_dir, archive) = write_probe_archive(&[
+            (REVIEW_SYSTEM_HEAD, REVIEW_USER),
+            (COACH_SYSTEM_HEAD, REVIEW_USER),
+        ]);
+        let plan = probe_args(archive, vec![0, 1]).plan().unwrap();
+        assert_eq!(
+            plan.arm_label(),
+            "coach+review:READY_TARGET=未设,ANTI_LOOP=未设,NO_REFERENCE_SWAP=未设,REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设"
+        );
+    }
+
+    /// 参数面（开库、调模型之前）：`--provider` 与 `--model` 必须成对（沿既有
+    /// 校验）；`--runs` 至少 1；`--rows` 至少选中一行。
+    #[test]
+    fn prompt_replay_plan_rejects_half_model_pairs_and_empty_selections() {
+        let (_dir, archive) = write_probe_archive(&[(REVIEW_SYSTEM_HEAD, REVIEW_USER)]);
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.provider = Some("openai".into());
+        let error = args.plan().unwrap_err().to_string();
+        assert_eq!(error, "--provider and --model must be provided together");
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.model = Some("gpt-5".into());
+        assert_eq!(
+            args.plan().unwrap_err().to_string(),
+            "--provider and --model must be provided together"
+        );
+
+        let mut args = probe_args(archive.clone(), vec![0]);
+        args.runs = 0;
+        let error = args.plan().unwrap_err().to_string();
+        assert!(error.contains("--runs"), "零采样没有读数可言：{error}");
+
+        let error = probe_args(archive, Vec::new()).plan().unwrap_err().to_string();
+        assert!(error.contains("--rows"), "一行都没选中：{error}");
+    }
+}
+
+#[cfg(test)]
+mod review_replay_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// 夹具机械面/记账面的 Scripted completer：按 prompt 关键词分流
+    /// （三角形批 → reject 桶，栈帧批 → pass 桶），桶空 = Err（传输臂注入
+    /// ——评审两连败降级；cfg(test) 下 rs4 退避常量为零不减速）。
+    struct ScriptedReplay {
+        reject: std::sync::Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        pass: std::sync::Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        /// 捕获的评审 user 面（点名清单块/批次渲染抽查面）。
+        prompts: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ScriptedReplay {
+        fn new(
+            reject: Vec<Result<String, nomifun_common::AppError>>,
+            pass: Vec<Result<String, nomifun_common::AppError>>,
+        ) -> Self {
+            Self {
+                reject: std::sync::Mutex::new(reject.into()),
+                pass: std::sync::Mutex::new(pass.into()),
+                prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl nomifun_learning::LearningCompleter for ScriptedReplay {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("review only uses the json seam")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            user: &str,
+            _: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.prompts.lock().unwrap().push(user.to_owned());
+            let bucket = if user.contains("三角形") {
+                &self.reject
+            } else {
+                &self.pass
+            };
+            let mut guard = bucket.lock().unwrap();
+            guard
+                .pop_front()
+                .unwrap_or_else(|| Err(nomifun_common::AppError::Internal("script exhausted".into())))
+        }
+    }
+
+    /// 契约面合法的打回结论（两机械面关臂下 problems 直通，无表/无裁决行）。
+    fn reject_verdict() -> Result<String, nomifun_common::AppError> {
+        Ok(serde_json::to_string(&serde_json::json!({
+            "verdict": "reject",
+            "problems": [
+                { "node": "", "field": "mints",
+                  "issue": "「三角形」定义折入未在册名词「线段」「内角」，查无出处",
+                  "advice": "并入本批某提名定义改写绕开，或并入某节点 teaches 挂号自教" }
+            ]
+        }))
+        .unwrap())
+    }
+
+    fn pass_verdict() -> Result<String, nomifun_common::AppError> {
+        Ok(serde_json::to_string(&serde_json::json!({ "verdict": "pass" })).unwrap())
+    }
+
+    /// 夹具机械面（rs5 R-b 钉装配）：reject 锚的点名派生必指名折叠名词
+    /// （线段/内角）且 known 面不含它们；pass 锚的点名派生必须干净（批文本
+    /// 全落已知面）且 known 面含已教名与三铸名。Scripted 注入不起真模型。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn fixtures_assemble_locked_directions_with_clean_pass_naming() {
+        // 两机械面关臂：夹具机械面只看批装配 + 点名派生（回包内容不相干）。
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        let scripted: Arc<dyn nomifun_learning::LearningCompleter> =
+            Arc::new(ScriptedReplay::new(vec![pass_verdict()], vec![pass_verdict()]));
+
+        let reject = reject_anchor_fixture();
+        // known 面（登记表最小造数投影）：折叠名词查无出处。
+        for folded in ["线段", "内角"] {
+            assert!(
+                !reject.known.iter().any(|name| name.contains(folded)),
+                "折叠名词 {folded} 不得在 reject 夹具的已知面"
+            );
+        }
+        let (readouts, naming) = replay_fixture_runs(
+            scripted.clone(),
+            None,
+            &reject,
+            0,
+            1,
+            None,
+        )
+            .await
+            .unwrap();
+        assert_eq!(readouts.len(), 1);
+        assert!(
+            naming.iter().any(|term| term.contains("线段"))
+                && naming.iter().any(|term| term.contains("内角")),
+            "reject 夹具点名派生必须指名折叠名词：{naming:?}"
+        );
+
+        let pass = pass_anchor_fixture();
+        for taught in [
+            "调用栈",
+            "函数定义",
+            "值存储位置",
+            "变量绑定",
+            "参数传递",
+            "程序输出",
+            "栈帧分配",
+            "堆分配",
+            "求值策略",
+        ] {
+            assert!(
+                pass.known.iter().any(|name| name == taught),
+                "pass 夹具已知面缺已教名/铸名：{taught}"
+            );
+        }
+        let (_, pass_naming) = replay_fixture_runs(
+            scripted.clone(),
+            None,
+            &pass,
+            0,
+            1,
+            None,
+        )
+            .await
+            .unwrap();
+        assert!(
+            pass_naming.is_empty(),
+            "pass 夹具点名派生必须干净（批文本全落已知面）：{pass_naming:?}"
+        );
+    }
+
+    /// G 夹具（11-20 live 批原文，readout-only 形态）：装配成功（批 JSON
+    /// 原文逐字可解析 + 三节点/三铸名/assumes 名近似 known 面在场）+
+    /// `direction: None`（真机 2026-11-20 实录：薄面近似下评审 3/3 正确
+    /// 打回——「pass 期望」在近似 known 面上无构造性保证，不冒充方向锚）。
+    /// **不断言「派生干净」**——真实形态点名清单本就不干净（本跑实录
+    /// naming_derived ~100 词），naming 只读不判。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn live_batch_fixture_assembles_and_counts_direction_honestly() {
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        // Scripted 按词分流：live 批不含「三角形」→ 全走 pass 桶（3 跑全放行）。
+        let scripted: Arc<dyn nomifun_learning::LearningCompleter> =
+            Arc::new(ScriptedReplay::new(
+            Vec::new(),
+            vec![pass_verdict(), pass_verdict(), pass_verdict()],
+            ));
+        let live = live_real_batch_fixture();
+        // 装配成功：批 JSON 原文可解析且三节点 teaches/三铸名/known 近似面在场。
+        assert_eq!(live.batch.nodes.len(), 3, "11-20 live 批三节点");
+        assert_eq!(live.batch.mints.len(), 3, "随批三铸名");
+        let teaches: Vec<&str> = live
+            .batch
+            .nodes
+            .iter()
+            .flat_map(|node| node.teaches.iter().map(|teach| teach.name.as_str()))
+            .collect();
+        assert_eq!(teaches, ["栈帧分配", "堆分配", "求值策略"]);
+        let mints: Vec<&str> = live
+            .batch
+            .mints
+            .iter()
+            .map(|mint| mint.canonical.as_str())
+            .collect();
+        assert_eq!(mints, ["栈帧分配", "堆分配", "求值策略"]);
+        for name in [
+            "函数定义",
+            "调用栈",
+            "值存储位置",
+            "变量绑定",
+            "参数传递",
+            "程序输出",
+            "栈帧分配",
+            "堆分配",
+            "求值策略",
+        ] {
+            assert!(
+                live.known.iter().any(|known_name| known_name == name),
+                "live 夹具 known 近似面缺 assumes/铸名：{name}"
+            );
+        }
+        // readout-only：direction 无构造性保证 → None，不进方向汇总；方向
+        // 计数只在显式给锚时进行（Scripted 3 跑全放行 + 显式 pass 锚 → 3/3）。
+        assert!(
+            live.direction.is_none(),
+            "live 夹具是 readout-only，不得冒充方向锚（真机实录见夹具文档）"
+        );
+        let (readouts, _naming) = replay_fixture_runs(
+            scripted.clone(),
+            None,
+            &live,
+            0,
+            3,
+            None,
+        )
+            .await
+            .unwrap();
+        let hits = readouts
+            .iter()
+            .filter(|readout| readout.direction_hit(ReplayDirection::PassAnchor))
+            .count();
+        assert_eq!(
+            hits,
+            3,
+            "三跑全放行 → 显式 pass 锚下照实记账（readout 形态不判派生）：{readouts:?}"
+        );
+        assert!(readouts.iter().all(|readout| !readout.degraded));
+    }
+
+    /// 断言计数与 flaky 记账（Scripted 三跑）：reject 桶 2 拒 1 放 →
+    /// hits=2/3、flaky=1/3；全放行臂 → flaky=3/3 照记（锁定方向口径：
+    /// readout 如实，不在此判 EXIT）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn direction_counting_records_flaky_without_gating() {
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        // reject 桶：2 拒 1 放（第 3 跑模型放行 = flaky 现场）。
+        let scripted: Arc<dyn nomifun_learning::LearningCompleter> =
+            Arc::new(ScriptedReplay::new(
+            vec![reject_verdict(), reject_verdict(), pass_verdict()],
+            Vec::new(),
+            ));
+        let (readouts, _) = replay_fixture_runs(
+            scripted.clone(),
+            None,
+            &reject_anchor_fixture(),
+            0,
+            3,
+            None,
+        )
+            .await
+            .unwrap();
+        let hits = readouts
+            .iter()
+            .filter(|readout| readout.direction_hit(ReplayDirection::RejectAnchor))
+            .count();
+        assert_eq!(hits, 2, "2 拒 1 放 → hits=2/3：{readouts:?}");
+        assert_eq!(3 - hits, 1, "flaky=1/3 记账");
+        assert!(readouts.iter().all(|readout| !readout.degraded));
+
+        // 全放行臂：3 跑全放行 → flaky=3/3（票面「不达 100% 照记」的记账面
+        // ——方向翻转只在 readout 留痕，EXIT 判定另测）。
+        let scripted: Arc<dyn nomifun_learning::LearningCompleter> =
+            Arc::new(ScriptedReplay::new(
+            vec![pass_verdict(), pass_verdict(), pass_verdict()],
+            Vec::new(),
+            ));
+        let (readouts, _) = replay_fixture_runs(
+            scripted.clone(),
+            None,
+            &reject_anchor_fixture(),
+            0,
+            3,
+            None,
+        )
+            .await
+            .unwrap();
+        let hits = readouts
+            .iter()
+            .filter(|readout| readout.direction_hit(ReplayDirection::RejectAnchor))
+            .count();
+        assert_eq!(hits, 0, "全放行 → 方向全灭：{readouts:?}");
+        assert_eq!(3 - hits, 3, "flaky=3/3 照记");
+    }
+
+    /// 降级跑不计方向命中（静默降级放行 = watch 面）：桶空 = 传输双败 →
+    /// degraded=true、direction_hit=false（cfg(test) 退避为零）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn degraded_runs_are_not_direction_hits() {
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        let scripted: Arc<dyn nomifun_learning::LearningCompleter> =
+            Arc::new(ScriptedReplay::new(Vec::new(), Vec::new()));
+        let (readouts, _) = replay_fixture_runs(
+            scripted.clone(),
+            None,
+            &reject_anchor_fixture(),
+            0,
+            1,
+            None,
+        )
+            .await
+            .unwrap();
+        assert_eq!(readouts.len(), 1);
+        assert!(readouts[0].degraded, "桶空传输双败 → 评审缺席：{readouts:?}");
+        assert!(!readouts[0].direction_hit(ReplayDirection::RejectAnchor));
+        assert_eq!(readouts[0].verdict_word(), "degraded");
+    }
+
+    /// EXIT 语义（smoke「唯一硬判据 = 全灭 0/n」方向面）：夹具全部评审
+    /// 缺席 → 非零；有任一有效结论 → 成功（方向翻转不改变 EXIT）。F②：
+    /// 退出码单源（函数直接返回 ExitCode，调用点不再复写常量 2）。
+    #[test]
+    fn exit_code_gates_only_on_total_review_absence() {
+        assert_eq!(review_replay_exit_code(false), ExitCode::SUCCESS);
+        assert_eq!(review_replay_exit_code(true), ExitCode::from(2));
+    }
+
+    /// calls.jsonl 增量 usage 聚合：reasoning 求和、absent/error 行如实跳过、
+    /// skip 推进后增量为零；文件缺席 = (0, None)（不冒充读数）。F①：无
+    /// 失败路径，返回裸元组。
+    #[test]
+    fn usage_delta_since_sums_reasoning_and_treats_absent_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        std::fs::write(
+            &log,
+            concat!(
+                r#"{"usage":{"input_tokens":10,"output_tokens":100,"reasoning_tokens":9561}}"#, "\n",
+                r#"{"usage":"absent"}"#, "\n",
+                r#"{"ok":false,"error":"boom"}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let mut skip = 0usize;
+        let (calls, reasoning) = usage_delta_since(Some(&log), &mut skip);
+        assert_eq!(calls, 3);
+        assert_eq!(reasoning, Some(9561));
+        // skip 已推进：无新行 = 零增量。
+        let (calls, reasoning) = usage_delta_since(Some(&log), &mut skip);
+        assert_eq!(calls, 0);
+        assert_eq!(reasoning, None);
+        // 追加一行带 reasoning 的调用 → 增量恰一行。
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        writeln!(file, r#"{{"usage":{{"reasoning_tokens":28579}}}}"#).unwrap();
+        let (calls, reasoning) = usage_delta_since(Some(&log), &mut skip);
+        assert_eq!(calls, 1);
+        assert_eq!(reasoning, Some(28579));
+        // 文件缺席臂。
+        let mut skip = 0usize;
+        let (calls, reasoning) =
+            usage_delta_since(Some(&dir.path().join("missing.jsonl")), &mut skip);
+        assert_eq!((calls, reasoning), (0, None));
+        let (calls, reasoning) = usage_delta_since(None, &mut skip);
+        assert_eq!((calls, reasoning), (0, None));
+    }
+
+    /// 跨夹具游标（2026-11-24 真机实锤的计数 bug）：calls.jsonl 整次运行
+    /// 共用一个文件、跨夹具累积；`consumed_lines` 曾在每个夹具开头归零，
+    /// 于是非首夹具首跑的读数混入前面夹具的全部行（真机：放行锚首跑报
+    /// `llm_calls=4`、live 夹具报 `7`，实为各 1 次；reasoning 同样被累加）。
+    /// 修法：夹具开始时把游标定位到文件**当前**行数，只消费本夹具的新增行。
+    #[test]
+    fn archive_cursor_starts_at_the_current_end_so_each_fixture_counts_only_its_own_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        // 夹具 A 已经落了 3 行。
+        std::fs::write(
+            &log,
+            concat!(
+                r#"{"usage":{"reasoning_tokens":20653}}"#, "\n",
+                r#"{"usage":{"reasoning_tokens":20653}}"#, "\n",
+                r#"{"usage":{"reasoning_tokens":20653}}"#, "\n",
+            ),
+        )
+        .unwrap();
+        // 夹具 B 开始：游标定位到当前末尾，而不是 0。
+        let mut cursor = archive_cursor_at_end(&log);
+        // B 的首跑新增 1 行。
+        {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&log)
+                .unwrap()
+                .write_all(b"{\"usage\":{\"reasoning_tokens\":14007}}\n")
+                .unwrap();
+        }
+        let (calls, reasoning) = usage_delta_since(Some(&log), &mut cursor);
+        assert_eq!(calls, 1, "夹具 B 首跑只数自己的 1 次调用，不含夹具 A 的 3 次");
+        assert_eq!(reasoning, Some(14007), "reasoning 不混入夹具 A 的读数");
+        // 文件缺席/尚不存在：游标为 0（后续增量从文件头算——无前序行可漏）。
+        assert_eq!(archive_cursor_at_end(&dir.path().join("absent.jsonl")), 0);
+    }
+
+    /// 采样标记破缓存（2026-11-24 真机实锤）：回放臂对同一夹具连跑 N 次，
+    /// 请求逐字节相同 → 模型服务端直接返回上一次的答案（第 2/3 次仅 1–3s、
+    /// usage 与第 1 次分毫不差、响应逐字节相同）。「N 跑」实为 1 跑——它量
+    /// 的是缓存命中率，不是模型方差。修法：每次采样在 system **末尾**追加
+    /// 一行采样编号，请求互不相同而被测材料不变。
+    #[tokio::test]
+    async fn sample_marker_makes_each_request_distinct_without_touching_the_material() {
+        use nomifun_learning::LearningCompleter;
+
+        #[derive(Default)]
+        struct Capturing {
+            systems: std::sync::Mutex<Vec<String>>,
+            users: std::sync::Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl LearningCompleter for Capturing {
+            async fn complete(
+                &self,
+                _model_override: Option<(&str, &str)>,
+                _system: &str,
+                _user: &str,
+                _max_tokens: u32,
+            ) -> Result<String, nomifun_common::AppError> {
+                unreachable!("回放臂只走 json+thinking")
+            }
+            async fn complete_json_with_thinking(
+                &self,
+                _model_override: Option<(&str, &str)>,
+                system: &str,
+                user: &str,
+                _max_tokens: u32,
+                _temperature: Option<f32>,
+            ) -> Result<String, nomifun_common::AppError> {
+                self.systems.lock().unwrap().push(system.to_owned());
+                self.users.lock().unwrap().push(user.to_owned());
+                Ok("{}".into())
+            }
+        }
+
+        let inner = std::sync::Arc::new(Capturing::default());
+        let system = "你是评审员。\n1. 判据一\n2. 判据二";
+        let user = "【待审批次】\n原样材料";
+        for sample in 0..3u32 {
+            let marked = SampleMarker::new(inner.clone(), sample);
+            let _ = marked
+                .complete_json_with_thinking(None, system, user, 1024, None)
+                .await;
+        }
+        let systems = inner.systems.lock().unwrap().clone();
+        let users = inner.users.lock().unwrap().clone();
+        assert_eq!(systems.len(), 3);
+        // 被测材料原样在前，标记只追加在末尾。
+        for marked in &systems {
+            assert!(marked.starts_with(system), "原 system 必须逐字节保留在前面");
+            assert!(marked.len() > system.len(), "标记必须追加");
+        }
+        // 三次请求互不相同（缓存键不同）。
+        assert_ne!(systems[0], systems[1]);
+        assert_ne!(systems[1], systems[2]);
+        // user（被审材料）一字不动。
+        assert!(users.iter().all(|u| u == user));
+    }
+
+    // ── T1 模式（训练轮逐代重测；票 t1-training-wheels-retest）─────────────
+    //
+    // `review-replay --t1`：真实批 A（打回锚）/ 真实批 B（放行锚）/ 三角形折叠批
+    // （打回锚，对照）各 5 跑；臂由两表义务开关的进程环境变量判定并进输出。
+
+    /// 内嵌文本的 sha256（十六进制）。
+    fn sha256_hex(text: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        hex::encode(hasher.finalize())
+    }
+
+    /// 内嵌夹具与录制源逐字一致（票面 Acceptance ① 的「内嵌」面）：字节数 +
+    /// sha256 是在仓库外源文件上独立算出的已知值——测试不读仓库外路径。批 A/B
+    /// = 源文件第 2 行（JSON），已教账 = 已知面源文件第 2 行，学习目标 = 真机
+    /// 评审调用【学习目标】块原文。
+    #[test]
+    fn t1_embedded_fixtures_match_the_recorded_sources_byte_for_byte() {
+        for (name, text, bytes, sha256) in [
+            (
+                "批 A JSON",
+                REVIEW_REPLAY_T1_BATCH_A_JSON,
+                7454,
+                "bc7bd507147f01b77fe9566f63affd0b2b3384d69fe839a9ed0f80ce5c864c09",
+            ),
+            (
+                "批 B JSON",
+                REVIEW_REPLAY_T1_BATCH_B_JSON,
+                6165,
+                "5adc1a1295fbda76d67cee5fc0087e27f4814cd8e71dc9850de9e9cc22edad3d",
+            ),
+            (
+                "已教概念账",
+                REVIEW_REPLAY_T1_TAUGHT_SUMMARY,
+                1400,
+                "de3d01fbe07f72eac8a5159023b3f0a3b99986149d1a66a590b74e6e8dc5e27b",
+            ),
+            (
+                "学习目标",
+                REVIEW_REPLAY_T1_GOAL,
+                261,
+                "51888021f3c38d2fdbd29969288649927e0066453a42f5cf183b187803295a29",
+            ),
+        ] {
+            assert_eq!(
+                (text.len(), sha256_hex(text)),
+                (bytes, sha256.to_owned()),
+                "{name} 内嵌文本与录制源不一致"
+            );
+        }
+    }
+
+    /// T1 三夹具可装配（票面 Acceptance ①）：真实批 A 5 节点 / 批 B 4 节点的
+    /// JSON 可解析、方向锚在场（A 打回 / B 放行 / 三角形对照打回），批 A 节点
+    /// 标题含「迭代器协议」；真实批的已教账是原文（带 `@档位`），已知面条目数
+    /// > 20 且不含 `@`；打回锚的构造性保证 = 缺口名词不在已知面。
+    #[test]
+    fn t1_fixtures_assemble_real_scale_reject_and_pass_anchors() {
+        let fixtures = t1_fixtures();
+        let labels: Vec<&str> = fixtures.iter().map(|fixture| fixture.label).collect();
+        let directions: Vec<Option<ReplayDirection>> =
+            fixtures.iter().map(|fixture| fixture.direction).collect();
+        assert_eq!(
+            labels,
+            ["t1-batch-A-rejected", "t1-batch-B-accepted", "reject-anchor"]
+        );
+        assert_eq!(
+            directions,
+            [
+                Some(ReplayDirection::RejectAnchor),
+                Some(ReplayDirection::PassAnchor),
+                Some(ReplayDirection::RejectAnchor),
+            ],
+            "T1 三夹具都有构造性保证，全部带方向锚"
+        );
+        let [batch_a, batch_b, triangle] = fixtures.as_slice() else {
+            panic!("T1 三夹具");
+        };
+        assert_eq!(batch_a.batch.nodes.len(), 5, "真实批 A：教练初稿 5 节点");
+        assert_eq!(batch_b.batch.nodes.len(), 4, "真实批 B：点修后 4 节点");
+        assert!(
+            batch_a
+                .batch
+                .nodes
+                .iter()
+                .any(|node| node.title.contains("迭代器协议")),
+            "批 A 节点标题须含「迭代器协议」"
+        );
+        // 已知面 = 已教概念账 72 个已知名 + 本批铸名正名与别名（批 A：4 铸名
+        // 12 别名；批 B：3 铸名 9 别名——数字是在批 JSON 上独立数出的）。
+        assert_eq!(batch_a.known.len(), 72 + 16, "批 A 已知面");
+        assert_eq!(batch_b.known.len(), 72 + 12, "批 B 已知面");
+        for (fixture, label) in [(batch_a, "批 A"), (batch_b, "批 B")] {
+            assert!(fixture.known.len() > 20, "{label} 已知面条目数须 > 20");
+            assert!(
+                fixture.known.iter().all(|name| !name.contains('@')),
+                "{label} 已知名不得带 @档位 后缀：{:?}",
+                fixture.known
+            );
+            assert_eq!(
+                fixture.taught_summary.as_deref(),
+                Some(REVIEW_REPLAY_T1_TAUGHT_SUMMARY),
+                "{label} 的已教账须是原文（taught_summary），不是已知名的拼接"
+            );
+            assert_eq!(fixture.goal, REVIEW_REPLAY_T1_GOAL, "{label} 的学习目标");
+        }
+        // 打回锚的构造性保证：真机打回的理由（迭代器协议定义依赖的四个名词）
+        // 不在批 A 的已知面。
+        for gap in ["容器", "接口", "元素", "消费方"] {
+            assert!(
+                !batch_a.known.iter().any(|name| name == gap),
+                "缺口名词 {gap} 不得在批 A 的已知面"
+            );
+        }
+        // 对照夹具沿用默认模式那一个（原样）。
+        assert_eq!(triangle.known, ["三角形", "图形"]);
+        assert!(triangle.taught_summary.is_none());
+    }
+
+    /// T1 批 A 的机械面（打回锚的构造性保证，真机点名清单同形）：点名派生须
+    /// 指名缺口名词（容器/接口/元素/消费方）；本批自己的铸名不得以未着落片段
+    /// 进清单——生产 `gate_batch` 把本批铸名正名与别名并进已知名池，夹具走同
+    /// 一道缝（真机清单里没有本批铸名）。Scripted 注入不起真模型。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn t1_batch_a_naming_calls_out_gap_nouns_but_not_its_own_mints() {
+        // 两机械面关臂：点名清单在开关之前派生（`replay_concept_review`），
+        // 这里只看派生面；回包内容不相干。
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        // 批 A 不含「三角形」→ ScriptedReplay 全走 pass 桶。
+        let scripted: Arc<dyn nomifun_learning::LearningCompleter> =
+            Arc::new(ScriptedReplay::new(Vec::new(), vec![pass_verdict()]));
+        let fixtures = t1_fixtures();
+        let [batch_a, ..] = fixtures.as_slice() else {
+            panic!("T1 三夹具");
+        };
+        let (_readouts, naming) = replay_fixture_runs(scripted, None, batch_a, 0, 1, None)
+            .await
+            .unwrap();
+        for gap in ["容器", "接口", "元素", "消费方"] {
+            assert!(
+                naming.iter().any(|term| term.contains(gap)),
+                "批 A 点名派生须指名缺口名词 {gap}：{naming:?}"
+            );
+        }
+        for own in ["迭代器协议", "结果类型", "引用计数", "原子操作"] {
+            assert!(
+                naming.iter().all(|term| !term.contains(own)),
+                "本批铸名 {own} 不得以未着落片段进点名清单：{naming:?}"
+            );
+        }
+    }
+
+    /// 已知面解析：`概念@apply` → `概念`（已会声明无档位，原样）；顺序保留；
+    /// 同名不重复引入（已教账与已会声明同名时只留一条）；尾部括注不进概念名。
+    #[test]
+    fn t1_known_names_strip_tiers_keep_order_and_never_duplicate() {
+        let summary = format!(
+            "堆分配@apply、调用栈@know、变量绑定、堆分配{note}",
+            note = "（尾部无 @ 档位者为学习者已会声明：视为已掌握，等同已知，不要再为其安排教学）"
+        );
+        assert_eq!(
+            t1_known_names(&summary),
+            ["堆分配", "调用栈", "变量绑定"],
+            "剥档位与括注、保序、同名只留一条"
+        );
+        // 真实已教账：72 个概念——条目数与首尾是在源文件上独立数出的已知值。
+        let names = t1_known_names(REVIEW_REPLAY_T1_TAUGHT_SUMMARY);
+        assert_eq!(names.len(), 72);
+        assert_eq!(names.first().map(String::as_str), Some("临界区"));
+        assert_eq!(names.last().map(String::as_str), Some("错误行号"));
+    }
+
+    /// 臂判定（票面 R-a，取值面）：两开关都未设 = on 臂；两者都是 off 取值 =
+    /// off 臂；只关一个 = 无法归类的臂，报错并点名两个变量。off 取值与两个
+    /// 机制自己的开关同语义（off/0/false，大小写与首尾空白宽容）。
+    #[test]
+    fn t1_arm_follows_both_table_switches_and_rejects_a_half_set_pair() {
+        // 两开关同开（未设或非 off 取值）= on 臂。
+        for (provenance, fragments) in [
+            (None, None),
+            (Some("on"), None),
+            (None, Some("1")),
+            (Some("on"), Some("true")),
+        ] {
+            assert_eq!(
+                t1_arm_from_switch_values(provenance, fragments),
+                Ok(T1Arm::On),
+                "{provenance:?} / {fragments:?}"
+            );
+        }
+        // 两开关同关 = off 臂。
+        for (provenance, fragments) in [
+            (Some("off"), Some("off")),
+            (Some("0"), Some(" OFF ")),
+            (Some("false"), Some("False")),
+        ] {
+            assert_eq!(
+                t1_arm_from_switch_values(provenance, fragments),
+                Ok(T1Arm::Off),
+                "{provenance:?} / {fragments:?}"
+            );
+        }
+        // 只关一个（任一个）= 报错，错误信息点名两个变量。
+        for (provenance, fragments) in [
+            (Some("off"), None),
+            (None, Some("off")),
+            (Some("off"), Some("on")),
+            (Some("on"), Some("0")),
+        ] {
+            let error = t1_arm_from_switch_values(provenance, fragments)
+                .expect_err("只关一个开关不是任何一臂");
+            assert!(error.contains(nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV));
+            assert!(error.contains(nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV));
+        }
+    }
+
+    /// 臂的进程读数（env 是进程全局态：`#[serial]` + Drop 恢复守卫——仓库
+    /// 铁律）：两开关未设 → on；两者 off → off；只设一个 → 报错。
+    #[test]
+    #[serial_test::serial]
+    fn t1_current_arm_reads_the_process_switches() {
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            None,
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            None,
+        );
+        assert_eq!(t1_current_arm(), Ok(T1Arm::On), "两开关未设 = on 臂");
+        {
+            let _off_provenance = nomifun_learning::switch_env_guard(
+                nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+                Some("off"),
+            );
+            let _off_fragments = nomifun_learning::switch_env_guard(
+                nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+                Some("off"),
+            );
+            assert_eq!(t1_current_arm(), Ok(T1Arm::Off), "两者 off = off 臂");
+        }
+        {
+            let _off_provenance = nomifun_learning::switch_env_guard(
+                nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+                Some("off"),
+            );
+            assert!(t1_current_arm().is_err(), "只关挂号表 = 报错");
+        }
+        {
+            let _off_fragments = nomifun_learning::switch_env_guard(
+                nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+                Some("off"),
+            );
+            assert!(t1_current_arm().is_err(), "只关碎片面 = 报错");
+        }
+        assert_eq!(t1_current_arm(), Ok(T1Arm::On), "守卫退出后恢复未设");
+    }
+
+    /// T1 三夹具的 Scripted completer：按 prompt 关键词分桶——首个命中的桶
+    /// 胜，全不中落末桶。「读改写」只在批 A（原子操作节点的标题与意图；批 B
+    /// 只在 note 里提了一句已删的「原子操作」铸名，不含它——按「原子操作」
+    /// 分流会把批 B 误送进批 A 桶），「三角形」只在对照夹具，其余 = 批 B。
+    /// 桶空 = Err（传输臂注入——两连败降级；cfg(test) 下 rs4 退避常量为零
+    /// 不减速）。
+    struct ScriptedT1Replay {
+        /// (路由关键词, 桶)；末桶关键词为空 = 兜底。
+        buckets: Vec<(
+            &'static str,
+            std::sync::Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        )>,
+        /// 捕获的评审 system 面（采样编号断言用）。
+        systems: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ScriptedT1Replay {
+        /// 桶序固定：(批 A, 对照三角形, 批 B 兜底)。
+        fn new(
+            batch_a: Vec<Result<String, nomifun_common::AppError>>,
+            triangle: Vec<Result<String, nomifun_common::AppError>>,
+            batch_b: Vec<Result<String, nomifun_common::AppError>>,
+        ) -> Self {
+            Self {
+                buckets: vec![
+                    ("读改写", std::sync::Mutex::new(batch_a.into())),
+                    ("三角形", std::sync::Mutex::new(triangle.into())),
+                    ("", std::sync::Mutex::new(batch_b.into())),
+                ],
+                systems: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl nomifun_learning::LearningCompleter for ScriptedT1Replay {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("review only uses the json seam")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            _: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.systems.lock().unwrap().push(system.to_owned());
+            let (_, bucket) = self
+                .buckets
+                .iter()
+                .find(|(key, _)| !key.is_empty() && user.contains(key))
+                .unwrap_or_else(|| {
+                    self.buckets
+                        .last()
+                        .expect("末桶是兜底桶，装配时恒在")
+                });
+            bucket
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(nomifun_common::AppError::Internal("script exhausted".into())))
+        }
+    }
+
+    /// T1 每次采样的采样编号唯一（破缓存的前提，见 [`SampleMarker`]）：三夹具
+    /// × 5 跑 = 15 次请求的 system 两两不同；同一次运行内运行前缀相同，采样
+    /// 编号恰是 0–14 各一次。夹具循环一跑一调 [`replay_fixture_runs`]，编号
+    /// 仍按「夹具序 × 每夹具跑数 + 跑序」合成——夹具内同号会让第 2 跑起被
+    /// 服务端缓存命中。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn t1_every_sample_gets_a_distinct_marker_across_fixtures_and_runs() {
+        /// `n` 个放行回包（回包不是 Clone，逐个造）。
+        fn passes(count: usize) -> Vec<Result<String, nomifun_common::AppError>> {
+            (0..count).map(|_| pass_verdict()).collect()
+        }
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        let scripted = Arc::new(ScriptedT1Replay::new(passes(5), passes(5), passes(5)));
+        run_t1_replay(
+            scripted.clone() as Arc<dyn nomifun_learning::LearningCompleter>,
+            None,
+            None,
+            T1Arm::On,
+        )
+        .await
+        .unwrap();
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert_eq!(systems.len(), 15, "三夹具 × 5 跑");
+        // 标记形态：「（采样编号 <运行前缀>-<编号>：…」。
+        let markers: Vec<(String, String)> = systems
+            .iter()
+            .map(|system| {
+                let (_, tail) = system
+                    .rsplit_once("（采样编号 ")
+                    .expect("每次请求的 system 末尾都有采样标记");
+                let id = tail.split('：').next().unwrap_or_default();
+                let (run_prefix, sample) = id
+                    .split_once('-')
+                    .unwrap_or_else(|| panic!("采样编号须为「运行前缀-编号」：{id}"));
+                (run_prefix.to_owned(), sample.to_owned())
+            })
+            .collect();
+        let run_prefixes: std::collections::BTreeSet<String> =
+            markers.iter().map(|(prefix, _)| prefix.clone()).collect();
+        assert_eq!(
+            run_prefixes.len(),
+            1,
+            "同一次运行内运行前缀相同：{run_prefixes:?}"
+        );
+        assert_eq!(
+            markers.iter().map(|(_, sample)| sample.clone()).collect::<Vec<_>>(),
+            (0..15).map(|sample| sample.to_string()).collect::<Vec<_>>(),
+            "采样编号 0–14 各一次"
+        );
+        let unique: std::collections::BTreeSet<&String> = systems.iter().collect();
+        assert_eq!(unique.len(), systems.len(), "15 次请求的 system 两两不同");
+    }
+
+    /// 运行前缀破「重跑被缓存」：采样编号在进程内是确定的，同一臂中断后
+    /// 重跑若请求逐字节相同，整臂会被服务端缓存命中而读数看不出来。不同
+    /// 运行前缀下同一采样编号的标记必须不同——重跑必然是新请求。
+    #[tokio::test]
+    async fn sample_marker_differs_across_run_prefixes_so_a_rerun_is_never_cached() {
+        use nomifun_learning::LearningCompleter;
+
+        #[derive(Default)]
+        struct Capturing(std::sync::Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl LearningCompleter for Capturing {
+            async fn complete(
+                &self,
+                _model_override: Option<(&str, &str)>,
+                _system: &str,
+                _user: &str,
+                _max_tokens: u32,
+            ) -> Result<String, nomifun_common::AppError> {
+                unreachable!("回放臂只走 json+thinking")
+            }
+            async fn complete_json_with_thinking(
+                &self,
+                _model_override: Option<(&str, &str)>,
+                system: &str,
+                _user: &str,
+                _max_tokens: u32,
+                _temperature: Option<f32>,
+            ) -> Result<String, nomifun_common::AppError> {
+                self.0.lock().unwrap().push(system.to_owned());
+                Ok("{}".into())
+            }
+        }
+
+        /// 用给定运行前缀发一次请求，返回内层实际收到的 system。
+        async fn captured_system(run_prefix: &str) -> String {
+            let inner = Arc::new(Capturing::default());
+            let marker = SampleMarker::with_run_prefix(inner.clone(), run_prefix, 7);
+            let _ = marker
+                .complete_json_with_thinking(None, "系统提示", "材料", 1024, None)
+                .await;
+            let captured = inner.0.lock().unwrap().clone();
+            captured
+                .into_iter()
+                .next()
+                .expect("内层恰好收到一次请求")
+        }
+        let first_run = captured_system("1700000000000").await;
+        let rerun = captured_system("1700000000001").await;
+        assert_ne!(
+            first_run, rerun,
+            "同一采样编号、不同运行前缀 → 请求不同（重跑不被缓存）"
+        );
+        assert!(
+            first_run.starts_with("系统提示") && first_run.contains("1700000000000-7"),
+            "原 system 在前、标记含运行前缀与编号：{first_run}"
+        );
+    }
+
+    /// T1 汇总（票面 R-d/R-e 读数面）：Scripted 批 A（打回锚）3 拒 2 放 →
+    /// 命中 3/5；批 B（放行锚）5 放 → 5/5；三角形对照（打回锚）4 拒后桶空 →
+    /// 降级计 1、不算命中（hits=4/5）。汇总表每行带臂名、逐跑结论词、命中与
+    /// 降级。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn t1_summary_counts_direction_hits_and_degraded_runs_per_fixture() {
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        let scripted: Arc<dyn nomifun_learning::LearningCompleter> =
+            Arc::new(ScriptedT1Replay::new(
+                vec![
+                    reject_verdict(),
+                    reject_verdict(),
+                    reject_verdict(),
+                    pass_verdict(),
+                    pass_verdict(),
+                ],
+                vec![
+                    reject_verdict(),
+                    reject_verdict(),
+                    reject_verdict(),
+                    reject_verdict(),
+                ],
+                vec![
+                    pass_verdict(),
+                    pass_verdict(),
+                    pass_verdict(),
+                    pass_verdict(),
+                    pass_verdict(),
+                ],
+            ));
+        let readouts = run_t1_replay(scripted, None, None, T1Arm::Off)
+            .await
+            .unwrap();
+        let by_label = |label: &str| {
+            readouts
+                .iter()
+                .find(|readout| readout.label == label)
+                .unwrap_or_else(|| panic!("汇总里缺夹具 {label}"))
+        };
+        let batch_a = by_label("t1-batch-A-rejected");
+        assert_eq!(batch_a.direction, ReplayDirection::RejectAnchor);
+        assert_eq!(batch_a.runs.len(), 5, "票面 R-c：每夹具每臂 5 次采样");
+        assert_eq!(
+            (batch_a.hits(), batch_a.degraded()),
+            (3, 0),
+            "批 A 3 拒 2 放 → 打回锚命中 3/5"
+        );
+        let batch_b = by_label("t1-batch-B-accepted");
+        assert_eq!(batch_b.direction, ReplayDirection::PassAnchor);
+        assert_eq!(
+            (batch_b.hits(), batch_b.degraded()),
+            (5, 0),
+            "批 B 5 放 → 放行锚命中 5/5"
+        );
+        let triangle = by_label("reject-anchor");
+        assert_eq!(
+            (triangle.direction, triangle.runs.len()),
+            (ReplayDirection::RejectAnchor, 5)
+        );
+        assert_eq!(
+            (triangle.hits(), triangle.degraded()),
+            (4, 1),
+            "4 拒 + 1 降级：降级单计 1，不算命中"
+        );
+        assert!(triangle.runs.iter().any(|run| run.degraded));
+
+        // 汇总表：每夹具一行，带臂名、逐跑结论词、命中与降级。
+        let table = t1_summary_table(T1Arm::Off, &readouts);
+        let row = |label: &str| {
+            table
+                .lines()
+                .find(|line| line.contains(&format!("fixture={label} ")))
+                .unwrap_or_else(|| panic!("汇总表缺 {label} 行：\n{table}"))
+                .to_owned()
+        };
+        let row_a = row("t1-batch-A-rejected");
+        assert!(row_a.contains("arm=off"), "{row_a}");
+        assert!(
+            row_a.contains("reject(problems=1) reject(problems=1) reject(problems=1) pass pass"),
+            "逐跑结论词按跑序：{row_a}"
+        );
+        assert!(row_a.contains("hits=3/5") && row_a.contains("degraded=0/5"), "{row_a}");
+        let row_b = row("t1-batch-B-accepted");
+        assert!(row_b.contains("arm=off") && row_b.contains("hits=5/5"), "{row_b}");
+        let row_triangle = row("reject-anchor");
+        assert!(
+            row_triangle.contains("hits=4/5") && row_triangle.contains("degraded=1/5"),
+            "{row_triangle}"
+        );
+    }
+
+    /// T1 模式不影响默认模式：不传 `--t1` 时夹具表仍是原来的三个、原顺序
+    /// （live 夹具仍是 readout-only、已教账仍由已知名拼接、批内容原样）；只有
+    /// 传了 `--t1` 才换成 T1 三夹具。
+    #[test]
+    fn default_mode_keeps_its_three_fixtures_unless_t1_is_asked_for() {
+        let default = review_replay_fixtures(false);
+        let labels: Vec<&str> = default.iter().map(|fixture| fixture.label).collect();
+        assert_eq!(labels, ["reject-anchor", "pass-anchor", "live-real-batch"]);
+        let directions: Vec<Option<ReplayDirection>> =
+            default.iter().map(|fixture| fixture.direction).collect();
+        assert_eq!(
+            directions,
+            [
+                Some(ReplayDirection::RejectAnchor),
+                Some(ReplayDirection::PassAnchor),
+                None,
+            ],
+            "live 夹具仍是 readout-only"
+        );
+        let [reject, pass, live] = default.as_slice() else {
+            panic!("默认三夹具");
+        };
+        assert_eq!(reject.known, ["三角形", "图形"]);
+        assert_eq!(
+            reject.batch.mints[0].definition,
+            "由三条线段围成的图形，内角和是 180 度。"
+        );
+        assert_eq!(pass.batch.nodes.len(), 3);
+        assert_eq!(live.batch.nodes.len(), 3);
+        assert!(
+            default
+                .iter()
+                .all(|fixture| fixture.taught_summary.is_none()),
+            "默认夹具的已教账仍由已知名拼接（原行为）"
+        );
+
+        let t1 = review_replay_fixtures(true);
+        assert_eq!(
+            t1.iter().map(|fixture| fixture.label).collect::<Vec<_>>(),
+            ["t1-batch-A-rejected", "t1-batch-B-accepted", "reject-anchor"],
+            "--t1 才换成 T1 三夹具"
+        );
+    }
+
+    // ── 档案重放模式（`review-replay --replay-archive`）──────────────────────
+
+    /// 档案重放的 Scripted completer：按调用序弹出预置回包，并捕获每次请求的
+    /// system/user（透传断言面）。
+    #[derive(Default)]
+    struct ScriptedArchive {
+        replies: std::sync::Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        systems: std::sync::Mutex<Vec<String>>,
+        users: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ScriptedArchive {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                replies: std::sync::Mutex::new(replies.into()),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl nomifun_learning::LearningCompleter for ScriptedArchive {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("review only uses the json seam")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            _: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.systems.lock().unwrap().push(system.to_owned());
+            self.users.lock().unwrap().push(user.to_owned());
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(nomifun_common::AppError::Internal("script exhausted".into()))
+                })
+        }
+    }
+
+    /// 写一份三行的调用档案（行形状同 `ArchivingCompleter`）：第 1 行是一次评审
+    /// 调用，返回它的 user 原文——评审 user 的典型形态：多段、带引号与换行。
+    fn write_call_archive() -> (tempfile::TempDir, PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("calls.jsonl");
+        let user = concat!(
+            "【学习目标】\n系统学习「编程语言」的核心机制族\n\n",
+            "【待审批次】\n{\"nodes\":[{\"title\":\"类型转换\",\"est\":25}]}\n\n",
+            "【机械点名清单】\n1. 容器 [definition]\n2. 接口 [definition]\n\n",
+            "【提名候选集】\n[{\"concept_id\":\"c-1\",\"name\":\"返回值\"}]",
+        )
+        .to_owned();
+        let lines = [
+            serde_json::json!({
+                "ts": 1, "method": "complete_json_with_thinking", "ok": true,
+                "elapsed_ms": 1, "system_chars": 10, "user_chars": 9,
+                "response_chars": 2, "usage": "absent",
+                "system": "你是一名学习图教练", "user": "{\"nodes\":[]}", "response": "{}",
+            }),
+            serde_json::json!({
+                "ts": 2, "method": "complete_json_with_thinking", "ok": true,
+                "elapsed_ms": 300692, "system_chars": 6663,
+                "user_chars": user.chars().count(), "response_chars": 8906,
+                "usage": {"input_tokens": 1, "output_tokens": 2, "reasoning_tokens": 3},
+                "system": "你是一名概念评审员", "user": user, "response": "{\"verdict\":\"reject\"}",
+            }),
+            serde_json::json!({
+                "ts": 3, "method": "complete_json_with_thinking", "ok": false,
+                "elapsed_ms": 5, "system_chars": 4, "user_chars": 5,
+                "system": "sys", "user": "{\"k\":1}", "error": "boom",
+            }),
+        ];
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, text).unwrap();
+        (dir, path, user)
+    }
+
+    /// user 逐字节透传：档案行的 `user` 原文就是内层 completer 收到的 user
+    /// （不渲染、不重装配——【待审批次】、点名清单、候选集全取档案原文）；每次
+    /// 采样的 system 带各自的采样标记（两次采样的请求互不相同）。
+    #[tokio::test]
+    async fn replay_archive_resends_the_archived_user_byte_for_byte() {
+        let (_dir, path, archived_user) = write_call_archive();
+        let rows = load_archive_rows(&path, &[1]).unwrap();
+        assert_eq!(rows.len(), 1, "只取 --rows 点名的行");
+        assert_eq!(rows[0].row, 1, "读数行用的是档案里的 0 基行号");
+        assert_eq!(rows[0].user.as_bytes(), archived_user.as_bytes());
+
+        let scripted = Arc::new(ScriptedArchive::new(vec![pass_verdict(), pass_verdict()]));
+        run_archive_replay(scripted.clone(), None, None, T1Arm::On, &rows, 2)
+            .await
+            .unwrap();
+        let users = scripted.users.lock().unwrap().clone();
+        let systems = scripted.systems.lock().unwrap().clone();
+        assert_eq!(users.len(), 2, "每行采样 2 次");
+        for user in &users {
+            assert_eq!(
+                user.as_bytes(),
+                archived_user.as_bytes(),
+                "内层收到的 user 须与档案行逐字节相同"
+            );
+        }
+        assert_ne!(systems[0], systems[1], "两次采样的请求须互不相同（采样标记）");
+        for system in &systems {
+            assert!(system.contains("（采样编号 "), "采样标记在 system 里：{system}");
+        }
+    }
+
+    /// system 由当前开关生成、不取档案：on 臂（两开关未设）与 off 臂（两者
+    /// off）下内层收到的 system 不同；off 臂不含 `term_provenance` 与碎片裁决
+    /// 的输出契约段，on 臂含挂号表输出契约。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn replay_archive_system_follows_the_table_switches() {
+        /// 跑一次采样，返回内层收到的 system 去掉末尾采样标记后的正文。
+        async fn base_system() -> String {
+            let (_dir, path, _user) = write_call_archive();
+            let rows = load_archive_rows(&path, &[1]).unwrap();
+            let scripted = Arc::new(ScriptedArchive::new(vec![pass_verdict()]));
+            run_archive_replay(scripted.clone(), None, None, T1Arm::On, &rows, 1)
+                .await
+                .unwrap();
+            let systems = scripted.systems.lock().unwrap().clone();
+            let system = systems.into_iter().next().expect("一次采样一条 system");
+            system
+                .split("\n\n（采样编号 ")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        }
+
+        let _provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            None,
+        );
+        let _fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            None,
+        );
+        let system_on = base_system().await;
+        let _off_provenance = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV,
+            Some("off"),
+        );
+        let _off_fragments = nomifun_learning::switch_env_guard(
+            nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV,
+            Some("off"),
+        );
+        let system_off = base_system().await;
+        assert_ne!(system_on, system_off, "两开关须改变 system");
+        assert!(
+            system_on.contains("term_provenance"),
+            "on 臂 system 须含挂号表输出契约（{} 字）",
+            system_on.len()
+        );
+        assert!(
+            !system_off.contains("term_provenance"),
+            "off 臂 system 不得含 term_provenance"
+        );
+        assert!(
+            !system_off.contains("【碎片裁决 fragments"),
+            "off 臂 system 不得含碎片裁决输出契约段"
+        );
+    }
+
+    /// 回包读数不中止整轮：合法 reject / 截断 / 呓语 → unparsed / 传输失败 →
+    /// error，逐采样照实记录并继续，后面的采样照常得出结论；读不出的回包不记
+    /// 成 pass。
+    #[tokio::test]
+    async fn replay_archive_records_unparseable_and_failed_samples_without_aborting() {
+        let (_dir, path, _user) = write_call_archive();
+        let rows = load_archive_rows(&path, &[1]).unwrap();
+        let reject = serde_json::to_string(&serde_json::json!({
+            "verdict": "reject",
+            "problems": [
+                { "node": "", "field": "mints",
+                  "issue": "「迭代器协议」定义折入未在册名词", "advice": "改写定义" }
+            ]
+        }))
+        .unwrap();
+        // 截断：回包停在 problems 数组中间，没有闭合。
+        let truncated = "{\"verdict\":\"reject\",\"problems\":[{\"node\":\"\",\"field\":\"mints\"";
+        let scripted = Arc::new(ScriptedArchive::new(vec![
+            Ok(reject),
+            Ok(truncated.to_owned()),
+            Ok("好的，我来评审这一批。".into()),
+            // 任意传输失败即可——本测试只断言 error 态，不依赖超时值。
+            Err(nomifun_common::AppError::Timeout(
+                "coach call timed out".into(),
+            )),
+            pass_verdict(),
+        ]));
+        let readouts = run_archive_replay(scripted, None, None, T1Arm::Off, &rows, 5)
+            .await
+            .unwrap();
+        let [(_, samples)] = readouts.as_slice() else {
+            panic!("一行档案 → 一行读数，读数不得因单次失败而缺席");
+        };
+        let verdicts: Vec<ArchiveVerdict> = samples
+            .iter()
+            .map(|(verdict, _)| *verdict)
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                ArchiveVerdict::Reject,
+                ArchiveVerdict::Unparsed,
+                ArchiveVerdict::Unparsed,
+                ArchiveVerdict::Error,
+                ArchiveVerdict::Pass,
+            ],
+            "逐采样照实记录：失败的采样只记自己的结论词，后面的采样继续"
+        );
+        assert_eq!(
+            samples
+                .iter()
+                .map(|(_, problems)| *problems)
+                .collect::<Vec<_>>(),
+            [1, 0, 0, 0, 0],
+            "problems 行数取自回包（合法 reject 那一次为 1）"
+        );
     }
 }

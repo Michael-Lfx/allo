@@ -120,7 +120,17 @@ const COMPLETE_CALL_TIMEOUT_SECS: u64 = 180;
 /// descent) before drafting — the observed single attempt runs ~2-3 minutes
 /// against a 32k budget, and the bound covers one transient-error retry on
 /// top (the retry lives inside the completer, so it shares this ceiling).
-const COACH_CALL_TIMEOUT_SECS: u64 = 480;
+///
+/// 480 → 600 秒（2026-11-25 用户裁决）：真机评审的正常耗时是 82–432 秒，
+/// 最慢的一次离旧上限只有 48 秒——480 偏紧，偶尔会误杀慢而能成的调用。
+/// 不取更大的值：同日被掐断的 5 次评审都是**卡死**而非「需要更久」——
+/// 重发后都在 137 秒内成功。对卡死的请求，上限越大白等越久，所以只给
+/// 正常慢调用留约四成余量。（曾短暂取 900，按上述读数收回。）
+///
+/// `pub(crate)`：重试逻辑的测试用本常量拼出与生产逐字相同的超时文案
+/// （见 [`complete_json_coach`] 的错误格式）——调这个值不必再逐处改测试
+/// 里写死的秒数。
+pub(crate) const COACH_CALL_TIMEOUT_SECS: u64 = 600;
 
 
 /// JSON-mode sibling of other json-mode stages: artifact-contract generation
@@ -131,11 +141,17 @@ const COACH_CALL_TIMEOUT_SECS: u64 = 480;
 pub(crate) async fn complete_json_coach(
     completer: &dyn LearningCompleter,
     model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    stage: &'static str,
     system: &str,
     user: &str,
     max_tokens: u32,
     temperature: Option<f32>,
 ) -> Result<String, AppError> {
+    // 逐调用计时读数（o1）：每次 LLM 尝试恰一行（含失败臂）——批次聚合
+    // （learning-tasks.jsonl）拆不出单调用耗时，2026-11-16 病历里
+    // redraft 7s vs 2min 的方差只能靠日志行差值反推。只打数字与标签，
+    // 零 prompt/回包正文。
+    let started = std::time::Instant::now();
     let call = async {
         completer
             .complete_json_with_thinking(
@@ -147,17 +163,36 @@ pub(crate) async fn complete_json_coach(
             )
             .await
     };
-    tokio::time::timeout(std::time::Duration::from_secs(COACH_CALL_TIMEOUT_SECS), call)
-        .await
-        .map_err(|_| {
-            tracing::warn!(
-                timeout_secs = COACH_CALL_TIMEOUT_SECS,
-                "json coach call timed out"
-            );
-            AppError::Timeout(format!(
-                "json coach call exceeded {COACH_CALL_TIMEOUT_SECS}s"
-            ))
-        })?
+    let outcome =
+        tokio::time::timeout(std::time::Duration::from_secs(COACH_CALL_TIMEOUT_SECS), call).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match &outcome {
+        Ok(Ok(raw)) => tracing::info!(
+            stage,
+            elapsed_ms,
+            system_chars = system.chars().count(),
+            user_chars = user.chars().count(),
+            output_chars = raw.chars().count(),
+            "learning coach llm call done"
+        ),
+        _ => tracing::info!(
+            stage,
+            elapsed_ms,
+            system_chars = system.chars().count(),
+            user_chars = user.chars().count(),
+            ok = false,
+            "learning coach llm call failed"
+        ),
+    }
+    outcome.map_err(|_| {
+        tracing::warn!(
+            timeout_secs = COACH_CALL_TIMEOUT_SECS,
+            "json coach call timed out"
+        );
+        AppError::Timeout(format!(
+            "json coach call exceeded {COACH_CALL_TIMEOUT_SECS}s"
+        ))
+    })?
 }
 
 

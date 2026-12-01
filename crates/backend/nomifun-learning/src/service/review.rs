@@ -41,6 +41,18 @@ impl LearningService {
         // 的课程——已归档（enabled = 0）与已删除（墓碑）的课程卡都不再出队
         // （共享片段 COURSE_ARRANGEMENT_JOIN 收编）；回望历史面不过筛。已出
         // 卡的单卡入口（review_entry）不在此列，作答提交不因归档失败。
+        // pf5 注册表派生：review_eligible=false 的题型（首例 deprecated
+        // matching）不再出队——排除清单从 ActivityKind::ALL × capability
+        // 方法派生（不手写题型串）。种卡面已同步跳过 deprecated（消费点
+        // ⑥），本闸兜住 pf5 前已种下的存量卡（行保留、账本零触碰，只是不
+        // 出队）；自拟题（custom questions）不在本查询的 activities join
+        // 面上，不受注册表约束。
+        let review_ineligible_sql = ActivityKind::ALL
+            .iter()
+            .filter(|kind| !kind.review_eligible())
+            .map(|kind| format!("'{}'", kind.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
         let base = format!(
             "SELECT r.review_item_id, r.enrollment_id, e.course_id, c.title AS course_title, \
                     r.activity_id, a.kind, a.prompt, a.config_json, \
@@ -53,7 +65,8 @@ impl LearningService {
              JOIN learning_activities a ON a.activity_id = r.activity_id \
              JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
              JOIN learning_modules m ON m.module_id = l.module_id \
-             WHERE e.user_id = ? AND r.archived_at IS NULL AND r.edit_pending_at IS NULL"
+             WHERE e.user_id = ? AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
+             AND a.kind NOT IN ({review_ineligible_sql})"
         );
         // Course reviews: scoped by one or more courses (all queued, or due
         // only when requested), by lesson nodes (u9 weak-set sessions), or
@@ -1085,6 +1098,75 @@ impl LearningService {
         response: Value,
         forgot: bool,
     ) -> Result<ReviewAnswerResult, AppError> {
+        let started = std::time::Instant::now();
+        tracing::info!(
+            target: "nomifun_learning",
+            item = question_id,
+            source = "custom",
+            forgot,
+            "review answer start"
+        );
+        match self
+            .answer_custom_review_inner(question_id, user_id, response, forgot)
+            .await
+        {
+            Ok(outcome) => {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if outcome.gate_blocked {
+                    tracing::warn!(
+                        target: "nomifun_learning",
+                        item = question_id,
+                        source = "custom",
+                        correct = outcome.answer.correct,
+                        forgot,
+                        advanced = false,
+                        settlement = "none",
+                        result = "gate_blocked",
+                        elapsed_ms,
+                        "review answer finished"
+                    );
+                } else {
+                    tracing::info!(
+                        target: "nomifun_learning",
+                        item = question_id,
+                        source = "custom",
+                        correct = outcome.answer.correct,
+                        forgot,
+                        advanced = outcome.answer.advanced,
+                        rating = outcome.rating,
+                        settlement = outcome.settlement,
+                        result = if outcome.answer.correct { "answered" } else { "auto_lapsed" },
+                        elapsed_ms,
+                        "review answer finished"
+                    );
+                }
+                Ok(outcome.answer)
+            }
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    item = question_id,
+                    source = "custom",
+                    forgot,
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "review answer failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn answer_custom_review_inner(
+        &self,
+        question_id: &str,
+        user_id: &UserId,
+        response: Value,
+        forgot: bool,
+    ) -> Result<ReviewAnswerOutcome, AppError> {
         let row = sqlx::query(
             "SELECT kind, config_json, due_at FROM learning_custom_questions \
              WHERE custom_question_id = ? AND user_id = ?",
@@ -1103,16 +1185,16 @@ impl LearningService {
         )
         .map_err(internal)?;
         let due_at: i64 = row.try_get("due_at").map_err(internal)?;
-        let (feedback, correct) = if forgot {
+        let (feedback, correct, item_results) = if forgot {
             let feedback = if config.explanation.is_empty() {
                 "Review the material before retrieving this question again.".to_string()
             } else {
                 config.explanation.clone()
             };
-            (feedback, false)
+            (feedback, false, Vec::new())
         } else {
-            let (score, feedback) = evaluate(kind, &config, &response)?;
-            (feedback, score >= 0.6)
+            let (score, feedback, item_results) = evaluate(kind, &config, &response)?;
+            (feedback, score >= 0.6, item_results)
         };
         let now = now_ms();
         let settings = self.scheduler_settings().await;
@@ -1125,15 +1207,20 @@ impl LearningService {
                 &settings,
             )
             .await?;
-        let rated = if correct {
-            None
+        let (rated, settlement_label, rating_label) = if correct {
+            (None, "none", None)
         } else {
-            let result = self
+            let (result, settlement) = self
                 .rate_custom_inner(question_id, user_id, ReviewRating::Again, "auto")
                 .await?;
             // A gate-blocked lapse reports no rating result: the schedule
             // did not move.
-            result.advanced.then_some(result)
+            let advanced = result.advanced;
+            (
+                advanced.then_some(result),
+                settlement,
+                advanced.then_some(rating_text(ReviewRating::Again)),
+            )
         };
         // Answered reviews (including auto-rated lapses) count toward the
         // daily check-in regardless of the outcome — gate-blocked repeats
@@ -1155,16 +1242,25 @@ impl LearningService {
             .await
             .map_err(internal)?;
         }
-        Ok(ReviewAnswerResult {
-            correct,
-            feedback,
-            correct_answer: if correct {
-                None
-            } else {
-                Some(config.answer.clone())
+        Ok(ReviewAnswerOutcome {
+            answer: ReviewAnswerResult {
+                correct,
+                feedback,
+                correct_answer: if correct {
+                    None
+                } else {
+                    Some(config.answer.clone())
+                },
+                rated,
+                advanced: !correct && allowed,
+                item_results,
             },
-            rated,
-            advanced: !correct && allowed,
+            course_id: None,
+            lesson_id: None,
+            gate_blocked: !allowed,
+            rating: rating_label,
+            settlement: settlement_label,
+            earned_xp: None,
         })
     }
 
@@ -1175,8 +1271,10 @@ impl LearningService {
         user_id: &UserId,
         rating: ReviewRating,
     ) -> Result<ReviewResult, AppError> {
-        self.rate_custom_inner(question_id, user_id, rating, "self")
-            .await
+        let (result, _) = self
+            .rate_custom_inner(question_id, user_id, rating, "self")
+            .await?;
+        Ok(result)
     }
 
     /// Rating entry with the log's rating source: `self` for learner
@@ -1187,7 +1285,80 @@ impl LearningService {
         user_id: &UserId,
         rating: ReviewRating,
         rating_source: &str,
-    ) -> Result<ReviewResult, AppError> {
+    ) -> Result<(ReviewResult, &'static str), AppError> {
+        let started = std::time::Instant::now();
+        let rating_label = rating_text(rating);
+        tracing::info!(
+            target: "nomifun_learning",
+            item = question_id,
+            source = "custom",
+            rating = rating_label,
+            rating_source,
+            "review push start"
+        );
+        match self
+            .rate_custom_inner_body(question_id, user_id, rating, rating_source)
+            .await
+        {
+            Ok(outcome) => {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if outcome.result.advanced {
+                    tracing::info!(
+                        target: "nomifun_learning",
+                        item = question_id,
+                        source = "custom",
+                        rating = rating_label,
+                        rating_source,
+                        advanced = true,
+                        settlement = outcome.settlement,
+                        earned_xp = outcome.earned_xp,
+                        phase = "post_commit",
+                        result = "advanced",
+                        elapsed_ms,
+                        "review push finished"
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "nomifun_learning",
+                        item = question_id,
+                        source = "custom",
+                        rating = rating_label,
+                        rating_source,
+                        advanced = false,
+                        settlement = "none",
+                        result = "gate_blocked",
+                        elapsed_ms,
+                        "review push finished"
+                    );
+                }
+                Ok((outcome.result, outcome.settlement))
+            }
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    item = question_id,
+                    source = "custom",
+                    rating = rating_label,
+                    rating_source,
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "review push failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn rate_custom_inner_body(
+        &self,
+        question_id: &str,
+        user_id: &UserId,
+        rating: ReviewRating,
+        rating_source: &str,
+    ) -> Result<ReviewPushOutcome, AppError> {
         let row = sqlx::query(
             "SELECT due_at, stability_days, difficulty, review_count, lapse_count, \
                     last_reviewed_at, kind \
@@ -1223,14 +1394,20 @@ impl LearningService {
             )
             .await?
         {
-            return Ok(ReviewResult {
-                id: question_id.to_string(),
-                due_at,
-                stability_days: snapshot.stability_days,
-                difficulty: snapshot.difficulty,
-                review_count: snapshot.review_count,
-                lapse_count,
-                advanced: false,
+            return Ok(ReviewPushOutcome {
+                result: ReviewResult {
+                    id: question_id.to_string(),
+                    due_at,
+                    stability_days: snapshot.stability_days,
+                    difficulty: snapshot.difficulty,
+                    review_count: snapshot.review_count,
+                    lapse_count,
+                    advanced: false,
+                },
+                course_id: None,
+                lesson_id: None,
+                settlement: "none",
+                earned_xp: None,
             });
         }
         let next = schedule_review(
@@ -1273,28 +1450,45 @@ impl LearningService {
             &settings,
         )
         .await?;
-        transaction.commit().await.map_err(internal)?;
         // 复习线 XP 结算（自建题无课程归属，锚 custom 段）：真实推进即一笔。
-        self.settle_review_push(
-            user_id,
-            ReviewSource::Custom,
-            question_id,
-            kind,
-            None,
-            None,
-            rating != ReviewRating::Again,
-            now,
-            settings.tz_offset_minutes,
-        )
-        .await?;
-        Ok(ReviewResult {
-            id: question_id.to_string(),
-            due_at: next.due_at,
-            stability_days: next.stability_days,
-            difficulty: next.difficulty,
-            review_count: next.review_count,
-            lapse_count: next.lapse_count,
-            advanced: true,
+        // 与 FSRS 推进同一事务（sf7 R-c）——账本写失败则调度与日志一并回滚。
+        let settlement = self
+            .settle_review_push(
+                user_id,
+                ReviewSource::Custom,
+                question_id,
+                kind,
+                None,
+                None,
+                rating != ReviewRating::Again,
+                now,
+                settings.tz_offset_minutes,
+                &mut transaction,
+            )
+            .await?;
+        let settlement_label = settlement.label();
+        let earned_xp = settlement.earned_xp();
+        let pending_grant = settlement.into_grant();
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
+        }
+        Ok(ReviewPushOutcome {
+            result: ReviewResult {
+                id: question_id.to_string(),
+                due_at: next.due_at,
+                stability_days: next.stability_days,
+                difficulty: next.difficulty,
+                review_count: next.review_count,
+                lapse_count: next.lapse_count,
+                advanced: true,
+            },
+            course_id: None,
+            lesson_id: None,
+            settlement: settlement_label,
+            earned_xp,
         })
     }
 
@@ -1345,6 +1539,79 @@ impl LearningService {
         user_id: &UserId,
         rating: ReviewRating,
     ) -> Result<ReviewResult, AppError> {
+        let started = std::time::Instant::now();
+        let rating_label = rating_text(rating);
+        tracing::info!(
+            target: "nomifun_learning",
+            item = review_id.as_str(),
+            source = "course",
+            rating = rating_label,
+            rating_source = "self",
+            "review push start"
+        );
+        match self.rate_review_inner(review_id, user_id, rating).await {
+            Ok(outcome) => {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if outcome.result.advanced {
+                    tracing::info!(
+                        target: "nomifun_learning",
+                        course = outcome.course_id.as_deref(),
+                        lesson = outcome.lesson_id.as_deref(),
+                        item = review_id.as_str(),
+                        source = "course",
+                        rating = rating_label,
+                        rating_source = "self",
+                        advanced = true,
+                        settlement = outcome.settlement,
+                        earned_xp = outcome.earned_xp,
+                        phase = "post_commit",
+                        result = "advanced",
+                        elapsed_ms,
+                        "review push finished"
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "nomifun_learning",
+                        course = outcome.course_id.as_deref(),
+                        lesson = outcome.lesson_id.as_deref(),
+                        item = review_id.as_str(),
+                        source = "course",
+                        rating = rating_label,
+                        rating_source = "self",
+                        advanced = false,
+                        settlement = "none",
+                        result = "gate_blocked",
+                        elapsed_ms,
+                        "review push finished"
+                    );
+                }
+                Ok(outcome.result)
+            }
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    item = review_id.as_str(),
+                    source = "course",
+                    rating = rating_label,
+                    rating_source = "self",
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "review push failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn rate_review_inner(
+        &self,
+        review_id: &LearningReviewItemId,
+        user_id: &UserId,
+        rating: ReviewRating,
+    ) -> Result<ReviewPushOutcome, AppError> {
         let row = sqlx::query(
             "SELECT r.due_at, r.stability_days, r.difficulty, \
                     r.review_count, r.lapse_count, r.last_reviewed_at, \
@@ -1386,14 +1653,20 @@ impl LearningService {
             .await?
         {
             // Stale repeat: report the untouched schedule and log nothing.
-            return Ok(ReviewResult {
-                id: review_id.to_string(),
-                due_at,
-                stability_days: snapshot.stability_days,
-                difficulty: snapshot.difficulty,
-                review_count: snapshot.review_count,
-                lapse_count,
-                advanced: false,
+            return Ok(ReviewPushOutcome {
+                result: ReviewResult {
+                    id: review_id.to_string(),
+                    due_at,
+                    stability_days: snapshot.stability_days,
+                    difficulty: snapshot.difficulty,
+                    review_count: snapshot.review_count,
+                    lapse_count,
+                    advanced: false,
+                },
+                course_id: Some(course_id.as_str().to_owned()),
+                lesson_id: Some(lesson_id.as_str().to_owned()),
+                settlement: "none",
+                earned_xp: None,
             });
         }
         let next = schedule_review(
@@ -1435,29 +1708,46 @@ impl LearningService {
             &settings,
         )
         .await?;
-        transaction.commit().await.map_err(internal)?;
         // 复习线 XP 结算：真实推进即一笔（自评 again = 承认遗忘 0 分，
-        // hard/good/easy = 全对）。
-        self.settle_review_push(
-            user_id,
-            ReviewSource::Course,
-            review_id.as_str(),
-            kind,
-            Some(&course_id),
-            Some(&lesson_id),
-            rating != ReviewRating::Again,
-            now,
-            settings.tz_offset_minutes,
-        )
-        .await?;
-        Ok(ReviewResult {
-            id: review_id.to_string(),
-            due_at: next.due_at,
-            stability_days: next.stability_days,
-            difficulty: next.difficulty,
-            review_count: next.review_count,
-            lapse_count: next.lapse_count,
-            advanced: true,
+        // hard/good/easy = 全对）。与 FSRS 推进同一事务（sf7 R-c）——账本
+        // 写失败则调度与日志一并回滚。
+        let settlement = self
+            .settle_review_push(
+                user_id,
+                ReviewSource::Course,
+                review_id.as_str(),
+                kind,
+                Some(&course_id),
+                Some(&lesson_id),
+                rating != ReviewRating::Again,
+                now,
+                settings.tz_offset_minutes,
+                &mut transaction,
+            )
+            .await?;
+        let settlement_label = settlement.label();
+        let earned_xp = settlement.earned_xp();
+        let pending_grant = settlement.into_grant();
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
+        }
+        Ok(ReviewPushOutcome {
+            result: ReviewResult {
+                id: review_id.to_string(),
+                due_at: next.due_at,
+                stability_days: next.stability_days,
+                difficulty: next.difficulty,
+                review_count: next.review_count,
+                lapse_count: next.lapse_count,
+                advanced: true,
+            },
+            course_id: Some(course_id.as_str().to_owned()),
+            lesson_id: Some(lesson_id.as_str().to_owned()),
+            settlement: settlement_label,
+            earned_xp,
         })
     }
 
@@ -1514,8 +1804,84 @@ impl LearningService {
         user_id: &UserId,
         response: Value,
         forgot: bool,
-        elapsed_ms: Option<i64>,
+        elapsed_ms_answer: Option<i64>,
     ) -> Result<ReviewAnswerResult, AppError> {
+        let started = std::time::Instant::now();
+        tracing::info!(
+            target: "nomifun_learning",
+            item = review_id.as_str(),
+            source = "course",
+            forgot,
+            "review answer start"
+        );
+        match self
+            .answer_review_inner(review_id, user_id, response, forgot, elapsed_ms_answer)
+            .await
+        {
+            Ok(outcome) => {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if outcome.gate_blocked {
+                    tracing::warn!(
+                        target: "nomifun_learning",
+                        course = outcome.course_id.as_deref(),
+                        lesson = outcome.lesson_id.as_deref(),
+                        item = review_id.as_str(),
+                        source = "course",
+                        correct = outcome.answer.correct,
+                        forgot,
+                        advanced = false,
+                        settlement = "none",
+                        result = "gate_blocked",
+                        elapsed_ms,
+                        "review answer finished"
+                    );
+                } else {
+                    tracing::info!(
+                        target: "nomifun_learning",
+                        course = outcome.course_id.as_deref(),
+                        lesson = outcome.lesson_id.as_deref(),
+                        item = review_id.as_str(),
+                        source = "course",
+                        correct = outcome.answer.correct,
+                        forgot,
+                        advanced = outcome.answer.advanced,
+                        rating = outcome.rating,
+                        settlement = outcome.settlement,
+                        earned_xp = outcome.earned_xp,
+                        phase = outcome.answer.advanced.then_some("post_commit"),
+                        result = if outcome.answer.correct { "answered" } else { "auto_lapsed" },
+                        elapsed_ms,
+                        "review answer finished"
+                    );
+                }
+                Ok(outcome.answer)
+            }
+            Err(error) => {
+                let details_kind = crate::conflict::error_kind(&error);
+                tracing::warn!(
+                    target: "nomifun_learning",
+                    item = review_id.as_str(),
+                    source = "course",
+                    forgot,
+                    result = "failed",
+                    details.kind = details_kind.as_deref(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    error = %error,
+                    "review answer failed"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    async fn answer_review_inner(
+        &self,
+        review_id: &LearningReviewItemId,
+        user_id: &UserId,
+        response: Value,
+        forgot: bool,
+        elapsed_ms_answer: Option<i64>,
+    ) -> Result<ReviewAnswerOutcome, AppError> {
         let row = sqlx::query(
             "SELECT r.enrollment_id, r.activity_id, r.due_at, r.stability_days, \
                     r.difficulty, r.review_count, r.lapse_count, r.last_reviewed_at, \
@@ -1553,16 +1919,16 @@ impl LearningService {
         .map_err(internal)?;
         // `forgot` skips grading entirely: learners must never be forced to
         // guess, so the lapse is recorded with the revealed answer instead.
-        let (score, feedback, correct) = if forgot {
+        let (score, feedback, correct, item_results) = if forgot {
             let feedback = if config.explanation.is_empty() {
                 "Review the source material before retrieving this question again.".to_string()
             } else {
                 config.explanation.clone()
             };
-            (0.0, feedback, false)
+            (0.0, feedback, false, Vec::new())
         } else {
-            let (score, feedback) = evaluate(kind, &config, &response)?;
-            (score, feedback, score >= 0.6)
+            let (score, feedback, item_results) = evaluate(kind, &config, &response)?;
+            (score, feedback, score >= 0.6, item_results)
         };
         let attempt_id = LearningAttemptId::new();
         let now = now_ms();
@@ -1598,7 +1964,7 @@ impl LearningService {
         .bind(score)
         .bind(correct)
         .bind(&feedback)
-        .bind(elapsed_ms)
+        .bind(elapsed_ms_answer)
         .bind(now)
         .execute(&mut *transaction)
         .await
@@ -1621,7 +1987,7 @@ impl LearningService {
             .bind(user_id.as_str())
             .bind(review_id.as_str())
             .bind(now)
-            .bind(elapsed_ms)
+            .bind(elapsed_ms_answer)
             .bind(serde_json::to_string(if forgot { &Value::Null } else { &response }).map_err(internal)?)
             .bind(i64::from(forgot))
             .execute(&mut *transaction)
@@ -1671,33 +2037,61 @@ impl LearningService {
         } else {
             None
         };
-        transaction.commit().await.map_err(internal)?;
         // 复习线 XP 结算：真实推进（auto-lapse 分支）在账本侧记一笔 0 分
-        // partial（锚 = 课程×卡×学习日）；0 值不过 companion 桥。
-        if rated.as_ref().is_some_and(|result| result.advanced) {
-            self.settle_review_push(
-                user_id,
-                ReviewSource::Course,
-                review_id.as_str(),
-                kind,
-                Some(&course_id),
-                Some(&lesson_id),
-                correct,
-                now,
-                settings.tz_offset_minutes,
+        // partial（锚 = 课程×卡×学习日）；0 值不过 companion 桥。与 FSRS 推进
+        // 同一事务（sf7 R-c）——账本写失败则作答、调度与日志一并回滚。
+        let settlement = if rated.as_ref().is_some_and(|result| result.advanced) {
+            Some(
+                self.settle_review_push(
+                    user_id,
+                    ReviewSource::Course,
+                    review_id.as_str(),
+                    kind,
+                    Some(&course_id),
+                    Some(&lesson_id),
+                    correct,
+                    now,
+                    settings.tz_offset_minutes,
+                    &mut transaction,
+                )
+                .await?,
             )
-            .await?;
+        } else {
+            None
+        };
+        let settlement_label = settlement.as_ref().map(|outcome| outcome.label());
+        let earned_xp = settlement.as_ref().and_then(|outcome| outcome.earned_xp());
+        let pending_grant = settlement.and_then(|outcome| outcome.into_grant());
+        transaction.commit().await.map_err(internal)?;
+        // companion 桥在 commit 之后（sf7）：桥写另一个库，回滚后 companion
+        // 已入账会双记；桥失败不回滚学习账。
+        if let Some(grant) = pending_grant {
+            self.bridge_grant(&grant).await;
         }
-        Ok(ReviewAnswerResult {
-            correct,
-            feedback,
-            correct_answer: if correct {
-                None
-            } else {
-                Some(config.answer.clone())
+        let auto_rating = if rated.as_ref().is_some_and(|result| result.advanced) {
+            Some(rating_text(ReviewRating::Again))
+        } else {
+            None
+        };
+        Ok(ReviewAnswerOutcome {
+            answer: ReviewAnswerResult {
+                correct,
+                feedback,
+                correct_answer: if correct {
+                    None
+                } else {
+                    Some(config.answer.clone())
+                },
+                rated,
+                advanced: !correct && allowed,
+                item_results,
             },
-            rated,
-            advanced: !correct && allowed,
+            course_id: Some(course_id.as_str().to_owned()),
+            lesson_id: Some(lesson_id.as_str().to_owned()),
+            gate_blocked: !allowed,
+            rating: auto_rating,
+            settlement: settlement_label.unwrap_or("none"),
+            earned_xp,
         })
     }
 
@@ -1710,6 +2104,36 @@ struct PushSnapshot {
     stability_days: f64,
     difficulty: f64,
     last_reviewed_at: Option<i64>,
+}
+
+/// sf9 推进写口（rate_review / rate_custom_inner）的出口读数。
+struct ReviewPushOutcome {
+    result: ReviewResult,
+    course_id: Option<String>,
+    lesson_id: Option<String>,
+    settlement: &'static str,
+    earned_xp: Option<i64>,
+}
+
+/// sf9 作答写口（answer_review / answer_custom_review）的出口读数。
+struct ReviewAnswerOutcome {
+    answer: ReviewAnswerResult,
+    course_id: Option<String>,
+    lesson_id: Option<String>,
+    gate_blocked: bool,
+    rating: Option<&'static str>,
+    settlement: &'static str,
+    earned_xp: Option<i64>,
+}
+
+/// 评分的小写字符串形态（结构化日志字段；线缆枚举不在日志面复用）。
+fn rating_text(rating: ReviewRating) -> &'static str {
+    match rating {
+        ReviewRating::Again => "again",
+        ReviewRating::Hard => "hard",
+        ReviewRating::Good => "good",
+        ReviewRating::Easy => "easy",
+    }
 }
 
 /// Predicted recall for the queue ranking: `None` for cards that never

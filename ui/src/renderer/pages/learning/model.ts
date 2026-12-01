@@ -4,6 +4,7 @@
  * 合与展示，业务决策都收在这里（避免决策逻辑埋在渲染体里无法测试）。
  */
 import type { ILearningCourseGenerationEvent, ILearningGenerationToolCall } from '@/common/adapter/ipcBridge';
+import { ACTIVITY_KIND_REGISTRY } from './activityKindRegistry';
 import { PHASE } from './phaseMeta';
 import type { Activity, LessonStatus, Section } from './types';
 import type { Translate } from './utils';
@@ -27,15 +28,38 @@ export const sectionStatusTagColors: Record<SectionStatus, string> = {
   failed: 'red',
 };
 
+// ── sq3: AI 批改题跳过（activitySkip 语义域）──────────────────────────
+
+/** 跳过标记（sq3 R-a）：AI 批改题的跳过提交载体——与后端
+ * `response_marks_skipped` 的判定形状互为镜像，两端同形改一侧须回改另一
+ * 侧。提交即记 skipped attempt（零 LLM 判分），响应面以 AttemptResult
+ * .skipped 回透。 */
+export const ACTIVITY_SKIP_RESPONSE = { skipped: true } as const;
+
+/** 判定一次提交是否为跳过（模型门前置豁免用）：跳过不需要 AI 模型——
+ * 未选模型也必须放行跳过，否则跳过这个逃生门自己被模型门锁死。 */
+export function isActivitySkipResponse(response: unknown): boolean {
+  return (
+    typeof response === 'object' &&
+    response !== null &&
+    !Array.isArray(response) &&
+    (response as { skipped?: unknown }).skipped === true
+  );
+}
+
 // ── 分节 stepper（新规范：练习节 = 一等练习轮；旧清单回退综合步）──────
 
-/** 分节交付的一步：节正文 + 该节绑定的练习题；null = 综合题收尾步 */
+/** 分节交付的一步：节正文 + 该步的作答轮（练习节）；null = 综合步。sq4
+ * 绑定退役：新生成题不再带 section_key 绑定（落库恒 NULL），绑定措辞仅剩
+ * 旧清单数据兼容语义。 */
 export interface LessonStep {
   section: Section | null;
 }
 
-/** 步骤数组：练习节收尾的新规范不含综合步；旧清单（无练习节）且有通用
- * 题时在末尾追加综合步，不与单节内容混排。 */
+/** 步骤数组：练习节收尾的新规范不含综合步；旧清单（无练习节）且存在
+ * section_key===null 的题时在末尾追加综合步，不与单节内容混排。sq4 绑定
+ * 退役后新生成课的题全为 null，但新规范恒带练习节（outline 硬契约）——
+ * 综合步只对旧清单课时（存量数据）触发，新数据零行为变化。 */
 export function buildSteps(sections: Section[], activities: Activity[]): LessonStep[] {
   const hasPractice = sections.some((section) => section.kind === 'practice');
   const hasGeneral = activities.some((activity) => activity.section_key === null);
@@ -45,9 +69,21 @@ export function buildSteps(sections: Section[], activities: Activity[]): LessonS
   ];
 }
 
-/** 某一步的作答轮：练习节出自己绑定的题；收尾练习轮（最后一个练习步）
- * 收编更早练习节未出的题 + 内容节绑定题 + 通用综合题；内容步与综合步不
- * 设门（门禁只拦练习步，见 ADR-0002 追加决策）。 */
+/** 某一步的作答轮：收尾练习轮（最后一个练习步）收编全部计入题——sq4 绑
+ * 定退役前「收尾轮全收编」已是事实（outline 硬契约「恰好一个收尾练习节」
+ * 下 earlierPracticeKeys 恒空、全部题归收尾轮），退役后语义显式化：新题
+ * section_key 全 NULL，`section_key === null` 臂恒真。内容步与综合步不设
+ * 门（门禁只拦练习步，见 ADR-0002 追加决策）。
+ *
+ * `index !== lastPracticeIndex` 分支（练习节按 section_key 出自己的题）是
+ * 旧契约形态——「恰好一个收尾练习节」契约后不再产生，留代码路径兼容旧清
+ * 单存量数据（sq4 裁决：少动面）。
+ *
+ * pf5 注册表派生：`countsTowardSection=false` 的活动（首例 deprecated
+ * matching）不入作答轮——练习流不再出现是本过滤的下游结果（Q2 隐藏裁
+ * 决不加额外逻辑）；节内全是 deprecated 题时 round 为空，`stepLocked`
+ * 的 `round.length > 0` 守卫天然放行 = 全 deprecated 节自动视为完成
+ * （Q3 裁决零成本落地）。 */
 export function stepActivities(
   steps: LessonStep[],
   index: number,
@@ -55,18 +91,25 @@ export function stepActivities(
 ): Activity[] {
   const entry = steps[index];
   if (!entry?.section || entry.section.kind !== 'practice') return [];
+  const countsTowardSection = (activity: Activity) =>
+    ACTIVITY_KIND_REGISTRY[activity.kind].countsTowardSection;
   const lastPracticeIndex = findLastPracticeIndex(steps);
   if (index !== lastPracticeIndex) {
-    return activities.filter((activity) => activity.section_key === entry.section?.section_key);
+    // 旧契约形态（多练习节）：非收尾练习节出自己绑定的题（存量数据兼容）。
+    return activities.filter(
+      (activity) =>
+        activity.section_key === entry.section?.section_key && countsTowardSection(activity)
+    );
   }
-  // 收尾轮：除更早练习节已出的题外全部归此（本节绑定 + 内容节绑定 + 通用）
+  // 收尾轮：除更早练习节已出的题外全部归此（绑定退役后新题全 NULL → 全收编）
   const earlierPracticeKeys = new Set<string>();
   steps.slice(0, lastPracticeIndex).forEach((step) => {
     if (step.section?.kind === 'practice') earlierPracticeKeys.add(step.section.section_key);
   });
   return activities.filter(
     (activity) =>
-      activity.section_key === null || !earlierPracticeKeys.has(activity.section_key)
+      (activity.section_key === null || !earlierPracticeKeys.has(activity.section_key)) &&
+      countsTowardSection(activity)
   );
 }
 
@@ -153,20 +196,60 @@ export function summarizeTools(tools: ILearningGenerationToolCall[] | undefined)
     .join(' · ');
 }
 
+/** M2 共享耗时后缀：started 起表的耗时在场时统一拼「 · 已 {{elapsed}}」
+ * ——plan/section/activities/audit/修复审校/publishing 各相位共用一份拼
+ * 装（词条拆基句 + 后缀，不再逐相位复制整句）。elapsed 缺席（started 帧
+ * 丢失/订阅中途的降级路径）返回空串——退无耗时文案。 */
+function elapsedSuffix(elapsed: string | null, t: Translate): string {
+  return elapsed ? ` · ${t('learning.lessonGenElapsed', { elapsed })}` : '';
+}
+
 /** 课时生成的行内迷你进度行（按 lesson 过滤后的事件 → 一句话）；
- * 终态事件返回 null（清空文本）。 */
+ * 终态与未知事件返回 null（清空文本）。
+ *
+ * f1 相位化呈现：plan → 「规划节清单」；section → 「写第 {{index}}/
+ * {{total}} 节」；activities → 「出题中」；publishing → 「发布中」（发布
+ * 帧不再清行）；audit 按环区分（生成环质量检查 / 修复环独立「修复审校」
+ * 词条）；裸 round 帧的轮次数字退出学习者面——向后兼容兜底只出通用
+ * 「生成中」，不带数字。M2：前述相位全部拼共享耗时后缀（elapsed 缺席退
+ * 无耗时），round 兜底不带。 */
 export function lessonProgressLine(
   event: ILearningCourseGenerationEvent,
-  t: Translate
+  t: Translate,
+  elapsed: string | null = null
 ): string | null {
-  if (event.phase === PHASE.round) {
-    return `${t('learning.lessonGenRunning')} · ${t('learning.lessonGenRound', { round: event.round ?? '' })}`;
+  const suffix = elapsedSuffix(elapsed, t);
+  if (event.phase === PHASE.plan) {
+    return t('learning.lessonGenPlan') + suffix;
+  }
+  if (event.phase === PHASE.section) {
+    const vars = { index: event.index ?? 0, total: event.total ?? 0 };
+    return t('learning.lessonGenSection', vars) + suffix;
+  }
+  if (event.phase === PHASE.activities) {
+    return t('learning.lessonGenActivities') + suffix;
+  }
+  if (event.phase === PHASE.publishing) {
+    return t('learning.lessonGenPublishing') + suffix;
   }
   if (event.phase === PHASE.audit) {
-    return `${t('learning.lessonGenRunning')} · ${t('learning.lessonGenAudit', {
-      danger: event.danger ?? 0,
-      warning: event.warning ?? 0,
-    })}`;
+    if (event.loop === PHASE.repair) {
+      return (
+        t('learning.lessonGenAuditRepair', {
+          danger: event.danger ?? 0,
+          warning: event.warning ?? 0,
+        }) + suffix
+      );
+    }
+    return (
+      `${t('learning.lessonGenRunning')} · ${t('learning.lessonGenAudit', {
+        danger: event.danger ?? 0,
+        warning: event.warning ?? 0,
+      })}` + suffix
+    );
+  }
+  if (event.phase === PHASE.round) {
+    return t('learning.lessonGenRunning');
   }
   return null;
 }
@@ -325,4 +408,41 @@ export const SOURCE_ROLE_KEYS: Record<string, `learning.sourceCoverageRole${stri
 export function sourceRoleLabel(role: string, t: Translate): string {
   const key = SOURCE_ROLE_KEYS[role] ?? 'learning.sourceCoverageRoleOther';
   return t(key);
+}
+
+// ── f2：课程进度分母（剔除 skipped）──────────────────────────────────
+
+/** 进度读数入参面：CourseSummary 的最小投影（CourseDetail.course 同形，
+ * 课程卡与工作区大纲头共用同一组读数函数）。 */
+export interface ProgressCountersLike {
+  total_lessons: number;
+  skipped_lessons: number;
+}
+
+/** 进度分母（f2 裁决 A）：可计课时 = total − skipped，钳 ≥0。被跳过的
+ * 课时退出分母（跳过 ≠ 完成，永不进分子）；unskip 自动回分母；全跳 →
+ * 0 = 无可计进度（GLOSSARY「进度」「跳过」词条口径）。 */
+export function progressDenominator(course: ProgressCountersLike): number {
+  return Math.max(0, course.total_lessons - course.skipped_lessons);
+}
+
+/** 进度百分比：分子 ÷ 可计分母，四舍五入取整；无可计课时（分母 0）
+ * 返回 null——消费面呈「—」（em-dash）且不渲染进度条。pg4 起消费面统一
+ * 传 `settled_or_completed`（后端在结算账本为空时回退 completed_lessons），
+ * 文本与进度条同口径。 */
+export function progressPercent(numerator: number, denominator: number): number | null {
+  if (denominator <= 0) return null;
+  return Math.round((numerator / denominator) * 100);
+}
+
+/** S3 进度读数文本（共享展示面）：a/N 计数行，分母 0 → 「—」。分子作参数
+ * ——CourseCard 与 CourseWorkspace 都传 `settled_or_completed`（pg4：与
+ * percent 同口径；后端在账本为空时回退 completed_lessons）。尾缀供
+ * CourseCard 追加课时单位词条，只在 a/N 臂拼（「—」臂不带）。 */
+export function progressReadoutText(
+  numerator: number,
+  denominator: number,
+  suffix = ''
+): string {
+  return denominator <= 0 ? '—' : `${numerator}/${denominator}${suffix}`;
 }

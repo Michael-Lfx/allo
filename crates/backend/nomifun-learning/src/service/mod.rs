@@ -19,6 +19,8 @@ pub(super) use sqlx::{Row, Sqlite, Transaction};
 pub(super) use crate::completer::LearningCompleter;
 pub(super) use flowy_web::provider::SearchProvider;
 pub(super) use crate::events::LearningEventEmitter;
+// sf8 R-b：后台建课闭包的 spawn 边界 catch_unwind（仅此一处用途）。
+use futures::FutureExt;
 pub(super) use crate::course_outline::draft::OutlineDraft;
 pub(super) use crate::course_outline::{CourseOutlineAgentEngine, KnowledgeBaseBrief, OutlineBrief};
 pub(super) use crate::lesson_draft::{
@@ -60,6 +62,64 @@ pub(super) use crate::scheduler::{
 /// 新增读数面时先回答「前瞻还是回望」，回望须注明不过滤的理由。
 pub(super) const COURSE_ARRANGEMENT_JOIN: &str = "JOIN learning_courses c \
      ON c.course_id = e.course_id AND c.deleted_at IS NULL AND c.enabled = 1";
+
+/// skipped 课时进度扫描骨架（单源口径，比照 COURSE_ARRANGEMENT_JOIN）：
+/// f2 课程卡进度分母（course.rs 两处 COUNT 相关子查询）与 c1 XP 进度尺
+/// （xp.rs 的 NOT IN 子查询）按同一形状扫 `learning_lesson_progress`。
+/// 别名依赖：进度行必须注册为 `p`、报名行必须注册为 `e`（进度归属经
+/// `enrollment_id` 关联到人，多用户库下他人进度不越尺）。
+/// `p.status = 'skipped'` 谓词与站点特有过滤留在各调用点：三处消费形状
+/// 不同（相关 COUNT vs NOT IN 清单，且 course 卡在骨架与 WHERE 之间还
+/// 要续接 lessons/modules 连接），谓词并入片段需重排站点 WHERE 文本，
+/// 违背本次收敛「改前改后 SQL 文本逐字节不变（仅空白差异可容忍）」的
+/// 硬约束——骨架单源、谓词同形逐点可见，语义漂移仍可 grep 钉住。
+pub(super) const SKIPPED_LESSON_FILTER: &str = "FROM learning_lesson_progress p \
+     JOIN learning_enrollments e ON e.enrollment_id = p.enrollment_id";
+
+/// 「可服务卡」FROM/JOIN 骨架（单源口径，sf12）：回答「现在有多少可行动
+/// 的到期卡」的读数（due_today 徽章、due_review_count、记忆负荷/逾期/
+/// 状态分布、软闸供给 due 计数）与出队面（due_reviews）收敛到同一条活性
+/// 链——卡未归档、未待修、题型在注册表白名单（[`served_kind_sql_list`]，
+/// 与 review.rs 出队排除清单同源派生）、题目行存在。别名依赖：卡行 `r`、
+/// 报名行 `e`、题目行 `a`、课时 `l`、模块 `m`（与队列逐字同形）。
+/// **骨架刻意不连 `learning_courses`**：course.rs 两处徽章是相关子查询，
+/// 靠外层别名 `c` 关联（`m.course_id = c.course_id`）——片段若自带
+/// `JOIN learning_courses c`，内层 `c` 遮蔽外层，关联恒真，每门课都会数
+/// 到全用户的到期卡。课程「现存且启用」的过滤由各站点另给（徽章经外层
+/// `c`，独立查询经 COURSE_ARRANGEMENT_JOIN）；谓词（未归档/未待修/到期）
+/// 也站点另给——到期形状各异（徽章带 `due_at <= ?`，负荷/分布面无到期
+/// 过滤）。回望历史面（记忆校准、XP 总账、复习日志）不接本片段，理由同
+/// COURSE_ARRANGEMENT_JOIN 的「账本永远保留」。
+pub(super) const SERVED_CARD_FROM: &str = "FROM learning_review_items r \
+     JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+     JOIN learning_activities a ON a.activity_id = r.activity_id \
+     JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
+     JOIN learning_modules m ON m.module_id = l.module_id";
+
+/// 注册表派生的「可服务题型」正向白名单（运行时派生，非 const——
+/// deprecated 名单随注册表演进）：`ActivityKind::ALL × review_eligible`，
+/// 与 review.rs 出队排除清单（NOT IN 反向形）同源。嵌进
+/// `a.kind IN (…)` 使用。
+pub(super) fn served_kind_sql_list() -> String {
+    ActivityKind::ALL
+        .iter()
+        .filter(|kind| kind.review_eligible())
+        .map(|kind| format!("'{}'", kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 「跳过但未结算」排除片段（pg4 单源）：已结算/已完成课时的历史 skipped
+/// 状态不算 skipped（已学完优先）。参数 = 课时 id 的 SQL 别名（course 查询
+/// 用 `l`，xp 用 `p`）；片段自带一个 `?`（user_id），绑定顺序紧跟 skipped
+/// 子查询的 `e.user_id = ?` 之后。
+pub(super) fn skipped_not_settled_clause(lesson_alias: &str) -> String {
+    format!(
+        " AND NOT EXISTS (SELECT 1 FROM learning_xp_events x \
+         WHERE x.user_id = ? AND x.node_id = {lesson_alias}.lesson_id \
+           AND x.kind = 'node-completed')"
+    )
+}
 
 /// 大纲建课的落库快照：蓝图与采样维持旧形状（`blueprint_json` /
 /// `samples_json`，既有消费方按原格式解析），目标与采样披露走独立列
@@ -146,6 +206,20 @@ pub struct LearningService {
     /// companion XP 桥（j05 统一账）：结算落账后的同步授予接缝。缺省
     /// `None`（测试/CLI/无伙伴花名册）——只落学习账，companion 余额滞后。
     companion_xp_sink: Arc<RwLock<Option<Arc<dyn CompanionXpSink>>>>,
+    /// 生长唤醒登记表（sb2，ADR-0018 决定 4）：被登记的课程 → 唤醒意图
+    /// （一课至多一条，后登记覆盖先登记）。维护调度器（app-server）经
+    /// [`Self::take_growth_wakes`] 一次性取空。内存态，重启即失——未及处理
+    /// 的唤醒随进程消失，节点仍在待挂集，下次生长再登记。
+    growth_wakes: Arc<Mutex<HashMap<LearningCourseId, UserId>>>,
+    /// 唤醒信号（跨 crate 端点）：生长唤醒与修补后重挂登记后都 `notify_one`，
+    /// 调度器经 [`Self::growth_wake_notified`] 在 `select!` 里等它。
+    growth_wake_notify: Arc<tokio::sync::Notify>,
+    /// 修补后重挂登记表（m2）：结构修补 `applied` 后登记的课程 → 重挂意图
+    /// （一课至多一条，后登记覆盖先登记）。与生长唤醒分表、共用上面同一个信
+    /// 号；维护调度器（app-server）经 [`Self::take_repair_followup_wakes`] 一
+    /// 次性取空。内存态，重启即失——未及处理的重挂随进程消失，挂载保持失效
+    /// （横幅提示手动「重新检查」，定时臂到点也会补挂）。
+    repair_followup_wakes: Arc<Mutex<HashMap<LearningCourseId, UserId>>>,
 }
 
 /// 生长循环的重试读数（learning-smoke grow/loop 输出用；读数面非门禁）。
@@ -156,18 +230,43 @@ pub struct GrowthRunStats {
     pub stop_reason: String,
     /// 挂号表机械校验读数（m3）：评审接受的表行数 / 判「结论不可用」次数 /
     /// 带死因重试次数 / 两连败 Degraded 保守放行 / 行 concept 命中本批复用
-    /// 锚的行数（f1 A5 观察位：挂号行锚定 registry 概念的可观察信号）。
+    /// 锚的行数（f1 A5 观察位：挂号行锚定 registry 概念的可观察信号）/
+    /// 常识行撞名池机械归一行数（rs2：归一频率真机可观察不造数）。
     pub review_provenance_rows: usize,
     pub review_provenance_invalid: usize,
     pub review_provenance_retried: usize,
     pub review_provenance_degraded: bool,
     pub review_provenance_external_hits: usize,
+    pub review_provenance_normalized: usize,
+    /// Stage 1 读数：`已会声明` 行 / `已教` ref 在册未教 / 直接出处违规
+    /// （term≠ref）/ 自教兄弟供给（report-only 档不挡门，读数可观察）。
+    pub review_provenance_declared_rows: usize,
+    pub review_provenance_registry_only: usize,
+    pub review_provenance_direct_violations: usize,
+    pub review_provenance_sibling_self_taught: usize,
+    /// 循环自证/自落行按行作废数（sf13）：一行过度执行不再连坐整表的频率
+    /// 真机可观察（off 臂恒零）。
+    pub review_provenance_voided: usize,
+    /// Stage 1 执法档标签（enforce-all / covered-enforce / report-all；off 表
+    /// 时缺席 = `off`）。
+    pub review_provenance_stage1: String,
     /// 碎片裁决机械读数（m9 补接）：点名片段数 / 评审裁决行数 / 未处置片段
     /// 数（report-only 降 findings / enforce 合成打回）/ 两连败 Degraded。
     pub review_fragments_total: usize,
     pub review_fragments_rows: usize,
     pub review_fragments_unhandled: usize,
     pub review_fragments_degraded: bool,
+    /// 三值裁决分布（sf19 R-a）：被接受结论的裁决行按裁决词计数（和 =
+    /// `review_fragments_rows`）——v3c 噪声占比基线的数据源。
+    pub review_fragments_noise: usize,
+    pub review_fragments_noun: usize,
+    pub review_fragments_out_of_scope: usize,
+    /// 点名清单分源计数（sf19 R-a）：机械清单跨源全行按来源落桶（和 =
+    /// 清单行数；与 `review_fragments_total` 的合并渲染口径并存不互代）。
+    pub review_fragments_by_definition: usize,
+    pub review_fragments_by_node_title: usize,
+    pub review_fragments_by_intent: usize,
+    pub review_fragments_by_scope: usize,
     /// L1 名字形态提示读数（y01 生长侧）：`ng.mints.name_hint` 行数——
     /// 只提示不阻断（smoke 生长 OK 读数行 `name_hints={n}`）。
     pub name_hints: usize,
@@ -183,6 +282,20 @@ pub struct GrowthRunStats {
     /// true——「评审缺席的成功」与「评审通过」在 smoke 读数上可区分
     ///（findings 通道同步留痕，issue 含「评审缺席」与死因）。
     pub review_degraded: bool,
+    /// 终局种类判别位（sf17 R-2，读数面非门禁）：stop_reason × 末轮打回源
+    /// 逐分支对号——success / budget_expired / cancelled / gate_exhausted /
+    /// gate_early_stop / draft_exhausted / draft_early_stop /
+    /// review_rejected_exhausted / review_rejected_early_stop /
+    /// alias_exhausted / alias_early_stop。**这些读数是 rs9 数据闸与
+    /// sf17-R4 拆分决策的判据**——「评审打回耗尽」终局里可拆占比显著才做
+    /// R-4；stop_reason 字符串本身零变化（只加信息不改控制流）。
+    pub terminal_kind: String,
+    /// 终局为评审打回（exhausted / early_stop）时，末轮 problems 里 node
+    /// 精确命中候选稿节点标题的条数；其余终局恒零（sf17 R-3）。
+    pub terminal_named_problem_count: usize,
+    /// 终局为评审打回时，末轮 problems 里批级（node 空白）或对不上批内
+    /// 标题的条数；其余终局恒零（sf17 R-3）。
+    pub terminal_unnamed_problem_count: usize,
 }
 
 /// 生成注册的内部状态（见 [`LearningService::generation_tasks`]）。
@@ -208,6 +321,29 @@ impl LearningService {
             mint_search: Arc::new(RwLock::new(None)),
             mint_research_stats: Arc::new(Mutex::new(None)),
             companion_xp_sink: Arc::new(RwLock::new(None)),
+            growth_wakes: Arc::new(Mutex::new(HashMap::new())),
+            growth_wake_notify: Arc::new(tokio::sync::Notify::new()),
+            repair_followup_wakes: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// 删课收尾：取消本课可取消的生成任务（在跑 lesson 任务保留，发布路径
+    /// 有墓碑守卫）；返回实际取消数。
+    pub(crate) fn cancel_course_generation_tasks(
+        &self,
+        course_id: &LearningCourseId,
+    ) -> usize {
+        self.generation_tasks.cancel_for_course(course_id.as_str())
+    }
+
+    /// 删课收尾：清掉本课生长唤醒与修补重挂唤醒（内存态；后续轮次本会
+    /// 重新判存活并 no-op，这里只是省一次调度）。
+    pub(crate) fn clear_course_wakes(&self, course_id: &LearningCourseId) {
+        if let Ok(mut wakes) = self.growth_wakes.lock() {
+            wakes.remove(course_id);
+        }
+        if let Ok(mut wakes) = self.repair_followup_wakes.lock() {
+            wakes.remove(course_id);
         }
     }
 
@@ -338,7 +474,26 @@ impl LearningService {
         let owner = user_id.clone();
         let task_job_id = job_id.clone();
         let handle = tokio::spawn(async move {
-            let result = service.generate_course(&owner, request).await;
+            // sf8 R-b 兜底：建课闭包 panic 不再把作业永远钉在 running——
+            // spawn 边界 catch_unwind 把 panic 带成一行 error，复用下方既有
+            // failed 分支落账（与 nomi-agent tool_execution.rs / nomi-vimax
+            // service.rs 的同款范式；只截 Rust unwinding panic）。槽位守卫
+            // 与大纲任务守卫是 RAII，随展开各自收尾，无需这里插手。
+            let result = match std::panic::AssertUnwindSafe(service.generate_course(&owner, request))
+                .catch_unwind()
+                .await
+            {
+                Ok(result) => result,
+                Err(payload) => {
+                    let detail = panic_payload_message(payload.as_ref());
+                    tracing::error!(
+                        job = %task_job_id,
+                        detail = %detail,
+                        "agent course generation panicked; job marked failed"
+                    );
+                    Err(AppError::Internal(format!("课程生成任务崩溃：{detail}")))
+                }
+            };
             let Ok(mut jobs) = service.agent_course_jobs.lock() else {
                 return;
             };
@@ -463,7 +618,10 @@ impl LearningService {
             .map_err(|_| AppError::Internal("learning knowledge service lock poisoned".into()))?
             .clone()
             .ok_or_else(|| {
-                AppError::Conflict("knowledge-backed learning is not configured".into())
+                crate::conflict::conflict(
+                    "knowledge-backed learning is not configured",
+                    crate::conflict::CAPABILITY_NOT_CONFIGURED,
+                )
             })
     }
 
@@ -510,6 +668,20 @@ where
     value
         .parse()
         .map_err(|error| AppError::Internal(format!("invalid persisted ID {value}: {error}")))
+}
+
+/// `catch_unwind` 载荷转可读文案（panic 常把死因藏进载荷形态里；与
+/// nomi-vimax `error.rs::panic_payload_message` 同职能——跨 crate 单源意图
+/// = 各自 error 面，不强行合并）。非字符串载荷（`panic_any` 自定义载荷、
+/// `panic = "abort"` 不可达）如实回退占位。
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        return message.clone();
+    }
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        return (*message).to_owned();
+    }
+    "unknown panic payload".into()
 }
 
 fn internal(error: impl std::fmt::Display) -> AppError {
@@ -568,12 +740,14 @@ mod course;
 mod course_outline;
 mod generation_tasks;
 mod generate;
+mod growth_wake;
 mod lesson;
 mod lesson_draft;
 mod memory;
 mod open_judge;
 mod progress;
 mod quiz;
+mod repair_followup;
 mod review;
 mod system_actions;
 mod tags;
@@ -587,9 +761,26 @@ pub(crate) use system_actions::{
     NewSystemAction, SYSTEM_ACTION_DEFAULT_LIMIT, SYSTEM_ACTION_MAX_LIMIT, system_action_limit,
 };
 
+/// 生长唤醒意图（sb2，ADR-0018 决定 4）：维护调度器（app-server）取走后对
+/// 这一课跑一个仅挂载回合。
+pub use growth_wake::GrowthWake;
+
+/// 修补后重挂意图（m2）：维护调度器（app-server）取走后对这一课跑一个全量
+/// 重挂回合（仅挂载，触发源 `repair_followup`）。
+pub use repair_followup::RepairFollowupWake;
+
 pub(crate) use crate::learning_graph::system_action::{
     SystemActionKind, SystemActionResult, SystemActionTrigger,
 };
+
+/// 课程语境词切片（u04 on 臂单源）：rs5 R-b 病历回放缝
+/// （`learning_graph::replay_concept_review`）生产同缝复用——评审已知面的
+/// 课程层增词与 `derive_naming_list` 调用点同一函数。
+pub(crate) use learning_graph::course_context_terms;
+
+/// 展示截断（按字符截、截动补省略号）：m3 概念缺口行
+/// （`learning_graph::concept_gaps`，纯机械面）与挂载观察池行同一截断口径。
+pub(crate) use learning_graph::truncate_text;
 
 /// 判分观测面脱敏占位（n4 D9）：smoke grade 档把判底/作答原文注册进
 /// `ArchivingCompleter` 时引用同一常量——占位文本单源。
@@ -599,16 +790,25 @@ pub(crate) use generation_tasks::{
     CANCELLED_MESSAGE, CountingCompleter, CancellationCompleter, GenerationTaskGuard,
     GenerationTaskRegistry, GenerationTaskView, KIND_BASIS_DECLARE, KIND_GROWTH, KIND_LESSON,
     KIND_OUTLINE, KIND_STRUCTURE, KIND_STRUCTURE_MOUNT, KIND_STRUCTURE_REPAIR,
-    OBJECTIVE_KIND_SQL_LIST, STATE_RUNNING,
+    OBJECTIVE_KIND_SQL_LIST, PreRegisteredTask, STATE_RUNNING,
 };
 
 /// 等待本课程出现 applied 生长批（tests.rs 与 basis_tests.rs 共用的测试
 /// utility，同 [`LearningService::pool_for_tests`] 惯例住本模块——跨测试
 /// 模块不互引，双方各经父模块取用）。只等 applied 批：pending 行在生长
 /// 开始即落库，等它会抢在落库前返回。
+///
+/// 上限 10s（2000 次 × 5ms 轮询）。历史 2.5s（500 次）上限在并行全量下
+/// 偶发 `service::tests::growth_auto_triggers_on_lesson_completion`
+/// 「growth batch did not land in time」。归因勘误（sf7 票面 2026-11-30）：
+/// 起因是**进程级 env `NOMI_LEARNING_READY_TARGET` 竞争**（未串行的该测试
+/// 与把它设成 3 的串行测试并发，触发线降到 1 时不生长，等多久都超时），
+/// 不是并行冷启动下时长偏紧——放宽上限并不治病，处置是给受影响的测试加
+/// `#[serial]`（sf5 范围 C）。上限保留 10s 作鲁棒性余量：间隔不变，正常
+/// 落库仍在首次命中时立即返回；调用点不动。
 #[cfg(test)]
 async fn wait_for_growth_batch(service: &LearningService, course_id: &str) {
-    for _ in 0..500 {
+    for _ in 0..2000 {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM learning_growth_batches \
              WHERE course_id = ? AND status = 'applied'",
@@ -639,3 +839,4 @@ mod tests;
 use self::course::CourseKbSources;
 use self::lesson::validate_question_payload;
 use self::progress::{ensure_review_item, evaluate, update_mastery_and_review};
+use self::xp::{SettlementOutcome, settlement_db_error};

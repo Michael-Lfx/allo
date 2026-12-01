@@ -1,8 +1,12 @@
 //! Observing [`LearningCompleter`] (wayfinder ticket s1): wraps any
 //! completer, archiving every call — success or failure — as one JSONL line
-//! under `<obs_root>/<run-ts>/calls.jsonl` (system + user + response full
-//! text, elapsed time and outcome). Smoke runs MUST mount it; production runs
-//! never do (zero overhead).
+//! under the caller-chosen observation directory (system + user + response
+//! full text, elapsed time and outcome). Mounting policy lives at the wiring
+//! seams: smoke runs MUST mount it (`learning_smoke.rs`, per-run dirs);
+//! production mounts only behind an opt-in switch — rs1
+//! `NOMI_LEARNING_LIVE_ARCHIVE`（per-day，services.rs）或 o2
+//! `NOMI_LEARNING_CALL_ARCHIVE`（per-run dev 面）——开关 off = 零写入零建
+//! 目录（not mounted = zero overhead）。
 //!
 //! Probe-style calls (the `learning-smoke json` capability read-out) bypass
 //! this wrapper and hit the inner completer directly — they are not pipeline
@@ -45,8 +49,18 @@ impl ArchivingCompleter {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis())
             .unwrap_or(0);
-        let run_dir = obs_root.join(format!("run-{run_ts}"));
-        std::fs::create_dir_all(&run_dir)
+        Self::new_in_dir(inner, &obs_root.join(format!("run-{run_ts}")))
+    }
+
+    /// 目录策略放宽面（rs1 live 档案）：调用方自带完整观测目录（live 按
+    /// 日 `observation/learning-live/YYYY-MM-DD/`，live 无 run 概念），
+    /// 建目录 + 开日志与 [`new`] 同律，行格式零改动。目录粒度决策留在
+    /// 调用方——本类型只管逐调用一行。
+    pub fn new_in_dir(
+        inner: std::sync::Arc<dyn LearningCompleter>,
+        run_dir: &Path,
+    ) -> Result<Self, AppError> {
+        std::fs::create_dir_all(run_dir)
             .map_err(|error| AppError::Internal(format!("observation dir: {error}")))?;
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -56,7 +70,7 @@ impl ArchivingCompleter {
         Ok(Self {
             inner,
             log: Mutex::new(log),
-            run_dir,
+            run_dir: run_dir.to_path_buf(),
             redactions: Mutex::new(Vec::new()),
         })
     }
@@ -96,11 +110,30 @@ impl ArchivingCompleter {
         out
     }
 
-    fn archive(&self, method: &str, started: Instant, outcome: Result<&str, &AppError>, system: &str, user: &str) {
+    fn archive(
+        &self,
+        method: &str,
+        started: Instant,
+        outcome: Result<&str, &AppError>,
+        system: &str,
+        user: &str,
+        usage: Option<nomifun_learning::CallUsage>,
+    ) {
         // 脱敏先于计量：chars 字段描述的是落盘文本。
         let system = self.redact(system);
         let user = self.redact(user);
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        // usage 读数（o2）：provider 回报了就落对象；没回报如实标 "absent"
+        // （不造数不填零冒充）。失败臂无回包 → 无 usage 键（error 行形状
+        // 不变；ok 臂恒有 usage 键，旧行缺席该键 = o2 前存档，向后兼容）。
+        let usage_json = match usage {
+            Some(row) => serde_json::json!({
+                "input_tokens": row.input_tokens,
+                "output_tokens": row.output_tokens,
+                "reasoning_tokens": row.reasoning_tokens,
+            }),
+            None => serde_json::json!("absent"),
+        };
         let record = match outcome {
             Ok(response) => serde_json::json!({
                 "ts": now_ms(),
@@ -110,6 +143,7 @@ impl ArchivingCompleter {
                 "system_chars": system.chars().count(),
                 "user_chars": user.chars().count(),
                 "response_chars": response.chars().count(),
+                "usage": usage_json,
                 "system": system,
                 "user": user,
                 "response": response,
@@ -154,7 +188,7 @@ impl LearningCompleter for ArchivingCompleter {
             .inner
             .complete(model_override, system, user, max_tokens)
             .await;
-        self.archive("complete", started, outcome.as_deref(), system, user);
+        self.archive("complete", started, outcome.as_deref(), system, user, None);
         outcome
     }
 
@@ -170,7 +204,14 @@ impl LearningCompleter for ArchivingCompleter {
             .inner
             .complete_with_thinking(model_override, system, user, max_tokens)
             .await;
-        self.archive("complete_with_thinking", started, outcome.as_deref(), system, user);
+        self.archive(
+            "complete_with_thinking",
+            started,
+            outcome.as_deref(),
+            system,
+            user,
+            None,
+        );
         outcome
     }
 
@@ -187,7 +228,14 @@ impl LearningCompleter for ArchivingCompleter {
             .inner
             .complete_json(model_override, system, user, max_tokens, temperature)
             .await;
-        self.archive("complete_json", started, outcome.as_deref(), system, user);
+        self.archive(
+            "complete_json",
+            started,
+            outcome.as_deref(),
+            system,
+            user,
+            None,
+        );
         outcome
     }
 
@@ -199,19 +247,30 @@ impl LearningCompleter for ArchivingCompleter {
         max_tokens: u32,
         temperature: Option<f32>,
     ) -> Result<String, AppError> {
+        // o2 调用留痕：coach 通道走 inner 的 usage 变体取数——未覆写的
+        // inner（测试替身/保守实现者）走默认实现如实缺席。
         let started = Instant::now();
-        let outcome = self
+        let result = self
             .inner
-            .complete_json_with_thinking(model_override, system, user, max_tokens, temperature)
+            .complete_json_with_thinking_usage(model_override, system, user, max_tokens, temperature)
             .await;
+        let usage = match &result {
+            Ok((_, usage)) => *usage,
+            Err(_) => None,
+        };
+        let outcome = match &result {
+            Ok((text, _)) => Ok(text.as_str()),
+            Err(error) => Err(error),
+        };
         self.archive(
             "complete_json_with_thinking",
             started,
-            outcome.as_deref(),
+            outcome,
             system,
             user,
+            usage,
         );
-        outcome
+        result.map(|(text, _)| text)
     }
 }
 
@@ -332,5 +391,115 @@ mod tests {
             .unwrap();
         let log = std::fs::read_to_string(completer.run_dir().join("calls.jsonl")).unwrap();
         assert!(log.contains("\"sys raw\"") && log.contains("\"usr raw\""), "{log}");
+    }
+
+    /// o2 usage 读数：inner 覆写 usage 变体 → 行带用量对象；inner 走默认
+    /// 实现（Echo 未覆写）→ 行如实标 "absent"（不造数不填零冒充）。
+    #[tokio::test]
+    async fn usage_row_reflects_inner_report_or_absent() {
+        struct Reporting;
+        #[async_trait::async_trait]
+        impl LearningCompleter for Reporting {
+            async fn complete(
+                &self,
+                _: Option<(&str, &str)>,
+                _: &str,
+                _: &str,
+                _: u32,
+            ) -> Result<String, AppError> {
+                unreachable!("本测试只走 json thinking 通道");
+            }
+
+            async fn complete_json_with_thinking_usage(
+                &self,
+                _: Option<(&str, &str)>,
+                _: &str,
+                _: &str,
+                _: u32,
+                _: Option<f32>,
+            ) -> Result<(String, Option<nomifun_learning::CallUsage>), AppError> {
+                Ok((
+                    "{\"ok\":true}".into(),
+                    Some(nomifun_learning::CallUsage {
+                        input_tokens: Some(101),
+                        output_tokens: Some(202),
+                        reasoning_tokens: Some(87),
+                    }),
+                ))
+            }
+        }
+
+        let obs = tempfile::tempdir().unwrap();
+        let completer =
+            ArchivingCompleter::new(std::sync::Arc::new(Reporting), obs.path()).unwrap();
+        completer
+            .complete_json_with_thinking(None, "sys", "usr", 128, None)
+            .await
+            .unwrap();
+        let obs2 = tempfile::tempdir().unwrap();
+        let absent =
+            ArchivingCompleter::new(std::sync::Arc::new(Echo), obs2.path()).unwrap();
+        absent
+            .complete_json_with_thinking(None, "sys", "usr", 128, None)
+            .await
+            .unwrap();
+
+        let logged =
+            std::fs::read_to_string(completer.run_dir().join("calls.jsonl")).unwrap();
+        let record: serde_json::Value = serde_json::from_str(logged.trim()).unwrap();
+        assert_eq!(record["method"], "complete_json_with_thinking");
+        assert_eq!(
+            record["usage"],
+            serde_json::json!({
+                "input_tokens": 101,
+                "output_tokens": 202,
+                "reasoning_tokens": 87,
+            }),
+            "{logged}"
+        );
+
+        let absent_log =
+            std::fs::read_to_string(absent.run_dir().join("calls.jsonl")).unwrap();
+        let absent_record: serde_json::Value = serde_json::from_str(absent_log.trim()).unwrap();
+        assert_eq!(absent_record["usage"], serde_json::json!("absent"), "{absent_log}");
+    }
+
+    /// 目录策略放宽面（rs1 live 档案）：new_in_dir 落调用方自带的完整观测
+    /// 目录（live 按日 `learning-live/YYYY-MM-DD/`，无 run 概念），嵌套
+    /// 目录自动创建；行格式零改动（与 new 的 run-* 臂同一条 archive 通路
+    /// ——method/ok/response 字段同形）。
+    #[tokio::test]
+    async fn new_in_dir_archives_into_exact_directory() {
+        let obs = tempfile::tempdir().unwrap();
+        let day_dir = obs.path().join("learning-live").join("2026-11-20");
+        let completer =
+            ArchivingCompleter::new_in_dir(std::sync::Arc::new(Echo), &day_dir).unwrap();
+        assert_eq!(completer.run_dir(), day_dir);
+        completer
+            .complete_json(None, "sys", "usr", 128, None)
+            .await
+            .unwrap();
+
+        let log = std::fs::read_to_string(day_dir.join("calls.jsonl")).unwrap();
+        let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(record["method"], "complete_json");
+        assert_eq!(record["ok"], serde_json::json!(true));
+        assert_eq!(record["response"], "{\"ok\":true}");
+    }
+
+    /// 冒烟臂的按 run 目录策略不被放宽面波及：new 仍落
+    /// `<obs_root>/run-<ts>/`（一次冒烟运行一个目录）。
+    #[test]
+    fn new_keeps_run_ts_directory_policy() {
+        let obs = tempfile::tempdir().unwrap();
+        let completer =
+            ArchivingCompleter::new(std::sync::Arc::new(Echo), obs.path()).unwrap();
+        assert_eq!(completer.run_dir().parent().unwrap(), obs.path());
+        let name = completer
+            .run_dir()
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        assert!(name.starts_with("run-"), "{name}");
     }
 }

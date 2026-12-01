@@ -90,6 +90,8 @@ export function StructureGraphTab({
   onBasisCheckedChange,
   onDeclareBasis,
   declaringBasis,
+  cancellingBasis,
+  onCancelDeclareBasis,
 }: {
   view: LearningStructureView | null;
   basis?: BasisView | null;
@@ -101,6 +103,10 @@ export function StructureGraphTab({
   onBasisCheckedChange?: (doors: string[]) => void;
   onDeclareBasis?: (doors: string[]) => void;
   declaringBasis?: boolean;
+  /** 声明取消请求在途（sf10 R-c）。 */
+  cancellingBasis?: boolean;
+  /** 声明进行中的取消入口（sf10 R-c，透传过门自检卡）。 */
+  onCancelDeclareBasis?: () => void;
 }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<TabKey>('mindmap');
@@ -138,10 +144,11 @@ export function StructureGraphTab({
 
       {/* 切换器只控制图视图：画布与图注紧贴切换器（c4）。挂载三态段与过门
           自检是另外两组管理内容，放在图之后——夹在切换器与画布之间会被读
-          成「切换器控制的内容」。 */}
-      {tab === 'mindmap' && <Mindmap structure={structure} />}
-      {tab === 'net' && <RelationNet structure={structure} />}
-      {tab === 'route' && <RouteMap structure={structure} />}
+          成「切换器控制的内容」。terrain 透传（sf22 R-c）：块详情 door id →
+          判据摘要句的映射源。 */}
+      {tab === 'mindmap' && <Mindmap structure={structure} terrain={view.terrain} />}
+      {tab === 'net' && <RelationNet structure={structure} terrain={view.terrain} />}
+      {tab === 'route' && <RouteMap structure={structure} terrain={view.terrain} />}
       {tab === 'matrix' && <MatrixView structure={structure} />}
 
       <Text type='secondary' className='text-11px leading-16px'>
@@ -253,6 +260,8 @@ export function StructureGraphTab({
               onCheckedChange={onBasisCheckedChange}
               declaring={declaringBasis}
               onDeclare={onDeclareBasis}
+              cancelling={cancellingBasis}
+              onCancel={onCancelDeclareBasis}
             />
           </NomiCollapse.Item>
         </NomiCollapse>

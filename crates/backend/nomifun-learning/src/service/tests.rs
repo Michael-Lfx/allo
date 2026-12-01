@@ -186,6 +186,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     source: None,
                     sources: Vec::new(),
                     activities: vec![ActivityPack {
+            categories: Vec::new(),
             difficulty: None,
                         kind: ActivityKind::TrueFalse,
                         prompt: "A vector has magnitude and direction.".into(),
@@ -397,6 +398,9 @@ teaching_style: crate::models::TeachingStyle::Standard,
     /// e5 difficulty 消解（装配面注入）：课时带 teaches 档位行（apply）时，
     /// 生成落库的全体活动继承铸值难度 Some(2)——注入值压过引擎自报值；
     /// `config_json.difficulty` 即 quiz tier 取数面，值域保持 1-3。
+    /// sq4（R-b）同 seam 扩断言：引擎自报 section_key（节 key / "general"）
+    /// 落库一律归 NULL——绑定退役后「归练习轮」语义显式化，列保留为存量
+    /// 兼容位（零迁移）。
     #[tokio::test]
     async fn lesson_persist_casts_activity_difficulty_from_teaches_tier() {
         let database = nomifun_db::init_database_memory().await.unwrap();
@@ -489,7 +493,8 @@ teaching_style: crate::models::TeachingStyle::Standard,
         .unwrap();
 
         // 脚本引擎：出两道活动（objective + AI 批改），自报 difficulty=3
-        // ——装配面注入值（apply→2）必须压过自报值。
+        // ——装配面注入值（apply→2）必须压过自报值。自报 section_key 一并
+        // 给出（节 key 与 "general" 各一）——sq4 绑定退役后落库一律归 NULL。
         struct CastingEngine;
 
         #[async_trait::async_trait]
@@ -505,6 +510,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     estimated_minutes: 10,
                     activities: vec![
                         ActivityPack {
+                            categories: Vec::new(),
                             difficulty: Some(3),
                             kind: ActivityKind::TrueFalse,
                             prompt: "向量既有大小又有方向。".into(),
@@ -513,10 +519,11 @@ teaching_style: crate::models::TeachingStyle::Standard,
                             explanation: "几何定义：有大小有方向的量。".into(),
                             distractors: Vec::new(),
                             tol: None,
-                            section_key: None,
+                            section_key: Some("s2".into()),
                             evidence: Some("「有大小有方向的量」".into()),
                         },
                         ActivityPack {
+                            categories: Vec::new(),
                             difficulty: Some(3),
                             kind: ActivityKind::Reflection,
                             prompt: "举一个生活中的向量并说明理由。".into(),
@@ -525,7 +532,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                             explanation: "评卷要点：量与方向并举，例子自洽。".into(),
                             distractors: Vec::new(),
                             tol: None,
-                            section_key: None,
+                            section_key: Some("general".into()),
                             evidence: None,
                         },
                     ],
@@ -553,20 +560,29 @@ teaching_style: crate::models::TeachingStyle::Standard,
             .await
             .unwrap();
 
-        let rows: Vec<(String,)> = sqlx::query_as(
-            "SELECT config_json FROM learning_activities WHERE lesson_id = ? ORDER BY position",
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT config_json, section_key FROM learning_activities WHERE lesson_id = ? \
+             ORDER BY position",
         )
         .bind(lesson_id.as_str())
         .fetch_all(database.pool())
         .await
         .unwrap();
         assert_eq!(rows.len(), 2);
-        for (config_json,) in rows {
+        for (config_json, section_key) in rows {
             let config: StoredActivityConfig = serde_json::from_str(&config_json).unwrap();
             assert_eq!(
                 config.difficulty,
                 Some(2),
                 "apply tier must cast difficulty 2 (injected wins over declared): {config_json}"
+            );
+            // sq4 绑定退役（R-b）：生成落库的新题 section_key 统一写 NULL——
+            // 引擎自报的节 key 与 "general" 都不再落列；「归练习轮」语义显式
+            // 化（前端收尾轮全收编 + 旧清单综合步回退判 section_key===null，
+            // NULL 全量安全）；列保留为存量兼容位（零迁移）。
+            assert_eq!(
+                section_key, None,
+                "generated activities must persist section_key NULL (binding retired): {config_json}"
             );
         }
     }
@@ -596,8 +612,255 @@ teaching_style: crate::models::TeachingStyle::Standard,
             difficulty: None,
         evidence: None,
         };
-        let (score, _) = evaluate(ActivityKind::TrueFalse, &config, &Value::Bool(false)).unwrap();
+        let (score, _, _) = evaluate(ActivityKind::TrueFalse, &config, &Value::Bool(false)).unwrap();
         assert_eq!(score, 0.0);
+    }
+
+    /// pf1 逐项结果契约：evaluate 第三元产出与题型对齐的 bool 数组——
+    /// matching 逐行（本波动机源头：哪行错必须可见）、ordering 逐位、
+    /// choice/fill/numeric 单元素。二元得分语义不变，第三元只是把判分时
+    /// 已知但不透出的信息显式化。
+    #[test]
+    fn evaluate_item_results_pin_every_objective_kind() {
+        let config = |answer: Value, options: Vec<String>| StoredActivityConfig {
+            options,
+            matches: Vec::new(),
+            answer,
+            explanation: String::new(),
+            distractors: Vec::new(),
+            tol: None,
+            difficulty: None,
+            evidence: None,
+        };
+
+        // single_choice：单元素，选对/选错。
+        let (score, _, items) = evaluate(
+            ActivityKind::SingleChoice,
+            &config(Value::String("B".into()), vec!["A".into(), "B".into()]),
+            &Value::String("B".into()),
+        )
+        .unwrap();
+        assert_eq!((score, items.as_slice()), (1.0, &[true][..]));
+        let (_, _, items) = evaluate(
+            ActivityKind::SingleChoice,
+            &config(Value::String("B".into()), vec!["A".into(), "B".into()]),
+            &Value::String("A".into()),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[false][..]);
+
+        // true_false：单元素。
+        let (_, _, items) = evaluate(
+            ActivityKind::TrueFalse,
+            &config(Value::Bool(true), Vec::new()),
+            &Value::Bool(false),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[false][..]);
+
+        // fill_in_blank：单元素，候选任一命中（trim + ASCII 忽略大小写）。
+        let (_, _, items) = evaluate(
+            ActivityKind::FillInBlank,
+            &config(json!(["栈区", "stack"]), Vec::new()),
+            &Value::String(" stack ".into()),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[true][..]);
+        let (_, _, items) = evaluate(
+            ActivityKind::FillInBlank,
+            &config(json!(["栈区", "stack"]), Vec::new()),
+            &Value::String("堆区".into()),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[false][..]);
+
+        // multi_choice：集合比对 → 单元素（整体对错；漏选/多选同为 false）。
+        let (_, _, items) = evaluate(
+            ActivityKind::MultiChoice,
+            &config(json!(["a", "b"]), Vec::new()),
+            &json!(["b", "a"]),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[true][..]);
+        let (_, _, items) = evaluate(
+            ActivityKind::MultiChoice,
+            &config(json!(["a", "b"]), Vec::new()),
+            &json!(["a"]),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[false][..]);
+
+        // numeric：单元素；缺省 epsilon 只吸收浮点表示误差，显式 tol 内
+        // 判对、外判错。
+        let (_, _, items) = evaluate(
+            ActivityKind::Numeric,
+            &config(Value::from(0.1 + 0.2), Vec::new()),
+            &Value::from(0.3),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[true][..], "缺省 epsilon 吸收浮点表示误差");
+        let tolerant = StoredActivityConfig {
+            tol: Some(0.5),
+            ..config(Value::from(10.0), Vec::new())
+        };
+        let (_, _, items) = evaluate(
+            ActivityKind::Numeric,
+            &tolerant,
+            &Value::from(9.7),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[true][..], "tol 0.5 内判对");
+        let strict = StoredActivityConfig {
+            tol: Some(0.5),
+            ..config(Value::from(10.0), Vec::new())
+        };
+        let (_, _, items) = evaluate(
+            ActivityKind::Numeric,
+            &strict,
+            &Value::from(9.0),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[false][..], "tol 0.5 外判错");
+
+        // ordering：逐位（错位次可见）。
+        let (_, _, items) = evaluate(
+            ActivityKind::Ordering,
+            &config(json!(["1", "2", "3"]), Vec::new()),
+            &json!(["1", "3", "2"]),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[true, false, false][..]);
+
+        // matching：逐行（map.md 取证场景：三行里哪行错必须可见）。
+        let (_, _, items) = evaluate(
+            ActivityKind::Matching,
+            &config(json!(["堆区", "栈区", "堆区"]), Vec::new()),
+            &json!(["栈区", "栈区", "堆区"]),
+        )
+        .unwrap();
+        assert_eq!(items.as_slice(), &[false, true, true][..]);
+
+        // 长度不齐（坏形状）：不 panic，逐响应行对位判，得分二元不变。
+        let (score, _, items) = evaluate(
+            ActivityKind::Matching,
+            &config(json!(["堆区", "栈区"]), Vec::new()),
+            &json!(["堆区"]),
+        )
+        .unwrap();
+        assert_eq!((score, items.as_slice()), (0.0, &[true][..]));
+    }
+
+    /// AI 批改语义无逐项：reflection/open_question 第三元恒空——前端按
+    /// 空数组降级为全局反馈（与 pf5 注册表 perItemFeedback=false 对齐）。
+    #[test]
+    fn evaluate_item_results_empty_for_ai_graded_kinds() {
+        let config = |answer: Value| StoredActivityConfig {
+            options: Vec::new(),
+            matches: Vec::new(),
+            answer,
+            explanation: "graded by the model".into(),
+            distractors: Vec::new(),
+            tol: None,
+            difficulty: None,
+            evidence: None,
+        };
+        for kind in [ActivityKind::Reflection, ActivityKind::OpenQuestion] {
+            let (score, _, items) = evaluate(
+                kind,
+                &config(Value::Null),
+                &Value::String("learner prose".into()),
+            )
+            .unwrap();
+            assert_eq!((score, items.as_slice()), (1.0, &[][..]));
+        }
+    }
+
+    /// classify（pf2 判别题）：逐对象类别精确比对 + pf1 逐项结果——类别是
+    /// 短规范标签（校验闸已断近重复空间），逐位置比对公平。全对/部分错/
+    /// 形状错误三臂与 matching 同构。
+    #[test]
+    fn evaluate_classify_grades_per_object_with_item_results() {
+        let config = |answer: Value| StoredActivityConfig {
+            options: vec![
+                "执行「new Object()」创建的数组".into(),
+                "函数运行时的局部变量".into(),
+                "跨函数共享的单例引用".into(),
+            ],
+            matches: vec!["堆区".into(), "栈区".into()],
+            answer,
+            explanation: "e".into(),
+            distractors: Vec::new(),
+            tol: None,
+            difficulty: None,
+            evidence: None,
+        };
+        let expected = json!(["堆区", "栈区", "堆区"]);
+
+        // 全对：二元 1.0 + 逐对象全绿。
+        let (score, _, items) =
+            evaluate(ActivityKind::Classify, &config(expected.clone()), &expected).unwrap();
+        assert_eq!((score, items.as_slice()), (1.0, &[true, true, true][..]));
+
+        // 部分错：二元 0.0 + 错对象行可见（pf1 管道）。
+        let (score, _, items) = evaluate(
+            ActivityKind::Classify,
+            &config(expected.clone()),
+            &json!(["堆区", "堆区", "堆区"]),
+        )
+        .unwrap();
+        assert_eq!((score, items.as_slice()), (0.0, &[true, false, true][..]));
+
+        // 长度不齐（坏形状）：不 panic，逐响应行对位判，得分二元不变。
+        let (score, _, items) =
+            evaluate(ActivityKind::Classify, &config(expected), &json!(["堆区"])).unwrap();
+        assert_eq!((score, items.as_slice()), (0.0, &[true][..]));
+
+        // 响应不是数组：BadRequest（作答面形状违约）。
+        let error = evaluate(
+            ActivityKind::Classify,
+            &config(json!(["堆区"])),
+            &Value::String("堆区".into()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("classify response must be an array"));
+
+        // 存储答案不是数组：Internal（判底违约，不是学习者的错）。
+        let error = evaluate(
+            ActivityKind::Classify,
+            &config(Value::String("堆区".into())),
+            &json!(["堆区"]),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("malformed stored answer"));
+    }
+
+    /// pf1 提交链透传：客观题 submit_attempt 的 AttemptResult 携带逐项
+    /// 结果；判分/落库二元语义不变（attempt 表零迁移，字段只在 API 层）。
+    #[tokio::test]
+    async fn attempt_result_carries_item_results_through_submission() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool())
+            .await
+            .unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let course = service.import_course(valid_pack()).await.unwrap();
+        service.enroll(&course.course.id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        let activity_id = detail.modules[0].lessons[0].activities[0].id.clone();
+        let wrong = service
+            .submit_attempt(&activity_id, &user_id, Value::Bool(false), None, None)
+            .await
+            .unwrap();
+        assert_eq!((wrong.score, wrong.item_results.as_slice()), (0.0, &[false][..]));
+        let right = service
+            .submit_attempt(&activity_id, &user_id, Value::Bool(true), None, None)
+            .await
+            .unwrap();
+        assert_eq!((right.score, right.item_results.as_slice()), (1.0, &[true][..]));
     }
 
     #[test]
@@ -802,6 +1065,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
         // lesson A seeds a review item for its own question A1, lesson B is
         // never touched.
         let shared = ActivityPack {
+                        categories: Vec::new(),
                         difficulty: None,
             kind: ActivityKind::TrueFalse,
             prompt: String::new(),
@@ -933,6 +1197,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     source: None,
                     sources: Vec::new(),
                     activities: vec![ActivityPack {
+            categories: Vec::new(),
             difficulty: None,
                         kind: ActivityKind::Reflection,
                         prompt: "Explain what a vector is.".into(),
@@ -1159,6 +1424,9 @@ teaching_style: crate::models::TeachingStyle::Standard,
         assert!(result.feedback.contains("方向正确"));
         // 判对-缺失互斥（n4 D3）：判对 ⇒ 缺失要点为空。
         assert!(result.missing_points.is_empty());
+        // AI 批改语义无逐项（pf1）：AttemptResult.item_results 恒空，
+        // 前端按缺席/空降级为全局反馈。
+        assert!(result.item_results.is_empty());
         assert_eq!(completer.calls.load(AtomicOrdering::SeqCst), 1);
         // The grading prompt carries the answer AND the lesson topic
         // (title/summary) — never a concept list (ADR-0009). The judge
@@ -1321,6 +1589,272 @@ teaching_style: crate::models::TeachingStyle::Standard,
         assert_eq!(*completer.last_override.lock().unwrap(), None);
     }
 
+    // ── sq3: AI 批改题跳过（skipped attempt 语义）────────────────────
+
+    /// 跳过语义（sq3 R-a）：AI 批改题提交 `{"skipped":true}` = 记一次
+    /// skipped attempt——零 LLM 调用、零判分，落库 score=0.0/passed=0 +
+    /// response marker（信封内，零迁移），AttemptResult.skipped 供前端
+    /// 渲染「已跳过」态。attempt 追加式：跳过后重答是第二行，账本只增
+    /// 不改（重答入口裁决：允许）。
+    #[tokio::test]
+    async fn skip_attempt_marks_skipped_without_grading() {
+        let completer = ScriptedCompleter::new(
+            "{\"score\":1.0,\"feedback\":\"should never be called\",\"missing_points\":[]}",
+            false,
+        );
+        let (service, pool, user_id, activity_id) =
+            reflection_service_with_completer(completer.clone()).await;
+        let result = service
+            .submit_attempt(
+                &activity_id,
+                &user_id,
+                json!({ "skipped": true }),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.score, 0.0);
+        assert!(!result.passed);
+        assert!(
+            result.skipped,
+            "AttemptResult must carry skipped for the render face"
+        );
+        assert!(result.missing_points.is_empty());
+        assert!(result.item_results.is_empty());
+        assert_eq!(
+            completer.calls.load(AtomicOrdering::SeqCst),
+            0,
+            "skip must never reach the LLM grader"
+        );
+        let (score, passed): (f64, i64) =
+            sqlx::query_as("SELECT score, passed FROM learning_attempts WHERE activity_id = ?")
+                .bind(activity_id.as_str())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(score, 0.0);
+        assert_eq!(passed, 0);
+        let response_json: String =
+            sqlx::query_scalar("SELECT response_json FROM learning_attempts WHERE activity_id = ?")
+                .bind(activity_id.as_str())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            response_json.contains("\"skipped\":true"),
+            "marker must persist inside response_json, got {response_json}"
+        );
+        // 重答入口（追加式）：真实作答在跳过之后追加第二行，不覆盖首行。
+        let graded = service
+            .submit_attempt(
+                &activity_id,
+                &user_id,
+                Value::String("A vector has magnitude and direction.".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(graded.passed);
+        assert!(!graded.skipped);
+        let attempts: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM learning_attempts WHERE activity_id = ?")
+                .bind(activity_id.as_str())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(attempts, 2, "re-answer must append, not overwrite");
+    }
+
+    /// 防刷门语义（sq3 R-b）的服务端半边：客观题不接受跳过标记——提交
+    /// 即 400，且不落任何 attempt 行（跳过按钮只在 AI 批改题卡出现，但
+    /// API 面必须自守，不依赖前端自觉）。守卫缺位时该标记会被规则判卷
+    /// 吃成一次「答错」attempt（污染账本与统计面）。
+    #[tokio::test]
+    async fn skip_marker_on_objective_question_is_rejected() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool()).await.unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let course = service.import_course(valid_pack()).await.unwrap();
+        service.enroll(&course.course.id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        let activity_id = detail.modules[0].lessons[0].activities[0].id.clone();
+        let error = service
+            .submit_attempt(
+                &activity_id,
+                &user_id,
+                json!({ "skipped": true }),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::BadRequest(_)),
+            "objective skip must be a client error, got {error}"
+        );
+        let attempts: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM learning_attempts WHERE activity_id = ?")
+                .bind(activity_id.as_str())
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+        assert_eq!(attempts, 0, "rejected skip must not persist an attempt row");
+    }
+
+    /// 消费清单①（sq3 R-a）：行为摘要（fold_behavior_digest——教练上下文
+    /// 的趋势/卡点读数，即后端唯一按 attempt 行全量消费的对码面）不得把
+    /// skipped attempt 计成作答：跳过 ≠ 作答 ≠ 失败，混入会拉低正确率、
+    /// 伪造卡点（`correct=false` 直进 blockers）。薄弱集复习会话（u9）走
+    /// review 队列（种卡双闸 objective-only），AI 批改题本就不入队——该面
+    /// 结构性不受影响，此处钉的是 attempt 直读面。
+    #[tokio::test]
+    async fn behavior_digest_excludes_skipped_attempts() {
+        let completer = ScriptedCompleter::new(
+            "{\"score\":1.0,\"feedback\":\"ok\",\"missing_points\":[]}",
+            false,
+        );
+        let (service, pool, user_id, activity_id) =
+            reflection_service_with_completer(completer.clone()).await;
+        let course_id: String = sqlx::query_scalar(
+            "SELECT m.course_id FROM learning_activities a \
+             JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
+             JOIN learning_modules m ON m.module_id = l.module_id \
+             WHERE a.activity_id = ?",
+        )
+        .bind(activity_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let course_id = parse_id::<LearningCourseId>(course_id).unwrap();
+        // 先记一次跳过：摘要必须整块缺席（None），不得伪造失败窗口。
+        service
+            .submit_attempt(&activity_id, &user_id, json!({ "skipped": true }), None, None)
+            .await
+            .unwrap();
+        let digest = service
+            .fold_behavior_digest(&course_id, &user_id)
+            .await
+            .unwrap();
+        assert!(
+            digest.is_none(),
+            "a lone skipped attempt must not fabricate a behavior window"
+        );
+        // 补一次真实判对：窗口只数真实作答（1 节 1 次全对，正确率 1.0）。
+        service
+            .submit_attempt(
+                &activity_id,
+                &user_id,
+                Value::String("A vector has magnitude and direction.".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let digest = service
+            .fold_behavior_digest(&course_id, &user_id)
+            .await
+            .unwrap()
+            .expect("a real graded attempt must open the window");
+        assert_eq!(digest.window_nodes, 1);
+        // 单日窗口的对半折叠（fold 约定）：唯一作答日落在后半窗——
+        // 全对 = (1, 1.0)；若跳过行混入会是 (2, 0.5)。
+        assert_eq!(digest.second_half, Some((1, 1.0)));
+    }
+
+    /// 消费清单①的姊妹面（sq3 R-a）：节点弱先信号（covered_node_signals，
+    /// q2 载体/教练节点读数）的「作答面最近触及」不把 skipped 计成触及
+    /// ——跳过不是作答，节点信号不得因跳过而变新鲜。
+    #[tokio::test]
+    async fn node_signals_do_not_count_skipped_as_touch() {
+        let completer = ScriptedCompleter::new(String::new(), true);
+        let (service, pool, user_id, activity_id) =
+            reflection_service_with_completer(completer).await;
+        let node: String = sqlx::query_scalar(
+            "SELECT lesson_id FROM learning_activities WHERE activity_id = ?",
+        )
+        .bind(activity_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let signals_of = || {
+            let node = node.clone();
+            async {
+                let settings = service.scheduler_settings().await;
+                service
+                    .covered_node_signals(&user_id, &[node], now_ms(), &settings)
+                    .await
+                    .unwrap()
+            }
+        };
+        service
+            .submit_attempt(&activity_id, &user_id, json!({ "skipped": true }), None, None)
+            .await
+            .unwrap();
+        let signals = signals_of().await;
+        assert_eq!(signals.len(), 1);
+        assert_eq!(
+            signals[0].touch_ms, None,
+            "skip must not refresh the node's attempt touch"
+        );
+        // 真实判对（重试环烧尽即错误面——这里换 on 臂可判脚本）后触及。
+        let graded = ScriptedCompleter::new(
+            "{\"score\":1.0,\"feedback\":\"ok\",\"missing_points\":[]}",
+            false,
+        );
+        *service.course_completer.write().unwrap() = Some(graded);
+        service
+            .submit_attempt(
+                &activity_id,
+                &user_id,
+                Value::String("A vector has magnitude and direction.".into()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let signals = signals_of().await;
+        assert!(
+            signals[0].touch_ms.is_some(),
+            "a real graded attempt must refresh the touch"
+        );
+    }
+
+    /// 账本不变式（sq3 R-c，ADR-0017 族）：跳过不写任何 XP 事件——打卡
+    /// 账本（checkin 只读 learning_xp_events）与 XP 读数（今日 XP/ETA 同源）
+    /// 与跳过零耦合；课时未完成也天然无 node 结算。缺口任一即学习账本
+    /// 独立性被破。
+    #[tokio::test]
+    async fn skipped_attempt_leaves_xp_ledger_and_checkin_untouched() {
+        let completer = ScriptedCompleter::new(String::new(), true);
+        let (service, _pool, user_id, activity_id) =
+            reflection_service_with_completer(completer).await;
+        service
+            .submit_attempt(&activity_id, &user_id, json!({ "skipped": true }), None, None)
+            .await
+            .unwrap();
+        let reading = service.xp_reading(&user_id).await.unwrap();
+        assert_eq!(reading.today_xp, 0, "skip must not earn XP");
+        assert!(!reading.goal_achieved);
+        assert!(
+            reading.eta_days.is_none() || reading.eta_days == Some(0),
+            "ETA must stay on its untouched pace projection"
+        );
+        let checkin = service.checkin_today(&user_id).await.unwrap();
+        assert!(!checkin.completed, "skip must not lock the daily check-in");
+        let events: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM learning_xp_events")
+                .fetch_one(service.pool_for_tests())
+                .await
+                .unwrap();
+        assert_eq!(events, 0, "skip must not write any xp event");
+    }
+
     #[tokio::test]
     async fn objective_attempts_never_touch_the_completer() {
         let database = nomifun_db::init_database_memory().await.unwrap();
@@ -1371,6 +1905,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     source: None,
                     sources: Vec::new(),
                     activities: vec![ActivityPack {
+            categories: Vec::new(),
             difficulty: None,
                         kind: ActivityKind::FillInBlank,
                         prompt: "A vector has ___ and direction.".into(),
@@ -1525,6 +2060,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     sources: Vec::new(),
                     activities: vec![
                         ActivityPack {
+                            categories: Vec::new(),
                             difficulty: None,
                             kind: ActivityKind::SingleChoice,
                             prompt: "Which term names the size of a vector?".into(),
@@ -1541,6 +2077,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                         evidence: None,
                         },
                         ActivityPack {
+                            categories: Vec::new(),
                             difficulty: None,
                             kind: ActivityKind::FillInBlank,
                             prompt: "A vector has ___ and direction.".into(),
@@ -1634,6 +2171,368 @@ teaching_style: crate::models::TeachingStyle::Standard,
         .await
         .unwrap();
         assert_eq!(before.0, after.0, "rating one card must not move its sibling");
+    }
+
+    /// pf5 消费点⑥ 种卡面跳过 deprecated：完成含旧 matching 活动的课时，
+    /// matching 活动零种卡（注册表 review_eligible=false 派生——否则给永不
+    /// 抽出的活动种卡 = due 徽标虚高 + 死卡堆积）；非 deprecated 活动照常
+    /// 种卡。存量已有卡的出队排除另测覆盖（draw 面）。
+    #[tokio::test]
+    async fn lesson_completion_skips_deprecated_kinds_when_seeding_review_cards() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool())
+            .await
+            .unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let pack = CoursePack {
+            title: "Deprecated seed".into(),
+            teaching_style: crate::models::TeachingStyle::Standard,
+            description: String::new(),
+            domain: "general".into(),
+            source_kb_id: None,
+            version: 1,
+            modules: vec![ModulePack {
+                title: "Module".into(),
+                description: String::new(),
+                lessons: vec![LessonPack {
+                    title: "Matching legacy".into(),
+                    summary: String::new(),
+                    purpose: String::new(),
+                    intent: String::new(),
+                    scope: String::new(),
+                    est: 10,
+                    source: None,
+                    sources: Vec::new(),
+                    activities: vec![
+                        ActivityPack {
+                            categories: Vec::new(),
+                            difficulty: None,
+                            kind: ActivityKind::SingleChoice,
+                            prompt: "Which term names the size of a vector?".into(),
+                            options: vec![
+                                "magnitude".into(),
+                                "speed".into(),
+                                "velocity".into(),
+                            ],
+                            answer: json!("magnitude"),
+                            explanation: String::new(),
+                            distractors: Vec::new(),
+                            tol: None,
+                            section_key: None,
+                            evidence: None,
+                        },
+                        ActivityPack {
+                            categories: Vec::new(),
+                            difficulty: None,
+                            kind: ActivityKind::Matching,
+                            prompt: "Match each quantity to where it lives.".into(),
+                            options: vec!["局部变量".into(), "动态分配".into()],
+                            answer: json!(["栈区", "堆区"]),
+                            explanation: String::new(),
+                            distractors: Vec::new(),
+                            tol: None,
+                            section_key: None,
+                            evidence: None,
+                        },
+                    ],
+                    sections: Vec::new(),
+                }],
+            }],
+        };
+        let course = service.import_course(pack).await.unwrap();
+        service.enroll(&course.course.id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        let lesson_id = detail.modules[0].lessons[0].id.clone();
+        service
+            .update_lesson_progress(&lesson_id, &user_id, LessonStatus::Completed)
+            .await
+            .unwrap();
+        // 种卡面跳过 deprecated：matching 活动零种卡（活动行本身原样保留，
+        // 学习账本零触碰——只有 review_items 不再新增行）；非 deprecated
+        // 照常种卡。
+        let kinds: Vec<(String,)> = sqlx::query_as(
+            "SELECT a.kind FROM learning_review_items r \
+             JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+             JOIN learning_activities a ON a.activity_id = r.activity_id \
+             WHERE e.user_id = ?",
+        )
+        .bind(user_id.as_str())
+        .fetch_all(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            kinds,
+            vec![("single_choice".to_owned(),)],
+            "matching activity gets no card; active activity seeds normally"
+        );
+        make_all_due(&service, &user_id).await;
+        let due = service
+            .due_reviews(&user_id, 30, &[], true, false, &[], &[])
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "only the active card is drawn");
+        assert_eq!(due[0].question.kind, ActivityKind::SingleChoice);
+    }
+
+    /// pf5 draw 面排除存量卡：种卡跳过只防未来，历史已种下的 deprecated 卡
+    /// （本测用 raw SQL 植入模拟旧档）原样保留在 learning_review_items（账
+    /// 本零触碰），但复习抽题不再出队（注册表 review_eligible 派生）。
+    #[tokio::test]
+    async fn due_reviews_excludes_legacy_deprecated_cards() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool())
+            .await
+            .unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let pack = CoursePack {
+            title: "Legacy card".into(),
+            teaching_style: crate::models::TeachingStyle::Standard,
+            description: String::new(),
+            domain: "general".into(),
+            source_kb_id: None,
+            version: 1,
+            modules: vec![ModulePack {
+                title: "Module".into(),
+                description: String::new(),
+                lessons: vec![LessonPack {
+                    title: "Vectors".into(),
+                    summary: String::new(),
+                    purpose: String::new(),
+                    intent: String::new(),
+                    scope: String::new(),
+                    est: 10,
+                    source: None,
+                    sources: Vec::new(),
+                    activities: vec![ActivityPack {
+                        categories: Vec::new(),
+                        difficulty: None,
+                        kind: ActivityKind::SingleChoice,
+                        prompt: "Which term names the size of a vector?".into(),
+                        options: vec!["magnitude".into(), "speed".into(), "velocity".into()],
+                        answer: json!("magnitude"),
+                        explanation: String::new(),
+                        distractors: Vec::new(),
+                        tol: None,
+                        section_key: None,
+                        evidence: None,
+                    }],
+                    sections: Vec::new(),
+                }],
+            }],
+        };
+        let course = service.import_course(pack).await.unwrap();
+        service.enroll(&course.course.id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        let lesson = &detail.modules[0].lessons[0];
+        service
+            .update_lesson_progress(&lesson.id, &user_id, LessonStatus::Completed)
+            .await
+            .unwrap();
+        // 旧档模拟：matching 活动上已存在的复习卡（pf5 前种下的存量死卡）。
+        let matching_id = LearningActivityId::new().into_string();
+        sqlx::query(
+            "INSERT INTO learning_activities \
+             (activity_id, lesson_id, kind, prompt, config_json, position) \
+             VALUES (?, ?, 'matching', '旧匹配题', ?, 1)",
+        )
+        .bind(&matching_id)
+        .bind(lesson.id.as_str())
+        .bind(r#"{"answer":[],"options":[],"explanation":"","distractors":[],"matches":[]}"#)
+        .execute(database.pool())
+        .await
+        .unwrap();
+        let enrollment_id: String = sqlx::query_scalar(
+            "SELECT enrollment_id FROM learning_enrollments WHERE course_id = ?",
+        )
+        .bind(course.course.id.as_str())
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO learning_review_items \
+             (review_item_id, enrollment_id, activity_id, due_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(LearningReviewItemId::new().into_string())
+        .bind(&enrollment_id)
+        .bind(&matching_id)
+        .bind(now_ms())
+        .bind(now_ms())
+        .execute(database.pool())
+        .await
+        .unwrap();
+        make_all_due(&service, &user_id).await;
+        let due = service
+            .due_reviews(&user_id, 30, &[], true, false, &[], &[])
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "legacy matching card stays off the queue");
+        assert_eq!(due[0].question.kind, ActivityKind::SingleChoice);
+        // 账本零触碰：存量卡行原样保留，不被清理。
+        let stored: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM learning_review_items r \
+             JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+             WHERE e.user_id = ?",
+        )
+        .bind(user_id.as_str())
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(stored.0, 2, "the legacy card row is kept, not purged");
+    }
+
+    /// pf5 消费点⑥ 的另一条种卡路径：已完成课时手动加题即时种卡
+    /// （lesson.rs create_lesson_activity）同样跳过 deprecated——该卡永远
+    /// 不被抽队（due_today 徽标直数 review_items 行，不出队的卡 = 徽标虚
+    /// 高 + 死卡）。活动本身照常创建（自拟题型不受废弃约束）。
+    #[tokio::test]
+    async fn manual_activity_add_to_completed_lesson_skips_deprecated_seeding() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool())
+            .await
+            .unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let pack = CoursePack {
+            title: "Manual add".into(),
+            teaching_style: crate::models::TeachingStyle::Standard,
+            description: String::new(),
+            domain: "general".into(),
+            source_kb_id: None,
+            version: 1,
+            modules: vec![ModulePack {
+                title: "Module".into(),
+                description: String::new(),
+                lessons: vec![LessonPack {
+                    title: "Vectors".into(),
+                    summary: String::new(),
+                    purpose: String::new(),
+                    intent: String::new(),
+                    scope: String::new(),
+                    est: 10,
+                    source: None,
+                    sources: Vec::new(),
+                    activities: Vec::new(),
+                    sections: Vec::new(),
+                }],
+            }],
+        };
+        let course = service.import_course(pack).await.unwrap();
+        service.enroll(&course.course.id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        let lesson = &detail.modules[0].lessons[0];
+        service
+            .update_lesson_progress(&lesson.id, &user_id, LessonStatus::Completed)
+            .await
+            .unwrap();
+        // 已完成课时手动加 matching 题：活动创建成功（题型全支持不收缩），
+        // 但不种复习卡。
+        service
+            .create_lesson_activity(
+                &user_id,
+                &lesson.id,
+                CreateLessonActivityRequest {
+                    kind: ActivityKind::Matching,
+                    prompt: "Match each quantity to where it lives.".into(),
+                    options: vec!["局部变量".into(), "动态分配".into()],
+                    answer: json!(["栈区", "堆区"]),
+                    explanation: "局部变量在栈区，动态分配在堆区。".into(),
+                    distractors: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let matching_rows: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM learning_review_items r \
+             JOIN learning_activities a ON a.activity_id = r.activity_id \
+             WHERE a.kind = 'matching'",
+        )
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(matching_rows.0, 0, "deprecated kind gets no card on manual add");
+        // 非 deprecated 对照臂：同路径照常种卡。
+        service
+            .create_lesson_activity(
+                &user_id,
+                &lesson.id,
+                CreateLessonActivityRequest {
+                    kind: ActivityKind::SingleChoice,
+                    prompt: "Which term names the size of a vector?".into(),
+                    options: vec!["magnitude".into(), "speed".into(), "velocity".into()],
+                    answer: json!("magnitude"),
+                    explanation: "向量的大小叫 magnitude。".into(),
+                    distractors: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let active_rows: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM learning_review_items r \
+             JOIN learning_activities a ON a.activity_id = r.activity_id \
+             WHERE a.kind = 'single_choice'",
+        )
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(active_rows.0, 1, "active kind seeds normally on manual add");
+    }
+
+    /// pf2/F1 生成面收口：LLM 单题装配面（generate_lesson_activity）拒绝
+    /// deprecated 题型——matching 退出生成契约后，变式面早已按题型跳过
+    /// （quiz 变式臂），本闸封手动加题预览的残余入口；自拟题面
+    /// （create_lesson_activity）不受废弃约束，照旧放行。闸在所有
+    /// DB/补全工作之前，无课时上下文即可到达。
+    #[tokio::test]
+    async fn manual_activity_generation_rejects_deprecated_kinds() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let request = |kind| GenerateLessonActivityRequest {
+            kind,
+            provider_id: None,
+            model: None,
+            focus: String::new(),
+        };
+        let error = service
+            .generate_lesson_activity(
+                &UserId::parse(nomifun_db::installation_owner_id(database.pool()).await.unwrap())
+                    .unwrap(),
+                &LearningLessonId::new(),
+                request(ActivityKind::Matching),
+            )
+            .await
+            .expect_err("deprecated matching 不得再进 LLM 单题装配面");
+        let message = format!("{error}");
+        assert!(
+            message.contains("deprecated") && message.contains("matching"),
+            "拒绝理由必须点名 deprecated matching：{message}"
+        );
+        // 活跃题型不受闸影响——同一请求换 classify 通过闸（此测试库无该
+        // 课时，走正常 NotFound 面，证明闸只拦 deprecated）。
+        let active = service
+            .generate_lesson_activity(
+                &UserId::parse(nomifun_db::installation_owner_id(database.pool()).await.unwrap())
+                    .unwrap(),
+                &LearningLessonId::new(),
+                request(ActivityKind::Classify),
+            )
+            .await
+            .expect_err("无课时上下文照常报 NotFound");
+        assert!(
+            !format!("{active}").contains("deprecated"),
+            "活跃题型不得被闸拦截：{active}"
+        );
     }
 
     #[tokio::test]
@@ -2322,6 +3221,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     source: None,
                     sources: Vec::new(),
                     activities: vec![ActivityPack {
+                        categories: Vec::new(),
                         difficulty: None,
                         kind: ActivityKind::SingleChoice,
                         prompt: "Pick the size of a vector.".into(),
@@ -2409,6 +3309,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     source: None,
                     sources: Vec::new(),
                     activities: vec![ActivityPack {
+                        categories: Vec::new(),
                         difficulty: None,
                         kind: ActivityKind::SingleChoice,
                         prompt: "Pick the size of a vector.".into(),
@@ -2786,6 +3687,24 @@ teaching_style: crate::models::TeachingStyle::Standard,
             .await
             .unwrap(),
         );
+        // pg3：课程级观测/结构表也随课清（六表都带 course_id）。
+        for table in [
+            "learning_growth_batches",
+            "learning_structure_mounts",
+            "learning_structure_findings",
+            "learning_structure_repairs",
+            "learning_maintenance_state",
+            "learning_system_actions",
+        ] {
+            let count: i64 = sqlx::query_scalar(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE course_id = ?"
+            ))
+            .bind(course_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            orphans(table, count);
+        }
     }
 
     /// 软删零孤儿（t2 R1+R2）：目录删除按同一张 purge 清单清八张内容表，
@@ -2818,6 +3737,136 @@ teaching_style: crate::models::TeachingStyle::Standard,
         assert_eq!(tombstones, 1, "soft delete must leave exactly one tombstone");
         assert_eq!(live, 0, "soft delete must not leave a live row");
         assert_course_content_fully_purged(pool, &course_id).await;
+    }
+
+    /// pg3：删课收尾——课程级观测表随课清 + 在途任务取消（可取消的）。
+    #[tokio::test]
+    async fn delete_course_purges_observation_tables_and_cancels_tasks() {
+        let (service, _knowledge, owner_id) = job_test_service().await;
+        let pool = service.pool_for_tests();
+        let course_id = seed_course_with_full_content(&service, "观测收尾课").await;
+        let course = LearningCourseId::parse(&course_id).unwrap();
+        let now = now_ms();
+        let batch_id = LearningGrowthBatchId::new().into_string();
+        sqlx::query(
+            "INSERT INTO learning_growth_batches \
+             (batch_id, course_id, seq, node_ids_json, status, created_at) \
+             VALUES (?, ?, 1, '[]', 'pending', ?)",
+        )
+        .bind(&batch_id)
+        .bind(&course_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO learning_structure_findings \
+             (ts, course_id, seq, source, node, field, issue, advice) \
+             VALUES (?, ?, 1, 'concept-review', '', '', '测试留痕', '建议')",
+        )
+        .bind(now)
+        .bind(&course_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO learning_structure_mounts \
+             (course_id, mounts_json, structure_hash, hash_version, updated_at) \
+             VALUES (?, '[]', 0, 2, ?)",
+        )
+        .bind(&course_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+        // 登记凭证住测试体（武装）：记录在删课之前保持 queued——本测试
+        // 钉的是「在途任务随删课取消」，不能让凭证弃窗抢先把记录收掉。
+        let task_registration = service
+            .generation_tasks
+            .pre_register(
+                crate::service::generation_tasks::KIND_GROWTH,
+                &course_id,
+                None,
+                "生长任务",
+            )
+            .unwrap();
+        let task_key = task_registration.key().to_owned();
+
+        service.delete_course(&course, &owner_id).await.unwrap();
+
+        for table in [
+            "learning_growth_batches",
+            "learning_structure_findings",
+            "learning_structure_mounts",
+        ] {
+            let count: i64 = sqlx::query_scalar(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE course_id = ?"
+            ))
+            .bind(&course_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 0, "{table} must be purged with the course");
+        }
+        let state = service
+            .generation_tasks
+            .snapshot()
+            .into_iter()
+            .find(|row| row.key == task_key)
+            .map(|row| row.state)
+            .unwrap_or_default();
+        assert_eq!(state, "cancelled", "在途生长任务随删课取消");
+    }
+
+    /// pg3：课时草稿在 purge 之前清（purge 后 lesson→draft 反查会落空）。
+    #[tokio::test]
+    async fn delete_course_clears_lesson_drafts_before_purge() {
+        let (service, _knowledge, owner_id) = job_test_service().await;
+        let (course_id, lesson_a, _lesson_b) = seed_graph_course(&service).await;
+        let course = LearningCourseId::parse(&course_id).unwrap();
+        let context = crate::lesson_draft::LessonGenerationContext {
+            lesson_id: lesson_a.clone(),
+            course_title: "图课程".into(),
+            course_description: String::new(),
+            module_title: "学习图".into(),
+            module_index: 0,
+            lesson_title: "课时一".into(),
+            lesson_index: 0,
+            total_lessons: 2,
+            next_lesson_title: None,
+            purpose: "p".into(),
+            excerpt: None,
+            excerpts: Vec::new(),
+            outline_tree: String::new(),
+            adjacent_context: String::new(),
+            graph: None,
+            goal: None,
+            forbidden_concepts: String::new(),
+            usage: None,
+            retry_feedback: None,
+        };
+        let draft = crate::lesson_draft::LessonDraft::new(context);
+        service
+            .lesson_drafts
+            .write()
+            .unwrap()
+            .insert("draft-a".into(), (draft, std::time::Instant::now()));
+        service
+            .lesson_draft_ids
+            .lock()
+            .unwrap()
+            .insert(lesson_a.clone(), "draft-a".into());
+
+        service.delete_course(&course, &owner_id).await.unwrap();
+
+        assert!(
+            service.lesson_drafts.read().unwrap().is_empty(),
+            "草稿表随删课清空"
+        );
+        assert!(
+            service.live_lesson_draft_for_lesson(&lesson_a).is_none(),
+            "lesson→draft 映射随删课清空"
+        );
     }
 
     /// 硬删零孤儿（t2 R1+R2）：教程种子替换按同一张 purge 清单清八张内容
@@ -3056,6 +4105,363 @@ teaching_style: crate::models::TeachingStyle::Standard,
         );
     }
 
+    // —— 账本独立性不变式（票 d1，GLOSSARY「学习账本」） ——
+    //
+    // 「已发生的学习行为记录独立于课程存在——课程的删除、归档不影响账本」
+    // （GLOSSARY 学习账本词条）。该语义现状已由实现保证（删课触面 = 死卡
+    // 打标 + 回合废弃 + 内容八表 purge + 课程行处置，无账本表；全域无
+    // learning_xp_events / learning_checkins 删除语句），以下两条用例是
+    // **不变式钉死而非缺陷修复**：绿 = 现状符合不变式；若未来重构误加账本
+    // 删除路径，此处即红报警。断言期望值均为字面量（种子自证先行，删后
+    // 断言不因种子缺席而空转绿）。
+
+    /// d1 两用例共享的账本种子（语义零变化，原地种子原样收拢）：学习账本
+    /// 两笔（GLOSSARY「学习账本」：XP 记录，两类 kind 各一笔，锚在目标
+    /// 课程 `node_lesson` 节点上，凭 course_id 归账）+ 日目标降为 1 的
+    /// 偏好行（打卡走真实服务面的 j05 XP 口径前置）。两用例仅 anchor
+    /// 后缀区分（`d1:1` / `d1:2`）。
+    async fn seed_d1_ledger(
+        pool: &SqlitePool,
+        user_id: &UserId,
+        now: i64,
+        course_id: &str,
+        node_lesson: &str,
+        anchor_suffix: &str,
+    ) {
+        let anchors = [format!("review:{anchor_suffix}"), format!("node:{anchor_suffix}")];
+        for ((kind, earned, bonus, origin), anchor) in [
+            ("review-completed", 9i64, 1i64, "review-course"),
+            ("node-completed", 12i64, 2i64, "lesson-progress"),
+        ]
+        .into_iter()
+        .zip(anchors)
+        {
+            sqlx::query(
+                "INSERT INTO learning_xp_events \
+                 (event_id, user_id, ts, course_id, node_id, kind, earned_xp, xp_bonus, basis, ratio, origin, anchor) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'full', NULL, ?, ?)",
+            )
+            .bind(generate_id())
+            .bind(user_id.as_str())
+            .bind(now)
+            .bind(course_id)
+            .bind(node_lesson)
+            .bind(kind)
+            .bind(earned)
+            .bind(bonus)
+            .bind(origin)
+            .bind(&anchor)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO client_preferences (key, value, updated_at) \
+             VALUES ('learning.dailyXpGoal', '1', ?) \
+             ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at",
+        )
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// R-a 用户路径不变式：目录删除 [`LearningService::delete_course`]
+    /// 之后，学习账本三行原样——xp_events 两类 kind 各一笔行数不变、
+    /// checkins 一笔行数不变；复习卡行数不变且 archived_at 已打标（死卡
+    /// 语义顺带钉住：账本保留、永不复服务）。打卡经真实服务面
+    /// （j05 XP 口径：目标降为 1，XP 达标即落一行）。
+    #[tokio::test]
+    async fn course_delete_preserves_the_learning_ledger() {
+        let (service, user_id) = checkin_test_service().await;
+        let pool = service.pool_for_tests();
+        let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+        let enrollment_id: String = sqlx::query_scalar(
+            "SELECT enrollment_id FROM learning_enrollments WHERE course_id = ?",
+        )
+        .bind(&course_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let now = now_ms();
+        // 该课复习卡两张，各挂一个活动（UNIQUE(enrollment_id, activity_id)）；
+        // 删课语义：打死卡标、行保留。
+        for activity in &activities {
+            sqlx::query(
+                "INSERT INTO learning_review_items \
+                 (review_item_id, enrollment_id, activity_id, due_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(LearningReviewItemId::new().into_string())
+            .bind(&enrollment_id)
+            .bind(activity)
+            .bind(now)
+            .bind(now)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        // 账本两笔 + 日目标降为 1（共享种子 helper [`seed_d1_ledger`]）——
+        // 不变式钉的正是这些凭 course_id 归账的账本行。
+        seed_d1_ledger(pool, &user_id, now, &course_id, &lessons[0], "d1:1").await;
+        // 打卡一笔：走真实服务面（j05 XP 口径——目标降为 1，XP 已达标）。
+        let checkin = service.checkin_today(&user_id).await.unwrap();
+        assert!(checkin.completed, "seeded XP must complete the day into one checkin row");
+        // 种子自证（不变式断言才有牙齿）：账本三行 + 两张卡在册。
+        let xp_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM learning_xp_events")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let checkins_before = checkin_rows(&service, &user_id).await;
+        let cards_before: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_review_items r \
+             JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+             WHERE e.course_id = ?",
+        )
+        .bind(&course_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(xp_before, 2, "seed must place two xp_events rows (one per kind)");
+        assert_eq!(checkins_before, 1, "seed must place one checkin row");
+        assert_eq!(cards_before, 2, "seed must place two review cards");
+
+        service
+            .delete_course(&LearningCourseId::parse(&course_id).unwrap(), &user_id)
+            .await
+            .unwrap();
+
+        // 删除确已发生：墓碑 + 内容清空——否则下面的「行数不变」是空转绿。
+        let (deleted_at, enabled): (Option<i64>, i64) = sqlx::query_as(
+            "SELECT deleted_at, enabled FROM learning_courses WHERE course_id = ?",
+        )
+        .bind(&course_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            deleted_at.is_some() && enabled == 0,
+            "delete must tombstone the course row (deleted_at set, enabled = 0)"
+        );
+        let lessons_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM learning_lessons")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(lessons_left, 0, "course content must be purged by the delete");
+
+        // 账本独立性不变式（GLOSSARY 学习账本）：xp_events / checkins 删课
+        // 前后行数不变，两类 kind 各自原样（凭 course_id 归账的历史贡献保留）。
+        let xp_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM learning_xp_events")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            xp_after, xp_before,
+            "xp_events are ledger face — course delete must not touch them"
+        );
+        for kind in ["review-completed", "node-completed"] {
+            let rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM learning_xp_events WHERE kind = ? AND course_id = ?",
+            )
+            .bind(kind)
+            .bind(&course_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(rows, 1, "each ledger kind survives the delete untouched ({kind})");
+        }
+        assert_eq!(
+            checkin_rows(&service, &user_id).await,
+            checkins_before,
+            "checkins are ledger face — course delete must not touch them"
+        );
+        // 死卡语义顺带钉住：复习卡行数不变且 archived_at 已打标。
+        let cards_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_review_items r \
+             JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+             WHERE e.course_id = ?",
+        )
+        .bind(&course_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cards_after, cards_before, "review card rows survive the delete");
+        let archived: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_review_items r \
+             JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+             WHERE e.course_id = ? AND r.archived_at IS NOT NULL",
+        )
+        .bind(&course_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            archived, cards_before,
+            "every surviving card must carry the dead-card archived_at mark"
+        );
+    }
+
+    /// R-b 种子路径不变式：教程种子替换 [`LearningService::delete_courses_by_title`]
+    /// 的 wipe 面更宽（enrollments / progress / attempts / 复习卡 + 内容
+    /// 八表 + 课程行硬删），但账本表（learning_xp_events / learning_checkins）
+    /// 同样零触碰——该路径是种子设施非用户路径，wipe 面更宽是既有裁决。
+    /// 两面对照钉死：宽面清零 + 账本保留（凭 course_id 归账的历史贡献保留）。
+    #[tokio::test]
+    async fn delete_courses_by_title_preserves_the_learning_ledger() {
+        let (service, user_id) = checkin_test_service().await;
+        let pool = service.pool_for_tests();
+        let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+        let title = "d1 种子替换课";
+        sqlx::query("UPDATE learning_courses SET title = ? WHERE course_id = ?")
+            .bind(title)
+            .bind(&course_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        let enrollment_id: String = sqlx::query_scalar(
+            "SELECT enrollment_id FROM learning_enrollments WHERE course_id = ?",
+        )
+        .bind(&course_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let now = now_ms();
+        // 复习卡两张，各挂一个活动（UNIQUE(enrollment_id, activity_id)）；
+        // 宽面：删后清零。
+        for activity in &activities {
+            sqlx::query(
+                "INSERT INTO learning_review_items \
+                 (review_item_id, enrollment_id, activity_id, due_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(LearningReviewItemId::new().into_string())
+            .bind(&enrollment_id)
+            .bind(activity)
+            .bind(now)
+            .bind(now)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        // 课时进度一行（宽面：删后清零；按落库形状直插，不走结算面——
+        // 结算会写入 xp_events，搅浑账本种子的计数）。
+        sqlx::query(
+            "INSERT INTO learning_lesson_progress \
+             (enrollment_id, lesson_id, status, started_at, completed_at, updated_at) \
+             VALUES (?, ?, 'completed', ?, ?, ?)",
+        )
+        .bind(&enrollment_id)
+        .bind(&lessons[0])
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+        // 作答一行（宽面：删后清零；落库形状直插，判分链不在本测范围）。
+        sqlx::query(
+            "INSERT INTO learning_attempts \
+             (attempt_id, enrollment_id, activity_id, response_json, score, passed, feedback, created_at) \
+             VALUES (?, ?, ?, '{}', 0.8, 1, 'smoke', ?)",
+        )
+        .bind(LearningAttemptId::new().as_str())
+        .bind(&enrollment_id)
+        .bind(&activities[0])
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+        // 账本两笔 + 日目标降为 1（共享种子 helper [`seed_d1_ledger`]），
+        // 打卡经真实服务面，同 [`course_delete_preserves_the_learning_ledger`]。
+        seed_d1_ledger(pool, &user_id, now, &course_id, &lessons[0], "d1:2").await;
+        let checkin = service.checkin_today(&user_id).await.unwrap();
+        assert!(checkin.completed, "seeded XP must complete the day into one checkin row");
+        // 种子自证：账本三行在册；宽面四表各有一行可清（删后断言不因种子
+        // 缺席而空转绿）。
+        let xp_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM learning_xp_events")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let checkins_before = checkin_rows(&service, &user_id).await;
+        let (enrollments_before, progress_before, attempts_before, cards_before): (i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT \
+                 (SELECT COUNT(*) FROM learning_enrollments), \
+                 (SELECT COUNT(*) FROM learning_lesson_progress), \
+                 (SELECT COUNT(*) FROM learning_attempts), \
+                 (SELECT COUNT(*) FROM learning_review_items)",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(xp_before, 2, "seed must place two xp_events rows (one per kind)");
+        assert_eq!(checkins_before, 1, "seed must place one checkin row");
+        assert_eq!(
+            (enrollments_before, progress_before, attempts_before, cards_before),
+            (1, 1, 1, 2),
+            "seed must fill the wipe face before the delete"
+        );
+
+        service.delete_courses_by_title(title).await.unwrap();
+
+        // 宽面清零（既有裁决）：课程行硬删、注册/进度/作答/复习卡清空、
+        // 内容删净——证明替换确已发生。
+        let (courses_left, enrollments, progress, attempts, cards, lessons_left): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = sqlx::query_as(
+            "SELECT \
+             (SELECT COUNT(*) FROM learning_courses WHERE title = ?), \
+             (SELECT COUNT(*) FROM learning_enrollments), \
+             (SELECT COUNT(*) FROM learning_lesson_progress), \
+             (SELECT COUNT(*) FROM learning_attempts), \
+             (SELECT COUNT(*) FROM learning_review_items), \
+             (SELECT COUNT(*) FROM learning_lessons)",
+        )
+        .bind(title)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (courses_left, enrollments, progress, attempts, cards, lessons_left),
+            (0, 0, 0, 0, 0, 0),
+            "by-title replace must wipe the wide face (course/enrollments/progress/attempts/cards/content)"
+        );
+        // 账本独立性不变式（GLOSSARY 学习账本）：xp_events / checkins 原样，
+        // 两类 kind 各自保留——课程行已硬删，账本行凭 course_id 归账仍在。
+        let xp_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM learning_xp_events")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            xp_after, xp_before,
+            "xp_events are ledger face — seed replacement must not touch them"
+        );
+        for kind in ["review-completed", "node-completed"] {
+            let rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM learning_xp_events WHERE kind = ? AND course_id = ?",
+            )
+            .bind(kind)
+            .bind(&course_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows, 1,
+                "each ledger kind survives the seed replacement untouched ({kind})"
+            );
+        }
+        assert_eq!(
+            checkin_rows(&service, &user_id).await,
+            checkins_before,
+            "checkins are ledger face — seed replacement must not touch them"
+        );
+    }
+
     /// 安排面收窄（三轮 g3「现存且启用」）：归档课的卡离开到期队列、恢复后
     /// 回来；队列收窄不拦已出卡的作答提交（历史面如实落账）；概况读数随
     /// enabled 与 due_today 反映。
@@ -3087,6 +4493,7 @@ teaching_style: crate::models::TeachingStyle::Standard,
                     source: None,
                     sources: Vec::new(),
                     activities: vec![ActivityPack {
+                        categories: Vec::new(),
                         difficulty: None,
                         kind: ActivityKind::SingleChoice,
                         prompt: "Pick the size of a vector.".into(),
@@ -3255,6 +4662,176 @@ teaching_style: crate::models::TeachingStyle::Standard,
         );
     }
 
+    /// f2（进度分母剔除 skipped）：`CourseSummary.skipped_lessons` 是跳过
+    /// 读数的后端单源——3 课时课 skip 1 → 两面（list/detail）同见 1；
+    /// unskip 可逆归 0；全跳 → 3（分母 0 的呈现分支在前端）。
+    /// 跳过不进分子：completed_lessons 不因 skip 而动。
+    #[tokio::test]
+    async fn course_summary_counts_skipped_lessons_and_unskip_restores_denominator() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool())
+            .await
+            .unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let mut pack = valid_pack();
+        pack.modules[0].lessons = (0..3)
+            .map(|index| LessonPack {
+                title: format!("Lesson {index}"),
+                ..pack.modules[0].lessons[0].clone()
+            })
+            .collect();
+        let course = service.import_course(pack).await.unwrap();
+        service.enroll(&course.course.id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        let lessons: Vec<_> = detail.modules[0].lessons.to_vec();
+        assert_eq!(lessons.len(), 3, "fixture is a three-lesson course");
+
+        // 基线：无人跳过，两面读数 0。
+        let listed = service.list_courses(&user_id).await.unwrap();
+        let summary = listed.iter().find(|c| c.id == course.course.id).unwrap();
+        assert_eq!(summary.skipped_lessons, 0, "baseline list reads 0");
+        assert_eq!(summary.total_lessons, 3);
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        assert_eq!(detail.course.skipped_lessons, 0, "baseline detail reads 0");
+
+        // skip 1：两面同口径见 1；total 不动（跳过 ≠ 删课），分子不动。
+        service
+            .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::Skipped)
+            .await
+            .unwrap();
+        let listed = service.list_courses(&user_id).await.unwrap();
+        let summary = listed.iter().find(|c| c.id == course.course.id).unwrap();
+        assert_eq!(summary.skipped_lessons, 1, "list face counts the skip");
+        assert_eq!(summary.total_lessons, 3, "skip does not delete lessons");
+        assert_eq!(summary.completed_lessons, 0, "skip never enters the numerator");
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        assert_eq!(detail.course.skipped_lessons, 1, "detail face counts the skip");
+
+        // unskip：跳过可逆，读数归 0（课时回分母）。
+        service
+            .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::NotStarted)
+            .await
+            .unwrap();
+        let listed = service.list_courses(&user_id).await.unwrap();
+        let summary = listed.iter().find(|c| c.id == course.course.id).unwrap();
+        assert_eq!(summary.skipped_lessons, 0, "unskip restores the list face");
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        assert_eq!(detail.course.skipped_lessons, 0, "unskip restores the detail face");
+
+        // 全跳：读数 3（前端分母 0 → 「—」分支）。
+        for lesson in &lessons {
+            service
+                .update_lesson_progress(&lesson.id, &user_id, LessonStatus::Skipped)
+                .await
+                .unwrap();
+        }
+        let listed = service.list_courses(&user_id).await.unwrap();
+        let summary = listed.iter().find(|c| c.id == course.course.id).unwrap();
+        assert_eq!(summary.skipped_lessons, 3, "full skip reads 3 on the list face");
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        assert_eq!(detail.course.skipped_lessons, 3, "full skip reads 3 on the detail face");
+
+        // 全跳后 unskip 一课：读数 2（可逆对账不因全跳而卡死）。
+        service
+            .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::NotStarted)
+            .await
+            .unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        assert_eq!(detail.course.skipped_lessons, 2, "unskip after full skip reverses");
+    }
+
+    /// pg4：已结算/已完成课时不可再置跳过（新入口拒绝）；存量「已完成 +
+    /// 跳过」行读侧按已学完算——skipped 读数排除有 node-completed 事件的
+    /// 节点，卡片分子（settled_or_completed）照常计入，不再双计。
+    #[tokio::test]
+    async fn completed_lesson_cannot_be_skipped_and_legacy_overlap_reads_as_learned() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool())
+            .await
+            .unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let mut pack = valid_pack();
+        pack.modules[0].lessons = (0..3)
+            .map(|index| LessonPack {
+                title: format!("Lesson {index}"),
+                ..pack.modules[0].lessons[0].clone()
+            })
+            .collect();
+        let course = service.import_course(pack).await.unwrap();
+        service.enroll(&course.course.id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        let lessons: Vec<_> = detail.modules[0].lessons.to_vec();
+        let first = &lessons[0];
+
+        service
+            .update_lesson_progress(&first.id, &user_id, LessonStatus::Completed)
+            .await
+            .unwrap();
+        let error = service
+            .update_lesson_progress(&first.id, &user_id, LessonStatus::Skipped)
+            .await
+            .unwrap_err();
+        assert!(error.is_conflict(), "{error:?}");
+        assert!(error.to_string().contains("已经学完"), "{error}");
+
+        // 存量重叠（绕过新门直写）：读侧按已学完算，skipped 不计。
+        sqlx::query(
+            "UPDATE learning_lesson_progress SET status = 'skipped', completed_at = NULL \
+             WHERE lesson_id = ? AND enrollment_id IN (SELECT enrollment_id FROM learning_enrollments \
+               WHERE user_id = ? AND course_id = ?)",
+        )
+        .bind(first.id.as_str())
+        .bind(user_id.as_str())
+        .bind(course.course.id.as_str())
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+        let listed = service.list_courses(&user_id).await.unwrap();
+        let summary = listed.iter().find(|c| c.id == course.course.id).unwrap();
+        assert_eq!(summary.skipped_lessons, 0, "有 node-completed 事件 = 已学完，不进 skipped");
+        assert_eq!(summary.settled_or_completed, 1, "已学完照常计入分子");
+        assert_eq!(summary.total_lessons, 3);
+        assert_eq!(
+            summary.total_lessons - summary.skipped_lessons,
+            3,
+            "已学完课时留在分母（skipped 不剔它）"
+        );
+        let detail = service
+            .course_detail(&course.course.id, Some(&user_id))
+            .await
+            .unwrap();
+        assert_eq!(detail.course.skipped_lessons, 0, "detail 面同口径");
+
+        // 撤销跳过不受限（存量清理通道）。
+        service
+            .update_lesson_progress(&first.id, &user_id, LessonStatus::NotStarted)
+            .await
+            .unwrap();
+    }
+
     /// x11：CourseSummary 显式带 pipeline——传统课程按来源计划列判定
     /// （NULL = sampling），学习图课程不标（None）。
     #[tokio::test]
@@ -3420,10 +4997,8 @@ teaching_style: crate::models::TeachingStyle::Standard,
             )
             .await
             .unwrap_err();
-        assert!(
-            matches!(error, AppError::Conflict(ref message) if message.contains("agent engine")),
-            "unexpected error: {error:?}"
-        );
+        assert!(error.is_conflict(), "unexpected error: {error:?}");
+        assert!(error.to_string().contains("agent engine"), "{error}");
         let generated: i64 = sqlx::query_scalar("SELECT content_generated FROM learning_lessons WHERE lesson_id = ?")
             .bind(&lesson_b)
             .fetch_one(service.pool_for_tests())
@@ -3490,6 +5065,7 @@ fn review_log_test_pack() -> CoursePack {
                 source: None,
                 sources: Vec::new(),
                 activities: vec![ActivityPack {
+                    categories: Vec::new(),
                     difficulty: None,
                     kind: ActivityKind::SingleChoice,
                     prompt: "Which term names the size of a vector?".into(),
@@ -4288,7 +5864,11 @@ async fn insert_graph_node_with_ref(
 /// 跨课程的已教账以不低于假定档位的档位覆盖。A 课程教 X@teach 时 B 的
 /// assumes X@apply/@teach 节点都可学；教学降档到 apply 后，假定 X@teach
 /// 的节点退出就绪集——跨课程 + 档位偏序同时生效。
+/// env 是进程全局态（sf5 范围 C）：水位断言是「活读 vs 活读」一致性
+///（`ready_target()` 现读进程开关），串行的 `ready_target_switch_*` 若在
+/// 窗口内改 env，两次读会跨变异点——`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn ready_set_follows_cross_course_tier_coverage() {
     let database = nomifun_db::init_database_memory().await.unwrap();
     let owner_id = nomifun_db::installation_owner_id(database.pool())
@@ -4347,8 +5927,8 @@ async fn ready_set_follows_cross_course_tier_coverage() {
         .expect("graph course detail carries the graph view");
     assert_eq!(graph.ready_count, 2);
     assert_eq!(graph.recommended.len(), 2);
-    assert_eq!(graph.ready_target, crate::learning_graph::READY_TARGET);
-    assert_eq!(graph.ready_trigger, crate::learning_graph::READY_TRIGGER);
+    assert_eq!(graph.ready_target, crate::learning_graph::ready_target());
+    assert_eq!(graph.ready_trigger, crate::learning_graph::ready_trigger());
 
     // 教学降档到「会用」：假定「能教」的节点不再就绪。
     sqlx::query(
@@ -4479,6 +6059,384 @@ async fn soft_gate_blocked_reports_supplier_due_count() {
     );
 }
 
+// ==== sf20 前置缺口读侧（情形 A「建议先学 X」，零 LLM 零重排） ====
+// 检测/处置分离铁律（map §五）：缺口只出提示——不进就绪谓词、不挡、零重排；
+// 与软闸（blocked，语义「供给已遗忘」）分开：缺口语义是「供给从未学过」。
+
+/// sf20 R-a：就绪候选的 assumes 指向的概念，其供给节点该学习者未学完也未
+/// 跳过时，图视图带 (候选, 供给) 前置缺口行。缺陷形态（G19）：就绪账只看
+/// 课时声明教什么、不看学习者是否真学过——跳过推荐序直接点下游课时时零
+/// 提示。红测先编译红（无 prerequisite_gaps 字段），实现后绿。同课程供给
+/// → `supplier_course_title` 为 None（前端原位跳转）。
+#[tokio::test]
+async fn prerequisite_gap_flags_unlearned_same_course_supplier() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    // 同课程盘面：S 教 X@teach（未学、无进度行），下游 D assumes X@apply——
+    // 结构就绪照旧（不进就绪谓词），但读侧带 (D, S) 缺口。
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let downstream = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert_eq!(
+        graph.prerequisite_gaps.len(),
+        1,
+        "供给节点未学 → 候选带前置缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+    let gap_row = &graph.prerequisite_gaps[0];
+    assert_eq!(gap_row.lesson_id.as_str(), downstream);
+    assert_eq!(gap_row.title, "应用特征值");
+    assert_eq!(gap_row.supplier_lesson_id.as_str(), supplier);
+    assert_eq!(gap_row.supplier_title, "教特征值");
+    assert_eq!(
+        gap_row.supplier_course_title, None,
+        "同课程供给不带课程名（前端原位跳转）"
+    );
+}
+
+/// sf20 探针②：按序学完供给节点 → 无缺口；跳过同属「已满足」
+/// （`LessonStatus::satisfies` = Completed ∨ Skipped），也不产缺口。
+#[tokio::test]
+async fn prerequisite_gap_clears_once_supplier_satisfied() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+
+    // 本课报名 + 供给节点 completed 进度行（落库形状直插，不走结算面）。
+    let pool = service.pool_for_tests();
+    let now = now_ms();
+    let enrollment_id = nomifun_common::LearningEnrollmentId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(user_id.as_str())
+    .bind(&main_course)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_lesson_progress \
+         (enrollment_id, lesson_id, status, started_at, completed_at, updated_at) \
+         VALUES (?, ?, 'completed', ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(&supplier)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "按序学完供给 → 无前置缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+
+    // skipped 同样 satisfies：跳过是声明已掌握（models.rs satisfies 注释）。
+    sqlx::query("UPDATE learning_lesson_progress SET status = 'skipped', updated_at = ?")
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "跳过供给 → 无前置缺口（satisfies = Completed ∨ Skipped）: {:?}",
+        graph.prerequisite_gaps
+    );
+}
+
+/// sf20 坑③：已会声明（`learning_basis_declarations` 锚行）的概念不产缺口
+/// ——声明按满档并进就绪账，缺口若不排除会对学习者已声明「会」的概念报
+/// 「建议先学」。锚行直插（declare_basis 需 LLM 调用，本测只锚定读侧排除）。
+#[tokio::test]
+async fn prerequisite_gap_skips_declared_known_concepts() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let downstream = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+    // 供给节点也照常落（缺口排除必须来自声明排除，而非「无供给」早退）。
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let _ = supplier;
+
+    // 已会声明锚行：concept_ids_json 指向 X（declare_basis 落库形状直插）。
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO learning_basis_declarations \
+         (course_id, doors_json, blocks_json, concept_ids_json, declared_at, note) \
+         VALUES (?, '[]', '[]', ?, ?, '')",
+    )
+    .bind(&main_course)
+    .bind(format!("[\"{concept_x}\"]"))
+    .bind(now)
+    .execute(database.pool())
+    .await
+    .unwrap();
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    // 下游照旧就绪（声明满档并网，就绪语义不变）；缺口被声明排除。
+    assert!(
+        graph.recommended.iter().any(|id| id.as_str() == downstream),
+        "声明满档 → 下游仍就绪: {:?}",
+        graph.recommended
+    );
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "已会声明的概念不产缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+}
+
+/// sf20 坑②：跨课程供给的进度在另一门课的报名名下——缺口查询按 user 关联
+/// 报名（ready_candidates 只载本课进度）；跨课程缺口带供给课程名。
+#[tokio::test]
+async fn prerequisite_gap_cross_course_supplier_carries_course_title() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    // 准备课教 X（供给），主干课 assumes X（下游）。
+    let (prep_course, prep_module) = insert_graph_course_shell(&service, "准备课").await;
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &prep_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let downstream = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+    let _ = downstream;
+
+    // 学习者已在准备课报名但未学供给节点（有报名、无进度行 = 未学）。
+    let pool = service.pool_for_tests();
+    let now = now_ms();
+    let enrollment_id = nomifun_common::LearningEnrollmentId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(user_id.as_str())
+    .bind(&prep_course)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert_eq!(
+        graph.prerequisite_gaps.len(),
+        1,
+        "跨课程供给未学 → 候选带缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+    assert_eq!(graph.prerequisite_gaps[0].supplier_lesson_id.as_str(), supplier);
+    assert_eq!(
+        graph.prerequisite_gaps[0].supplier_course_title,
+        Some("准备课".to_string()),
+        "跨课程缺口带供给课程名（前端只展示、不跳转）"
+    );
+
+    // 在准备课报名名下学完供给节点（另一门课的进度）→ 缺口清除：
+    // 直接证明进度查询按 user 关联跨课程生效。
+    sqlx::query(
+        "INSERT INTO learning_lesson_progress \
+         (enrollment_id, lesson_id, status, started_at, completed_at, updated_at) \
+         VALUES (?, ?, 'completed', ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(&supplier)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "跨课程学完供给 → 无缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+}
+
+/// sf20 坑④：`user_id` 为 None（零进度视角，建课瞬间首生长即此口径）时
+/// 前置缺口为空——沿 `blocked` 的 None 先例，缺口是「该学习者」的读侧。
+#[tokio::test]
+async fn graph_view_without_user_has_no_prerequisite_gaps() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+
+    let detail = service.course_detail(&main_course_id, None).await.unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "无用户视角不带缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+    // 就绪集本身不受影响（零进度视角两节点全就绪）。
+    assert_eq!(graph.recommended.len(), 2);
+}
+
 /// u9 R2 节点过滤：due_reviews 的多值 node_id 把队列收窄到给定节点集合
 /// （薄弱集复习会话只取供给/薄弱节点，不下发全量）。node 过滤隐含课程域
 /// ——自建题不属于任何节点，被排除；不带 due_only 时未到期卡同批出示
@@ -4501,6 +6459,7 @@ async fn due_reviews_node_filter_scopes_weak_set_sessions() {
         answer: json!("A"),
         explanation: String::new(),
         distractors: Vec::new(),
+        categories: Vec::new(),
         tol: None,
         section_key: None,
         evidence: None,
@@ -4894,7 +6853,7 @@ async fn growth_transport_failure_stops_after_a_single_call() {
         ) -> Result<String, AppError> {
             self.calls.fetch_add(1, AtomicOrdering::SeqCst);
             self.prompts.lock().unwrap().push(user.to_owned());
-            Err(AppError::Timeout("json coach call exceeded 480s".into()))
+            Err(AppError::Timeout("coach call timed out".into()))
         }
     }
 
@@ -4921,6 +6880,205 @@ async fn growth_transport_failure_stops_after_a_single_call() {
         1,
         "零重试反馈：第二次起草不发生"
     );
+}
+
+/// sb1（ADR-0018 决定 2）地形清单接线：`build_coach_context` 读挂载行算覆
+/// 盖集，教练输入里的地形清单随之折叠。走真实 `kick_growth` 路径捕获教练
+/// user 消息（教练调用注入传输失败——恰一次调用、批次转 failed，捕获面只
+/// 有上下文装配）。三态各一门课：
+/// - 无挂载行 → 「尚无节点挂载记录」说明行 + 全部块展开；
+/// - fresh 行 → 活节点所在块折叠成一行、孤儿条目（节点已删）所在块仍展开、
+///   无说明行；
+/// - 行写入后结构变过（stale）→ stale 说明行（**不是**「尚无节点挂载记
+///   录」——区分「读到行但判 stale」与「根本没读到行」）+ 全部块展开；
+/// - 存量 v1 行（hash 取整列原样字节）结构未变 → 照常折叠（stale 判定
+///   必须拿整列 `structure_json` 的原始字符串去比）。
+#[tokio::test]
+async fn growth_coach_reads_a_coverage_folded_terrain_list() {
+    struct CaptureCoach(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl crate::completer::LearningCompleter for CaptureCoach {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, AppError> {
+            unreachable!("growth pipeline only uses the json seam")
+        }
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            user: &str,
+            _: u32,
+            _: Option<f32>,
+        ) -> Result<String, AppError> {
+            self.0.lock().unwrap().push(user.to_owned());
+            Err(AppError::Timeout("capture only (test)".into()))
+        }
+    }
+
+    let (service, _knowledge, owner) = job_test_service().await;
+    let completer = Arc::new(CaptureCoach(std::sync::Mutex::new(Vec::new())));
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+
+    fn envelope(c_note: &str) -> String {
+        serde_json::json!({
+            "version": 1,
+            "generated_at": 1,
+            "structure": {
+                "spines": [{ "name": "主干一", "definition": "d", "key_points": [], "instance": "i" }],
+                "blocks": [
+                    { "name": "块甲", "slug": "block-a", "spine": "主干一", "stage": "basic", "note": "甲的主题" },
+                    { "name": "块乙", "slug": "block-b", "spine": "主干一", "stage": "advanced", "note": "乙的主题" },
+                    { "name": "块丙", "slug": "block-c", "spine": "主干一", "stage": "expert", "note": c_note }
+                ],
+                "edges": []
+            }
+        })
+        .to_string()
+    }
+    const ROW_A: &str = "- 块甲(block-a)|甲的主题|basic|主干一|无前置";
+    const ROW_B: &str = "- 块乙(block-b)|乙的主题|advanced|主干一|无前置";
+    const NO_MOUNTS_LINE: &str = "尚无节点挂载记录，以下为完整地形";
+    const STALE_MOUNTS_LINE: &str = "结构已更新，节点与结构的对应待重新检查，以下为完整地形";
+    // 活节点「节点A」挂块甲；「已删节点」是孤儿（库里没有这个课时）挂块乙。
+    const MOUNTS_JSON: &str =
+        r#"[{"node":"节点A","blocks":["block-a"],"reason":"r"},{"node":"已删节点","blocks":["block-b"],"reason":"孤儿"}]"#;
+
+    // 一门带结构的图课程（节点A / 节点B 由夹具建好），不写挂载行。
+    async fn course_with_structure(service: &LearningService, raw: &str) -> String {
+        let (course_id, _lesson_a, _lesson_b) = seed_graph_course(service).await;
+        sqlx::query("UPDATE learning_courses SET structure_json = ? WHERE course_id = ?")
+            .bind(raw)
+            .bind(&course_id)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+        course_id
+    }
+    async fn insert_mount_row(
+        service: &LearningService,
+        course_id: &str,
+        hash: i64,
+        version: i64,
+    ) {
+        sqlx::query(
+            "INSERT INTO learning_structure_mounts \
+             (course_id, mounts_json, structure_hash, hash_version, updated_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(course_id)
+        .bind(MOUNTS_JSON)
+        .bind(hash)
+        .bind(version)
+        .bind(now_ms())
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    }
+    // 挂载回合落盘的 fresh 行：v2 口径（内层 structure 的规范化投影）。
+    async fn insert_fresh_mount_row(service: &LearningService, course_id: &str, raw: &str) {
+        let (hash, version) = crate::learning_graph::mounting::hash_structure_column(raw);
+        insert_mount_row(service, course_id, hash as i64, version).await;
+    }
+    // 触发一轮生长，等教练调用到达后取其 user 消息（第 `at` 次捕获）。
+    async fn coach_prompt(
+        service: &LearningService,
+        owner: &UserId,
+        course_id: &str,
+        completer: &CaptureCoach,
+        at: usize,
+    ) -> String {
+        let course = LearningCourseId::parse(course_id).unwrap();
+        assert!(service.kick_growth(owner, &course, true, None).await.unwrap());
+        for _ in 0..500 {
+            if completer.0.lock().unwrap().len() > at {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            wait_for_batch_status(service, course_id, "failed").await,
+            "capture completer fails the batch; the run must terminate"
+        );
+        let prompts = completer.0.lock().unwrap();
+        assert!(prompts.len() > at, "教练调用未到达（第 {at} 次捕获）");
+        prompts[at].clone()
+    }
+
+    // (1) 无挂载行：说明行 + 完整地形。
+    let raw = envelope("丙的主题");
+    let course = course_with_structure(&service, &raw).await;
+    let prompt = coach_prompt(&service, &owner, &course, completer.as_ref(), 0).await;
+    assert!(prompt.contains("【地形清单（"), "{prompt}");
+    assert!(prompt.contains(NO_MOUNTS_LINE), "无挂载行 = 空覆盖集 + 说明行：{prompt}");
+    for row in [ROW_A, ROW_B, "- 块丙(block-c)|丙的主题|expert|主干一|无前置"] {
+        assert!(prompt.contains(row), "无覆盖 = 全部展开，缺 {row}：{prompt}");
+    }
+    assert!(!prompt.contains(STALE_MOUNTS_LINE), "没有挂载行就不是 stale：{prompt}");
+    assert!(!prompt.contains("已覆盖 "), "{prompt}");
+    assert!(!prompt.contains("结构参考材料"), "{prompt}");
+
+    // (2) fresh 行：活节点所在块折叠，孤儿所在块照常展开。
+    let course = course_with_structure(&service, &raw).await;
+    insert_fresh_mount_row(&service, &course, &raw).await;
+    let prompt = coach_prompt(&service, &owner, &course, completer.as_ref(), 1).await;
+    assert!(
+        prompt.contains("已覆盖 1 块：块甲\n- 块乙(block-b)|乙的主题|advanced|主干一|无前置"),
+        "fresh 行：块甲折叠成一行、孤儿条目的块乙仍展开：{prompt}"
+    );
+    assert!(!prompt.contains(ROW_A), "已覆盖块不再展开：{prompt}");
+    assert!(prompt.contains("- 块丙(block-c)|丙的主题|expert|主干一|无前置"), "{prompt}");
+    for note in [NO_MOUNTS_LINE, STALE_MOUNTS_LINE] {
+        assert!(!prompt.contains(note), "fresh 行无说明行：{prompt}");
+    }
+
+    // (3) 行写入后结构变过（只改块丙的主题）：行 stale → stale 说明行 +
+    // 完整地形；不得落成「尚无节点挂载记录」。
+    let course = course_with_structure(&service, &raw).await;
+    insert_fresh_mount_row(&service, &course, &raw).await;
+    let repaired = envelope("丙的主题（修补后）");
+    sqlx::query("UPDATE learning_courses SET structure_json = ? WHERE course_id = ?")
+        .bind(&repaired)
+        .bind(&course)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let prompt = coach_prompt(&service, &owner, &course, completer.as_ref(), 2).await;
+    assert!(prompt.contains(STALE_MOUNTS_LINE), "stale 行出 stale 说明行：{prompt}");
+    assert!(!prompt.contains(NO_MOUNTS_LINE), "有挂载行：不得报「尚无节点挂载记录」：{prompt}");
+    assert!(prompt.contains(ROW_A), "stale = 整表按未覆盖：{prompt}");
+    assert!(prompt.contains(ROW_B), "{prompt}");
+    assert!(
+        prompt.contains("- 块丙(block-c)|丙的主题（修补后）|expert|主干一|无前置"),
+        "清单读的是当前结构：{prompt}"
+    );
+    assert!(!prompt.contains("已覆盖 "), "stale 行不折叠：{prompt}");
+
+    // (4) 存量 v1 行（hash 取整列 structure_json 的原样字节，列内容是非规范
+    // 化排版）：结构没变就保持 fresh、照常折叠。stale 判定必须拿**整列原
+    // 始字符串**去比——拿内层 structure 或重新序列化的内容去比，v1 行会被
+    // 误判成 stale（v2 行是规范化投影，比不出这个接线错）。
+    let pretty = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(&raw).unwrap())
+        .unwrap();
+    assert_ne!(pretty, raw, "夹具：列内容必须与任何重新序列化都不同字节");
+    let course = course_with_structure(&service, &pretty).await;
+    insert_mount_row(
+        &service,
+        &course,
+        crate::learning_graph::mounting::fnv1a_64(pretty.as_bytes()) as i64,
+        crate::learning_graph::mounting::STRUCTURE_HASH_VERSION_V1,
+    )
+    .await;
+    let prompt = coach_prompt(&service, &owner, &course, completer.as_ref(), 3).await;
+    assert!(
+        prompt.contains("已覆盖 1 块：块甲\n- 块乙(block-b)|乙的主题|advanced|主干一|无前置"),
+        "v1 存量行结构未变 = fresh，照常折叠：{prompt}"
+    );
+    assert!(!prompt.contains(STALE_MOUNTS_LINE), "v1 行不得被误判 stale：{prompt}");
 }
 
 /// 异错烧满预算：每轮违约不同（指纹互异）→ 3 轮全烧，exhausted。
@@ -6120,7 +8278,12 @@ async fn auto_refill_setting_default_and_overrides() {
 /// 缺省开关组合下水位居下（ready=2 < 3）自动触发（与重构前 READY_TRIGGER
 /// 门同语义）；设置关 = Disabled → 同水位同课形不再触发。手动 force 不进
 /// 裁决——补批开关只管自动臂，手动补充永远可达。
+/// env 是进程全局态（sf5 范围 C）：本测试判定依赖 `NOMI_LEARNING_
+/// READY_TARGET` 的缺省值（ready=2 < 缺省触发线 3）；串行的
+/// `ready_target_switch_*` 把触发线降到 1 时并发窗口内会误判
+/// below_threshold——`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn auto_arm_consumes_verdict_and_setting_off_disables() {
     let (service, _knowledge, owner) = job_test_service().await;
     let user_id = owner; // job_test_service 的第三个返回值本来就是 UserId
@@ -6133,13 +8296,40 @@ async fn auto_arm_consumes_verdict_and_setting_off_disables() {
     assert!(view.enabled, "缺省开");
     assert!(!view.stalled, "夹具课非空图");
     assert_eq!(view.ready_count, 2);
-    assert_eq!(view.trigger, crate::learning_graph::READY_TRIGGER);
+    assert_eq!(view.trigger, crate::learning_graph::ready_trigger());
     // 默认开关组合：自动臂触发（Ok(true) 即已进入生长管道）。
     let kicked = service
         .kick_growth(&user_id, &course, false, None)
         .await
         .unwrap();
     assert!(kicked, "水位以下 + 缺省开 = Due，自动臂触发");
+}
+
+/// rs7 单旋钮（设 3）经 verdict 端点随动（R-b：verdict 视图值随开关，
+/// 结构不改）：trigger 视图字段 = max(3−2, 1) = 1，同水位 ready=2 落在
+/// 水位上 → below_threshold、自动臂不再触发（对照缺省臂见
+/// `auto_arm_consumes_verdict_and_setting_off_disables` 的同夹具 due 臂）。
+/// env 是进程全局态：`#[serial]` + Drop 恢复守卫。
+#[tokio::test]
+#[serial_test::serial]
+async fn ready_target_switch_flows_through_verdict_view_and_auto_arm() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let user_id = owner;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let _guard = crate::switches::switch_env_guard(
+        crate::switches::READY_TARGET_SWITCH_ENV,
+        Some("3"),
+    );
+    let view = service.growth_verdict(&user_id, &course).await.unwrap();
+    assert_eq!(view.ready_count, 2);
+    assert_eq!(view.trigger, 1, "trigger = max(3−2, 1) = 1");
+    assert_eq!(view.verdict, "below_threshold", "ready=2 ≥ trigger=1 = 水位以上");
+    let kicked = service
+        .kick_growth(&user_id, &course, false, None)
+        .await
+        .unwrap();
+    assert!(!kicked, "水位以上：自动臂不触发（同水位缺省臂是 due/触发）");
 }
 
 /// 设置关 = Disabled：同水位（ready=2 < 3）自动臂不再触发；手动 force
@@ -6169,7 +8359,11 @@ async fn setting_off_disables_auto_trigger_but_not_manual() {
 /// 重入集（每课每裁决轮至多一批）的后端双保险之一：课级 slot 锁——第一批
 /// 在跑时同课的第二次自动裁决快速退出（Ok(false)），不重复触发。任务注册表
 /// 同键 Conflict 是第二保险（m7 已落地：begin_growth_task 键 growth:{course}:-）。
+/// env 是进程全局态（sf5 范围 C）：「第一批触发」依赖缺省触发线
+///（ready=2 < 3）；串行的 `ready_target_switch_*` 降到 1 时同水位不触发，
+/// 首断言误红——`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn auto_refill_reentry_slot_lock_blocks_second_batch_same_cycle() {
     let (service, _knowledge, owner) = job_test_service().await;
     let user_id = owner; // job_test_service 的第三个返回值本来就是 UserId
@@ -6288,7 +8482,16 @@ async fn growth_idle_batch_leaves_no_batch_row() {
 
 /// 触发接线：完成就绪节点使就绪存量下降 → 自动触发在后台补一批
 /// （pending → applied 全链路）。
+///
+/// env 是进程全局态（sf5 范围 C 的间歇失败修复，sf7 勘误的处置落地）：
+/// 本测试判定依赖 `NOMI_LEARNING_READY_TARGET` 的缺省值（完成 1 节点后
+/// ready=1 < 缺省触发线 3 → 自动生长）。`serial_test` 只保证串行测试彼此
+/// 互斥——未串行的本测试与把触发线降到 1 的串行 `ready_target_switch_*`
+/// 并发时，钩子恰在窗口内触发会判「就绪 1 ≥ 触发线 1」不生长，等满上限
+/// panic（合并验证 5 跑 1 红的现场：紧邻失败测试之前完成的正是那条串行
+/// 测试）。`#[serial]` 互斥。
 #[tokio::test]
+#[serial_test::serial]
 async fn growth_auto_triggers_on_lesson_completion() {
     let (service, _knowledge, owner) = job_test_service().await;
     let (course_id, lesson_a, _lesson_b) = seed_graph_course(&service).await;
@@ -8379,6 +10582,7 @@ async fn review_advice_mechanically_converts_to_reuse() {
 /// 解析失败（宿主不可登记表解析）的 advice 照常打回：同指纹两轮早停，
 /// 不做机械转化。
 #[tokio::test]
+#[serial_test::serial]
 async fn unparseable_advice_stays_a_rejection() {
     let (service, _knowledge, owner) = job_test_service().await;
     let (course_id, _a, _b) = seed_graph_course(&service).await;
@@ -8730,11 +10934,437 @@ async fn review_removal_advice_drops_the_node_instead_of_redrafting() {
         note.contains("评审摘除「验证两种展开的同一数值」（移出本批）"),
         "the removal must be recorded in the batch note: {note}"
     );
+    // sf17 R-1：登记表只多出存活节点引用的铸名——被摘节点独有的「展开对照」
+    // 不入册（没人教的孤儿概念），「位权读数」照常入册。
+    assert_eq!(
+        registry_rows_with_canonical(&service, "展开对照").await,
+        0,
+        "a mint only the removed node taught must not land in the registry"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "位权读数").await,
+        1,
+        "a mint the surviving node teaches still lands"
+    );
+}
+
+/// 登记表里该 canonical 的行数（sf17 R-1 登记表断言的小夹具）。
+async fn registry_rows_with_canonical(service: &LearningService, canonical: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_concept_registry WHERE lower(canonical) = lower(?)",
+    )
+    .bind(canonical)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// sf17 R-1（门级兄弟剪枝臂）：节点因假定同批兄弟的 teaches 被门级剪枝
+/// 摘除后，它独有的铸名不入册；存活节点引用的铸名照常入册。
+#[tokio::test]
+async fn sibling_pruned_node_leaves_no_orphan_mint_in_the_registry() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 准备课在另一门课程里把「特征值」教到能教档：全局已教账覆盖它（结构
+    // 门放行 assumes），但本课没教过——命中「同批互不供给」的剪枝口径。
+    let (_prep_course, prep_module) = insert_graph_course_shell(&service, "准备课").await;
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    insert_graph_node_with_ref(
+        &service,
+        &prep_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "重讲特征值的求法", "purpose": "从方阵对角线切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "特征值", "tier": "apply"}], "assumes": []},
+            {"title": "借同批供给解方程", "purpose": "从求解步骤切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "孤儿概念", "tier": "know"}],
+             "assumes": [{"name": "特征值", "tier": "know"}]},
+            {"title": "独立展开一个新点", "purpose": "从日常经验切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "存活概念", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "存活概念", "aliases": [], "definition": "存活节点教的概念"},
+            {"canonical": "孤儿概念", "aliases": [], "definition": "只有被剪节点教的概念"}
+        ],
+        "new_aliases": [],
+        "note": "剪枝稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT l.title FROM learning_lessons l \
+         JOIN learning_modules m ON m.module_id = l.module_id WHERE m.course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(titles.len(), 4, "seed 2 + two surviving nodes: {titles:?}");
+    assert!(
+        !titles.iter().any(|t| t == "借同批供给解方程"),
+        "the sibling-dependent node is pruned from the batch: {titles:?}"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "孤儿概念").await,
+        0,
+        "a mint only the pruned node taught must not land in the registry"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "存活概念").await,
+        1,
+        "a mint the surviving node teaches still lands"
+    );
+}
+
+/// sf17 R-1（标题重复摘除臂）：节点标题与课程已有节点重复、被结构门机械
+/// 摘除后，它独有的铸名不入册；存活节点引用的铸名照常入册。
+#[tokio::test]
+async fn title_pruned_node_leaves_no_orphan_mint_in_the_registry() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 种子课已有「节点A」：重提同标题 = 重教已满足的节点，门级摘除留痕。
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "节点A", "purpose": "重提已有标题", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "孤儿概念", "tier": "know"}], "assumes": []},
+            {"title": "独立展开一个新点", "purpose": "从日常经验切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "存活概念", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "存活概念", "aliases": [], "definition": "存活节点教的概念"},
+            {"canonical": "孤儿概念", "aliases": [], "definition": "只有被摘节点教的概念"}
+        ],
+        "new_aliases": [],
+        "note": "重提稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT l.title FROM learning_lessons l \
+         JOIN learning_modules m ON m.module_id = l.module_id WHERE m.course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(titles.len(), 3, "seed 2 + one surviving node: {titles:?}");
+    assert!(
+        titles.iter().any(|t| t == "独立展开一个新点"),
+        "the surviving node lands: {titles:?}"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "孤儿概念").await,
+        0,
+        "a mint only the title-pruned node taught must not land in the registry"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "存活概念").await,
+        1,
+        "a mint the surviving node teaches still lands"
+    );
+}
+
+/// sf17 R-1 安全面：孤儿过滤不得把本可落位的批变成失败（map §七「严格
+/// 加法」）。引用集与落库解析同口径 = teaches ∪ assumes——只按 teaches
+/// 过滤时，下面这批会整批失败：退役名不占池（同批可重铸），而 assumes
+/// 的已教账不过滤退役行；存活节点只假定、没人教的重铸名会被当孤儿跳过，
+/// assumes 落库时解析不到活跃行（gate miss）。
+#[tokio::test]
+async fn mint_referenced_only_by_a_surviving_nodes_assumes_still_lands() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 「向量代数」：概念行已退役（名不占池，可重铸），但另一门存活课程的
+    // 节点仍在教它——全局已教账里有它，结构门放行对它的 assumes。
+    let retired = mint_registry_concept(&service, "向量代数").await;
+    sqlx::query("UPDATE learning_concept_registry SET deprecated = 1 WHERE concept_id = ?")
+        .bind(&retired)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let (_prep_course, prep_module) = insert_graph_course_shell(&service, "准备课").await;
+    insert_graph_node_with_ref(
+        &service,
+        &prep_module,
+        "教向量代数",
+        &retired,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "借向量代数读出排布", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "排布读数", "tier": "know"}],
+             "assumes": [{"name": "向量代数", "tier": "know"}]}
+        ],
+        "mints": [
+            {"canonical": "排布读数", "aliases": [], "definition": "读出座位排布"},
+            {"canonical": "向量代数", "aliases": [], "definition": "新定义：向量运算的代数规则"}
+        ],
+        "new_aliases": [],
+        "note": "退役名重铸稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "applied").await,
+        "the batch must still land — a surviving node's assumes keeps the mint referenced"
+    );
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_concept_registry \
+         WHERE canonical = '向量代数' AND deprecated = 0",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(
+        active, 1,
+        "the retired name is re-minted as an active row because a surviving node assumes it"
+    );
+    let assumes_edge: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_lesson_concepts lc \
+         JOIN learning_lessons l ON l.lesson_id = lc.lesson_id \
+         JOIN learning_modules m ON m.module_id = l.module_id \
+         JOIN learning_concept_registry reg ON reg.concept_id = lc.concept_id \
+         WHERE m.course_id = ? AND reg.canonical = '向量代数' AND reg.deprecated = 0 \
+           AND lc.role = 'assumes'",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(
+        assumes_edge, 1,
+        "the surviving node's assumes edge resolves to the re-minted active row"
+    );
+}
+
+/// sf17 R-1（new_aliases 通道）：被摘节点独有的别名提名同样不入册——
+/// 只给存活节点引用的别名提名落池（宿主定义与提名逐字相同 = 门面直定
+/// 宿主，评审零裁决）。
+#[tokio::test]
+async fn review_removal_leaves_no_orphan_new_alias_in_the_registry() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let host: String = sqlx::query_scalar(
+        "SELECT concept_id FROM learning_concept_registry WHERE canonical = '向量基础'",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE learning_concept_registry SET definition = ? WHERE concept_id = ?")
+        .bind("用有方向的量描述位移与力")
+        .bind(&host)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "换名重述向量", "purpose": "从不同叫法切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "向量算术", "tier": "know"}], "assumes": []},
+            {"title": "借对照再述一次向量", "purpose": "从对照切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "孤儿别名", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "向量算术", "definition": "用有方向的量描述位移与力", "source": "教练提名：低龄学习者的日常叫法"},
+            {"name": "孤儿别名", "definition": "用有方向的量描述位移与力", "source": "教练提名：只有被摘节点用的叫法"}
+        ],
+        "note": "别名摘除稿"
+    }"#;
+    let review_json = r#"{"verdict":"reject","problems":[{"node":"借对照再述一次向量","field":"teaches","issue":"内容实际依赖同批兄弟教出的概念，同批无先后。","advice":"把该节点移出本批，放到前提已入账之后的批次。"}],"term_provenance":[{"concept":"向量算术","term":"位移","source":"常识"},{"concept":"孤儿别名","term":"方向","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let (note, aliases_json): (String, String) = sqlx::query_as(
+        "SELECT (SELECT note FROM learning_growth_batches \
+                WHERE course_id = ? AND status = 'applied'), \
+               (SELECT aliases_json FROM learning_concept_registry WHERE concept_id = ?)",
+    )
+    .bind(&course_id)
+    .bind(&host)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(
+        note.contains("评审摘除「借对照再述一次向量」（移出本批）"),
+        "the removal must be executed first: {note}"
+    );
+    assert!(
+        aliases_json.contains("向量算术"),
+        "an alias the surviving node teaches still lands on the host: {aliases_json}"
+    );
+    assert!(
+        !aliases_json.contains("孤儿别名"),
+        "an alias only the removed node taught must not land on the host: {aliases_json}"
+    );
+}
+
+/// sf17 R-1 对齐面：过滤不动 rulings——摘节点批里存活铸名的复用裁决照常
+/// 生效（不铸新行、落宿主活跃别名、引用落宿主）；带裁决的孤儿铸名既不
+/// 入册也不落池。
+#[tokio::test]
+async fn review_removal_keeps_the_reuse_ruling_on_the_surviving_mint() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let host: String = sqlx::query_scalar(
+        "SELECT concept_id FROM learning_concept_registry WHERE canonical = '向量基础'",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []},
+            {"title": "验证两种展开的同一数值", "purpose": "从对照切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "展开对照", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"},
+            {"canonical": "展开对照", "aliases": [], "definition": "两种展开互证"}
+        ],
+        "new_aliases": [],
+        "note": "摘除兼复用稿"
+    }"#;
+    // 两条铸名都被裁为复用宿主；评审同时摘除只教「展开对照」的节点。
+    let review_json = format!(
+        r#"{{"verdict":"reject","problems":[{{"node":"验证两种展开的同一数值","field":"assumes","issue":"内容实际依赖同批兄弟教出的概念，同批无先后。","advice":"把该节点移出本批，放到前提已入账之后的批次。"}}],"reuse":[{{"name":"位权读数","concept_id":"{host}"}},{{"name":"展开对照","concept_id":"{host}"}}],"term_provenance":[{{"concept":"位权读数","term":"位权","source":"常识"}},{{"concept":"展开对照","term":"展开","source":"常识"}}]}}"#
+    );
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    let (note, aliases_json): (String, String) = sqlx::query_as(
+        "SELECT (SELECT note FROM learning_growth_batches \
+                WHERE course_id = ? AND status = 'applied'), \
+               (SELECT aliases_json FROM learning_concept_registry WHERE concept_id = ?)",
+    )
+    .bind(&course_id)
+    .bind(&host)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(
+        note.contains("评审摘除「验证两种展开的同一数值」（移出本批）"),
+        "the removal must be executed first: {note}"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "位权读数").await,
+        0,
+        "a surviving mint with a reuse ruling is still reused, not minted"
+    );
+    let surviving_edge: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_lesson_concepts lc \
+         JOIN learning_lessons l ON l.lesson_id = lc.lesson_id \
+         JOIN learning_modules m ON m.module_id = l.module_id \
+         WHERE m.course_id = ? AND lc.concept_id = ? AND lc.role = 'teaches' \
+           AND lc.ref_name = '位权读数'",
+    )
+    .bind(&course_id)
+    .bind(&host)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(
+        surviving_edge, 1,
+        "the surviving node's reference lands on the ruled host"
+    );
+    assert!(
+        aliases_json.contains("位权读数"),
+        "the surviving mint's ruling still pools it on the host: {aliases_json}"
+    );
+    assert!(
+        !aliases_json.contains("展开对照"),
+        "an orphan mint is not pooled on the host even when it carries a ruling: {aliases_json}"
+    );
+}
+
+/// sf17 R-1 口径钉：过滤按「存活节点引用」计，不按「被摘节点独有」计——
+/// 没有任何节点引用的纸面提名（铸名≠教）同样不入册，哪怕本批没有摘节点
+/// （pg0 读数 0/64 次评审；这是「无摘节点的批逐字节不变」唯一不成立的角落，
+/// 有意如此）。
+#[tokio::test]
+async fn mint_no_node_references_is_not_registered_even_without_removal() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"},
+            {"canonical": "纸面概念", "aliases": [], "definition": "只登记名字、本批没人教"}
+        ],
+        "new_aliases": [],
+        "note": "纸面稿"
+    }"#;
+    let review_json = r#"{"verdict":"pass"}"#;
+    let completer = SequencedCompleter::new(vec![batch_json.to_owned(), review_json.to_owned()]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    assert_eq!(
+        registry_rows_with_canonical(&service, "位权读数").await,
+        1,
+        "a mint the node teaches lands"
+    );
+    assert_eq!(
+        registry_rows_with_canonical(&service, "纸面概念").await,
+        0,
+        "a mint no node references must not land in the registry"
+    );
 }
 
 /// 窄面：advice 无「移出本批」信号或 node 不匹配批内标题 → 照常打回
 /// （同指纹两轮早停）。
 #[tokio::test]
+#[serial_test::serial]
 async fn removal_advice_without_exact_match_stays_a_rejection() {
     let (service, _knowledge, owner) = job_test_service().await;
     let (course_id, _a, _b) = seed_graph_course(&service).await;
@@ -8776,6 +11406,170 @@ async fn removal_advice_without_exact_match_stays_a_rejection() {
     .await
     .unwrap();
     assert_eq!(applied, 0, "nothing lands");
+}
+
+/// sf17 R-2/R-3 探针（纯留痕票，零行为变化）：三轮评审打回（problems 互异
+/// → 指纹互异，不触发早停）烧满预算 → 终局种类判别位 =
+/// `review_rejected_exhausted`，且 named/unnamed 计数取**末轮** problems——
+/// node 精确命中批内节点标题的条数 vs 批级/对不上的条数。stop_reason 仍
+/// `exhausted`、批行仍 failed（判别位与计数只进读数，不改控制流）。
+#[tokio::test]
+async fn review_rejected_exhaustion_records_terminal_kind_and_named_problem_counts() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"}
+        ],
+        "new_aliases": [],
+        "note": "打回稿"
+    }"#;
+    // 三轮互异打回：第一轮点名命中、第二轮批级、末轮 named=1 + unnamed=2。
+    let review_round_1 = r#"{"verdict":"reject","problems":[{"node":"用位权展开读出二进制数","field":"teaches","issue":"第一轮：定义不完整。","advice":"补充定义后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let review_round_2 = r#"{"verdict":"reject","problems":[{"node":"","field":"teaches","issue":"第二轮批级意见：整体口径偏窄。","advice":"放宽口径后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let review_round_3 = r#"{"verdict":"reject","problems":[{"node":"用位权展开读出二进制数","field":"teaches","issue":"末轮：定义仍不完整。","advice":"补充定义后再提交。"},{"node":"","field":"teaches","issue":"末轮批级意见：示例不足。","advice":"补示例后再提交。"},{"node":"不存在的节点标题","field":"teaches","issue":"末轮：标题对不上。","advice":"核对标题后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_round_1.to_owned(),
+        batch_json.to_owned(),
+        review_round_2.to_owned(),
+        batch_json.to_owned(),
+        review_round_3.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "three distinct review rejections must exhaust the budget"
+    );
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(
+        stats.stop_reason, "exhausted",
+        "零行为变化：stop_reason 逐字节同基线"
+    );
+    assert_eq!(
+        stats.terminal_kind, "review_rejected_exhausted",
+        "评审打回耗尽终局必须有专属判别位: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_named_problem_count, 1,
+        "末轮 problems 里 node 精确命中批内标题的恰 1 条: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_unnamed_problem_count, 2,
+        "末轮批级（node 空白）+ 对不上标题的共 2 条: {stats:?}"
+    );
+}
+
+/// sf17 R-2/R-3 探针（纯留痕票，零行为变化）：三轮互异**门错**（指纹互异）
+/// 烧满预算 → 终局种类判别位 = `gate_exhausted`，named/unnamed 计数恒零
+/// （非评审打回终局不携带评审余量）。门错走 `ng.assumes.uncovered`——
+/// assumes 指向已教账不覆盖的概念，形状契约（起草侧）不查覆盖、只有门查；
+/// 每轮只换假定概念名（标题不动，门报告散文点名标题 → 点修守卫豁免）。
+#[tokio::test]
+async fn gate_rejection_exhaustion_records_the_gate_terminal_kind() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let gate_batch_json = |ghost: &str| {
+        format!(
+            r#"{{
+        "nodes": [
+            {{"title": "借鉴陌生前提展开", "purpose": "从假定的陌生概念切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{{"name": "本地概念甲", "tier": "know"}}],
+             "assumes": [{{"name": "{ghost}", "tier": "know"}}]}}
+        ],
+        "mints": [
+            {{"canonical": "本地概念甲", "aliases": [], "definition": "本地教的定义"}}
+        ],
+        "new_aliases": [],
+        "note": "门错稿"
+    }}"#
+        )
+    };
+    let completer = SequencedCompleter::new(vec![
+        gate_batch_json("无人教的概念甲"),
+        gate_batch_json("无人教的概念乙"),
+        gate_batch_json("无人教的概念丙"),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "distinct gate violations must exhaust the budget"
+    );
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(
+        stats.stop_reason, "exhausted",
+        "零行为变化：stop_reason 逐字节同基线"
+    );
+    assert_eq!(
+        stats.terminal_kind, "gate_exhausted",
+        "门错耗尽终局必须有专属判别位（与评审打回耗尽可区分）: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_named_problem_count, 0,
+        "非评审打回终局不携带评审余量计数: {stats:?}"
+    );
+    assert_eq!(stats.terminal_unnamed_problem_count, 0);
+}
+
+/// sf17 R-2 探针（纯留痕票，零行为变化）：同指纹评审打回两轮 → 早停，
+/// 判别位 = `review_rejected_early_stop`（与耗尽可区分；计数同样取末轮）。
+#[tokio::test]
+async fn review_rejected_early_stop_records_the_early_stop_terminal_kind() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"}
+        ],
+        "new_aliases": [],
+        "note": "早停稿"
+    }"#;
+    let review_json = r#"{"verdict":"reject","problems":[{"node":"不存在的节点标题","field":"teaches","issue":"内容依赖同批概念。","advice":"核对标题后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        batch_json.to_owned(),
+        review_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let stats = service.growth_run_stats().expect("stats recorded");
+    assert_eq!(
+        stats.stop_reason, "early_stop",
+        "零行为变化：stop_reason 逐字节同基线: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_kind, "review_rejected_early_stop",
+        "评审打回早停终局必须有专属判别位: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_named_problem_count, 0,
+        "node 对不上批内标题 → unnamed: {stats:?}"
+    );
+    assert_eq!(stats.terminal_unnamed_problem_count, 1);
 }
 
 /// new_aliases 归一化直定宿主：提名定义与既有概念逐字相同 → 门面机械绑定
@@ -8865,6 +11659,322 @@ async fn new_alias_without_reuse_ruling_returns_the_batch_with_pointer() {
     );
     let stats = service.growth_run_stats().expect("stats recorded");
     assert_eq!(stats.stop_reason, "early_stop");
+}
+
+/// 从重裁 user 提示词里截出打回问题段（【打回问题，逐条修复】到
+/// 【修订纪律】之间）——断言打回消息内容时避开登记表 listing 等同名词。
+fn problems_section(prompt: &str) -> &str {
+    let start = prompt
+        .split("【打回问题，逐条修复】\n")
+        .nth(1)
+        .expect("redraft prompt carries the problems header");
+    match start.split("\n\n【修订纪律】").next() {
+        Some(section) => section,
+        None => start,
+    }
+}
+
+/// 往登记表补一条概念行（sf15 近邻夹具用；定义即近邻比对面）。
+async fn seed_registry_concept(
+    service: &LearningService,
+    concept_id: &str,
+    canonical: &str,
+    definition: &str,
+) {
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, ?, '[]', ?, 1, 1)",
+    )
+    .bind(concept_id)
+    .bind(canonical)
+    .bind(definition)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+}
+
+/// 别名打回带近邻与三条出路（sf15 R-a）：别名提名未被裁决为复用时，打回
+/// 消息携带被比的定义近邻正名与三条出路（照抄正名直接引用 / 改走 mints
+/// 铸名 / 删掉该提名改用登记表已有名）——教练此前只看到「改走 mints」
+/// 一条出路、看不到被比的是谁。
+#[tokio::test]
+async fn alias_reject_message_carries_neighbor_and_three_exits() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000001",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}
+        ],
+        "note": "n"
+    }"#;
+    let review_json = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    // 第二稿修掉别名提名（照抄近邻正名直接引用的合法出路）→ 正常落位。
+    let fixed_batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [],
+        "note": "n"
+    }"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        fixed_batch_json.to_owned(),
+        review_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let redraft_prompt = completer.prompt(2).expect("redraft prompt recorded");
+    let problems = problems_section(&redraft_prompt);
+    assert!(
+        problems.contains("别名提名「指向计数法」"),
+        "rejection names the nomination: {problems}"
+    );
+    assert!(
+        problems.contains("近邻候选（定义近邻）：「引用计数」"),
+        "rejection carries the definition neighbor canonical: {problems}"
+    );
+    assert!(
+        problems.contains("三条出路")
+            && problems.contains("①改用近邻正名直接引用")
+            && problems.contains("②确是新概念就改走 mints 铸名")
+            && problems.contains("③删掉该提名改用登记表已有名"),
+        "rejection carries all three exits: {problems}"
+    );
+}
+
+/// 近邻只取定义近邻（sf15 R-a 订正）：词面补位的零分噪声不进打回消息——
+/// 候选集里的词面 top-3（含零分兜底）对教练是被比对象伪造。
+#[tokio::test]
+async fn alias_reject_message_excludes_word_face_filler_neighbors() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 定义近邻（trigram ≥0.55）+ 纯词面补位（共享二元组、定义无关、非近形）。
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000002",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000003",
+        "计数方法",
+        "与提名领域完全无关的另一个主题的内容说明",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}
+        ],
+        "note": "n"
+    }"#;
+    let review_json = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    let fixed_batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [],
+        "note": "n"
+    }"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        fixed_batch_json.to_owned(),
+        review_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let problems = {
+        let redraft_prompt = completer.prompt(2).expect("redraft prompt recorded");
+        problems_section(&redraft_prompt).to_owned()
+    };
+    assert!(
+        problems.contains("「引用计数」"),
+        "definition neighbor stays in the message: {problems}"
+    );
+    assert!(
+        !problems.contains("计数方法"),
+        "word-face filler must not enter the rejection message: {problems}"
+    );
+    assert!(
+        !problems.contains("向量基础"),
+        "zero-score filler must not enter the rejection message: {problems}"
+    );
+}
+
+/// 别名臂同指纹早停的指纹只取提名名（sf15 R-b / map R10）：近邻正名进消息
+/// 后，教练改写提名定义会让候选集跟着变——指纹若含近邻段，两轮报告字面
+/// 不同 → 早停失效多烧一轮。指纹只随被拒提名名变：近邻段不同、提名名相同
+/// → 仍判同指纹早停（第 2 轮即停，第 3 轮零调用）。
+#[tokio::test]
+async fn alias_arm_fingerprint_tracks_nomination_names_not_neighbor_sections() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000004",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000005",
+        "迭代器协议",
+        "规定从容器中按顺序逐个取出元素的统一接口约定",
+    )
+    .await;
+    let node_json = r#"{"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []}"#;
+    // 同名提名的两稿：定义换域 → 近邻段换（引用计数 → 迭代器协议），提名名不变。
+    let batch_one = format!(
+        r#"{{"nodes": [{node_json}],
+        "mints": [],
+        "new_aliases": [
+            {{"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}}
+        ],
+        "note": "n"}}"#
+    );
+    let batch_two = format!(
+        r#"{{"nodes": [{node_json}],
+        "mints": [],
+        "new_aliases": [
+            {{"name": "指向计数法", "definition": "规定从容器中按顺序逐个取出元素的统一接口规范", "source": "s"}}
+        ],
+        "note": "n"}}"#
+    );
+    let review_one = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    let review_two = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"统一接口规范","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_one,
+        review_one.to_owned(),
+        batch_two.clone(),
+        review_two.to_owned(),
+        batch_two,
+        review_two.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "the unchanged nomination name must stop the run early"
+    );
+    assert_eq!(
+        completer.call_count(),
+        4,
+        "same nomination names stop at two attempts even though the neighbor section moved"
+    );
+    let stats = service.growth_run_stats().expect("stats recorded");
+    assert_eq!(stats.stop_reason, "early_stop");
+}
+
+/// 点修守卫的点名文本剔除近邻段（sf15 R-c / map R10）：别名打回报告携带
+/// 近邻正名后，标题恰为该正名的节点在散文子串口径下会被误当「已点名」而
+/// 豁免守卫——未被点名的越权改动溜过去。守卫取材面必须只保留提名名与
+/// 出路动词段：标题含近邻正名的未点名改动仍要被守卫拦下。
+#[tokio::test]
+async fn alias_reject_guard_probe_excludes_neighbor_section() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    seed_registry_concept(
+        &service,
+        "0190f5fe-7c00-7a00-8abc-5f1500000006",
+        "引用计数",
+        "通过统计对象被引用的次数来判定回收的内存管理方式",
+    )
+    .await;
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "引用计数", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "引用计数", "tier": "know"}], "assumes": []},
+            {"title": "向量视角", "purpose": "q", "intent": "j", "scope": "t", "est": 10,
+             "teaches": [{"name": "向量基础", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [
+            {"name": "指向计数法", "definition": "用统计对象被引用的次数来判定回收的内存管理办法", "source": "s"}
+        ],
+        "note": "n"
+    }"#;
+    let review_json = r#"{"verdict":"pass","term_provenance":[{"concept":"指向计数法","term":"内存管理办法","source":"常识"}]}"#;
+    // 重裁稿：别名提名已按出路③删掉，但「引用计数」节点被顺手整节点移除
+    // ——该节点不在点名集（报告只提名了「指向计数法」）；点修回填救不了
+    // 移除（同标题节点已不在稿内），守卫必须拦下。
+    let edited_batch_json = r#"{
+        "nodes": [
+            {"title": "向量视角", "purpose": "q", "intent": "j", "scope": "t", "est": 10,
+             "teaches": [{"name": "向量基础", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [],
+        "new_aliases": [],
+        "note": "n"
+    }"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+        edited_batch_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "the unnamed node removal must not slip through the guard via the neighbor section"
+    );
+    assert_eq!(
+        completer.call_count(),
+        6,
+        "guard violations consume the attempt twice per attempt (violation + stubborn retry)"
+    );
+    let retry_prompt = completer.prompt(3).expect("in-place retry prompt recorded");
+    assert!(
+        retry_prompt.contains("ng.redraft.scope"),
+        "the in-place retry carries the guard violation: {retry_prompt}"
+    );
 }
 
 /// 别名池可见：教练起草装配含【概念别名池】行（正名=别名，带投影定义）。
@@ -9030,6 +12140,7 @@ async fn xp_node_settlement_excludes_ai_graded_questions_from_ratio() {
         answer: Value::Null,
         explanation: "Interest joins the principal and earns interest in turn.".into(),
         distractors: Vec::new(),
+        categories: Vec::new(),
         tol: None,
         section_key: None,
         evidence: None,
@@ -9413,6 +12524,244 @@ async fn xp_reading_gauges_never_invert() {
     assert!(calendar.days.iter().all(|day| day.xp >= 0));
     assert_eq!(calendar.days.last().unwrap().xp, 12);
     assert_eq!(calendar.days.first().unwrap().xp, 0);
+}
+
+/// c1/R-b（f2 漏改消费面的缺陷收尾）：进度尺分母与剩余 est 同步剔
+/// skipped——与课程卡分母（total − skipped）同源口径。票面场景对数：
+/// 21 课时课 skip 17 → 面板 total=4；全跳 → total=0（前端「—」分支）；
+/// unskip 1 → total=5（跳过可逆，unskip 回尺）；remaining_est 只剩未跳
+/// 未结算课时的 est（跳过的 391 分钟不入账）。
+#[tokio::test]
+async fn xp_reading_gauge_excludes_skipped_lessons() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+    // 21 课时：前 17 课 est 23（skip 组，计 391 分钟）、后 4 课 est 25
+    // （可计组，计 100 分钟）——票面「剩余 ≈100 分钟」场景的形状复刻。
+    let mut pack = valid_pack();
+    pack.modules[0].lessons = (0..21)
+        .map(|index| LessonPack {
+            title: format!("Lesson {index}"),
+            est: if index < 17 { 23 } else { 25 },
+            ..pack.modules[0].lessons[0].clone()
+        })
+        .collect();
+    let course = service.import_course(pack).await.unwrap();
+    service.enroll(&course.course.id, &user_id).await.unwrap();
+    let detail = service
+        .course_detail(&course.course.id, Some(&user_id))
+        .await
+        .unwrap();
+    let lessons: Vec<_> = detail.modules[0].lessons.to_vec();
+    assert_eq!(lessons.len(), 21, "fixture is a twenty-one-lesson course");
+
+    // 基线：无跳过，面板读全量（21 节点 · 491 分钟）。
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(
+        (reading.total_nodes, reading.settled_nodes, reading.remaining_est),
+        (21, 0, 491)
+    );
+
+    // skip 17：分母 21−17=4、剩余只剩可计组 100 分钟（391 分钟退出读数）。
+    for lesson in &lessons[..17] {
+        service
+            .update_lesson_progress(&lesson.id, &user_id, LessonStatus::Skipped)
+            .await
+            .unwrap();
+    }
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(
+        (reading.total_nodes, reading.settled_nodes, reading.remaining_est),
+        (4, 0, 100),
+        "denominator and remaining est both drop the skipped 17"
+    );
+
+    // unskip 1（票面对数 4 → 5）：可逆，回尺（分母 5、剩余 100+23=123 分钟）。
+    service
+        .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::NotStarted)
+        .await
+        .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(
+        (reading.total_nodes, reading.settled_nodes, reading.remaining_est),
+        (5, 0, 123),
+        "unskip restores the lesson to the gauge"
+    );
+
+    // 全跳：无可计节点（分母 0，前端「—」分支），剩余归 0。
+    for lesson in &lessons {
+        service
+            .update_lesson_progress(&lesson.id, &user_id, LessonStatus::Skipped)
+            .await
+            .unwrap();
+    }
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(
+        (reading.total_nodes, reading.settled_nodes, reading.remaining_est),
+        (0, 0, 0),
+        "full skip empties the gauge"
+    );
+
+    // 全跳后 unskip 1：可逆对账不因全跳卡死（f2 同款断言，21 课尺回 1/23）。
+    service
+        .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::NotStarted)
+        .await
+        .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(
+        (reading.total_nodes, reading.settled_nodes, reading.remaining_est),
+        (1, 0, 23),
+        "unskip after full skip reverses"
+    );
+}
+
+/// pg4：已结算课时不可再置跳过（新入口拒绝）；存量「完成后再跳过」重叠
+/// 读侧按已学完算——skipped 口径排除有 node-completed 事件的节点，分母
+/// 不剔它、分子保留结算，尺永不倒挂；撤销跳过可逆。
+#[tokio::test]
+async fn xp_reading_settled_nodes_follow_skip_denominator() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+    let mut pack = valid_pack();
+    pack.modules[0].lessons = (0..2)
+        .map(|index| LessonPack {
+            title: format!("Lesson {index}"),
+            ..pack.modules[0].lessons[0].clone()
+        })
+        .collect();
+    let course = service.import_course(pack).await.unwrap();
+    service.enroll(&course.course.id, &user_id).await.unwrap();
+    let detail = service
+        .course_detail(&course.course.id, Some(&user_id))
+        .await
+        .unwrap();
+    let lessons: Vec<_> = detail.modules[0].lessons.to_vec();
+
+    // 完成第 1 课：分子 1、分母 2。
+    service
+        .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!((reading.settled_nodes, reading.total_nodes), (1, 2));
+
+    // pg4：完成后再跳过 = 语义矛盾，新入口拒绝。
+    let error = service
+        .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("已经学完"), "{error}");
+
+    // 存量重叠（绕过新门直写 skipped）：读侧按已学完算——分母不剔它
+    // （2 仍 2）、分子保留结算（1 仍 1），尺永不倒挂。
+    sqlx::query(
+        "UPDATE learning_lesson_progress SET status = 'skipped', completed_at = NULL \
+         WHERE lesson_id = ? AND enrollment_id IN (SELECT enrollment_id FROM learning_enrollments \
+           WHERE user_id = ? AND course_id = ?)",
+    )
+    .bind(lessons[0].id.as_str())
+    .bind(user_id.as_str())
+    .bind(course.course.id.as_str())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(
+        (reading.settled_nodes, reading.total_nodes),
+        (1, 2),
+        "settled wins on legacy overlap; gauge never inverts"
+    );
+    assert!(reading.settled_nodes <= reading.total_nodes, "尺永不倒挂");
+
+    // unskip：课时回原态，历史结算照旧在分子（账本永远保留）。
+    service
+        .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::NotStarted)
+        .await
+        .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!((reading.settled_nodes, reading.total_nodes), (1, 2));
+}
+
+/// c1/R-d（ETA 语境）：步伐近零（近 7 学习日 XP 总和低于步伐地板）时
+/// eta_days 如实返回 null（前端降级「暂无步伐」），巨大天数不直出；
+/// 跨过地板后 ETA 恢复直出且 pace_xp 披露日均步伐（周 XP ÷ 7，四舍五入）。
+#[tokio::test]
+async fn xp_reading_eta_degrades_below_pace_floor_and_discloses_pace() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+    // 4 课时 est 10：完成一笔 node 结算 = est 10 + 全对 bonus 2 = 12 XP。
+    let mut pack = valid_pack();
+    pack.modules[0].lessons = (0..4)
+        .map(|index| LessonPack {
+            title: format!("Lesson {index}"),
+            ..pack.modules[0].lessons[0].clone()
+        })
+        .collect();
+    let course = service.import_course(pack).await.unwrap();
+    service.enroll(&course.course.id, &user_id).await.unwrap();
+    let detail = service
+        .course_detail(&course.course.id, Some(&user_id))
+        .await
+        .unwrap();
+    let lessons: Vec<_> = detail.modules[0].lessons.to_vec();
+    let activity_ids: Vec<_> = lessons
+        .iter()
+        .map(|lesson| lesson.activities[0].id.clone())
+        .collect();
+
+    // 完成走真实结算（先正确作答 → est 10 + 全对 bonus 2 = 12 XP）。
+    // 1 笔（周 XP 12 < 地板 35）：步伐近零 → eta null；pace_xp 照实
+    // 披露日均 2（12/7 四舍五入）。
+    service
+        .submit_attempt(&activity_ids[0], &user_id, Value::Bool(true), None, None)
+        .await
+        .unwrap();
+    service
+        .update_lesson_progress(&lessons[0].id, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(reading.remaining_est, 30, "three lessons remain");
+    assert_eq!(reading.eta_days, None, "week XP below pace floor → no ETA");
+    assert_eq!(reading.pace_xp, 2, "daily pace disclosed as-is");
+
+    // 2 笔（周 XP 24）：仍在地板下，巨大天数继续不直出。
+    service
+        .submit_attempt(&activity_ids[1], &user_id, Value::Bool(true), None, None)
+        .await
+        .unwrap();
+    service
+        .update_lesson_progress(&lessons[1].id, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(reading.eta_days, None);
+    assert_eq!(reading.pace_xp, 3, "24/7 rounds to 3");
+
+    // 3 笔（周 XP 36 ≥ 地板 35）：ETA 恢复直出 ceil(10 / (36/7)) = 2 天，
+    // pace_xp = 5。
+    service
+        .submit_attempt(&activity_ids[2], &user_id, Value::Bool(true), None, None)
+        .await
+        .unwrap();
+    service
+        .update_lesson_progress(&lessons[2].id, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let reading = service.xp_reading(&user_id).await.unwrap();
+    assert_eq!(reading.eta_days, Some(2), "real pace → ETA disclosed");
+    assert_eq!(reading.pace_xp, 5, "36/7 rounds to 5");
 }
 
 /// 打卡口径退役：日达标按 XP（dailyXpGoal），锁定快照记 XP 口径。
@@ -9869,6 +13218,19 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         assert_eq!(view.settled_count, 6);
         assert!(view.due, "6 ≥ 6 到期");
 
+        // 归档课：读数保留但 due=false；直连 start 明确 409；恢复后 due 回来
+        // （与聚合 overview / 到期队列的启用态口径一致）。
+        service.set_course_archived(&course, true).await.unwrap();
+        let view = service.quiz_progress(&user_id, &course).await.unwrap();
+        assert_eq!(view.settled_count, 6, "归档不改历史读数");
+        assert!(!view.due, "归档课不出到期");
+        let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+        assert!(error.is_conflict(), "{error:?}");
+        assert!(error.to_string().contains("已归档"), "{error}");
+        service.set_course_archived(&course, false).await.unwrap();
+        let view = service.quiz_progress(&user_id, &course).await.unwrap();
+        assert!(view.due, "恢复后按自然时间回来");
+
         // quiz 结算后计数清零；其后新学新重新积累。
         sqlx::query(
             "INSERT INTO learning_xp_events \
@@ -10068,10 +13430,8 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         let course = LearningCourseId::parse(&course_id).unwrap();
 
         let error = service.quiz_start(&user_id, &course).await.unwrap_err();
-        assert!(
-            matches!(error, AppError::Conflict(ref message) if message.contains("0/6")),
-            "未到期 = Conflict 附 N/K: {error:?}"
-        );
+        assert!(error.is_conflict(), "未到期 = Conflict 附 N/K: {error:?}");
+        assert!(error.to_string().contains("0/6"), "{error}");
 
         for lesson in &lessons {
             complete_quiz_lesson(&service, &user_id, lesson).await;
@@ -10246,12 +13606,12 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
             .quiz_complete(&user_id, &course, &round.round_id, &answers)
             .await
             .unwrap_err();
-        assert!(matches!(again, AppError::Conflict(_)), "{again:?}");
+        assert!(again.is_conflict(), "{again:?}");
         let graded = service
             .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
             .await
             .unwrap_err();
-        assert!(matches!(graded, AppError::Conflict(_)), "{graded:?}");
+        assert!(graded.is_conflict(), "{graded:?}");
 
         // 同日折叠：直插第二轮（同计划 active），全对作答 → 逐节点全折叠
         // （coverage 保持、earned 空、账本零新增）。
@@ -10355,7 +13715,7 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
             .quiz_complete(&user_id, &course, &first.round_id, &answers)
             .await
             .unwrap_err();
-        assert!(matches!(error, AppError::Conflict(_)), "abandoned 不可结算: {error:?}");
+        assert!(error.is_conflict(), "abandoned 不可结算: {error:?}");
         let report = service
             .quiz_complete(&user_id, &course, &second.round_id, &answers)
             .await
@@ -12832,8 +16192,11 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         assert!(!rows[0].reason.is_empty(), "失败原因如实落账");
     }
 
-    /// 结算触发的生长（自动臂）落 trigger=settlement、无操作者。
+    /// 结算触发的生长（自动臂）落 trigger=settlement、无操作者。自动臂带
+    /// 墙钟预算、判定时读进程级测试槽（rs8）——与强制到点的预算测试共用
+    /// 全局态，须串行（仓库铁律：读写进程全局态的测试必须 `#[serial]`）。
     #[tokio::test]
+    #[serial_test::serial]
     async fn settlement_growth_ledger_has_no_actor() {
         let (service, _knowledge, owner) = job_test_service().await;
         let (course_id, _a, _b) = seed_graph_course(&service).await;
@@ -12904,7 +16267,9 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         /// 透传：成对选择到达生长管线的 LLM 调用——手动与自动补批两臂都带所
         /// 选 provider/model（不再回落默认档），动作簿触发源标签照旧；不带选择
         /// （`{}`，前端 choice 未解析时的形状）仍回落默认档（None）。
+        /// 自动补批臂带墙钟预算、判定时读进程级测试槽（rs8）——须串行。
         #[tokio::test]
+        #[serial_test::serial]
         async fn grow_threads_model_choice_into_growth_calls() {
             let cases = [
                 ("", Some((PROVIDER, "model-a")), "manual"),
@@ -13527,3 +16892,6209 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         assert_eq!(report.flagged[0].concept_id, kept);
     }
 
+    /// sq5 救济面：题删除（lesson.rs delete_lesson_activity）级联/权属/幂等
+    /// 三件套单测（票面 Acceptance 全覆盖）。
+    ///
+    /// 级联裁决（票面 Terms R-a）：review_items 删（卡随题走——due_today
+    /// 徽标直数 review_items 行，题删了卡留着 = 徽标虚高 + 永不出队的死
+    /// 卡）、question_tags 删（随题，purge_course_content 同款先子后父）、
+    /// learning_attempts 保留（作答事实 = 学习账本，课程删除「账本独立于
+    /// 内容」ADR-0017 族先例——读数面天然剔除悬挂 attempt id：digest/xp/
+    /// quiz 全部 activities 驱动或 inner-join，删题后旧作答不再进入任何
+    /// 前瞻读数，账本行原样留档）。级联不越界：同课时的兄弟题及其卡原样。
+    /// 权属校验照 set_question_tags 惯例（activity→lesson→module→enrollment
+    /// join，未报名/不存在 404 三态合一不泄露存在性）；幂等语义照
+    /// delete_review_item / delete_course 惯例（重复删除 404 NotFound）。
+    #[tokio::test]
+    async fn delete_lesson_activity_cascades_cards_and_tags_keeps_attempts() {
+        let database = nomifun_db::init_database_memory().await.unwrap();
+        let owner_id = nomifun_db::installation_owner_id(database.pool())
+            .await
+            .unwrap();
+        let user_id = UserId::parse(owner_id).unwrap();
+        let service = LearningService::new(database.pool().clone());
+        let pack = CoursePack {
+            title: "题删除".into(),
+            teaching_style: crate::models::TeachingStyle::Standard,
+            description: String::new(),
+            domain: "general".into(),
+            source_kb_id: None,
+            version: 1,
+            modules: vec![ModulePack {
+                title: "Module".into(),
+                description: String::new(),
+                lessons: vec![
+                    LessonPack {
+                        title: "Vectors".into(),
+                        summary: String::new(),
+                        purpose: String::new(),
+                        intent: String::new(),
+                        scope: String::new(),
+                        est: 10,
+                        source: None,
+                        sources: Vec::new(),
+                        activities: Vec::new(),
+                        sections: Vec::new(),
+                    },
+                    LessonPack {
+                        title: "Matrices".into(),
+                        summary: String::new(),
+                        purpose: String::new(),
+                        intent: String::new(),
+                        scope: String::new(),
+                        est: 10,
+                        source: None,
+                        sources: Vec::new(),
+                        activities: Vec::new(),
+                        sections: Vec::new(),
+                    },
+                ],
+            }],
+        };
+        let course = service.import_course(pack).await.unwrap();
+        let course_id = course.course.id.clone();
+        service.enroll(&course_id, &user_id).await.unwrap();
+        let detail = service
+            .course_detail(&course_id, Some(&user_id))
+            .await
+            .unwrap();
+        let lesson = &detail.modules[0].lessons[0];
+        let other_lesson = &detail.modules[0].lessons[1];
+        // 已完成课时手动加题即时种卡（seeder 幂等）——两道题各带一张卡。
+        service
+            .update_lesson_progress(&lesson.id, &user_id, LessonStatus::Completed)
+            .await
+            .unwrap();
+        let make_request = |prompt: &'static str| CreateLessonActivityRequest {
+            kind: ActivityKind::SingleChoice,
+            prompt: prompt.into(),
+            options: vec!["栈区".into(), "堆区".into()],
+            answer: json!("栈区"),
+            explanation: "局部变量在栈区。".into(),
+            distractors: Vec::new(),
+        };
+        let bad = service
+            .create_lesson_activity(&user_id, &lesson.id, make_request("坏题：裸指代排序"))
+            .await
+            .unwrap();
+        let good = service
+            .create_lesson_activity(&user_id, &lesson.id, make_request("好题：向量大小叫什么"))
+            .await
+            .unwrap();
+        let bad_id = bad.activities[0].id.clone();
+        let good_id = good
+            .activities
+            .iter()
+            .find(|activity| activity.id != bad_id)
+            .map(|activity| activity.id.clone())
+            .unwrap();
+        // 错位对照题：另一课时的题（lesson/activity 错位删除的靶子）。
+        let other = service
+            .create_lesson_activity(&user_id, &other_lesson.id, make_request("邻课时题"))
+            .await
+            .unwrap();
+        let other_id = other.activities.last().unwrap().id.clone();
+        assert_ne!(bad_id, good_id);
+        // 坏题挂标签（删除后必须随题清掉）。
+        service
+            .set_question_tags(&bad_id, &user_id, vec!["坏题".into()])
+            .await
+            .unwrap();
+        // 坏题留一条真实作答（账本面——删除后必须原样保留）。
+        let attempt = service
+            .submit_attempt(&bad_id, &user_id, json!("栈区"), None, None)
+            .await
+            .unwrap();
+        // 删除前：due 队列恰两张卡。
+        let due_before = service
+            .due_reviews(&user_id, 30, &[course_id.clone()], false, false, &[], &[])
+            .await
+            .unwrap();
+        assert_eq!(due_before.len(), 2, "删除前两题各一张卡在队");
+
+        // 权属拒绝：未报名的第二用户 404（三态合一），且零级联副作用。
+        let stranger = UserId::new();
+        let stranger_error = service
+            .delete_lesson_activity(&stranger, &lesson.id, &bad_id)
+            .await
+            .unwrap_err();
+        match stranger_error {
+            AppError::NotFound(_) => {}
+            other => panic!("未报名用户应 NotFound，得到 {other:?}"),
+        }
+
+        // 删除坏题：返回的最新课时视图不再含该题。
+        let view = service
+            .delete_lesson_activity(&user_id, &lesson.id, &bad_id)
+            .await
+            .unwrap();
+        assert!(
+            view.activities.iter().all(|activity| activity.id != bad_id),
+            "返回视图不含已删题"
+        );
+        assert_eq!(view.activities.len(), 1, "兄弟题不受影响");
+
+        // 级联面①：题行删。
+        let activity_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_activities WHERE activity_id = ?",
+        )
+        .bind(bad_id.as_str())
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(activity_rows, 0, "activity 行随删除消失");
+        // 级联面②：卡随题走，无悬挂卡。
+        let card_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_review_items WHERE activity_id = ?",
+        )
+        .bind(bad_id.as_str())
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(card_rows, 0, "review_items 卡随题删");
+        // 级联面③：标签随题删。
+        let tag_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_question_tags \
+             WHERE question_id = ? AND source = 'course'",
+        )
+        .bind(bad_id.as_str())
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(tag_rows, 0, "question_tags 随题删");
+        // 账本面：作答事实原样保留（学习账本独立性）。
+        let attempt_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_attempts WHERE attempt_id = ? AND activity_id = ?",
+        )
+        .bind(attempt.id.as_str())
+        .bind(bad_id.as_str())
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(attempt_rows, 1, "attempts 账本行保留");
+        // 收敛面：due 队列只剩兄弟题的卡——无悬挂卡、无悬挂题。
+        let due_after = service
+            .due_reviews(&user_id, 30, &[course_id.clone()], false, false, &[], &[])
+            .await
+            .unwrap();
+        assert_eq!(due_after.len(), 1, "删除后队列收敛为兄弟题一卡");
+        assert_eq!(due_after[0].question.activity_id, Some(good_id.clone()));
+        // 兄弟题的标签面不受越界删除影响（空集）。
+        let good_tags = service
+            .set_question_tags(&good_id, &user_id, vec!["好题".into()])
+            .await
+            .unwrap();
+        assert_eq!(good_tags, vec!["好题".to_owned()], "兄弟题照常可挂标签");
+
+        // 幂等语义：重复删除 = NotFound（delete_review_item 同款收口）。
+        let repeat_error = service
+            .delete_lesson_activity(&user_id, &lesson.id, &bad_id)
+            .await
+            .unwrap_err();
+        match repeat_error {
+            AppError::NotFound(_) => {}
+            other => panic!("重复删除应 NotFound，得到 {other:?}"),
+        }
+        // 题与课时错位（activity 不在该 lesson）同 404，且邻课时题不受牵连。
+        let mismatch_error = service
+            .delete_lesson_activity(&user_id, &lesson.id, &other_id)
+            .await
+            .unwrap_err();
+        match mismatch_error {
+            AppError::NotFound(_) => {}
+            other => panic!("lesson/activity 错位应 NotFound，得到 {other:?}"),
+        }
+        let other_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_activities WHERE activity_id = ?",
+        )
+        .bind(other_id.as_str())
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(other_rows, 1, "错位 404 不动邻课时题");
+    }
+
+// ── rs8：自动补批墙钟预算（learnhub #257 同款语义移植）───────────────────────
+
+/// rs8 预算测试替身：按序出稿（SequencedCompleter 同构）+ 第 `flip_on_call`
+/// 次调用（1 起）返回前把预算到点开关翻真——确定性到点，零真实时钟依赖
+/// （learnhub #257 `expired_override` 同款手法）；`usize::MAX` = 永不翻转
+/// （预置到点臂自行 store(true)）。记录每次调用的 user 装配。
+struct BudgetFlipCompleter {
+    replies: std::sync::Mutex<Vec<String>>,
+    calls: AtomicUsize,
+    prompts: std::sync::Mutex<Vec<String>>,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    flip_on_call: usize,
+}
+
+impl BudgetFlipCompleter {
+    fn new(replies: Vec<String>, flip_on_call: usize) -> Arc<Self> {
+        Arc::new(Self {
+            replies: std::sync::Mutex::new(replies),
+            calls: AtomicUsize::new(0),
+            prompts: std::sync::Mutex::new(Vec::new()),
+            flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            flip_on_call,
+        })
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(AtomicOrdering::SeqCst)
+    }
+
+    fn flag_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.flag.clone()
+    }
+
+    fn record(&self, user: &str) -> Result<String, AppError> {
+        let nth = self.calls.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        self.prompts.lock().unwrap().push(user.to_owned());
+        if nth == self.flip_on_call {
+            self.flag.store(true, AtomicOrdering::SeqCst);
+        }
+        let mut replies = self.replies.lock().unwrap();
+        match replies.len() {
+            0 => Err(AppError::Internal("empty script".into())),
+            1 => Ok(replies[0].clone()),
+            _ => Ok(replies.remove(0)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl LearningCompleter for BudgetFlipCompleter {
+    async fn complete(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        user: &str,
+        _max_tokens: u32,
+    ) -> Result<String, AppError> {
+        self.record(user)
+    }
+
+    async fn complete_json_with_thinking(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        user: &str,
+        _max_tokens: u32,
+        _temperature: Option<f32>,
+    ) -> Result<String, AppError> {
+        self.record(user)
+    }
+}
+
+/// rs8 测试面：把预算到点测试开关挂上进程槽，Drop 时清除（进程全局态不留
+/// 痕——与 set_learning_env 同款纪律，测试必须 `#[serial]`）。
+fn budget_expired_flag_guard(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> impl Drop {
+    crate::service::learning_graph::set_test_budget_expired_flag(Some(flag));
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            crate::service::learning_graph::set_test_budget_expired_flag(None);
+        }
+    }
+    Clear
+}
+
+/// rs8 测试面：等生长任务的失败 detail 落定再取（批行转 failed 与任务面
+/// finish_failed 是两个相邻的 await——先读到 failed 批行时任务 detail 可
+/// 能还是运行中的 step 文案；轮询避开中间帧）。
+async fn wait_for_growth_task_failure_detail(service: &LearningService) -> String {
+    for _ in 0..500 {
+        let snapshot = service.generation_task_snapshot();
+        if let Some(growth) = snapshot
+            .iter()
+            .find(|task| task.kind == crate::service::KIND_GROWTH)
+        {
+            if growth.state == "failed" {
+                if let Some(detail) = &growth.detail {
+                    return detail.clone();
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("growth task did not reach failed with detail in time");
+}
+
+/// rs8 预算注入臂区分：预置到点开关下，auto_refill 与 settlement 两个自动
+/// 触发源都注入预算（判定点 1 于 attempt 前预判——零 LLM 白跑，可见失败
+/// 留痕三面齐：批行 failed / 任务 detail 前缀点名 / findings 行）；manual
+/// 不注入（同一到点开关照常落库）。进程全局态：`#[serial]` 互斥。
+#[tokio::test]
+#[serial_test::serial]
+async fn auto_refill_budget_injects_only_for_auto_triggers() {
+    // 预算缺省已改关（2026-11-24 真机读数）——预算臂测试显式声明窗口。
+    let _budget = crate::switches::switch_env_guard(
+        crate::switches::AUTO_REFILL_BUDGET_SECS_ENV,
+        Some("600"),
+    );
+    // ── auto_refill 臂：预算到点 = 零调用即中止 ──────────────────────────
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let completer = BudgetFlipCompleter::new(vec![VALID_BATCH.to_owned()], usize::MAX);
+    completer.flag_handle().store(true, AtomicOrdering::SeqCst);
+    let _flag = budget_expired_flag_guard(completer.flag_handle());
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth_with_trigger(&owner, &course, true, None, SystemActionTrigger::AutoRefill)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "预算到点的批行以 failed 落定"
+    );
+    assert_eq!(
+        completer.call_count(),
+        0,
+        "预算判定点 1 于 attempt 前预判——零 LLM 白跑"
+    );
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats.stop_reason, "budget_expired");
+    let detail = wait_for_growth_task_failure_detail(&service).await;
+    assert!(detail.contains("自动补批超时"), "任务失败面以前缀点名缺口：{detail}");
+    assert!(detail.contains("本批未落位，不再发起起草/评审/重裁"), "{detail}");
+    let findings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_structure_findings \
+         WHERE course_id = ? AND source = 'growth-budget' AND issue LIKE '自动补批超时%'",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(findings, 1, "预算触发事件落 findings 留痕");
+
+    // ── settlement 臂（自动补批触发①）：同样注入预算 ─────────────────────
+    let (service2, _knowledge2, owner2) = job_test_service().await;
+    let (course_id2, _a2, _b2) = seed_graph_course(&service2).await;
+    let course2 = nomifun_common::LearningCourseId::parse(&course_id2).unwrap();
+    let completer2 = BudgetFlipCompleter::new(vec![VALID_BATCH.to_owned()], usize::MAX);
+    completer2.flag_handle().store(true, AtomicOrdering::SeqCst);
+    let _flag2 = budget_expired_flag_guard(completer2.flag_handle());
+    *service2.course_completer.write().unwrap() = Some(completer2.clone());
+    service2
+        .kick_growth_with_trigger(&owner2, &course2, true, None, SystemActionTrigger::Settlement)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service2, &course_id2, "failed").await,
+        "settlement 臂同样受预算约束"
+    );
+    assert_eq!(completer2.call_count(), 0, "settlement 臂零白跑");
+
+    // ── manual 臂：不注入预算，同一到点开关零影响 ─────────────────────────
+    let (service3, _knowledge3, owner3) = job_test_service().await;
+    let (course_id3, _a3, _b3) = seed_graph_course(&service3).await;
+    let course3 = nomifun_common::LearningCourseId::parse(&course_id3).unwrap();
+    let completer3 = BudgetFlipCompleter::new(
+        vec![VALID_BATCH.to_owned(), review_pass_verdict()],
+        usize::MAX,
+    );
+    completer3.flag_handle().store(true, AtomicOrdering::SeqCst);
+    let _flag3 = budget_expired_flag_guard(completer3.flag_handle());
+    *service3.course_completer.write().unwrap() = Some(completer3.clone());
+    service3
+        .kick_growth(&owner3, &course3, true, None)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service3, &course_id3).await;
+    let stats3 = service3.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats3.stop_reason, "success", "手动 grow 不受预算约束");
+    let note: String = sqlx::query_scalar(
+        "SELECT note FROM learning_growth_batches \
+         WHERE course_id = ? AND status = 'applied' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&course_id3)
+    .fetch_one(service3.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(!note.contains("预算到点落位"), "手动臂无预算读数：{note}");
+}
+
+/// rs8 判定点 2（评审前）：起草调用期间预算到点 → 门照常跑，评审不再发起
+/// ——可见失败带缺口点名（本批 N 个节点在途作废），findings 留痕。
+#[tokio::test]
+#[serial_test::serial]
+async fn budget_expiry_before_review_aborts_without_the_review_call() {
+    // 预算缺省已改关（2026-11-24 真机读数）——预算臂测试显式声明窗口。
+    let _budget = crate::switches::switch_env_guard(
+        crate::switches::AUTO_REFILL_BUDGET_SECS_ENV,
+        Some("600"),
+    );
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 第 1 次调用（起草）返回前翻真 → 评审前的判定点拦下。
+    let completer = BudgetFlipCompleter::new(vec![VALID_BATCH.to_owned()], 1);
+    let _flag = budget_expired_flag_guard(completer.flag_handle());
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth_with_trigger(&owner, &course, true, None, SystemActionTrigger::AutoRefill)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "预算到点批行 failed"
+    );
+    assert_eq!(completer.call_count(), 1, "评审零调用（只有起草）");
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats.stop_reason, "budget_expired");
+    let detail = wait_for_growth_task_failure_detail(&service).await;
+    assert!(detail.contains("自动补批超时"), "{detail}");
+    assert!(detail.contains("本批尚未过评审门"), "{detail}");
+    assert!(detail.contains("2 个节点在途作废"), "{detail}");
+    let findings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_structure_findings \
+         WHERE course_id = ? AND source = 'growth-budget'",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(findings, 1, "findings 留痕一行");
+}
+
+/// rs8 预算不是落位闸门：评审在途期间到点、评审放行 → 本批照常落库，
+/// note 留痕「预算到点落位」（learnhub #257 已过门批同尝试落位同款）。
+#[tokio::test]
+#[serial_test::serial]
+async fn budget_expiry_during_review_places_approved_batch_with_note() {
+    // 预算缺省已改关（2026-11-24 真机读数）——预算臂测试显式声明窗口。
+    let _budget = crate::switches::switch_env_guard(
+        crate::switches::AUTO_REFILL_BUDGET_SECS_ENV,
+        Some("600"),
+    );
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 第 2 次调用（评审）返回前翻真 → 评审放行后落位带留痕。
+    let completer = BudgetFlipCompleter::new(
+        vec![VALID_BATCH.to_owned(), review_pass_verdict()],
+        2,
+    );
+    let _flag = budget_expired_flag_guard(completer.flag_handle());
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth_with_trigger(&owner, &course, true, None, SystemActionTrigger::AutoRefill)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats.stop_reason, "success", "已过全门批照常落位");
+    let note: String = sqlx::query_scalar(
+        "SELECT note FROM learning_growth_batches \
+         WHERE course_id = ? AND status = 'applied' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(note.contains("预算到点落位"), "{note}");
+    assert!(note.contains("本批已过全部门照常落库"), "{note}");
+}
+
+/// rs8 判定点 1（后续尝试预判）：评审打回期间预算到点 → 第 2 轮 attempt
+/// 前预判拦下——重裁零白跑，缺口点名（最后一次打回的报告随失败面可见）。
+#[tokio::test]
+#[serial_test::serial]
+async fn budget_expiry_after_rejected_review_prejudges_the_next_attempt() {
+    // 预算缺省已改关（2026-11-24 真机读数）——预算臂测试显式声明窗口。
+    let _budget = crate::switches::switch_env_guard(
+        crate::switches::AUTO_REFILL_BUDGET_SECS_ENV,
+        Some("600"),
+    );
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 第 2 次调用（评审）返回 reject 并翻真 → attempt 2 前预判拦下。
+    let completer = BudgetFlipCompleter::new(
+        vec![VALID_BATCH.to_owned(), review_reject_verdict()],
+        2,
+    );
+    let _flag = budget_expired_flag_guard(completer.flag_handle());
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth_with_trigger(&owner, &course, true, None, SystemActionTrigger::AutoRefill)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "预算到点批行 failed"
+    );
+    assert_eq!(completer.call_count(), 2, "重裁零白跑（起草+评审即止）");
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats.stop_reason, "budget_expired");
+    let detail = wait_for_growth_task_failure_detail(&service).await;
+    assert!(detail.contains("自动补批超时"), "{detail}");
+    assert!(detail.contains("本批未通过全部门，不再发起新一轮"), "{detail}");
+    assert!(
+        detail.contains("「极限」的定义未给出可核查的逼近语境"),
+        "缺口点名 = 最后一次打回的报告原文：{detail}"
+    );
+    // 账本失败行的 reason 同面可见（y04 Failed 行随错误文案）。
+    let ledger_reason: String = sqlx::query_scalar(
+        "SELECT reason FROM learning_system_actions \
+         WHERE course_id = ? AND result = 'failed' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(ledger_reason.contains("自动补批超时"), "{ledger_reason}");
+}
+
+/// rs8 判定点 3（重裁前）：门打回后的重裁稿触发守卫越权 → 原地重试口上
+/// 预算到点拦下（本判定点唯一独占的路径），缺口 = 守卫文案。
+#[tokio::test]
+#[serial_test::serial]
+async fn budget_expiry_stops_the_in_place_guard_retry() {
+    // 预算缺省已改关（2026-11-24 真机读数）——预算臂测试显式声明窗口。
+    let _budget = crate::switches::switch_env_guard(
+        crate::switches::AUTO_REFILL_BUDGET_SECS_ENV,
+        Some("600"),
+    );
+    let _splice_off =
+        set_learning_env(crate::learning_graph::REDRAFT_SPLICE_SWITCH_ENV, "off");
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 违约稿（甲引用幽灵 → 门点名甲），重裁稿偷改未点名的乙 → 守卫越权。
+    let draft = r#"{
+        "nodes": [
+            {"title": "甲节点", "purpose": "引用未铸名概念", "intent": "i", "scope": "s", "est": 10,
+             "teaches": [{"name": "幽灵", "tier": "know"}], "assumes": []},
+            {"title": "乙节点", "purpose": "乙的原用途", "intent": "i", "scope": "s", "est": 10, "teaches": [], "assumes": []}
+        ],
+        "mints": [], "note": "违约稿"
+    }"#;
+    let redraft_editing_unnamed = r#"{
+        "nodes": [
+            {"title": "甲节点", "purpose": "修复后", "intent": "i", "scope": "s", "est": 10,
+             "teaches": [{"name": "极限", "tier": "know"}], "assumes": []},
+            {"title": "乙节点", "purpose": "被偷改的用途", "intent": "i", "scope": "s", "est": 10, "teaches": [], "assumes": []}
+        ],
+        "mints": [{"canonical": "极限", "definition": "d"}], "note": "越权稿"
+    }"#;
+    // 第 2 次调用（重裁）返回前翻真 → 守卫原址重试口被预算拦下。
+    let completer = BudgetFlipCompleter::new(
+        vec![draft.to_owned(), redraft_editing_unnamed.to_owned()],
+        2,
+    );
+    let _flag = budget_expired_flag_guard(completer.flag_handle());
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth_with_trigger(&owner, &course, true, None, SystemActionTrigger::AutoRefill)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "预算到点批行 failed"
+    );
+    assert_eq!(completer.call_count(), 2, "原地重试零发起");
+    let detail = wait_for_growth_task_failure_detail(&service).await;
+    assert!(detail.contains("自动补批超时"), "{detail}");
+    assert!(detail.contains("本批尚未落位，不再发起重裁"), "{detail}");
+    assert!(
+        detail.contains("乙节点"),
+        "缺口点名 = 守卫文案所指的越权节点：{detail}"
+    );
+}
+
+/// rs8 开关 `0` = 关（A/B 负优化回退档）：预算不注入——同一到点开关下
+/// auto_refill 臂照常落库，等效现行为。写 env：`#[serial]` 互斥。
+#[tokio::test]
+#[serial_test::serial]
+async fn auto_refill_budget_switch_zero_disables_the_budget() {
+    let _budget_off = crate::switches::switch_env_guard(
+        crate::switches::AUTO_REFILL_BUDGET_SECS_ENV,
+        Some("0"),
+    );
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let completer = BudgetFlipCompleter::new(
+        vec![VALID_BATCH.to_owned(), review_pass_verdict()],
+        usize::MAX,
+    );
+    completer.flag_handle().store(true, AtomicOrdering::SeqCst);
+    let _flag = budget_expired_flag_guard(completer.flag_handle());
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service
+        .kick_growth_with_trigger(&owner, &course, true, None, SystemActionTrigger::AutoRefill)
+        .await
+        .unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats.stop_reason, "success", "0 = 关：等效现行为");
+    let note: String = sqlx::query_scalar(
+        "SELECT note FROM learning_growth_batches \
+         WHERE course_id = ? AND status = 'applied' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+        .unwrap();
+    assert!(!note.contains("预算到点落位"), "关臂零预算读数：{note}");
+}
+
+// ── sb2（ADR-0018 决定 4）：生长唤醒维护回合（仅挂载）────────────────────
+
+/// sb2 夹具 completer：按调用面分流——挂载回合（系统行 = 挂载引擎）回挂载
+/// 产物；修补回合（系统行 = 修补引擎）回空 ops；概念评审（user 带
+/// 【待审批次】）回放行结论；其余 = 教练起草。分面计数；`mount_fails` 置真
+/// 后挂载调用传输失败。
+struct WakeCompleter {
+    draft: Mutex<String>,
+    mount: Mutex<String>,
+    mount_fails: std::sync::atomic::AtomicBool,
+    drafts: AtomicUsize,
+    reviews: AtomicUsize,
+    repairs: AtomicUsize,
+    mounts: AtomicUsize,
+}
+
+impl WakeCompleter {
+    fn new(draft: impl Into<String>, mount: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            draft: Mutex::new(draft.into()),
+            mount: Mutex::new(mount.into()),
+            mount_fails: std::sync::atomic::AtomicBool::new(false),
+            drafts: AtomicUsize::new(0),
+            reviews: AtomicUsize::new(0),
+            repairs: AtomicUsize::new(0),
+            mounts: AtomicUsize::new(0),
+        })
+    }
+
+    fn set_draft(&self, draft: impl Into<String>) {
+        *self.draft.lock().unwrap() = draft.into();
+    }
+
+    fn set_mount(&self, mount: impl Into<String>) {
+        *self.mount.lock().unwrap() = mount.into();
+    }
+
+    fn set_mount_fails(&self, fails: bool) {
+        self.mount_fails
+            .store(fails, AtomicOrdering::SeqCst);
+    }
+
+    /// (起草, 评审, 修补, 挂载) 各面调用数。
+    fn counts(&self) -> (usize, usize, usize, usize) {
+        (
+            self.drafts.load(AtomicOrdering::SeqCst),
+            self.reviews.load(AtomicOrdering::SeqCst),
+            self.repairs.load(AtomicOrdering::SeqCst),
+            self.mounts.load(AtomicOrdering::SeqCst),
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl LearningCompleter for WakeCompleter {
+    async fn complete(
+        &self,
+        _: Option<(&str, &str)>,
+        _: &str,
+        _: &str,
+        _: u32,
+    ) -> Result<String, AppError> {
+        unreachable!("growth / mount / repair pipelines only use the json seam")
+    }
+
+    async fn complete_json_with_thinking(
+        &self,
+        _: Option<(&str, &str)>,
+        system: &str,
+        user: &str,
+        _: u32,
+        _: Option<f32>,
+    ) -> Result<String, AppError> {
+        if system.starts_with("你是学习课程的结构挂载引擎") {
+            self.mounts.fetch_add(1, AtomicOrdering::SeqCst);
+            if self.mount_fails.load(AtomicOrdering::SeqCst) {
+                return Err(AppError::Internal("model unavailable".into()));
+            }
+            return Ok(self.mount.lock().unwrap().clone());
+        }
+        if system.starts_with("你是学习课程的结构修补引擎") {
+            self.repairs.fetch_add(1, AtomicOrdering::SeqCst);
+            return Ok(r#"{"ops": []}"#.to_owned());
+        }
+        if user.contains("【待审批次】") {
+            self.reviews.fetch_add(1, AtomicOrdering::SeqCst);
+            return Ok(wake_review(&self.draft.lock().unwrap().clone()));
+        }
+        self.drafts.fetch_add(1, AtomicOrdering::SeqCst);
+        Ok(self.draft.lock().unwrap().clone())
+    }
+}
+
+/// 挂载回包：每个待挂节点恰一条（契约门要求条目与待挂集对齐）。
+fn wake_mount_artifact(entries: &[(&str, &[&str])]) -> String {
+    json!({
+        "mounts": entries
+            .iter()
+            .map(|(node, blocks)| json!({
+                "node": node,
+                "blocks": blocks,
+                "reason": "同主题"
+            }))
+            .collect::<Vec<_>>(),
+        "note": "n"
+    })
+    .to_string()
+}
+
+/// 新长出的两个节点（`wake_batch` 的标题）的挂载回包——**只含新节点**：fresh
+/// 挂载行上的增量挂载，提示词明写既有挂载「不要重复输出」。
+fn new_nodes_mount_reply() -> String {
+    wake_mount_artifact(&[("唤醒节点甲甲", &["block-a"]), ("唤醒节点甲乙", &["block-b"])])
+}
+
+/// 唤醒测试的教练稿：两节点两铸名（第二节点只假定种子已教的「向量基
+/// 础」），`tag` 区分各次生长的标题与概念名。
+fn wake_batch(tag: &str) -> String {
+    json!({
+        "nodes": [
+            {"title": format!("唤醒节点{tag}甲"), "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": format!("唤醒概念{tag}甲"), "tier": "know"}], "assumes": []},
+            {"title": format!("唤醒节点{tag}乙"), "purpose": "p", "intent": "i", "scope": "s", "est": 20,
+             "teaches": [{"name": format!("唤醒概念{tag}乙"), "tier": "apply"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [
+            {"canonical": format!("唤醒概念{tag}甲"), "aliases": [], "definition": "关于甲的方法甲"},
+            {"canonical": format!("唤醒概念{tag}乙"), "aliases": [], "definition": "关于乙的方法乙"}
+        ],
+        "note": format!("唤醒稿 {tag}")
+    })
+    .to_string()
+}
+
+/// 上述教练稿的放行结论（挂号表合规：批内两条铸名各一行常识行，术语逐字
+/// 出自各自的定义）。`draft` 是教练稿原文，行 concept 取其 `mints` 的正名。
+fn wake_review(draft: &str) -> String {
+    let batch: serde_json::Value = serde_json::from_str(draft).expect("wake_batch is valid JSON");
+    let rows: Vec<serde_json::Value> = batch["mints"]
+        .as_array()
+        .expect("wake_batch has mints")
+        .iter()
+        .zip(["方法甲", "方法乙"])
+        .map(|(mint, term)| {
+            json!({ "concept": mint["canonical"], "term": term, "source": "常识" })
+        })
+        .collect();
+    json!({ "verdict": "pass", "term_provenance": rows }).to_string()
+}
+
+/// sb2 夹具：一门带结构的图课程（种子节点 A/B）+ **非 stale 的挂载行**
+/// （先跑一次真实 `run_structure_mount`，不手插 SQL）。挂载行时刻回拨到 10
+/// 分钟前——去抖按「上次成功挂载」计时，夹具刚挂过会把自己去抖掉。
+struct WakeFixture {
+    service: LearningService,
+    owner: UserId,
+    course: LearningCourseId,
+    course_id: String,
+    module_id: String,
+    completer: Arc<WakeCompleter>,
+}
+
+/// 唤醒测试共用的课程骨架：图课程（种子节点 A/B）+ 两块的知识结构。
+struct StructuredCourse {
+    service: LearningService,
+    owner: UserId,
+    course: LearningCourseId,
+    course_id: String,
+    module_id: String,
+    completer: Arc<WakeCompleter>,
+}
+
+/// 唤醒测试用的知识结构信封（两块：块甲 `block-a` + 第二块 `second_slug`）。
+fn wake_envelope(second_slug: &str) -> String {
+    json!({
+        "version": 1,
+        "generated_at": 1,
+        "structure": {
+            "spines": [{ "name": "主干一", "definition": "d", "key_points": [], "instance": "i" }],
+            "blocks": [
+                { "name": "块甲", "slug": "block-a", "spine": "主干一", "stage": "basic", "note": "甲的主题" },
+                { "name": "块乙", "slug": second_slug, "spine": "主干一", "stage": "advanced", "note": "乙的主题" }
+            ],
+            "edges": []
+        },
+        "terrain": { "doors": [] }
+    })
+    .to_string()
+}
+
+async fn structured_course() -> StructuredCourse {
+    // 进程级垫一个写进 io::sink 的全局订阅者（structure_gen s6 同款）：tracing
+    // 的 callsite interest 是进程级缓存，本组用例断言的 warn 行若先在一个
+    // 没有订阅者的线程上首次触发，interest 会被永久算成 Never，捕获断言落空。
+    let _ = tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt::Subscriber::builder()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::io::sink)
+            .finish(),
+    );
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let module_id: String = sqlx::query_scalar(
+        "SELECT module_id FROM learning_modules WHERE course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    let envelope = wake_envelope("block-b");
+    sqlx::query("UPDATE learning_courses SET structure_json = ? WHERE course_id = ?")
+        .bind(&envelope)
+        .bind(&course_id)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let completer = WakeCompleter::new(String::new(), String::new());
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    StructuredCourse {
+        service,
+        owner,
+        course,
+        course_id,
+        module_id,
+        completer,
+    }
+}
+
+async fn wake_fixture() -> WakeFixture {
+    let structured = structured_course().await;
+    let course = structured.course.clone();
+    structured.completer.set_mount(wake_mount_artifact(&[
+        ("节点A", &["block-a"]),
+        ("节点B", &["block-b"]),
+    ]));
+    let mounted = structured
+        .service
+        .run_structure_mount(&structured.owner, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(mounted.status, "mounted", "夹具先挂一次，得到非 stale 的挂载行");
+    let needs = structured.service.maintenance_needs(&course).await.unwrap();
+    assert!(!needs.mounts_stale, "夹具的挂载行必须 fresh");
+    assert_eq!(needs.pending_mounts, 0);
+    backdate_mount_row(&structured.service, &structured.course_id, 10).await;
+    WakeFixture {
+        service: structured.service,
+        owner: structured.owner,
+        course_id: structured.course_id,
+        module_id: structured.module_id,
+        completer: structured.completer,
+        course,
+    }
+}
+
+/// 捕获本线程的 tracing 事件（fmt Subscriber + 共享缓冲，形状同 structure_gen
+/// 的 s6 捕获面）。线程局部订阅：调用方 `#[serial]`，被测代码跑在本线程
+/// （`#[tokio::test]` 单线程运行时）。
+fn capture_thread_logs() -> (Arc<Mutex<Vec<u8>>>, impl Drop + 'static) {
+    capture_thread_logs_at(tracing::Level::INFO)
+}
+
+/// 指定捕获最高级别的本线程 tracing 订阅（例如 `DEBUG` 用于验证 `quiz_grade`
+/// 的纯读判分日志级别）。
+fn capture_thread_logs_at(
+    max_level: tracing::Level,
+) -> (Arc<Mutex<Vec<u8>>>, impl Drop + 'static) {
+    use std::io::Write;
+    #[derive(Clone)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let make_writer = {
+        let buffer = Arc::clone(&buffer);
+        move || SharedBuffer(Arc::clone(&buffer))
+    };
+    let subscriber = tracing_subscriber::fmt::Subscriber::builder()
+        .with_max_level(max_level)
+        .with_writer(make_writer)
+        .with_ansi(false)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    (buffer, guard)
+}
+
+fn captured_log_text(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+    String::from_utf8(buffer.lock().unwrap().clone()).unwrap()
+}
+
+/// 不唤醒的 warn 行数（R-d 的断言面：按消息计数）。
+fn wake_skip_warns(captured: &str) -> usize {
+    captured
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains(WAKE_SKIP_MESSAGE))
+        .count()
+}
+
+const WAKE_SKIP_MESSAGE: &str = "growth followup mount wake skipped";
+
+/// 把挂载行「上次成功落盘」的时刻回拨若干分钟（去抖按它计时）。
+async fn backdate_mount_row(service: &LearningService, course_id: &str, minutes: i64) {
+    sqlx::query(
+        "UPDATE learning_structure_mounts SET updated_at = updated_at - ? WHERE course_id = ?",
+    )
+    .bind(minutes * 60 * 1000)
+    .bind(course_id)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+}
+
+/// 直接补一个未挂载节点（模拟更早批次留下的待挂节点）。
+async fn add_unmounted_node(service: &LearningService, module_id: &str, title: &str, position: i64) {
+    sqlx::query(
+        "INSERT INTO learning_lessons \
+         (lesson_id, module_id, title, summary, purpose, position, estimated_minutes) \
+         VALUES (?, ?, ?, '', 'p', ?, 10)",
+    )
+    .bind(LearningLessonId::new().into_string())
+    .bind(module_id)
+    .bind(title)
+    .bind(position)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+}
+
+async fn growth_ledger_rows(service: &LearningService, course: &LearningCourseId) -> usize {
+    system_action_rows(service, course)
+        .await
+        .iter()
+        .filter(|row| row.kind == "growth")
+        .count()
+}
+
+/// 等本课的生长 Done 账本行数超过 `before`：该行在 `growth_body` 返回之后
+/// 才落，而唤醒登记发生在 `growth_body` 内、批次提交之后——行数增加即登记
+/// 已定（批行 status 只说明事务提交了，会抢在登记之前）。
+async fn wait_for_growth_ledger(
+    service: &LearningService,
+    course: &LearningCourseId,
+    before: usize,
+) {
+    for _ in 0..500 {
+        if growth_ledger_rows(service, course).await > before {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let tasks: Vec<(String, String, Option<String>)> = service
+        .generation_task_snapshot()
+        .into_iter()
+        .map(|task| (task.kind, task.state, task.detail))
+        .collect();
+    panic!("growth did not settle in time: tasks={tasks:?}");
+}
+
+/// 触发一次指定触发源的生长并等它收尾（见 [`wait_for_growth_ledger`]）。
+async fn growth_settled(
+    service: &LearningService,
+    user: &UserId,
+    course: &LearningCourseId,
+    trigger: SystemActionTrigger,
+) {
+    let before = growth_ledger_rows(service, course).await;
+    assert!(
+        service
+            .kick_growth_with_trigger(user, course, true, None, trigger)
+            .await
+            .unwrap(),
+        "growth must start"
+    );
+    wait_for_growth_ledger(service, course, before).await;
+}
+
+/// 等这一轮生长任务收尾（空手批不落账本，只能看任务面）：先等任务入册
+/// （spawn 出的任务要到本任务让出后才起步，否则会抢在它起步前返回），再等
+/// 它离开在跑态。
+async fn wait_for_growth_task_settled(service: &LearningService) {
+    for _ in 0..500 {
+        let snapshot = service.generation_task_snapshot();
+        let growth_tasks = snapshot
+            .iter()
+            .filter(|task| task.kind == crate::service::KIND_GROWTH);
+        let active = growth_tasks
+            .clone()
+            .any(|task| matches!(task.state.as_str(), "queued" | "running"));
+        let registered = growth_tasks.count() > 0;
+        if registered && !active {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("growth task did not settle in time");
+}
+
+/// R-a / R-g：非空手的自动补批批落库后登记**恰一条**唤醒意图，携带这次
+/// 生长的身份（`engine.user_id`——不另解析安装者）；取走即清空。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_registers_once_after_an_auto_refill_batch() {
+    let fixture = wake_fixture().await;
+    // 自动补批以另一个用户身份跑（不是安装者）：唤醒意图原样携带它。
+    let learner = UserId::new();
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &learner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(
+        wakes,
+        vec![GrowthWake {
+            course_id: fixture.course.clone(),
+            user_id: learner.clone(),
+        }],
+        "一次生长恰登记一条唤醒意图，身份取自这次生长"
+    );
+    assert!(
+        fixture.service.take_growth_wakes().is_empty(),
+        "取走即清空"
+    );
+}
+
+/// ⑦ 手动触发生长不登记唤醒（只有自动补批两个触发源登记）。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_ignores_a_manual_growth() {
+    let fixture = wake_fixture().await;
+    fixture.completer.set_draft(wake_batch("甲"));
+    let before = growth_ledger_rows(&fixture.service, &fixture.course).await;
+    assert!(
+        fixture
+            .service
+            .kick_growth(&fixture.owner, &fixture.course, true, None)
+            .await
+            .unwrap()
+    );
+    wait_for_growth_ledger(&fixture.service, &fixture.course, before).await;
+    assert!(
+        fixture.service.take_growth_wakes().is_empty(),
+        "手动生长不登记唤醒"
+    );
+
+    // 对照：同一夹具换自动补批触发即登记——上面不是夹具本身不准入。
+    fixture.completer.set_draft(wake_batch("乙"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    assert_eq!(fixture.service.take_growth_wakes().len(), 1);
+}
+
+/// R-a 唤醒信号端点（调度器 `select!` 的被唤醒臂）：登记前等待挂起，登记
+/// 后立即放行——信号先于等待到达也不丢。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_notified_resolves_once_a_wake_is_registered() {
+    let fixture = wake_fixture().await;
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            fixture.service.growth_wake_notified(),
+        )
+        .await
+        .is_err(),
+        "没有登记就没有信号"
+    );
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        fixture.service.growth_wake_notified(),
+    )
+    .await
+    .expect("登记之后信号必到");
+}
+
+async fn findings_rows(service: &LearningService, course_id: &str) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT source, issue FROM learning_structure_findings \
+         WHERE course_id = ? ORDER BY id",
+    )
+    .bind(course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+async fn findings_count(service: &LearningService, course_id: &str) -> i64 {
+    findings_rows(service, course_id).await.len() as i64
+}
+
+/// warn 行里 `字段=值` 的断言（fmt 层按 Debug 打印字段值，字符串带引号）。
+fn assert_warn_field(captured: &str, field: &str, value: &str) {
+    let line = captured
+        .lines()
+        .find(|line| line.contains(WAKE_SKIP_MESSAGE))
+        .unwrap_or_else(|| panic!("没有不唤醒的 warn 行：\n{captured}"));
+    assert!(
+        line.contains(&format!("{field}=\"{value}\"")),
+        "warn 行缺 {field}={value:?}：{line}"
+    );
+}
+
+/// ③ 从未挂载（默认夹具：没有挂载行 = `mounts_stale`）→ 不登记、零挂载调用、
+/// 恰一条带课程 ID 与原因的 warn（R-d：只写日志，不写 findings）。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_is_not_registered_while_mounts_are_stale() {
+    // 夹具标题是人造词，评审碎片面会对它们逐条落 report-only findings（生长
+    // 自己的留痕，与唤醒无关）——关掉以便「不唤醒零 findings」可判定；写
+    // env：`#[serial]` 互斥，守卫 Drop 恢复。
+    let _fragments_off =
+        set_learning_env(crate::learning_graph::REVIEW_FRAGMENTS_SWITCH_ENV, "off");
+    // 默认形态：课程有结构、有节点，但从未挂载过（须先手动「结构对齐」）。
+    let structured = structured_course().await;
+    let needs = structured
+        .service
+        .maintenance_needs(&structured.course)
+        .await
+        .unwrap();
+    assert!(
+        needs.eligible && needs.mounts_stale,
+        "夹具前提：从未挂载 = stale：{needs:?}"
+    );
+    assert!(needs.pending_mounts >= 1);
+    let findings_before = findings_count(&structured.service, &structured.course_id).await;
+    assert_eq!(findings_before, 0, "夹具前提：起点零 findings");
+
+    let (buffer, _logs) = capture_thread_logs();
+    structured.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &structured.service,
+        &structured.owner,
+        &structured.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+
+    assert!(
+        structured.service.take_growth_wakes().is_empty(),
+        "stale 不登记"
+    );
+    assert_eq!(
+        structured.completer.counts().3,
+        0,
+        "零挂载调用（生长只在后台任务里登记，从不内联挂载）"
+    );
+    let captured = captured_log_text(&buffer);
+    assert_eq!(wake_skip_warns(&captured), 1, "恰一条 warn：\n{captured}");
+    assert_warn_field(&captured, "course", &structured.course_id);
+    assert_warn_field(&captured, "reason", "stale");
+    // R-d：不唤醒的原因不写 findings（它是修补回合的触发条件与输入）。
+    assert_eq!(
+        findings_count(&structured.service, &structured.course_id).await,
+        findings_before,
+        "不唤醒零 findings：{:?}",
+        findings_rows(&structured.service, &structured.course_id).await
+    );
+}
+
+/// ④ 待挂 8 → 登记；待挂 9 → 不登记（恰一条 warn，原因 pending_over_
+/// threshold）。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_pending_mount_threshold_is_eight() {
+    // 待挂 8 = 夹具 0 + 更早批次留下的 6 个未挂载节点 + 本次生长 2 个。
+    let fixture = wake_fixture().await;
+    for index in 0..6 {
+        add_unmounted_node(
+            &fixture.service,
+            &fixture.module_id,
+            &format!("存量节点{index}"),
+            2 + index,
+        )
+        .await;
+    }
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert_eq!(needs.pending_mounts, 8, "夹具前提：待挂恰 8");
+    assert_eq!(
+        fixture.service.take_growth_wakes().len(),
+        1,
+        "待挂 8 在阈值内（含）：登记"
+    );
+
+    // 待挂 9 = 7 + 2。
+    let fixture = wake_fixture().await;
+    for index in 0..7 {
+        add_unmounted_node(
+            &fixture.service,
+            &fixture.module_id,
+            &format!("存量节点{index}"),
+            2 + index,
+        )
+        .await;
+    }
+    let (buffer, _logs) = capture_thread_logs();
+    fixture.completer.set_draft(wake_batch("乙"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert_eq!(needs.pending_mounts, 9, "夹具前提：待挂恰 9");
+    assert!(
+        fixture.service.take_growth_wakes().is_empty(),
+        "待挂 9 超阈值：不登记"
+    );
+    let captured = captured_log_text(&buffer);
+    assert_eq!(wake_skip_warns(&captured), 1, "恰一条 warn：\n{captured}");
+    assert_warn_field(&captured, "course", &fixture.course_id);
+    assert_warn_field(&captured, "reason", "pending_over_threshold");
+}
+
+/// ⑤ 去抖：距上次**成功**挂载不足 5 分钟的二次生长不登记（恰一条 warn，
+/// 原因 debounced）；窗口过后再登记。时钟不真实等待——「上次成功挂载」取挂
+/// 载行时刻：刚挂完即「窗口内」，夹具把时刻回拨 10 分钟即「窗口已过」。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_debounces_a_second_growth_within_five_minutes() {
+    let fixture = wake_fixture().await; // 上次成功挂载 = 10 分钟前
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    assert_eq!(
+        fixture.service.take_growth_wakes().len(),
+        1,
+        "窗口外：登记"
+    );
+
+    // 这一挂真的挂成功 → 挂载行时刻 = 现在。
+    fixture.completer.set_mount(new_nodes_mount_reply());
+    fixture
+        .service
+        .run_structure_mount_with_trigger(
+            &fixture.owner,
+            &fixture.course,
+            None,
+            SystemActionTrigger::GrowthFollowup,
+        )
+        .await
+        .unwrap();
+
+    // 5 分钟内二次生长 → 去抖。
+    let (buffer, _logs) = capture_thread_logs();
+    fixture.completer.set_draft(wake_batch("乙"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    assert!(
+        fixture.service.take_growth_wakes().is_empty(),
+        "去抖：不登记"
+    );
+    let captured = captured_log_text(&buffer);
+    assert_eq!(wake_skip_warns(&captured), 1, "恰一条 warn：\n{captured}");
+    assert_warn_field(&captured, "course", &fixture.course_id);
+    assert_warn_field(&captured, "reason", "debounced");
+
+    // 窗口过后 → 再登记。
+    backdate_mount_row(&fixture.service, &fixture.course_id, 10).await;
+    fixture.completer.set_draft(wake_batch("丙"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    assert_eq!(
+        fixture.service.take_growth_wakes().len(),
+        1,
+        "距上次成功挂载满 5 分钟：登记"
+    );
+}
+
+/// 调度器唤醒分支在 learning crate 侧的等价动作：对每条唤醒意图，以意图里
+/// 的身份跑一个仅挂载回合。
+async fn run_wakes(
+    service: &LearningService,
+    wakes: Vec<GrowthWake>,
+) -> Vec<Option<crate::models::MountRoundSummary>> {
+    let mut rounds = Vec::new();
+    for wake in wakes {
+        rounds.push(
+            service
+                .run_growth_followup_mount(&wake.user_id, &wake.course_id, None)
+                .await
+                .unwrap(),
+        );
+    }
+    rounds
+}
+
+/// ① fresh 挂载行 + 长出两个新节点 → 自动补批落库 → 登记唤醒 → 仅挂载回合
+/// 把新节点挂上，账本行 trigger_source = growth_followup（无操作者）。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_mount_round_mounts_new_nodes_as_growth_followup() {
+    let fixture = wake_fixture().await;
+    // 夹具自己挂过一次：之后的调用数都按增量算。
+    let mounts_before = fixture.completer.counts().3;
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert_eq!(needs.pending_mounts, 2, "夹具前提：新节点在待挂集");
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1, "登记唤醒");
+    assert_eq!(
+        fixture.completer.counts().3,
+        mounts_before,
+        "生长落库后没有内联挂载（ADR-0012）"
+    );
+
+    fixture.completer.set_mount(new_nodes_mount_reply());
+    let rounds = run_wakes(&fixture.service, wakes).await;
+    let summary = rounds[0].as_ref().expect("仅挂载回合已跑");
+    assert_eq!(summary.status, "mounted");
+    assert_eq!((summary.pending_nodes, summary.mounted_nodes), (2, 2));
+
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert!(!needs.mounts_stale);
+    assert_eq!(needs.pending_mounts, 0, "新节点已挂上");
+    let entries = mounted_entries(&fixture.service, &fixture.course_id).await;
+    assert_eq!(
+        entries,
+        vec![
+            ("节点A".to_owned(), vec!["block-a".to_owned()]),
+            ("节点B".to_owned(), vec!["block-b".to_owned()]),
+            ("唤醒节点甲甲".to_owned(), vec!["block-a".to_owned()]),
+            ("唤醒节点甲乙".to_owned(), vec!["block-b".to_owned()]),
+        ],
+        "既有条目保留，新节点挂上"
+    );
+    let rows = system_action_rows(&fixture.service, &fixture.course).await;
+    let mount = rows
+        .iter()
+        .find(|row| {
+            row.kind == "maintenance_mount" && row.trigger == "growth_followup"
+        })
+        .unwrap_or_else(|| panic!("缺 growth_followup 挂载账本行：{rows:?}"));
+    assert_eq!(mount.result, "done");
+    assert_eq!(mount.actor_user_id, None, "自动动作不记操作者");
+    assert!(
+        mount.basis.contains("pending_mount=2"),
+        "basis 带待挂读数：{}",
+        mount.basis
+    );
+    assert_eq!(
+        fixture.completer.counts().2,
+        0,
+        "仅挂载：零修补调用"
+    );
+    assert_eq!(
+        fixture.completer.counts().3,
+        mounts_before + 1,
+        "唤醒挂载恰一次 LLM 调用"
+    );
+}
+
+/// ② 仅挂载模式：有未消费 findings 的课**不跑修补**——结构逐字节不变、水
+/// 位不推进、零修补 LLM 调用；挂载照跑。对照：定时臂（先修补后挂载）对同
+/// 一门课会跑修补。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_mount_only_round_never_runs_repair() {
+    // 关掉评审碎片面，findings 计数只来自本用例手插的行（见 ③ 的说明）。
+    let _fragments_off =
+        set_learning_env(crate::learning_graph::REVIEW_FRAGMENTS_SWITCH_ENV, "off");
+    let fixture = wake_fixture().await;
+    let now = now_ms();
+    for index in 0..2 {
+        sqlx::query(
+            "INSERT INTO learning_structure_findings \
+             (ts, course_id, seq, source, node, field, issue, advice) \
+             VALUES (?, ?, ?, 'concept-review', '块甲', 'definition', ?, '建议')",
+        )
+        .bind(now + index)
+        .bind(fixture.course_id.as_str())
+        .bind(index + 1)
+        .bind(format!("留痕 {index}"))
+        .execute(fixture.service.pool_for_tests())
+        .await
+        .unwrap();
+    }
+    let structure_before: String = sqlx::query_scalar(
+        "SELECT structure_json FROM learning_courses WHERE course_id = ?",
+    )
+    .bind(fixture.course_id.as_str())
+    .fetch_one(fixture.service.pool_for_tests())
+    .await
+    .unwrap();
+
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert_eq!(needs.unconsumed_findings, 2);
+    assert!(needs.needs_repair, "夹具前提：定时臂口径下这门课需要修补");
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1, "未消费 findings 不挡唤醒登记");
+    let findings_before = findings_rows(&fixture.service, &fixture.course_id).await;
+
+    fixture.completer.set_mount(new_nodes_mount_reply());
+    let rounds = run_wakes(&fixture.service, wakes).await;
+    assert_eq!(rounds[0].as_ref().map(|summary| summary.status.as_str()), Some("mounted"));
+
+    let structure_after: String = sqlx::query_scalar(
+        "SELECT structure_json FROM learning_courses WHERE course_id = ?",
+    )
+    .bind(fixture.course_id.as_str())
+    .fetch_one(fixture.service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(structure_after, structure_before, "仅挂载不动结构");
+    assert_eq!(
+        maintenance_watermark(&fixture.service, &fixture.course).await,
+        None,
+        "未跑修补：水位不推进"
+    );
+    assert_eq!(fixture.completer.counts().2, 0, "零修补 LLM 调用");
+    assert_eq!(
+        findings_rows(&fixture.service, &fixture.course_id).await,
+        findings_before,
+        "findings 原样留着给修补回合"
+    );
+    let rows = system_action_rows(&fixture.service, &fixture.course).await;
+    assert!(
+        rows.iter().all(|row| row.kind != "maintenance_repair"),
+        "账本零修补行：{rows:?}"
+    );
+
+    // 对照：同一门课走定时臂（先修补后挂载）→ 修补照跑。
+    let report = fixture
+        .service
+        .run_maintenance_tick(&fixture.owner, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        report.courses[0].repair.as_deref(),
+        Some("noop"),
+        "定时臂口径下修补确实需要跑——上面没跑是仅挂载模式的结果"
+    );
+    assert_eq!(fixture.completer.counts().2, 1);
+}
+
+/// 挂载行里的条目（节点 → 块 slug 清单），按行内顺序。
+async fn mounted_entries(
+    service: &LearningService,
+    course_id: &str,
+) -> Vec<(String, Vec<String>)> {
+    let mounts_json: String = sqlx::query_scalar(
+        "SELECT mounts_json FROM learning_structure_mounts WHERE course_id = ?",
+    )
+    .bind(course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    crate::learning_graph::mounting::parse_mount_entries(
+        &serde_json::from_str(&mounts_json).unwrap(),
+    )
+    .into_iter()
+    .map(|entry| (entry.node, entry.blocks))
+    .collect()
+}
+
+/// 存量缺陷修复（sb2 内，用户裁决）：fresh 挂载行上的**增量**挂载——契约门
+/// 的覆盖面按**待挂集**校验。模型照提示词只答待挂集（既有挂载「不要重复输
+/// 出」）必须首轮即过：新节点挂上、既有条目原样保留、恰一次 LLM 调用。修复
+/// 前回合把课程全量节点集传给了 `run_mount_round`，回包因「待挂节点「节点
+/// A」没有条目」被契约门打回（首轮待挂集 = 全量，所以全量挂载一直没暴露）。
+/// 手动 / 定时 / 生长唤醒三个入口共用这一回合，本用例走手动入口。
+#[tokio::test]
+#[serial_test::serial]
+async fn structure_mount_round_incremental_mount_accepts_a_pending_only_reply() {
+    let fixture = wake_fixture().await;
+    let mounts_before = fixture.completer.counts().3;
+    fixture.completer.set_draft(wake_batch("甲"));
+    let before = growth_ledger_rows(&fixture.service, &fixture.course).await;
+    assert!(
+        fixture
+            .service
+            .kick_growth(&fixture.owner, &fixture.course, true, None)
+            .await
+            .unwrap()
+    );
+    wait_for_growth_ledger(&fixture.service, &fixture.course, before).await;
+
+    fixture.completer.set_mount(new_nodes_mount_reply());
+    let summary = fixture
+        .service
+        .run_structure_mount(&fixture.owner, &fixture.course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "mounted");
+    assert_eq!(
+        (summary.pending_nodes, summary.mounted_nodes, summary.outside_nodes),
+        (2, 2, 0)
+    );
+    assert_eq!(summary.total_entries, 4, "既有两条 + 本轮两条");
+    assert_eq!(
+        fixture.completer.counts().3,
+        mounts_before + 1,
+        "首轮即过：恰一次挂载调用"
+    );
+    assert_eq!(
+        mounted_entries(&fixture.service, &fixture.course_id).await,
+        vec![
+            ("节点A".to_owned(), vec!["block-a".to_owned()]),
+            ("节点B".to_owned(), vec!["block-b".to_owned()]),
+            ("唤醒节点甲甲".to_owned(), vec!["block-a".to_owned()]),
+            ("唤醒节点甲乙".to_owned(), vec!["block-b".to_owned()]),
+        ],
+        "既有条目原样保留，新节点挂上"
+    );
+    let rows = system_action_rows(&fixture.service, &fixture.course).await;
+    let latest = rows
+        .iter()
+        .find(|row| row.kind == "maintenance_mount")
+        .expect("mount ledger row");
+    assert_eq!((latest.trigger.as_str(), latest.result.as_str()), ("manual", "done"));
+    assert!(
+        latest.basis.contains("pending_mount=2"),
+        "basis 带待挂读数：{}",
+        latest.basis
+    );
+}
+
+async fn set_auto_maintenance(service: &LearningService, enabled: bool) {
+    sqlx::query(
+        "INSERT INTO client_preferences (key, value, updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind("learning.maintenanceAutoEnabled")
+    .bind(if enabled { "true" } else { "false" })
+    .bind(now_ms())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+}
+
+/// 自动维护运行期关（`learning.maintenanceAutoEnabled=false`）→ 唤醒回合不
+/// 启动：零挂载调用、零账本行。唤醒回合是自动维护的一种，与调度器同一组开
+/// 关（环境闸 `NOMI_LEARNING_AUTO_MAINTENANCE=off` 本就不注册调度器）。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_round_does_not_start_when_auto_maintenance_is_off() {
+    let fixture = wake_fixture().await;
+    let mounts_before = fixture.completer.counts().3;
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1, "登记照常：开关在回合启动时读");
+
+    set_auto_maintenance(&fixture.service, false).await;
+    fixture.completer.set_mount(new_nodes_mount_reply());
+    let rounds = run_wakes(&fixture.service, wakes).await;
+    assert!(
+        rounds[0].is_none(),
+        "自动维护关：回合不启动：{:?}",
+        rounds[0]
+    );
+    assert_eq!(fixture.completer.counts().3, mounts_before, "零挂载调用");
+    let rows = system_action_rows(&fixture.service, &fixture.course).await;
+    assert!(
+        rows
+            .iter()
+            .all(|row| !(row.kind == "maintenance_mount" && row.trigger == "growth_followup")),
+        "零唤醒挂载账本行：{rows:?}"
+    );
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert_eq!(needs.pending_mounts, 2, "节点仍在待挂集");
+
+    // 对照：开关打开 → 同一形态照常启动（上面不是夹具本身不准入）。
+    fixture.completer.set_draft(wake_batch("乙"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1, "登记不受运行期开关影响");
+    set_auto_maintenance(&fixture.service, true).await;
+    fixture.completer.set_mount(wake_mount_artifact(&[
+        ("唤醒节点甲甲", &["block-a"]),
+        ("唤醒节点甲乙", &["block-b"]),
+        ("唤醒节点乙甲", &["block-a"]),
+        ("唤醒节点乙乙", &["block-b"]),
+    ]));
+    let rounds = run_wakes(&fixture.service, wakes).await;
+    assert_eq!(
+        rounds[0].as_ref().map(|summary| summary.status.as_str()),
+        Some("mounted")
+    );
+}
+
+/// ⑥ 挂载失败只留痕：生长批仍在库、Failed 动作簿行在（trigger =
+/// growth_followup）、findings 表零新增行、不重试整链；节点仍在待挂集，下次
+/// 唤醒再试。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_mount_failure_keeps_the_batch_and_writes_no_findings() {
+    let _fragments_off =
+        set_learning_env(crate::learning_graph::REVIEW_FRAGMENTS_SWITCH_ENV, "off");
+    let fixture = wake_fixture().await;
+    let mounts_before = fixture.completer.counts().3;
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(findings_count(&fixture.service, &fixture.course_id).await, 0, "夹具前提：起点零 findings");
+
+    fixture.completer.set_mount(new_nodes_mount_reply());
+    fixture.completer.set_mount_fails(true);
+    let error = fixture
+        .service
+        .run_growth_followup_mount(&wakes[0].user_id, &wakes[0].course_id, None)
+        .await
+        .expect_err("挂载失败如实上抛（Failed 行由回合自己写）");
+    assert!(error.to_string().contains("model unavailable"), "{error}");
+    assert_eq!(
+        fixture.completer.counts().3,
+        mounts_before + 1,
+        "不重试整链：恰一次挂载调用"
+    );
+
+    // 生长批仍在库（不回滚）。
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_growth_batches WHERE course_id = ? AND status = 'applied'",
+    )
+    .bind(fixture.course_id.as_str())
+    .fetch_one(fixture.service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(applied, 1);
+    let lessons: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_lessons l JOIN learning_modules m ON m.module_id = l.module_id \
+         WHERE m.course_id = ?",
+    )
+    .bind(fixture.course_id.as_str())
+    .fetch_one(fixture.service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(lessons, 4, "夹具 2 + 本批 2");
+
+    // Failed 动作簿行在；不额外写 findings。
+    let rows = system_action_rows(&fixture.service, &fixture.course).await;
+    let failed = rows
+        .iter()
+        .find(|row| row.kind == "maintenance_mount" && row.result == "failed")
+        .unwrap_or_else(|| panic!("缺 Failed 挂载账本行：{rows:?}"));
+    assert_eq!(failed.trigger, "growth_followup");
+    assert!(!failed.reason.is_empty(), "失败原因如实落账");
+    assert_eq!(
+        findings_rows(&fixture.service, &fixture.course_id).await,
+        Vec::<(String, String)>::new(),
+        "findings 表零新增行"
+    );
+
+    // 节点仍在待挂集：下次唤醒再试即挂上。
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert_eq!(needs.pending_mounts, 2);
+    assert!(!needs.mounts_stale, "失败的回合不动挂载行");
+    fixture.completer.set_mount_fails(false);
+    fixture.completer.set_draft(wake_batch("乙"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1, "失败的节点仍在待挂集：下次生长再登记");
+    fixture.completer.set_mount(wake_mount_artifact(&[
+        ("唤醒节点甲甲", &["block-a"]),
+        ("唤醒节点甲乙", &["block-b"]),
+        ("唤醒节点乙甲", &["block-a"]),
+        ("唤醒节点乙乙", &["block-b"]),
+    ]));
+    let rounds = run_wakes(&fixture.service, wakes).await;
+    assert_eq!(
+        rounds[0].as_ref().map(|summary| summary.pending_nodes),
+        Some(4),
+        "下次唤醒把失败遗留的与新增的一并挂上"
+    );
+}
+
+/// 执行前复核：登记到执行之间（任务闸排队、同课其它回合）挂载失效或待挂
+/// 数越过阈值 → 回合不启动（零挂载调用、零账本行，只留一条 warn）——自动路
+/// 径的边界不在执行时被绕过，不会突然做一次全量重挂。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_round_rechecks_admission_before_mounting() {
+    // 场景一：登记之后结构变过（手动修补）→ 挂载整体失效。
+    let fixture = wake_fixture().await;
+    let mounts_before = fixture.completer.counts().3;
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1);
+    // 登记之后、执行之前：结构改了（块乙换 slug）。
+    sqlx::query("UPDATE learning_courses SET structure_json = ? WHERE course_id = ?")
+        .bind(wake_envelope("block-z"))
+        .bind(fixture.course_id.as_str())
+        .execute(fixture.service.pool_for_tests())
+        .await
+        .unwrap();
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert!(
+        needs.mounts_stale && needs.pending_mounts == 4,
+        "夹具前提：结构变过 = 全量待重挂：{needs:?}"
+    );
+
+    let (buffer, _logs) = capture_thread_logs();
+    fixture.completer.set_mount(new_nodes_mount_reply());
+    let rounds = run_wakes(&fixture.service, wakes).await;
+    assert!(
+        rounds[0].is_none(),
+        "复核不过：回合不启动：{:?}",
+        rounds[0]
+    );
+    assert_eq!(
+        fixture.completer.counts().3,
+        mounts_before,
+        "零挂载调用：不做全量重挂"
+    );
+    let rows = system_action_rows(&fixture.service, &fixture.course).await;
+    assert!(
+        rows
+            .iter()
+            .all(|row| !(row.kind == "maintenance_mount" && row.trigger == "growth_followup")),
+        "零唤醒挂载账本行：{rows:?}"
+    );
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        captured
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("growth followup mount round"))
+            .count(),
+        1,
+        "复核不过恰一条 warn：\n{captured}"
+    );
+    assert!(
+        captured.contains("reason=\"stale\""),
+        "warn 带原因：{captured}"
+    );
+
+    // 场景二：登记之后待挂数越过阈值（存量补入 8 个节点 → 2 + 8 = 10）。
+    let fixture = wake_fixture().await;
+    let mounts_before = fixture.completer.counts().3;
+    fixture.completer.set_draft(wake_batch("甲"));
+    growth_settled(
+        &fixture.service,
+        &fixture.owner,
+        &fixture.course,
+        SystemActionTrigger::AutoRefill,
+    )
+    .await;
+    let wakes = fixture.service.take_growth_wakes();
+    assert_eq!(wakes.len(), 1);
+    for index in 0..8 {
+        add_unmounted_node(
+            &fixture.service,
+            &fixture.module_id,
+            &format!("存量节点{index}"),
+            4 + index,
+        )
+        .await;
+    }
+    let needs = fixture
+        .service
+        .maintenance_needs(&fixture.course)
+        .await
+        .unwrap();
+    assert_eq!(needs.pending_mounts, 10, "夹具前提：越过阈值");
+    let rounds = run_wakes(&fixture.service, wakes).await;
+    assert!(rounds[0].is_none(), "待挂超阈值：回合不启动");
+    assert_eq!(fixture.completer.counts().3, mounts_before, "零挂载调用");
+}
+
+/// 空手批不登记唤醒：没有新节点，也不经过批次提交之后的登记点。
+#[tokio::test]
+#[serial_test::serial]
+async fn growth_wake_ignores_an_idle_batch() {
+    let fixture = wake_fixture().await;
+    // 待挂集非空（更早留下的一个未挂节点）——空手批若也走登记，这里就会登记。
+    add_unmounted_node(&fixture.service, &fixture.module_id, "存量节点", 2).await;
+    fixture
+        .completer
+        .set_draft(r#"{ "nodes": [], "mints": [], "note": "无新增" }"#);
+    assert!(
+        fixture
+            .service
+            .kick_growth_with_trigger(
+                &fixture.owner,
+                &fixture.course,
+                true,
+                None,
+                SystemActionTrigger::AutoRefill,
+            )
+            .await
+            .unwrap()
+    );
+    wait_for_growth_task_settled(&fixture.service).await;
+    let detail: Vec<String> = fixture
+        .service
+        .generation_task_snapshot()
+        .into_iter()
+        .filter(|task| task.kind == crate::service::KIND_GROWTH)
+        .filter_map(|task| task.detail)
+        .collect();
+    assert!(
+        detail.iter().any(|text| text.contains("就绪已满")),
+        "夹具前提：这一批确实是空手批：{detail:?}"
+    );
+    assert!(
+        fixture.service.take_growth_wakes().is_empty(),
+        "空手批不登记唤醒"
+    );
+}
+
+// ── m1：评审留痕读侧（structure_findings，纯读零 LLM 零写）──────────────
+//
+// 留痕此前只有写侧（append_structure_findings）与两处内部消费（修补回合 /
+// maintenance_needs），没有任何对外读面。本块锁读侧契约：seq 倒序 + limit
+// 归一（复用系统动作簿的 50/200 口径）、read_by_repair 与水位一致、404 口径
+// 与 structure_view 同（不存在/软删；归档课仍 200）、HTTP 信封。
+
+/// 读侧：按 seq 倒序返回最近留痕；limit 缺省 50、下限 1、上限 200（坏值
+/// 截断不报错，与系统动作簿同一归一）；`total` 恒为本课全部行数，不随截断
+/// 变——截断时前端据此如实说「最近 N 条 · 共 M 条」。
+#[tokio::test]
+async fn structure_findings_orders_desc_and_honours_the_limit() {
+    let (service, _user, course) =
+        seed_maintenance_course(205, 1, ScriptedCompleter::new("{}", false)).await;
+
+    let view = service
+        .structure_findings(&course, SYSTEM_ACTION_DEFAULT_LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(view.findings.len(), 50, "缺省 50");
+    assert_eq!(view.findings[0].seq, 205, "最近的在前");
+    assert_eq!(view.findings[49].seq, 156);
+    assert_eq!(view.total, 205, "total 是全量行数");
+
+    // 字段照表透出（source / node / field / issue / advice / ts 原值）。
+    let newest = &view.findings[0];
+    assert_eq!(newest.source, "concept-review");
+    assert_eq!(newest.node, "块一");
+    assert_eq!(newest.field, "definition");
+    assert_eq!(newest.issue, "留痕 204");
+    assert_eq!(newest.advice, "建议");
+    // ts 照表透出：种子逐行写入 `now_ms() + index`，时间戳随 seq 严格递增
+    // （种子每行各取一次 now_ms()，差值不是常数——只断言序关系）。
+    for pair in view.findings.windows(2) {
+        assert!(
+            pair[0].ts > pair[1].ts,
+            "ts 随 seq 递增：{:?}",
+            pair.iter().map(|row| (row.seq, row.ts)).collect::<Vec<_>>()
+        );
+    }
+
+    let limited = service.structure_findings(&course, 2).await.unwrap();
+    assert_eq!(
+        limited.findings.iter().map(|row| row.seq).collect::<Vec<_>>(),
+        vec![205, 204],
+        "limit 截断取最近的 N 条"
+    );
+    assert_eq!(limited.total, 205, "截断不改 total");
+    assert_eq!(
+        service.structure_findings(&course, 500).await.unwrap().findings.len(),
+        200,
+        "上限 200"
+    );
+    assert_eq!(
+        service.structure_findings(&course, 0).await.unwrap().findings.len(),
+        1,
+        "下限 1（坏值不拒绝）"
+    );
+}
+
+/// `read_by_repair` 与水位一致（两侧）：无状态行 = 水位 0 → 全部未读
+/// （`unread == total`）；写入 `findings_watermark = 2` → seq 1、2 已读、
+/// seq 3 未读，`watermark` / `unread` 读数同步。已读行仍在列表里——展示与
+/// 水位解耦，不按水位过滤。读面纯读：不落水位行、不推水位。
+#[tokio::test]
+async fn structure_findings_read_by_repair_agrees_with_the_watermark() {
+    let (service, _user, course) =
+        seed_maintenance_course(3, 1, ScriptedCompleter::new("{}", false)).await;
+
+    // 无状态行：水位 0，全部未读。
+    let view = service.structure_findings(&course, 50).await.unwrap();
+    assert_eq!(
+        view.findings.iter().map(|row| row.seq).collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
+    assert!(
+        view.findings.iter().all(|row| !row.read_by_repair),
+        "无水位行：全部未读"
+    );
+    assert_eq!(view.watermark, 0);
+    assert_eq!(view.total, 3);
+    assert_eq!(view.unread, 3, "无水位行：未读 = 全量");
+    assert_eq!(
+        maintenance_watermark(&service, &course).await,
+        None,
+        "读面不落水位行"
+    );
+
+    // 修补回合读到 seq 2（applied / noop 都推水位 = 已读，不是已修复）。
+    sqlx::query(
+        "INSERT INTO learning_maintenance_state (course_id, findings_watermark, updated_at) \
+         VALUES (?, 2, ?)",
+    )
+    .bind(course.as_str())
+    .bind(now_ms())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let view = service.structure_findings(&course, 50).await.unwrap();
+    let read: Vec<(i64, bool)> = view
+        .findings
+        .iter()
+        .map(|row| (row.seq, row.read_by_repair))
+        .collect();
+    assert_eq!(read, vec![(3, false), (2, true), (1, true)]);
+    assert_eq!(view.watermark, 2);
+    assert_eq!(view.unread, 1);
+    assert_eq!(view.total, 3);
+    assert_eq!(
+        maintenance_watermark(&service, &course).await,
+        Some(2),
+        "读面不推水位"
+    );
+}
+
+/// 404 口径与 structure_view / 系统动作簿同：课程不存在、已软删 → 404；归档
+/// 课（enabled = 0）仍 200——留痕是只增审计面，历史可见，不设 enabled 门。
+#[tokio::test]
+async fn structure_findings_404s_for_missing_and_soft_deleted_courses() {
+    let (service, _user, course) =
+        seed_maintenance_course(2, 1, ScriptedCompleter::new("{}", false)).await;
+    assert_eq!(
+        service.structure_findings(&course, 50).await.unwrap().total,
+        2,
+        "夹具前提：软删前可读"
+    );
+
+    sqlx::query("UPDATE learning_courses SET deleted_at = 1 WHERE course_id = ?")
+        .bind(course.as_str())
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let error = service.structure_findings(&course, 50).await.unwrap_err();
+    assert!(matches!(error, AppError::NotFound(_)), "{error:?}");
+
+    let missing = LearningCourseId::new();
+    let error = service.structure_findings(&missing, 50).await.unwrap_err();
+    assert!(matches!(error, AppError::NotFound(_)), "{error:?}");
+
+    // 归档课仍 200。
+    let (archived_service, _archived_user, archived_course) =
+        seed_maintenance_course(1, 0, ScriptedCompleter::new("{}", false)).await;
+    let view = archived_service
+        .structure_findings(&archived_course, 50)
+        .await
+        .unwrap();
+    assert_eq!(view.total, 1);
+    assert_eq!(view.findings.len(), 1);
+}
+
+/// 零留痕的课程 = 空列表 + 零读数（200，不是错误）——前端据此整段不渲染。
+#[tokio::test]
+async fn structure_findings_is_empty_for_a_course_without_findings() {
+    let (service, _user, course) =
+        seed_maintenance_course(0, 1, ScriptedCompleter::new("{}", false)).await;
+    let view = service.structure_findings(&course, 50).await.unwrap();
+    assert!(view.findings.is_empty());
+    assert_eq!(view.total, 0);
+    assert_eq!(view.watermark, 0);
+    assert_eq!(view.unread, 0);
+}
+
+/// m1 路由层：评审留痕读端点经真实提取器栈（`Router::oneshot`，夹具同
+/// `grow_route_model_choice`）——200 信封 `{success, data}`、缺省 limit 50、
+/// `?limit=1` 截断、课程不存在 404（失败信封）。本 crate 首次读响应体：
+/// 经 `axum::body::to_bytes` 再解 JSON。
+mod structure_findings_route {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn app(service: &LearningService, owner: &nomifun_common::UserId) -> axum::Router {
+        crate::routes::learning_routes(crate::state::LearningRouterState::new(Arc::new(
+            service.clone(),
+        )))
+        .layer(axum::Extension(nomifun_auth::CurrentUser {
+            id: owner.clone(),
+            username: "owner".into(),
+        }))
+    }
+
+    fn get(course_id: &str, query: &str) -> Request<Body> {
+        Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/learning/courses/{course_id}/graph/structure/findings{query}"
+            ))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn json_body(response: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn structure_findings_route_serves_the_envelope_limit_and_404() {
+        let (service, owner, course) =
+            seed_maintenance_course(51, 1, ScriptedCompleter::new("{}", false)).await;
+
+        // 缺省 limit = 50：信封 + 最近 50 条；total / unread 是全量读数。
+        let response = app(&service, &owner)
+            .oneshot(get(course.as_str(), ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["success"], json!(true));
+        let data = &body["data"];
+        let findings = data["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 50, "缺省 50");
+        assert_eq!(findings[0]["seq"], json!(51), "最近的在前");
+        assert_eq!(findings[49]["seq"], json!(2));
+        assert_eq!(data["total"], json!(51));
+        assert_eq!(data["watermark"], json!(0));
+        assert_eq!(data["unread"], json!(51));
+        // 行字段照 DTO 原样上线（snake_case）。
+        assert_eq!(findings[0]["issue"], json!("留痕 50"));
+        assert_eq!(findings[0]["source"], json!("concept-review"));
+        assert_eq!(findings[0]["node"], json!("块一"));
+        assert_eq!(findings[0]["field"], json!("definition"));
+        assert_eq!(findings[0]["advice"], json!("建议"));
+        assert!(findings[0]["ts"].is_i64());
+        assert_eq!(findings[0]["read_by_repair"], json!(false));
+
+        // `?limit=1` 截断：只回最近一条，total 不变。
+        let response = app(&service, &owner)
+            .oneshot(get(course.as_str(), "?limit=1"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let findings = body["data"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0]["seq"], json!(51));
+        assert_eq!(body["data"]["total"], json!(51));
+
+        // 课程不存在：404 + 失败信封。
+        let missing = LearningCourseId::new();
+        let response = app(&service, &owner)
+            .oneshot(get(missing.as_str(), ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = json_body(response).await;
+        assert_eq!(body["success"], json!(false));
+        assert_eq!(body["code"], json!("NOT_FOUND"));
+    }
+}
+
+// ── m2：修补后自动重挂（applied → 全量重挂意图 → repair_followup 挂载回合）────
+//
+// 修补应用 = 结构 hash 变 = **全部挂载失效**（mounts_stale）。此前没有「修补后
+// 重挂」的链路：只能手动点「重新检查」，或等定时臂（而定时臂因 W1 从未跑过）；
+// sb2 的生长唤醒又**刻意**不接全量重挂（ADR-0018 决定 4：挂载失效时不由唤醒触
+// 发——它的准入第一道就拒 stale）。所以修补后重挂是**另一种意图**：登记不设准
+// 入（它只跟在一次刚改了结构的修补之后），执行时另有一套准入（从未挂载过的课
+// 仍退回手动——首次对齐是手动的）。两种意图共用 sb2 的通道设施（登记表 +
+// Notify + 调度器的唤醒分支），各自的闸互不影响。
+
+/// ③：修补 `applied` → 恰登记**一条**修补后重挂意图（带这次修补的身份），取
+/// 走即清空；生长唤醒登记表不受影响（两种意图各归各的登记表）。
+#[tokio::test]
+#[serial_test::serial]
+async fn applied_repair_registers_exactly_one_repair_followup_wake() {
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        ScriptedCompleter::new(rename_block_ops(), false),
+        ledger_valid_structure(),
+    )
+    .await;
+
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "applied", "夹具前提：这一轮确实改了结构");
+    assert!(summary.mounts_stale, "夹具前提：结构变了 = 挂载失效");
+
+    let wakes = service.take_repair_followup_wakes();
+    assert_eq!(
+        wakes,
+        vec![RepairFollowupWake {
+            course_id: course.clone(),
+            user_id: user_id.clone(),
+        }],
+        "applied 恰登记一条修补后重挂意图，身份取自这次修补"
+    );
+    assert!(
+        service.take_repair_followup_wakes().is_empty(),
+        "取走即清空"
+    );
+    assert!(
+        service.take_growth_wakes().is_empty(),
+        "修补不登记生长唤醒（两种意图各归各的登记表）"
+    );
+}
+
+/// 跑一轮手动修补（`findings` 条留痕 + 能过全量复核的结构），断言它**没有**登记
+/// 修补后重挂意图；返回 service 与回合结果，供调用方核对这条路径确实走到了。
+async fn repair_without_followup(
+    completer: Arc<dyn LearningCompleter>,
+    findings: usize,
+) -> (
+    LearningService,
+    Result<crate::models::StructureRepairSummary, AppError>,
+) {
+    let (service, user_id, course) =
+        seed_maintenance_course_with_structure(findings, 1, completer, ledger_valid_structure())
+            .await;
+    let outcome = service.run_structure_repair(&user_id, &course, None).await;
+    assert!(
+        service.take_repair_followup_wakes().is_empty(),
+        "这一路径不得登记修补后重挂：{outcome:?}"
+    );
+    (service, outcome)
+}
+
+/// ③ 反面（零工作）：noop（评估过、无 op——结构没变、挂载没失效，不必重挂）与
+/// skipped（零留痕零观察，零 LLM）都不登记。
+#[tokio::test]
+#[serial_test::serial]
+async fn noop_and_skipped_repair_rounds_register_no_repair_followup_wake() {
+    let (_service, noop) =
+        repair_without_followup(ScriptedCompleter::new(r#"{"ops": []}"#, false), 1).await;
+    assert_eq!(noop.unwrap().status, "noop");
+
+    let (_service, skipped) =
+        repair_without_followup(ScriptedCompleter::new("{}", false), 0).await;
+    assert_eq!(skipped.unwrap().status, "skipped");
+}
+
+/// ③ 反面（失败）：LLM 失败、op 应用不了（改一个不存在的块）、全量复核红条
+/// （L0 纯标点块名）——回合以 Err 收场，结构与审计未改动，零重挂意图。
+#[tokio::test]
+#[serial_test::serial]
+async fn failed_repair_rounds_register_no_repair_followup_wake() {
+    let (_service, unavailable) =
+        repair_without_followup(ScriptedCompleter::new("{}", true), 1).await;
+    let error = unavailable.unwrap_err();
+    assert!(error.to_string().contains("model unavailable"), "{error}");
+
+    let unapplicable = r#"{"ops":[{"op":"rename_block","from":"块99","to":"块99新","reason":"依据留痕"}]}"#;
+    let (_service, rejected) =
+        repair_without_followup(ScriptedCompleter::new(unapplicable, false), 1).await;
+    let error = rejected.unwrap_err();
+    assert!(matches!(error, AppError::UnprocessableEntity(_)), "{error:?}");
+    assert!(
+        error.to_string().contains("st.ops.endpoints"),
+        "条款门点名 op 引用了不存在的块：{error}"
+    );
+
+    let red_recheck = r#"{"ops":[{"op":"rename_block","from":"块00","to":"双进程、窗口","reason":"依据留痕"}]}"#;
+    let (_service, rejected) =
+        repair_without_followup(ScriptedCompleter::new(red_recheck, false), 1).await;
+    let error = rejected.unwrap_err();
+    assert!(
+        error.to_string().contains("gd.blocks.one_name"),
+        "全量复核红条拒整回合：{error}"
+    );
+}
+
+/// ③ 反面（取消）：LLM 调用进行中全局取消。回包本可以 applied——取消照样零重
+/// 挂意图：取消不是失败，结构也没改。
+#[tokio::test]
+#[serial_test::serial]
+async fn cancelled_repair_round_registers_no_repair_followup_wake() {
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        ScriptedCompleter::new("{}", false),
+        ledger_valid_structure(),
+    )
+    .await;
+    *service.course_completer.write().unwrap() = Some(Arc::new(CancelMidCallCompleter {
+        service: service.clone(),
+        calls: AtomicUsize::new(0),
+        reply: rename_block_ops(),
+    }));
+
+    let error = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains(CANCELLED_MESSAGE), "{error}");
+    assert!(
+        service.take_repair_followup_wakes().is_empty(),
+        "取消不登记修补后重挂"
+    );
+}
+
+/// 修补回合进行中把一张表删掉的 completer：LLM 一回来就 `DROP TABLE`，再回
+/// 给定产物——用来制造「结构已写、后一步写库失败」的窗口。被删的表必须是
+/// 结构写**之后**才会被写的那张：水位表（回合末尾的推进；回合开头已读过水
+/// 位表，读数正常）或修补审计表（结构写之后紧跟着的审计行）。
+struct DropTableCompleter {
+    pool: sqlx::SqlitePool,
+    table: &'static str,
+    reply: String,
+}
+
+#[async_trait::async_trait]
+impl LearningCompleter for DropTableCompleter {
+    async fn complete(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        _user: &str,
+        _max_tokens: u32,
+    ) -> Result<String, AppError> {
+        unreachable!("修补管线只走 json 接缝")
+    }
+
+    async fn complete_json_with_thinking(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        _user: &str,
+        _max_tokens: u32,
+        _temperature: Option<f32>,
+    ) -> Result<String, AppError> {
+        sqlx::query(&format!("DROP TABLE {}", self.table))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        Ok(self.reply.clone())
+    }
+}
+
+/// 登记排在水位推进**之前**（R-b）：修补已 applied（结构写了、Done 行落了），
+/// 紧接着的水位推进写库失败让回合以 Err 收场——重挂意图必须还在。变了的结构
+/// 不能因为后一步记账失败就没有重挂。
+#[tokio::test]
+#[serial_test::serial]
+async fn applied_repair_still_registers_the_remount_when_the_watermark_advance_fails() {
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        ScriptedCompleter::new("{}", false),
+        ledger_valid_structure(),
+    )
+    .await;
+    *service.course_completer.write().unwrap() = Some(Arc::new(DropTableCompleter {
+        pool: service.pool_for_tests().clone(),
+        table: "learning_maintenance_state",
+        reply: rename_block_ops(),
+    }));
+
+    let error = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .expect_err("水位推进写库失败：回合以 Err 收场");
+
+    // 夹具前提：结构确实已经改了（失败发生在结构写之后）。
+    let structure_raw: String = sqlx::query_scalar(
+        "SELECT structure_json FROM learning_courses WHERE course_id = ?",
+    )
+    .bind(course.as_str())
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(
+        structure_raw.contains("块00新"),
+        "结构已写：{error}"
+    );
+
+    assert_eq!(
+        service.take_repair_followup_wakes(),
+        vec![RepairFollowupWake {
+            course_id: course.clone(),
+            user_id: user_id.clone(),
+        }],
+        "结构变了就必须有重挂意图，哪怕后一步水位推进失败"
+    );
+}
+
+/// 课程当前落盘的结构列的 hash（与挂载失效判定同一个函数算）。
+async fn stored_structure_hash(service: &LearningService, course: &LearningCourseId) -> u64 {
+    let raw: String = sqlx::query_scalar(
+        "SELECT structure_json FROM learning_courses WHERE course_id = ?",
+    )
+    .bind(course.as_str())
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    crate::learning_graph::mounting::hash_structure_column(&raw).0
+}
+
+/// 登记紧跟在结构写盘**之后**（ADR-0019「结构已经变了就必须重挂」）：修补审计
+/// 行落表失败（`?`-fatal）同样让回合以 Err 收场，而它排在结构写之后——重挂
+/// 意图不能跟着审计行一起丢。这条路径上 Done 行根本没走到。
+#[tokio::test]
+#[serial_test::serial]
+async fn applied_repair_registers_the_remount_before_the_audit_row_can_fail() {
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        ScriptedCompleter::new("{}", false),
+        ledger_valid_structure(),
+    )
+    .await;
+    let hash_before = stored_structure_hash(&service, &course).await;
+    *service.course_completer.write().unwrap() = Some(Arc::new(DropTableCompleter {
+        pool: service.pool_for_tests().clone(),
+        table: "learning_structure_repairs",
+        reply: rename_block_ops(),
+    }));
+
+    let error = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .expect_err("修补审计行落表失败：回合以 Err 收场");
+
+    // 夹具前提：失败发生在结构写之后——落盘的结构 hash 确实变了。
+    assert_ne!(
+        stored_structure_hash(&service, &course).await,
+        hash_before,
+        "结构已改：{error}"
+    );
+
+    assert_eq!(
+        service.take_repair_followup_wakes(),
+        vec![RepairFollowupWake {
+            course_id: course.clone(),
+            user_id: user_id.clone(),
+        }],
+        "结构变了就必须有重挂意图，哪怕紧随其后的审计行落表失败"
+    );
+}
+
+/// R-e 读数（账本）：applied 的 Done 行 basis 在原有的 `unconsumed=…
+/// observations=…` 之后追加 op 条数与挂载失效读数（`ops=… stale=…`）——动作簿
+/// 里能直接读到「改了几处、挂载是否因此失效」。失败行保持原样（没改结构，
+/// 没有这两项可报）。
+#[tokio::test]
+#[serial_test::serial]
+async fn applied_repair_ledger_basis_carries_ops_and_stale() {
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        ScriptedCompleter::new(rename_block_ops(), false),
+        ledger_valid_structure(),
+    )
+    .await;
+    service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    let rows = system_action_rows(&service, &course).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].result, "done");
+    assert_eq!(
+        rows[0].basis,
+        "unconsumed=1 observations=0 ops=1 stale=1",
+        "basis 保留原前缀，追加 op 条数与挂载失效读数"
+    );
+
+    // 失败行：basis 不带 ops / stale。
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        2,
+        1,
+        ScriptedCompleter::new("{}", true),
+        ledger_valid_structure(),
+    )
+    .await;
+    service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap_err();
+    let rows = system_action_rows(&service, &course).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].result, "failed");
+    assert_eq!(rows[0].basis, "unconsumed=2 observations=0", "失败行保持原样");
+}
+
+/// 节点一挂到 block-00 的挂载回包（ledger 结构夹具里唯一的节点）。
+fn one_node_mount_artifact() -> String {
+    json!({
+        "mounts": [
+            { "node": "节点一", "blocks": ["block-00"], "reason": "同主题" }
+        ],
+        "note": "n"
+    })
+    .to_string()
+}
+
+/// 挂载过的课程夹具：先手动挂一次（得到 fresh 挂载行）；`stale` 为真时再跑
+/// 一轮 applied 修补把结构改掉——挂载随之整体失效，并留下一条重挂意图。此后
+/// completer 的回包恒为挂载回包。返回 (service, user_id, course, completer)。
+async fn mounted_course(
+    stale: bool,
+    enabled: i64,
+) -> (
+    LearningService,
+    UserId,
+    LearningCourseId,
+    Arc<SequencedCompleter>,
+) {
+    let replies = if stale {
+        vec![
+            one_node_mount_artifact(),
+            rename_block_ops(),
+            one_node_mount_artifact(),
+        ]
+    } else {
+        vec![one_node_mount_artifact()]
+    };
+    let completer = SequencedCompleter::new(replies);
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        enabled,
+        completer.clone(),
+        ledger_valid_structure(),
+    )
+    .await;
+    let mounted = service
+        .run_structure_mount(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(mounted.status, "mounted", "夹具前提：先挂一次");
+    if stale {
+        let summary = service
+            .run_structure_repair(&user_id, &course, None)
+            .await
+            .unwrap();
+        assert_eq!(summary.status, "applied", "夹具前提：修补改了结构");
+    }
+    (service, user_id, course, completer)
+}
+
+/// 挂载失效（修补刚改了结构）→ 重挂回合启动：全量重挂，账本行 =
+/// maintenance_mount / repair_followup / done（无操作者），之后挂载不再失效。
+#[tokio::test]
+#[serial_test::serial]
+async fn repair_followup_mount_remounts_a_stale_course_as_repair_followup() {
+    let (service, user_id, course, completer) = mounted_course(true, 1).await;
+    let needs = service.maintenance_needs(&course).await.unwrap();
+    assert!(
+        needs.mounts_stale && needs.pending_mounts == 1,
+        "夹具前提：结构变过 = 全量待重挂：{needs:?}"
+    );
+    // 取走修补登记的那条意图（这里直接调回合，不经调度器）。
+    assert_eq!(service.take_repair_followup_wakes().len(), 1);
+    let calls_before = completer.call_count();
+
+    let summary = service
+        .run_repair_followup_mount(&user_id, &course, None)
+        .await
+        .unwrap()
+        .expect("挂载失效：重挂回合启动");
+    assert_eq!(summary.status, "mounted");
+    assert_eq!(
+        (summary.pending_nodes, summary.mounted_nodes),
+        (1, 1),
+        "全量重挂：全部节点都在待挂集"
+    );
+
+    let needs = service.maintenance_needs(&course).await.unwrap();
+    assert!(!needs.mounts_stale, "重挂之后挂载与结构一致");
+    assert_eq!(needs.pending_mounts, 0);
+    let rows = system_action_rows(&service, &course).await;
+    let mount = rows
+        .iter()
+        .find(|row| row.kind == "maintenance_mount" && row.trigger == "repair_followup")
+        .unwrap_or_else(|| panic!("缺 repair_followup 挂载账本行：{rows:?}"));
+    assert_eq!(mount.result, "done");
+    assert_eq!(mount.actor_user_id, None, "自动动作不记操作者");
+    assert!(
+        mount.basis.contains("pending_mount=1") && mount.basis.contains("stale=true"),
+        "全量重挂的读数：{}",
+        mount.basis
+    );
+    assert_eq!(
+        completer.call_count(),
+        calls_before + 1,
+        "重挂恰一次 LLM 调用"
+    );
+}
+
+/// 自动维护运行期关（`learning.maintenanceAutoEnabled=false`）→ 重挂回合不启
+/// 动：零挂载调用、零账本行。重挂回合是自动维护的一种，与调度器同一组开关。
+#[tokio::test]
+#[serial_test::serial]
+async fn repair_followup_mount_does_not_start_when_auto_maintenance_is_off() {
+    let (service, user_id, course, completer) = mounted_course(true, 1).await;
+    assert_eq!(service.take_repair_followup_wakes().len(), 1);
+    let calls_before = completer.call_count();
+    let rows_before = system_action_rows(&service, &course).await.len();
+    set_auto_maintenance(&service, false).await;
+
+    let round = service
+        .run_repair_followup_mount(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert!(round.is_none(), "自动维护关：回合不启动：{round:?}");
+    assert_eq!(completer.call_count(), calls_before, "零挂载调用");
+    assert_eq!(
+        system_action_rows(&service, &course).await.len(),
+        rows_before,
+        "零账本行"
+    );
+    // 挂载保持失效：开关打开后手动「重新检查」或定时臂到点补挂。
+    assert!(
+        service
+            .maintenance_needs(&course)
+            .await
+            .unwrap()
+            .mounts_stale
+    );
+}
+
+/// 从未挂载过的课程 → 重挂回合不启动（零 LLM 调用）：首次对齐是手动的
+/// （ADR-0018 这一条照旧）。`maintenance_needs` 把「没有挂载行」也读作
+/// `mounts_stale`，所以只看那个读数分不出来——回合得直接看挂载行在不在。
+#[tokio::test]
+#[serial_test::serial]
+async fn repair_followup_mount_does_not_start_for_a_never_mounted_course() {
+    // 修补 applied，但这门课从未挂载过（没有挂载行）。
+    let completer = SequencedCompleter::new(vec![
+        rename_block_ops(),
+        one_node_mount_artifact(),
+    ]);
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        completer.clone(),
+        ledger_valid_structure(),
+    )
+    .await;
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "applied");
+    assert_eq!(
+        service.take_repair_followup_wakes().len(),
+        1,
+        "修补照常登记（登记不设准入）"
+    );
+    let needs = service.maintenance_needs(&course).await.unwrap();
+    assert!(
+        needs.mounts_stale,
+        "没有挂载行也读作 stale——所以回合不能只看这个读数：{needs:?}"
+    );
+    let calls_before = completer.call_count();
+
+    let round = service
+        .run_repair_followup_mount(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert!(
+        round.is_none(),
+        "从未挂载：回合不启动，首次对齐留给手动：{round:?}"
+    );
+    assert_eq!(completer.call_count(), calls_before, "零 LLM 调用");
+}
+
+/// 挂载 fresh 且无待挂节点 → 不重复挂（零 LLM 调用）：登记到执行之间已经有人
+/// 重挂过（定时臂在同一回合内补挂、用户点了「重新检查」）。
+#[tokio::test]
+#[serial_test::serial]
+async fn repair_followup_mount_does_not_start_when_mounts_are_fresh() {
+    let (service, user_id, course, completer) = mounted_course(false, 1).await;
+    let needs = service.maintenance_needs(&course).await.unwrap();
+    assert!(
+        !needs.mounts_stale && needs.pending_mounts == 0,
+        "夹具前提：挂载 fresh、无待挂：{needs:?}"
+    );
+    let calls_before = completer.call_count();
+
+    let round = service
+        .run_repair_followup_mount(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert!(round.is_none(), "已经有人挂过：不重复挂：{round:?}");
+    assert_eq!(completer.call_count(), calls_before, "零 LLM 调用");
+}
+
+/// 进程级垫一个写进 io::sink 的全局订阅者（sb2 `structured_course` 同款理由）：
+/// tracing 的 callsite interest 是进程级缓存，本组用例断言的 info 行若先在一个
+/// 没有订阅者的线程上首次触发，interest 会被永久算成 Never，捕获断言落空。
+/// 首个成功者定全局订阅者；已被别的用例垫过时这里的 Err 忽略即可。
+fn pad_global_tracing_subscriber() {
+    let _ = tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt::Subscriber::builder()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::io::sink)
+            .finish(),
+    );
+}
+
+const REMOUNT_NOT_STARTED_MESSAGE: &str = "repair followup remount round not started";
+
+/// 捕获日志里「重挂回合未启动」各行的 reason 字段（fmt 层按 Debug 打印字符串
+/// 值，带引号）。
+fn remount_not_started_reasons(captured: &str) -> Vec<&str> {
+    captured
+        .lines()
+        .filter(|line| line.contains(REMOUNT_NOT_STARTED_MESSAGE))
+        .map(|line| {
+            let start = line
+                .find("reason=\"")
+                .expect("未启动行必带 reason") + "reason=\"".len();
+            let end = start + line[start..].find('"').expect("reason 值有闭合引号");
+            &line[start..end]
+        })
+        .collect()
+}
+
+/// 归档课（enabled = 0）→ 重挂回合不启动（零 LLM 调用）：不在维护面。登记
+/// 之后归档同样成立（归档发生在登记到执行之间）。不启动的原因如实写日志
+/// （R-e）：是 `ineligible`，不是「无事可重挂」。
+#[tokio::test]
+#[serial_test::serial]
+async fn repair_followup_mount_does_not_start_for_an_archived_course() {
+    pad_global_tracing_subscriber();
+    let (service, user_id, course, completer) = mounted_course(true, 1).await;
+    sqlx::query("UPDATE learning_courses SET enabled = 0 WHERE course_id = ?")
+        .bind(course.as_str())
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let needs = service.maintenance_needs(&course).await.unwrap();
+    assert!(!needs.eligible, "夹具前提：归档课不在维护面");
+    let calls_before = completer.call_count();
+
+    let (buffer, _logs) = capture_thread_logs();
+    let round = service
+        .run_repair_followup_mount(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert!(round.is_none(), "归档课：回合不启动：{round:?}");
+    assert_eq!(completer.call_count(), calls_before, "零 LLM 调用");
+    assert_eq!(
+        remount_not_started_reasons(&captured_log_text(&buffer)),
+        vec!["ineligible"],
+        "不启动的原因如实写日志"
+    );
+}
+
+/// 定时臂路径：tick 里修补 applied 之后，tick 自己已在同一回合内补挂（先修补
+/// 后挂载）。修补照样登记了一条重挂意图——调度器稍后排空它时无事可做：回合
+/// 不启动，不多一次 LLM 调用、不多一行账本。
+///
+/// 夹具在 tick **之前**先挂过一次：没有挂载行的话回合会因「从未挂载」不启
+/// 动，那就不是因为「tick 已补挂」了。
+#[tokio::test]
+#[serial_test::serial]
+async fn timer_tick_leaves_nothing_for_the_repair_followup_to_remount() {
+    let completer = SequencedCompleter::new(vec![
+        // 夹具：先手动挂一次，得到 fresh 挂载行。
+        one_node_mount_artifact(),
+        // tick：修补。
+        rename_block_ops(),
+        // tick：同一回合内补挂（此后恒为挂载回包）。
+        one_node_mount_artifact(),
+    ]);
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        completer.clone(),
+        ledger_valid_structure(),
+    )
+    .await;
+    service
+        .run_structure_mount(&user_id, &course, None)
+        .await
+        .unwrap();
+    let calls_before = completer.call_count();
+    let rows_before = system_action_rows(&service, &course).await.len();
+
+    let report = service.run_maintenance_tick(&user_id, None).await.unwrap();
+    let outcome = &report.courses[0];
+    assert_eq!(outcome.repair.as_deref(), Some("applied"));
+    assert_eq!(
+        outcome.mount.as_deref(),
+        Some("mounted"),
+        "tick 自己在同一回合内补挂"
+    );
+    assert_eq!(completer.call_count(), calls_before + 2, "修补 + 补挂");
+    let wakes = service.take_repair_followup_wakes();
+    assert_eq!(
+        wakes,
+        vec![RepairFollowupWake {
+            course_id: course.clone(),
+            user_id: user_id.clone(),
+        }],
+        "tick 里的修补照常登记重挂意图"
+    );
+
+    // 调度器稍后排空这条意图：无事可做。
+    let round = service
+        .run_repair_followup_mount(&wakes[0].user_id, &wakes[0].course_id, None)
+        .await
+        .unwrap();
+    assert!(round.is_none(), "tick 已补挂：回合不启动：{round:?}");
+    assert_eq!(
+        completer.call_count(),
+        calls_before + 2,
+        "不多一次 LLM 调用"
+    );
+    let rows = system_action_rows(&service, &course).await;
+    assert_eq!(rows.len(), rows_before + 2, "修补 Done + 补挂 Done，不多一行");
+    assert!(
+        rows.iter().all(|row| row.trigger != "repair_followup"),
+        "没有 repair_followup 账本行：{rows:?}"
+    );
+}
+
+const REPAIR_FINISHED_MESSAGE: &str = "structure repair round finished";
+
+/// 捕获日志里「修补回合结束」那一行（找不到即 panic，带上整段捕获）。
+fn repair_finished_line(captured: &str) -> &str {
+    captured
+        .lines()
+        .find(|line| line.contains(REPAIR_FINISHED_MESSAGE))
+        .unwrap_or_else(|| panic!("缺修补回合结束的 info 行：\n{captured}"))
+}
+
+/// R-e 读数（日志）：修补回合每个 `Ok` 出口各留一行结果级 info——课程、触发
+/// 源、终态（applied / noop / skipped）、op 条数、结构 hash 前后值、挂载是否
+/// 失效。此前修补回合没有任何结果级日志（只有逐次 LLM 调用行与名字提示）。
+#[tokio::test]
+#[serial_test::serial]
+async fn repair_round_logs_its_outcome_readings() {
+    pad_global_tracing_subscriber();
+
+    // applied：改了 1 处、hash 前后不同、挂载失效。
+    let (service, user_id, course) = seed_maintenance_course_with_structure(
+        1,
+        1,
+        ScriptedCompleter::new(rename_block_ops(), false),
+        ledger_valid_structure(),
+    )
+    .await;
+    let (buffer, _logs) = capture_thread_logs();
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "applied");
+    let captured = captured_log_text(&buffer);
+    let line = repair_finished_line(&captured);
+    for field in [
+        "course=\"".to_owned() + course.as_str() + "\"",
+        "trigger=\"manual\"".to_owned(),
+        "status=\"applied\"".to_owned(),
+        "ops=1".to_owned(),
+        format!("old_hash={}", summary.old_hash),
+        format!("new_hash={}", summary.new_hash),
+        "mounts_stale=true".to_owned(),
+    ] {
+        assert!(line.contains(&field), "applied 结束行缺 {field:?}：{line}");
+    }
+    drop(_logs);
+
+    // noop：跑过 LLM、零 op，结构没变。
+    let (service, user_id, course) =
+        seed_maintenance_course(1, 1, ScriptedCompleter::new(r#"{"ops": []}"#, false)).await;
+    let (buffer, _logs) = capture_thread_logs();
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "noop");
+    let captured = captured_log_text(&buffer);
+    let line = repair_finished_line(&captured);
+    for field in [
+        "status=\"noop\"".to_owned(),
+        "ops=0".to_owned(),
+        "mounts_stale=false".to_owned(),
+        format!("old_hash={}", summary.old_hash),
+        format!("new_hash={}", summary.old_hash),
+    ] {
+        assert!(line.contains(&field), "noop 结束行缺 {field:?}：{line}");
+    }
+    drop(_logs);
+
+    // skipped：零 LLM。
+    let (service, user_id, course) =
+        seed_maintenance_course(0, 1, ScriptedCompleter::new("{}", false)).await;
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    let line = repair_finished_line(&captured);
+    for field in ["status=\"skipped\"", "ops=0", "mounts_stale=false"] {
+        assert!(line.contains(field), "skipped 结束行缺 {field:?}：{line}");
+    }
+}
+
+// ── m3（概念缺口回灌教练）：教练输入接线 ──────────────────────────────────
+
+/// 捕获教练 user 消息的 completer（sb1 地形清单接线同款）：每次起草把 user
+/// 推进缓冲后回 Timeout——恰一次调用、批次转 failed，捕获面只有上下文装配。
+struct CoachPromptCapture(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl LearningCompleter for CoachPromptCapture {
+    async fn complete(
+        &self,
+        _: Option<(&str, &str)>,
+        _: &str,
+        _: &str,
+        _: u32,
+    ) -> Result<String, AppError> {
+        unreachable!("growth pipeline only uses the json seam")
+    }
+
+    async fn complete_json_with_thinking(
+        &self,
+        _: Option<(&str, &str)>,
+        _: &str,
+        user: &str,
+        _: u32,
+        _: Option<f32>,
+    ) -> Result<String, AppError> {
+        self.0.lock().unwrap().push(user.to_owned());
+        Err(AppError::Timeout("capture only (test)".into()))
+    }
+}
+
+/// 往 findings 表落一行留痕（列同 `append_structure_findings` 的写面；node
+/// 留空 = 全课面）。
+async fn insert_finding(
+    service: &LearningService,
+    course_id: &str,
+    seq: i64,
+    source: &str,
+    field: &str,
+    issue: &str,
+    advice: &str,
+) {
+    sqlx::query(
+        "INSERT INTO learning_structure_findings \
+         (ts, course_id, seq, source, node, field, issue, advice) \
+         VALUES (?, ?, ?, ?, '', ?, ?, ?)",
+    )
+    .bind(now_ms())
+    .bind(course_id)
+    .bind(seq)
+    .bind(source)
+    .bind(field)
+    .bind(issue)
+    .bind(advice)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+}
+
+/// 走真实 `kick_growth` 路径取教练 user 消息（第 0 次捕获）。
+async fn captured_coach_prompt(
+    service: &LearningService,
+    owner: &UserId,
+    course_id: &str,
+    capture: &CoachPromptCapture,
+) -> String {
+    let course = LearningCourseId::parse(course_id).unwrap();
+    assert!(
+        service
+            .kick_growth(owner, &course, true, None)
+            .await
+            .unwrap()
+    );
+    for _ in 0..500 {
+        if !capture.0.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        wait_for_batch_status(service, course_id, "failed").await,
+        "capture completer fails the batch; the run must terminate"
+    );
+    let prompts = capture.0.lock().unwrap();
+    assert!(!prompts.is_empty(), "教练调用未到达");
+    prompts[0].clone()
+}
+
+/// 本机真实留痕的旗舰缺口行（DB seq 13）及其在教练上下文里的行形。
+const M3_GAP_ISSUE: &str = "已教概念账中未见容器、接口、元素、返回类型等基础概念，本批迭代器协议与结果类型又直接依赖它们，疑似课程在抽象与类型系统线的前置底座存在缺口。";
+const M3_GAP_ADVICE: &str =
+    "后续批次可先补铸容器、接口、返回类型等基础概念，再承载迭代器协议与结果类型等前沿节点。";
+const M3_GAP_LINE: &str = "- 已教概念账中未见容器、接口、元素、返回类型等基础概念，本批迭代器协议与结果类型又直接依赖它们，疑似课程在抽象与类型系统线的前置底座存在缺口（建议：后续批次可先补铸容器、接口、返回类型等基础概念，再承载迭代器协议与结果类型等前沿节点）";
+/// 缺口块的框架语（测试侧硬编码，不读实现常量）。
+const M3_GAP_FRAMING: &str = "评审在往批留痕里指出、截至留痕时账内没有的概念缺口——参考不是指令：缺口可能已被后续批次补上，以【已教概念账】为准；是否先补、补哪些由你按学习顺序判断。";
+
+/// m3 on 臂：`NOMI_LEARNING_COACH_FINDINGS_INPUT=on` 时教练 user 里出现
+/// 【未处置概念缺口（评审留痕）】块——块头 + 框架语 + 缺口行，落在已教概念
+/// 账之后；已放行的注记与预算留痕不进，近形复述并入原行。并留一行
+/// `coach concept gaps assembled` 读数（rows = 扫过几行、gaps = 出几行）——
+/// 真机 A/B 靠它确认 on 臂真的渲染了缺口块。
+/// env 是进程全局态：`#[serial]` + Drop 恢复守卫。
+#[tokio::test]
+#[serial_test::serial]
+async fn coach_input_carries_concept_gaps_when_the_switch_is_on() {
+    use crate::switches::{COACH_FINDINGS_INPUT_SWITCH_ENV, switch_env_guard};
+    pad_global_tracing_subscriber();
+    let _switch = switch_env_guard(COACH_FINDINGS_INPUT_SWITCH_ENV, Some("on"));
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    // 四行留痕：缺口原行 / 已放行的注记 / 缺口的近形复述 / 预算留痕。
+    insert_finding(
+        &service,
+        &course_id,
+        1,
+        "concept-review",
+        "",
+        M3_GAP_ISSUE,
+        M3_GAP_ADVICE,
+    )
+    .await;
+    insert_finding(
+        &service,
+        &course_id,
+        2,
+        "concept-review",
+        "title",
+        "标题与 intent 中的「接口」「容器」是编程领域常见用语，概念登记表与已教账均无对应条目；本批把它们作为描述性用语放行（指涉的正是本点所教的统一取用约定）",
+        "若后续要把「接口」「容器」作为独立教学点，走课程用语表增词提案正式立项，或在改写标题时统一措辞",
+    )
+    .await;
+    insert_finding(
+        &service,
+        &course_id,
+        3,
+        "concept-review",
+        "",
+        "已教概念账中未见容器、接口、元素、返回类型等基础概念，本批迭代器协议与结果类型直接依赖它们，疑似课程在抽象与类型系统线的前置底座存在缺口。",
+        "",
+    )
+    .await;
+    insert_finding(
+        &service,
+        &course_id,
+        4,
+        "growth-budget",
+        "",
+        "自动补批超时（墙钟 10 分钟）：本批尚未过评审门，不再发起评审（3 个节点在途作废）",
+        "",
+    )
+    .await;
+
+    let capture = Arc::new(CoachPromptCapture(Mutex::new(Vec::new())));
+    *service.course_completer.write().unwrap() = Some(capture.clone());
+    let (buffer, _logs) = capture_thread_logs();
+    let prompt = captured_coach_prompt(&service, &owner, &course_id, capture.as_ref()).await;
+
+    let block = format!("\n【未处置概念缺口（评审留痕）】\n{M3_GAP_FRAMING}\n{M3_GAP_LINE}\n");
+    let at = prompt
+        .find(&block)
+        .unwrap_or_else(|| panic!("on 臂：教练 user 带缺口块（块头 + 框架语 + 行）：{prompt}"));
+    assert!(
+        prompt[..at].contains("【已教概念账"),
+        "缺口块落在已教概念账之后：{prompt}"
+    );
+    assert!(
+        prompt[at + block.len()..].starts_with("\n【"),
+        "缺口块之后紧接下一个块头：{prompt}"
+    );
+    assert_eq!(
+        prompt.matches(M3_GAP_LINE).count(),
+        1,
+        "近形复述并入原行：缺口行恰一次"
+    );
+    assert!(
+        !prompt.contains("作为描述性用语放行"),
+        "已放行的注记不进缺口块：{prompt}"
+    );
+    assert!(
+        !prompt.contains("自动补批超时"),
+        "预算留痕不进缺口块：{prompt}"
+    );
+
+    let captured = captured_log_text(&buffer);
+    let line = captured
+        .lines()
+        .find(|line| line.contains("coach concept gaps assembled"))
+        .unwrap_or_else(|| panic!("on 臂留一行缺口读数：\n{captured}"));
+    // rows = 读到的 concept-review 行数（预算留痕在 SQL 里就滤掉了，不计）；
+    // gaps = 去重封顶后出的行数。
+    for field in [
+        format!("course=\"{course_id}\""),
+        "rows=3".to_owned(),
+        "gaps=1".to_owned(),
+    ] {
+        assert!(line.contains(&field), "读数行缺 {field:?}：{line}");
+    }
+}
+
+/// 块名是「未处置」：缺口点名的概念已全部进了已教概念账，这条缺口就不再回
+/// 灌教练——否则补上了的缺口会一直重放到它掉出读表窗口。同一轮里点名的概
+/// 念已教的丢、没教的照出，差别只在已教账；读数行以 `resolved` 报被丢掉的
+/// 组数。env 是进程全局态：`#[serial]` + Drop 恢复守卫。
+#[tokio::test]
+#[serial_test::serial]
+async fn coach_input_leaves_out_concept_gaps_whose_concepts_are_already_taught() {
+    use crate::switches::{COACH_FINDINGS_INPUT_SWITCH_ENV, switch_env_guard};
+    pad_global_tracing_subscriber();
+    let _switch = switch_env_guard(COACH_FINDINGS_INPUT_SWITCH_ENV, Some("on"));
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    // 两行缺口：一行点名「向量基础」（夹具的节点 A 已教），一行点名「死锁」
+    // （没教）。
+    insert_finding(
+        &service,
+        &course_id,
+        1,
+        "concept-review",
+        "",
+        "已教概念账中未见向量基础等基础概念，本批节点直接依赖它们。",
+        "",
+    )
+    .await;
+    insert_finding(
+        &service,
+        &course_id,
+        2,
+        "concept-review",
+        "",
+        "「死锁」在已教账中没出现，本批 intent 以它为内容依赖。",
+        "",
+    )
+    .await;
+
+    let capture = Arc::new(CoachPromptCapture(Mutex::new(Vec::new())));
+    *service.course_completer.write().unwrap() = Some(capture.clone());
+    let (buffer, _logs) = capture_thread_logs();
+    let prompt = captured_coach_prompt(&service, &owner, &course_id, capture.as_ref()).await;
+
+    // 夹具前提：已教概念账里确实有「向量基础」。
+    assert!(
+        prompt.contains("向量基础@"),
+        "夹具前提：已教概念账带「向量基础」：{prompt}"
+    );
+    assert!(
+        !prompt.contains("已教概念账中未见向量基础"),
+        "点名的概念已教：这条缺口不再回灌：{prompt}"
+    );
+    assert!(
+        prompt.contains("- 「死锁」在已教账中没出现，本批 intent 以它为内容依赖"),
+        "没教的缺口照常出行：{prompt}"
+    );
+
+    let captured = captured_log_text(&buffer);
+    let line = captured
+        .lines()
+        .find(|line| line.contains("coach concept gaps assembled"))
+        .unwrap_or_else(|| panic!("on 臂留一行缺口读数：\n{captured}"));
+    // rows = 读到的行数；gaps = 出的行数；resolved = 因已处置丢掉的组数。
+    for field in [
+        format!("course=\"{course_id}\""),
+        "rows=2".to_owned(),
+        "gaps=1".to_owned(),
+        "resolved=1".to_owned(),
+    ] {
+        assert!(line.contains(&field), "读数行缺 {field:?}：{line}");
+    }
+}
+
+/// m3 off 臂：显式 off 取值时留痕里有缺口行教练也读不到——缺口字段恒空，
+/// 提示词不带块头也不带行（缺省已翻 on，未设 = on 臂由 switches 的纯函数
+/// 测试钉住）。env 是进程全局态：`#[serial]`。
+#[tokio::test]
+#[serial_test::serial]
+async fn coach_input_leaves_concept_gaps_out_unless_the_switch_is_on() {
+    use crate::switches::{COACH_FINDINGS_INPUT_SWITCH_ENV, switch_env_guard};
+    for switch in [Some("off"), Some("0"), Some("false")] {
+        let _switch = switch_env_guard(COACH_FINDINGS_INPUT_SWITCH_ENV, switch);
+        let (service, _knowledge, owner) = job_test_service().await;
+        let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+        insert_finding(
+            &service,
+            &course_id,
+            1,
+            "concept-review",
+            "",
+            M3_GAP_ISSUE,
+            M3_GAP_ADVICE,
+        )
+        .await;
+        let capture = Arc::new(CoachPromptCapture(Mutex::new(Vec::new())));
+        *service.course_completer.write().unwrap() = Some(capture.clone());
+        let prompt = captured_coach_prompt(&service, &owner, &course_id, capture.as_ref()).await;
+        assert!(
+            !prompt.contains("【未处置概念缺口"),
+            "{switch:?}：off 臂不带缺口块头：{prompt}"
+        );
+        assert!(
+            !prompt.contains(M3_GAP_LINE),
+            "{switch:?}：off 臂不带缺口行：{prompt}"
+        );
+    }
+}
+
+/// m3 读失败不拖垮生长：on 臂下 findings 表读不到（表被删），缺口节回空串、
+/// 留一行 warn，教练调用照常到达——缺口节是参考，永远不让生长回合失败
+/// （与唤醒通道同律）。env 是进程全局态：`#[serial]` + Drop 恢复守卫。
+#[tokio::test]
+#[serial_test::serial]
+async fn concept_gap_read_failure_never_fails_the_growth_round() {
+    use crate::switches::{COACH_FINDINGS_INPUT_SWITCH_ENV, switch_env_guard};
+    pad_global_tracing_subscriber();
+    let _switch = switch_env_guard(COACH_FINDINGS_INPUT_SWITCH_ENV, Some("on"));
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    sqlx::query("DROP TABLE learning_structure_findings")
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let capture = Arc::new(CoachPromptCapture(Mutex::new(Vec::new())));
+    *service.course_completer.write().unwrap() = Some(capture.clone());
+    let (buffer, _logs) = capture_thread_logs();
+    // 教练调用必须到达（到不了即 panic）：读失败没有被上抛成回合失败。
+    let prompt = captured_coach_prompt(&service, &owner, &course_id, capture.as_ref()).await;
+    assert!(
+        !prompt.contains("【未处置概念缺口"),
+        "读失败 = 缺口节回空：{prompt}"
+    );
+    let captured = captured_log_text(&buffer);
+    assert!(
+        captured
+            .lines()
+            .any(|line| line.contains("WARN") && line.contains("coach concept gaps read failed")),
+        "读失败留一行 warn：\n{captured}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// sf7：结算链事务化——课时完成 / quiz 落账 / 复习推进不再留半态
+// ---------------------------------------------------------------------------
+
+/// 测试库失败注入（零生产钩子）：在 `table` 的 INSERT 前挂一个
+/// `RAISE(ABORT)` 触发器；`when` 是触发条件（`NEW.…`），空串 = 无条件。
+async fn inject_insert_failure(pool: &SqlitePool, trigger: &str, table: &str, when: &str) {
+    let condition = if when.is_empty() {
+        String::new()
+    } else {
+        format!("WHEN {when} ")
+    };
+    sqlx::query(&format!(
+        "CREATE TRIGGER {trigger} BEFORE INSERT ON {table} {condition}\
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 解除 [`inject_insert_failure`]。
+async fn lift_insert_failure(pool: &SqlitePool, trigger: &str) {
+    sqlx::query(&format!("DROP TRIGGER {trigger}"))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// 课时完成三段的落库盘面：(进度状态, 本课时复习卡数, 本课时
+/// node-completed 账本行数)。
+async fn completion_footprint(
+    service: &LearningService,
+    lesson_id: &str,
+) -> (Option<String>, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+           (SELECT status FROM learning_lesson_progress WHERE lesson_id = ?), \
+           (SELECT COUNT(*) FROM learning_review_items i \
+             JOIN learning_activities a ON a.activity_id = i.activity_id \
+             WHERE a.lesson_id = ?), \
+           (SELECT COUNT(*) FROM learning_xp_events \
+             WHERE kind = 'node-completed' AND node_id = ?)",
+    )
+    .bind(lesson_id)
+    .bind(lesson_id)
+    .bind(lesson_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// 在 `trigger` 注入下完成一个单题课时（`seed_quiz_course` 一课时的课）：
+/// 返回 (失败的错误, 失败后的三段盘面, 解除注入后重试的盘面)。
+async fn complete_lesson_under_injection(
+    trigger: &str,
+    table: &str,
+    when: &str,
+) -> (
+    AppError,
+    (Option<String>, i64, i64),
+    (Option<String>, i64, i64),
+) {
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    inject_insert_failure(service.pool_for_tests(), trigger, table, when).await;
+    let error = service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .expect_err("injected failure must surface");
+    let after_failure = completion_footprint(&service, &lessons[0]).await;
+    lift_insert_failure(service.pool_for_tests(), trigger).await;
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    (
+        error,
+        after_failure,
+        completion_footprint(&service, &lessons[0]).await,
+    )
+}
+
+/// sf7 R-a：课时完成三段（进度行 / 种卡 / 教新线账本）同生共死。进度行
+/// 自身写失败 → 三段皆未落。
+#[tokio::test]
+async fn lesson_completion_writes_nothing_when_the_progress_row_write_fails() {
+    let (error, after_failure, after_retry) =
+        complete_lesson_under_injection("fail_progress", "learning_lesson_progress", "").await;
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(after_failure, (None, 0, 0));
+    assert_eq!(after_retry, (Some("completed".into()), 1, 1));
+}
+
+/// sf7 R-a：种卡失败时进度行不得单独提交（修复前：进度行已提交，留「已
+/// 完成、无卡、无 XP」半态）。解除注入后重试恰好落一笔。
+#[tokio::test]
+async fn lesson_completion_rolls_the_progress_row_back_when_seeding_fails() {
+    let (error, after_failure, after_retry) =
+        complete_lesson_under_injection("fail_seeding", "learning_review_items", "").await;
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(after_failure, (None, 0, 0), "进度行随种卡一起回滚");
+    assert_eq!(after_retry, (Some("completed".into()), 1, 1));
+}
+
+/// sf7 R-a：账本写失败时进度行与卡不得单独提交（修复前：「已完成、有卡、
+/// 无 XP」半态——除非再次完成同一课时，这笔 XP 不会补上）。解除注入后
+/// 重试恰好落一笔。
+#[tokio::test]
+async fn lesson_completion_rolls_progress_and_cards_back_when_the_ledger_write_fails() {
+    let (error, after_failure, after_retry) = complete_lesson_under_injection(
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'node-completed'",
+    )
+    .await;
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(after_failure, (None, 0, 0), "进度行与卡随账本一起回滚");
+    assert_eq!(after_retry, (Some("completed".into()), 1, 1));
+}
+
+/// 课程复习卡夹具：完成一个单题课时（种卡）→ 置到期；返回卡 id。
+async fn due_course_card(service: &LearningService, user_id: &UserId) -> String {
+    let (_course_id, lessons, _activities) = seed_quiz_course(service, user_id, 1).await;
+    complete_quiz_lesson(service, user_id, &lessons[0]).await;
+    make_all_due(service, user_id).await;
+    sqlx::query_scalar("SELECT review_item_id FROM learning_review_items")
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap()
+}
+
+/// 到期的自建题夹具（单选，答 "4"）；返回题目 id。
+async fn due_custom_question(service: &LearningService, user_id: &UserId) -> String {
+    let question_id = service
+        .create_custom_question(
+            user_id,
+            CreateCustomQuestionRequest {
+                kind: ActivityKind::SingleChoice,
+                prompt: "2+2=?".into(),
+                options: vec!["3".into(), "4".into()],
+                answer: json!("4"),
+                explanation: String::new(),
+                distractors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE learning_custom_questions SET due_at = ? WHERE custom_question_id = ?")
+        .bind(now_ms() - 1_000)
+        .bind(&question_id)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    question_id
+}
+
+/// 一张卡的调度面 (due_at, review_count)：`custom` 取自建题行，否则取课程
+/// 复习卡行。
+async fn schedule_of(service: &LearningService, custom: bool, item_id: &str) -> (i64, i64) {
+    let sql = if custom {
+        "SELECT due_at, review_count FROM learning_custom_questions \
+         WHERE custom_question_id = ?"
+    } else {
+        "SELECT due_at, review_count FROM learning_review_items WHERE review_item_id = ?"
+    };
+    sqlx::query_as(sql)
+        .bind(item_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap()
+}
+
+/// 复习线账面：(真实推进日志行数, review-completed 账本行数)。
+async fn review_ledger(service: &LearningService) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+           (SELECT COUNT(*) FROM learning_review_log WHERE rating_source != 'synthetic'), \
+           (SELECT COUNT(*) FROM learning_xp_events WHERE kind = 'review-completed')",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// sf7 R-c（复习链·自评）：FSRS 推进与 XP 落账同事务——账本写失败时调度
+/// 与推进日志一并回滚（修复前：调度与日志已提交、无 XP）。解除注入后
+/// 重试恰好推进一次、落一笔。
+#[tokio::test]
+async fn rated_review_rolls_the_schedule_back_when_the_ledger_write_fails() {
+    let (service, user_id) = checkin_test_service().await;
+    let card = due_course_card(&service, &user_id).await;
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    let before = schedule_of(&service, false, card.as_str()).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'review-completed'",
+    )
+    .await;
+    let error = service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        schedule_of(&service, false, card.as_str()).await,
+        before,
+        "调度随账本一起回滚"
+    );
+    assert_eq!(review_ledger(&service).await, (0, 0), "日志与账本零落");
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let result = service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(
+        schedule_of(&service, false, card.as_str()).await,
+        (result.due_at, 1)
+    );
+    assert_eq!(review_ledger(&service).await, (1, 1));
+}
+
+/// sf7 R-c（复习链·作答 auto-lapse）：错答触发的 again 推进与 XP 落账同
+/// 事务——账本写失败时作答行、作答流水、调度与日志一并回滚（修复前这些
+/// 已各自提交）。解除注入后重试恰好推进一次。
+#[tokio::test]
+async fn lapsed_review_answer_rolls_attempt_and_schedule_back_when_the_ledger_write_fails() {
+    let (service, user_id) = checkin_test_service().await;
+    let card = due_course_card(&service, &user_id).await;
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    let before = schedule_of(&service, false, card.as_str()).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'review-completed'",
+    )
+    .await;
+    let error = service
+        .answer_review(&card, &user_id, Value::Null, true, Some(4_200))
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        schedule_of(&service, false, card.as_str()).await,
+        before,
+        "调度随账本一起回滚"
+    );
+    assert_eq!(review_ledger(&service).await, (0, 0), "日志与账本零落");
+    let (attempts, events): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM learning_attempts), \
+                (SELECT COUNT(*) FROM learning_review_events)",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!((attempts, events), (0, 0), "作答行与作答流水一并回滚");
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let result = service
+        .answer_review(&card, &user_id, Value::Null, true, Some(4_200))
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(review_ledger(&service).await, (1, 1));
+}
+
+/// sf7 R-c（复习链·自建题自评）：自建题的 FSRS 推进与 XP 落账同事务——
+/// 账本写失败时调度与日志一并回滚。
+#[tokio::test]
+async fn rated_custom_review_rolls_the_schedule_back_when_the_ledger_write_fails() {
+    let (service, user_id) = checkin_test_service().await;
+    let question_id = due_custom_question(&service, &user_id).await;
+    let before = schedule_of(&service, true, &question_id).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        "NEW.kind = 'review-completed'",
+    )
+    .await;
+    let error = service
+        .rate_custom_review(&question_id, &user_id, ReviewRating::Good)
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        schedule_of(&service, true, &question_id).await,
+        before,
+        "调度随账本一起回滚"
+    );
+    assert_eq!(review_ledger(&service).await, (0, 0), "日志与账本零落");
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let result = service
+        .rate_custom_review(&question_id, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(
+        schedule_of(&service, true, &question_id).await,
+        (result.due_at, 1)
+    );
+    assert_eq!(review_ledger(&service).await, (1, 1));
+}
+
+/// companion 桥测试替身（sf7：全仓首批 `set_companion_xp_sink` 测试）。记录
+/// 每笔授予；`probe` 给定时在**过桥瞬间**经服务池回读学习库并记下首列
+/// 文本——事务未提交时这条读在单连接测试池上取不到连接，读数即失败，
+/// 所以它能钉住「过桥在 commit 之后」。`fail` = 每次桥调用返回错误。
+struct RecordingXpSink {
+    pool: SqlitePool,
+    probe: Option<String>,
+    fail: bool,
+    /// (event_id, delta_xp, 过桥瞬间的探针读数)。
+    grants: Mutex<Vec<(String, i64, Result<String, String>)>>,
+}
+
+impl RecordingXpSink {
+    fn new(pool: SqlitePool, probe: Option<&str>, fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            probe: probe.map(str::to_owned),
+            fail,
+            grants: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn records(&self) -> Vec<(String, i64, Result<String, String>)> {
+        self.grants.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl CompanionXpSink for RecordingXpSink {
+    async fn grant_learning_xp(&self, event_id: &str, delta_xp: i64) -> Result<(), AppError> {
+        let seen = match &self.probe {
+            None => Ok(String::new()),
+            Some(sql) => sqlx::query_scalar::<_, String>(sql)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|error| error.to_string()),
+        };
+        self.grants
+            .lock()
+            .unwrap()
+            .push((event_id.to_owned(), delta_xp, seen));
+        if self.fail {
+            return Err(AppError::Internal("companion down (injected)".into()));
+        }
+        Ok(())
+    }
+}
+
+/// 直插一个两节点 active 回合（绕过 due 门——本节只考结算面的原子性）；
+/// 每节点一道单选旧题，答 "B" 为对。返回 (round_id, 全对作答)。
+async fn insert_two_node_round(
+    service: &LearningService,
+    user_id: &UserId,
+    course_id: &str,
+    lessons: &[String],
+    activities: &[String],
+) -> (String, HashMap<String, Value>) {
+    let round_id = generate_id();
+    let plan = serde_json::to_string(&[
+        json!({"node": lessons[0], "node_name": "Lesson 0", "activity": activities[0],
+               "kind": "single_choice", "origin": "bank", "variant": null}),
+        json!({"node": lessons[1], "node_name": "Lesson 1", "activity": activities[1],
+               "kind": "single_choice", "origin": "bank", "variant": null}),
+    ])
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_quiz_rounds \
+         (round_id, user_id, course_id, started_at, status, doc_version, plan_json) \
+         VALUES (?, ?, ?, ?, 'active', 1, ?)",
+    )
+    .bind(&round_id)
+    .bind(user_id.as_str())
+    .bind(course_id)
+    .bind(now_ms())
+    .bind(&plan)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let answers = activities
+        .iter()
+        .map(|activity| (activity.clone(), json!("B")))
+        .collect();
+    (round_id, answers)
+}
+
+/// quiz 结算面：(quiz-completed 账本行数, 回合状态)。
+async fn quiz_footprint(service: &LearningService, round_id: &str) -> (i64, String) {
+    sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM learning_xp_events WHERE kind = 'quiz-completed'), \
+                (SELECT status FROM learning_quiz_rounds WHERE round_id = ?)",
+    )
+    .bind(round_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// sf7 R-b：逐节点落账与回合行同事务——第二个节点的账写失败时，第一个
+/// 节点的账不得单独留下（修复前：半卷已各自提交、回合仍是 active；票面：
+/// 半卷落账后触发计数按最后一次检测事件清零，未覆盖节点不再进候选）。
+/// 解除注入后重试恰好落两笔。
+#[tokio::test]
+async fn quiz_completion_failure_mid_ledger_leaves_no_half_round() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    inject_insert_failure(
+        service.pool_for_tests(),
+        "fail_ledger",
+        "learning_xp_events",
+        &format!(
+            "NEW.kind = 'quiz-completed' AND NEW.node_id = '{}'",
+            lessons[1]
+        ),
+    )
+    .await;
+    let error = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .expect_err("injected failure must surface");
+    assert!(matches!(error, AppError::Internal(_)), "{error:?}");
+    assert_eq!(
+        quiz_footprint(&service, &round_id).await,
+        (0, "active".into()),
+        "半卷账本随回合行一起回滚，回合仍可重试"
+    );
+    lift_insert_failure(service.pool_for_tests(), "fail_ledger").await;
+    let report = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.earned_xp, 6, "2 × (full 1 + bonus 2)");
+    assert_eq!(
+        quiz_footprint(&service, &round_id).await,
+        (2, "completed".into())
+    );
+}
+
+/// sf7 R-b + 不变量「过桥必在 commit 后」：回合行的
+/// `UPDATE … WHERE status = 'active'` 落败（首写为终的并发落败方）时本次
+/// 事务整体回滚——账本零新增、桥零调用。修复前：逐节点的账各自提交且
+/// 各自过桥，回合却没完成；而若只是把过桥挪进事务、不放在 commit 之后，
+/// 回滚后 companion 已入账，重试（新 event_id）会双记。落败由触发器模拟：
+/// 第一笔账落下的瞬间回合被「并发方」废弃。
+#[tokio::test]
+async fn quiz_completion_losing_first_write_leaves_no_ledger_row_and_no_bridge_grant() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(sink.clone());
+    sqlx::query(&format!(
+        "CREATE TRIGGER steal_round BEFORE INSERT ON learning_xp_events \
+         WHEN NEW.kind = 'quiz-completed' BEGIN \
+           UPDATE learning_quiz_rounds SET status = 'abandoned', finished_at = 1 \
+           WHERE round_id = '{round_id}'; \
+         END"
+    ))
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let error = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .expect_err("losing first write must surface");
+    // 首写落败 = 回合已被并发方写定 → 带原因码 quiz.round_superseded 的冲突（sf5）。
+    assert!(error.is_conflict(), "{error:?}");
+    assert_eq!(
+        error.error_details().and_then(|details| details.get("kind").cloned()),
+        Some(json!("quiz.round_superseded")),
+        "{error:?}"
+    );
+    let ledger_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_xp_events WHERE kind = 'quiz-completed'",
+    )
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(ledger_rows, 0, "落败方的账随事务回滚");
+    assert!(
+        sink.records().is_empty(),
+        "回滚的事务一笔都不过桥: {:?}",
+        sink.records()
+    );
+}
+
+/// sf7 不变量「过桥必在 commit 后」：quiz 的每笔授予过桥时，回合行必须已
+/// 是 completed——桥观测到的是已提交的整笔结算（修复前：逐节点落账即
+/// 过桥，回合行此刻尚未完成）。
+#[tokio::test]
+async fn quiz_completion_bridges_each_grant_after_the_round_row_commits() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let sink = RecordingXpSink::new(
+        service.pool_for_tests().clone(),
+        Some(&format!(
+            "SELECT status FROM learning_quiz_rounds WHERE round_id = '{round_id}'"
+        )),
+        false,
+    );
+    service.set_companion_xp_sink(sink.clone());
+    let report = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.earned_xp, 6);
+    let grants = sink.records();
+    assert_eq!(
+        grants.iter().map(|(_, delta_xp, _)| *delta_xp).collect::<Vec<_>>(),
+        vec![3, 3],
+        "逐节点新入账各过桥一次"
+    );
+    assert!(
+        grants
+            .iter()
+            .all(|(_, _, seen)| seen.as_deref() == Ok("completed")),
+        "过桥时回合行已提交: {grants:?}"
+    );
+}
+
+/// 某一线的账本净入账序列（追加序）。
+async fn ledger(service: &LearningService, kind: &str) -> Vec<i64> {
+    sqlx::query_scalar("SELECT earned_xp FROM learning_xp_events WHERE kind = ? ORDER BY rowid")
+        .bind(kind)
+        .fetch_all(service.pool_for_tests())
+        .await
+        .unwrap()
+}
+
+/// sf7 不变量「桥失败不回滚学习账」：companion 桥调用失败只记 warn——三条
+/// 结算链的调用照常成功、学习账照常落（`learning_xp_events` 是学习线真相，
+/// companion 余额允许滞后）。
+#[tokio::test]
+async fn companion_bridge_failure_never_fails_or_rolls_back_the_learning_ledger() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, true);
+    service.set_companion_xp_sink(sink.clone());
+
+    // 课时完成：练习全对 → full（est 25 + bonus 2 = 27）。
+    let activity = LearningActivityId::parse(&activities[0]).unwrap();
+    service
+        .submit_attempt(&activity, &user_id, json!("B"), None, None)
+        .await
+        .unwrap();
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    assert_eq!(ledger(&service, "node-completed").await, vec![27]);
+
+    // 复习推进：自评 good → full（max(当量 1, 3) + bonus 2 = 5）。
+    make_all_due(&service, &user_id).await;
+    let card: String = sqlx::query_scalar("SELECT review_item_id FROM learning_review_items")
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    let result = service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(result.advanced);
+    assert_eq!(ledger(&service, "review-completed").await, vec![5]);
+
+    // quiz：两节点全对 → 2 × full 3。
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let (round_id, answers) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let report = service
+        .quiz_complete(&user_id, &course, &round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.earned_xp, 6);
+    assert_eq!(ledger(&service, "quiz-completed").await, vec![3, 3]);
+
+    let mut bridged: Vec<i64> = sink
+        .records()
+        .into_iter()
+        .map(|(_, delta_xp, _)| delta_xp)
+        .collect();
+    bridged.sort_unstable();
+    assert_eq!(
+        bridged,
+        vec![3, 3, 5, 27],
+        "每笔非零净入账各过桥一次"
+    );
+}
+
+/// sf7 不变量「0 值事件只落账不过桥、锚吸收不过桥」：0 值的课时结算（练习
+/// 零通过 → trimmed）与重复完成（锚吸收）都不触碰 companion 桥。
+#[tokio::test]
+async fn zero_value_and_absorbed_settlements_never_cross_the_companion_bridge() {
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(sink.clone());
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    // 零通过（无作答）：trimmed——落一笔 0 值账。
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    assert_eq!(ledger(&service, "node-completed").await, vec![0]);
+    // 重复完成：锚吸收，账本零新增。
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    assert_eq!(ledger(&service, "node-completed").await, vec![0]);
+    assert!(
+        sink.records().is_empty(),
+        "0 值与锚吸收都不过桥: {:?}",
+        sink.records()
+    );
+}
+
+/// sf7 不变量「先落账后桥」：课时完成与复习推进的每笔授予过桥时，对应的
+/// 进度行 / 卡片调度必须已提交——桥观测到的是已提交的整笔结算。
+#[tokio::test]
+async fn lesson_and_review_grants_cross_the_bridge_only_after_their_transaction_commits() {
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let sink = RecordingXpSink::new(
+        service.pool_for_tests().clone(),
+        Some(
+            "SELECT (SELECT status FROM learning_lesson_progress) || '/' || \
+                     (SELECT review_count FROM learning_review_items)",
+        ),
+        false,
+    );
+    service.set_companion_xp_sink(sink.clone());
+    let activity = LearningActivityId::parse(&activities[0]).unwrap();
+    service
+        .submit_attempt(&activity, &user_id, json!("B"), None, None)
+        .await
+        .unwrap();
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    make_all_due(&service, &user_id).await;
+    let card: String = sqlx::query_scalar("SELECT review_item_id FROM learning_review_items")
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+    let card = LearningReviewItemId::parse(&card).unwrap();
+    service
+        .rate_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    let observed: Vec<(i64, Result<String, String>)> = sink
+        .records()
+        .into_iter()
+        .map(|(_, delta_xp, seen)| (delta_xp, seen))
+        .collect();
+    assert_eq!(
+        observed,
+        vec![
+            (27, Ok("completed/0".into())),
+            (5, Ok("completed/1".into())),
+        ],
+        "过桥瞬间进度行已 completed、卡片调度已推进"
+    );
+}
+
+/// sf7 R4：deferred 事务先读后写、其间另有连接提交 → `SQLITE_BUSY_SNAPSHOT`
+/// （扩展码 517；busy handler 对它不生效，即时失败）。它只是「重试即可」
+/// 的并发落败：结算链把它映射成可重试的 409（Conflict）而非 500；其它
+/// 数据库错误照旧 500。不引入 `BEGIN IMMEDIATE`。
+#[tokio::test]
+async fn busy_snapshot_in_a_settlement_transaction_maps_to_a_retryable_conflict() {
+    use super::xp::settlement_db_error;
+    use sqlx::Connection as _;
+    let dir = tempfile::tempdir().unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("snapshot.db"))
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .busy_timeout(std::time::Duration::from_millis(50));
+    let mut reader = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    let mut writer = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE t (x INTEGER)")
+        .execute(&mut reader)
+        .await
+        .unwrap();
+    // 读者：deferred 事务，先读一次（快照建立）。
+    sqlx::query("BEGIN").execute(&mut reader).await.unwrap();
+    sqlx::query("SELECT * FROM t")
+        .fetch_all(&mut reader)
+        .await
+        .unwrap();
+    // 其间写者提交。
+    sqlx::query("INSERT INTO t VALUES (1)")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    // 读者再写：真实的 SQLITE_BUSY_SNAPSHOT。
+    let error = sqlx::query("INSERT INTO t VALUES (2)")
+        .execute(&mut reader)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error
+            .as_database_error()
+            .and_then(|db| db.code().map(|code| code.into_owned())),
+        Some("517".into()),
+        "本夹具必须真造出 SQLITE_BUSY_SNAPSHOT: {error}"
+    );
+    assert!(
+        matches!(settlement_db_error(error), AppError::Conflict(_)),
+        "并发落败 = 可重试 409"
+    );
+    let other = sqlx::query("INSERT INTO no_such_table VALUES (1)")
+        .execute(&mut writer)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(settlement_db_error(other), AppError::Internal(_)),
+        "其它数据库错误照旧 500"
+    );
+}
+
+// ── sf5：学习域 409 原因码（R-a）─────────────────────────────────────────────
+//
+// 学习域的 409 经 `details.kind` 带稳定原因码（通道先例：
+// `AppError::ConversationTurnAdmissionConflict`）。线缆面只多一个 `details`：
+// status 仍 409、code 仍 `CONFLICT`、报文逐字不变（CLI smoke 有运行期断言）。
+// 前端据此按原因码映射词典句，不再把「已归档」「未配置」一律说成「任务
+// 进行中」。首批不加码的语义（忙 / 并发竞速 / 重名 / 课时状态前置 / 通道
+// 关闭）仍是裸 `Conflict`，`details` 恒 None。
+
+/// 409 的 `details.kind`（裸 `Conflict` / 非 409 = None）。
+fn conflict_kind(error: &AppError) -> Option<String> {
+    error
+        .error_details()?
+        .get("kind")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// 原因码契约的三件套：kind 命中 + 仍是 409 / `CONFLICT` + 报文前缀不变。
+fn assert_conflict_kind(error: &AppError, kind: &str, message_prefix: &str) {
+    assert_eq!(conflict_kind(error).as_deref(), Some(kind), "details.kind: {error:?}");
+    assert_eq!(error.status_code(), axum::http::StatusCode::CONFLICT, "{error:?}");
+    assert_eq!(error.error_code(), "CONFLICT", "{error:?}");
+    assert!(
+        error.to_string().starts_with(&format!("Conflict: {message_prefix}")),
+        "报文逐字不变: {error}"
+    );
+}
+
+/// 归档课：开测与安排面动作都报 `course.archived`。
+#[tokio::test]
+async fn archived_course_conflicts_carry_the_archived_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, _lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    service.set_course_archived(&course, true).await.unwrap();
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(&error, "course.archived", "课程已归档，恢复后可继续");
+
+    let (service, _knowledge, owner_id) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    service.set_course_archived(&course, true).await.unwrap();
+    let kicked = service
+        .kick_growth(&user_id, &course, true, None)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(&kicked, "course.archived", "课程已归档，恢复后可继续学习");
+}
+
+/// 未到期：kind = `quiz.not_due`，`details` 另带 settled / trigger 两个数值
+/// （前端据此填「满 K 次」槽位，不再靠正则抠报文）；报文格式不变。触发线
+/// 取决于 `NOMI_LEARNING_READY_TARGET` 的缺省值——串行，防并行 env 竞争。
+#[tokio::test]
+#[serial_test::serial]
+async fn quiz_not_due_conflict_carries_settled_and_trigger() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    complete_quiz_lesson(&service, &user_id, &lessons[0]).await;
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.not_due",
+        "quiz not due: 1/6 settlements since last quiz",
+    );
+    let details = error.error_details().expect("not-due carries details");
+    assert_eq!(details["kind"], "quiz.not_due");
+    assert_eq!(details["settled"], 1);
+    assert_eq!(details["trigger"], 6);
+}
+
+/// 到期但覆盖节点一道客观题都没有：kind = `quiz.no_questions`。
+#[tokio::test]
+#[serial_test::serial]
+async fn due_quiz_without_objective_questions_carries_its_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "夹具必须到期"
+    );
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.no_questions",
+        "quiz due but no covered node has objective questions",
+    );
+}
+
+/// sf11 R-a（红→绿）：纯阅读课（6 个零客观题课时已完成）到期开测，空计划
+/// 不再只是裸 409 死环——落一笔 `quiz-skipped` 顺延事件（Trimmed 恰 0、
+/// course_id 必填、node_id 空、anchor = `quiz-skip:{course}:{末位已结算
+/// 节点}`），触发计数随之复位：N=0、due=false（徽章读数面消隐）、再次开测
+/// 是 `quiz.not_due` 而不是再 409 `quiz.no_questions`。修复前：无事件、
+/// 计数不动、start 恒 `quiz.no_questions`，只有 `quiz-completed` 能复位。
+/// 传输形态保留 409 + 原因码（sf5），前端按码分支（useQuizSession）。
+#[tokio::test]
+#[serial_test::serial]
+async fn empty_plan_quiz_start_defers_with_quiz_skipped_event_and_resets_counter() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "夹具必须到期"
+    );
+    // 桥替身在场：顺延事件 Trimmed 恰 0，0 值不过桥（sf7 的 0 值臂）。
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(sink.clone());
+
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.no_questions",
+        "quiz due but no covered node has objective questions",
+    );
+
+    // 顺延事件落账：恰一笔、形态如票面订正节。
+    let (count, earned, basis, anchor, node): (i64, i64, String, String, Option<String>) =
+        sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(earned_xp), 0), MAX(basis), MAX(anchor), \
+                    MAX(node_id) \
+             FROM learning_xp_events \
+             WHERE user_id = ? AND course_id = ? AND kind = 'quiz-skipped'",
+        )
+        .bind(user_id.as_str())
+        .bind(&course_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "空计划开测必须落一笔顺延事件");
+    assert_eq!(earned, 0, "顺延事件 Trimmed 恰 0（零值不过桥的账面）");
+    assert_eq!(basis, "trimmed", "{basis}");
+    assert_eq!(
+        anchor,
+        format!("quiz-skip:{course_id}:{}", lessons[lessons.len() - 1]),
+        "anchor = 课程×末位已结算节点（同日多次顺延天然唯一）: {anchor}"
+    );
+    assert_eq!(node, None, "顺延事件不挂节点（node_id 空）");
+    assert!(
+        sink.records().is_empty(),
+        "0 值事件不过桥: {:?}",
+        sink.records()
+    );
+
+    // 计数复位：N=0、due=false；首页检测聚合不再列出本课（徽章消隐）。
+    let progress = service.quiz_progress(&user_id, &course).await.unwrap();
+    assert_eq!(progress.settled_count, 0, "顺延即复位");
+    assert!(!progress.due, "复位后不得再亮徽章");
+    let overview = service.quiz_overview(&user_id).await.unwrap();
+    assert!(
+        overview.iter().all(|entry| entry.course_id != course),
+        "顺延后本课不得再进检测聚合: {overview:?}"
+    );
+
+    // 死环解除：再次开测不再 no_questions，而是未到期（0/6）。
+    let again = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &again,
+        "quiz.not_due",
+        "quiz not due: 0/6 settlements since last quiz",
+    );
+}
+
+/// sf11 R-a anchor 唯一性（红→绿）：同日两次顺延，第二笔 `INSERT OR
+/// IGNORE` 不得被吞。窗口按「距上次检测事件之后的 node-completed」切分，
+/// 相邻窗口节点集不相交（node-completed 每节点恰一笔），末位已结算节点
+/// 天然不同；票面订正节点名的反例 = 课程级 `{course}:{day}` 锚会把第二笔
+/// 静默吸收。修复前：两笔都不存在（清单为空）。
+#[tokio::test]
+#[serial_test::serial]
+async fn same_day_second_deferral_lands_with_distinct_anchor() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 12).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+    }
+    // 第一窗：完成前 6 个 → 到期 → 开测顺延（anchor = 第 6 课）。
+    for lesson in &lessons[..6] {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    let first = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(&first, "quiz.no_questions", "quiz due but no covered");
+    // 第二窗（同日）：计数已被首笔顺延复位，再完成 6 个 → 再到期 → 再顺延。
+    for lesson in &lessons[6..] {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "第二窗必须重新到期"
+    );
+    let second = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(&second, "quiz.no_questions", "quiz due but no covered");
+
+    let mut anchors: Vec<String> = sqlx::query_scalar(
+        "SELECT anchor FROM learning_xp_events \
+         WHERE user_id = ? AND course_id = ? AND kind = 'quiz-skipped' ORDER BY rowid",
+    )
+    .bind(user_id.as_str())
+    .bind(&course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    anchors.sort();
+    assert_eq!(
+        anchors,
+        vec![
+            format!("quiz-skip:{course_id}:{}", lessons[5]),
+            format!("quiz-skip:{course_id}:{}", lessons[11]),
+        ],
+        "同日两次顺延各落一笔，anchor 带末位节点不撞: {anchors:?}"
+    );
+}
+
+/// sf11 探针（R1 裁决：只做顺延，不把「先滤有题候选再 clamp」一起做）：
+/// 混合课 15 个零题课时 + 1 个有题课时全部完成——零题节点 touch 为空在
+/// 弱先序排最前（有题课时以一行作答把 touch 抬到 Some 沉底，确定性），
+/// 预算 15 被零题节点占满 → 空计划仍发生 → 走顺延路径（事件落账、计数
+/// 复位）。有题节点进不了候选是已裁决接受的残余（Resolution 记录，本测
+/// 只钉顺延面：混合课同样不得挂死）。
+#[tokio::test]
+#[serial_test::serial]
+async fn mixed_course_budget_swallowed_by_questionless_nodes_still_defers() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 16).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in lessons.iter().take(15) {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+    }
+    // 前 15 个零题课时先完成（rowid 序在前），有题课时最后完成。
+    for lesson in lessons.iter().take(15) {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    complete_quiz_lesson(&service, &user_id, &lessons[15]).await;
+    // 有题课时一行作答：touch 抬到 Some，弱先序沉到零题节点（touch=None
+    // 排最前）之后——take(15) 恰取全部零题节点，空计划确定性复现。
+    let enrollment_id: String = sqlx::query_scalar(
+        "SELECT enrollment_id FROM learning_enrollments WHERE course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_attempts \
+         (attempt_id, enrollment_id, activity_id, response_json, score, passed, feedback, created_at) \
+         VALUES (?, ?, ?, '{}', 0.8, 1, 'smoke', ?)",
+    )
+    .bind(LearningAttemptId::new().as_str())
+    .bind(&enrollment_id)
+    .bind(&activities[15])
+    .bind(now_ms())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "16 个完成课时必须到期"
+    );
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.no_questions",
+        "quiz due but no covered node has objective questions",
+    );
+    let (count, anchor): (i64, String) = sqlx::query_as(
+        "SELECT COUNT(*), MAX(anchor) FROM learning_xp_events \
+         WHERE user_id = ? AND course_id = ? AND kind = 'quiz-skipped'",
+    )
+    .bind(user_id.as_str())
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(count, 1, "混合课空计划同样顺延（不挂死）");
+    assert_eq!(
+        anchor,
+        format!("quiz-skip:{course_id}:{}", lessons[15]),
+        "anchor = 末位已结算节点（rowid 序最后完成的有题课时）: {anchor}"
+    );
+    let progress = service.quiz_progress(&user_id, &course).await.unwrap();
+    assert_eq!(progress.settled_count, 0, "顺延即复位");
+    assert!(!progress.due);
+}
+
+/// 首写为终：终态回合再 complete / grade 都报 `quiz.round_superseded`。
+#[tokio::test]
+#[serial_test::serial]
+async fn terminal_quiz_round_conflicts_carry_the_superseded_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+    let answers: HashMap<String, serde_json::Value> = activities
+        .iter()
+        .map(|activity| (activity.clone(), json!("B")))
+        .collect();
+    service
+        .quiz_complete(&user_id, &course, &round.round_id, &answers)
+        .await
+        .unwrap();
+
+    let again = service
+        .quiz_complete(&user_id, &course, &round.round_id, &answers)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &again,
+        "quiz.round_superseded",
+        &format!("quiz round {} is already completed", round.round_id),
+    );
+    let graded = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &graded,
+        "quiz.round_superseded",
+        &format!(
+            "quiz round {} is completed; grading needs an active round",
+            round.round_id
+        ),
+    );
+}
+
+/// 已学完的课时再置跳过：kind = `lesson.already_settled`。
+#[tokio::test]
+async fn skipping_a_completed_lesson_carries_the_already_settled_reason_code() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 1).await;
+    let lesson = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let error = service
+        .update_lesson_progress(&lesson, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(&error, "lesson.already_settled", "这个课时已经学完，不需要跳过");
+}
+
+/// 没有结构快照就挂载 / 修补：kind = `course.no_structure`。
+#[tokio::test]
+async fn missing_structure_snapshot_conflicts_carry_its_reason_code() {
+    let (service, _knowledge, owner_id) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let user_id = UserId::parse(owner_id).unwrap();
+    let course = LearningCourseId::parse(&course_id).unwrap();
+
+    let mounted = service
+        .run_structure_mount_with_trigger(&user_id, &course, None, SystemActionTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &mounted,
+        "course.no_structure",
+        "课程还没有知识结构快照——先生成结构再挂载",
+    );
+    let repaired = service
+        .run_structure_repair_with_trigger(&user_id, &course, None, SystemActionTrigger::Manual)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &repaired,
+        "course.no_structure",
+        "课程还没有知识结构快照——先生成结构再修补",
+    );
+}
+
+/// 所需能力未配置（这里是课时引擎）：kind = `capability.not_configured`。
+#[tokio::test]
+async fn unconfigured_engine_conflicts_carry_the_not_configured_reason_code() {
+    let (service, _knowledge, user) = job_test_service().await;
+    let (_course_id, lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let request = GenerateLessonRequest {
+        provider_id: None,
+        model: None,
+        feedback: None,
+    };
+    let error = service
+        .generate_lesson_content(&user, &LearningLessonId::parse(&lesson_a).unwrap(), &request)
+        .await
+        .unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "capability.not_configured",
+        "learning-graph lesson content generation requires the agent engine",
+    );
+}
+
+/// sf8 R-b：后台建课闭包 panic → 作业落 failed + 一行 error 留痕——
+/// 修前 `agent_course_jobs` 注册表零兜底，panic 后作业状态恒 running
+/// （轮询方永远等到「还在生成」）。
+#[tokio::test]
+async fn panicking_course_generation_lands_a_failed_job_status() {
+    struct PanickingOutlineEngine;
+
+    #[async_trait::async_trait]
+    impl crate::course_outline::CourseOutlineAgentEngine for PanickingOutlineEngine {
+        async fn generate(
+            &self,
+            _brief: &OutlineBrief,
+            _model_override: Option<(&str, &str)>,
+        ) -> Result<Blueprint, AppError> {
+            panic!("爆炸：大纲引擎内部错误");
+        }
+    }
+
+    let (service, _knowledge, owner) = job_test_service().await;
+    service.set_course_outline_engine(Arc::new(PanickingOutlineEngine));
+    let job_id = service
+        .start_agent_course_generation(
+            &owner,
+            GenerateCourseRequest {
+                course_kind: crate::models::CourseKind::Traditional,
+                teaching_style: None,
+                knowledge_base_id: None,
+                knowledge_base_ids: Vec::new(),
+                description: Some("零基础期权入门".into()),
+                domain: None,
+                provider_id: None,
+                model: None,
+                mode: crate::models::CourseGenerationMode::OnDemand,
+                goal: None,
+                proficiency_statement: None,
+                learner_basis: None,
+            },
+        )
+        .expect("job must register before the panic");
+    // 轮询到终态（后台 spawn + panic 展开；有界等待，修前到点仍 running）。
+    let mut status = String::new();
+    for _ in 0..500 {
+        if let Some(view) = service.agent_course_job_status(&owner, &job_id) {
+            status = view.status;
+            if status != "running" {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        status, "failed",
+        "panic 后作业不得恒 running（修前到点仍 running）"
+    );
+    let view = service.agent_course_job_status(&owner, &job_id).unwrap();
+    let error = view.error.expect("failed 作业必须带一行 error 留痕");
+    assert!(
+        error.contains("爆炸：大纲引擎内部错误"),
+        "error 要带出 panic 原因: {error}"
+    );
+}
+
+// ── sf13：循环自证行作废（真机夹具整路落图护栏）────────────────────────────
+
+/// sf13 验收（票面「夹具回放」·落图臂）：真机 pg1 咖啡课第 1 批的评审回包
+/// 原文（attempt_1 表，行 0/2 循环自证 + 行 9 伪已教，行数据未改）随批落图
+/// ——两行按行作废不再连坐整表，批次照常落库（5 节点）、读数带
+/// `review_provenance_voided == 2`、被作废行经 findings 留痕（field =
+/// `provenance_voided`）。修复前：整表 Err → 带死因重试仍败 → Degraded
+/// 放行且评审实际没做（票面 G12 病历）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf13_fixture_batch_lands_five_nodes_with_voided_circular_rows() {
+    let _provenance =
+        crate::switch_env_guard(crate::learning_graph::REVIEW_PROVENANCE_SWITCH_ENV, None);
+    let _void = crate::switch_env_guard(
+        crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV,
+        None,
+    );
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    // 已教账补「粉水比记法」（夹具的贴账前提：已教账只有它；种子节点 A 亲手
+    // 教到能教档 → covered 非空 = staged 档）。
+    let now = now_ms();
+    let ratio_id = nomifun_common::LearningConceptId::new();
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, '粉水比记法', '[]', '', ?, ?)",
+    )
+    .bind(ratio_id.as_str())
+    .bind(now)
+    .bind(now)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_lesson_concepts \
+         (lesson_id, concept_id, role, tier) VALUES (?, ?, 'teaches', 'teach')",
+    )
+    .bind(&lesson_a)
+    .bind(ratio_id.as_str())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    // 教练起草 = 夹具 5 节点 + 5 铸名（定义/别名逐字照抄票面夹具）。
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../docs/tracker/learning-stability-foundation/assets/sf13-pg1-batch1-provenance-fixture.json"
+    ))
+    .unwrap();
+    let batch_json = serde_json::json!({
+        "nodes": fixture["batch_1"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| serde_json::json!({
+                "title": node["title"],
+                "purpose": "p",
+                "intent": "i",
+                "scope": "s",
+                "est": 20,
+                "teaches": node["teaches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| serde_json::json!({"name": name, "tier": "know"}))
+                    .collect::<Vec<_>>(),
+                "assumes": node["assumes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| serde_json::json!({"name": name, "tier": "know"}))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+        "mints": fixture["batch_1"]["mints"],
+        "note": "咖啡课第 1 批（sf13 夹具）",
+    })
+    .to_string();
+    // 评审回包 = attempt_1 原文表（行 0/2 循环自证 + 行 9 伪已教，未改）。
+    let review_reply = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": fixture["batch_1"]["review_attempt_1"]["term_provenance"],
+    })
+    .to_string();
+    let completer = SequencedCompleter::new(vec![batch_json, review_reply]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let pool = service.pool_for_tests();
+    // 批次落库 = 真接受（不是 Degraded 放行）：note 不带降级后缀。
+    let (status, note): (String, String) = sqlx::query_as(
+        "SELECT status, note FROM learning_growth_batches \
+         WHERE course_id = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&course_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "applied", "{note}");
+    assert!(
+        !note.contains("评审降级放行"),
+        "首轮回包被真接受（零降级）：{note}"
+    );
+    // 该批 5 节点带有效表落图：种子 2 节点 + 本批 5 节点。
+    let lessons: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_lessons l \
+         JOIN learning_modules m ON m.module_id = l.module_id WHERE m.course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(lessons, 7, "夹具批 5 节点落图");
+    // 读数：23 行进读数、两行作废、零判废零降级。
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(stats.stop_reason, "success", "{stats:?}");
+    assert_eq!(stats.review_provenance_rows, 23, "{stats:?}");
+    assert_eq!(stats.review_provenance_invalid, 0, "{stats:?}");
+    assert_eq!(stats.review_provenance_retried, 0, "{stats:?}");
+    assert!(!stats.review_provenance_degraded, "{stats:?}");
+    assert_eq!(stats.review_provenance_voided, 2, "行 0/2 循环自证作废：{stats:?}");
+    // R-d 留痕：被作废行经 j09 通道落 findings，field = provenance_voided。
+    let voided_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM learning_structure_findings WHERE field = 'provenance_voided'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(voided_rows, 2, "两行作废留痕");
+    let issues: Vec<String> = sqlx::query_as(
+        "SELECT issue FROM learning_structure_findings WHERE field = 'provenance_voided' \
+         ORDER BY seq",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|(issue,): (String,)| issue)
+    .collect();
+    assert!(
+        issues.iter().all(|issue| issue.contains("循环自证") && issue.contains("放行")),
+        "留痕措辞避开缺口词表且带放行词：{issues:?}"
+    );
+}
+
+// ── sf9（会话写口结构化日志） ───────────────────────────────────────────────
+
+/// sf9 辅助：在捕获日志里按级别 + 消息片段找唯一一行或至少一行，返回匹配行切片。
+fn matching_log_lines<'a>(captured: &'a str, level: &str, needle: &str) -> Vec<&'a str> {
+    captured
+        .lines()
+        .filter(|line| {
+            line.contains(level)
+                && line.contains("nomifun_learning")
+                && line.contains(needle)
+        })
+        .collect()
+}
+
+/// sf9 Slice 1a：置位（update_lesson_progress）与结算（record_settlement）的
+/// 入口/出口结构化日志——覆盖完成、重复完成（锚吸收 info + 幂等空转 warn）、
+/// 跳过、重复跳过（幂等空转 warn）、撤销跳过与已学完冲突（warn + sf5
+/// `details.kind`）；零 user_id 泄漏，避开既有 `reason="stale"` 片段。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_lesson_progress_logs_entry_exit_for_complete_skip_unskip_idempotent_and_conflict() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 2).await;
+    let lesson_0 = LearningLessonId::parse(&lessons[0]).unwrap();
+    let lesson_1 = LearningLessonId::parse(&lessons[1]).unwrap();
+
+    // 1. 首次完成：置位入口/出口 info + 事务内结算 recorded info（phase="in_tx"）。
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_0, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    assert!(!captured.contains("reason=\"stale\""), "避开既有片段：\n{captured}");
+    let entries = matching_log_lines(&captured, "INFO", "lesson progress update start");
+    assert_eq!(entries.len(), 1, "首次完成恰一条入口 info：\n{captured}");
+    assert!(entries[0].contains(&format!("lesson=\"{}\"", lesson_0.as_str())), "{entries:?}");
+    assert!(entries[0].contains("status=\"completed\""), "{entries:?}");
+    let exits = matching_log_lines(&captured, "INFO", "lesson progress update finished");
+    assert_eq!(exits.len(), 1, "首次完成恰一条出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("lesson=\"{}\"", lesson_0.as_str()),
+        "status=\"completed\"".to_owned(),
+        "result=\"completed\"".to_owned(),
+        "seeded=1".to_owned(),
+        "settlement=\"recorded\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "出口缺 {expected}：\n{}", exits[0]);
+    }
+    let settle_in = matching_log_lines(&captured, "INFO", "xp settlement start");
+    let settle_out = matching_log_lines(&captured, "INFO", "xp settlement finished");
+    assert_eq!(settle_in.len(), 1, "结算入口 info：\n{captured}");
+    assert_eq!(settle_out.len(), 1, "结算出口 info：\n{captured}");
+    for expected in [
+        "phase=\"in_tx\"".to_owned(),
+        "kind=\"node-completed\"".to_owned(),
+        "origin=\"lesson-progress\"".to_owned(),
+        format!("anchor=\"node:{}\"", lesson_0.as_str()),
+        format!("course=\"{course_id}\""),
+        format!("node=\"{}\"", lesson_0.as_str()),
+        "earned_xp=".to_owned(),
+        "xp_bonus=".to_owned(),
+        "basis=".to_owned(),
+        "result=\"recorded\"".to_owned(),
+    ] {
+        assert!(settle_out[0].contains(&expected), "结算行缺 {expected}：\n{}", settle_out[0]);
+    }
+
+    // 2. 重复完成：锚吸收在 record_settlement 仍为 info；置位幂等空转出口走 warn。
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_0, &user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let absorbed = matching_log_lines(&captured, "INFO", "xp settlement finished");
+    assert_eq!(absorbed.len(), 1, "锚吸收必须为 info：\n{captured}");
+    assert!(absorbed[0].contains("phase=\"in_tx\""), "{}", absorbed[0]);
+    assert!(absorbed[0].contains("result=\"absorbed\""), "{}", absorbed[0]);
+    let noop_exits = matching_log_lines(&captured, "WARN", "lesson progress update finished");
+    assert_eq!(noop_exits.len(), 1, "重复完成幂等空转出口走 warn：\n{captured}");
+    assert!(noop_exits[0].contains("seeded=0"), "{}", noop_exits[0]);
+    assert!(noop_exits[0].contains("settlement=\"absorbed\""), "{}", noop_exits[0]);
+    assert!(noop_exits[0].contains("elapsed_ms="), "{}", noop_exits[0]);
+
+    // 3. 已完成课时置跳过：冲突失败出口走 warn 并携带 sf5 details.kind。
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service
+        .update_lesson_progress(&lesson_0, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "lesson progress update start").len(),
+        1,
+        "冲突前也有入口 info：\n{captured}"
+    );
+    let failed = matching_log_lines(&captured, "WARN", "lesson progress update failed");
+    assert_eq!(failed.len(), 1, "冲突出口走 warn：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("lesson=\"{}\"", lesson_0.as_str()),
+        "status=\"skipped\"".to_owned(),
+        "result=\"conflict\"".to_owned(),
+        "details.kind=\"lesson.already_settled\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(failed[0].contains(&expected), "冲突行缺 {expected}：\n{}", failed[0]);
+    }
+
+    // 4. 跳过 → 重复跳过（warn）→ 撤销跳过（info）。
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_1, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    let skip_exits = matching_log_lines(&captured, "INFO", "lesson progress update finished");
+    assert_eq!(skip_exits.len(), 1, "首次跳过出口 info：\n{captured}");
+    assert!(skip_exits[0].contains("result=\"skipped\""), "{}", skip_exits[0]);
+
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_1, &user_id, LessonStatus::Skipped)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    let repeat_skip = matching_log_lines(&captured, "WARN", "lesson progress update finished");
+    assert_eq!(repeat_skip.len(), 1, "重复跳过幂等空转走 warn：\n{captured}");
+
+    let (buffer, _logs) = capture_thread_logs();
+    service
+        .update_lesson_progress(&lesson_1, &user_id, LessonStatus::NotStarted)
+        .await
+        .unwrap();
+    let captured = captured_log_text(&buffer);
+    let unskip = matching_log_lines(&captured, "INFO", "lesson progress update finished");
+    assert_eq!(unskip.len(), 1, "撤销跳过出口 info：\n{captured}");
+    assert!(unskip[0].contains("result=\"unskipped\""), "{}", unskip[0]);
+}
+
+/// sf9 Slice 1b：companion 桥结果行在 commit 之后标注 `phase="post_commit"`，
+/// 事务内入账行在它之前（`phase="in_tx"`）；桥失败保留既有 warn 报文与字段。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_bridge_grant_logs_post_commit_phase_for_ok_and_failure() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (_course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 2).await;
+    // 先把两节课的客观题答对，使 node-completed 产生非零净入账从而触发过桥。
+    for activity in &activities {
+        service
+            .submit_attempt(
+                &LearningActivityId::parse(activity).unwrap(),
+                &user_id,
+                json!("B"),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    // 成功过桥：事务内入账行早于 commit 后桥结果行。
+    let ok_sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(ok_sink.clone());
+    let (buffer, _logs) = capture_thread_logs();
+    complete_quiz_lesson(&service, &user_id, &lessons[0]).await;
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let tx_pos = captured
+        .find("xp settlement finished")
+        .unwrap_or_else(|| panic!("缺事务内入账行：\n{captured}"));
+    let bridge_pos = captured
+        .find("companion xp bridge grant finished")
+        .unwrap_or_else(|| panic!("缺提交后桥成功行：\n{captured}"));
+    assert!(tx_pos < bridge_pos, "入账行必须在桥结果行之前：\n{captured}");
+    let bridge_lines = matching_log_lines(&captured, "INFO", "companion xp bridge grant finished");
+    assert_eq!(bridge_lines.len(), 1, "{captured}");
+    let (event_id, delta_xp, _) = &ok_sink.records()[0];
+    for expected in [
+        "phase=\"post_commit\"".to_owned(),
+        format!("event_id={event_id}"),
+        format!("delta_xp={delta_xp}"),
+        "result=\"granted\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(bridge_lines[0].contains(&expected), "桥成功行缺 {expected}：\n{}", bridge_lines[0]);
+    }
+
+    // 失败过桥：保留既有 warn 报文，标注 post_commit 相位与 event_id/delta_xp/elapsed_ms。
+    let fail_sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, true);
+    service.set_companion_xp_sink(fail_sink.clone());
+    let (buffer, _logs) = capture_thread_logs();
+    complete_quiz_lesson(&service, &user_id, &lessons[1]).await;
+    let captured = captured_log_text(&buffer);
+    let warn_lines = matching_log_lines(
+        &captured,
+        "WARN",
+        "companion xp bridge grant failed; learning ledger stays authoritative",
+    );
+    assert_eq!(warn_lines.len(), 1, "保留既有桥失败 warn：\n{captured}");
+    let (event_id, delta_xp, _) = &fail_sink.records()[0];
+    for expected in [
+        "phase=\"post_commit\"".to_owned(),
+        format!("event_id={event_id}"),
+        format!("delta_xp={delta_xp}"),
+        "result=\"failed\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(warn_lines[0].contains(&expected), "桥失败行缺 {expected}：\n{}", warn_lines[0]);
+    }
+}
+
+/// sf9 Slice 2：quiz 开测（not-due 门 warn + 出口 info）、放弃写口
+/// （scope + rows_affected）、全卷结算出口（nodes/recorded/absorbed/
+/// earned_total）、首写为终败方 warn；同日折叠逐节点 absorbed info。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_quiz_mouths_log_entry_exit_abandon_and_settlement_counts() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+
+    // 未到期开测 = 失败出口 warn 带 sf5 原因码。
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let failed = matching_log_lines(&captured, "WARN", "quiz round start failed");
+    assert_eq!(failed.len(), 1, "not-due 出口走 warn：\n{captured}");
+    assert!(failed[0].contains("details.kind=\"quiz.not_due\""), "{}", failed[0]);
+    assert!(failed[0].contains("elapsed_ms="), "{}", failed[0]);
+
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+
+    // 首场开测：入口/出口 info + 放弃行（scope="user"、rows_affected=0）。
+    let (buffer, _logs) = capture_thread_logs();
+    let round_1 = service.quiz_start(&user_id, &course).await.unwrap();
+    assert_eq!(round_1.questions.len(), 6);
+    let captured = captured_log_text(&buffer);
+    let enter = matching_log_lines(&captured, "INFO", "quiz round start start");
+    assert_eq!(enter.len(), 1, "开测入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("course=\"{course_id}\"")), "{}", enter[0]);
+    let started = matching_log_lines(&captured, "INFO", "quiz round started");
+    assert_eq!(started.len(), 1, "开测出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round_1.round_id),
+        "questions=6".to_owned(),
+        "variants=0".to_owned(),
+        "superseded=0".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(started[0].contains(&expected), "开测出口缺 {expected}：\n{}", started[0]);
+    }
+    let abandoned = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(abandoned.len(), 1, "放弃写口一行：\n{captured}");
+    assert!(abandoned[0].contains("scope=\"user\""), "{}", abandoned[0]);
+    assert!(abandoned[0].contains("rows_affected=0"), "{}", abandoned[0]);
+
+    // 第二场开测取代首场：放弃行 rows_affected=1 + 出口 superseded=1。
+    let (buffer, _logs) = capture_thread_logs();
+    let round_2 = service.quiz_start(&user_id, &course).await.unwrap();
+    let captured = captured_log_text(&buffer);
+    let started = matching_log_lines(&captured, "INFO", "quiz round started");
+    assert_eq!(started.len(), 1, "{captured}");
+    assert!(started[0].contains("superseded=1"), "{}", started[0]);
+    let abandoned = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(abandoned.len(), 1, "{captured}");
+    assert!(abandoned[0].contains("rows_affected=1"), "{}", abandoned[0]);
+
+    // 被取代回合交卷 = 首写为终败方：失败出口 warn 带原因码。
+    let mut answers = HashMap::new();
+    for activity in &activities {
+        answers.insert(activity.clone(), json!("B"));
+    }
+    let (buffer, _logs) = capture_thread_logs();
+    let error = service
+        .quiz_complete(&user_id, &course, &round_1.round_id, &answers)
+        .await
+        .unwrap_err();
+    assert!(error.is_conflict(), "{error:?}");
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round settlement failed");
+    assert_eq!(failed.len(), 1, "败方出口走 warn：\n{captured}");
+    assert!(failed[0].contains("details.kind=\"quiz.round_superseded\""), "{}", failed[0]);
+
+    // 在簿回合交卷：逐节点入账 enter/recorded 成对 + 结算出口读数。
+    let (buffer, _logs) = capture_thread_logs();
+    let report = service
+        .quiz_complete(&user_id, &course, &round_2.round_id, &answers)
+        .await
+        .unwrap();
+    assert_eq!(report.covered.len(), 6);
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement start").len(),
+        6,
+        "六节点各一行结算入口：\n{captured}"
+    );
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished")
+            .iter()
+            .filter(|line| line.contains("result=\"recorded\""))
+            .count(),
+        6,
+        "六节点各一行入账：\n{captured}"
+    );
+    let enter = matching_log_lines(&captured, "INFO", "quiz round settlement start");
+    assert_eq!(enter.len(), 1, "结算入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("course=\"{course_id}\"")), "{}", enter[0]);
+    let finished = matching_log_lines(&captured, "INFO", "quiz round settlement finished");
+    assert_eq!(finished.len(), 1, "结算出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round_2.round_id),
+        "nodes=6".to_owned(),
+        "recorded=6".to_owned(),
+        "absorbed=0".to_owned(),
+        format!("earned_total={}", report.earned_xp),
+        "transition=\"active->completed\"".to_owned(),
+        "phase=\"post_commit\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(finished[0].contains(&expected), "结算出口缺 {expected}：\n{}", finished[0]);
+    }
+
+    // 同日直插回合再交卷 = 逐节点折叠：absorbed info 行 + absorbed=2 出口。
+    let (round_3, answers_3) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let (buffer, _logs) = capture_thread_logs();
+    let report_3 = service
+        .quiz_complete(&user_id, &course, &round_3, &answers_3)
+        .await
+        .unwrap();
+    assert_eq!(report_3.earned_xp, 0, "同日折叠零计薪");
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished")
+            .iter()
+            .filter(|line| line.contains("result=\"absorbed\""))
+            .count(),
+        2,
+        "两节点逐笔锚吸收 info：\n{captured}"
+    );
+    let finished = matching_log_lines(&captured, "INFO", "quiz round settlement finished");
+    assert_eq!(finished.len(), 1, "{captured}");
+    for expected in ["nodes=2", "recorded=0", "absorbed=2", "earned_total=0"] {
+        assert!(finished[0].contains(expected), "折叠出口缺 {expected}：\n{}", finished[0]);
+    }
+
+    // 删课收尾调用 abandon_active_rounds：scope="course"、rows_affected=1。
+    let (_round_4, _answers_4) =
+        insert_two_node_round(&service, &user_id, &course_id, &lessons, &activities).await;
+    let (buffer, _logs) = capture_thread_logs();
+    service.delete_course(&course, &user_id).await.unwrap();
+    let captured = captured_log_text(&buffer);
+    let course_abandon = matching_log_lines(&captured, "INFO", "quiz rounds abandoned");
+    assert_eq!(course_abandon.len(), 1, "删课放弃一行：\n{captured}");
+    assert!(course_abandon[0].contains("scope=\"course\""), "{}", course_abandon[0]);
+    assert!(course_abandon[0].contains("rows_affected=1"), "{}", course_abandon[0]);
+}
+
+/// sf9 Slice 2b：quiz 判分是纯读零落账——每题一行 `debug`（INFO 捕获看不见，
+/// debug 档捕获可见；两行 = 两题）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_quiz_grade_logs_one_debug_line_per_question() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+
+    // INFO 捕获：判分行不可见（纯读判分定为 debug 级）。
+    let (buffer, _logs) = capture_thread_logs();
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap();
+    assert!(feedback.correct);
+    let captured = captured_log_text(&buffer);
+    assert!(
+        matching_log_lines(&captured, "INFO", "quiz round graded").is_empty(),
+        "判分行不得为 info：\n{captured}"
+    );
+
+    // DEBUG 捕获：每题一行 debug。
+    let (buffer, _logs) = capture_thread_logs_at(tracing::Level::DEBUG);
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap();
+    assert!(feedback.correct);
+    let captured = captured_log_text(&buffer);
+    let graded = matching_log_lines(&captured, "DEBUG", "quiz round graded");
+    assert_eq!(graded.len(), 1, "答对恰一行 debug：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("round=\"{}\"", round.round_id),
+        format!("activity=\"{}\"", activities[0]),
+        "correct=true".to_owned(),
+    ] {
+        assert!(graded[0].contains(&expected), "判分行缺 {expected}：\n{}", graded[0]);
+    }
+
+    // 答错同一题：correct=false 一行，两行 = 两题。
+    let feedback = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("A"))
+        .await
+        .unwrap();
+    assert!(!feedback.correct);
+    let captured = captured_log_text(&buffer);
+    let graded = matching_log_lines(&captured, "DEBUG", "quiz round graded");
+    assert_eq!(graded.len(), 2, "每题一行（两题两行）：\n{captured}");
+    assert!(
+        graded[1].contains("correct=false"),
+        "第二行如实记错：\n{}",
+        graded[1]
+    );
+
+    // 判分失败出口（不在计划内的题 / 已终态回合）：走 warn，终态带 details.kind。
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .quiz_grade(&user_id, &course, &round.round_id, "not-in-plan", &json!("B"))
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round grade failed");
+    assert_eq!(failed.len(), 1, "判分失败走 warn：\n{captured}");
+    let _superseding = service.quiz_start(&user_id, &course).await.unwrap();
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .quiz_grade(&user_id, &course, &round.round_id, &activities[0], &json!("B"))
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    let failed = matching_log_lines(&captured, "WARN", "quiz round grade failed");
+    assert_eq!(failed.len(), 1, "终态回合判分失败走 warn：\n{captured}");
+    assert!(
+        failed[0].contains("details.kind=\"quiz.round_superseded\""),
+        "{}",
+        failed[0]
+    );
+}
+
+/// sf9 Slice 3 夹具：一节带客观题的课 + 完成种卡 + 全部到期，返回 (course_id, 课程卡 id)。
+async fn sf9_review_fixture(
+    service: &LearningService,
+    user_id: &UserId,
+) -> (String, String) {
+    let (course_id, lessons, _activities) = seed_quiz_course(service, user_id, 1).await;
+    let lesson_id = LearningLessonId::parse(&lessons[0]).unwrap();
+    service
+        .update_lesson_progress(&lesson_id, user_id, LessonStatus::Completed)
+        .await
+        .unwrap();
+    make_all_due(service, user_id).await;
+    let due = service
+        .due_reviews(user_id, 30, &[], true, false, &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1, "夹具前提：恰一张课程到期卡");
+    (course_id, due[0].id.clone().into_string())
+}
+
+/// sf9 Slice 3：课程复习两个写口（提交推进 rating + 作答）的入口/出口行；
+/// 真实推进 settlement=recorded、自评 again 后同日重推 = 幂等空转走 warn。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_course_review_write_mouths_log_entry_exit_and_settlement() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, card) = sf9_review_fixture(&service, &user_id).await;
+
+    // 答对作答：作答出口行 advanced=false（schedule 未动）。
+    let (buffer, _logs) = capture_thread_logs();
+    let result = service
+        .answer_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, json!("B"), false, Some(1_000))
+        .await
+        .unwrap();
+    assert!(result.correct);
+    assert!(!result.advanced);
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let enter = matching_log_lines(&captured, "INFO", "review answer start");
+    assert_eq!(enter.len(), 1, "作答入口 info：\n{captured}");
+    assert!(enter[0].contains(&format!("item=\"{card}\"")), "{}", enter[0]);
+    assert!(enter[0].contains("source=\"course\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review answer finished");
+    assert_eq!(exits.len(), 1, "作答出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("item=\"{card}\""),
+        "source=\"course\"".to_owned(),
+        "advanced=false".to_owned(),
+        "settlement=\"none\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "作答出口缺 {expected}：\n{}", exits[0]);
+    }
+
+    // 自评 good：真实推进 + 一笔 recorded 结算。
+    let (buffer, _logs) = capture_thread_logs();
+    let rated = service
+        .rate_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(rated.advanced);
+    let captured = captured_log_text(&buffer);
+    let enter = matching_log_lines(&captured, "INFO", "review push start");
+    assert_eq!(enter.len(), 1, "推进入口 info：\n{captured}");
+    assert!(enter[0].contains("rating_source=\"self\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review push finished");
+    assert_eq!(exits.len(), 1, "推进出口 info：\n{captured}");
+    for expected in [
+        format!("course=\"{course_id}\""),
+        format!("item=\"{card}\""),
+        "source=\"course\"".to_owned(),
+        "rating=\"good\"".to_owned(),
+        "advanced=true".to_owned(),
+        "settlement=\"recorded\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "推进出口缺 {expected}：\n{}", exits[0]);
+    }
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished").len(),
+        1,
+        "结算行在场：\n{captured}"
+    );
+
+    // 同日重推 = 幂等空转：出口走 warn（避开 reason="stale"），零结算行。
+    let (buffer, _logs) = capture_thread_logs();
+    let stale = service
+        .rate_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(!stale.advanced, "夹具前提：同日重推被门拦下");
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains("reason=\"stale\""), "避开既有片段：\n{captured}");
+    let stale_exits = matching_log_lines(&captured, "WARN", "review push finished");
+    assert_eq!(stale_exits.len(), 1, "重复推门幂等空转走 warn：\n{captured}");
+    assert!(stale_exits[0].contains("result=\"gate_blocked\""), "{}", stale_exits[0]);
+    assert!(stale_exits[0].contains("elapsed_ms="), "{}", stale_exits[0]);
+    assert_eq!(
+        matching_log_lines(&captured, "INFO", "xp settlement finished").len(),
+        0,
+        "被拦重推零结算：\n{captured}"
+    );
+
+    // 重新到期后同日答错（forgot）→ auto-lapse：作答出口 advanced=true +
+    // 同日锚已存在 → settlement=absorbed（锚吸收仍为 info）。
+    make_all_due(&service, &user_id).await;
+    let (buffer, _logs) = capture_thread_logs();
+    let result = service
+        .answer_review(&LearningReviewItemId::parse(&card).unwrap(), &user_id, Value::Null, true, None)
+        .await
+        .unwrap();
+    assert!(!result.correct);
+    assert!(result.advanced);
+    let captured = captured_log_text(&buffer);
+    let exits = matching_log_lines(&captured, "INFO", "review answer finished");
+    assert_eq!(exits.len(), 1, "{captured}");
+    assert!(exits[0].contains("advanced=true"), "{}", exits[0]);
+    assert!(exits[0].contains("rating=\"again\""), "{}", exits[0]);
+    assert!(exits[0].contains("settlement=\"absorbed\""), "{}", exits[0]);
+    let absorbed = matching_log_lines(&captured, "INFO", "xp settlement finished");
+    assert_eq!(absorbed.len(), 1, "auto-lapse 锚吸收为 info：\n{captured}");
+    assert!(absorbed[0].contains("result=\"absorbed\""), "{}", absorbed[0]);
+
+    // 缺失卡：入口 info + 失败出口 warn。
+    let missing_id = LearningReviewItemId::new();
+    let (buffer, _logs) = capture_thread_logs();
+    let _ = service
+        .rate_review(&missing_id, &user_id, ReviewRating::Good)
+        .await
+        .unwrap_err();
+    let captured = captured_log_text(&buffer);
+    assert_eq!(matching_log_lines(&captured, "INFO", "review push start").len(), 1, "{captured}");
+    assert_eq!(matching_log_lines(&captured, "WARN", "review push failed").len(), 1, "{captured}");
+}
+
+/// sf9 Slice 3b：自建题复习两个写口（rate_custom_inner + answer_custom_review）
+/// 的入口/出口行；同日重评 = 幂等空转 warn。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf9_custom_review_write_mouths_log_entry_exit_and_settlement() {
+    pad_global_tracing_subscriber();
+    let (service, user_id) = checkin_test_service().await;
+    let _card = service
+        .create_custom_question(
+            &user_id,
+            CreateCustomQuestionRequest {
+                kind: ActivityKind::TrueFalse,
+                prompt: "FSRS schedules reviews per card.".into(),
+                options: vec!["true".into(), "false".into()],
+                answer: json!(true),
+                explanation: String::new(),
+                distractors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    make_all_due(&service, &user_id).await;
+    let due = service
+        .due_reviews(&user_id, 10, &[], true, true, &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1, "夹具前提：恰一张自建到期卡");
+    let card = due[0].id.clone().into_string();
+
+    // 自评 easy：真实推进 + recorded。
+    let (buffer, _logs) = capture_thread_logs();
+    let rated = service
+        .rate_custom_review(&card, &user_id, ReviewRating::Easy)
+        .await
+        .unwrap();
+    assert!(rated.advanced);
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains(user_id.as_str()), "不得打 user_id：\n{captured}");
+    let enter = matching_log_lines(&captured, "INFO", "review push start");
+    assert_eq!(enter.len(), 1, "推进入口 info：\n{captured}");
+    assert!(enter[0].contains("source=\"custom\""), "{}", enter[0]);
+    assert!(enter[0].contains("rating_source=\"self\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review push finished");
+    assert_eq!(exits.len(), 1, "推进出口 info：\n{captured}");
+    for expected in [
+        format!("item=\"{card}\""),
+        "source=\"custom\"".to_owned(),
+        "rating=\"easy\"".to_owned(),
+        "advanced=true".to_owned(),
+        "settlement=\"recorded\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "自建推进出口缺 {expected}：\n{}", exits[0]);
+    }
+
+    // 同日重评 = 幂等空转 warn。
+    let (buffer, _logs) = capture_thread_logs();
+    let stale = service
+        .rate_custom_review(&card, &user_id, ReviewRating::Good)
+        .await
+        .unwrap();
+    assert!(!stale.advanced, "夹具前提：同日重评被门拦下");
+    let captured = captured_log_text(&buffer);
+    assert!(!captured.contains("reason=\"stale\""), "避开既有片段：\n{captured}");
+    let stale_exits = matching_log_lines(&captured, "WARN", "review push finished");
+    assert_eq!(stale_exits.len(), 1, "重评幂等空转走 warn：\n{captured}");
+    assert!(stale_exits[0].contains("result=\"gate_blocked\""), "{}", stale_exits[0]);
+
+    // 作答（同日拉回到期后答错自动 again）：作答出口 advanced=true +
+    // 内嵌推进行同日锚吸收 settlement=absorbed。
+    sqlx::query("UPDATE learning_custom_questions SET due_at = ? WHERE custom_question_id = ?")
+        .bind(now_ms() - 1000)
+        .bind(card.as_str())
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    let (buffer, _logs) = capture_thread_logs();
+    let wrong = service
+        .answer_custom_review(&card, &user_id, json!("wrong"), false)
+        .await
+        .unwrap();
+    assert!(!wrong.correct);
+    assert!(wrong.advanced);
+    let captured = captured_log_text(&buffer);
+    let enter = matching_log_lines(&captured, "INFO", "review answer start");
+    assert_eq!(enter.len(), 1, "作答入口 info：\n{captured}");
+    assert!(enter[0].contains("source=\"custom\""), "{}", enter[0]);
+    let exits = matching_log_lines(&captured, "INFO", "review answer finished");
+    assert_eq!(exits.len(), 1, "作答出口 info：\n{captured}");
+    for expected in [
+        format!("item=\"{card}\""),
+        "source=\"custom\"".to_owned(),
+        "advanced=true".to_owned(),
+        "rating=\"again\"".to_owned(),
+        "settlement=\"absorbed\"".to_owned(),
+        "elapsed_ms=".to_owned(),
+    ] {
+        assert!(exits[0].contains(&expected), "自建作答出口缺 {expected}：\n{}", exits[0]);
+    }
+    // 内嵌 auto-again 推进（独立写口）留自己的行。
+    let push_exits = matching_log_lines(&captured, "INFO", "review push finished");
+    assert_eq!(push_exits.len(), 1, "内嵌 auto-again 推进行：\n{captured}");
+    assert!(push_exits[0].contains("rating_source=\"auto\""), "{}", push_exits[0]);
+    assert!(push_exits[0].contains("settlement=\"absorbed\""), "{}", push_exits[0]);
+
+    // 同日再答未到期自建卡 = 门阻挡幂等空转 warn。
+    let (buffer, _logs) = capture_thread_logs();
+    let blocked = service
+        .answer_custom_review(&card, &user_id, json!("wrong"), false)
+        .await
+        .unwrap();
+    assert!(!blocked.advanced);
+    let captured = captured_log_text(&buffer);
+    assert_eq!(
+        matching_log_lines(&captured, "WARN", "review answer finished").len(),
+        1,
+        "自建作答被门拦下走 warn：\n{captured}"
+    );
+}
+
+// ── sf16：缺失行落账为可消费缺口 ─────────────────────────────────────────────
+
+/// 等到本课落的 applied 批次数 ≥ `at_least`（多轮 kick 的测试用——单数版
+/// `wait_for_growth_batch` 在第一轮落地后对后续轮立即返回）。
+async fn wait_for_applied_batches(service: &LearningService, course_id: &str, at_least: i64) {
+    for _ in 0..2000 {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM learning_growth_batches \
+             WHERE course_id = ? AND status = 'applied'",
+        )
+        .bind(course_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+        if count >= at_least {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let batches: Vec<(String, String)> = sqlx::query_as(
+        "SELECT status, note FROM learning_growth_batches \
+         WHERE course_id = ? ORDER BY seq DESC LIMIT 3",
+    )
+    .bind(course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    panic!("growth batches did not land in time (wanted {at_least}): {batches:?}");
+}
+
+/// sf16 R-a（每轮打回即落）：评审回包带挂号表缺失行 + 打回 → 缺失行经
+/// findings 落表（field = `missing-row`，issue 用「」引概念名，ts = 首现
+/// 时间，node 填批内教该概念的节点标题），打回的问题清单同轮落表（field =
+/// `problem`）——此前缺失行随被拒批整批丢弃、正常打回路径不入 findings
+/// （末轮报告只以字符串活在动作簿 Failed 行的 reason）。重裁过门落库后留痕
+/// 仍在（只增审计面，不参与判定）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_rejection_rounds_ledger_missing_rows_and_problems_as_findings() {
+    let _provenance =
+        crate::switch_env_guard(crate::learning_graph::REVIEW_PROVENANCE_SWITCH_ENV, None);
+    let _void =
+        crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = serde_json::json!({
+        "nodes": [
+            {"title": "闷蒸基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "闷蒸", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+        "note": "首批"
+    })
+    .to_string();
+    let reject_reply = serde_json::json!({
+        "verdict": "reject",
+        "problems": [
+            {"node": "闷蒸基础", "field": "teaches",
+             "issue": "「闷蒸」在已教账中没出现，本批内容依赖它",
+             "advice": "先教或先挂号闷蒸"}
+        ],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "缺失"}]
+    })
+    .to_string();
+    let pass_reply = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "常识"}]
+    })
+    .to_string();
+    let completer = SequencedCompleter::new(vec![
+        batch_json,
+        reject_reply,
+        // 重裁同稿再评：pass 臂 = 缺失行被教练补教后机械面放行（此处脚本化）。
+        serde_json::json!({
+            "nodes": [
+                {"title": "闷蒸基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+                 "teaches": [{"name": "闷蒸", "tier": "know"}],
+                 "assumes": [{"name": "向量基础", "tier": "know"}]}
+            ],
+            "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+            "note": "首批"
+        })
+        .to_string(),
+        pass_reply,
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+    let pool = service.pool_for_tests();
+    // 批次落库 = 重裁后真接受（零降级）。
+    let (status, note): (String, String) = sqlx::query_as(
+        "SELECT status, note FROM learning_growth_batches \
+         WHERE course_id = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(&course_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "applied", "{note}");
+    assert!(!note.contains("评审降级放行"), "重裁过门真接受：{note}");
+    // 缺失行留痕：field = missing-row、「」引概念名、node = 节点标题、ts 有值。
+    let missing: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT node, issue, advice, ts FROM learning_structure_findings \
+         WHERE course_id = ? AND field = 'missing-row' ORDER BY seq",
+    )
+    .bind(&course_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(missing.len(), 1, "打回轮的缺失行落账：{missing:?}");
+    assert_eq!(missing[0].0, "闷蒸基础", "node 填批内教该概念的节点标题");
+    assert!(
+        missing[0].1.contains("「闷蒸」"),
+        "issue 用「」引概念名（m3 退休靠它）：{}",
+        missing[0].1
+    );
+    assert!(missing[0].1.contains("静置排气"), "issue 点名缺失的名词");
+    assert!(missing[0].3 > 0, "首现时间 = 现成 ts 列");
+    // 打回问题清单留痕：field = problem，node/issue/advice 照抄问题条。
+    let problems: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT node, issue, advice FROM learning_structure_findings \
+         WHERE course_id = ? AND field = 'problem' ORDER BY seq",
+    )
+    .bind(&course_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(problems.len(), 1, "打回的问题清单落账：{problems:?}");
+    assert_eq!(problems[0].0, "闷蒸基础");
+    assert!(problems[0].1.contains("「闷蒸」"), "{}", problems[0].1);
+    assert_eq!(problems[0].2, "先教或先挂号闷蒸");
+}
+
+/// sf16 R-b/R-c（Scripted 夹具全链路）：打回轮留下的缺失行缺口 → 下一批
+/// 教练上下文的【未处置概念缺口（评审留痕）】块含该概念（经 m3 分类器——
+/// missing-row 走结构化标记识别）；教练补教该概念落库后，再下一批的教练
+/// 上下文不再含该缺口（`gap_resolved` 对照已教账退休——块名是「未处置」）。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_missing_row_gap_reaches_coach_context_and_retires_once_taught() {
+    let _provenance =
+        crate::switch_env_guard(crate::learning_graph::REVIEW_PROVENANCE_SWITCH_ENV, None);
+    let _void =
+        crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+    let _coach =
+        crate::switch_env_guard(crate::switches::COACH_FINDINGS_INPUT_SWITCH_ENV, Some("on"));
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+
+    // 跑 1：打回轮留缺失行缺口；重裁改教「研磨」落库（「闷蒸」缺口留在账上）。
+    let draft_a = serde_json::json!({
+        "nodes": [
+            {"title": "闷蒸基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "闷蒸", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+        "note": "首批"
+    })
+    .to_string();
+    let reject_reply = serde_json::json!({
+        "verdict": "reject",
+        "problems": [
+            {"node": "闷蒸基础", "field": "teaches",
+             "issue": "「闷蒸」在已教账中没出现，本批内容依赖它",
+             "advice": "先教或先挂号闷蒸"}
+        ],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "缺失"}]
+    })
+    .to_string();
+    let draft_b = serde_json::json!({
+        "nodes": [
+            {"title": "研磨基础", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "研磨", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "研磨", "aliases": [], "definition": "把咖啡豆磨成适合冲煮的粗细"}],
+        "note": "首批改稿"
+    })
+    .to_string();
+    let pass_b = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "研磨", "term": "粗细", "source": "常识"}]
+    })
+    .to_string();
+    let run1 = SequencedCompleter::new(vec![draft_a, reject_reply, draft_b, pass_b]);
+    *service.course_completer.write().unwrap() = Some(run1.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_growth_batch(&service, &course_id).await;
+
+    // 跑 2：教练上下文带缺失行缺口块——「闷蒸」经 m3 结构化标记进缺口行。
+    let draft_c = serde_json::json!({
+        "nodes": [
+            {"title": "闷蒸实操", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "闷蒸", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "闷蒸", "aliases": [], "definition": "注水后静置排气的过程"}],
+        "note": "补教闷蒸"
+    })
+    .to_string();
+    let pass_c = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "闷蒸", "term": "静置排气", "source": "常识"}]
+    })
+    .to_string();
+    let run2 = SequencedCompleter::new(vec![draft_c, pass_c]);
+    *service.course_completer.write().unwrap() = Some(run2.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_applied_batches(&service, &course_id, 2).await;
+    let prompt2 = run2.prompt(0).expect("跑 2 的教练起草 prompt");
+    assert!(
+        prompt2.contains("【未处置概念缺口（评审留痕）】"),
+        "缺口块在场：{prompt2}"
+    );
+    let gap_line = "- 「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）（建议：后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点）";
+    assert!(prompt2.contains(gap_line), "缺口行含打回轮的缺失行概念：{prompt2}");
+
+    // 跑 3：「闷蒸」已在已教账（跑 2 落库 teaches）→ 缺口退休，块整体不在场。
+    let draft_d = serde_json::json!({
+        "nodes": [
+            {"title": "冲煮参数入门", "purpose": "p", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "冲煮参数", "tier": "know"}],
+             "assumes": [{"name": "向量基础", "tier": "know"}]}
+        ],
+        "mints": [{"canonical": "冲煮参数", "aliases": [], "definition": "围绕水温与粉水比的过程参数"}],
+        "note": "下一批"
+    })
+    .to_string();
+
+    let pass_d = serde_json::json!({
+        "verdict": "pass",
+        "problems": [],
+        "term_provenance": [{"concept": "冲煮参数", "term": "粉水比", "source": "常识"}]
+    })
+    .to_string();
+    let run3 = SequencedCompleter::new(vec![draft_d, pass_d]);
+    *service.course_completer.write().unwrap() = Some(run3.clone());
+    service.kick_growth(&owner, &course, true, None).await.unwrap();
+    wait_for_applied_batches(&service, &course_id, 3).await;
+    let prompt3 = run3.prompt(0).expect("跑 3 的教练起草 prompt");
+    assert!(
+        !prompt3.contains("【未处置概念缺口（评审留痕）】"),
+        "「闷蒸」已教：缺口退休，块整体不在场：{prompt3}"
+    );
+    assert!(!prompt3.contains("静置排气"), "缺口行不再回灌：{prompt3}");
+}
+
+/// sf16 R2（map §十 裁决）：修补回合按 field 排除教练类留痕——`missing-row` /
+/// `provenance_voided` 进教练缺口块，不进结构修补 LLM 输入（修补只会结构
+/// op，读了也处置不了）。消费口径不动：水位仍推过全部行——这些行会显示
+/// 「修补已读」但实际没被读过，代价按裁决接受；普通留痕照常进输入。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_repair_input_excludes_coach_class_findings_by_field() {
+    let completer = ScriptedCompleter::new(r#"{"ops": []}"#, false);
+    let calls = completer.clone();
+    let (service, user_id, course) = seed_maintenance_course(1, 1, completer).await;
+    // 教练类两行（seq 排在种子普通行之后）。
+    insert_finding(
+        &service,
+        course.as_str(),
+        2,
+        "concept-review",
+        "missing-row",
+        "「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）",
+        "后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点",
+    )
+    .await;
+    insert_finding(
+        &service,
+        course.as_str(),
+        3,
+        "concept-review",
+        "provenance_voided",
+        "挂号表行作废：「闷蒸/静置排气」自教 ref 指向提名概念自身（循环自证），该行不计入本批挂号；概念另有合法挂号行，结论放行不受影响",
+        "留痕不挡门；同形词的出处由后续批次真实供给后再评估",
+    )
+    .await;
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "noop", "回合照常跑（新行仍触发，既有语义）");
+    let input = calls.last_user.lock().unwrap().clone().expect("修补 LLM 输入");
+    assert!(input.contains("留痕 0"), "普通留痕照常进修补输入：{input}");
+    assert!(!input.contains("静置排气"), "missing-row 行不进修补输入：{input}");
+    assert!(!input.contains("循环自证"), "provenance_voided 行不进修补输入：{input}");
+    // 消费口径：水位推过全部行（教练类行显示「修补已读」但没被读过——按
+    // 裁决接受）；全部已消费 → 二回合 skipped 零 LLM。
+    assert_eq!(maintenance_watermark(&service, &course).await, Some(3));
+    let second = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(second.status, "skipped");
+    assert_eq!(calls.calls.load(AtomicOrdering::SeqCst), 1, "二回合零 LLM");
+}
+
+/// sf16 R2 伴生：未消费行全是教练类时回合照跑（「任一新行仍触发
+/// needs_repair」的既有语义不动），输入的留痕段回「（无留痕）」；水位照推
+/// 过教练类行——教练类行不会把修补触发面卡死在常触发态。
+#[tokio::test]
+#[serial_test::serial]
+async fn sf16_repair_round_with_only_coach_class_rows_consumes_and_skips_next() {
+    let completer = ScriptedCompleter::new(r#"{"ops": []}"#, false);
+    let calls = completer.clone();
+    let (service, user_id, course) = seed_maintenance_course(0, 1, completer).await;
+    insert_finding(
+        &service,
+        course.as_str(),
+        1,
+        "concept-review",
+        "missing-row",
+        "「闷蒸」在挂号表中自认无出处（名词 静置排气 查无出处）",
+        "后续批次可先教或先挂号「闷蒸」，再承载依赖它的节点",
+    )
+    .await;
+    let summary = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.status, "noop", "只有教练类行也照跑（不 skip）");
+    let input = calls.last_user.lock().unwrap().clone().expect("修补 LLM 输入");
+    assert!(input.contains("（无留痕）"), "排除后无输入行：{input}");
+    assert!(!input.contains("静置排气"), "教练类行不进输入：{input}");
+    assert_eq!(
+        maintenance_watermark(&service, &course).await,
+        Some(1),
+        "水位推过教练类行"
+    );
+    let second = service
+        .run_structure_repair(&user_id, &course, None)
+        .await
+        .unwrap();
+    assert_eq!(second.status, "skipped");
+    assert_eq!(calls.calls.load(AtomicOrdering::SeqCst), 1, "二回合零 LLM");
+}
+
+
+// ---------------------------------------------------------------------------
+// sf12 到期读数单源片段 + quiz 选题活性过滤（G10 / G11）
+// ---------------------------------------------------------------------------
+
+/// sf12 卡夹具：给课时插一枚活动行 + 一枚到期复习卡（stability 1 / 上次
+/// 推进 5 天前 = 软闸低 R 形态），返回 (activity_id, review_item_id)。
+async fn seed_served_card(
+    service: &LearningService,
+    lesson_id: &str,
+    enrollment_id: &str,
+    kind: &str,
+    due_at: i64,
+) -> (String, String) {
+    let pool = service.pool_for_tests();
+    let activity_id = LearningActivityId::new().into_string();
+    let position: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(position) + 1, 0) FROM learning_activities WHERE lesson_id = ?",
+    )
+    .bind(lesson_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_activities \
+         (activity_id, lesson_id, kind, prompt, config_json, position) \
+         VALUES (?, ?, ?, 'sf12 题面', ?, ?)",
+    )
+    .bind(&activity_id)
+    .bind(lesson_id)
+    .bind(kind)
+    .bind(r#"{"answer":"B","options":["A","B"],"explanation":"","distractors":[],"matches":[]}"#)
+    .bind(position)
+    .execute(pool)
+    .await
+    .unwrap();
+    let review_item_id = LearningReviewItemId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_review_items \
+         (review_item_id, enrollment_id, activity_id, due_at, stability_days, difficulty, \
+          review_count, lapse_count, last_reviewed_at, updated_at) \
+         VALUES (?, ?, ?, ?, 1.0, 5.0, 1, 0, ?, ?)",
+    )
+    .bind(&review_item_id)
+    .bind(enrollment_id)
+    .bind(&activity_id)
+    .bind(due_at)
+    .bind(due_at - 5 * 86_400_000)
+    .bind(now_ms())
+    .execute(pool)
+    .await
+    .unwrap();
+    (activity_id, review_item_id)
+}
+
+/// sf12 软闸供给节点夹具：准备课教 X@teach，主干课候选 assumes X@apply
+/// （soft_gate_blocked_reports_supplier_due_count 同构），返回
+/// (准备课 id, 供给节点 id, 主干课 id, 准备课 enrollment_id)。
+async fn seed_soft_gate_pair(
+    service: &LearningService,
+    user_id: &UserId,
+) -> (String, String, LearningCourseId, String) {
+    let (prep_course, prep_module) = insert_graph_course_shell(service, "准备课").await;
+    let concept_x = mint_registry_concept(service, "特征值").await;
+    let supplier =
+        insert_graph_node_with_ref(service, &prep_module, "教特征值", &concept_x, "teaches", "teach")
+            .await;
+    let (main_course, main_module) = insert_graph_course_shell(service, "主干课").await;
+    let main_course_id = LearningCourseId::parse(&main_course).unwrap();
+    insert_graph_node_with_ref(service, &main_module, "应用特征值", &concept_x, "assumes", "apply")
+        .await;
+    let enrollment_id = LearningEnrollmentId::new().into_string();
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(user_id.as_str())
+    .bind(&prep_course)
+    .bind(now)
+    .bind(now)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    (prep_course, supplier, main_course_id, enrollment_id)
+}
+
+/// 软闸供给 due 读数（真实组装面 course_detail → ready_partition），
+/// 并钉住「被挡条目恰一条」的夹具前提。
+async fn soft_gate_supplier_due(
+    service: &LearningService,
+    main_course: &LearningCourseId,
+    user_id: &UserId,
+) -> i64 {
+    let detail = service
+        .course_detail(main_course, Some(user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert_eq!(
+        graph.blocked.len(),
+        1,
+        "低 R 供给挡候选（夹具必须成立）: {:?}",
+        graph.blocked
+    );
+    graph.blocked[0].due_count
+}
+
+/// sf12 红→绿（票面 G10 探针 1 的软闸臂）：edit-pending 的卡，复习队列与
+/// 徽章早已排除（review.rs / course.rs WHERE），但软闸供给 due 只滤归档
+/// ——「现在有多少可行动的到期卡」四处读数必须同一活性链。接入可服务卡
+/// 片段后 edit-pending 卡在软闸 due 里退场；R 面不受影响（记忆强度读数
+/// 不是行动读数，被挡条目照在）。
+#[tokio::test]
+async fn soft_gate_supplier_due_matches_served_queue_on_card_liveness() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+    let (prep_course, supplier, main_course, enrollment_id) =
+        seed_soft_gate_pair(&service, &user_id).await;
+    let now = now_ms();
+    let day = 86_400_000i64;
+    let (_, _) =
+        seed_served_card(&service, &supplier, &enrollment_id, "single_choice", now - day).await;
+    let (_, b_item) =
+        seed_served_card(&service, &supplier, &enrollment_id, "true_false", now - day).await;
+    let (_, c_item) =
+        seed_served_card(&service, &supplier, &enrollment_id, "fill_in_blank", now - day).await;
+    service
+        .archive_review_item(&LearningReviewItemId::parse(&c_item).unwrap(), &user_id)
+        .await
+        .unwrap();
+    service
+        .mark_review_edit_pending(&LearningReviewItemId::parse(&b_item).unwrap(), &user_id, None)
+        .await
+        .unwrap();
+
+    // 队列与徽章（改前已对）：三张卡只服务未归档未待修的 A。
+    let queue = service
+        .due_reviews(
+            &user_id,
+            30,
+            &[LearningCourseId::parse(&prep_course).unwrap()],
+            true,
+            false,
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "队列只出未归档未待修卡");
+    assert_eq!(queue[0].question.kind, ActivityKind::SingleChoice);
+    let badge = service
+        .list_courses(&user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id.as_str() == prep_course)
+        .unwrap()
+        .due_today;
+    assert_eq!(badge, 1, "徽章同口径");
+
+    // 软闸 due（红）：edit-pending 的 B 现在仍被数进去（2 ≠ 1）。
+    assert_eq!(
+        soft_gate_supplier_due(&service, &main_course, &user_id).await,
+        1,
+        "软闸 due 必须与队列同活性口径"
+    );
+}
+
+/// sf12 软闸语义变化钉（票面订正节已裁可接受）：归档供给课的 due 归 0
+/// （前端转早练文案）。R 面照旧全宽——被挡条目保留，只是到期数如实归零
+/// （ADR-0017 修正案：归档课已掌握的前置照常支撑就绪门）。
+#[tokio::test]
+async fn soft_gate_supplier_due_drops_to_zero_when_supply_course_is_archived() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+    let (prep_course, supplier, main_course, enrollment_id) =
+        seed_soft_gate_pair(&service, &user_id).await;
+    let (_, _) = seed_served_card(
+        &service,
+        &supplier,
+        &enrollment_id,
+        "single_choice",
+        now_ms() - 86_400_000,
+    )
+    .await;
+    assert!(
+        soft_gate_supplier_due(&service, &main_course, &user_id).await >= 1,
+        "夹具必须先数到供给到期卡"
+    );
+
+    service
+        .set_course_archived(&LearningCourseId::parse(&prep_course).unwrap(), true)
+        .await
+        .unwrap();
+    let detail = service
+        .course_detail(&main_course, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail.graph.expect("graph view survives supplier archiving");
+    assert_eq!(
+        graph.blocked.len(),
+        1,
+        "R 面全宽：归档供给课照旧支撑就绪门（ADR-0017 修正案）"
+    );
+    assert_eq!(
+        graph.blocked[0].due_count, 0,
+        "归档供给课的 due 归 0（红：改前仍照数）"
+    );
+}
+
+/// sf12 别名遮蔽护栏（实现正确性测试，先写好放着）：「可服务卡」骨架
+/// 刻意不带 learning_courses join——course.rs 的徽章子查询靠外层别名 `c`
+/// 关联。片段若自带 `JOIN learning_courses c`，内层 `c` 遮蔽外层，
+/// 关联恒真，每门课都数到全用户的到期卡。两门课、不同卡数，另加他人卡
+/// 与死卡干扰项，各自计数必须分毫不差。
+#[tokio::test]
+async fn due_badge_counts_stay_per_course_with_shared_card_join() {
+    let (service, user_id) = checkin_test_service().await;
+    let now = now_ms();
+    let (course_a, lesson_a, enrollment_a) =
+        seed_course_with_lesson(&service, &user_id, now).await;
+    let (course_b, lesson_b, enrollment_b) =
+        seed_course_with_lesson(&service, &user_id, now).await;
+
+    // A：两张到期活卡。B：一张到期活卡 + 一张归档卡 + 一张待修卡。
+    let (_, _) =
+        seed_served_card(&service, &lesson_a, &enrollment_a, "single_choice", now - 1000).await;
+    let (_, _) =
+        seed_served_card(&service, &lesson_a, &enrollment_a, "true_false", now - 1000).await;
+    let (_, _) =
+        seed_served_card(&service, &lesson_b, &enrollment_b, "single_choice", now - 1000).await;
+    let (_, b_archived) =
+        seed_served_card(&service, &lesson_b, &enrollment_b, "true_false", now - 1000).await;
+    let (_, b_pending) =
+        seed_served_card(&service, &lesson_b, &enrollment_b, "fill_in_blank", now - 1000).await;
+    service
+        .archive_review_item(&LearningReviewItemId::parse(&b_archived).unwrap(), &user_id)
+        .await
+        .unwrap();
+    service
+        .mark_review_edit_pending(&LearningReviewItemId::parse(&b_pending).unwrap(), &user_id, None)
+        .await
+        .unwrap();
+
+    // 他人卡干扰项：课程 A 里另一个用户的到期卡不进本用户徽章。
+    let other_enrollment = LearningEnrollmentId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&other_enrollment)
+    .bind(generate_id())
+    .bind(&course_a)
+    .bind(now)
+    .bind(now)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let (_, _) =
+        seed_served_card(&service, &lesson_a, &other_enrollment, "single_choice", now - 1000).await;
+
+    let summaries = service.list_courses(&user_id).await.unwrap();
+    let a = summaries
+        .iter()
+        .find(|c| c.id.as_str() == course_a)
+        .expect("course A listed");
+    let b = summaries
+        .iter()
+        .find(|c| c.id.as_str() == course_b)
+        .expect("course B listed");
+    assert_eq!(
+        a.due_today, 2,
+        "A 只数本用户两张活卡（别名遮蔽陷阱会数到全部到期卡）"
+    );
+    assert_eq!(b.due_today, 1, "B 只数本用户一张活卡");
+    let detail_a = service
+        .course_detail(&LearningCourseId::parse(&course_a).unwrap(), Some(&user_id))
+        .await
+        .unwrap();
+    let detail_b = service
+        .course_detail(&LearningCourseId::parse(&course_b).unwrap(), Some(&user_id))
+        .await
+        .unwrap();
+    assert_eq!(detail_a.due_review_count, 2, "详情计数同口径");
+    assert_eq!(detail_b.due_review_count, 1, "详情计数同口径");
+}
+
+/// sf12 红→绿（票面 G10 探针 3 的读数臂）：退役题型（matching）的存量卡
+/// 「保留只是不出队」（models.rs review_eligible），但徽章/记忆负荷不过
+/// 题型也不连题目行——计入即误导（点进队列没有这张卡）。可服务卡片段接
+/// 注册表白名单 + 活性链后：due_today / due_review_count / 逾期 / 状态
+/// 分布全部退场；队列口径逐字不动（它就是收敛目标口径）。
+#[tokio::test]
+async fn retired_matching_cards_stay_out_of_due_readouts() {
+    let (service, user_id) = checkin_test_service().await;
+    let now = now_ms();
+    let (course_id, lesson_id, enrollment_id) =
+        seed_course_with_lesson(&service, &user_id, now).await;
+    let (_, _) =
+        seed_served_card(&service, &lesson_id, &enrollment_id, "single_choice", now - 1000).await;
+    // 旧档模拟：matching 活动上 pf5 前种下的存量死卡（due）。
+    let (_, _) =
+        seed_served_card(&service, &lesson_id, &enrollment_id, "matching", now - 1000).await;
+
+    let badge = service
+        .list_courses(&user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id.as_str() == course_id)
+        .unwrap()
+        .due_today;
+    assert_eq!(badge, 1, "matching 存量卡不入 due_today（红：改前 2）");
+    let detail = service
+        .course_detail(&LearningCourseId::parse(&course_id).unwrap(), Some(&user_id))
+        .await
+        .unwrap();
+    assert_eq!(detail.due_review_count, 1, "详情计数同口径（红：改前 2）");
+    let stats = service.memory_health_stats(&user_id, 480).await.unwrap();
+    assert_eq!(
+        stats.overdue_count, 1,
+        "matching 卡不入逾期/负荷预报（红：改前 2）"
+    );
+    let young = stats
+        .state_distribution
+        .iter()
+        .find(|bucket| bucket.key == "young")
+        .unwrap()
+        .count;
+    assert_eq!(young, 1, "状态分布同活性链（红：改前 2）");
+    // 账本零触碰 + 队列口径不动（收敛目标）。
+    let stored: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM learning_review_items r \
+         JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+         WHERE e.user_id = ?",
+    )
+    .bind(user_id.as_str())
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(stored.0, 2, "存量卡行保留，不被清理");
+    let queue = service
+        .due_reviews(&user_id, 30, &[], true, false, &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "队列口径不动：matching 不出队");
+    assert_eq!(queue[0].question.kind, ActivityKind::SingleChoice);
+}
+
+/// sf12 红→绿（票面 G11 探针 2）：quiz 选题不看题目活性——卡被归档或
+/// 待修（用户明确搁置）的题照出。R-b 题级谓词（本报名下无卡或卡未归档
+/// 未待修）后：这两个节点如实跳过（无题可选）。
+#[tokio::test]
+async fn quiz_round_skips_questions_with_archived_or_edit_pending_cards() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    // 完成课时种卡（seed_lesson_review_items）后，把节点 0 的卡归档、
+    // 节点 1 的卡待修——队列面早已排除，quiz 面跟进同一活性口径。
+    async fn card_of(service: &LearningService, activity_id: &str) -> LearningReviewItemId {
+        let id: String = sqlx::query_scalar(
+            "SELECT review_item_id FROM learning_review_items WHERE activity_id = ?",
+        )
+        .bind(activity_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+        LearningReviewItemId::parse(&id).unwrap()
+    }
+    service
+        .archive_review_item(&card_of(&service, &activities[0]).await, &user_id)
+        .await
+        .unwrap();
+    service
+        .mark_review_edit_pending(&card_of(&service, &activities[1]).await, &user_id, None)
+        .await
+        .unwrap();
+
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+    assert_eq!(
+        round.questions.len(),
+        4,
+        "归档/待修节点如实跳过（红：改前 6）"
+    );
+    assert!(
+        round.questions.iter().all(|q| q.node_id.as_str() != lessons[0]
+            && q.node_id.as_str() != lessons[1]),
+        "被搁置题不得进回合: {:?}",
+        round
+            .questions
+            .iter()
+            .map(|q| q.node_id.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// sf12 红→绿（票面 G11 的退役臂）：quiz 选题白名单含退役 matching——
+/// 存量 matching 题照出。R-b 换 quiz 专用清单（OBJECTIVE_KIND_SQL_LIST
+/// 原地不动——教新 XP / 题目管理共用）后：matching 节点如实跳过。
+#[tokio::test]
+async fn quiz_round_never_serves_retired_matching_questions() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    // 节点 0 换成纯 matching（pf5 前存量课形态）：删单选题、插 matching。
+    sqlx::query("DELETE FROM learning_activities WHERE activity_id = ?")
+        .bind(&activities[0])
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_activities \
+         (activity_id, lesson_id, kind, prompt, config_json, position) \
+         VALUES (?, ?, 'matching', '旧匹配题', ?, 0)",
+    )
+    .bind(LearningActivityId::new().into_string())
+    .bind(&lessons[0])
+    .bind(r#"{"answer":[],"options":[],"explanation":"","distractors":[],"matches":[]}"#)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+    assert_eq!(
+        round.questions.len(),
+        5,
+        "matching 节点如实跳过（红：改前 6）"
+    );
+    assert!(
+        round
+            .questions
+            .iter()
+            .all(|q| q.kind != ActivityKind::Matching),
+        "退役题型不得进 quiz 回合"
+    );
+}

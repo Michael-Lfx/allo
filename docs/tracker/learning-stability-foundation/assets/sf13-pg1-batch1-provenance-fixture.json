@@ -1,0 +1,113 @@
+{
+  "_comment": "sf13 验收夹具来源：2026-11-27 pg1 真机补跑「enforce 2 批 咖啡（贴既有已教账）」第 1 批。从 learning-smoke 观测档案 run-1795744325191 的 calls.jsonl 第 1/2/3 行抽取（第 1 行 = 教练起草回包，第 2 行 = 评审首次回包，第 3 行 = 带死因重试回包）。2026-11-29 抽取，原文未改。用途：sf13 的 Scripted 单测与回放夹具；表内 3 处违规见 review_attempt_1.violations。",
+  "run": "run-1795744325191",
+  "captured_on": "2026-11-27",
+  "model": "AIPC-deepseek-v4-flash",
+  "batch_1": {
+    "mints": [
+      {
+        "canonical": "总水量",
+        "aliases": ["全程水量", "总注水量"],
+        "definition": "一次冲煮中注入的全部水之和，以克计，而非某一段注水的量。"
+      },
+      {
+        "canonical": "比例放大求水量",
+        "aliases": ["粉量乘水份数", "正向求水量"],
+        "definition": "用咖啡粉的克数乘以比值中的水份数 N，得到总水量的单步算法。"
+      },
+      {
+        "canonical": "比例反求基准量",
+        "aliases": ["水量除水份数", "反算粉量"],
+        "definition": "用目标总水量除以比值中的水份数 N，反推出所需粉克数的算法。"
+      },
+      {
+        "canonical": "比值方向读法",
+        "definition": "判定比值记法中粉与水各在冒号哪一侧、N 是水的份数而非粉的份数。"
+      },
+      {
+        "canonical": "等比倍乘",
+        "definition": "比值不变时粉量与水同乘一个倍数，用于杯数变化时的多份换算。"
+      }
+    ],
+    "nodes": [
+      { "title": "总水量的界定：把各段注水加总", "teaches": ["总水量"], "assumes": ["粉水比记法"] },
+      { "title": "按 1:N 由粉量求总水量", "teaches": ["比例放大求水量"], "assumes": ["粉水比记法"] },
+      { "title": "由目标总水量反求粉量", "teaches": ["比例反求基准量"], "assumes": ["粉水比记法"] },
+      { "title": "比值方向的判读：粉在前、水在后", "teaches": ["比值方向读法"], "assumes": ["粉水比记法"] },
+      { "title": "多人份换算：粉与水同倍放大", "teaches": ["等比倍乘"], "assumes": ["粉水比记法"] }
+    ],
+    "taught_ledger_before_batch": ["粉水比记法"],
+    "candidate_terms_shown_to_model": {
+      "总水量": ["一次冲煮中注入的全部水", "以克计", "而非某一段注水的量"],
+      "比例放大求水量": ["用咖啡粉的克数乘以比值中的水份数", "得到总水量的单步算法"],
+      "比例反求基准量": ["用目标总水量除以比值中的水份数", "反推出所需粉克数的算法"]
+    },
+    "review_attempt_1": {
+      "verdict": "pass",
+      "term_provenance": [
+        { "concept": "总水量", "term": "一次冲煮中注入的全部水", "source": "自教", "ref": "总水量" },
+        { "concept": "总水量", "term": "以克计", "source": "常识" },
+        { "concept": "总水量", "term": "而非某一段注水的量", "source": "自教", "ref": "总水量" },
+        { "concept": "比例放大求水量", "term": "咖啡粉", "source": "常识" },
+        { "concept": "比例放大求水量", "term": "克数", "source": "常识" },
+        { "concept": "比例放大求水量", "term": "比值", "source": "已教", "ref": "粉水比记法" },
+        { "concept": "比例放大求水量", "term": "水份数", "source": "已教", "ref": "粉水比记法" },
+        { "concept": "比例放大求水量", "term": "总水量", "source": "自教", "ref": "总水量" },
+        { "concept": "比例放大求水量", "term": "单步算法", "source": "常识" },
+        { "concept": "比例反求基准量", "term": "目标总水量", "source": "已教", "ref": "总水量" },
+        { "concept": "比例反求基准量", "term": "比值", "source": "已教", "ref": "粉水比记法" },
+        { "concept": "比例反求基准量", "term": "水份数", "source": "已教", "ref": "粉水比记法" },
+        { "concept": "比例反求基准量", "term": "粉克数", "source": "常识" },
+        { "concept": "比例反求基准量", "term": "算法", "source": "常识" },
+        { "concept": "比值方向读法", "term": "比值记法", "source": "已教", "ref": "粉水比记法" },
+        { "concept": "比值方向读法", "term": "粉与水", "source": "常识" },
+        { "concept": "比值方向读法", "term": "冒号", "source": "常识" },
+        { "concept": "比值方向读法", "term": "水份数", "source": "已教", "ref": "粉水比记法" },
+        { "concept": "等比倍乘", "term": "比值不变", "source": "已教", "ref": "粉水比记法" },
+        { "concept": "等比倍乘", "term": "粉量", "source": "常识" },
+        { "concept": "等比倍乘", "term": "水", "source": "常识" },
+        { "concept": "等比倍乘", "term": "杯数变化", "source": "常识" },
+        { "concept": "等比倍乘", "term": "多份换算", "source": "常识" }
+      ],
+      "violations": [
+        {
+          "row_index": 0,
+          "kind": "循环自证（term ≠ concept）",
+          "note": "ref == concept；term 是机器候选词清单里的描述性长片段，逐字在「总水量」定义里。allo 现行判 Err（provenance.rs:657-662）。该概念另有第 1 行「以克计 / 常识」有效行。"
+        },
+        {
+          "row_index": 2,
+          "kind": "循环自证（term ≠ concept）",
+          "note": "同上；该概念另有有效行。"
+        },
+        {
+          "row_index": 9,
+          "kind": "伪已教",
+          "note": "source=已教 ref=总水量，但「总水量」是本批新铸，不在已教账（已教账只有「粉水比记法」）。属 pg1 Stage 1 直接出处/纸面提名规则：staged 档 report-only，enforce-all 档 Err。"
+        }
+      ],
+      "fragment_verdicts_for_the_term": [
+        { "term": "次冲煮中注入", "verdict": "噪声", "note": "切词噪声，对应总水量定义的上下文短语" },
+        { "term": "全部水", "verdict": "噪声", "note": "总水量定义中「一次冲煮中注入的全部水」切词残留，已由提名「总水量」自教挂号" }
+      ],
+      "fragment_note": "同一回包的碎片裁决把该词裁噪声，且 note 引用模型自己在挂号表凑出的自教行（循环论证）。"
+    },
+    "review_attempt_2_after_death_cause_retry": {
+      "verdict": "pass",
+      "term_provenance": [
+        { "concept": "总水量", "term": "一次冲煮中注入的全部水", "source": "自教", "ref": "总水量" },
+        { "concept": "总水量", "term": "以克计", "source": "常识" },
+        { "concept": "总水量", "term": "而非某一段注水的量", "source": "缺失" },
+        { "concept": "比例放大求水量", "term": "用咖啡粉的克数乘以比值中的水份数", "source": "缺失" },
+        { "concept": "比例放大求水量", "term": "得到总水量的单步算法", "source": "缺失" },
+        { "concept": "比例反求基准量", "term": "用目标总水量除以比值中的水份数", "source": "缺失" },
+        { "concept": "比例反求基准量", "term": "反推出所需粉克数的算法", "source": "缺失" },
+        { "concept": "比值方向读法", "term": "判定比值记法中粉与水各在冒号哪一侧", "source": "缺失" },
+        { "concept": "比值方向读法", "term": "是水的份数而非粉的份数", "source": "缺失" },
+        { "concept": "等比倍乘", "term": "比值不变时粉量与水同乘一个倍数", "source": "缺失" },
+        { "concept": "等比倍乘", "term": "用于杯数变化时的多份换算", "source": "缺失" }
+      ],
+      "note": "带死因重试后第 0 行原样保留（死因反馈明确点名「自教行…ref 指向提名概念自身」），模型只把其余行大改为「缺失」→ 仍 Err → Degraded 放行。实测读数：rows=0 invalid=2 retried=1 degraded=true review_degraded=true。"
+    }
+  }
+}

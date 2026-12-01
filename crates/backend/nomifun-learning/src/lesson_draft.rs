@@ -801,6 +801,19 @@ impl LessonDraft {
                     );
                 }
                 self.section_manifest = Some(sections);
+                // sr1：整组替换的真语义——清单外键的已写正文一并驱逐。重排
+                // 换键（返工轮换名重规划）若不清孤儿，发布会把新旧两套节一
+                // 并落库（9 节重复课时页实锤：G1-R 真实课程重生臂）。「已写
+                // 正文按 key 保留」只属于幸存键（上方循环已搬运 planned）。
+                let manifest_keys: std::collections::HashSet<&str> = self
+                    .section_manifest
+                    .as_ref()
+                    .expect("manifest just set")
+                    .iter()
+                    .map(|section| section.section_key.as_str())
+                    .collect();
+                self.section_bodies
+                    .retain(|key, _| manifest_keys.contains(key.as_str()));
                 // 超容自报（k03）：只收下非空自报；开关 off 时按缺席处理
                 // （旧行为）——形状条款零内容拦截，恶劣值裁 None 不退稿。
                 self.capacity_note = if est_budget_enabled() {
@@ -1020,6 +1033,14 @@ impl LessonDraft {
             .section_bodies
             .iter()
             .filter_map(|(key, (body, planned))| {
+                // sr1 防御纵深：只产出清单内键——孤儿正文即便因未来回归残
+                // 留于 section_bodies，也进不了发布面。
+                let in_manifest = self.section_manifest.as_ref().is_some_and(|manifest| {
+                    manifest.iter().any(|item| &item.section_key == key)
+                });
+                if !in_manifest {
+                    return None;
+                }
                 planned.as_ref().map(|planned| crate::models::SectionPack {
                     section_key: key.clone(),
                     kind: planned.kind,
@@ -1302,17 +1323,29 @@ fn audit_findings(
             format!("lesson has {} activities; the design guidance is 3-5", activities.len()),
         ));
     }
-    // 证据回引（t2）：objective 题缺 evidence 留痕（生成面已硬门拒重试，
-    // 这里兜住历史行与旁路写入——修补回合输入面）。
-    let missing_evidence = activities
+    // 证据回引（t2 → sq1 R-c 升 danger）：objective 题缺 evidence——判底
+    // 揭底无源；传统线生成面硬门（evidence_missing 拒重试）在 agent 线
+    // 整个丢失，审计面兜住回归（按代次发生的 evidence 全空课时实锤）。
+    // 位置点名让修复轮 update_activity 按位补齐。
+    let missing_evidence_positions: Vec<usize> = activities
         .iter()
-        .filter(|activity| crate::generation::evidence_missing(activity))
-        .count();
-    if missing_evidence > 0 {
-        findings.push(warning(
+        .enumerate()
+        .filter(|(_, activity)| crate::generation::evidence_missing(activity))
+        .map(|(position, _)| position)
+        .collect();
+    if !missing_evidence_positions.is_empty() {
+        let positions = missing_evidence_positions
+            .iter()
+            .map(|position| position.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        findings.push(danger(
             "evidence_missing",
             format!(
-                "{missing_evidence} objective question(s) carry no evidence quote — the grade-time reveal shows nothing beneath the explanation"
+                "objective question(s) at position(s) {positions} carry no evidence \
+                 quote — the grade-time reveal shows nothing beneath the explanation；\
+                 update_activity 为每道被点名的客观题补一条 ≤120 字逐字引用\
+                 （word-for-word，改写不算）"
             ),
         ));
     }
@@ -1381,6 +1414,19 @@ fn audit_findings(
         }
     }
 
+    // ── sq2（R-b）：scope 排除词双粒度表——每课时提取一次，题面门与正文
+    // 门同表（known_names 喂提取层定词干/整词粒度；名单缺席 = 空名单 =
+    // 词干面激进——适用界原文「名单零命中才词干匹配」）。graph 缺席或
+    // scope 空白 = 零排除面（旧档/传统课零开销）。
+    let excluded_terms = context.graph.as_ref().and_then(|graph| {
+        graph.scope.as_deref().map(|scope| {
+            crate::learning_graph::scope_findings::excluded_terms_dual(
+                scope,
+                graph.known_names.as_deref().unwrap_or(&[]),
+            )
+        })
+    });
+
     // ── Per-activity rules (shape), position-aware ──
     let mut seen_prompts: Vec<String> = Vec::new();
     for (position, activity) in activities.iter().enumerate() {
@@ -1388,10 +1434,74 @@ fn audit_findings(
         if activity.prompt.trim().is_empty() {
             findings.push(danger("activity_prompt_empty", format!("{at}: prompt is empty")));
         }
-        // Shared per-kind shape rules (all nine kinds); the generation
+        // Shared per-kind shape rules (all ten kinds); the generation
         // bounds (3-5 options for choice-like kinds) apply.
         if let Err(error) = activity.validate_shape((3, 5), true) {
             findings.push(danger("activity_shape_invalid", format!("{at}: {error}")));
+        }
+        // sq1（R-b）题面裸指代机械门：保守词表命中 objective 题面 =
+        // danger——题面引用课内其它节材料而不重述，刷卡卡面（题面+选项+
+        // 课时标题）不可答。修复指引点名重述；agent 修复轮按 findings
+        // 自修，门与修复环闭合。词表与单题 validator 同源（两处永不漂移）。
+        // reflection/open_question 不扫（票面口径：机械门只管客观题面）。
+        if activity.kind.is_objective() {
+            let hits =
+                crate::generation::prompt_dangling_reference_hits(activity.prompt.trim());
+            if !hits.is_empty() {
+                findings.push(danger(
+                    "activity_prompt_dangling_reference",
+                    format!(
+                        "{at}: 题面裸指代课内其它材料（命中：{}）——作答所需材料必须\
+                         在题面原样重述（代码/数据/剧情/图示内容），先重述再提问；\
+                         update_activity 重写该题题面",
+                        hits.join("、")
+                    ),
+                ));
+            }
+        }
+        // sq2（R-b/R-c）题面 scope 越界机械门：题干 + 全部选项，零豁免
+        //（R-c 题面收窄——题面无「写边界」的合法场景，否定性提及同样把
+        // 排除概念立成判定轴）；explanation 不入扫面（判底揭示面允许点名
+        // 边界排除理由——裁决落地）；reflection/open_question 题干同扫
+        //（契约口径「不得成为任何题的考点轴」）。danger 阻断发布：回收
+        // 超纲题（position 7）的判定轴整条建立在 scope 排除概念上——
+        // 修复指引点名换判据，agent 修复轮按 findings 自修。
+        if let Some(terms) = &excluded_terms {
+            let options: Vec<&str> = activity.options.iter().map(String::as_str).collect();
+            let hits = crate::learning_graph::scope_findings::activity_boundary_hits(
+                terms,
+                activity.prompt.trim(),
+                &options,
+            );
+            if !hits.is_empty() {
+                findings.push(danger(
+                    "activity_scope_boundary_hit",
+                    format!(
+                        "{at}: 题面/选项命中教学范围排除概念（命中：{}）——scope 声明\
+                         点名的概念不得成为任何题的考点轴（正文边界句提及 ≠ 可考）；\
+                         换用本节点已教判据重写：update_activity 重写该题题面与选项",
+                        hits.join("、")
+                    ),
+                ));
+            }
+        }
+        // pf5 注册表面：deprecated 题型（注册表 is_deprecated 派生）发
+        // warning finding——存量兼容、不挡发布（「随重生成自然消失」）；
+        // 修复轮看见即可，不强制动作。新生成契约已不再提供该题型。
+        if activity.kind.is_deprecated() {
+            findings.push(warning(
+                "activity_kind_deprecated",
+                format!(
+                    "{at}: 题型「{}」已废弃（接替者 {}）——存量题判分与作答原样保留，\
+                     随课时重生成自然消失，无需修复动作",
+                    activity.kind.as_str(),
+                    activity
+                        .kind
+                        .replaced_by()
+                        .map(|replacement| replacement.as_str())
+                        .unwrap_or("（无）")
+                ),
+            ));
         }
         // 重复题面（k04 升级）：三口径相似度 ≥0.7 命中即点名命中对与
         // 分值；开关 off 臂退回规范化精确相等（旧观察口径）。
@@ -1483,35 +1593,55 @@ fn audit_findings(
             }
         }
         // ── scope 边界词面核对（absorb-8 z03，learnhub #205 Q1=b 域中立
-        // 移植，报告-only 零拦截）：「教学范围」声明排除段名词串 vs 节标题
-        // 与正文——「不该无痕地生成」由人判读 findings，不由机械打回；
-        // 否定性提及豁免（范围外点名 ≠ 引用）。scope 缺席/空白（旧档）=
-        // 零扫描零开销（模块对空 scope 恒返回空表）。
-        if let Some(scope) = context
-            .graph
-            .as_ref()
-            .and_then(|graph| graph.scope.as_deref())
-        {
-            // 排除词串每课时提取一次，逐节复用（scope None = 不提取零开销）。
-            let excluded_terms =
-                crate::learning_graph::scope_findings::excluded_terms(scope);
+        // 移植；sq2 双面收口）：「教学范围」声明排除段名词串（双粒度——
+        // 词干/整词，与题面门同表）vs 节标题与正文。sq2 起未豁免命中升
+        // **danger**（票面倾向落地：功能性提及正是超纲题的判死弹药——
+        // 正文面自己就是弹药生产者，warning 报告面拦不住发布；否定性提及
+        // 豁免保留，合法边界句不受伤）。scope 缺席/空白（旧档）= 零扫描
+        // 零开销（模块对空 scope 恒返回空表）。
+        if let Some(terms) = &excluded_terms {
             for section in section_manifest.into_iter().flatten() {
                 let body = section_bodies
                     .get(&section.section_key)
                     .map(|(body, _)| body.as_str())
                     .unwrap_or("");
                 for message in crate::learning_graph::scope_findings::scan_section_with_terms(
-                    &excluded_terms,
+                    terms,
                     &section.section_key,
                     &section.title,
                     body,
                 ) {
-                    findings.push(warning("scope_boundary_hit", message));
+                    findings.push(danger("scope_boundary_hit", message));
                 }
             }
             if let Some(document) = document {
-                for message in crate::learning_graph::scope_findings::scan_body(scope, document) {
-                    findings.push(warning("scope_boundary_hit", message));
+                for message in crate::learning_graph::scope_findings::scan_body(terms, document) {
+                    findings.push(danger("scope_boundary_hit", message));
+                }
+            }
+        }
+        // sq2（R-a 正文半禁令 1）跨节点承诺词面（warning 报告面）：正文预
+        // 告其它节点教什么/何时教的指点措辞逐行点名——后续节点由教练独立
+        // 生成，承诺不可验证；同节点内下一节预告合法（词表收「下一节点」
+        // 不收「下一节」）。不阻断：题面危险已被题面门 danger 兜住，本条
+        // 是生成纪律的观测面；换说法的语义越界不设机制面（R-d 归真机走查）。
+        for (key, body) in &bodies {
+            for line in body.lines() {
+                for term in crate::learning_graph::scope_findings::cross_node_promise_hits(line)
+                {
+                    let where_ = if key == "document" {
+                        "正文".to_owned()
+                    } else {
+                        format!("节 {key} 正文")
+                    };
+                    findings.push(warning(
+                        "cross_node_promise",
+                        format!(
+                            "{where_}出现跨节点承诺措辞「{term}」——正文不得预告其它节点\
+                             教什么/何时教（后续节点由教练独立生成，承诺不可验证）；\
+                             边界说明只写「本节点不展开 X」形式，同节点内的下一节预告合法"
+                        ),
+                    ));
                 }
             }
         }
@@ -1634,6 +1764,292 @@ mod tests {
         assert!(draft.audit_report().contains("[danger]"));
     }
 
+    /// pf5 审计面：deprecated 题型（首例 matching）的活动行发 warning
+    /// finding——「存量兼容，随重生成自然消失」语义，不挡发布（只有
+    /// danger 挡 finish 闸）；非 deprecated 活动不发该 finding。
+    #[test]
+    fn deprecated_kind_activity_audits_as_warning_without_blocking() {
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "matching",
+                    serde_json::json!({ "options": ["左列A", "左列B"], "answer": ["右一", "右二"] }),
+                ),
+            },
+        ]);
+        let finding = draft
+            .findings
+            .iter()
+            .find(|f| f.kind == "activity_kind_deprecated")
+            .expect("deprecated matching row is named by an audit finding");
+        assert_eq!(finding.severity, SEV_WARNING, "advisory, not gate-blocking");
+        assert!(finding.message.contains("matching"), "finding names the kind");
+
+        // 对照臂：active 题型不发 deprecated finding。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({ "options": ["权利", "义务", "债务"], "answer": "权利" }),
+                ),
+            },
+        ]);
+        assert!(
+            !draft
+                .findings
+                .iter()
+                .any(|f| f.kind == "activity_kind_deprecated"),
+            "active kinds carry no deprecated finding"
+        );
+    }
+
+    /// sq1（R-b）：题面裸指代机械门——保守词表命中 objective 题面 =
+    /// danger finding（挡 finish 闸），message 点名命中词 + 修复指引
+    /// （重述材料）+ 可寻址位置；干净题面零该 finding；非 objective
+    /// 题面（reflection）不发（机械门只扫 objective 题面，票面口径）。
+    /// 误伤裁决（票面倾向落地）：题面自带完整材料后「对上例判断」类合法
+    /// 用法不豁免——重述材料后改措辞即可，词表保守面无豁免分支。
+    #[test]
+    fn dangling_reference_prompts_audit_as_danger_and_clean_prompts_stay_silent() {
+        // 命中臂：ordering 题面裸指代「演示中」（sq1 取证的实锤形态）。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "ordering",
+                    serde_json::json!({
+                        "prompt": "把演示中值建立与失效的先后顺序排好。",
+                        "options": ["主流程建立局部量", "返回值装入引用"],
+                        "answer": ["主流程建立局部量", "返回值装入引用"]
+                    }),
+                ),
+            },
+        ]);
+        let finding = draft
+            .findings
+            .iter()
+            .find(|f| f.kind == "activity_prompt_dangling_reference")
+            .expect("bare-pointer prompt is named by an audit finding");
+        assert_eq!(finding.severity, SEV_DANGER, "裸指代是 danger：挡 finish 闸");
+        assert!(finding.message.contains("演示中"), "finding 点名命中词");
+        assert!(finding.message.contains("重述"), "finding 带修复指引（重述材料）");
+        assert!(
+            finding.message.contains("position 0"),
+            "finding 位置可寻址（修复轮按位修）：{}",
+            finding.message
+        );
+
+        // 多词命中 + 位置留痕：第二个活动题面命中「上例」「前文」两个词。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "options": ["权利", "义务", "债务"], "answer": "权利"
+                    }),
+                ),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "true_false",
+                    serde_json::json!({
+                        "prompt": "结合上例与前文判断：权利可以放弃。",
+                        "answer": true
+                    }),
+                ),
+            },
+        ]);
+        let finding = draft
+            .findings
+            .iter()
+            .find(|f| f.kind == "activity_prompt_dangling_reference")
+            .expect("multi-term hit is named by one finding");
+        assert!(finding.message.contains("position 1"), "{}", finding.message);
+        assert!(finding.message.contains("上例"), "{}", finding.message);
+        assert!(finding.message.contains("前文"), "{}", finding.message);
+
+        // 静默臂：材料在题面重述的干净题面零该 finding；reflection 命中
+        // 词表也不发（机械门只扫 objective 题面）。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "prompt": "主流程建立「订单名」时，这个名字的值存放在哪里？",
+                        "options": ["栈区", "堆区", "寄存器"], "answer": "栈区"
+                    }),
+                ),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "reflection",
+                    serde_json::json!({
+                        "prompt": "结合演示中的时序，说说哪些值活不过函数返回。",
+                        "answer": null
+                    }),
+                ),
+            },
+        ]);
+        assert!(
+            !draft
+                .findings
+                .iter()
+                .any(|f| f.kind == "activity_prompt_dangling_reference"),
+            "干净题面与 reflection 题面零裸指代 finding：{:?}",
+            draft.findings
+        );
+    }
+
+    /// sq1（R-c）：objective 题缺 evidence = danger finding（升级自
+    /// warning——传统线生成面硬门在 agent 线整个丢失，审计面兜住；判底
+    /// 揭底有源）。message 点名缺失位置让修复轮按位补齐；带 evidence 的
+    /// objective 题与 reflection 不发该 finding。
+    #[test]
+    fn objective_activities_without_evidence_audit_as_danger_with_positions() {
+        // 缺失臂：一道 single_choice 无 evidence → danger + 位置点名。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "options": ["权利", "义务", "债务"], "answer": "权利"
+                    }),
+                ),
+            },
+        ]);
+        let finding = draft
+            .findings
+            .iter()
+            .find(|f| f.kind == "evidence_missing")
+            .expect("objective activity without evidence is named");
+        assert_eq!(
+            finding.severity, SEV_DANGER,
+            "缺 evidence 升 danger：挡 finish 闸（agent 线唯一闸）"
+        );
+        assert!(
+            finding.message.contains("position(s) 0"),
+            "finding 点名缺失位置：{}",
+            finding.message
+        );
+
+        // 静默臂：objective 题带 evidence、reflection 无 evidence —— 零该
+        // finding。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "options": ["权利", "义务", "债务"], "answer": "权利",
+                        "evidence": "买方持有权利，卖方负有义务。"
+                    }),
+                ),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "reflection",
+                    serde_json::json!({ "answer": null }),
+                ),
+            },
+        ]);
+        assert!(
+            !draft.findings.iter().any(|f| f.kind == "evidence_missing"),
+            "带 evidence 的 objective 题与 reflection 零 finding：{:?}",
+            draft.findings
+        );
+    }
+
+    /// pf2 审计面：classify 形状违约发 danger finding（挡 finish 闸）——
+    /// categories normalize 查重的机械断言在这里对生成面生效（短标签下查
+    /// 重真正有效：近重复类别标签在审计即被打回）。合法 classify（走
+    /// objects 契约键）零 shape finding；deprecated finding 不误发。
+    #[test]
+    fn classify_shape_violations_audit_as_danger_and_valid_rows_stay_silent() {
+        // 近重复类别（normalize 后 distinct 违约）：字面 distinct 骗过不了
+        // 机械断言——pf2 取证场景的题型级消除。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "classify",
+                    serde_json::json!({
+                        "objects": ["对象一", "对象二"],
+                        "categories": ["堆区", "堆区 "],
+                        "answer": ["堆区", "堆区"]
+                    }),
+                ),
+            },
+        ]);
+        let finding = draft
+            .findings
+            .iter()
+            .find(|f| f.kind == "activity_shape_invalid")
+            .expect("normalize-duplicate categories are named by a danger finding");
+        assert_eq!(finding.severity, SEV_DANGER, "shape violations block the finish gate");
+        assert!(finding.message.contains("classify"), "finding names the kind");
+
+        // 合法 classify：无 shape finding、无 deprecated finding。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "classify",
+                    serde_json::json!({
+                        "objects": ["对象一", "对象二"],
+                        "categories": ["堆区", "栈区"],
+                        "answer": ["堆区", "栈区"]
+                    }),
+                ),
+            },
+        ]);
+        assert!(
+            !draft
+                .findings
+                .iter()
+                .any(|f| f.kind == "activity_shape_invalid"),
+            "valid classify rows carry no shape finding"
+        );
+        assert!(
+            !draft
+                .findings
+                .iter()
+                .any(|f| f.kind == "activity_kind_deprecated"),
+            "classify is active: no deprecated finding"
+        );
+    }
+
     /// 成色观察条（j07，观察面非阻断）：概念面（用名混用/只用正名/首现
     /// 未引入）与 R9 叙述声部——warning 级、不阻断发布；传统路径（无概念
     /// 面）不产生概念面观察。
@@ -1754,12 +2170,13 @@ mod tests {
         );
     }
 
-    /// scope 边界词面核对（absorb-8 z03，报告-only）：图路径 scope 声明
-    /// 排除段名词串撞节标题/正文 → `scope_boundary_hit` warning（指名来源
-    /// 字段「教学范围」与命中位置）；否定性提及豁免；scope 缺席/空（旧档）
-    /// 与传统路径零扫描零 finding。
+    /// scope 边界词面核对（absorb-8 z03 移植；sq2 双面收口）：图路径 scope
+    /// 声明排除段名词串撞节标题/正文 → `scope_boundary_hit` **danger**
+    ///（sq2 倾向落地：未豁免命中升 danger 挡 finish 闸——功能性提及是超纲
+    /// 题的判死弹药）；否定性提及豁免保留（合法边界句零 finding）；scope
+    /// 缺席/空（旧档）与传统路径零扫描零 finding。
     #[test]
-    fn audit_names_scope_boundary_hits_without_blocking() {
+    fn audit_scope_boundary_hits_block_the_gate_and_negations_stay_exempt() {
         let graph_ctx = |scope: Option<&str>| {
             let mut ctx = context();
             ctx.graph = Some(GraphLessonContext {
@@ -1779,7 +2196,7 @@ mod tests {
         };
         let body = "这是一个用于测试的完整段落，覆盖课时要求的知识点并且足够长。".repeat(10);
         // 播种负样本（票面场景）：scope「不引入方程」+ 节标题含「方程」→
-        // 命中一条，指名来源与位置。
+        // 命中一条，指名来源与位置；sq2 起升 danger（挡 finish 闸）。
         let mut draft = LessonDraft::new(graph_ctx(Some("教四则运算；不引入方程")));
         draft.apply_ops(vec![LessonOp::SetDocument {
             document: format!("## 描述\n{body}\n## 例子·方程的初步认识\n{body}\n## 验证\n{body}\n"),
@@ -1790,7 +2207,10 @@ mod tests {
             .filter(|f| f.kind == "scope_boundary_hit")
             .collect();
         assert_eq!(hits.len(), 1, "标题命中一条：{:?}", draft.findings);
-        assert_eq!(hits[0].severity, SEV_WARNING, "观察条非阻断");
+        assert_eq!(
+            hits[0].severity, SEV_DANGER,
+            "sq2 升 danger：未豁免的功能性提及挡发布"
+        );
         assert!(
             hits[0].message.contains("方程")
                 && hits[0].message.contains("教学范围")
@@ -1799,7 +2219,7 @@ mod tests {
             hits[0].message
         );
 
-        // 否定性提及豁免：正文只在否定子句里点名边界 = 零 finding。
+        // 否定性提及豁免保留：正文只在否定子句里点名边界 = 零 finding。
         let mut draft = LessonDraft::new(graph_ctx(Some("教四则运算；不引入方程")));
         draft.apply_ops(vec![LessonOp::SetDocument {
             document: format!(
@@ -1841,6 +2261,199 @@ mod tests {
                 .iter()
                 .any(|f| f.kind == "scope_boundary_hit"),
             "传统路径零扫描"
+        );
+    }
+
+    /// sq2（R-b/R-c）题面 scope 越界机械门：题干/选项命中 scope 排除概念
+    /// → `activity_scope_boundary_hit` danger（挡 finish 闸，message 点名
+    /// 命中词 + 「换用本节点已教判据重写」修复指引 + 可寻址位置）；题面
+    /// **零豁免**（否定性提及也命中——R-c 题面收窄）；reflection 题干同扫
+    ///（「任何题」口径）；explanation 不入扫面（判底揭示面允许点名边界排除
+    /// 理由——裁决落地）；干净题面零该 finding；词干粒度拦同根变体
+    ///（「回收细节」拦「回收路径」），整词面不误伤已立名域（「引用语法」
+    /// 拦不住「引用」单独出现）。
+    #[test]
+    fn activity_scope_boundary_hits_audit_as_danger_without_negation_exemption() {
+        let graph_ctx = |scope: Option<&str>| {
+            let mut ctx = context();
+            ctx.graph = Some(GraphLessonContext {
+                goal: "g".into(),
+                degree_statement: "d".into(),
+                prerequisite_path: String::new(),
+                upcoming_nodes: String::new(),
+                concept_faces: None,
+                est_minutes: Some(20),
+                known_names: Some(vec!["引用".to_owned(), "局部变量".to_owned()]),
+                teaches_tiers: Vec::new(),
+                precedents: Vec::new(),
+                intent: None,
+                scope: scope.map(str::to_owned),
+            });
+            ctx
+        };
+        // 真实 scope（票面取证原文）：「回收细节」→ 词干「回收」（名单零
+        // 命中）；「引用语法」→ 整词（「引用」已立名）。
+        let scope = "教栈上临时量与堆上长存数据的分界；不教指针/引用语法，不教回收细节，留待后续";
+        let mut draft = LessonDraft::new(graph_ctx(Some(scope)));
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            // 命中臂（票面实锤形态）：选项判定轴 = 回收路径与持有者
+            //（position 7 的 s4 单选题重演）。
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "prompt": "下列哪种写法的回收路径与持有者判断正确？",
+                        "options": ["值仍在堆区，再也用不到", "由引用计数立即回收"],
+                        "answer": "值仍在堆区，再也用不到"
+                    }),
+                ),
+            },
+        ]);
+        let finding = draft
+            .findings
+            .iter()
+            .find(|f| f.kind == "activity_scope_boundary_hit")
+            .expect("越界题面被机械门点名");
+        assert_eq!(
+            finding.severity, SEV_DANGER,
+            "题面 scope 越界是 danger：挡 finish 闸"
+        );
+        assert!(finding.message.contains("回收"), "finding 点名命中词干：{}", finding.message);
+        assert!(
+            finding.message.contains("position 0") && finding.message.contains("update_activity"),
+            "finding 位置可寻址 + 带修复指引：{}",
+            finding.message
+        );
+
+        // 零豁免臂：题面的否定性提及同样命中（R-c 收窄——题面无「写边界」
+        // 合法场景）；reflection 题干同扫（「任何题」口径）；explanation
+        // 命中不入扫面（裁决落地）；整词面不误伤「引用」合法使用。
+        let mut draft = LessonDraft::new(graph_ctx(Some(scope)));
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "true_false",
+                    serde_json::json!({
+                        "prompt": "本题不涉及回收细节：局部变量离开作用域后值仍在堆区。",
+                        "answer": true
+                    }),
+                ),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "reflection",
+                    serde_json::json!({
+                        "prompt": "结合本节内容，谈谈回收机制与值生命周期的关系。",
+                        "answer": null
+                    }),
+                ),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "prompt": "函数返回指向该对象的引用时，值存放在哪里？",
+                        "options": ["栈区", "堆区", "寄存器"],
+                        "answer": "堆区",
+                        "explanation": "回收细节留待后续课程，此处只考存储位置。"
+                    }),
+                ),
+            },
+        ]);
+        let hits: Vec<&LessonFinding> = draft
+            .findings
+            .iter()
+            .filter(|f| f.kind == "activity_scope_boundary_hit")
+            .collect();
+        assert_eq!(
+            hits.len(),
+            2,
+            "否定性题面 + reflection 题干命中，explanation 与「引用」合法句不命中：{:?}",
+            hits
+        );
+        assert!(
+            hits.iter().any(|hit| hit.message.contains("position 0")),
+            "true_false 否定性题面命中（零豁免）：{:?}",
+            hits
+        );
+        assert!(
+            hits.iter().any(|hit| hit.message.contains("position 1")),
+            "reflection 题干命中（任何题口径）：{:?}",
+            hits
+        );
+
+        // scope 缺席（graph 无声明面）= 题面门零扫描。
+        let mut draft = LessonDraft::new(graph_ctx(None));
+        draft.apply_ops(vec![
+            LessonOp::SetDocument {
+                document: long_document(),
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "prompt": "下列哪种写法的回收路径正确？",
+                        "options": ["引用计数"], "answer": "引用计数"
+                    }),
+                ),
+            },
+        ]);
+        assert!(
+            !draft
+                .findings
+                .iter()
+                .any(|f| f.kind == "activity_scope_boundary_hit"),
+            "scope 缺席 = 题面门零扫描：{:?}",
+            draft.findings
+        );
+    }
+
+    /// sq2（R-a 正文半禁令 1）跨节点承诺词面（warning 报告面）：正文
+    /// 「下一节点起再谈」类指点措辞逐条点名；同节点内「下一节」预告合法
+    ///（「下一节」不是「下一节点」的匹配命中）；否定性边界句「本节点不
+    /// 展开 X」不含承诺词零 finding。
+    #[test]
+    fn cross_node_promise_phrases_audit_as_warnings_and_same_node_previews_stay_silent() {
+        let body = "这是一个用于测试的完整段落，覆盖课时要求的知识点并且足够长。".repeat(10);
+        // 命中臂（票面实锤形态）：s3 收尾「此处不展开那套机制，下一节点起再谈」。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![LessonOp::SetDocument {
+            document: format!("## 描述\n{body}此处不展开那套机制，下一节点起再谈。\n## 例子\n{body}\n## 验证\n{body}\n"),
+        }]);
+        let hits: Vec<&LessonFinding> = draft
+            .findings
+            .iter()
+            .filter(|f| f.kind == "cross_node_promise")
+            .collect();
+        assert_eq!(hits.len(), 1, "承诺措辞一条：{:?}", draft.findings);
+        assert_eq!(hits[0].severity, SEV_WARNING, "正文纪律越界是报告面");
+        assert!(
+            hits[0].message.contains("下一节点") && hits[0].message.contains("不可验证"),
+            "finding 点名措辞并说明理由：{}",
+            hits[0].message
+        );
+
+        // 静默臂：同节点内下一节预告（「下一节」）与「本节点不展开 X」
+        // 边界句零 finding。
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![LessonOp::SetDocument {
+            document: format!(
+                "## 描述\n{body}这里只立概念，下一节我们算具体数字；本节点不展开回收细节。\n## 例子\n{body}\n## 验证\n{body}\n"
+            ),
+        }]);
+        assert!(
+            !draft
+                .findings
+                .iter()
+                .any(|f| f.kind == "cross_node_promise"),
+            "同节点预告与边界句零承诺 finding：{:?}",
+            draft.findings
         );
     }
 
@@ -1904,11 +2517,16 @@ mod tests {
             LessonOp::SetEstimatedMinutes { minutes: 15 },
             LessonOp::AddActivity {
                 activity: activity_json("single_choice", serde_json::json!({
-                    "options": ["权利", "义务", "债务"], "answer": "权利"
+                    "options": ["权利", "义务", "债务"], "answer": "权利",
+                    // sq1（R-c）：evidence_missing 升 danger——objective 题
+                    // 缺 evidence 挡发布，fixture 带逐字引用（已知变更）。
+                    "evidence": "买方持有权利，卖方负有义务。"
                 })),
             },
             LessonOp::AddActivity {
-                activity: activity_json("true_false", serde_json::json!({ "answer": false })),
+                activity: activity_json("true_false", serde_json::json!({
+                    "answer": false, "evidence": "买方持有权利，卖方负有义务。"
+                })),
             },
             LessonOp::AddActivity {
                 activity: activity_json("reflection", serde_json::json!({ "answer": null })),
@@ -2131,6 +2749,93 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.kind == "visual_none_heavy"));
+    }
+
+    /// sr1：manifest 重排真整组替换——被放弃键的已写正文机械驱逐，孤儿不
+    /// 进发布面；幸存键的「已写正文按 key 保留」语义原样（G1-R 真实课程
+    /// 重生臂 9 节重复课时页实锤的回归钉）。
+    #[test]
+    fn manifest_replan_evicts_orphan_bodies_and_sections_follow_manifest() {
+        let mut draft = LessonDraft::new(context());
+        let prose =
+            "这是一个足够长的概念讲解正文段落，用于通过节级质检门的文字下限要求。".repeat(6);
+        let concept_body = |heading: &str| {
+            format!(
+                "## {heading}\n\n```mermaid\nflowchart TD\nA[本金] -->|计息| B[本息]\n```\n\n{prose}"
+            )
+        };
+        // 首排：s1 概念 + s2 练习；s1 写正文。
+        draft
+            .apply_ops(vec![LessonOp::SetSectionManifest {
+                sections: vec![
+                    manifest_pack("s1", SectionKind::Concept, "流程图"),
+                    manifest_pack("s2", SectionKind::Practice, "无"),
+                ],
+                capacity_note: None,
+            }])
+            .accepted
+            .into_iter()
+            .next()
+            .expect("manifest accepted");
+        draft.apply_ops(vec![LessonOp::SetSectionBody {
+            section_key: "s1".into(),
+            body: concept_body("t-s1"),
+        }]);
+        assert!(
+            draft.section_bodies.contains_key("s1"),
+            "s1 正文过可视化门落库（测试自身的红绿前提）"
+        );
+
+        // 重排换键名：sA 概念 + s2 练习——s1 被放弃。
+        draft
+            .apply_ops(vec![LessonOp::SetSectionManifest {
+                sections: vec![
+                    manifest_pack("sA", SectionKind::Concept, "流程图"),
+                    manifest_pack("s2", SectionKind::Practice, "无"),
+                ],
+                capacity_note: None,
+            }])
+            .accepted
+            .into_iter()
+            .next()
+            .expect("replan accepted");
+
+        // 被放弃键 s1 的正文被驱逐；清单内键不受影响。
+        assert!(
+            !draft.section_bodies.contains_key("s1"),
+            "被放弃键 s1 的已写正文被整组替换驱逐"
+        );
+        assert!(draft.section_bodies.len() <= 2, "无清单外残留");
+        // 孤儿不进发布面（此刻清单内仅 sA 已写正文）。
+        let sections = draft.sections();
+        assert!(
+            sections.iter().all(|section| section.section_key != "s1"),
+            "s1 孤儿不进发布面"
+        );
+
+        // 幸存键 s2 语义原样 + 新键 sA 写正文后发布 = 清单序 [sA, s2]。
+        draft.apply_ops(vec![LessonOp::SetSectionBody {
+            section_key: "sA".into(),
+            body: concept_body("t-sA"),
+        }]);
+        let s2_report = draft.apply_ops(vec![LessonOp::SetSectionBody {
+            section_key: "s2".into(),
+            body: "## t-s2\n\n练习节只写能力目标与作答引导，不超过两百五十字的正文字数上限要求；作答前先圈出每个值，再逐值写依据。".into(),
+        }]);
+        assert!(
+            s2_report.rejected.is_empty(),
+            "s2 正文被拒: {:?}",
+            s2_report.rejected
+        );
+        let sections = draft.sections();
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| section.section_key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["sA", "s2"],
+            "发布节集合=清单数且顺序=清单序"
+        );
     }
 
     /// ── k03：est 时长预算行 + 超容自报 capacity_note ──

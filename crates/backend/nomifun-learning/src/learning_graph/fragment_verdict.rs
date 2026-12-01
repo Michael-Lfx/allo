@@ -111,10 +111,72 @@ pub(crate) enum FragmentRuling {
     /// 像样的领域名词却无出处——必须 pass=false 且 problems 指名该片段。
     #[serde(rename = "名词")]
     Noun,
-    /// intent/scope 里的否定性边界提及（「不教 X」「X 留待后续」）——诚实
-    /// 写边界不打回，过 [`check_out_of_scope_row`] 三件机械核放行。
+    /// intent/scope 里的否定性边界提及（「不教 X」「X 留待后续」）与本批
+    /// 教出可指认的正向声明（rs3 #213 扩义同构）——诚实写边界、正向声明
+    /// 教什么不打回，过 [`check_out_of_scope_row`] 机械核放行（正向快路
+    /// 先行：term 逐字命中本批教出名集即放行；否则三件核）。
     #[serde(rename = "范围外")]
     OutOfScope,
+}
+
+/// 三值裁决分布（sf19 R-a 扩列；读数面非门禁）：被接受结论的裁决行按裁决
+/// 词逐行落桶——`rows` 口径的细分（noise + noun + out_of_scope = rows），
+/// v3c 噪声占比基线的数据源。跨评审调用累加：[`FragmentReadout::merge`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct FragmentVerdictCounts {
+    /// 「噪声」裁决行数（放行）。
+    pub(crate) noise: usize,
+    /// 「名词」裁决行数（须打回并指名）。
+    pub(crate) noun: usize,
+    /// 「范围外」裁决行数（过机械核放行）。
+    pub(crate) out_of_scope: usize,
+}
+
+impl FragmentVerdictCounts {
+    /// 裁决行逐行按裁决词落桶（调用方 = 评审主路接受结论的 `fragments`
+    /// 数组；与 `rows` 同源同量，此处只读不改语义）。
+    pub(crate) fn of_rows(rows: &[FragmentVerdict]) -> Self {
+        let mut counts = Self::default();
+        for row in rows {
+            match row.verdict {
+                FragmentRuling::Noise => counts.noise += 1,
+                FragmentRuling::Noun => counts.noun += 1,
+                FragmentRuling::OutOfScope => counts.out_of_scope += 1,
+            }
+        }
+        counts
+    }
+}
+
+/// 点名清单分源计数（sf19 R-a 扩列；读数面非门禁）：机械清单**跨源全行**
+/// 按来源落桶（和 = 清单行数）——与 [`FragmentReadout::fragments`] 的合并
+/// 渲染口径并存不互代（合并把同词跨源折一行，分源计数保留来源构成）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct FragmentSourceCounts {
+    /// 提名（mints ∪ new_aliases）定义源行数。
+    pub(crate) definition: usize,
+    /// 节点显示名源行数。
+    pub(crate) node_title: usize,
+    /// 节点 intent 源行数。
+    pub(crate) intent: usize,
+    /// 节点 scope 源行数。
+    pub(crate) scope: usize,
+}
+
+impl FragmentSourceCounts {
+    /// 点名清单逐行按来源落桶（调用方 = 评审主路的机械清单全行）。
+    pub(crate) fn of_naming(naming: &[NameFragment]) -> Self {
+        let mut counts = Self::default();
+        for frag in naming {
+            match frag.source {
+                FragmentSource::Definition => counts.definition += 1,
+                FragmentSource::NodeTitle => counts.node_title += 1,
+                FragmentSource::Intent => counts.intent += 1,
+                FragmentSource::Scope => counts.scope += 1,
+            }
+        }
+        counts
+    }
 }
 
 /// 碎片裁决机械读数（smoke 输出 `fragments: total/rows/unhandled/degraded`
@@ -130,6 +192,12 @@ pub(crate) struct FragmentReadout {
     pub(crate) unhandled: usize,
     /// 「名词却放行」类自相矛盾两连败 → Degraded 保守放行。
     pub(crate) degraded: bool,
+    /// 三值裁决分布（sf19 R-a）：被接受结论的裁决行按裁决词计数
+    /// （和 = `rows`）。
+    pub(crate) verdicts: FragmentVerdictCounts,
+    /// 点名清单分源计数（sf19 R-a）：机械清单跨源全行按来源落桶
+    /// （和 = 清单行数）。
+    pub(crate) by_source: FragmentSourceCounts,
 }
 
 impl FragmentReadout {
@@ -138,6 +206,13 @@ impl FragmentReadout {
         self.rows += other.rows;
         self.unhandled += other.unhandled;
         self.degraded |= other.degraded;
+        self.verdicts.noise += other.verdicts.noise;
+        self.verdicts.noun += other.verdicts.noun;
+        self.verdicts.out_of_scope += other.verdicts.out_of_scope;
+        self.by_source.definition += other.by_source.definition;
+        self.by_source.node_title += other.by_source.node_title;
+        self.by_source.intent += other.by_source.intent;
+        self.by_source.scope += other.by_source.scope;
     }
 }
 
@@ -148,7 +223,12 @@ fn relates(a: &str, b: &str) -> bool {
 }
 
 /// 「范围外」行的机械核（absorb-8 z02；learnhub #205 `20f1dcf` 最终语义逐条
-/// 移植——2026-11-04 真机病历修正后的形态）：合法性 =
+/// 移植——2026-11-04 真机病历修正后的形态；rs3 增 learnhub #213 正向快路）：
+/// **正向快路（先行）**——term 逐字命中「本批教出名集」（[`batch_taught_names`]：
+/// 各节点 teaches 概念名 ∪ 本批新提名名，与挂号表逐字口径同源）= 声明出处
+/// 机械可证，无条件放行（不赖边界在场行；快路只收紧——仅对本批教出的词
+/// 放行，越界概念进不了此出口，维持「名词→打回」）。**快路外现行三条件
+/// 零改动**（否定性边界原样）：合法性 =
 /// ①该词在机械清单里存在 intent/scope 来源的在场行（按词判断、跨源多行
 /// 合法；词仅出现在显示名/定义的正向用词时「范围外」无从谈起——谎报 scope
 /// 来源借逐字命中逃逸的堵法）；
@@ -159,11 +239,22 @@ fn relates(a: &str, b: &str) -> bool {
 /// 建模」+ scope「不引入方程」）裁决引任一边界来源合法——单行硬比把合法
 /// 裁决核伪 → 两连重试 → Degraded 保守放行整场评审被跳过（learnhub 病历）。
 /// 违者 = 结论不可用走评审重试（与「名词却放行」同缝，调用方恰一次带死因）。
+/// `taught_names` = [`batch_taught_names`] 的逐批一次结果（rs5 修复 D：调用方
+/// [`validate_fragments`] 算好传入——此前每个「范围外」行重建全批 Vec）。
 fn check_out_of_scope_row(
     fv: &FragmentVerdict,
     naming: &[NameFragment],
+    taught_names: &[&str],
     batch: &ProposedBatch,
 ) -> Result<(), String> {
+    // 正向快路（rs3 #213 ①B）：term 逐字命中本批教出名集 = 出处机械可证，
+    // 放行；词不在教出名集时落下方三条件，语义与快路引入前逐字节一致。
+    if taught_names
+        .iter()
+        .any(|name| super::provenance::term_grounded(&fv.term, name))
+    {
+        return Ok(());
+    }
     if !naming
         .iter()
         .any(|f| f.source.is_boundary() && relates(&fv.term, &f.term))
@@ -205,13 +296,54 @@ fn check_out_of_scope_row(
     Ok(())
 }
 
+/// 本批教出名集（rs3 #213 ①B 快路的逐字对照域；learnhub `batch_taught_names`
+/// 同构）：各节点 teaches 指向的概念名 ∪ 本批铸名正名 ∪ 铸名别名 ∪ 别名
+/// 提名名——纯批内派生（评审输入既有数据，与挂号表逐字口径同源），不查
+/// 登记表、不做登记表别名展开——展开域（已教账 ∪ 登记表）本就在已知掩码
+/// 面，点名清单点不出来的词用不上快路。
+fn batch_taught_names(batch: &ProposedBatch) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for node in &batch.nodes {
+        for teach in &node.teaches {
+            names.push(teach.name.as_str());
+        }
+    }
+    for mint in &batch.mints {
+        names.push(mint.canonical.as_str());
+        names.extend(mint.aliases.iter().map(String::as_str));
+    }
+    for alias in &batch.new_aliases {
+        names.push(alias.name.as_str());
+    }
+    names
+}
+
+/// 裁决行消解（rs6 机器读法）：**精确行优先于子串行**——先找 term 与片段
+/// 逐字相等的裁决行，没有再退回首条 relates 行（旧行为兜底）。11-23 误伤
+/// 病历（calls.jsonl #2）：机械清单里「临界区」（名词行）先于「识别临界区」
+/// （噪声行），`find` 按回包数组顺序取首条 relates 行把长片段读成短名词行
+/// 的裁决——模型的精确行被子串行抢读，实质正确的 reject 被整份作废（烧
+/// 393s + 97s 死因重试）。精确行优先 = 模型对片段的逐字裁决永不被相关行
+/// 抢读；消解只改"机器怎么读模型的答案"，处置档位与词表零改动。
+fn resolve_verdict_row<'a>(
+    verdicts: &'a [FragmentVerdict],
+    frag: &NameFragment,
+) -> Option<&'a FragmentVerdict> {
+    verdicts
+        .iter()
+        .find(|fv| fv.term == frag.term)
+        .or_else(|| verdicts.iter().find(|fv| relates(&fv.term, &frag.term)))
+}
+
 /// 点名处置机械核对（纯函数）：**每个片段必须有显式决定**——
 /// - `噪声` 裁决行（note 依据）→ 放行；
-/// - `名词` 裁决行 → 必须 pass=false 且 problems 指名该片段（子串命中），
+/// - `名词` 裁决行 → 必须 pass=false 且 problems 指名该片段（子串命中；
+///   rs6 等价类：治理名词行 term 命中同算指名——模型在 problems 写内核
+///   名词「临界区」、片段是长碎片「识别临界区」时逐字核会核伪实质指名），
 ///   否则 = 判名词却放行，自相矛盾 → 结论不可用（`Err`，恰一次带死因重试；
 ///   enforce 与 report-only 两档都不容）；
-/// - `范围外` 裁决行 → [`check_out_of_scope_row`] 三件机械核，违者 =
-///   结论不可用（同路重试）；
+/// - `范围外` 裁决行 → [`check_out_of_scope_row`] 机械核（rs3 正向快路
+///   先行 + 三件核），违者 = 结论不可用（同路重试）；
 /// - 无裁决行但 problems 指名 → 打回处置，放行；
 /// - 全无 = 未处置，返回给调用方按 enforcement 分档（enforce = 合成打回
 ///   问题；report-only = 降 findings）。词表外裁决在解析面已拒
@@ -224,15 +356,37 @@ pub(crate) fn validate_fragments(
     batch: &ProposedBatch,
 ) -> Result<Vec<NameFragment>, String> {
     let mut unhandled: Vec<NameFragment> = Vec::new();
+    // 教出名集逐批一次（rs5 修复 D）：此前每个「范围外」裁决行都重建全批
+    // Vec——快路对照域在批级不变，提升到循环外算一次传入。
+    let taught_names = batch_taught_names(batch);
     for frag in naming {
-        let verdict = verdicts.iter().find(|fv| relates(&fv.term, &frag.term));
+        let verdict = resolve_verdict_row(verdicts, frag);
         let problem_named = problems.iter().any(|p| p.issue.contains(&frag.term));
         match verdict {
             Some(fv) if fv.verdict == FragmentRuling::OutOfScope => {
-                check_out_of_scope_row(fv, naming, batch)?;
+                check_out_of_scope_row(fv, naming, &taught_names, batch)?;
             }
             Some(fv) if fv.verdict == FragmentRuling::Noun => {
-                if pass || !problems.iter().any(|p| relates(&p.issue, &frag.term)) {
+                // 指名等价类（rs6）：闭包 = {片段 term} ∪ 治理名词行 term，
+                // 任一命中即算指名。pass=true 第一臂分毫不动：判名词却放行
+                // 仍是自相矛盾（方向守恒——等价类不放行无指名的签字）。
+                // sf19 R-b（上游 #234 裁决 2）再加一路**机器读法**放宽：与
+                // 任一已被指名的清单片段互含（relates）也算指名——模型对短
+                // 内核词「射线」给足指名时，互含的长片段「射线张开」不再被
+                // 逐字核伪重复作废。只放宽 reject 轮的读法、不把 reject 变
+                // pass；边界由护栏钉死：部分重叠（互不包含）不算、无互含
+                // 关系的独立指名不覆盖。
+                let named_by_problems =
+                    |term: &str| problems.iter().any(|p| relates(&p.issue, term));
+                let covered_by_named_fragment = naming
+                    .iter()
+                    .any(|other| relates(&other.term, &frag.term) && named_by_problems(&other.term));
+                if pass
+                    || !(problems
+                        .iter()
+                        .any(|p| relates(&p.issue, &frag.term) || relates(&p.issue, &fv.term))
+                        || covered_by_named_fragment)
+                {
                     return Err(format!(
                         "片段「{}」判「名词」却放行或未在 problems 指名（自相矛盾）",
                         frag.term
@@ -258,9 +412,24 @@ pub(crate) fn validate_fragments(
     Ok(unhandled)
 }
 
+/// 未处置片段的合成修法提示（sf14 两臂单源）：off 臂 = 基线原文；on 臂 =
+/// 与评审面新修法菜单同序（教 ≻ 用语表 ≻ 改写末位），并明写禁换指。两臂
+/// 都不得含「移出本批」（t9 机械摘节点触发词——`advice` 含该四字且 node
+/// 精确匹配即摘节点，本 advice 的 node 恒空串但四字本身就不该教）。
+/// 注意 advice 会落库上屏（findings 留痕段原样显示），改文案即改用户可见
+/// 留痕。
+fn synthesized_fix_advice() -> String {
+    if crate::switches::no_reference_swap_enabled() {
+        "修法按优先级三选一：并入某节点 teaches 挂号自教（优先）/ 课程用语表增词提案 / 并入本批某提名定义改写绕开（末位；不得换指——改完仍指同一对象）".into()
+    } else {
+        "挂号自教/改写绕开/课程增词提案，三选一".into()
+    }
+}
+
 /// 未处置片段的 report-only findings 行（v1 缺省档；j09 通道 → k02 水位
 /// 消费，不打回）。行文带来源标记（观测面审计可定位片段出自哪串文本）。
 pub(crate) fn unhandled_findings(unhandled: &[NameFragment]) -> Vec<ReviewFinding> {
+    let advice = synthesized_fix_advice();
     unhandled
         .iter()
         .map(|frag| ReviewFinding {
@@ -271,7 +440,7 @@ pub(crate) fn unhandled_findings(unhandled: &[NameFragment]) -> Vec<ReviewFindin
                 frag.term,
                 frag.source.as_str()
             ),
-            advice: "挂号自教/改写绕开/课程增词提案，三选一".into(),
+            advice: advice.clone(),
         })
         .collect()
 }
@@ -279,6 +448,7 @@ pub(crate) fn unhandled_findings(unhandled: &[NameFragment]) -> Vec<ReviewFindin
 /// 未处置片段的 enforce 打回问题（L1 级门失败；批级意见不点名节点——
 /// advice 范围条款同口径：修法只动随批提名自身）。
 pub(crate) fn unhandled_problems(unhandled: &[NameFragment]) -> Vec<ReviewProblem> {
+    let advice = synthesized_fix_advice();
     unhandled
         .iter()
         .map(|frag| ReviewProblem {
@@ -289,7 +459,7 @@ pub(crate) fn unhandled_problems(unhandled: &[NameFragment]) -> Vec<ReviewProble
                 frag.term,
                 frag.source.as_str()
             ),
-            advice: "挂号自教/改写绕开/课程增词提案，三选一".into(),
+            advice: advice.clone(),
         })
         .collect()
 }
@@ -340,7 +510,18 @@ fn merged_naming_rows(naming: &[NameFragment]) -> Vec<(&str, Vec<FragmentSource>
 /// 读数口径（p01）：合并渲染后行数 = 机械派生待裁决词数（真机病历：127
 /// 行清单对 92 unique terms——合并行数才是模型的实际裁决负担）。
 pub(crate) fn merged_row_count(naming: &[NameFragment]) -> usize {
-    merged_naming_rows(naming).len()
+    merged_unique_terms(naming).len()
+}
+
+/// 合并渲染口径的 unique 词保序列（rs5 修复 F③ 单源提取）：同词跨源只记
+/// 一词、按首现行序——[`merged_row_count`] 与回放臂
+/// `replay_concept_review` 的 `naming_terms` 共用此实现（两处同口径，改
+/// 一处须查另一处的条款由单源消解）。
+pub(crate) fn merged_unique_terms(naming: &[NameFragment]) -> Vec<&str> {
+    merged_naming_rows(naming)
+        .iter()
+        .map(|(term, _)| *term)
+        .collect()
 }
 
 /// 点名清单派生（纯函数；absorb-8 z02 四源扩面，learnhub #205
@@ -392,7 +573,9 @@ pub(crate) fn derive_naming_list(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::learning_graph::{ConceptMint, ConceptNewAlias, ProposedBatch, ProposedNode};
+    use crate::learning_graph::{
+        ConceptMint, ConceptNewAlias, ConceptRefInput, ConceptTier, ProposedBatch, ProposedNode,
+    };
 
     fn verdict(term: &str, word: &str, note: &str) -> FragmentVerdict {
         FragmentVerdict {
@@ -625,17 +808,129 @@ mod tests {
         assert!(!rows[0].advice.contains("移出本批"), "不触发摘节点机械面");
     }
 
+    /// sf14（禁换指与修法排序）：合成 advice 随 `NOMI_LEARNING_NO_REFERENCE_SWAP`
+    /// 两臂——on 臂 = 教 ≻ 用语表 ≻ 改写（末位，禁换指）；off 臂 = 基线原文
+    /// 逐字节（未设 = 缺省 on——sf14 正式 A/B 达标，收尾提交翻 on）。两臂都
+    /// 不得出现「移出本批」（t9 机械摘节点触发词，上邻测试同律）。advice 会
+    /// 落库上屏（findings 留痕段），report-only
+    /// 与 enforce 两档必须同文。env 是进程全局态：`#[serial]` + 守卫。
+    #[test]
+    #[serial_test::serial]
+    fn synthesized_advice_orders_fixes_and_bans_reference_swap_under_switch() {
+        const BASELINE: &str = "挂号自教/改写绕开/课程增词提案，三选一";
+        let on_advice: String;
+        {
+            let _off =
+                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, Some("off"));
+            for row in unhandled_problems(&[frag("内角", FragmentSource::Definition)]) {
+                assert_eq!(row.advice, BASELINE, "off 臂 problems 档基线原文");
+                assert!(!row.advice.contains("移出本批"));
+            }
+            for row in unhandled_findings(&[frag("内角", FragmentSource::Definition)]) {
+                assert_eq!(row.advice, BASELINE, "off 臂 findings 档基线原文");
+            }
+        }
+        {
+            let _on =
+                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
+            let row = &unhandled_problems(&[frag("内角", FragmentSource::Definition)])[0];
+            assert!(row.advice.contains("不得换指"), "on 臂禁换指：{}", row.advice);
+            assert!(
+                !row.advice.contains("移出本批"),
+                "t9 触发词禁入合成 advice：{}",
+                row.advice
+            );
+            let teach_at = row.advice.find("挂号自教").unwrap();
+            let rewrite_at = row.advice.find("改写绕开").unwrap();
+            assert!(teach_at < rewrite_at, "教 ≻ 改（改写末位）：{}", row.advice);
+            assert_eq!(
+                unhandled_findings(&[frag("内角", FragmentSource::Definition)])[0].advice,
+                row.advice,
+                "findings 档与 problems 档同文（落库上屏一致）"
+            );
+            on_advice = row.advice.clone();
+        }
+        {
+            let _unset =
+                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, None);
+            assert_eq!(
+                unhandled_problems(&[frag("内角", FragmentSource::Definition)])[0].advice,
+                on_advice,
+                "未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）"
+            );
+        }
+    }
+
     // ── 读数 ─────────────────────────────────────────────────────────────
 
     #[test]
     fn readout_merges_accumulate() {
         let mut total = FragmentReadout::default();
-        total.merge(&FragmentReadout { fragments: 3, rows: 3, unhandled: 0, degraded: false });
-        total.merge(&FragmentReadout { fragments: 2, rows: 0, unhandled: 2, degraded: true });
+        total.merge(&FragmentReadout {
+            fragments: 3,
+            rows: 3,
+            unhandled: 0,
+            degraded: false,
+            verdicts: FragmentVerdictCounts { noise: 2, noun: 1, out_of_scope: 0 },
+            by_source: FragmentSourceCounts { definition: 2, node_title: 1, intent: 0, scope: 0 },
+        });
+        total.merge(&FragmentReadout {
+            fragments: 2,
+            rows: 0,
+            unhandled: 2,
+            degraded: true,
+            verdicts: FragmentVerdictCounts { noise: 0, noun: 0, out_of_scope: 0 },
+            by_source: FragmentSourceCounts { definition: 1, node_title: 0, intent: 1, scope: 0 },
+        });
         assert_eq!(
             total,
-            FragmentReadout { fragments: 5, rows: 3, unhandled: 2, degraded: true }
+            FragmentReadout {
+                fragments: 5,
+                rows: 3,
+                unhandled: 2,
+                degraded: true,
+                verdicts: FragmentVerdictCounts { noise: 2, noun: 1, out_of_scope: 0 },
+                by_source: FragmentSourceCounts {
+                    definition: 3,
+                    node_title: 1,
+                    intent: 1,
+                    scope: 0
+                },
+            }
         );
+    }
+
+    /// sf19 R-a 探针（红）：两值裁决夹具 → 三值分布逐值落桶（noise 1 +
+    /// noun 1，范围外 0）——读数面 v3c 噪声占比基线的数据源。
+    #[test]
+    fn verdict_distribution_counts_rows_by_ruling() {
+        let rows = vec![
+            verdict("线段", "噪声", "切词碎片"),
+            verdict("内角", "名词", "构件名词无出处"),
+        ];
+        let counts = FragmentVerdictCounts::of_rows(&rows);
+        assert_eq!(counts.noise, 1, "{counts:?}");
+        assert_eq!(counts.noun, 1, "{counts:?}");
+        assert_eq!(counts.out_of_scope, 0, "{counts:?}");
+    }
+
+    /// sf19 R-a 探针（红）：点名清单分源计数——跨源全行口径逐源落桶
+    /// （同词双源各计一行，和 = 清单行数；与 `fragments` 的合并渲染口径
+    /// 并存不互代）。
+    #[test]
+    fn naming_by_source_counts_rows_per_source() {
+        let naming = vec![
+            frag("线段", FragmentSource::Definition),
+            frag("顶点", FragmentSource::NodeTitle),
+            frag("方程", FragmentSource::Intent),
+            frag("方程", FragmentSource::Scope),
+            frag("边", FragmentSource::Scope),
+        ];
+        let counts = FragmentSourceCounts::of_naming(&naming);
+        assert_eq!(counts.definition, 1, "{counts:?}");
+        assert_eq!(counts.node_title, 1, "{counts:?}");
+        assert_eq!(counts.intent, 1, "{counts:?}");
+        assert_eq!(counts.scope, 2, "{counts:?}");
     }
 
     // ── 点名清单派生 ─────────────────────────────────────────────────────
@@ -1022,5 +1317,321 @@ mod tests {
         let verdicts = vec![verdict("方程", "范围外", "没带来源标记")];
         let error = validate_fragments(&verdicts, true, &[], &naming, &batch).unwrap_err();
         assert!(error.contains("缺 source"), "{error}");
+    }
+
+    // ── 正向快路（rs3，learnhub #213 ①B 逐字平移）+ #218 未来提及边界 ─────
+
+    /// 教出名集测试批：节点 teaches「乘方」＋铸名「乘方」——两源同入本批
+    /// 教出名集（teaches 概念名 ∪ 新提名名）。
+    fn batch_with_taught_names() -> ProposedBatch {
+        let mut node = node_with_brief(
+            "把连乘写成乘方记号",
+            "由连乘经验引出乘方，本批教出乘方",
+            "教乘方记号与读法",
+        );
+        node.teaches = vec![ConceptRefInput { name: "乘方".into(), tier: ConceptTier::Know }];
+        ProposedBatch {
+            nodes: vec![node],
+            mints: vec![ConceptMint {
+                canonical: "乘方".into(),
+                aliases: Vec::new(),
+                definition: "相同因数连乘的记号。".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        }
+    }
+
+    /// 快路命中臂①（learnhub `positive_mention_of_batch_nomination_passes_
+    /// via_fast_path` 同构）：intent 正向教学声明提及本批教出名判范围外 →
+    /// 无条件放行——出处机械可证，不赖 intent/scope 机械在场行。点名清单
+    /// 只有显示名来源行（正向用词不构成边界声明）——无边界在场行，原三
+    /// 条件第一件即拒的形态；快路以教出名集放行。行报 source 缺席（容旧
+    /// 形态）同样经快路放行（无条件性）。
+    #[test]
+    fn positive_mention_of_batch_taught_name_passes_via_fastpath() {
+        let batch = batch_with_taught_names();
+        let naming = vec![frag("乘方", FragmentSource::NodeTitle)];
+        let verdicts = vec![verdict_with_source("乘方", "范围外", "intent", "正向教学声明，本批教出")];
+        assert_eq!(
+            validate_fragments(&verdicts, true, &[], &naming, &batch),
+            Ok(vec![]),
+            "快路命中：教出名集内放行，三条件不满足也放行"
+        );
+        let legacy = vec![verdict("乘方", "范围外", "正向声明，本批教出（无来源标记）")];
+        assert_eq!(
+            validate_fragments(&legacy, true, &[], &naming, &batch),
+            Ok(vec![]),
+            "快路无条件：source 缺席同样放行"
+        );
+    }
+
+    /// 快路只收紧臂②：教出名集外的正向词判范围外——快路不救，三条件不
+    /// 满足（term 未逐字命中对应字段原文）照旧拒（结论不可用走重试）。
+    #[test]
+    fn positive_word_outside_taught_set_still_needs_three_conditions() {
+        let batch = batch_with_taught_names();
+        let naming = vec![frag("对数", FragmentSource::Intent)];
+        let verdicts = vec![verdict_with_source("对数", "范围外", "intent", "正向提过对数")];
+        let error = validate_fragments(&verdicts, true, &[], &naming, &batch).unwrap_err();
+        assert!(error.contains("未逐字命中"), "{error}");
+    }
+
+    /// 快路逃逸臂③：越界词（不在教出名集）借「scope 原文写过 + 行报 scope」
+    /// 试图借快路逃逸——快路不中（词不在教出名集），三条件第一件即拒
+    /// （机械清单无边界在场行）——仍拒，维持「名词→打回」方向。
+    #[test]
+    fn out_of_bounds_word_cannot_escape_via_fastpath() {
+        let mut node = node_with_brief("认识对数记号", "由乘方逆引入对数", "不教对数记号的推广");
+        node.teaches = vec![ConceptRefInput { name: "乘方".into(), tier: ConceptTier::Know }];
+        let batch = ProposedBatch {
+            nodes: vec![node],
+            mints: vec![ConceptMint {
+                canonical: "乘方".into(),
+                aliases: Vec::new(),
+                definition: "相同因数连乘的记号。".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        // 机械来源 = node_title（无 intent/scope 在场行）；行谎报 scope 且
+        // scope 文本确写过该词——快路不中，在场行核仍拒。
+        let naming = vec![frag("对数记号", FragmentSource::NodeTitle)];
+        let verdicts = vec![verdict_with_source("对数记号", "范围外", "scope", "scope 里划过该边界")];
+        let error = validate_fragments(&verdicts, true, &[], &naming, &batch).unwrap_err();
+        assert!(error.contains("没有 intent/scope 来源的机械在场行"), "{error}");
+    }
+
+    /// #218 未来提及边界两臂之一：路线图提及（「为后续方程建模备料」）判
+    /// **噪声**放行——学习点角色声明不作范围外（正向的后续提及同样不是
+    /// 「范围外」）。
+    #[test]
+    fn roadmap_mention_is_judged_noise_not_out_of_scope() {
+        let batch = ProposedBatch {
+            nodes: vec![node_with_brief("列出数量关系式", "为后续方程建模备料", "不做展开与化简")],
+            mints: Vec::new(),
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        let naming = vec![frag("方程", FragmentSource::Intent)];
+        let verdicts = vec![verdict("方程", "噪声", "路线图提及——学习点角色声明，非本点前提")];
+        assert_eq!(
+            validate_fragments(&verdicts, true, &[], &naming, &batch),
+            Ok(vec![]),
+            "路线图提及判噪声放行，不作范围外"
+        );
+    }
+
+    /// #218 未来提及边界两臂之二：核心概念借句声明本课角色（「概率的每一次
+    /// 计算…」）按**名词**处置——判名词必须打回且 problems 指名；判名词却
+    /// 放行 = 自相矛盾（与一般名词同缝机械核）。
+    #[test]
+    fn core_concept_role_declaration_judged_noun_needs_reject_with_naming() {
+        let batch = ProposedBatch {
+            nodes: vec![node_with_brief(
+                "体会随机性",
+                "概率的每一次计算都依赖样本空间的刻画",
+                "只做定性体会",
+            )],
+            mints: Vec::new(),
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        let naming = vec![frag("概率", FragmentSource::Intent)];
+        let verdicts = vec![verdict("概率", "名词", "本课目标线核心概念借句声明本课角色，查无出处")];
+        let problems = vec![problem("登记表外名词「概率」查无出处，打回")];
+        assert_eq!(
+            validate_fragments(&verdicts, false, &problems, &naming, &batch),
+            Ok(vec![]),
+            "本课角色声明判名词 + 打回指名 = 合法"
+        );
+        let error = validate_fragments(&verdicts, true, &[], &naming, &batch).unwrap_err();
+        assert!(error.contains("判「名词」却放行"), "{error}");
+    }
+
+    // ── rs6 指名等价类 + 治理行消解（11-23 真机病历回放） ────────────────
+
+    /// call2 真机 problems（observation/learning-live/2026-11-23/calls.jsonl
+    /// #2 逐字誊录）：problems[0] 指名内核名词「临界区」（全文不含五字
+    /// 「识别临界区」）——等价类两臂的共同夹具。
+    fn call2_problems() -> Vec<ReviewProblem> {
+        vec![ReviewProblem {
+            node: "互斥锁：识别临界区并以独占锁消除竞态".into(),
+            field: "teaches".into(),
+            issue: "「临界区」在互斥锁铸名定义及本节点内容中均被实际依赖，但已教账、本节点teaches、assumes均无此词；同批兄弟节点不供给，也不能作为课程内常识放行。".into(),
+            advice: "将「临界区」加入本节点 teaches（与互斥锁一并自教），使定义中的该词有自教出处；或改写铸名定义与 scope，用已教的共享状态/执行单元描述同一段访问代码以绕开该名词。".into(),
+        }]
+    }
+
+    /// call2 回包 fragments 数组的临界区族逐字誊录（term/verdict/source/note
+    /// 与数组顺序全保真——「临界区」名词行（数组位 7）在「识别临界区」噪声
+    /// 行（数组位 71）之前：旧 `find` 按数组顺序取首条 relates 行的病历触发序）。
+    fn call2_family_verdicts() -> Vec<FragmentVerdict> {
+        vec![
+            verdict_with_source("进入临界区前", "噪声", "definition", "短语碎片，名词成分临界区已单列裁决。"),
+            verdict_with_source("须持", "噪声", "definition", "虚词/切词残留。"),
+            verdict_with_source("独占", "噪声", "definition", "形容词，非独立概念。"),
+            verdict_with_source(
+                "临界区",
+                "名词",
+                "definition",
+                "领域名词，已教账/本节点teaches/assumes均无出处；scope中的教学声明不算teaches供给。",
+            ),
+            verdict_with_source("识别临界区", "噪声", "node_title", "标题动宾短语；临界区已单列裁决为名词。"),
+            verdict_with_source("读写划成临界区", "噪声", "scope", "教学内容短语；临界区已单列裁决。"),
+        ]
+    }
+
+    /// golden ①（R-d ①病历回放）：11-23 真机 call2（393s 误伤调用）——
+    /// verdict=reject、problems 指名内核名词「临界区」、「识别临界区」判噪声，
+    /// 两级裁决语义自洽。旧机器读法：`find` 首条 relates 行把「识别临界区」
+    /// 读成「临界区」名词行的裁决，指名核又要求五字逐字命中 → Err 整份作废
+    /// （烧 393s + 97s 死因重试实质原样重发）。机械点名清单 = 真机 97 行
+    /// 清单的临界区族 + 两条无关噪声行（行序保真：「临界区」清单行 8 在
+    /// 「识别临界区」清单行 72 之前——触发条件）。新读法（精确行优先 +
+    /// 指名等价类）下校验通过：reject 方向不变，不再作废。
+    #[test]
+    fn call2_critical_section_family_replay_accepts_reject() {
+        let naming = vec![
+            frag("进入临界区前", FragmentSource::Definition), // 清单行 2
+            frag("须持", FragmentSource::Definition),         // 清单行 3
+            frag("独占", FragmentSource::Definition),         // 清单行 4
+            frag("临界区", FragmentSource::Definition),       // 清单行 8
+            frag("识别临界区", FragmentSource::NodeTitle),    // 清单行 72
+            frag("读写划成临界区", FragmentSource::Scope),    // 清单行 85
+        ];
+        // 族内无「范围外」行：batch 不进核（只喂范围外三件核与教出名集）。
+        let unhandled = validate_fragments(
+            &call2_family_verdicts(),
+            false, // verdict = reject（真机回包）
+            &call2_problems(),
+            &naming,
+            &ProposedBatch::default(),
+        )
+        .expect("实质正确的 reject 不被机器读法作废");
+        assert!(unhandled.is_empty(), "族内每行都有显式裁决：{unhandled:?}");
+    }
+
+    /// golden 等价类臂（R-a）：片段「识别临界区」无逐字裁决行、消解到治理
+    /// 名词行「临界区」（relates 兜底），problems 指名内核名词「临界区」——
+    /// 旧逐字核把实质指名核伪（Err）；等价类 {片段 term} ∪ 治理名词行 term
+    /// 任一命中 = 已指名，不作废（等价类独立于精确行消解的根治面）。
+    #[test]
+    fn governance_noun_row_term_satisfies_naming_check_for_related_fragment() {
+        let naming = vec![frag("识别临界区", FragmentSource::NodeTitle)];
+        let verdicts = vec![verdict(
+            "临界区",
+            "名词",
+            "领域名词，已教账/本节点teaches/assumes均无出处；scope中的教学声明不算teaches供给。",
+        )];
+        assert_eq!(
+            validate_fragments(&verdicts, false, &call2_problems(), &naming, &ProposedBatch::default()),
+            Ok(vec![]),
+            "problems 指名词行 term = 等价类命中"
+        );
+    }
+
+    /// 对照臂②（R-d ②）：call2 形态 + pass=true——判名词却签字放行仍自相
+    /// 矛盾，等价类不开这扇门（pass=true 第一臂分毫不动）。
+    #[test]
+    fn noun_verdict_with_pass_still_contradictory_in_call2_shape() {
+        let naming = vec![frag("识别临界区", FragmentSource::NodeTitle)];
+        let verdicts = vec![verdict("临界区", "名词", "领域名词，查无出处")];
+        let error =
+            validate_fragments(&verdicts, true, &[], &naming, &ProposedBatch::default()).unwrap_err();
+        assert!(error.contains("判「名词」却放行"), "{error}");
+    }
+
+    /// 对照臂③（R-d ③）：problems 与闭包（{片段 term} ∪ 治理名词行 term）
+    /// 全无 relate——真未指名仍 Err，等价类不放行静默缺口（方向守恒）。
+    #[test]
+    fn noun_verdict_with_problems_outside_closure_still_contradictory() {
+        let naming = vec![frag("识别临界区", FragmentSource::NodeTitle)];
+        let verdicts = vec![verdict("临界区", "名词", "领域名词，查无出处")];
+        let problems = vec![problem("别的节点难度不实")];
+        let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("未在 problems 指名"), "{error}");
+    }
+
+    // ── sf19 R-b 名词臂覆盖核放宽（上游 #234 裁决 2） ─────────────────────
+
+    /// 正例（sf19 R-b 探针，红）：片段「射线张开」判名词、problems 只逐字
+    /// 指名清单里更短的「射线」——互含（射线张开 ⊃ 射线）= 被指名的清单
+    /// 片段覆盖长片段。旧读法：problems 既不含「射线张开」、裁决行 term 也
+    /// 是「射线张开」本身 → 指名核逐字核伪，实质已指名的 reject 被整份
+    /// 打回（ Err）。放宽后：与任一已被指名的清单片段互含即算指名。
+    #[test]
+    fn named_shorter_fragment_covers_related_noun_fragment() {
+        let naming = vec![
+            frag("射线", FragmentSource::Definition),
+            frag("射线张开", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("射线", "名词", "像样领域名词，查无出处"),
+            verdict("射线张开", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「射线」查无出处，打回")];
+        assert_eq!(
+            validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default()),
+            Ok(vec![]),
+            "「射线」已被指名，互含的长片段「射线张开」不再重复打回"
+        );
+    }
+
+    /// 护栏①（sf19 R-b 反例，恒红行为钉）：部分重叠不算互含——「张开角」
+    /// 与「射线张开」只共享「张开」，双向都不包含（relates 均假），problems
+    /// 指名「张开角」不覆盖「射线张开」。放宽停在子串互含，不降到字符交叠。
+    #[test]
+    fn partial_overlap_without_containment_does_not_cover() {
+        let naming = vec![
+            frag("张开角", FragmentSource::Definition),
+            frag("射线张开", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("张开角", "名词", "像样领域名词，查无出处"),
+            verdict("射线张开", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「张开角」查无出处，打回")];
+        let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("射线张开"), "{error}");
+    }
+
+    /// 护栏②（sf19 R-b 反例，恒红行为钉）：独立点名的「内角和」不覆盖无
+    /// 互含关系的「边」——problems 指名 A 片段 ≠ 指名 B 片段（互不含则互
+    /// 不覆盖）。
+    #[test]
+    fn independent_named_fragment_is_not_covered_by_unrelated_naming() {
+        let naming = vec![
+            frag("边", FragmentSource::Definition),
+            frag("内角和", FragmentSource::Definition),
+        ];
+        let verdicts = vec![
+            verdict("边", "名词", "像样领域名词，查无出处"),
+            verdict("内角和", "名词", "像样领域名词，查无出处"),
+        ];
+        let problems = vec![problem("缺口名词「内角和」查无出处，打回")];
+        let error = validate_fragments(&verdicts, false, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("「边」"), "{error}");
+    }
+
+    /// 护栏③（sf19 R-b 反例，恒红行为钉）：pass 臂分毫不动——互含覆盖只
+    /// 放宽「reject 且已指名」的机器读法，判名词却签字放行（pass=true）仍
+    /// 自相矛盾（方向守恒）。
+    #[test]
+    fn named_fragment_coverage_does_not_open_the_pass_arm() {
+        let naming = vec![
+            frag("射线张开", FragmentSource::Definition),
+            frag("射线", FragmentSource::Definition),
+        ];
+        let verdicts = vec![verdict("射线张开", "名词", "像样领域名词，查无出处")];
+        let problems = vec![problem("缺口名词「射线」查无出处，打回")];
+        let error = validate_fragments(&verdicts, true, &problems, &naming, &ProposedBatch::default())
+            .unwrap_err();
+        assert!(error.contains("判「名词」却放行"), "{error}");
     }
 }

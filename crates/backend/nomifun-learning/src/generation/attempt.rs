@@ -44,7 +44,10 @@ impl AttemptFailure {
             | AppError::RateLimited
             | AppError::ProviderUnavailable(_)
             // 取消与 provider 通道不可用同为 Conflict：立即上抛，原样保留。
-            | AppError::Conflict(_) => Self::Transport(error),
+            // 两种冲突变体同答（sf5）：带原因码的冲突（取消点现在发它）若落进
+            // 下面的通配臂，会被当成数据性失败写进重试反馈——取消后还在烧模型。
+            | AppError::Conflict(_)
+            | AppError::ConflictWithDetails(..) => Self::Transport(error),
             _ => Self::Rejected(error.to_string()),
         }
     }
@@ -60,11 +63,15 @@ impl AttemptFailure {
         matches!(self, Self::Transport(_))
     }
 
-    /// 用户取消（`Conflict(CANCELLED_MESSAGE)`）：立即上抛，原样保留错误。
+    /// 用户取消（报文含 [`CANCELLED_MESSAGE`] 的冲突）：立即上抛，原样保留
+    /// 错误。按报文识别，裸 `Conflict`（agent 侧）与带原因码的冲突（学习侧
+    /// 取消点，sf5）同答。
     pub(crate) fn is_cancelled(&self) -> bool {
         matches!(
             self,
-            Self::Transport(AppError::Conflict(message)) if message.contains(CANCELLED_MESSAGE)
+            Self::Transport(AppError::Conflict(message))
+            | Self::Transport(AppError::ConflictWithDetails(message, _))
+                if message.contains(CANCELLED_MESSAGE)
         )
     }
 
@@ -117,15 +124,29 @@ impl AttemptFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 子模块的 `super::*` 不透传父模块的 `pub(crate) use` 再导出——走全路径。
+    use crate::generation::COACH_CALL_TIMEOUT_SECS;
+
+    /// 与生产逐字相同的超时文案（[`complete_json_coach`] 的错误格式）——由
+    /// 同一个常量拼出，调超时值不必改这里的断言。
+    fn coach_timeout_message() -> String {
+        format!("json coach call exceeded {COACH_CALL_TIMEOUT_SECS}s")
+    }
 
     #[test]
     fn transport_variants_are_split_from_rejected_ones() {
         for error in [
-            AppError::Timeout("json coach call exceeded 480s".into()),
+            AppError::Timeout(coach_timeout_message()),
             AppError::BadGateway("LLM provider error: API error 502".into()),
             AppError::RateLimited,
             AppError::ProviderUnavailable("no provider".into()),
             AppError::Conflict("learning structured output unavailable".into()),
+            // sf5：带原因码的冲突（已归档 / 未配置 / 结构缺失…）同样是
+            // Conflict——立即上抛，不得落进重试桶。
+            AppError::conflict_with_details(
+                "课程已归档",
+                serde_json::json!({ "kind": "course.archived" }),
+            ),
         ] {
             let label = error.to_string();
             let failure = AttemptFailure::from_app_error(error);
@@ -159,28 +180,41 @@ mod tests {
     #[test]
     fn transport_round_trips_the_original_error_unchanged() {
         let failure =
-            AttemptFailure::from_app_error(AppError::Timeout("json coach call exceeded 480s".into()));
-        assert_eq!(failure.reason(), "Request timeout: json coach call exceeded 480s");
+            AttemptFailure::from_app_error(AppError::Timeout(coach_timeout_message()));
+        assert_eq!(failure.reason(), format!("Request timeout: {}", coach_timeout_message()));
         assert!(matches!(
             failure.into_app_error(),
-            AppError::Timeout(message) if message.contains("480s")
+            AppError::Timeout(message) if message == coach_timeout_message()
         ));
     }
 
     /// 取消优先（票面验收）：`Conflict(CANCELLED_MESSAGE)` 原样保留，
     /// 不得被降级成 `UnprocessableEntity`（「3 轮均未通过」形态）。
+    ///
+    /// sf5：学习侧取消点现在发带原因码的冲突变体（`generation.cancelled`，
+    /// 报文逐字相同）。分桶按「是不是冲突」而不是裸变体——否则取消会被
+    /// 当成数据性失败落进重试环（取消后还在烧模型）。
     #[test]
     fn cancellation_keeps_the_conflict_and_is_marked() {
-        let failure = AttemptFailure::from_app_error(AppError::Conflict(
-            CANCELLED_MESSAGE.to_owned(),
-        ));
-        assert!(failure.is_transport(), "取消立即上抛，与传输同路");
-        assert!(failure.is_cancelled(), "取消必须可识别");
-        let error = failure.into_app_error();
-        assert!(
-            matches!(&error, AppError::Conflict(message) if message == CANCELLED_MESSAGE),
-            "取消必须原样返回：{error:?}"
-        );
+        for error in [
+            AppError::Conflict(CANCELLED_MESSAGE.to_owned()),
+            AppError::conflict_with_details(
+                CANCELLED_MESSAGE,
+                serde_json::json!({ "kind": "generation.cancelled" }),
+            ),
+        ] {
+            let label = error.to_string();
+            let failure = AttemptFailure::from_app_error(error);
+            assert!(failure.is_transport(), "取消立即上抛，与传输同路: {label}");
+            assert!(failure.is_cancelled(), "取消必须可识别: {label}");
+            let error = failure.into_app_error();
+            assert!(error.is_conflict(), "取消仍是冲突: {error:?}");
+            assert_eq!(
+                error.to_string(),
+                format!("Conflict: {CANCELLED_MESSAGE}"),
+                "取消必须原样返回: {error:?}"
+            );
+        }
     }
 
     #[test]

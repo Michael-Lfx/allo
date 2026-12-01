@@ -12,9 +12,12 @@
 //! NOW. Cross-course readiness falls out of the global concept registry.
 //!
 //! The coach drafts a batch per call (json seam, thinking ON) over the 9-block
-//! context (goal + declarations, the full structure reference material, the
-//! terrain doors, ready count, roster, taught ledger, coverage gauge, behavior
-//! digest, registry excerpt). Deterministic gates hold the decision power:
+//! context (goal + declarations, the terrain list, the terrain doors, ready
+//! count, roster, taught ledger, coverage gauge, behavior digest, registry
+//! excerpt). The review renders the same context minus the terrain list
+//! (ADR-0018: the knowledge structure feeds no review verdict) and minus the
+//! optional concept-gap note (m3: a review must not read its own earlier
+//! findings as a fact source). Deterministic gates hold the decision power:
 //! shape violations (ng.*), semantic gate rejections and concept-review
 //! rejections each inject their clause report back into the next attempt
 //! (≤3 rounds, the whole batch re-emitted); a structurally valid batch then
@@ -28,6 +31,7 @@
 pub mod advice_alias;
 pub mod alias_records;
 pub mod basis_declaration;
+pub mod concept_gaps;
 pub mod concept_search;
 pub mod definition_audit;
 pub mod defnear;
@@ -54,12 +58,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::completer::LearningCompleter;
 
-/// 就绪节点的补货目标：每次生长把就绪存量补到这个数（learnhub 的「7」——
-/// 门与提示词同源的唯一数字，ADR-0009）。
-pub(crate) const READY_TARGET: usize = 5;
-
-/// 自动触发的水位线：节点完成时检查，就绪存量低于该值才触发生长。
-pub(crate) const READY_TRIGGER: usize = 3;
+// rs7 单旋钮（就绪目标/触发水位可配）：三件套住 `crate::switches`（u 系
+// 开关收拢面同款），此处再导出保持 `crate::learning_graph::*` 旧路径——
+// `NOMI_LEARNING_READY_TARGET`：未设 = 5/3 历史常数（零变化）；设 N
+//（2-5 合法域）→ target=N、trigger=max(N-2, 1)（保持 trigger = target − 2
+// 的既有水位关系，单开关不双调）；越界/非法回退缺省并 warn 一次留痕。
+// 就绪目标语义（learnhub 的「7」→ allo 吸收时降至 5，门与提示词同源的
+// 唯一数字，ADR-0009）与水位线语义（节点完成时检查，就绪存量低于该值才
+// 触发生长）的完整注记随实现住 switches.rs。
+pub(crate) use crate::switches::{ready_target, ready_trigger};
 
 /// 单批新增节点上限（提示词与门同源，超过整批拒收）。
 pub(crate) const MAX_BATCH_NODES: usize = 5;
@@ -67,7 +74,7 @@ pub(crate) const MAX_BATCH_NODES: usize = 5;
 // ── Auto Refill（自动补批判定，m10）────────────────────────────────────────
 
 /// 自动补批判定三态（learnhub 同名域中立化，m6 定案）：阈值仍是
-/// [`READY_TRIGGER`]（无新量纲）、无暂停线。
+/// [`ready_trigger`]（无新量纲；rs7 随单旋钮联动）、无暂停线。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoRefillVerdict {
     /// 面不够：就绪存量低于触发水位，补一批。
@@ -94,7 +101,7 @@ impl AutoRefillVerdict {
 pub fn auto_refill_verdict(ready_count: usize, enabled: bool) -> AutoRefillVerdict {
     let verdict = if !enabled {
         AutoRefillVerdict::Disabled
-    } else if ready_count < READY_TRIGGER {
+    } else if ready_count < ready_trigger() {
         AutoRefillVerdict::Due
     } else {
         AutoRefillVerdict::BelowThreshold
@@ -186,9 +193,12 @@ pub struct ProposedNode {
     /// `learning_lessons.estimated_minutes`（列名无用户面，语义 = est）。
     #[serde(default)]
     pub est: Option<u16>,
-    /// 难度 1–5（标尺见 COACH_SYSTEM）：呈现序（结构参考材料排序）与花名册
-    /// 仍消费；**深度水位确定性门已退役**（g3：档位比较是精度剧场）——难度
-    /// 诚实性由 AI 概念评审门作语义兜底。缺省按 2（入门档）处理。
+    /// 难度 1–5（标尺见 COACH_SYSTEM）。下游只有三处：形状契约校验取值
+    /// 范围、重裁点修守卫的逐字段比对、落库写 `learning_lessons.difficulty`
+    /// （该列现无读侧）。花名册与呈现序**不**消费它。**深度水位确定性门已
+    /// 退役**（g3：档位比较是精度剧场）——难度诚实性由 AI 概念评审门作语义
+    /// 兜底（判据 4 只对照内容实际，不对照知识结构的块档位）。缺省按 2
+    /// （入门档）处理。
     #[serde(default)]
     pub difficulty: Option<u8>,
     #[serde(default)]
@@ -518,7 +528,7 @@ pub fn tier_zh(tier: ConceptTier) -> &'static str {
 // ── Coach draft ────────────────────────────────────────────────────────────
 
 /// 教练单次调用的系统提示词。结束条件只有一个数：把就绪补到
-/// [`READY_TARGET`] 个；每批上限 [`MAX_BATCH_NODES`] 个。
+/// [`ready_target`] 个；每批上限 [`MAX_BATCH_NODES`] 个。
 pub(crate) const COACH_SYSTEM: &str = r#"你是一名学习图教练：课程不会预先铺好大纲，你按批次让课程「生长」——每次补充少量新节点，让学习者永远有一小批当下就能学的节点。
 只回复一个 JSON 对象，形状如下：
 {
@@ -547,6 +557,7 @@ pub(crate) const COACH_SYSTEM: &str = r#"你是一名学习图教练：课程不
 【起点纪律】
 - 学习者的真实起点 = 【学习目标】里的基础声明（未声明即彻底零基础）。判断一个节点是不是合格入口，看基线，不看它在教材里的位置：「简单」「基础」「入门」「第一章」都不等于零基础可起步。
 - 零基础校验：入口节点直接用到的每个概念，要么本节点就教它（写进 teaches、随批铸名），要么属于课程外通用常识（时间、方位、日常活动一类）；既像常识又像本课概念的两可词，按概念对待。校验范围不止「用到」：节点文本（定义、操作、实例、易错提醒）里引用或预设的每个课程内概念同样算依赖——零基础学习者读到那句文本时，该概念要么已教、要么本节点就地教它。
+- 提交自查（铸名完备性）：teaches/assumes 引用的每个概念名，必须能在 已教账面、登记表切片、本批 mints 三者之一对上号——**地形清单里的块名不是登记表名**：照块名起的概念不随批铸名就引用，整批会被结构门打回；拿不准的名字宁补一条 mints（铸名≠教，只登记名字不产生教学），也不要让引用悬空。
 - 「入门教材第一章」不等于零基础入口：第一章默认读者已带着该领域的日常底子，零基础学习者没有——这些概念只是离目标更近的台阶，不是入口。例：目标「业余段位围棋」的真入口是「数出棋盘上一块棋的气」，而不是「用大雪崩定式处理小目挂角」；目标「家庭手冲咖啡」的真入口是「按粉水比称出一次冲煮的粉与水」，而不是「用三段注水矫正萃取率」。
 - 入口素材从学习目标「往下问」得来：目标只是路线的上层，它依赖的通用语言——操作工具、认读记号、基本量与单位、分类与命名、简单判断与比较——才是入口层的素材。对目标逐层往下追问「基线学习者现在连什么都不会，第一步从哪算起」，把最底层那一格摆出来；起点够不够低的唯一标准是基线学习者今天拿到节点就能开始，而不是它长得像该方向的入门课。
 - 方向感优先级：学习者当下最缺的台阶优先——贴着概念网的最前沿往目标方向长，不直线冲终点。为逼近目标而长出基线够不着的节点，是比停摆更坏的错误。
@@ -594,11 +605,12 @@ pub(crate) const COACH_SYSTEM: &str = r#"你是一名学习图教练：课程不
 - 只输出 JSON，不要 Markdown 代码块，不要任何解释。note、purpose、intent 与 scope 用中文。"#;
 
 /// [`COACH_SYSTEM`] 的装配面（t7）：数量契约段的 `{READY_TARGET}`/
-/// `{MAX_BATCH_NODES}` 占位符以常量单源注入——改批容量只改常量，提示词
-/// 不再手写数字。
+/// `{MAX_BATCH_NODES}` 占位符以单源注入——就绪目标随 rs7 开关读数
+///（[`ready_target`]，模板已参数化自然跟随），批容量仍是常量（改批容量
+/// 只改常量），提示词不再手写数字。
 pub(crate) fn coach_system() -> String {
     let mut text = COACH_SYSTEM
-        .replace("{READY_TARGET}", &READY_TARGET.to_string())
+        .replace("{READY_TARGET}", &ready_target().to_string())
         .replace("{MAX_BATCH_NODES}", &MAX_BATCH_NODES.to_string());
     // u04 边界去重（on 臂）：声明面条款补「边界只写一次」——intent/scope
     // 不再两字段各写一遍同一条边界（真机 5 节点 4 个重复，每轮重发多付
@@ -611,7 +623,32 @@ pub(crate) fn coach_system() -> String {
              承担什么角色，不要把同一条边界在两字段各写一遍。\n- 道位配平",
         );
     }
+    // sf14（on 臂）：「铸名≠供给」条尾新增两条——改写定义绕开出处不得换指
+    //（候选教练文本真模型探针验证逐字）+ scope/intent 承诺动作的批内兄弟
+    // 禁供给（#313）。落点在概念纪律段（不接声明面条款行尾——u04 replace
+    // 锚「也不要堆砌同义边界表述。\n- 道位配平」不受扰）；off 臂零插入
+    //（逐字节回基线）。定义原子性条款「改写绕开」「单列提名」只加限定不删。
+    if no_reference_swap_enabled() {
+        text = text.replace(
+            "那种依赖整批打回。\n- 缺前提的正路是分层长",
+            "那种依赖整批打回。\n\
+             - 改写定义绕开出处时不得换指：改写后的定义必须仍指同一对象——把『自然数』改写成『记号』这类为过门换指的写法等于教错，宁可单列提名。\n\
+             - scope/intent 里承诺要做的动作同样不得由批内兄弟供给——同批无先后，承诺的动作本批就要能自洽（教它、或留待下一批并从 scope 里如实收窄）。\n\
+             - 缺前提的正路是分层长",
+        );
+    }
     text
+}
+
+/// growth 单轮批上限的机械单源（rs7 数量契约）：`min(缺口, 批容量红线)`——
+/// 缺口 = [`ready_target`] − ready（不小于 0），红线 [`MAX_BATCH_NODES`]
+/// 独立生效。教练提示词「新增节点 ≤ 缺口且至多 {MAX_BATCH_NODES}」条款与
+/// 块 4 的缺口读数都以此式为推导源（合法目标域 2-5 ≤ 红线 5，故缺口显示
+/// 与纯缺口式数值恒同）。
+pub(crate) fn growth_batch_cap(ready_count: usize) -> usize {
+    ready_target()
+        .saturating_sub(ready_count)
+        .min(MAX_BATCH_NODES)
 }
 
 /// Everything the coach needs, rendered once into the opening user message.
@@ -624,9 +661,12 @@ pub struct CoachContext {
     pub proficiency_statement: String,
     /// 块 1 附注：基础声明（地形产物回执；空 = 纯零基础假设）。
     pub learner_basis: String,
-    /// 块 2：结构参考材料——全量块摊开（learnhub reference.rs 行格式，纯结构
-    /// 事实、不裁剪候选面、不限批范围；教练可围绕参考装箱也可自拟）。
-    pub structure_reference: String,
+    /// 块 2：地形清单（GLOSSARY「地形清单」；ADR-0018 决定 2）——知识结构
+    /// 的知识组按节点挂载折叠：尚无节点覆盖的逐块展开（行格式沿用 learnhub
+    /// reference.rs），已覆盖的折叠成一行只留名；运行时重算、不落盘。纯结构
+    /// 事实、不裁剪候选面、不限批范围；教练可围绕它装箱也可自拟。**评审面
+    /// 不渲染这一块**（[`CoachContext::render_for_review`]）。
+    pub terrain_list: String,
     /// 块 3：前置地形门口（`- [G1]（硬前置）判据` 行列表；首批入口重点参照、
     /// 其后软参照；空 = 无结构快照，教练自行盘点）。
     pub terrain_doors: String,
@@ -639,7 +679,7 @@ pub struct CoachContext {
     pub coverage_gauge: String,
     /// 块 8：行为摘要（近窗趋势/卡点/保留率；空窗为空串，整块省略）。
     pub behavior_digest: String,
-    /// 块 4：当前就绪节点数（缺口 = READY_TARGET − ready）。
+    /// 块 4：当前就绪节点数（缺口 = 就绪目标 [`ready_target`] − ready）。
     pub ready_count: usize,
     /// 块 9：登记表相关切片：与课程已涉概念邻近的名字（防止撞名铸名）。
     pub registry_excerpt: String,
@@ -647,14 +687,53 @@ pub struct CoachContext {
     /// + 学习目标的最大 munch 切片（w02）——教练每一批 prompt 与评审 user
     /// 共用（评审面同读此字段）。
     pub course_context_words: String,
+    /// 块 6 附注：未处置概念缺口行（m3）——评审留痕里「账内缺席 × 教学依赖 ×
+    /// 未放行」的缺口（去重封顶后的行，换行连接、不带块头；行格式见
+    /// [`concept_gaps`]）。**教练面专属**：评审不得把自己的往批留痕当事实
+    /// 源。service 按开关装配（`NOMI_LEARNING_COACH_FINDINGS_INPUT`），off
+    /// 臂恒空 = 零字节。
+    pub concept_gaps: String,
+}
+
+/// 概念缺口块的框架语（m3）：留痕是往批评审的观察——缺口可能已被后续批次
+/// 补上，账本才是事实；先补什么由教练按学习顺序判断（m3 只把缺口摆到面前，
+/// 不做定向补源调度）。
+const CONCEPT_GAP_FRAMING: &str = "评审在往批留痕里指出、截至留痕时账内没有的概念缺口——参考不是指令：缺口可能已被后续批次补上，以【已教概念账】为准；是否先补、补哪些由你按学习顺序判断。";
+
+/// [`CoachContext`] 的两个渲染面（ADR-0018 决定 1：一个上下文、两个渲染
+/// 函数——同源渲染，不是第二份渲染体）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenderSurface {
+    /// 教练（起草 / 重裁）：九块全渲染，外加未处置概念缺口附注（非空时）。
+    Coach,
+    /// 评审：与教练面恰三处不同——跳过地形清单块、首批纪律入口句换评审版、
+    /// 不带概念缺口附注（m3；仅该字段非空时才构成差异）。
+    Review,
 }
 
 impl CoachContext {
-    /// 9 块渲染，顺序即注意力序（g3 裁决）：学习目标（+程度/基础声明）→
-    /// 结构参考材料 → 地形门口 → 当前就绪 → 花名册 → 已教概念账 →
-    /// 覆盖读数（纯展示）→ 行为摘要 → 登记表切片。
+    /// 教练面（起草 [`coach_draft`] / 重裁 [`coach_redraft`]）：九块全渲染，
+    /// 外加未处置概念缺口附注（m3；[`Self::concept_gaps`] 非空时）。
     pub(crate) fn render(&self) -> String {
-        let gap = READY_TARGET.saturating_sub(self.ready_count);
+        self.render_on(RenderSurface::Coach)
+    }
+
+    /// 评审面（ADR-0018 决定 1：知识结构退出评审输入）：与 [`Self::render`]
+    /// 同源，三处不同——①跳过地形清单块（连同它的前导换行）；②首批纪律的
+    /// 入口句换评审版（评审不带清单，不得自指缺失材料；首批纪律本身不分
+    /// 渲染面——评审同样要核对入口起点，判据不减）；③不带概念缺口附注
+    /// （m3：评审不得把自己的往批留痕当事实源——那会动打回率）。其余各块
+    /// 逐字节相同。
+    pub(crate) fn render_for_review(&self) -> String {
+        self.render_on(RenderSurface::Review)
+    }
+
+    /// 9 块渲染，顺序即注意力序（g3 裁决）：学习目标（+程度/基础声明）→
+    /// 地形清单（教练面）→ 地形门口 → 当前就绪 → 花名册 → 已教概念账（+
+    /// 未处置概念缺口附注，教练面专属、空则整块省略）→ 覆盖读数（纯展示）
+    /// → 行为摘要 → 登记表切片。
+    fn render_on(&self, surface: RenderSurface) -> String {
+        let gap = growth_batch_cap(self.ready_count);
         let mut text = String::new();
         // 块 1：学习目标（+程度/基础声明附注）。
         text.push_str(&format!("【学习目标】\n{}\n", self.goal));
@@ -665,11 +744,12 @@ impl CoachContext {
                 if self.learner_basis.is_empty() { "未声明（按纯零基础处理）" } else { &self.learner_basis },
             ));
         }
-        // 块 2：结构参考材料（全量块摊开；纯参考，不裁剪候选面、不做判定）。
-        if !self.structure_reference.is_empty() {
+        // 块 2：地形清单（教练面专属；纯参考，不裁剪候选面、不做判定）。
+        // 评审面整块跳过，前导换行一并跳掉——前后块之间不留下空行。
+        if surface == RenderSurface::Coach && !self.terrain_list.is_empty() {
             text.push_str(&format!(
-                "\n【结构参考材料（全量块摊开：课程内参考地图，只回答「这门课有哪些知识地形」；它是参考不是限制——围绕它装箱或自拟都可，学习顺序权威在你）】\n{}\n",
-                self.structure_reference
+                "\n【地形清单（按节点挂载折叠：尚无节点覆盖的知识组（块）逐块展开，已覆盖的只留名；课程内参考地图，只回答「这门课有哪些知识地形」；它是参考不是限制——围绕它装箱或自拟都可，学习顺序权威在你）】\n{}\n",
+                self.terrain_list
             ));
         }
         // 块 3：前置地形门口（首批入口重点参照；其后软参照）。
@@ -684,18 +764,25 @@ impl CoachContext {
                 self.terrain_doors
             ));
         }
-        // 首批凝练纪律（g3：删 6 条规则长文，收缩为结构材料摊开 + 门口参考 +
+        // 首批凝练纪律（g3：删 6 条规则长文，收缩为地形清单 + 门口参考 +
         // 两条纪律 + 空账本机械地板）。已教账非空时（老学习者开新课）机械地板
         // 让位给跨课程口径：账内概念可进 assumes（就绪判定本就跨课程计数）。
+        // **首行按渲染面分叉**（ADR-0018 决定 1）：教练按地形清单的入门档起
+        // 步；评审面不带地形清单，不得自指缺失材料——改为只要求「入口是基线
+        // 学习者今天真能起步的最底层台阶」，判据不减。
         if self.roster.is_empty() {
             let ledger_line = if self.taught_summary.is_empty() {
                 "- 已教概念账为空 ⇒ 本批 assumes 必须全空（机械地板：空账不供给任何概念）。\n"
             } else {
                 "- 已教概念账是跨课程全局账（学习者在其他课程学会的也在里面，非空是常态）：本批 assumes 可假定账内已有概念；账内没有的才需要本批铺垫。\n"
             };
+            let entry_line = if surface == RenderSurface::Coach {
+                "- 入口从地形清单的入门档起步，逐格往下问「基线学习者今天拿起什么就能开始」；「简单、基础、入门、教材第一章」都不等于零基础可起步。\n"
+            } else {
+                "- 入口节点须是基线学习者今天真能起步的最底层台阶，逐格往下问「基线学习者今天拿起什么就能开始」；「简单、基础、入门、教材第一章」都不等于零基础可起步。\n"
+            };
             text.push_str(&format!(
-                "\n【首批纪律（花名册为空）】\n\
-                 - 入口从结构参考的入门档起步，逐格往下问「基线学习者今天拿起什么就能开始」；「简单、基础、入门、教材第一章」都不等于零基础可起步。\n\
+                "\n【首批纪律（花名册为空）】\n{entry_line}\
                  - 动作句 + 单一行为单元；用到的东西要么本节点教它、要么是常识——简单≠常识。标题以学科内容本身命名，日常经验类比只写进 purpose、不得进标题。\n\
                  {}", ledger_line));
         }
@@ -706,10 +793,11 @@ impl CoachContext {
         // 仅首批可见，非首批教练不知豁免面）。评审 user 经同一单源携带
         // （[`course_context_words_block`]），评审面不再补注。
         text.push_str(&course_context_words_block(&self.course_context_words));
-        // 块 4：当前就绪。
+        // 块 4：当前就绪（目标随 rs7 单旋钮，模板数字不再 const 捕获）。
         text.push_str(&format!(
-            "\n【当前就绪】{ready} 个（目标 {READY_TARGET} 个，缺口 {gap} 个）\n",
-            ready = self.ready_count
+            "\n【当前就绪】{ready} 个（目标 {target} 个，缺口 {gap} 个）\n",
+            ready = self.ready_count,
+            target = ready_target()
         ));
         // 块 5：花名册。
         let roster_note = if self.roster.is_empty() {
@@ -728,6 +816,12 @@ impl CoachContext {
             "\n【已教概念账（跨课程全局：含学习者在其他课程所学）】\n{}\n",
             if self.taught_summary.is_empty() { "（空——本批节点不得依赖本批产出的概念：assumes 只能留空或假定课程外常识，需要前提的概念留到下一批）" } else { &self.taught_summary }
         ));
+        // 块 6 附注：未处置概念缺口（m3；**教练面专属**）。评审留痕是线索不是
+        // 事实——评审面不渲染这一块：评审不得把自己的往批留痕当事实源（那会
+        // 动打回率）。空 = 整块连同前导换行一并省略（off 臂零字节）。
+        if surface == RenderSurface::Coach && !self.concept_gaps.is_empty() {
+            text.push_str(&concept_gap_block(&self.concept_gaps));
+        }
         // 块 7：覆盖读数（纯展示；本课程存量口径，与全局账数字无关）。
         if !self.coverage_gauge.is_empty() {
             text.push_str(&format!("\n【覆盖读数（本课程存量口径；纯展示，不构成本批依据）】\n{}\n", self.coverage_gauge));
@@ -742,6 +836,15 @@ impl CoachContext {
         }
         text
     }
+}
+
+/// 概念缺口块（sf24 R-b：自 [`CoachContext::render_on`] 提取的纯函数，零行为
+/// 变化）：块头 + 框架语（[`CONCEPT_GAP_FRAMING`]）+ 缺口行，前导与收尾各
+/// 一个换行——教练面在已教概念账块之后拼接（评审面不渲染；空缺口不调用 =
+/// 零字节）。公开给探针（`learning-smoke prompt-replay --insert-file` 的材料
+/// 由实验侧经本函数包好）——与生产块同源，不另抄一份。
+pub fn concept_gap_block(lines: &str) -> String {
+    format!("\n【未处置概念缺口（评审留痕）】\n{CONCEPT_GAP_FRAMING}\n{lines}\n")
 }
 
 /// Parse a coach reply into a proposed batch, strictly (g4: 容错 deserializer
@@ -828,6 +931,7 @@ pub(crate) async fn coach_draft(
     let raw = crate::generation::complete_json_coach(
         completer,
         model_override,
+        "growth_draft",
         &coach_system(),
         &user,
         crate::generation::COACH_MAX_TOKENS,
@@ -865,14 +969,17 @@ pub(crate) async fn coach_redraft(
     } else {
         ""
     };
-    let user = format!(
-        "{}\n\n【上一稿（整批被打回、未落库：其 mints 也未进登记表，本稿要引用就得随批重新铸名）】\n{previous_json}\n\n【打回问题，逐条修复】\n{problems}{}\n\n【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。{splice_sentence}\n- 点名集怎么算：点名集 = 打回问题清单各条的 node 字段（评审问题清单以各条的 node 字段为准——批级意见不点名任何节点，问题文字里提到的其它节点名不构成点名），照改必撞机械比对；批级问题只许改随批 mints / new_aliases 提名自身。\n- 打回问题让你补充的每个新概念：进本批某节点的 teaches 就随批 mints 铸名；要被 assume 的只有已教账里已有的才合法——既往批次没教过的，把依赖它的节点移出本批（留到下一批），本批改长教它的铺垫节点。\n- 拆分产物不要再造新并列：拆分产物的新显示名避免引入原条目没有的并列词（你拆的是合装，不是把合装换个位置重写）；确属对照/对比型连接的合法保留（「分辨 A 与 B」类）；被拆条目的 intent/scope 照各自那一半的实际内容逐半重写，禁止照抄原条目。\n- 这批修不动就缩小它：减少节点数，先教最缺的台阶——缩小比重写更可能过门。\n- 重新输出完整批次 JSON。",
-        context.render(),
-        prior_review_section(prior_review)
+    let user = redraft_user(
+        &context.render(),
+        &previous_json,
+        problems,
+        prior_review,
+        splice_sentence,
     );
     let raw = crate::generation::complete_json_coach(
         completer,
         model_override,
+        "growth_redraft",
         &coach_system(),
         &user,
         crate::generation::COACH_MAX_TOKENS,
@@ -880,6 +987,26 @@ pub(crate) async fn coach_redraft(
     )
     .await?;
     parse_coach_reply(&raw)
+}
+
+/// 重裁 user 全文（sf24 R-b：自 [`coach_redraft`] 提取的纯函数，零行为变化）：
+/// `rendered_context` = 教练面渲染上下文（[`CoachContext::render`]）；
+/// `previous_json` = 上一稿的 pretty JSON；`problems` = 打回问题清单；
+/// `prior_review` = 前轮评审意见（空 = 零注入，见 [`prior_review_section`]）；
+/// `splice_sentence` = 回填句（u01 on 臂的句子；off 臂空串）。公开给探针
+/// （`learning-smoke prompt-replay`）与实验侧离线装配合成输入——与生产模板
+/// 同源，不另抄一份。
+pub fn redraft_user(
+    rendered_context: &str,
+    previous_json: &str,
+    problems: &str,
+    prior_review: &str,
+    splice_sentence: &str,
+) -> String {
+    format!(
+        "{rendered_context}\n\n【上一稿（整批被打回、未落库：其 mints 也未进登记表，本稿要引用就得随批重新铸名）】\n{previous_json}\n\n【打回问题，逐条修复】\n{problems}{}\n\n【修订纪律】\n- 点修不是重写：未被点名的节点、概念引用与 est 原样保留，只改被点名的地方。{splice_sentence}\n- 点名集怎么算：点名集 = 打回问题清单各条的 node 字段（评审问题清单以各条的 node 字段为准——批级意见不点名任何节点，问题文字里提到的其它节点名不构成点名），照改必撞机械比对；批级问题只许改随批 mints / new_aliases 提名自身。\n- 打回问题让你补充的每个新概念：进本批某节点的 teaches 就随批 mints 铸名；要被 assume 的只有已教账里已有的才合法——既往批次没教过的，把依赖它的节点移出本批（留到下一批），本批改长教它的铺垫节点。\n- 拆分产物不要再造新并列：拆分产物的新显示名避免引入原条目没有的并列词（你拆的是合装，不是把合装换个位置重写）；确属对照/对比型连接的合法保留（「分辨 A 与 B」类）；被拆条目的 intent/scope 照各自那一半的实际内容逐半重写，禁止照抄原条目。\n- 这批修不动就缩小它：减少节点数，先教最缺的台阶——缩小比重写更可能过门。\n- 重新输出完整批次 JSON。",
+        prior_review_section(prior_review)
+    )
 }
 
 /// 反乒乓纪律句（单源）：前轮评审意见的两个注入面——重排提示词的独立段
@@ -936,7 +1063,7 @@ const CONCEPT_REVIEW_HEAD: &str = r#"你是一名概念评审员：在结构门�
 /// 边界声明豁免条款防判据①与范围外裁决互相矛盾打乒乓（范围外点名≠引用）。
 const CRITERION_ONE_V2: &str = r#"1. 挂号充分（子查：登记表外名词）：
    - **框定**：节点标题与 purpose、每节点的 intent/scope 声明，以及随批 mints 的 canonical 与 new_aliases 的名字及定义里出现的每个领域名词，都是待查的「登记表外名词」——名单里已有的名字不算登记表外。
-   - **出处核对（四入口）**：每个登记表外名词，须能落到以下之一——①已教（已教账里的正名或别名）、②本节点 teaches（本节点自教）、③本节点 assumes、④课程外通用常识。「简单」不等于常识——课程内的基础概念也要挂号；既像常识又像本课概念的两可词，按概念处理（要求挂号）。四处皆无 = 挂号缺失，打回并指名该名词。
+   - **出处核对（四入口）**：每个登记表外名词，须能落到以下之一——①已教/已会声明（已教账里的正名或别名）、②本节点 teaches（本节点自教）、③本节点 assumes、④课程外通用常识。「简单」不等于常识——课程内的基础概念也要挂号；既像常识又像本课概念的两可词，按概念处理（要求挂号）。四处皆无 = 挂号缺失，打回并指名该名词。
    - **批内提名本身不是出处**：某名词只有本批其它节点的 teaches 或本批铸名供给、而本节点不自教、也不在已教账/assumes 里，就是隐藏的批内先后（同批互不供给），照打——不要接受「批内兄弟会教」作为出处。
    - **概念名内嵌的上位词同样在审**：提名叫「研磨度的校准」，「研磨度」自己未在册、无人教、又非常识 = 挂号缺失，与显式名词同罪；名字里的每个构成词都要各自落到出处。
    - purpose 里「为后续 X 打基础/铺路」式的方向性提及不算无出处——它描述的是课程路线，不是本节点的内容依赖；本节点内容真正用到 X 才要求挂号。
@@ -952,12 +1079,14 @@ const CRITERION_ONE_V1: &str = r#"1. 挂号充分：节点标题与 purpose 里�
 /// 框定/四入口措辞保留为表的语义说明，判据的程序出口是结论里的
 /// `term_provenance` 表（learnhub #169「判据在场 ≠ 判据被执行」的程序化
 /// 收口：原则形态下评审员可无声放行，程序形态下缺表/行伪至少留痕）。
-const CRITERION_ONE_TABLE_CLAUSE: &str = r#"   - **逐词落行（按表核对，输出硬约束）**：把上面四入口的核对结果逐词落成结论里的 `term_provenance` 挂号表——本批每条 mints 铸名与 new_aliases 提名的**定义**里引用或预设的领域名词逐个一行，行形状与来源四值见下方【挂号表 term_provenance】段。评审接受前机械校验整表：缺表、漏行或行出处对不上 = 结论无效，带死因重试恰一次，仍败按 Degraded 保守放行并留痕。
+const CRITERION_ONE_TABLE_CLAUSE: &str = r#"   - **逐词落行（按表核对，输出硬约束）**：把上面四入口的核对结果逐词落成结论里的 `term_provenance` 挂号表——本批每条 mints 铸名与 new_aliases 提名的**定义**里引用或预设的领域名词逐个一行，行形状与来源五值见下方【挂号表 term_provenance】段。评审接受前机械校验整表：缺表、漏行、行出处对不上、`已教` ref 在册未教、直接出处 term≠ref、自教兄弟供给 = 按执法档处理（enforce 档结论无效，带死因重试恰一次，仍败按 Degraded 保守放行并留痕；report-only 档留痕不挡门）。
 "#;
 
-/// 挂号表的输出契约段（m3，织入评审系统提示词尾部）：行形状 + 来源四值 +
-/// 逐字规则 + 同形词盲区注记（#176 真机「次数」案：机械核行只认字面）+
-/// 机械执法语义。词表与 `provenance::TERM_SOURCES` 互钉，改词表须同步。
+/// 挂号表的输出契约段（m3/Stage 1，织入评审系统提示词尾部）：行形状 + 来源五值 +
+/// 逐字规则 + 机械执法语义。词表与 `provenance::TERM_SOURCES` 互钉，改词表
+/// 须同步。rs2（learnhub #252）：同形词盲区注记（#176）退役——常识行撞名池
+/// 由机械归一接手（`provenance::validate_term_provenance` 三前提改判+
+/// findings 留痕），提示词不再教模型自己绕。
 /// p01（prompt-context-fixes）：自证禁令显性化——循环自证原本只埋在「报
 /// 自教」行内文中（run-1793828585963 病历：条款在场、首轮仍犯
 /// `{term:滤杯, ref:手冲器具功能}` = ref 指 concept 自身，死因重试 +303s
@@ -965,15 +1094,16 @@ const CRITERION_ONE_TABLE_CLAUSE: &str = r#"   - **逐词落行（按表核对�
 const TABLE_OUTPUT_CONTRACT: &str = r#"
 
 【挂号表 term_provenance——输出硬约束】
-- **自查首项：自教行 ref ≠ 本行 concept**——自己不能证明自己：`{ "concept": "X", "term": "T", "source": "自教", "ref": "X" }` 恒无效（T 是 X 定义里的词，不由 X 自己供给）。负例（真机病历同形）：`{ "concept": "手冲器具功能", "term": "滤杯", "source": "自教", "ref": "手冲器具功能" }` = 循环自证，机械核必拒。T 的出处必须落到既往批次的已教账、本节点 teaches 的**其他**概念、或常识。
+- **自查首项：自教行 ref ≠ 本行 concept**——自己不能证明自己：`{ "concept": "X", "term": "T", "source": "自教", "ref": "X" }` 恒无效（T 是 X 定义里的词，不由 X 自己供给）。负例（真机病历同形）：`{ "concept": "手冲器具功能", "term": "滤杯", "source": "自教", "ref": "手冲器具功能" }` = 循环自证，机械核必拒。T 的出处必须落到既往批次的已教账、**教本概念的节点自己的 teaches（多节点取交集；批内兄弟不供给）**、或课程外日常语。
 - 通过与打回的结论都必须携带 `term_provenance` 数组：批内每条提名至少一行，缺表或某条提名零行 = 结论无效。
-- 每行形状：{ "concept": "提名名", "term": "该提名定义里引用或预设的领域名词", "source": "已教|自教|常识|缺失", "ref": "出处概念名" }。
-- 报**已教**：`ref` 必填，逐字照抄已教账/登记表的正名或别名；ref 写了本批铸名或提名的名字 = 无效——本批产出不是已教出处。
-- 报**自教**：`ref` 必填，逐字照抄本批某节点 teaches 里的概念名；ref 指向本条提名自身 = 循环自证，无效（定义预设的词不由定义自身供给）；提名的名字本身不算 teaches。
-- 报**常识**：不写 `ref`；term 是课程外、无需教学、不承载本课知识功能的通用背景词，「简单」不等于常识。
+- 每行形状：{ "concept": "提名名", "term": "该提名定义里引用或预设的领域名词", "source": "已教|已会声明|自教|常识|缺失", "ref": "出处概念名" }。
+- 报**已教**：`ref` 必填，逐字照抄**已教账**的正名或别名——**登记表在册不等于已教**（在册只是身份，没教过就还不是已知）；ref 写了本批铸名或提名的名字 = 无效——本批产出不是已教出处。
+- 报**已会声明**：`ref` 必填，逐字照抄**已会声明**的正名或别名（学习者自报已会的概念，已在已教概念账里但来源另记）；ref 写了本批铸名或提名的名字 = 无效。
+- **直接出处（已教/已会声明/自教行）**：`term` 必须等于 `ref` 本身或其活跃别名——父概念/整体/描述短语不算直接出处。负例：`{concept:垃圾回收, term:堆对象, source:已教, ref:堆分配}`、`{concept:悬空引用, term:存储位置, source:已教, ref:值存储位置}` 恒无效；这些词要么由本批节点自教（写进 teaches、ref 同名），要么如实报缺失，要么走已会声明。
+- 报**自教**：`ref` 必填，逐字照抄**教本行 concept 的节点自己的 teaches** 里的概念名；多节点教同一概念时取交集；**批内兄弟不供给**（ref 在全批其它节点 teaches 里、但不在本概念节点 teaches 里 = 无效）；ref 指向本条提名自身 = 循环自证，无效（定义预设的词不由定义自身供给）；提名的名字本身不算 teaches。
+- 报**常识**：不写 `ref`；term 是课程外、无需教学、不承载本课知识功能的通用背景词，「简单」不等于常识，**登记表在册名也不是常识**。
 - 报**缺失**：查无出处时如实报缺失——不写 `ref`，且该结论必须 pass=false 并在 problems 里指名该名词；标缺失却 pass = 自相矛盾，结论无效。缺失是合法的自认通道，绝不要把查无出处的缺口洗成常识。
-- **常识/缺失行的 term 必须逐字取自该提名定义原文**（可带尾随括注，如「数（直线上点对应的数）」）；已教/自教行写的是定义所预设的概念名，不要求逐字出现在定义里。
-- **同形词盲区注记**：机械核行只认字面、无词义维度——常识行的 term 逐字命中已教账/登记表名池即判事实矛盾，哪怕词义不同；确属同形异义时按已教行挂该名字的 `ref`（机械面绿），词义出入写进 findings 留痕供数据面复核。
+- **常识/缺失行的 term 必须逐字取自该提名定义原文**（可带尾随括注，如「数（直线上点对应的数）」）；已教/已会声明/自教行写的是定义所预设的概念名，不要求逐字出现在定义里。
 "#;
 
 /// advice 范围条款（m5 #175A，learnhub node-growth-review.md「advice 范围
@@ -990,26 +1120,29 @@ const ADVICE_SCOPE_CLAUSE: &str = r#"
 /// 碎片裁决的输出契约段（m9 补接，learnhub #173 评审点名条款同构；absorb-8
 /// z02 三值扩面——learnhub #205 v1.20 同构；织入评审系统提示词尾部、挂号表
 /// 契约之后）：`fragments` 数组行形状 + 裁决三值词表 + 来源标记 + 范围外
-/// 裁决规则与三件机械核 + 全覆盖执法语义。与 `term_provenance` 并行不并表
+/// 裁决规则与机械核 + 全覆盖执法语义。与 `term_provenance` 并行不并表
 /// ——碎片 = 未着落的命名残片（缺口本身），provenance = 定义名词的出处
 /// （出处面），两物各核。词表与 `fragment_verdict::FRAGMENT_VERDICTS` /
 /// `FRAGMENT_SOURCES` 互钉。范围外机械核描述与
 /// `fragment_verdict::check_out_of_scope_row` 逐条对齐（learnhub `20f1dcf`
-/// 最终语义：按词判任一边界在场行、跨源多行合法；单行硬比不吸）。
-/// p01（prompt-context-fixes）三项扩写：噪声定义补「声明面正向提及且出处
-/// 已覆盖」的放行出口（真机 run-1793828585963 病历：滤杯/流程线等被自创
-/// 「scope 覆盖」话术挂在噪声名下，字面执行模型则误判名词打回好批）；清单
-/// 同词多源合并为一行的配套（渲染与读数面已合并，核验零改动）。与挂号表
-/// 的共用出处条款独立成段（[`FRAGMENT_PROVENANCE_RELATION_CLAUSE`]，两表
-/// 面都开才织入——挂号表 off 臂提示词里不存在该表）。
+/// 最终语义：按词判任一边界在场行、跨源多行合法；单行硬比不吸；rs3 增
+/// #213 正向快路——term 逐字命中本批教出名集先行放行）。
+/// p01（prompt-context-fixes）清单瘦身半边（同词多源合并渲染为一行）保留；
+/// 其噪声「声明面正向提及且出处已覆盖」散文自证出口已退役（rs3，learnhub
+/// #213 平移 2026-11-05：run-1793828585963 病历实锤该出口被「自创 scope 覆
+/// 盖」话术滥用且散文不可机械核验）——正向提及回归上游语义 = 范围外(b)
+/// （本批教出可指认的正向声明）+ 快路机械核，噪声回归纯切词/元语言义；
+/// #218 未来提及边界句随 #213 一并织入。与挂号表的共用出处条款独立成段
+/// （[`FRAGMENT_PROVENANCE_RELATION_CLAUSE`]，两表面都开才织入——挂号表
+/// off 臂提示词里不存在该表）。
 const FRAGMENT_OUTPUT_CONTRACT: &str = r#"
 【碎片裁决 fragments——输出硬约束】
 - 待审批次末尾的【机械点名清单】是机械层对本批提名定义、节点显示名与各节点 intent/scope 声明做已知词掩码后仍未有着落的 CJK 片段（宁滥勿缺，必含切词噪声），每行已标注来源（[definition]=提名定义、[node_title]=节点显示名、[intent]=节点意图、[scope]=教学范围；同词跨源已合并为一行、来源标签并列）。通过与打回的结论都必须携带 `fragments` 数组：清单里**每个片段都要有显式裁决**，缺数组或漏片段 = 结论无效（与挂号表同路：带死因重试恰一次，仍败按 Degraded 保守放行并留痕）。
 - 每行形状：{ "term": "片段原文", "verdict": "噪声|名词|范围外", "source": "definition|node_title|intent|scope", "note": "一句话依据" }。term 与清单逐字对照（子串互含也算处置——允许对片段做最小辨认）；source 从该词行标注的来源标签照填（同词多标签任取其一；判「范围外」必须引 intent/scope 来源）。
 - 清单中同词多源合并为一行——输出**每个词一行**即可，term 相同的一行裁决覆盖它的全部来源行（子串互含亦同）。
-- 裁**噪声**：切词碎片或元语言组合（停用词/虚字残留、跨词边界噪声），放行；note 写一句依据（进观测面审计档案）。另一类同判**噪声**——**声明面正向提及且出处已覆盖**：[node_title]/[intent]/[scope] 来源的片段若属本节点 teaches（或其别名/定义词面）、已教账、课程外常识的词面，或 intent/scope 的角色/路线描述词，判**噪声**放行，note 写明出处（如『本节点 teaches 手冲器具功能覆盖』）；这些词不是登记缺口。「像名词」但拿不准的，按名词处理。
+- 裁**噪声**：切词碎片或元语言组合（停用词/虚字残留、跨词边界噪声），放行；note 写一句依据（进观测面审计档案）。「像名词」但拿不准的，按名词处理。
 - 裁**名词**：像样的领域名词却无出处——必须 pass=false 且在 problems 里指名该片段；判名词却放行 = 自相矛盾，结论无效。修法限三选一：并入本批某提名定义改写绕开 / 并入某节点 teaches 挂号自教 / 课程用语表增词提案（写进 findings，勿自行改登记表）。
-- 裁**范围外**：该片段在本批某节点的 intent/scope 声明里被明确划出边界（「不教 X」「X 留待后续」类否定性边界提及）——诚实写边界不打回，放行。写『不教积分』不是使用积分：只出现在标题/定义里的正向用词不构成边界声明，不得判范围外。**范围外的机械核（三条不满足任一 = 结论无效，与挂号表同路重试）**：①该词在清单里须有 [intent] 或 [scope] 来源的行（同词跨源多行都合法，引任一边界来源即可）；②行报 source 须为 intent/scope（边界声明只住这两处）；③term 须逐字命中本批某节点对应字段（intent→intent、scope→scope）的原文——scope 没写过的边界不成立。
+- 裁**范围外**：该片段在本批某节点的 intent/scope 声明里是下列两种**声明面提及**之一——诚实写边界、正向声明教什么，都不打回，放行：(a)**否定性边界提及**：「不教 X」「X 留待后续」一类不碰声明；(b)**本批教出可指认的正向声明**：提及的词是本批某学习点 teaches 的概念名或本批新提名的名字，写它就是在声明本批要教什么。写『不教积分』不是使用积分：只出现在标题/定义里的正向用词不构成边界声明，不得判范围外。**未来提及边界**：intent/scope 里「为后续…」「后面讲…」这类指向后续学习点的路线图提及，是学习点的**角色声明**，不是本点内容的前提——判**噪声**，不作「范围外」（正向的后续提及同样不是「范围外」）；但若该词是本课目标线的核心概念、且这句提及是在声明本课/本线要做什么（如「概率的每一次计算…」），按**名词**处置——查无出处照打。**范围外的机械核（正向快路先行，快路不中且三条不满足任一 = 结论无效，与挂号表同路重试）**：**正向快路**——term 逐字命中**本批教出名集**（各学习点 teaches 的概念名 ∪ 本批新提名的名字）即放行，出处机械可证；快路只收紧，越界概念进不了此出口。快路不中则：①该词在清单里须有 [intent] 或 [scope] 来源的行（同词跨源多行都合法，引任一边界来源即可）；②行报 source 须为 intent/scope（边界声明只住这两处）；③term 须逐字命中本批某节点对应字段（intent→intent、scope→scope）的原文——scope 没写过的边界不成立。
 - 未处置的片段由机器按档处置（report-only 降 findings 留痕 / enforce 合成打回）；你只管逐条裁决，不要把清单当打回理由凭空造问题。
 "#;
 
@@ -1020,9 +1153,20 @@ const FRAGMENT_OUTPUT_CONTRACT: &str = r#"
 /// 条款断言钉）。
 const FRAGMENT_PROVENANCE_RELATION_CLAUSE: &str = "- [definition] 来源的片段若已在 `term_provenance` 落行，fragments 行裁**噪声**并在 note 引该挂号表行（同一出处两表共用，不重复找出处）。\n";
 
+/// sf14「裁名词」修法菜单的基线句（off 臂原样；也是 on 臂 replace 的锚串
+/// ——必须与 [`FRAGMENT_OUTPUT_CONTRACT`] 名词行内文逐字同步，脱钩即被
+/// 差分钉测试逮住）。
+const FRAGMENT_FIX_MENU_BASELINE: &str = "修法限三选一：并入本批某提名定义改写绕开 / 并入某节点 teaches 挂号自教 / 课程用语表增词提案（写进 findings，勿自行改登记表）。";
+
+/// sf14「裁名词」修法菜单的新句（on 臂）：教 ≻ 用语表 ≻ 改写（末位），
+/// 改写禁换指——换指等于教错（上游 #302 `1626c47` 的病历：把「自然数」
+/// 定义改成「记号」）。candidate-review-system.txt 真模型探针验证文本逐字；
+/// 「移出本批」四字不得出现（t9 机械摘节点触发词）。
+const FRAGMENT_FIX_MENU_ORDERED: &str = "修法按优先级三选一：①并入某节点 teaches 挂号自教（优先——教得出就教）；②课程用语表增词提案（写进 findings）；③并入本批某提名定义改写绕开（末位；不得换指——改写后的定义必须仍指同一对象，不得为绕开出处把名字换成另一个东西）。";
+
 const CONCEPT_REVIEW_TAIL: &str = r#"2. 前提足够：把「已教账 ∪ 节点声明的 assumes」当作学习者此刻已知的全部（本批 teaches 不算——同批互不依赖），逐节点问：凭这些，学得了这条节点的内容吗？内容真实依赖、却既无出处也未声明的对象/方法/记号，就是跳步——打回，并指名缺的是哪一个。**禁则：批内兄弟节点教出的概念不算已教，不得以「批内兄弟会教」为由建议任何节点挂 assumes**——那类建议与结构门直接矛盾（同批无先后、必须同时就绪），报了就是让教练自造机械矛盾；真缺前提的正路是建议把依赖方移出本批。
 3. 命名与内涵一致：铸名的定义说的就是名字所指的东西；同一概念用了两个不同名字（应复用既有名）时，**不要打回**——按【复用裁决】写进 `reuse` 数组（concept_id 用评审材料里出现过的真实登记表 id：本提名的候选，或相关提名候选里指向同一概念的那个），该名字会落为既有概念的活跃别名，代码侧机械改写、不折返模型；只有重叠对象在材料里没有任何 concept_id 可指时才打回，并在 issue 里点名疑似宿主。
-4. 难度诚实与阶段/档位相符：节点申报的 difficulty 与内容实际相符——形式化/证明类内容（记号体系、严格推理）不得压 1-2 档；节点内容与【结构参考材料】里同名块的档位明显背离时点名。内容过载（一个节点塞进多个核心概念）可附拆分建议——建议拆分时给出逐半后的 intent/scope（照各自那一半的实际内容写，不照抄原条目），供重裁直接消费。
+4. 难度诚实：节点申报的 difficulty 与内容实际相符——形式化/证明类内容（记号体系、严格推理）不得压 1-2 档；内容过载（一个节点塞进多个核心概念）可附拆分建议——建议拆分时给出逐半后的 intent/scope（照各自那一半的实际内容写，不照抄原条目），供重裁直接消费。
 
 【复用裁决（j04：每条提名必裁，机械面已备好候选集）】
 - 【提名候选集】为每条铸名（mints 的 canonical）与别名提名（new_aliases）列出登记表近邻候选（含 concept_id 与入选理由）；候选缺席 = 登记表无近邻，直接裁新铸。逐条裁决「复用 | 新铸」：
@@ -1038,7 +1182,7 @@ const CONCEPT_REVIEW_TAIL: &str = r#"2. 前提足够：把「已教账 ∪ 节�
 - 你从材料确认不了的：宁放勿错。
 
 【findings——数据缺陷留痕（不打回，只留痕）】
-- 数据缺陷观察（如：材料里疑似缺某基础概念、结构材料可能过时、命名与材料用法可能有出入）
+- 数据缺陷观察（如：材料里疑似缺某基础概念、命名与材料用法可能有出入）
   不构成打回硬伤时，写进输出顶层可选 `findings` 数组：`{ "node": "<节点标题或空>",
   "field": "<字段或空>", "issue": "<缺什么/疑点什么>", "advice": "<一条修补方向>" }`。
 - findings 是线索不是第二真相：与 problems 并行——该打回的仍走 problems；拿不准的
@@ -1082,6 +1226,22 @@ fn review_provenance_enabled() -> bool {
         .unwrap_or(true)
 }
 
+/// Stage 1 分规则执法档（pg0 真机读数：直出违规 63.2%，不能一把 enforce）：
+/// `NOMI_LEARNING_REVIEW_PROVENANCE=stage1-enforce` = 全部 enforce；未设/
+/// 其它值 = staged（covered enforce、直出/同节点 report-only）。
+fn review_provenance_stage1_mode(covered_nonempty: bool) -> provenance::Stage1Mode {
+    let value = std::env::var(REVIEW_PROVENANCE_SWITCH_ENV).ok();
+    match value
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("stage1-enforce") => provenance::Stage1Mode::enforce_all(),
+        _ => provenance::Stage1Mode::staged(covered_nonempty),
+    }
+}
+
 /// 评审碎片裁决面的运维开关（m9 补接，learnhub #173 naming_list 同缝）：
 /// 置 off/0/false = 整面休眠——不派生点名清单、不织条款、不做全覆盖机械
 /// 核、不落 findings（off 臂 = 面前行为）；未设/其它值 = 开启（v1 报告面：
@@ -1122,7 +1282,8 @@ pub(crate) fn review_state_enabled() -> bool {
 // 三件套住 `crate::switches`（u 系开关收拢面），此处再导出保持旧路径
 //（growth_retry / service 与测试的 `crate::learning_graph::*` 引用零改动）。
 pub(crate) use crate::switches::{
-    ANTI_LOOP_SWITCH_ENV, REDRAFT_SPLICE_SWITCH_ENV, REVIEW_CONTEXT_V2_SWITCH_ENV, anti_loop_enabled,
+    ANTI_LOOP_SWITCH_ENV, NO_REFERENCE_SWAP_SWITCH_ENV, REDRAFT_SPLICE_SWITCH_ENV,
+    REVIEW_CONTEXT_V2_SWITCH_ENV, anti_loop_enabled, no_reference_swap_enabled,
     redraft_splice_enabled, review_context_v2_enabled,
 };
 
@@ -1151,6 +1312,21 @@ const REVIEW_PROVENANCE_ATTEMPTS: usize = 2;
 /// 次，二者都用尽才降级。外层 j03 预算与指纹早停不动。
 const REVIEW_TRANSPORT_ATTEMPTS: usize = 2;
 
+/// 传输重试退避间隔（rs4）：SSE 掉线等传输故障多为瞬时（故障窗口秒级重
+/// 叠），0s 瞬时重发大概率撞同一故障——传输臂 `continue` 重发前 sleep 本
+/// 常量（11-16 两次实录「首败→0s 重发即败→Degraded」的处方）。只挂传输
+/// 臂：契约违约臂有回包（模型侧问题），「瞬时」假设不成立，不加退避。
+/// cfg(test) 置 0——重试族 11 测零减速；生产恒 1.5s（编译期断言锁 >0）。
+#[cfg(not(test))]
+const REVIEW_TRANSPORT_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(1500);
+#[cfg(not(test))]
+const _: () = assert!(
+    REVIEW_TRANSPORT_RETRY_BACKOFF.as_nanos() > 0,
+    "生产构建传输重试退避必须为正"
+);
+#[cfg(test)]
+const REVIEW_TRANSPORT_RETRY_BACKOFF: std::time::Duration = std::time::Duration::ZERO;
+
 /// 评审系统提示词装配（k07 判据①两臂 + m3 挂号表臂 + m5 advice 范围条
 /// 款 + m9 碎片裁决臂）：挂号表开 = V2 框定措辞 + 按表核对程序句 + 表输
 /// 出契约段（V2 off 不改表臂——V1 并句把「随批铸名」算出处，与表的「批内
@@ -1169,7 +1345,14 @@ pub(crate) fn concept_review_system() -> String {
         format!("{CONCEPT_REVIEW_HEAD}{criterion}{CONCEPT_REVIEW_TAIL}")
     };
     if review_fragments_enabled() {
-        core.push_str(FRAGMENT_OUTPUT_CONTRACT);
+        // sf14（on 臂）：「裁名词」修法菜单换新句（教≻用语表≻改写，禁换指）；
+        // off 臂契约逐字节原样（不 replace 即基线）。
+        let contract = if no_reference_swap_enabled() {
+            FRAGMENT_OUTPUT_CONTRACT.replace(FRAGMENT_FIX_MENU_BASELINE, FRAGMENT_FIX_MENU_ORDERED)
+        } else {
+            FRAGMENT_OUTPUT_CONTRACT.to_owned()
+        };
+        core.push_str(&contract);
         // p01 共用出处条款只在两表面都开时织入（挂号表 off 臂零表条款）。
         if review_provenance_enabled() {
             core.push_str(FRAGMENT_PROVENANCE_RELATION_CLAUSE);
@@ -1264,10 +1447,13 @@ pub struct GateOutcome {
     /// concept_id。撞池下复用是唯一不重命名的合法出路，直接走 j04 落池，
     /// 对应 `ng.mints.collision` 红条已被门面吸收。
     pub auto_reusals: HashMap<String, String>,
-    /// 评审挂号表机械核对的已知名池（m3；小写折叠）：已教账 ∪ 登记表活跃
-    /// 名+别名 ∪ 本批铸名/提名——learnhub 门面同构（known 含本批产出：已教
-    /// 行指向本批提名由校验器单独红）。
-    pub provenance_known: HashSet<String>,
+    /// 评审命名面的活跃名池（m3/Stage 1；小写折叠）：登记表活跃名+别名 ∪
+    /// 本批铸名/提名。**只服务命名掩码/常识事实矛盾核/rs2 归一**——在册
+    /// 不等于已知，已知域见 `provenance_domain`。
+    pub(crate) provenance_pool: HashSet<String>,
+    /// 评审挂号表的已知域（Stage 1）：`covered`（已教 ∪ 已会声明）/
+    /// `declared`（已会声明）/ `pool`（命名面）/ 名字↔正名解析面。
+    pub(crate) provenance_domain: crate::learning_graph::provenance::ProvenanceDomain,
     /// 本批复用命中的登记表概念锚（f1，评审前已知的机械两源；A1）：
     /// 挂号表行 concept 的批外放行域——评审输入的【本批复用命中】块与
     /// 校验放行域同源装配。
@@ -1489,11 +1675,15 @@ fn is_candidate_meta_debris(candidate: &str) -> bool {
 /// 行伪/表键解析失败 = 结论不可用，**恰一次**带死因重试评审；仍败 =
 /// Degraded 保守放行（评审器故障 ≠ 批缺陷），降级留痕走 findings（调用方
 /// 落 j09 通道）。重试只重掷评审（死因进评审反馈），不动外层 j03 预算。
+/// rs2（learnhub #252）：常识行撞名池的例外是机械归一——三前提齐备（常识
+/// 行 ∧ 已过定义原文逐字核 ∧ ref 为空）就地改判自教/已教 ref=term，改判行
+/// 转 findings 留痕（node="批"）不挡门，结论照常可用；残余行伪仍走重试。
 ///
 /// 碎片裁决面（m9 补接，独立清单独立校验，不并挂号表；absorb-8 z02 三值
 /// 扩面）：每个点名片段必须有显式裁决——`名词` 判决却放行/未指名 =
-/// 自相矛盾、`范围外` 行不过机械核（[`fragment_verdict::check_out_of_scope_row`]
-/// 三件：边界在场行 + 行报边界来源 + term 逐字命中）皆 = 结论不可用
+/// 自相矛盾、`范围外` 行不过机械核（[`fragment_verdict::check_out_of_scope_row`]：
+/// rs3 正向快路先行——term 逐字命中本批教出名集即放行；否则三件：边界在
+/// 场行 + 行报边界来源 + term 逐字命中）皆 = 结论不可用
 /// （同路重试恰一次）；未处置片段按 `fragment_enforce` 分档（缺省 false =
 /// report-only 降 findings；true = 合成打回问题，L1 级门失败走既有重裁
 /// 回路）。开关读数在调用方（服务面读 `NOMI_LEARNING_LEXICON_ENFORCE`，
@@ -1533,7 +1723,9 @@ pub(crate) async fn concept_review(
     // 由评审面补注（w02）：context.render() 每一批都渲染【课程语境词】块
     // （同一单源 [`course_context_words_block`]），评审 user 经渲染自然携
     // 带——补注通道撤销，避免双份；豁免语义（可作定义背景用语、teaches
-    // 照常挂号）不变。off 臂两块恒零注入（基线逐字节）。
+    // 照常挂号）不变。off 臂两块恒零注入（基线逐字节）。评审 user 走的
+    // 是 [`CoachContext::render_for_review`]（sb1）：只比教练面少地形清单
+    // 一块，语境词块照常携带。
     let anti_loop = anti_loop_enabled();
     let overturn_lock = if anti_loop && !prior_review.trim().is_empty() {
         format!(
@@ -1712,8 +1904,31 @@ pub(crate) async fn concept_review(
             .collect()
     }
     let known: HashSet<String> = known_names.iter().map(|name| name.trim().to_lowercase()).collect();
+    // Stage 1 已知域：生产 gate 带三面域；回放/测试夹具 GateOutcome::default()
+    // 走 known_names 兼容构造（covered ∪ pool 同集）。执法档按域与开关取。
+    let fallback_domain;
+    let domain = if gate.provenance_domain.is_empty() {
+        fallback_domain = provenance::ProvenanceDomain::from_known_names(&known);
+        &fallback_domain
+    } else {
+        &gate.provenance_domain
+    };
+    let stage1_mode = review_provenance_stage1_mode(!domain.covered.is_empty());
+    // sf13 行级作废开关（每轮评审调用现取一次，与 stage1_mode 同缝）：缺省
+    // on——循环自证/自落行按行作废不再连坐整表；显式 off = 基线逐字节。
+    let void_circular = crate::switches::provenance_void_circular_enabled();
+    // 执法档可观察（pg1 方案 §3）：review 日志 + smoke 读数同源。
+    tracing::info!(
+        stage1 = stage1_mode.label(),
+        covered_nonempty = !domain.covered.is_empty(),
+        void_circular,
+        "provenance stage1 mode"
+    );
     let mut feedback = String::new();
     let mut readout = provenance::ProvenanceReadout::default();
+    if provenance_on {
+        readout.stage1_label = Some(stage1_mode.label());
+    }
     let mut frag_readout = fragment_verdict::FragmentReadout::default();
     // 重试按失败原因分账（u02）：契约违约面（挂号表/碎片/回包形状——真机
     // 病历的死因缝）沿用恰一次；传输失败（超时/网关/流中断）另计一次额度，
@@ -1729,10 +1944,12 @@ pub(crate) async fn concept_review(
     // 缺失行的 term 照抄有源；off 臂恒空串（基线逐字节）。
     let words_block = provenance_candidates_block(batch);
     loop {
+        // 评审面渲染（ADR-0018 决定 1）：知识结构按设计不参与任何判定，
+        // 不再进评审输入；带死因重试的每一轮同此。
         let mut user = format!(
-        "{}\n\n【待审批次】\n{batch_json}{words_block}{candidates_block}{anchors_block}",
-        context.render()
-    );
+            "{}\n\n【待审批次】\n{batch_json}{words_block}{candidates_block}{anchors_block}",
+            context.render_for_review()
+        );
         if fragments_on {
             user.push_str(&fragment_verdict::naming_list_block(naming_list));
         }
@@ -1774,6 +1991,7 @@ pub(crate) async fn concept_review(
         let raw = match crate::generation::complete_json_coach(
             completer,
             model_override,
+            "growth_review",
             &system,
             &user,
             crate::generation::CONCEPT_REVIEW_MAX_TOKENS,
@@ -1792,6 +2010,9 @@ pub(crate) async fn concept_review(
                     feedback = format!(
                         "【评审调用失败重试】上一轮评审调用失败（{error}），没有收到回包——请完整重新评审本批"
                     );
+                    // rs4：重发前退避（瞬时传输故障窗口秒级重叠，0s 重发大
+                    // 概率撞同一故障）。只挂传输臂；契约违约臂有回包，不加。
+                    tokio::time::sleep(REVIEW_TRANSPORT_RETRY_BACKOFF).await;
                     continue;
                 }
                 tracing::warn!(
@@ -1836,7 +2057,7 @@ pub(crate) async fn concept_review(
             }
             return review_unavailable_outcome(&death, readout, frag_readout, &last_parsed_problems);
         }
-        let verdict = match serde_json::from_value::<Verdict>(value) {
+        let mut verdict = match serde_json::from_value::<Verdict>(value) {
             Ok(verdict) => {
                 // u02 降级保全的事实源：最后一次成功解析的 verdict 的
                 // problems——后续任一降级出口把它们转 findings 留痕。
@@ -1891,19 +2112,68 @@ pub(crate) async fn concept_review(
         }
         // 挂号表机械核对（m3；原文路径保留）。f1（A1）：放行域 = 批内提名
         // ∪（机械锚 ∪ 核验通过的 reuse 裁决锚）——锚集在响应后拼定。
+        // rs2：常识行撞名池的机械归一随校验就地改判，改判行转 findings 留痕
+        // （node="批"，不挡门），随结论走既有 j09 通道。
+        let mut normalization_findings = Vec::new();
         if provenance_on {
             let mut anchors = gate.external_anchors_mech.clone();
             anchors.extend(verify_reuse_rulings(&verdict.reuse, gate));
-            match provenance::validate_term_provenance(
-                &verdict.term_provenance,
+            match provenance::validate_term_provenance_domain(
+                &mut verdict.term_provenance,
                 verdict.verdict == "pass",
                 batch,
-                &known,
+                domain,
                 &anchors,
+                stage1_mode,
+                void_circular,
             ) {
                 Ok(outcome) => {
                     readout.rows = outcome.rows;
                     readout.external_hits = outcome.external_hits;
+                    readout.normalized = outcome.normalized.len();
+                    readout.declared_rows = outcome.declared_rows;
+                    readout.registry_only_refs = outcome.registry_only_refs;
+                    readout.direct_violations = outcome.direct_violations;
+                    readout.sibling_self_taught = outcome.sibling_self_taught;
+                    readout.voided_circular = outcome.voided.len();
+                    normalization_findings =
+                        provenance::normalization_findings(&outcome.normalized, batch);
+                    // sf13 R-d：被作废行逐条留痕（field = provenance_voided，
+                    // 独立机器名；与 rs2 归一 findings 同缝走 j09 通道）。
+                    normalization_findings.extend(provenance::voided_findings(&outcome.voided));
+                    // sf13 R-b：校验签名删不了行——被作废行由调用方按回传的
+                    // 下标过滤，表里只剩有效行（行级作废后表已被接受，作废行
+                    // 不再属于结论的一部分）。
+                    if !outcome.voided.is_empty() {
+                        let voided_indices: std::collections::HashSet<usize> =
+                            outcome.voided.iter().map(|row| row.index).collect();
+                        let mut index = 0usize;
+                        verdict.term_provenance.retain(|_| {
+                            let keep = !voided_indices.contains(&index);
+                            index += 1;
+                            keep
+                        });
+                    }
+                    // sf16 R-a：缺失行（挂号表自认无出处）逐条留痕（field =
+                    // missing-row）——自认缺失却放行 = 机械校验 Err，所以缺失
+                    // 行只在打回轮出现，随被拒批丢弃前在此落账（与 rs2 归一
+                    // findings 同缝走 j09 通道）。取行级作废（sf13）过滤后的
+                    // 存活行：被作废行已从表里移除，不会变成欠账。
+                    normalization_findings.extend(provenance::missing_row_findings(
+                        &verdict.term_provenance,
+                        batch,
+                    ));
+                    // Stage 1 报告模式：直出/同节点/在册未教留痕不挡门
+                    // （pg0 实测直出 63.2%，等提示词校准后再翻 enforce）。
+                    for message in &outcome.report_only {
+                        normalization_findings.push(ReviewFinding {
+                            node: "批".into(),
+                            field: "term_provenance".into(),
+                            issue: format!("出处门 Stage 1 报告模式：{message}"),
+                            advice: "留痕不挡门；按直接出处/同节点规则改写 term 与 ref，或改报缺失"
+                                .into(),
+                        });
+                    }
                 }
                 Err(reason) => {
                     readout.invalid += 1;
@@ -1954,21 +2224,329 @@ pub(crate) async fn concept_review(
                     frag_readout.fragments = fragment_verdict::merged_row_count(naming_list);
                     frag_readout.rows = verdict.fragments.len();
                     frag_readout.unhandled = unhandled.len();
+                    // sf19 R-a：三值分布随被接受结论的裁决行落桶（和 = rows），
+                    // 分源计数随机械清单跨源全行落桶（和 = 清单行数）。
+                    frag_readout.verdicts =
+                        fragment_verdict::FragmentVerdictCounts::of_rows(&verdict.fragments);
+                    frag_readout.by_source =
+                        fragment_verdict::FragmentSourceCounts::of_naming(naming_list);
                     // 未处置分流（learnhub L1/L3 同款）：enforce on = 合成打
                     // 回问题（L1 级门失败，走既有重裁回路）；off（v1 缺省）
                     // = report-only 降 findings（j09 通道 → k02 水位消费）。
-                    let (extra_problems, extra_findings) = if enforce_on {
+                    let (extra_problems, fragment_findings) = if enforce_on {
                         (fragment_verdict::unhandled_problems(&unhandled), Vec::new())
                     } else {
                         (Vec::new(), fragment_verdict::unhandled_findings(&unhandled))
                     };
+                    // rs2：归一 findings 在前（机械裁决事实），碎片 report-only
+                    // 在后——两路 extra 同批透出，不改 problems 判定。
+                    let mut extra_findings = normalization_findings;
+                    extra_findings.extend(fragment_findings);
                     return verdict_outcome(verdict, readout, frag_readout, extra_problems, extra_findings);
                 }
             }
         }
-        return verdict_outcome(verdict, readout, frag_readout, Vec::new(), Vec::new());
+        return verdict_outcome(verdict, readout, frag_readout, Vec::new(), normalization_findings);
     }
     unreachable!("review attempts loop always returns inside the body")
+}
+
+// ── rs5 R-b 病历回放缝（smoke review-replay 臂专用公开面）─────────────────
+
+/// 回放评审的挂号表机械读数（rs5 修复 C：命名结构替代匿名
+/// `(usize, usize, usize, bool)` 四元组——字段名即语义，臂 readout 消费点
+/// 不再靠位置猜）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayProvenanceReadout {
+    /// 被接受的结论携带的挂号表行数。
+    pub rows: usize,
+    /// 机械校验判「结论不可用」的次数（含表缺失/行伪/表键解析失败）。
+    pub invalid: usize,
+    /// 带死因重试评审的次数（0 或 1——恰一次）。
+    pub retried: usize,
+    /// 重试仍败 → Degraded 保守放行。
+    pub degraded: bool,
+}
+
+/// 回放评审的碎片裁决机械读数（rs5 修复 C：命名结构替代匿名四元组）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplayFragmentReadout {
+    /// 机械派生待裁决词数（合并渲染口径去重保序，与 `merged_row_count`
+    /// 同源——[`fragment_verdict::merged_unique_terms`] 单源）。
+    pub fragments: usize,
+    /// 被接受的结论携带的裁决行数。
+    pub rows: usize,
+    /// 未处置片段数（report-only 降 findings / enforce 合成打回）。
+    pub unhandled: usize,
+    /// 「名词却放行」类自相矛盾两连败 → Degraded 保守放行。
+    pub degraded: bool,
+    /// 三值裁决分布（sf19 R-a，扁平字段跨 crate 投影）：被接受结论的裁决行
+    /// 按裁决词计数（noise + noun + out_of_scope = rows）。
+    pub noise: usize,
+    pub noun: usize,
+    pub out_of_scope: usize,
+    /// 点名清单分源计数（sf19 R-a，扁平字段跨 crate 投影）：机械清单跨源
+    /// 全行按来源落桶（和 = 清单行数）。
+    pub by_definition: usize,
+    pub by_node_title: usize,
+    pub by_intent: usize,
+    pub by_scope: usize,
+}
+
+/// 一次回放评审的公开投影（[`replay_concept_review`] 的返回面）：方向判定
+/// 只看 problems/degraded 两字段，机械读数随行透出——臂 readout 与夹具机械
+/// 面单测（Scripted 注入）共用这个形状，不回传 crate 内私有类型
+/// （`ReviewOutcome`/`NameFragment` 均为 `pub(crate)`）。
+#[derive(Debug, Clone)]
+pub struct ReplayReviewVerdict {
+    /// problems 的 issue 原文（reject 方向读数面：非空 = 打回）。
+    pub problems: Vec<String>,
+    /// findings 的 issue 原文（留痕读数面：评审缺席/归一/未处置片段）。
+    pub findings: Vec<String>,
+    /// 评审缺席降级信号（r01）：true = 本跑无有效评审结论（不计方向命中）。
+    pub degraded: bool,
+    /// 机械派生的点名清单词（term 原文，合并渲染口径去重保序）：夹具机械
+    /// 面断言（reject 夹具必含折叠名词、pass 夹具必须干净）与臂读数共用。
+    pub naming_terms: Vec<String>,
+    /// 挂号表机械校验读数。
+    pub provenance: ReplayProvenanceReadout,
+    /// 碎片裁决机械读数。
+    pub fragments: ReplayFragmentReadout,
+}
+
+/// 录制批过真实评审的单缝回放（rs5 R-b）：[`concept_review`] 的公开薄封装
+/// ——评审语义零分叉（同函数/同开关/同机械核/同重试预算/同超时），点名清
+/// 单在此按生产同源派生（调用方装配的已知面 ∪ 仓库级基础用语；课程层快照
+/// 缺席 = 空课程词表，豁免面仅剩 base）。零 DB 依赖：登记表/已教账快照由
+/// 调用方折进 `known_names`（小写折叠，与生产 `provenance_pool` 同一投影
+/// 面；生产里 [`GateOutcome::provenance_pool`] 的装配单源在 gate_batch）。
+pub async fn replay_concept_review(
+    completer: &dyn LearningCompleter,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    batch: &ProposedBatch,
+    context: &CoachContext,
+    known_names: &[String],
+) -> Result<ReplayReviewVerdict, nomifun_common::AppError> {
+    let base = lexicon::parse_base().map_err(nomifun_common::AppError::Internal)?;
+    let course_lexicon = lexicon::course_lexicon_from_snapshot(None)
+        .map_err(nomifun_common::AppError::Internal)?;
+    let mut known: Vec<String> = known_names.to_vec();
+    known.extend(lexicon::grounded_words(&base, &course_lexicon));
+    // 课程语境词（u04 on 臂同缝）：目标文本切片进已知面——生产评审的已知面
+    // 同款（derive_naming_list 调用点 :3556 原样复用；off 臂函数自回空表）。
+    known.extend(crate::service::course_context_terms(&context.goal, &context.goal));
+    let naming = fragment_verdict::derive_naming_list(batch, &known, &course_lexicon);
+    // 点名清单读数（合并渲染口径去重保序）与生产 `merged_row_count` 同源：
+    // 同词跨源只记一词——臂读数与夹具机械面断言都按词看（rs5 修复 F③：
+    // unique 词保序口径与 `merged_row_count` 共用单源实现，两处同口径由
+    // [`fragment_verdict::merged_unique_terms`] 保证）。
+    let naming_terms: Vec<String> = fragment_verdict::merged_unique_terms(&naming)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let outcome = concept_review(
+        completer,
+        model_override,
+        batch,
+        context,
+        "",
+        &known,
+        &naming,
+        crate::lexicon_enforce_enabled(),
+        &GateOutcome::default(),
+        "",
+    )
+    .await;
+    Ok(ReplayReviewVerdict {
+        problems: outcome
+            .problems
+            .into_iter()
+            .map(|problem| problem.issue)
+            .collect(),
+        findings: outcome
+            .findings
+            .into_iter()
+            .map(|finding| finding.issue)
+            .collect(),
+        degraded: outcome.degraded,
+        naming_terms,
+        provenance: ReplayProvenanceReadout {
+            rows: outcome.provenance.rows,
+            invalid: outcome.provenance.invalid,
+            retried: outcome.provenance.retried,
+            degraded: outcome.provenance.degraded,
+        },
+        fragments: ReplayFragmentReadout {
+            fragments: outcome.fragments.fragments,
+            rows: outcome.fragments.rows,
+            unhandled: outcome.fragments.unhandled,
+            degraded: outcome.fragments.degraded,
+            noise: outcome.fragments.verdicts.noise,
+            noun: outcome.fragments.verdicts.noun,
+            out_of_scope: outcome.fragments.verdicts.out_of_scope,
+            by_definition: outcome.fragments.by_source.definition,
+            by_node_title: outcome.fragments.by_source.node_title,
+            by_intent: outcome.fragments.by_source.intent,
+            by_scope: outcome.fragments.by_source.scope,
+        },
+    })
+}
+
+// ── T1 档案重放缝（smoke review-replay --replay-archive 臂专用公开面）──────────
+//
+// 与上面 [`replay_concept_review`] 的分工：那一条是「臂内装配上下文 → 走完整
+// 评审」（渲染 user、机械核、带死因重试、降级），量的是模型 + 机器的合成结论；
+// 这一条是观测实验——把真机留档里**当时评审实际收到的 user 原文**原样重发，
+// 只读模型写出来的原始结论。两条互不替代。
+
+/// 档案重放一次评审调用的原始读数：只读回包里评审契约的字段，不做任何处置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayRawReview {
+    /// 回包 `verdict` 字段的原文（缺席或不是字符串 = 空串）——不归一大小写、
+    /// 不折算：是不是 reject/pass 由读数面按原文判。
+    pub verdict: String,
+    /// `problems` 数组行数（缺席或不是数组 = 0）。
+    pub problems: usize,
+}
+
+/// 档案重放的回包读数。传输失败（超时/网关/流中断）没有回包，走 `Err`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayRawReply {
+    /// 回包是单个合法 JSON 对象。
+    Verdict(ReplayRawReview),
+    /// 回包不是单个合法 JSON 对象（呓语/截断）——读不出结论，不等于放行。
+    Unparsed,
+}
+
+/// 录制评审输入的原样重发（T1 实验用）：`raw_user` 逐字节作为 user 发出，
+/// **不渲染、不装配**（【待审批次】、点名清单、候选集等全部取自档案原文）；
+/// system 不取档案，由 `concept_review_system()` 按**当前进程的开关**生成。
+/// 不跑机械校验、不重试、不降级——回包按评审契约读出原始结论就返回：校验
+/// 与重试会把「模型的判断」和「机器的处置」混在一起。
+pub async fn replay_review_with_raw_user(
+    completer: &dyn LearningCompleter,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    raw_user: &str,
+) -> Result<ReplayRawReply, nomifun_common::AppError> {
+    // system 按调用时刻的开关现取（与 `concept_review` 循环内每轮现取同款）；
+    // 调用面同评审主路：json 缝 + thinking、同一输出上限与超时。
+    let system = concept_review_system();
+    let raw = crate::generation::complete_json_coach(
+        completer,
+        model_override,
+        "growth_review",
+        &system,
+        raw_user,
+        crate::generation::CONCEPT_REVIEW_MAX_TOKENS,
+        None,
+    )
+    .await?;
+    Ok(read_raw_review_reply(&raw))
+}
+
+/// 探针回放缝的通道（sf24）：决定正式 system 提示词取哪一份、输出上限用哪
+/// 一个——Coach = 教练（起草 / 重裁同一份 system），Review = 概念评审。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawCallChannel {
+    Coach,
+    Review,
+}
+
+impl RawCallChannel {
+    /// 该通道**正式 system 提示词**生成时读取的进程开关（环境变量名），探针
+    /// 读数的回印面。清单与 [`coach_system`] / [`concept_review_system`] 实际
+    /// 读的开关一一对应：正式提示词新读一个开关时同步加到这里，否则探针读数
+    /// 回印不到它。
+    pub fn system_switch_envs(self) -> &'static [&'static str] {
+        match self {
+            RawCallChannel::Coach => &[
+                crate::switches::READY_TARGET_SWITCH_ENV,
+                ANTI_LOOP_SWITCH_ENV,
+                NO_REFERENCE_SWAP_SWITCH_ENV,
+            ],
+            RawCallChannel::Review => &[
+                REVIEW_PROVENANCE_SWITCH_ENV,
+                REVIEW_V2_SWITCH_ENV,
+                REVIEW_FRAGMENTS_SWITCH_ENV,
+                REVIEW_CONTEXT_V2_SWITCH_ENV,
+                NO_REFERENCE_SWAP_SWITCH_ENV,
+            ],
+        }
+    }
+
+    /// 该通道的输出上限（与生产调用点同一常量）。
+    fn max_tokens(self) -> u32 {
+        match self {
+            RawCallChannel::Coach => crate::generation::COACH_MAX_TOKENS,
+            RawCallChannel::Review => crate::generation::CONCEPT_REVIEW_MAX_TOKENS,
+        }
+    }
+}
+
+/// 录制输入的原样重发（sf24 探针 `learning-smoke prompt-replay` 的回放缝）：
+/// `raw_user` 逐字节作为 user 发出，**不渲染、不装配**；system 取
+/// `system_override`（给了就逐字节用），没给按通道取**当前进程开关**生成的
+/// 正式提示词（Coach = [`coach_system`]，Review = [`concept_review_system`]）。
+/// 只调一次、返回回包原文——不解析、不过机械门、不重试、不降级：校验与重试
+/// 会把「模型写了什么」和「机器怎么处置」混在一起，探针只看前者。调用面与
+/// [`replay_review_with_raw_user`] 同缝（json + thinking、同一超时）；输出
+/// 上限 Coach 用 `COACH_MAX_TOKENS`、Review 用 `CONCEPT_REVIEW_MAX_TOKENS`。
+pub async fn replay_raw_call(
+    completer: &dyn LearningCompleter,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    channel: RawCallChannel,
+    system_override: Option<&str>,
+    raw_user: &str,
+) -> Result<String, nomifun_common::AppError> {
+    let system = match system_override {
+        Some(override_text) => override_text.to_owned(),
+        // 没给覆盖：按通道取正式提示词——按调用时刻的开关现取（与生产循环
+        // 内每轮现取同款）。
+        None => match channel {
+            RawCallChannel::Coach => coach_system(),
+            RawCallChannel::Review => concept_review_system(),
+        },
+    };
+    crate::generation::complete_json_coach(
+        completer,
+        model_override,
+        match channel {
+            RawCallChannel::Coach => "prompt_replay_coach",
+            RawCallChannel::Review => "prompt_replay_review",
+        },
+        &system,
+        raw_user,
+        channel.max_tokens(),
+        None,
+    )
+    .await
+}
+
+/// 回包 → 原始读数。**严格**解析：整份回包（去首尾空白）必须就是单个 JSON
+/// 对象。评审主路的 `parse_json_object` 会容忍围栏与散文包裹、修转义与尾
+/// 逗号、并给截断的回包补全括号——那些都是机器替模型补出来的结论，这里一
+/// 律不补，读不出来如实记 [`ReplayRawReply::Unparsed`]。字段按名宽松读取
+/// （不验词表、不验表契约）：违反契约的回包照样读出模型的原始 verdict。
+fn read_raw_review_reply(raw: &str) -> ReplayRawReply {
+    let Ok(serde_json::Value::Object(fields)) =
+        serde_json::from_str::<serde_json::Value>(raw.trim())
+    else {
+        return ReplayRawReply::Unparsed;
+    };
+    let rows = |key: &str| {
+        fields
+            .get(key)
+            .and_then(|value| value.as_array())
+            .map_or(0, Vec::len)
+    };
+    ReplayRawReply::Verdict(ReplayRawReview {
+        verdict: fields
+            .get("verdict")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        problems: rows("problems"),
+    })
 }
 
 /// Render the review problems for the redraft prompt.
@@ -2582,27 +3160,35 @@ mod tests {
 
     // ── Auto Refill（m10）────────────────────────────────────────────────────
 
-    /// 裁决三态（m6 定案阈值不动：READY_TRIGGER=3）：就绪 ≥ 触发水位 =
-    /// BelowThreshold（水位以上，无需补批）；就绪 < 水位 = Due（面不够，
-    /// 补一批）；开关合力 false = Disabled（恒，水位以下也不再补）。
+    /// 裁决三态（m6 定案阈值语义不动；未设 rs7 开关时水位 3）：就绪 ≥ 触发
+    /// 水位 = BelowThreshold（水位以上，无需补批）；就绪 < 水位 = Due（面
+    /// 不够，补一批）；开关合力 false = Disabled（恒，水位以下也不再补）。
+    /// `ready_trigger()` 读进程 env（rs7 单旋钮）——显式钉「未设」臂 +
+    /// `#[serial]` 互斥：并行测试写开关不污染本测试的水位读数（守卫 Drop
+    /// 恢复原值）。
     #[test]
+    #[serial_test::serial]
     fn auto_refill_verdict_three_states() {
+        let _guard = crate::switches::switch_env_guard(
+            crate::switches::READY_TARGET_SWITCH_ENV,
+            None,
+        );
         assert_eq!(
-            auto_refill_verdict(READY_TRIGGER, true),
+            auto_refill_verdict(ready_trigger(), true),
             AutoRefillVerdict::BelowThreshold
         );
         assert_eq!(
-            auto_refill_verdict(READY_TRIGGER + 2, true),
+            auto_refill_verdict(ready_trigger() + 2, true),
             AutoRefillVerdict::BelowThreshold
         );
         assert_eq!(
-            auto_refill_verdict(READY_TRIGGER - 1, true),
+            auto_refill_verdict(ready_trigger() - 1, true),
             AutoRefillVerdict::Due
         );
         assert_eq!(auto_refill_verdict(0, true), AutoRefillVerdict::Due);
         assert_eq!(auto_refill_verdict(0, false), AutoRefillVerdict::Disabled);
         assert_eq!(
-            auto_refill_verdict(READY_TRIGGER - 1, false),
+            auto_refill_verdict(ready_trigger() - 1, false),
             AutoRefillVerdict::Disabled
         );
         // 读数面机器名（端点/smoke 读数行同源）。
@@ -2612,6 +3198,26 @@ mod tests {
             "below_threshold"
         );
         assert_eq!(AutoRefillVerdict::Disabled.as_str(), "disabled");
+    }
+
+    /// rs7 单旋钮（设 3）联动水位：trigger = max(3−2, 1) = 1——ready=1 在
+    /// 水位上（BelowThreshold），ready=0 才 Due；开关合力 false 恒 Disabled。
+    /// 对照缺省臂（未设，水位 3）见 [`auto_refill_verdict_three_states`]。
+    /// env 是进程全局态：`#[serial]` + Drop 恢复守卫。
+    #[test]
+    #[serial_test::serial]
+    fn ready_target_switch_moves_the_auto_refill_waterline() {
+        let _guard = crate::switches::switch_env_guard(
+            crate::switches::READY_TARGET_SWITCH_ENV,
+            Some("3"),
+        );
+        assert_eq!(
+            auto_refill_verdict(1, true),
+            AutoRefillVerdict::BelowThreshold,
+            "ready=1 ≥ trigger=1 = 水位以上"
+        );
+        assert_eq!(auto_refill_verdict(0, true), AutoRefillVerdict::Due);
+        assert_eq!(auto_refill_verdict(0, false), AutoRefillVerdict::Disabled);
     }
 
     #[test]
@@ -3368,9 +3974,116 @@ mod tests {
         }
     }
 
+    // ── sf14：禁换指与修法排序（NO_REFERENCE_SWAP 两臂）────────────────────
+
+    /// sf14 评审面开关两臂：on = 「裁名词」行的修法菜单改为「教 ≻ 用语表 ≻
+    /// 改写（末位，不得换指）」（candidate-review-system.txt 真模型探针验证
+    /// 文本逐字）；off = 逐字节基线（差分钉：on 臂把新菜单换回旧菜单 ==
+    /// off 臂——replace 锚串与 [`FRAGMENT_OUTPUT_CONTRACT`] 的名词行脱钩时
+    /// 本测试红）。未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）。
+    /// 退役钉同场：两臂都不得
+    /// 带回「声明面正向提及且出处已覆盖」「这些词不是登记缺口」。env 是
+    /// 进程全局态：`#[serial]` 互斥。
+    #[test]
+    #[serial_test::serial]
+    fn no_reference_swap_switch_orders_the_fragment_fix_menu_and_bans_reference_swap() {
+        const BASE_MENU: &str = "修法限三选一：并入本批某提名定义改写绕开 / 并入某节点 teaches 挂号自教 / 课程用语表增词提案（写进 findings，勿自行改登记表）。";
+        const ORDERED_MENU: &str = "修法按优先级三选一：①并入某节点 teaches 挂号自教（优先——教得出就教）；②课程用语表增词提案（写进 findings）；③并入本批某提名定义改写绕开（末位；不得换指——改写后的定义必须仍指同一对象，不得为绕开出处把名字换成另一个东西）。";
+        let _provenance = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "on");
+        let _v2 = set_env(REVIEW_V2_SWITCH_ENV, "on");
+        let _fragments = set_env(REVIEW_FRAGMENTS_SWITCH_ENV, "on");
+        let _context = set_env(REVIEW_CONTEXT_V2_SWITCH_ENV, "on");
+
+        let _off = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("off"));
+        let off_arm = concept_review_system();
+        assert!(off_arm.contains(BASE_MENU), "off 臂修法菜单基线原样");
+        assert!(!off_arm.contains("不得换指"), "off 臂零新句：{}", off_arm);
+        drop(_off);
+        let _unset = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, None);
+        let unset_arm = concept_review_system();
+        assert!(
+            unset_arm.contains(ORDERED_MENU),
+            "未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）：{unset_arm}"
+        );
+        drop(_unset);
+        let _on = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
+        let on_arm = concept_review_system();
+        assert_eq!(
+            unset_arm,
+            on_arm,
+            "未设臂 = on 臂（缺省 on——sf14 正式 A/B 达标）"
+        );
+        assert!(on_arm.contains(ORDERED_MENU), "on 臂新修法菜单：{}", on_arm);
+        assert!(!on_arm.contains(BASE_MENU), "on 臂不再有旧菜单");
+        assert_eq!(
+            on_arm.replace(ORDERED_MENU, BASE_MENU),
+            off_arm,
+            "off 臂 = on 臂换回旧菜单（基线逐字节钉）"
+        );
+        for prompt in [&on_arm, &off_arm] {
+            assert!(
+                !prompt.contains("声明面正向提及且出处已覆盖")
+                    && !prompt.contains("这些词不是登记缺口"),
+                "退役措辞不得带回（rs3 退役钉）"
+            );
+        }
+    }
+
+    /// sf14 教练面开关两臂：on = 「铸名≠供给」条尾新增两条——改写定义绕开
+    /// 出处不得换指 + scope/intent 承诺动作的批内兄弟禁供给
+    ///（candidate-coach-system.txt 真模型探针验证文本逐字；落点在概念纪律段，
+    /// 不接声明面条款行尾——u04 replace 锚「也不要堆砌同义边界表述。
+    /// \n- 道位配平」不受扰）；off = 逐字节基线（差分钉：on 臂减两条 ==
+    /// off 臂）。未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）。
+    /// u04 交互场：anti_loop on + 禁换指 on 时
+    /// 两处插入并存（各自 replace 锚互不干扰）。env 是进程全局态：`#[serial]`。
+    #[test]
+    #[serial_test::serial]
+    fn no_reference_swap_switch_gates_the_coach_no_swap_and_sibling_supply_clauses() {
+        const BULLETS: &str = "\n- 改写定义绕开出处时不得换指：改写后的定义必须仍指同一对象——把『自然数』改写成『记号』这类为过门换指的写法等于教错，宁可单列提名。\n- scope/intent 里承诺要做的动作同样不得由批内兄弟供给——同批无先后，承诺的动作本批就要能自洽（教它、或留待下一批并从 scope 里如实收窄）。";
+        let _anti_off = set_env(ANTI_LOOP_SWITCH_ENV, "off");
+        let _off = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("off"));
+        let off_arm = coach_system();
+        assert!(!off_arm.contains("不得换指"), "off 臂零新条");
+        assert!(!off_arm.contains("批内兄弟供给"), "off 臂零兄弟约束条");
+        assert!(
+            off_arm.contains("改写绕开") && off_arm.contains("单列提名"),
+            "定义原子性条款「改写绕开」「单列提名」永不删（growth_contract 钉）"
+        );
+        drop(_off);
+        let _unset = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, None);
+        let unset_arm = coach_system();
+        assert!(
+            unset_arm.contains(BULLETS),
+            "未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）：{unset_arm}"
+        );
+        drop(_unset);
+        let _on = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
+        let on_arm = coach_system();
+        assert_eq!(
+            unset_arm,
+            on_arm,
+            "未设臂 = on 臂（缺省 on——sf14 正式 A/B 达标）"
+        );
+        assert!(on_arm.contains(BULLETS), "on 臂两条新增：{}", on_arm);
+        assert_eq!(
+            on_arm.replace(BULLETS, ""),
+            off_arm,
+            "off 臂 = on 臂减两条（基线逐字节钉）"
+        );
+        // u04 交互场：anti_loop 恢复 on（缺省），u04 bullet 与 sf14 两条并存。
+        let _anti_on = set_env(ANTI_LOOP_SWITCH_ENV, "on");
+        let both = coach_system();
+        assert!(both.contains("边界只写一次"), "u04 条款照常在位：{}", both);
+        assert!(
+            both.contains("不得换指") && both.contains("批内兄弟供给"),
+            "sf14 两条照常在位"
+        );
+    }
+
     /// m3 挂号表臂：评审系统提示词织入表格条款——判据①改「按表核对」（V2
     /// 框定/四入口措辞保留为表的语义说明）+ 输出契约段（来源四值/逐字规则/
-    /// 同形词盲区）。条款覆盖短语断言：改词表/删条款 = 本测试红。
+    /// 机械执法语义）。条款覆盖短语断言：改词表/删条款 = 本测试红。
     #[test]
     #[serial_test::serial]
     fn provenance_arm_weaves_the_table_contract_into_the_review_prompt() {
@@ -3380,7 +4093,7 @@ mod tests {
         for phrase in [
             // 表键与来源四值（缺失承重）。
             "term_provenance",
-            "已教|自教|常识|缺失",
+            "已教|已会声明|自教|常识|缺失",
             // 判据①程序句（V2 框定措辞保留为语义说明）。
             "逐词落行",
             "登记表外名词",
@@ -3398,23 +4111,23 @@ mod tests {
             "逐字取自该提名定义原文",
             "至少一行",
             "结论无效",
-            // 同形词盲区注记（#176）。
-            "同形词盲区",
         ] {
             assert!(system.contains(phrase), "挂号表臂缺「{phrase}」");
         }
+        // rs2（learnhub #252）：同形词盲区注记退役——常识行撞名池由机械归一
+        // 接手（provenance::validate_term_provenance 三前提改判+findings 留
+        // 痕），提示词不再教模型自己绕。
+        assert!(
+            !system.contains("同形词盲区"),
+            "同形词条款已退役，不得回潜"
+        );
         // 表臂不出现 V1 旧并句（V1 把「随批铸名」算出处，与表矛盾）。
         assert!(!system.contains("三处皆无的名词"));
 
         // off 臂零表条款：不要求表 = k07 后行为（提示词与机械校验都不在）。
         let _off = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "off");
         let plain = concept_review_system();
-        for phrase in [
-            "term_provenance",
-            "已教|自教|常识|缺失",
-            "逐词落行",
-            "同形词盲区",
-        ] {
+        for phrase in ["term_provenance", "已教|已会声明|自教|常识|缺失", "逐词落行"] {
             assert!(!plain.contains(phrase), "off 臂不得出现「{phrase}」");
         }
         assert!(plain.contains("登记表外名词"), "off 臂照常走 V2 措辞");
@@ -3569,6 +4282,308 @@ mod tests {
         .unwrap()
     }
 
+    // ── sf13 夹具回放（评审整路）────────────────────────────────────────
+
+    /// sf13 票面夹具（真机 pg1 咖啡课第 1 批，与 provenance 单测同一份
+    /// `include_str!` 资产，原文未改）。
+    fn sf13_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../../docs/tracker/learning-stability-foundation/assets/sf13-pg1-batch1-provenance-fixture.json"
+        ))
+        .expect("票面夹具可解析")
+    }
+
+    /// 夹具批：5 铸名 + 5 节点（teaches = 各自提名，assumes = 粉水比记法）。
+    fn sf13_batch() -> ProposedBatch {
+        let batch = &sf13_fixture()["batch_1"];
+        let mints = batch["mints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mint| ConceptMint {
+                canonical: mint["canonical"].as_str().unwrap().to_owned(),
+                aliases: mint["aliases"]
+                    .as_array()
+                    .map(|aliases| {
+                        aliases
+                            .iter()
+                            .map(|alias| alias.as_str().unwrap().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                definition: mint["definition"].as_str().unwrap().to_owned(),
+                source: None,
+            })
+            .collect();
+        let nodes = batch["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| ProposedNode {
+                title: node["title"].as_str().unwrap().to_owned(),
+                purpose: "p".into(),
+                intent: String::new(),
+                scope: String::new(),
+                est: Some(20),
+                difficulty: None,
+                teaches: node["teaches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| ConceptRefInput {
+                        name: name.as_str().unwrap().to_owned(),
+                        tier: ConceptTier::Know,
+                    })
+                    .collect(),
+                assumes: node["assumes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| ConceptRefInput {
+                        name: name.as_str().unwrap().to_owned(),
+                        tier: ConceptTier::Know,
+                    })
+                    .collect(),
+            })
+            .collect();
+        ProposedBatch { nodes, mints, new_aliases: Vec::new(), note: String::new() }
+    }
+
+    /// 夹具评审回包（attempt_1 原样表，行 0/2/9 不改）+ pass 结论。
+    fn sf13_attempt_1_reply() -> String {
+        serde_json::to_string(&serde_json::json!({
+            "verdict": "pass",
+            "problems": [],
+            "term_provenance": sf13_fixture()["batch_1"]["review_attempt_1"]["term_provenance"],
+        }))
+        .unwrap()
+    }
+
+    /// sf13 夹具回放（staged 档）：行 0/2 循环自证按行作废——首轮回包原样
+    /// 被接受（零重试、零降级），`voided_circular == 2`，被作废行经 findings
+    /// 留痕（field = `provenance_voided`），行 9 伪已教 report-only 留痕。
+    /// 修复前：首回合整表 Err → 恰一次带死因重试 → attempt_2 仍败 →
+    /// Degraded 放行且评审实际没做（票面 G12 病历）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sf13_fixture_attempt_1_is_accepted_with_voided_circular_rows() {
+        let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, None);
+        let _void = crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![sf13_attempt_1_reply()].into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &sf13_batch(),
+            &CoachContext::default(),
+            "",
+            &["粉水比记法".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 1, "作废后首轮回包被接受，零重试：{prompts:?}");
+        assert!(review.problems.is_empty(), "{review:?}");
+        assert!(!review.degraded, "零降级：{review:?}");
+        let provenance = &review.provenance;
+        assert_eq!(provenance.rows, 23, "夹具表 23 行：{provenance:?}");
+        assert_eq!(provenance.invalid, 0, "{provenance:?}");
+        assert_eq!(provenance.retried, 0, "{provenance:?}");
+        assert_eq!(provenance.voided_circular, 2, "行 0/2 循环自证作废：{provenance:?}");
+        // R-d 留痕：被作废行逐条 findings，field = provenance_voided。
+        let voided_findings: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.field == "provenance_voided")
+            .collect();
+        assert_eq!(voided_findings.len(), 2, "{review:?}");
+        assert!(
+            voided_findings.iter().all(|finding| finding.issue.contains("循环自证")),
+            "{voided_findings:?}"
+        );
+        assert!(
+            review.findings.iter().any(|finding| finding.issue.contains("一次冲煮中注入的全部水")),
+            "作废留痕点名 term：{review:?}"
+        );
+        // 行 9 伪已教（ref = 本批其它提名）report-only 留痕（Stage 1 报告模式缝）。
+        assert!(
+            review
+                .findings
+                .iter()
+                .any(|finding| finding.field == "term_provenance"
+                    && finding.issue.contains("目标总水量")),
+            "行 9 report-only 留痕：{review:?}"
+        );
+    }
+
+    /// sf13 开关 off = 基线逐字节（评审整路）：同一首轮回包回到整表 Err →
+    /// 恰一次带死因重试，次轮反馈文案逐字点名循环自证（rs2 死因原样）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sf13_switch_off_replays_baseline_circular_retry() {
+        let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, None);
+        let _void = crate::switch_env_guard(
+            crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV,
+            Some("off"),
+        );
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![
+                sf13_attempt_1_reply(),
+                // 次轮 = 夹具的带死因重试回包（attempt_2 原文——真机死因
+                // 重试把第 0 行循环自证原样保留、其余行大改「缺失」）。
+                serde_json::to_string(&serde_json::json!({
+                    "verdict": "pass",
+                    "problems": [],
+                    "term_provenance":
+                        sf13_fixture()["batch_1"]["review_attempt_2_after_death_cause_retry"]["term_provenance"],
+                }))
+                .unwrap(),
+            ]
+            .into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &sf13_batch(),
+            &CoachContext::default(),
+            "",
+            &["粉水比记法".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 2, "off 臂首回合整表 Err → 恰一次重试：{prompts:?}");
+        assert!(
+            prompts[1].contains("循环自证") && prompts[1].contains("指向提名概念自身"),
+            "次轮反馈文案逐字等于基线死因：{}",
+            prompts[1]
+        );
+        assert!(review.problems.is_empty(), "{review:?}");
+        // 两连败 → Degraded 保守放行：真机病历读数逐字段复现（夹具 note：
+        // rows=0 invalid=2 retried=1 degraded=true）——off 臂 = 基线逐字节。
+        assert!(review.degraded, "{review:?}");
+        assert_eq!(review.provenance.rows, 0, "{review:?}");
+        assert_eq!(review.provenance.voided_circular, 0, "off 臂零作废：{review:?}");
+        assert_eq!(review.provenance.invalid, 2, "两连败：{review:?}");
+        assert_eq!(review.provenance.retried, 1);
+    }
+
+    /// sf16：缺失行落账（concept_review 级）。打回轮的挂号表缺失行（自认
+    /// 无出处）经 findings 留痕（field = `missing-row`，issue 用「」引概念
+    /// 名，node 填批内教该概念的节点标题）——此前随被拒批整批丢弃。同一张
+    /// 表里的自落行（term == concept）走 sf13 行级作废：缺失行取**作废过滤
+    /// 后的存活行**，被作废行不产缺失行留痕（它的留痕是 `provenance_voided`）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn sf16_missing_rows_are_ledgered_as_findings_on_rejection() {
+        let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, None);
+        let _void =
+            crate::switch_env_guard(crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV, None);
+        let batch = ProposedBatch {
+            nodes: vec![ProposedNode {
+                title: "闷蒸基础".into(),
+                purpose: "p".into(),
+                intent: String::new(),
+                scope: String::new(),
+                est: Some(15),
+                difficulty: None,
+                teaches: vec![ConceptRefInput { name: "闷蒸".into(), tier: ConceptTier::Know }],
+                assumes: vec![ConceptRefInput {
+                    name: "向量基础".into(),
+                    tier: ConceptTier::Know,
+                }],
+            }],
+            mints: vec![ConceptMint {
+                canonical: "闷蒸".into(),
+                aliases: Vec::new(),
+                definition: "注水后静置排气的过程".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        // 打回轮：缺失行（闷蒸/静置排气）+ 自落行（闷蒸/闷蒸——sf13 行级作
+        // 废）。缺失行 + reject 自洽（放行会被机械校验直接 Err）。
+        let reply = serde_json::to_string(&serde_json::json!({
+            "verdict": "reject",
+            "problems": [
+                {"node": "闷蒸基础", "field": "teaches",
+                 "issue": "「闷蒸」在已教账中没出现，本批内容依赖它",
+                 "advice": "先教或先挂号闷蒸"}
+            ],
+            "term_provenance": [
+                {"concept": "闷蒸", "term": "静置排气", "source": "缺失"},
+                {"concept": "闷蒸", "term": "闷蒸", "source": "自教", "ref": "闷蒸"}
+            ]
+        }))
+        .unwrap();
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![reply].into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &batch,
+            &CoachContext::default(),
+            "",
+            &["向量基础".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        // 打回：problems 原样上抛（缺失行不打 problems——留痕通道独立）。
+        assert_eq!(review.problems.len(), 1, "{review:?}");
+        assert!(!review.degraded, "表有效，零降级：{review:?}");
+        // sf16 R-a：缺失行经 findings 留痕（field = missing-row）。
+        let missing: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|finding| finding.field == "missing-row")
+            .collect();
+        assert_eq!(missing.len(), 1, "缺失行逐行留痕：{review:?}");
+        assert_eq!(missing[0].node, "闷蒸基础", "node 填批内教该概念的节点标题：{missing:?}");
+        assert!(
+            missing[0].issue.contains("「闷蒸」"),
+            "issue 用「」引概念名（gap_resolved 靠它退休）：{}",
+            missing[0].issue
+        );
+        assert!(
+            missing[0].issue.contains("静置排气"),
+            "issue 点名缺失的名词：{}",
+            missing[0].issue
+        );
+        // sf13 联动：被作废的自落行不产缺失行留痕——它的留痕是
+        // provenance_voided；作废读数照记。
+        assert!(
+            review
+                .findings
+                .iter()
+                .all(|finding| finding.field != "missing-row"
+                    || !finding.issue.contains("自落")),
+            "被作废行不是缺失行留痕：{review:?}"
+        );
+        assert_eq!(review.provenance.voided_circular, 1, "自落行按行作废：{review:?}");
+        assert!(
+            review
+                .findings
+                .iter()
+                .any(|finding| finding.field == "provenance_voided"),
+            "被作废行走 sf13 留痕：{review:?}"
+        );
+    }
+
     fn legal_table() -> serde_json::Value {
         serde_json::json!([
             { "concept": "借用", "term": "所有权", "source": "已教", "ref": "所有权" },
@@ -3667,7 +4682,7 @@ mod tests {
         );
         assert_eq!(
             review.provenance,
-            provenance::ProvenanceReadout { rows: 0, invalid: 2, retried: 1, degraded: true, external_hits: 0 }
+            provenance::ProvenanceReadout { rows: 0, invalid: 2, retried: 1, degraded: true, external_hits: 0, normalized: 0, stage1_label: Some("covered-enforce"), ..Default::default() }
         );
         let prompts = &completer.0.lock().unwrap().1;
         assert_eq!(prompts.len(), 2, "重试恰一次：{prompts:?}");
@@ -3721,6 +4736,161 @@ mod tests {
         );
     }
 
+    /// rs2（learnhub #252 裁决 B 平移）红绿样（rs5 病历②「次数同形」随身
+    /// 夹具随本票落地）：常识行撞名池（同形异义，计数义撞已教概念义）在
+    /// 旧语义下整份作废重掷——归一语义下机械改判已教 ref=次数、findings
+    /// 留痕（node="批"）、单轮结论可用零重掷。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn counting_homograph_pool_hit_normalizes_without_retry_and_leaves_findings() {
+        let _env = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "on");
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![pass_with_table(serde_json::json!([
+                { "concept": "多项式", "term": "次数", "source": "常识" }
+            ]))]
+            .into_iter(),
+            Vec::new(),
+        )));
+        let batch = ProposedBatch {
+            nodes: Vec::new(),
+            mints: vec![ConceptMint {
+                canonical: "多项式".into(),
+                aliases: Vec::new(),
+                definition: "由变量与系数经加减乘与正整数次幂构成，次数取各项次数的最大值。".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        let review = concept_review(
+            &completer,
+            None,
+            &batch,
+            &CoachContext::default(),
+            "",
+            &["次数".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        assert!(review.problems.is_empty(), "归一后结论可用不重掷：{review:?}");
+        assert_eq!(
+            completer.0.lock().unwrap().1.len(),
+            1,
+            "零重掷（旧语义下该形态整份作废重掷）"
+        );
+        assert_eq!(review.provenance.normalized, 1, "归一行数进读数：{review:?}");
+        assert_eq!(review.findings.len(), 1, "改判逐条进 findings：{review:?}");
+        assert_eq!(review.findings[0].node, "批", "批级意见不点名节点：{review:?}");
+        assert!(
+            review.findings[0].issue.contains("次数")
+                && review.findings[0].issue.contains("已教")
+                && review.findings[0].issue.contains("ref=次数"),
+            "finding 点名 term 与改判后 source/ref：{:?}",
+            review.findings[0]
+        );
+    }
+
+    /// rs5 病历①随身夹具（随本票落地；输出契约负例原文同形——run-
+    /// 1793828585963 病历的滤杯案）：自教行 ref 指向提名自身的循环自证
+    /// 仍走死因重试恰一次——归一只认常识行，自教行伪不在归一域。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn filter_cup_circular_self_reference_still_retries() {
+        let _env = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "on");
+        let bad = serde_json::to_string(&serde_json::json!({
+            "verdict": "pass",
+            "problems": [],
+            "term_provenance": [
+                { "concept": "手冲器具功能", "term": "滤杯", "source": "自教", "ref": "手冲器具功能" }
+            ]
+        }))
+        .unwrap();
+        let good = pass_with_table(serde_json::json!([
+            { "concept": "手冲器具功能", "term": "滤杯", "source": "常识" }
+        ]));
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![bad, good].into_iter(),
+            Vec::new(),
+        )));
+        let batch = ProposedBatch {
+            nodes: Vec::new(),
+            mints: vec![ConceptMint {
+                canonical: "手冲器具功能".into(),
+                aliases: Vec::new(),
+                definition: "手冲器具功能由滤杯、水柱与注水手法共同决定。".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        let review = concept_review(
+            &completer,
+            None,
+            &batch,
+            &CoachContext::default(),
+            "",
+            &[],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        assert!(review.problems.is_empty(), "次轮修正恢复：{review:?}");
+        assert_eq!(review.provenance.rows, 1, "{review:?}");
+        assert_eq!(review.provenance.invalid, 1, "首轮循环自证被拒");
+        assert_eq!(review.provenance.retried, 1, "带死因重试恰一次");
+        assert_eq!(review.provenance.normalized, 0, "自教行伪不得归一：{review:?}");
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 2, "循环自证仍须重试：{prompts:?}");
+        assert!(
+            prompts[1].contains("循环自证"),
+            "次轮反馈文案点名循环自证：{}",
+            prompts[1]
+        );
+    }
+
+    /// rs2（上游 #252 :2178 形态平移）：带 ref 的常识行撞名池仍 Err 重试
+    /// ——归一前提 ref 为空不成立，次轮反馈点名「不得带 ref」。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn common_sense_row_with_ref_and_pool_hit_retries_once() {
+        let _env = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "on");
+        let bad = pass_with_table(serde_json::json!([
+            { "concept": "借用", "term": "所有权", "source": "常识", "ref": "借用" }
+        ]));
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec![bad, pass_with_table(legal_table())].into_iter(),
+            Vec::new(),
+        )));
+        let review = concept_review(
+            &completer,
+            None,
+            &review_batch_with_mint(),
+            &CoachContext::default(),
+            "",
+            &["所有权".to_owned()],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        assert!(review.problems.is_empty(), "次轮修正恢复：{review:?}");
+        assert_eq!(review.provenance.rows, 2, "{review:?}");
+        assert_eq!(review.provenance.normalized, 0, "带 ref 行不得归一：{review:?}");
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 2, "带 ref 的常识行仍须重试");
+        assert!(
+            prompts[1].contains("不得带 ref"),
+            "次轮反馈须指名常识行不得带 ref：{}",
+            prompts[1]
+        );
+    }
+
     // ── 复用命中锚接线（f1；A1/A3）──────────────────────────────────────────
 
     /// f1：机械锚注入块随 user 消息进评审（只含 external_anchors_mech，来源
@@ -3739,7 +4909,7 @@ mod tests {
         let completer = ScriptedReview(std::sync::Mutex::new((
             vec![pass_with_table(serde_json::json!([
                 { "concept": "借用", "term": "所有权", "source": "已教", "ref": "所有权" },
-                { "concept": "门口判读", "term": "判据", "source": "已教", "ref": "门口判读" }
+                { "concept": "门口判读", "term": "门口判读", "source": "已教", "ref": "门口判读" }
             ]))]
             .into_iter(),
             Vec::new(),
@@ -3922,7 +5092,7 @@ mod tests {
         assert!(review.findings.is_empty(), "恢复则不留痕：{review:?}");
         assert_eq!(
             review.provenance,
-            provenance::ProvenanceReadout { rows: 2, invalid: 1, retried: 1, degraded: false, external_hits: 0 }
+            provenance::ProvenanceReadout { rows: 2, invalid: 1, retried: 1, degraded: false, external_hits: 0, normalized: 0, stage1_label: Some("covered-enforce"), ..Default::default() }
         );
     }
 
@@ -3994,7 +5164,7 @@ mod tests {
         assert!(review.findings.is_empty(), "次轮干净结论恢复：{review:?}");
         assert_eq!(
             review.provenance,
-            provenance::ProvenanceReadout { rows: 2, invalid: 1, retried: 1, degraded: false, external_hits: 0 }
+            provenance::ProvenanceReadout { rows: 2, invalid: 1, retried: 1, degraded: false, external_hits: 0, normalized: 0, stage1_label: Some("covered-enforce"), ..Default::default() }
         );
         let prompts = &completer.0.lock().unwrap().1;
         assert!(
@@ -4051,9 +5221,18 @@ mod tests {
             "宁滥勿缺",
             "\"source\": \"definition|node_title|intent|scope\"",
             "同词多标签任取其一",
-            // p01 第四出口：噪声定义扩义——声明面正向提及且出处已覆盖。
-            "声明面正向提及且出处已覆盖",
-            "这些词不是登记缺口",
+            // rs3（learnhub #213）：p01 噪声「声明面正向提及且出处已覆盖」
+            // 散文自证出口退役——正向提及回归范围外(b) + 正向快路机械核。
+            "本批教出可指认的正向声明",
+            "正向快路",
+            "本批教出名集",
+            "快路只收紧",
+            "快路不中且三条不满足任一",
+            // rs3（learnhub #218）未来提及边界句：路线图提及判噪声不作
+            // 范围外；核心概念借句声明本课角色按名词处置。
+            "未来提及边界",
+            "判**噪声**，不作「范围外」",
+            "按**名词**处置——查无出处照打",
             "不重复找出处",
             // p01 清单瘦身的 prompt 配套：合并渲染 + 一行覆盖多源。
             "同词多源合并为一行",
@@ -4067,6 +5246,13 @@ mod tests {
         ] {
             assert!(system.contains(phrase), "碎片臂缺「{phrase}」");
         }
+        // p01 噪声出口退役钉（rs3）：散文自证出口不得残留（正向提及回归
+        // 范围外(b)+快路机械核，噪声回归纯切词/元语言义）。
+        assert!(
+            !system.contains("声明面正向提及且出处已覆盖")
+                && !system.contains("这些词不是登记缺口"),
+            "p01 噪声「声明面正向提及」出口已退役，契约不得残留"
+        );
         // 挂号表两臂同织（正交面，off 挂号表不牵连碎片）。
         let _provenance_off = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "off");
         let v1_arm = concept_review_system();
@@ -4171,8 +5357,24 @@ mod tests {
         assert!(review.findings.is_empty(), "零留痕：{review:?}");
         assert_eq!(
             review.fragments,
-            fragment_verdict::FragmentReadout { fragments: 1, rows: 1, unhandled: 0, degraded: false },
-            "读数 fragments 口径 = 合并后行数（跨源同词一行）、单裁决行放行：{review:?}"
+            fragment_verdict::FragmentReadout {
+                fragments: 1,
+                rows: 1,
+                unhandled: 0,
+                degraded: false,
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 0,
+                    noun: 0,
+                    out_of_scope: 1
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 0,
+                    node_title: 0,
+                    intent: 1,
+                    scope: 1
+                },
+            },
+            "读数 fragments 口径 = 合并后行数（跨源同词一行）、单裁决行放行；sf19：分布落范围外桶、分源计 intent+scope 两行：{review:?}"
         );
         let prompts = &completer.0.lock().unwrap().1;
         assert!(
@@ -4321,6 +5523,141 @@ mod tests {
         );
     }
 
+    /// rs5 ③病历夹具（learnhub #169 三角形批同形，reject 方向钉）：「三角形」
+    /// 定义折入未在册名词（线段/内角）判**名词**——problems 必须指名折叠
+    /// 名词，方向 = 打回（结论被尊重，不降级不重试；不锁挂号表行完备性：
+    /// 本夹具挂号表面 off，碎片裁决独立核）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn triangle_definition_folding_into_unregistered_nouns_is_rejected() {
+        let _provenance_off = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "off");
+        let _fragments = set_env(REVIEW_FRAGMENTS_SWITCH_ENV, "on");
+        let reply = serde_json::to_string(&serde_json::json!({
+            "verdict": "reject",
+            "problems": [
+                { "node": "", "field": "mints", "issue": "「三角形」定义折入未在册名词「线段」「内角」，查无出处",
+                  "advice": "并入本批某提名定义改写绕开，或并入某节点 teaches 挂号自教" }
+            ],
+            "fragments": [
+                { "term": "线段", "verdict": "名词", "note": "定义折入的构件名词，查无出处" },
+                { "term": "内角", "verdict": "名词", "note": "定义折入的构件名词，查无出处" }
+            ]
+        }))
+        .unwrap();
+        let completer = ScriptedReview(std::sync::Mutex::new((vec![reply].into_iter(), Vec::new())));
+        let batch = ProposedBatch {
+            nodes: vec![node("判读三角形", vec![], vec![])],
+            mints: vec![ConceptMint {
+                canonical: "三角形".into(),
+                aliases: Vec::new(),
+                definition: "由三条线段围成的图形，内角和是 180 度。".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        };
+        let review = concept_review(
+            &completer,
+            None,
+            &batch,
+            &CoachContext::default(),
+            "",
+            &[],
+            &[naming_frag("线段"), naming_frag("内角")],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        // reject 方向：problems 原样透出且指名两个折叠名词；无降级留痕、
+        // 单轮出闸（名词裁决 + 指名自洽，不吃重试）。
+        assert_eq!(review.problems.len(), 1, "打回方向：{review:?}");
+        assert!(
+            review.problems[0].issue.contains("线段") && review.problems[0].issue.contains("内角"),
+            "problems 指名折叠名词：{:?}",
+            review.problems[0]
+        );
+        assert!(!review.degraded, "{review:?}");
+        assert!(review.findings.is_empty(), "无缺席/未处置留痕：{review:?}");
+        assert_eq!(
+            review.fragments,
+            fragment_verdict::FragmentReadout {
+                fragments: 2,
+                rows: 2,
+                unhandled: 0,
+                degraded: false,
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 0,
+                    noun: 2,
+                    out_of_scope: 0
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 2,
+                    node_title: 0,
+                    intent: 0,
+                    scope: 0
+                },
+            },
+            "{review:?}"
+        );
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 1, "自洽结论单轮出闸：{prompts:?}");
+    }
+
+    /// rs5 ④病历夹具（learnhub 11-17 59,617 字符呓语同形）：评审把思考写成
+    /// 意识流回包（超长非 JSON 散文，「We need answer JSON」式开头）→
+    /// parse-fail → 死因重试恰一次 → 合法回包救回（Degraded 不触发）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn rambling_non_json_reply_retries_once_with_death_cause_then_recovers() {
+        let _provenance_off = set_env(REVIEW_PROVENANCE_SWITCH_ENV, "off");
+        let _fragments = set_env(REVIEW_FRAGMENTS_SWITCH_ENV, "on");
+        // 几 KB 长中文散文（真机病历 59k 的机制等价物，无需等长）：无任何
+        // JSON 对象边界——意识流把六份输出契约揉进思考直接外吐。
+        let mut ramble =
+            String::from("We need answer JSON 我先把这一批的学习点从根源上重新审视一遍，");
+        for _ in 0..80 {
+            ramble.push_str(
+                "拾起手冲器具的流速差异要从研磨度说起，温度计的读数窗口决定了闷蒸时长的判断，\
+                 而滤纸的绕流路径又反过来约束了注水手法的选择余地，",
+            );
+        }
+        let legal = serde_json::to_string(&serde_json::json!({
+            "verdict": "pass",
+            "problems": [],
+            "fragments": [ { "term": "线段", "verdict": "噪声", "note": "切词碎片" } ]
+        }))
+        .unwrap();
+        let completer =
+            ScriptedReview(std::sync::Mutex::new((vec![ramble, legal].into_iter(), Vec::new())));
+        let batch = batch_of(vec![node("判读三角形", vec![], vec![])]);
+        let review = concept_review(
+            &completer,
+            None,
+            &batch,
+            &CoachContext::default(),
+            "",
+            &[],
+            &[naming_frag("线段")],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        assert!(review.problems.is_empty(), "救回不阻断：{review:?}");
+        assert!(!review.degraded, "合法回包救回，Degraded 不触发：{review:?}");
+        assert!(!review.fragments.degraded, "{review:?}");
+        assert_eq!(review.fragments.rows, 1, "救回结论照常消费：{review:?}");
+        let prompts = &completer.0.lock().unwrap().1;
+        assert_eq!(prompts.len(), 2, "死因重试恰一次：{prompts:?}");
+        assert!(
+            prompts[1].contains("【评审缺席重试】")
+                && prompts[1].contains("评审回包不是单个 JSON 对象"),
+            "次轮携带 parse-fail 死因：{}",
+            prompts[1]
+        );
+    }
+
     /// r01 C：违约两连 → Degraded 保守放行 + findings 留痕 + degraded 信号。
     #[tokio::test]
     #[serial_test::serial]
@@ -4452,8 +5789,9 @@ mod tests {
         let good = serde_json::to_string(&serde_json::json!({ "verdict": "pass" })).unwrap();
         let completer = ScriptedResults(std::sync::Mutex::new((
             vec![
+                // 任意传输失败即可触发传输重试分支——本测试不依赖超时值。
                 Err(nomifun_common::AppError::Timeout(
-                    "json coach call exceeded 480s".into(),
+                    "coach call timed out".into(),
                 )),
                 Ok("not json".to_owned()),
                 Ok(good),
@@ -4507,8 +5845,9 @@ mod tests {
         let completer = ScriptedResults(std::sync::Mutex::new((
             vec![
                 Ok("not json".to_owned()),
+                // 任意传输失败即可——本测试不依赖超时值。
                 Err(nomifun_common::AppError::Timeout(
-                    "json coach call exceeded 480s".into(),
+                    "coach call timed out".into(),
                 )),
                 Ok(good),
             ]
@@ -4654,7 +5993,23 @@ mod tests {
         assert!(review.findings.is_empty(), "全覆盖零留痕：{review:?}");
         assert_eq!(
             review.fragments,
-            fragment_verdict::FragmentReadout { fragments: 2, rows: 2, unhandled: 0, degraded: false }
+            fragment_verdict::FragmentReadout {
+                fragments: 2,
+                rows: 2,
+                unhandled: 0,
+                degraded: false,
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 2,
+                    noun: 0,
+                    out_of_scope: 0
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 2,
+                    node_title: 0,
+                    intent: 0,
+                    scope: 0
+                },
+            }
         );
         let prompts = &completer.0.lock().unwrap().1;
         assert!(prompts[0].contains("【机械点名清单"), "点名清单随 user 注入：{}", prompts[0]);
@@ -4703,7 +6058,25 @@ mod tests {
         }
         assert_eq!(
             review.fragments,
-            fragment_verdict::FragmentReadout { fragments: 2, rows: 0, unhandled: 2, degraded: false }
+            fragment_verdict::FragmentReadout {
+                fragments: 2,
+                rows: 0,
+                unhandled: 2,
+                degraded: false,
+                // 无裁决行 = 三值分布恒零桶；分源计数只看机械清单（与处置无
+                // 关），两行 definition 照计。
+                verdicts: fragment_verdict::FragmentVerdictCounts {
+                    noise: 0,
+                    noun: 0,
+                    out_of_scope: 0
+                },
+                by_source: fragment_verdict::FragmentSourceCounts {
+                    definition: 2,
+                    node_title: 0,
+                    intent: 0,
+                    scope: 0
+                },
+            }
         );
     }
 
@@ -5332,6 +6705,24 @@ mod tests {
         );
     }
 
+    /// 铸名完备性提交自查条款（m1，2026-11-16 真机病历：教练照结构块名
+    /// 引用「共享状态」不铸名，整批被结构门打回两轮未修上）——COACH_SYSTEM
+    /// 须带「块名不是登记表名」的自查句（prompt 侧 substring 断言，删句 =
+    /// 本测试红）。条款本身与知识结构对照无关，不随 sb1 退役；只随术语
+    /// 更名改称「地形清单」（结构参考材料是 i06 的旧称，GLOSSARY 列为 Avoid）。
+    #[test]
+    fn coach_system_carries_the_mint_completeness_self_check() {
+        let system = coach_system();
+        for phrase in [
+            "提交自查（铸名完备性）",
+            "地形清单里的块名不是登记表名",
+            "拿不准的名字宁补一条 mints",
+        ] {
+            assert!(system.contains(phrase), "COACH_SYSTEM 缺「{phrase}」");
+        }
+        assert!(!system.contains("结构参考材料"), "COACH_SYSTEM 不再用旧称：{system}");
+    }
+
     #[test]
     fn parse_coach_reply_rejects_garbage() {
         assert!(parse_coach_reply("sure, here is the plan...").is_err());
@@ -5444,6 +6835,38 @@ mod tests {
         assert!(coach_system().contains("至多 5 个"));
     }
 
+    /// rs7 单旋钮（设 3）随动面（R-b：prompt/verdict 值随开关，结构不改）：
+    /// 数量契约段渲染「补到 3 个」「缺口 3-X」，块 4 就绪行渲染目标 3
+    ///（缺口 = 3 − 1 = 2）；批容量红线不联动（仍 5——rs7 不碰批上限）。
+    /// env 是进程全局态：`#[serial]` + Drop 恢复守卫。
+    #[test]
+    #[serial_test::serial]
+    fn ready_target_switch_drives_the_prompt_number_contract() {
+        let _guard = crate::switches::switch_env_guard(
+            crate::switches::READY_TARGET_SWITCH_ENV,
+            Some("3"),
+        );
+        let system = coach_system();
+        assert!(system.contains("把就绪节点补到 3 个"), "{system}");
+        assert!(system.contains("缺口 3-X 个"), "{system}");
+        assert!(
+            system.contains("至多 5 个"),
+            "批容量红线不联动（rs7 不碰批上限）: {system}"
+        );
+        let context = CoachContext { ready_count: 1, ..Default::default() };
+        let rendered = context.render();
+        assert!(rendered.contains("目标 3 个，缺口 2 个"), "{rendered}");
+        // 批上限直接断言（纯函数级，不再只靠 prompt 渲染间接覆盖）：
+        // 「growth 单轮批 ≤ target − ready」——target=3、ready=1 ⇒ 批上限
+        // = 2；ready=0 ⇒ 3；批容量红线独立生效（rs7 不碰批上限）。
+        assert_eq!(growth_batch_cap(1), 2, "target=3、ready=1 ⇒ 单轮批上限 = 缺口 2");
+        assert_eq!(growth_batch_cap(0), 3, "target=3、ready=0 ⇒ 批上限 3（红线 5 之内）");
+        assert!(
+            growth_batch_cap(0) <= MAX_BATCH_NODES,
+            "批上限永不超容量红线（{MAX_BATCH_NODES}）"
+        );
+    }
+
     /// k06（learnhub a39d36a 深度本位修订）：档位自省以教学深度本身为准、
     /// 不对照动词字面——操作训练节点全标 know = 低估信号（能按程序做出来
     /// 至少 apply）；首教形式化「写」只是认识步时 know 也如实。
@@ -5456,22 +6879,24 @@ mod tests {
         assert!(system.contains("首教形式化"), "{system}");
     }
 
-    /// 首批九块渲染：结构参考材料 + 地形门口（首批重点框架语）+ 凝练纪律三行；
+    /// 首批九块渲染：地形清单 + 地形门口（首批重点框架语）+ 凝练纪律三行；
     /// 非首批不渲染首批纪律、门口换软参照框架语。
     #[test]
-    fn coach_context_renders_structure_reference_and_first_batch_discipline() {
+    fn coach_context_renders_the_terrain_list_and_first_batch_discipline() {
         let with_material = CoachContext {
             roster: String::new(),
-            structure_reference: "- 块A(a)|主题描述|basic|主干一|无前置".into(),
+            terrain_list: "- 块A(a)|主题描述|basic|主干一|无前置".into(),
             terrain_doors: "- [G1]（硬前置）能用配方法解形如 x²=p 的方程".into(),
             ..Default::default()
         };
         let rendered = with_material.render();
-        assert!(rendered.contains("结构参考材料"), "{rendered}");
+        assert!(rendered.contains("【地形清单（"), "{rendered}");
+        assert!(!rendered.contains("结构参考材料"), "块头不再用旧称：{rendered}");
         assert!(rendered.contains("- 块A(a)|主题描述|basic|主干一|无前置"), "{rendered}");
         assert!(rendered.contains("首批入口重点参照"), "{rendered}");
         assert!(rendered.contains("能用配方法解形如 x²=p 的方程"), "{rendered}");
         assert!(rendered.contains("首批纪律"), "{rendered}");
+        assert!(rendered.contains("入口从地形清单的入门档起步"), "首批纪律首行随术语更名改称：{rendered}");
         assert!(rendered.contains("assumes 必须全空"), "empty-ledger mechanical floor: {rendered}");
 
         // 老学习者开新课：账非空 × 花名册为空是常态——首批纪律换跨课程口径，
@@ -5501,5 +6926,743 @@ mod tests {
         let rendered = later_batch.render();
         assert!(!rendered.contains("首批纪律"), "later batches: no first-batch discipline");
         assert!(rendered.contains("软参照"), "later batches: doors read as soft reference: {rendered}");
+    }
+
+    // ── sb1（ADR-0018 决定 1–2）：评审退出地形清单、教练改读地形清单 ────────
+
+    /// 评审侧退出（决定 1）：同一个 [`CoachContext`]，教练面带地形清单、评审
+    /// 面不带——`concept_review` 发出的 user 消息里既没有清单行也没有块头。
+    /// 负断言钉**块头与清单行**，不钉裸子串「地形清单」：首批纪律首行两个
+    /// 渲染面同文，也含这四个字。
+    #[tokio::test]
+    async fn review_input_leaves_out_the_terrain_list_the_coach_reads() {
+        let context = CoachContext {
+            terrain_list: "- 块A(a)|主题描述|basic|主干一|无前置".into(),
+            ..Default::default()
+        };
+        let completer = ScriptedReview(std::sync::Mutex::new((
+            vec!["not json".to_owned()].into_iter(),
+            Vec::new(),
+        )));
+        let _ = concept_review(
+            &completer,
+            None,
+            &review_batch_with_mint(),
+            &context,
+            "",
+            &[],
+            &[],
+            false,
+            &review_gate(),
+            "",
+        )
+        .await;
+        let prompts = completer.0.lock().unwrap().1.clone();
+        let (_, user) = prompts[0]
+            .split_once('\x1f')
+            .expect("captured system\\x1fuser");
+        assert!(user.contains("【待审批次】"), "评审 user 到达：{user}");
+        assert!(
+            !user.contains("- 块A(a)|主题描述|basic|主干一|无前置"),
+            "评审输入不带地形清单行：{user}"
+        );
+        assert!(!user.contains("【地形清单"), "评审输入不带地形清单块头：{user}");
+        assert!(!user.contains("【结构参考材料"), "评审输入不带结构块头（旧称也不得回潮）：{user}");
+        // 同一上下文的教练面照常携带（起草/重裁不动）。
+        let coach = context.render();
+        assert!(
+            coach.contains("- 块A(a)|主题描述|basic|主干一|无前置"),
+            "教练面仍读地形清单：{coach}"
+        );
+    }
+
+    /// 验收①：同一上下文两个渲染面对比——评审输出不含地形清单；且逐字节等于
+    /// 「教练渲染去掉地形清单块、并把首批纪律入口句换成评审版」。独立对照 =
+    /// 把清单字段清空再走教练面渲染（空字段整块省略是既有行为，正是「跳过
+    /// 结构块」的定义）——多一个空行、少一个块都会红。首批与后续批各比一次。
+    ///
+    /// 两个渲染面的差异**恰三处**：①地形清单块（评审跳过）；②首批纪律的入口
+    /// 句（教练按地形清单的入门档起步；评审不带清单，不得自指缺失材料）；
+    /// ③概念缺口附注（m3，教练面专属）。本夹具的缺口字段为空——③不出现，
+    /// 所以这里逐字节比出的是前两处；第二处是 ADR-0018 决定 1 的必然结果，
+    /// 测试显式钉住它。③由
+    /// `coach_render_carries_the_concept_gap_block_and_the_review_render_does_not`
+    /// 单独钉住：再出现第四处差异，这两个测试必有一个红。
+    #[test]
+    fn review_render_is_the_coach_render_minus_the_terrain_list_block() {
+        let full = CoachContext {
+            goal: "学会手冲一杯咖啡".into(),
+            proficiency_statement: "能独立冲煮".into(),
+            learner_basis: "纯零基础".into(),
+            terrain_list: "- 块A(a)|主题描述|basic|主干一|无前置\n- 块B(b)|进阶|advanced|主干一|前置:块A"
+                .into(),
+            terrain_doors: "- [G1]（硬前置）能辨认水温".into(),
+            roster: String::new(),
+            taught_summary: "水温@会用".into(),
+            coverage_gauge: "已学达标 0 / 已跳过 0 / 未达标 0；概念档位足迹：无".into(),
+            behavior_digest: "近窗正确率 80%".into(),
+            ready_count: 1,
+            registry_excerpt: "水温｜水的口感与萃取".into(),
+            course_context_words: "手冲、咖啡".into(),
+            concept_gaps: String::new(),
+        };
+        for (label, roster, doors_framing) in [
+            ("首批", String::new(), "首批入口重点参照"),
+            ("后续批", "在学 | 节点A".to_owned(), "软参照"),
+        ] {
+            let context = CoachContext { roster, ..full.clone() };
+            let coach = context.render();
+            let review = context.render_for_review();
+            let without_list =
+                CoachContext { terrain_list: String::new(), ..context.clone() }.render();
+            // 第二处差异 = 首批纪律的入口句（后续批没有该块，replace 无操作）。
+            let expected = without_list.replace(
+                "- 入口从地形清单的入门档起步，",
+                "- 入口节点须是基线学习者今天真能起步的最底层台阶，",
+            );
+            assert_eq!(review, expected, "{label}：评审面 = 教练面减地形清单块 + 入口句换评审版（逐字节）");
+            assert!(
+                !review.contains("地形清单"),
+                "{label}：评审面不得自指地形清单（首批纪律入口句已换评审版）"
+            );
+            assert!(coach.contains("【地形清单"), "{label}：教练面带地形清单块头");
+            assert!(coach.contains("- 块A(a)|主题描述"), "{label}：教练面带清单行");
+            for header in ["【地形清单", "【结构参考材料"] {
+                assert!(!review.contains(header), "{label}：评审面不带块头 {header}");
+            }
+            assert!(!coach.contains("【结构参考材料"), "{label}：教练面不用旧称");
+            // 负断言钉块头不钉裸子串。
+            for block in [
+                "【学习目标】",
+                "（程度声明：能独立冲煮",
+                "【前置地形门口",
+                "【当前就绪】1 个",
+                "【花名册】",
+                "【已教概念账（跨课程全局",
+                "【覆盖读数",
+                "【行为摘要】",
+                "【概念登记表",
+                "【课程语境词】手冲、咖啡",
+                doors_framing,
+            ] {
+                assert!(review.contains(block), "{label}：评审面保留 {block}");
+            }
+        }
+        let first_batch = CoachContext { roster: String::new(), ..full.clone() };
+        let first_review = first_batch.render_for_review();
+        let first_coach = first_batch.render();
+        assert!(
+            first_review.contains("【首批纪律（花名册为空）】"),
+            "首批纪律块两渲染面都在（判据不减）"
+        );
+        assert!(
+            first_coach.contains("入口从地形清单的入门档起步"),
+            "教练面的入口句按地形清单起步"
+        );
+        assert!(
+            !first_review.contains("地形清单"),
+            "评审面不得自指缺失材料——入口句须换评审版：{first_review}"
+        );
+        assert!(
+            first_review.contains("入口节点须是基线学习者今天真能起步的最底层台阶"),
+            "评审版入口句在位（判据不减）：{first_review}"
+        );
+        // 后续批没有首批纪律、清单也为空、缺口字段也为空：两渲染面逐字节相同。
+        let listless_later = CoachContext {
+            roster: "在学 | 节点A".to_owned(),
+            terrain_list: String::new(),
+            ..full.clone()
+        };
+        assert_eq!(
+            listless_later.render(),
+            listless_later.render_for_review(),
+            "非首批、无清单、无缺口：两渲染面逐字节相同"
+        );
+    }
+
+    // ── m3（概念缺口回灌教练）：缺口块教练面专属 ────────────────────────────
+
+    /// m3 渲染测试的基线上下文：非首批（花名册非空）、无地形清单、无门口
+    /// ——两个渲染面在缺口块之外逐字节相同。
+    fn gapless_context() -> CoachContext {
+        CoachContext {
+            goal: "学会手冲一杯咖啡".into(),
+            roster: "在学 | 节点A".into(),
+            taught_summary: "水温@会用".into(),
+            coverage_gauge: "已学达标 0 / 已跳过 0 / 未达标 0；概念档位足迹：无".into(),
+            behavior_digest: "近窗正确率 80%".into(),
+            ready_count: 1,
+            registry_excerpt: "水温｜水的口感与萃取".into(),
+            ..Default::default()
+        }
+    }
+
+    /// m3（D2/D3）：概念缺口块**教练面专属**——落在【已教概念账】之后、
+    /// 【覆盖读数】之前，块头 + 框架语 + 行；评审面既无块头也无行（评审不得
+    /// 把自己的往批留痕当事实源）。逐字节对照：教练面渲染去掉整块 == 同一
+    /// 上下文的评审面渲染——缺口块是本特性给教练面引入的唯一差异。
+    #[test]
+    fn coach_render_carries_the_concept_gap_block_and_the_review_render_does_not() {
+        let lines = "- 已教概念账中未见容器、接口等基础概念，本批节点直接依赖它们（建议：后续批次先补教）\n\
+                     - 「死锁」在已教账中没出现，本批 intent 以它为内容依赖";
+        let with_gaps = CoachContext {
+            concept_gaps: lines.to_owned(),
+            ..gapless_context()
+        };
+        let coach = with_gaps.render();
+        let review = with_gaps.render_for_review();
+        let block = "\n【未处置概念缺口（评审留痕）】\n\
+                     评审在往批留痕里指出、截至留痕时账内没有的概念缺口——参考不是指令：缺口可能已被后续批次补上，以【已教概念账】为准；是否先补、补哪些由你按学习顺序判断。\n\
+                     - 已教概念账中未见容器、接口等基础概念，本批节点直接依赖它们（建议：后续批次先补教）\n\
+                     - 「死锁」在已教账中没出现，本批 intent 以它为内容依赖\n";
+        let at = coach
+            .find(block)
+            .unwrap_or_else(|| panic!("教练面：块头 + 框架语 + 行整块在位：{coach}"));
+        assert_eq!(
+            coach.matches("【未处置概念缺口").count(),
+            1,
+            "缺口块恰出现一次：{coach}"
+        );
+        assert_eq!(
+            at,
+            gapless_context().render().find("\n【覆盖读数").unwrap(),
+            "缺口块紧接在已教概念账块之后（起点 = 无缺口时覆盖读数块头的位置）"
+        );
+        assert!(
+            coach[..at].ends_with("】\n水温@会用\n"),
+            "块前是已教概念账块的结尾：{coach}"
+        );
+        assert!(
+            coach[at + block.len()..].starts_with("\n【覆盖读数"),
+            "块后紧接覆盖读数块头：{coach}"
+        );
+        assert!(
+            !review.contains("【未处置概念缺口"),
+            "评审面不带缺口块头：{review}"
+        );
+        for line in lines.split('\n') {
+            assert!(!review.contains(line), "评审面不带缺口行「{line}」：{review}");
+        }
+        assert_eq!(
+            coach.replace(block, ""),
+            review,
+            "缺口块是教练面相对评审面多出的唯一内容（逐字节）"
+        );
+    }
+
+    /// m3 空态：`concept_gaps` 为空 = 零字节——两个渲染面都逐字节回到加这个
+    /// 字段之前的渲染（off 臂）。期望值是加字段之前对同一上下文抄下的全文；
+    /// 多一个空行、少一个块都会红。`#[serial]`：全文含就绪目标读数（进程
+    /// 全局 env），守卫钉「未设 = 5」。
+    #[test]
+    #[serial_test::serial]
+    fn concept_gap_free_context_renders_the_pre_m3_baseline_bytes() {
+        let _guard = crate::switches::switch_env_guard(
+            crate::switches::READY_TARGET_SWITCH_ENV,
+            None,
+        );
+        let expected = "\
+【学习目标】
+学会手冲一杯咖啡
+
+【当前就绪】1 个（目标 5 个，缺口 4 个）
+
+【花名册】
+在学 | 节点A
+
+【已教概念账（跨课程全局：含学习者在其他课程所学）】
+水温@会用
+
+【覆盖读数（本课程存量口径；纯展示，不构成本批依据）】
+已学达标 0 / 已跳过 0 / 未达标 0；概念档位足迹：无
+
+【行为摘要】
+近窗正确率 80%
+
+【概念登记表（邻近切片，铸名前先查撞名）】
+水温｜水的口感与萃取
+";
+        let context = gapless_context();
+        assert_eq!(context.render(), expected, "教练面：空缺口字段 = 加字段前的全文");
+        assert_eq!(
+            context.render_for_review(),
+            expected,
+            "评审面：空缺口字段 = 加字段前的全文"
+        );
+    }
+
+    /// 验收④：评审提示词（五开关的全部三十二个臂——sf14 加禁换指开关后
+    /// 16×2）不再引用知识结构——判据 4 只退役结构对照那一句（决定 1 / Q30 b）：
+    /// 难度如实申报句与 z02 拆分建议句逐字保留，`difficulty` 仍是 problems 的
+    /// 合法 field，判据条数不变。sf14 同场逐臂钉修法菜单两臂：碎片面开的臂
+    /// on = 新菜单（教≻用语表≻改写，禁换指）、off = 旧菜单。env 是进程全局
+    /// 态：`#[serial]` + Drop 恢复守卫。
+    #[test]
+    #[serial_test::serial]
+    fn review_prompt_retires_only_the_structure_comparison() {
+        let arm = |system: &str, label: &str| {
+            for retired in ["结构参考材料", "同名块", "结构材料可能过时", "阶段/档位相符"] {
+                assert!(!system.contains(retired), "{label} 臂仍含「{retired}」");
+            }
+            for kept in [
+                "【判据——逐节点核对四条】",
+                "4. 难度诚实：节点申报的 difficulty 与内容实际相符——形式化/证明类内容（记号体系、严格推理）不得压 1-2 档；",
+                "可附拆分建议——建议拆分时给出逐半后的 intent/scope（照各自那一半的实际内容写，不照抄原条目），供重裁直接消费。",
+                "拆分建议写在难度诚实条的 advice 里",
+                "\"field\": \"teaches|assumes|mints|title|difficulty\"",
+                "数据缺陷观察（如：材料里疑似缺某基础概念、命名与材料用法可能有出入）",
+            ] {
+                assert!(system.contains(kept), "{label} 臂缺「{kept}」");
+            }
+        };
+        for provenance in ["on", "off"] {
+            for v2 in ["on", "off"] {
+                for fragments in ["on", "off"] {
+                    for context_v2 in ["on", "off"] {
+                        for no_swap in ["on", "off"] {
+                            let _provenance = set_env(REVIEW_PROVENANCE_SWITCH_ENV, provenance);
+                            let _v2 = set_env(REVIEW_V2_SWITCH_ENV, v2);
+                            let _fragments = set_env(REVIEW_FRAGMENTS_SWITCH_ENV, fragments);
+                            let _context = set_env(REVIEW_CONTEXT_V2_SWITCH_ENV, context_v2);
+                            let _no_swap =
+                                crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some(no_swap));
+                            let label = format!(
+                                "provenance={provenance} v2={v2} fragments={fragments} context_v2={context_v2} no_swap={no_swap}"
+                            );
+                            let system = concept_review_system();
+                            arm(&system, &label);
+                            // sf14 修法菜单只在碎片面开的臂在场；换臂只换菜单句。
+                            if fragments == "on" {
+                                if no_swap == "on" {
+                                    assert!(
+                                        system.contains("修法按优先级三选一"),
+                                        "{label} 臂缺新修法菜单"
+                                    );
+                                    assert!(
+                                        !system.contains("修法限三选一"),
+                                        "{label} 臂残留旧修法菜单"
+                                    );
+                                } else {
+                                    assert!(
+                                        system.contains("修法限三选一"),
+                                        "{label} 臂修法菜单基线原样"
+                                    );
+                                    assert!(
+                                        !system.contains("不得换指"),
+                                        "{label} 臂混入新句"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── sf24：探针回放缝（prompt-replay）与两处纯函数提取的逐字节钉 ──────────
+    //
+    // R-b 把 `coach_redraft` 的 user 模板提取成 `redraft_user`、把教练面的概念
+    // 缺口块提取成 `concept_gap_block`。提取是零行为改动——本节第一条是
+    // **提取之前**对同一输入抄下的全文钉（字节数 + sha256），提取落地后原样
+    // 不动；缺口块的全文钉是既有的
+    // `coach_render_carries_the_concept_gap_block_and_the_review_render_does_not`
+    // （块头 + 框架语 + 行的整块字面量，同样不动）。
+
+    /// 测试面的 sha256（十六进制）。
+    fn sha256_hex(text: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        let mut hex = String::with_capacity(64);
+        for byte in hasher.finalize() {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
+    }
+
+    /// sf24 R-b 提取前的全文钉：`coach_redraft` 实际发出的 user 在固定输入下
+    /// 的字节数与 sha256。期望值是在提取 `redraft_user` **之前**对同一输入抄
+    /// 下的已知值——模板多一字节、少一字节、换个标点都红。env 是进程全局态：
+    /// `#[serial]` + 守卫钉两个相关开关（回填句未设 = 缺省 on；就绪目标未设
+    /// = 5，进教练面渲染）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn coach_redraft_user_text_stays_pinned_byte_for_byte() {
+        let context = CoachContext {
+            goal: "学会手冲一杯咖啡".into(),
+            taught_summary: "水温@会用".into(),
+            ..Default::default()
+        };
+        let previous = batch_of(vec![node(
+            "用定义计算水温",
+            vec![reference("水温", ConceptTier::Know)],
+            vec![],
+        )]);
+        let problems = "- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let cases: [(Option<&str>, &str, usize, &str); 2] = [
+            // (回填开关, 前轮评审意见, 字节数, sha256)
+            (
+                None,
+                "第 1 轮评审打回：\n- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）",
+                3445,
+                "953ee0fe9c90e82b2d6301ccc19740da77c46960fb0c1f2ecdd376af52d1e016",
+            ),
+            (
+                Some("off"),
+                "",
+                2845,
+                "d970aa0605351253f956b53eb7612aeed52a64640aec78d98a1c9cedb522a593",
+            ),
+        ];
+        for (splice, prior_review, expected_bytes, expected_sha256) in cases {
+            let _ready_target =
+                crate::switches::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _splice = crate::switch_env_guard(REDRAFT_SPLICE_SWITCH_ENV, splice);
+            // 回包无所谓（解析必败）——captured prompt 才是断言对象。
+            let completer = ScriptedReview(std::sync::Mutex::new((
+                vec!["not json".to_owned()].into_iter(),
+                Vec::new(),
+            )));
+            let _ = coach_redraft(
+                &completer,
+                None,
+                &context,
+                &previous,
+                problems,
+                prior_review,
+            )
+            .await;
+            let prompts = completer.0.lock().unwrap().1.clone();
+            assert_eq!(prompts.len(), 1, "恰一次捕获");
+            let user = prompts[0]
+                .split('\x1f')
+                .nth(1)
+                .expect("captured system\\x1fuser")
+                .to_owned();
+            assert_eq!(
+                (user.len(), sha256_hex(&user)),
+                (expected_bytes, expected_sha256.to_owned()),
+                "REDRAFT_SPLICE={splice:?} prior_review={prior_review:?}：user 全文的 (字节数, sha256)"
+            );
+        }
+    }
+
+    /// sf24 R-b：`coach_redraft` 实际发出的 user 全文 == `redraft_user(...)` 的
+    /// 产物，逐字节（回填开关三臂 × 前轮意见空/非空）。回填句用字面量喂给
+    /// 纯函数——不经生产的开关判定：纯函数的参数面（渲染上下文 / 上一稿
+    /// JSON / 打回问题 / 前轮意见 / 回填句）由此钉死，生产判定只决定第五个
+    /// 参数给什么。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn coach_redraft_sends_exactly_what_redraft_user_renders() {
+        const SPLICE_SENTENCE: &str =
+            "\n- 未点名节点由系统按上一稿原样回填，你对它们的改动不会生效；只需认真改被点名的部分。";
+        let context = gapless_context();
+        let previous = batch_of(vec![node(
+            "用定义计算水温",
+            vec![reference("水温", ConceptTier::Know)],
+            vec![],
+        )]);
+        let previous_json = serde_json::to_string_pretty(&previous).unwrap();
+        let problems = "- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let history = "第 1 轮评审打回：\n- [teaches] 用定义计算水温: 缺前提（建议：补挂 assumes）";
+        let cases: [(Option<&str>, &str, &str); 5] = [
+            // (回填开关, 喂给纯函数的回填句, 前轮评审意见)
+            (None, SPLICE_SENTENCE, ""),
+            (None, SPLICE_SENTENCE, history),
+            (Some("on"), SPLICE_SENTENCE, history),
+            (Some("off"), "", history),
+            (Some("off"), "", ""),
+        ];
+        for (splice, splice_sentence, prior_review) in cases {
+            let _ready_target =
+                crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _splice = crate::switch_env_guard(REDRAFT_SPLICE_SWITCH_ENV, splice);
+            // 回包无所谓（解析必败）——captured prompt 才是断言对象。
+            let completer = ScriptedReview(std::sync::Mutex::new((
+                vec!["not json".to_owned()].into_iter(),
+                Vec::new(),
+            )));
+            let _ = coach_redraft(
+                &completer,
+                None,
+                &context,
+                &previous,
+                problems,
+                prior_review,
+            )
+            .await;
+            let prompts = completer.0.lock().unwrap().1.clone();
+            assert_eq!(prompts.len(), 1, "恰一次捕获");
+            let sent = prompts[0]
+                .split('\x1f')
+                .nth(1)
+                .expect("captured system\\x1fuser");
+            assert_eq!(
+                sent,
+                redraft_user(
+                    &context.render(),
+                    &previous_json,
+                    problems,
+                    prior_review,
+                    splice_sentence,
+                ),
+                "REDRAFT_SPLICE={splice:?} prior_review={prior_review:?}：生产发出的 user 须与 redraft_user 逐字节相同"
+            );
+        }
+    }
+
+    /// sf24 R-b：带缺口的教练面渲染 == 无缺口渲染在【覆盖读数】块前恰插入
+    /// 一个 `concept_gap_block(lines)` 的产物——块只出现一次、位置不变。块内
+    /// 文字（块头 + 框架语 + 行）的逐字节钉在既有的
+    /// `coach_render_carries_the_concept_gap_block_and_the_review_render_does_not`。
+    #[test]
+    #[serial_test::serial]
+    fn coach_render_carries_exactly_what_concept_gap_block_renders() {
+        let _ready_target =
+            crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+        let lines = "- 已教概念账中未见「容器」，本批节点直接依赖它（建议：后续批次先补教）\n\
+                     - 「死锁」在已教账中没出现，本批 intent 以它为内容依赖";
+        let gapless = gapless_context().render();
+        let block = concept_gap_block(lines);
+        let coach = CoachContext {
+            concept_gaps: lines.to_owned(),
+            ..gapless_context()
+        }
+        .render();
+        assert_eq!(
+            coach,
+            gapless.replace("\n【覆盖读数", &format!("{block}\n【覆盖读数")),
+            "带缺口的教练面 = 无缺口渲染在覆盖读数块前恰插入一个 concept_gap_block"
+        );
+        assert_eq!(
+            coach.matches("【未处置概念缺口").count(),
+            1,
+            "缺口块恰出现一次：{coach}"
+        );
+    }
+
+    // ── sf24 R-a：通用探针回放缝 `replay_raw_call` ─────────────────────────────
+
+    /// 探针回放缝的捕获型替身：记录每次调用的 (model_override, system, user,
+    /// 输出上限)，按序弹出预置回包（脚本用尽 = Err）。
+    struct CapturingRawCall {
+        calls: std::sync::Mutex<Vec<(Option<(String, String)>, String, String, u32)>>,
+        replies: std::sync::Mutex<
+            std::collections::VecDeque<Result<String, nomifun_common::AppError>>,
+        >,
+    }
+
+    impl CapturingRawCall {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                replies: std::sync::Mutex::new(replies.into()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LearningCompleter for CapturingRawCall {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("探针回放缝只走 json+thinking 缝")
+        }
+        async fn complete_json_with_thinking(
+            &self,
+            model_override: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            max_tokens: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.calls.lock().unwrap().push((
+                model_override.map(|(id, model)| (id.to_owned(), model.to_owned())),
+                system.to_owned(),
+                user.to_owned(),
+                max_tokens,
+            ));
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(nomifun_common::AppError::Internal("script exhausted".into()))
+                })
+        }
+    }
+
+    /// sf24 R-a：通道 → 正式 system 提示词实际读取的进程开关清单（探针首行
+    /// 回印面）。期望值是环境变量名的字面量——清单漏一个，读数就回印不到
+    /// 那个开关。sf14：教练面与评审面（碎片契约的修法菜单）都新增读
+    /// `NOMI_LEARNING_NO_REFERENCE_SWAP`，两通道清单同步。
+    #[test]
+    fn raw_call_channel_lists_the_switches_its_official_system_reads() {
+        assert_eq!(
+            RawCallChannel::Coach.system_switch_envs(),
+            [
+                "NOMI_LEARNING_READY_TARGET",
+                "NOMI_LEARNING_ANTI_LOOP",
+                "NOMI_LEARNING_NO_REFERENCE_SWAP",
+            ]
+            .as_slice()
+        );
+        assert_eq!(
+            RawCallChannel::Review.system_switch_envs(),
+            [
+                "NOMI_LEARNING_REVIEW_PROVENANCE",
+                "NOMI_LEARNING_REVIEW_V2",
+                "NOMI_LEARNING_REVIEW_FRAGMENTS",
+                "NOMI_LEARNING_REVIEW_CONTEXT_V2",
+                "NOMI_LEARNING_NO_REFERENCE_SWAP",
+            ]
+            .as_slice()
+        );
+    }
+
+    /// sf24 R-a：评审通道、不给 system 覆盖——发出的 system 就是当前进程开关
+    /// 下 `concept_review_system()` 的正式提示词（on/off 两臂各取一次：开关变
+    /// 了 system 跟着变，不是缓存的一份常量）；user 逐字节原样；输出上限 =
+    /// 评审上限；回包原文返回、不解析（非 JSON 的回包照样原样返回）。env 是
+    /// 进程全局态：`#[serial]` + 守卫钉四个评审开关。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn replay_raw_call_review_channel_sends_the_official_system_and_returns_the_raw_reply() {
+        const RAW_USER: &str = "【学习目标】\n系统学习「编程语言」的核心机制族\n\n【待审批次】\n{\"nodes\":[{\"title\":\"类型转换\",\"est\":25}]}\n";
+        const REPLY: &str = "这不是 JSON——回包原文返回，不解析";
+        let official = |provenance: Option<&'static str>| async move {
+            let _provenance = crate::switch_env_guard(REVIEW_PROVENANCE_SWITCH_ENV, provenance);
+            let _v2 = crate::switch_env_guard(REVIEW_V2_SWITCH_ENV, None);
+            let _fragments = crate::switch_env_guard(REVIEW_FRAGMENTS_SWITCH_ENV, None);
+            let _context = crate::switch_env_guard(REVIEW_CONTEXT_V2_SWITCH_ENV, None);
+            let completer = CapturingRawCall::new(vec![Ok(REPLY.to_owned())]);
+            let reply =
+                replay_raw_call(&completer, None, RawCallChannel::Review, None, RAW_USER).await;
+            let calls = completer.calls.lock().unwrap().clone();
+            (reply, calls, concept_review_system())
+        };
+
+        let (reply, calls, system_on) = official(None).await;
+        assert_eq!(reply.unwrap(), REPLY, "回包原文返回");
+        let [(model, system, user, max_tokens)] = calls.as_slice() else {
+            panic!("恰一次调用：{calls:?}");
+        };
+        assert!(model.is_none(), "不带模型选择就原样传 None");
+        assert_eq!(system, &system_on, "system = 当前开关下的正式评审提示词");
+        assert!(system.contains("term_provenance"), "on 臂（未设 = 开）");
+        assert_eq!(user, RAW_USER, "user 逐字节原样");
+        assert_eq!(*max_tokens, 16384, "评审输出上限");
+
+        let (_, calls_off, system_off) = official(Some("off")).await;
+        let [(_, system, _, _)] = calls_off.as_slice() else {
+            panic!("恰一次调用：{calls_off:?}");
+        };
+        assert_eq!(system, &system_off, "off 臂：system 随进程开关变");
+        assert_ne!(system, &system_on, "开关变了 system 必须跟着变");
+        assert!(!system.contains("term_provenance"), "off 臂不含挂号表输出契约");
+    }
+
+    /// sf24 R-a：教练通道——system 是 `coach_system()` 的正式提示词（随教练面
+    /// 开关变）、输出上限 = 教练上限、user 逐字节原样。env 是进程全局态：
+    /// `#[serial]` + 守卫钉两个教练面开关。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn replay_raw_call_coach_channel_sends_the_official_system_with_the_coach_token_budget() {
+        const RAW_USER: &str = "【学习目标】\n学会手冲一杯咖啡\n\n【上一稿（整批被打回）】\n{\"nodes\":[]}\n";
+        let official = |anti_loop: Option<&'static str>| async move {
+            let _ready_target =
+                crate::switch_env_guard(crate::switches::READY_TARGET_SWITCH_ENV, None);
+            let _anti_loop = crate::switch_env_guard(ANTI_LOOP_SWITCH_ENV, anti_loop);
+            let completer = CapturingRawCall::new(vec![Ok("{}".to_owned())]);
+            let reply =
+                replay_raw_call(&completer, None, RawCallChannel::Coach, None, RAW_USER).await;
+            let calls = completer.calls.lock().unwrap().clone();
+            (reply, calls, coach_system())
+        };
+
+        let (reply, calls, system_on) = official(None).await;
+        assert_eq!(reply.unwrap(), "{}");
+        let [(model, system, user, max_tokens)] = calls.as_slice() else {
+            panic!("恰一次调用：{calls:?}");
+        };
+        assert!(model.is_none());
+        assert_eq!(system, &system_on, "system = 当前开关下的正式教练提示词");
+        assert!(system.contains("边界只写一次"), "on 臂（未设 = 开）");
+        assert_eq!(user, RAW_USER, "user 逐字节原样");
+        assert_eq!(*max_tokens, 32768, "教练输出上限");
+
+        let (_, calls_off, system_off) = official(Some("off")).await;
+        let [(_, system, _, _)] = calls_off.as_slice() else {
+            panic!("恰一次调用：{calls_off:?}");
+        };
+        assert_eq!(system, &system_off, "off 臂：system 随进程开关变");
+        assert_ne!(system, &system_on);
+        assert!(!system.contains("边界只写一次"), "off 臂不含边界去重条款");
+    }
+
+    /// sf24 R-a：给了 system 覆盖就逐字节用覆盖的，正式提示词不参与（两通道
+    /// 同理）；`model_override` 原样透传给 completer。
+    #[tokio::test]
+    async fn replay_raw_call_uses_the_system_override_verbatim_and_passes_the_model_pick_through() {
+        let candidate = "候选评审提示词\n1. 只输出 JSON 对象\n";
+        let provider = nomifun_common::ProviderId::new();
+        for channel in [RawCallChannel::Coach, RawCallChannel::Review] {
+            let completer = CapturingRawCall::new(vec![Ok("{}".to_owned())]);
+            let reply = replay_raw_call(
+                &completer,
+                Some((&provider, "AIPC-deepseek-v4-flash")),
+                channel,
+                Some(candidate),
+                "user 原文",
+            )
+            .await;
+            assert_eq!(reply.unwrap(), "{}");
+            let calls = completer.calls.lock().unwrap().clone();
+            let [(model, system, user, _)] = calls.as_slice() else {
+                panic!("恰一次调用");
+            };
+            assert_eq!(
+                model.as_ref(),
+                Some(&(provider.as_str().to_owned(), "AIPC-deepseek-v4-flash".to_owned())),
+                "模型选择原样透传"
+            );
+            assert_eq!(system, candidate, "{channel:?}：system 覆盖逐字节生效");
+            assert_eq!(user, "user 原文");
+        }
+    }
+
+    /// sf24 R-a：只调一次、不重试——传输失败原样上抛（恰一次调用）；不过门、
+    /// 不解析——违反评审契约的回包照样原样返回。
+    #[tokio::test]
+    async fn replay_raw_call_makes_a_single_attempt_and_never_retries_or_gates() {
+        let completer = CapturingRawCall::new(vec![Err(nomifun_common::AppError::Timeout(
+            "coach call timed out".into(),
+        ))]);
+        let reply = replay_raw_call(&completer, None, RawCallChannel::Review, Some("sys"), "user").await;
+        assert!(
+            matches!(reply, Err(nomifun_common::AppError::Timeout(_))),
+            "传输失败原样上抛：{reply:?}"
+        );
+        assert_eq!(
+            completer.calls.lock().unwrap().len(),
+            1,
+            "不重试：恰一次调用"
+        );
+
+        let contract_breaking = "{\"verdict\":\"maybe\",\"problems\":\"not-an-array\"}";
+        let completer = CapturingRawCall::new(vec![Ok(contract_breaking.to_owned())]);
+        let reply = replay_raw_call(&completer, None, RawCallChannel::Review, Some("sys"), "user").await;
+        assert_eq!(
+            reply.unwrap(),
+            contract_breaking,
+            "不过门、不解析：违约回包原样返回"
+        );
     }
 }
