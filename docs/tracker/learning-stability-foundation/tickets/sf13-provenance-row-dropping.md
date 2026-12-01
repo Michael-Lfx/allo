@@ -147,3 +147,38 @@ learning_smoke::` 36 / 0（smoke 行增 `voided=`）、`cargo check -p nomifun-a
   候选词瘦身 = 并入 sf14 开关实验；pg0 脚本不改（语义漂移已在脚本头注记录）。
 - **计量**：常驻 worktree 复用，增量重编约 1.5 分钟；全量单跑 21–24s；磁盘
   60G 持平。
+
+### 双臂 smoke 对照读数（补录 2026-12-01）
+
+- 前置：库快照重做（readonly `VACUUM INTO`，integrity ok）；凭据自检
+  `learning-smoke json --calls 1` → **1/1 valid，EXIT 0**。严格串行，每次
+  进程前 `unset JWT_SECRET`；两臂各 rows=2,10 × 2 采样（4 调用）。
+- **二进制订正（执行层偏离，如实记）**：任务指定的主仓
+  `target/debug/nomicore.exe` 是 11-27 基线构建（二进制 grep：无本票开关、
+  无 prompt-replay）；备用 `nomicore-sf24.exe`（11-30 03:15）建于本票合并
+  前、同样无 `NOMI_LEARNING_PROVENANCE_VOID_CIRCULAR`——实际改用
+  `sf-probe/bin/nomicore-sf14.exe`（11-30 17:22，含本票开关）。日志
+  `sf-probe/logs/sf13-paired-smoke-{off,on}.log`。
+- **判据对照——未复现，归因模型方差，如实记不硬凑**：票面判据（on 臂
+  `voided ≥ 2` 且不 Degraded；off 臂复现 rows=0 invalid=2 degraded=true
+  旧形态）两臂都未出现。两臂 7 份留档回包（off 3 + on 4；off 臂 1 次
+  600s 超时无回包）的 `term_provenance` 表**全部零循环自证行、零自落行、
+  零伪已教行**——今日 flash 新回包没有再现 11-24 病历表，on 臂无行可
+  作废、off 臂无表可整表作废，`voided=` 无从出现。旧形态仍以夹具回放
+  单测为准（`sf13_fixture_circular_rows_void_instead_of_whole_table`：
+  staged `voided==2` 不 Degraded；off 逐字节基线 degraded=true）。
+- 读数表：
+
+| 行 | off 臂（void 开关 off） | on 臂（void 开关 on） |
+| --- | --- | --- |
+| row 2 | reject 2/2（problems=2，degraded 0/2；elapsed 119s / 430s；reasoning 21882 / 32119） | reject 2/2（problems=2，degraded 0/2；elapsed 466s / 309s；reasoning 34566 / 27518） |
+| row 10 | reject 1/2 + error 1/2（600s 超时，degraded 0/2；elapsed 208s；reasoning 50287） | pass 2/2（problems=0，degraded 0/2；elapsed 194s / 158s；reasoning 28473 / 26478） |
+| 合计 | samples=4，reject/pass=3/4，degraded 0/4，EXIT 0（约 25 分钟） | samples=4，reject/pass=4/4，degraded 0/4，EXIT 0（约 18 分钟） |
+
+- 方向锚：row 2（循环自证病历行所在）两臂四采样全 reject——打回方向
+  守住；row 10 off 臂 reject / on 臂 pass 2/2——flash 方差（阶段 0 基线
+  该行即 reject+error 混合），如实记。
+- 附注：readout 的 `arm=on` 标签沿用旧双表开关命名（REVIEW_PROVENANCE /
+  REVIEW_FRAGMENTS 未设 = on），与本票开关无关（本票开关不进提示词，
+  按上文偏离 3 不回印）。留档回包行级分析脚本
+  `sf-probe/work/analyze-sf13-paired.mjs`（仓外）。
