@@ -1,7 +1,6 @@
 # Flowy 文档索引
 
-Agent 阅读顺序：本页 → 对应分类 `README.md` → 目标文档。
-根目录只保留本索引，具体文档按主题分类存放。
+从 [开发规则](../AGENTS.md) 和下表选择与当前任务直接相关的一行，再核对对应源码和测试。
 
 ## 分类
 
@@ -9,17 +8,22 @@ Agent 阅读顺序：本页 → 对应分类 `README.md` → 目标文档。
 | --- | --- | --- |
 | GPUI 迁移 | **写任何 GPUI 代码前**：依赖锁定、输入控件、键上下文、布局陷阱、热补丁机制 | [gpui-pre-and-kit.md](gpui-pre-and-kit.md) |
 | Windows 开发与热补丁 | **Windows 开发者与 Agent 首读**：`dx serve --hot-patch` 启动与排坑、编译/测试环境、rebase 踩坑 | [plans/windows-build-rebase-pitfalls.md](plans/windows-build-rebase-pitfalls.md) |
-| 架构与决策 | 了解 agent 内核、工作契约、Router/Work 工具扩展边界、沙箱与 shell 等已定方案 | [architecture/README.md](architecture/README.md) · [Router / Work 架构与自动化 Tools 扩展规范](architecture/router-work-and-tool-extension.md) · [Flowy v0 内核架构与实测索引](architecture/flowy-v0/README.md) |
-| 计划与交接 | 接手未完成工作、查看待实现方案 | [plans/README.md](plans/README.md) · [Super Agent 界面交互与丝滑动效方案](plans/super-agent-ui-and-motion.zh.md) · [PPTX/PDF/JPG 预览依赖调研](plans/document-preview-dependencies.zh.md) |
-| pi-loop 工作流 | 查 pi-rust loop 实验、证据与迁移结论 | [pi-loop/README.md](pi-loop/README.md) |
-| 云端模型目录工作流 | 查账号模型目录、验证与阻塞记录 | [cloud-model-catalog/README.md](cloud-model-catalog/README.md) |
-| 历史归档 | 查已被取代的早期记录 | [archive/README.md](archive/README.md) |
+| 对话、后台任务、工具与交付 | 了解当前实现、修改入口和证据位置 | [架构与决策](architecture/README.md) |
+| 在途功能与验收 | 查定时任务、资料库和行业能力的具体待办 | [计划索引](plans/README.md) · [架构待办](architecture/flowy-v0/BLOCKED.md) |
 | 依赖许可 | 查看预览引擎回退字体的分发声明 | [预览字体许可](licenses/preview-fonts/README.md) |
 
-当前资料库实施计划：[首页对话文件交付与资料库](plans/conversation-artifact-library.zh.md)。来源为首页对话的显式交付，删除原对话后文件独立保留。
+<details>
+<summary>历史资料与实验</summary>
+
+- [Flowy v0 证据与历史索引](architecture/flowy-v0/README.md)
+- [pi-rust loop 迁移实验与日志](pi-loop/README.md)
+- [云端模型目录早期验证](cloud-model-catalog/README.md)
+- [其它历史归档](archive/README.md)
+
+</details>
 
 ## 维护规则
 
-1. 新文档先放入对应分类目录，再更新该分类 `README.md` 和本页入口。
+1. 优先更新已有的权威说明。新增文档放入相应分类，只有新的长期主题需要添加本页入口。
 2. 文档内链接使用相对路径；跨分类引用用 `../<分类>/<文件>.md`。
-3. 已完成的计划保留原文，状态写在分类索引里；被取代的文档移入 `archive/`。
+3. 已完成计划、交接稿和日志按需查阅。稳定结论更新到现行说明，分类索引标出历史状态，保留所需原始证据。

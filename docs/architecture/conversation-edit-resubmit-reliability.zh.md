@@ -137,6 +137,4 @@ git diff --check
 latest-user、同-key recovery、response loss、truncate 后失败、附件差集、commit 后 ack 和 accepted
 orphan reset 均需要通过对应的服务级、行为级或人工场景证明，不能由宽泛的成功计数替代。
 
-架构文档只维护稳定协议。当前分支、测试结果、环境阻塞和人工验收记录位于
-[PR #70 编辑重提交可靠性交接](../handoffs/2026-08-10-conversation-edit-resubmit-pr70.md)，交付时以
-实时 Git refs 和该记录中的证据边界为准。
+[PR #70 的固定验收记录](https://github.com/Michael-Lfx/allo/blob/d3757f5e90246a39c8d021a673a12469c147d2e5/docs/handoffs/2026-08-10-conversation-edit-resubmit-pr70.md)保存当时的测试结果、环境限制和人工验收。真实 Web 场景的 stale target 提示可查[原始截图](../images/conversation-01-stale-target-alert.png)与[截图索引](../images/SCREENSHOTS.md)。当次记录的覆盖范围以该历史基线为准。
