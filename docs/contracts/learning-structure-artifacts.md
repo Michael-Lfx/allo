@@ -1,8 +1,8 @@
 ---
 contract: learning-structure-artifacts
-version: "1.9"
-date: 2026-11-04
-status: 定稿（wayfinder 票 g1/g2/g4 裁决落地；ADR-0010 与 CONTEXT.md Structure 词条为最高约束）。v1.1：契约文本随批（j01）——门位口径 v2.10 采纳（§3 + 两份结构提示词）；术语纠偏 v2.8 确认归档；R9 叙述声部与跨课预告废除属内容面条款，随 j07 落内容契约位（§8 注记）。v1.2（j09）：新增 §10 结构修补 st.ops.* 五条款 + 挂载 §9（j08）——结构转活文档完整契约（ADR-0012）。v1.3（k03）：§8.1 课时输入面注记——est 时长预算行 + capacity_note 超容自报形状（只读回执标量，不改结构契约）。v1.4（k06）：§8.2 结构提示词写作面条款（assumes 逻辑前提/块链自检/门语义/档位深度本位；零机械条款改动）。v1.5（k05）：§8.3 内容纪律 R10–R13 织入两管线写作面（零机械门）。v1.6（m1，learnhub #165 契约 v2.14）：块级 door_refs 门位标签——§2.1 块增唯一可选键、§2.2 增 gd.blocks.door_refs 形态条款、§4 门口对账扩叉积核验（地形门口集 + 课程门双臂）、§3 门口梯队口径注记；读侧 BlockView.door_refs + TerrainView 每门口块覆盖统计 + 过门自检读侧展示（声明写侧归 m2）。v1.7（e2，E2E 修复波）：§6 生成轮次随实码同步——时序反转为「① 前置地形 ② 知识结构」（e2 判定输入通道：门口清单经 `door_list_markdown` 装配注入结构装配，`prerequisite_doors` 逐字全收、块级 door_refs 判定源同此）+ 同指纹早停注记；零机械条款改动。v1.8（f2，结构生成模型面打磨）：§2.2 gd.blocks.count 三档化——硬下限 40→**25**、新增 25–39「低于 40 参考档」警告档（小目标课如实精简、密度抽验兜底；不拒收、不进重试反馈），警告级汇总并入两 warn、smoke structure/repair 档 OK 读数行追加 `warnings={n}`；§6 `prerequisite_doors` 行文随提示词同步（只写编号本身——door_list 注入行「逐字全收」被模型误读为整行照抄，f2 票面法证）；§7 增 learnhub 块数量级档差异记档。v1.9（y01，名字形态三层）：§2.2 gd.blocks.one_name 收缩为 L0 纯标点硬门（`、`/`，`），新增 gd.blocks.name_hint 警告级（`与/和/及/,//`，取消词边 `和` 豁免）与 §2.3 名字形态三层表 + 新增 name-bundle 裁决资产（结构生成 L2 批量中立裁决，失败降级）；生长侧 `ng.mints.name_hint` 只提示不阻断（v1 不接 L2）；§7 增与 learnhub 的差异记档
+version: "1.10"
+date: 2026-11-30
+status: 定稿（wayfinder 票 g1/g2/g4 裁决落地；ADR-0010 与 CONTEXT.md Structure 词条为最高约束）。v1.1：契约文本随批（j01）——门位口径 v2.10 采纳（§3 + 两份结构提示词）；术语纠偏 v2.8 确认归档；R9 叙述声部与跨课预告废除属内容面条款，随 j07 落内容契约位（§8 注记）。v1.2（j09）：新增 §10 结构修补 st.ops.* 五条款 + 挂载 §9（j08）——结构转活文档完整契约（ADR-0012）。v1.3（k03）：§8.1 课时输入面注记——est 时长预算行 + capacity_note 超容自报形状（只读回执标量，不改结构契约）。v1.4（k06）：§8.2 结构提示词写作面条款（assumes 逻辑前提/块链自检/门语义/档位深度本位；零机械条款改动）。v1.5（k05）：§8.3 内容纪律 R10–R13 织入两管线写作面（零机械门）。v1.6（m1，learnhub #165 契约 v2.14）：块级 door_refs 门位标签——§2.1 块增唯一可选键、§2.2 增 gd.blocks.door_refs 形态条款、§4 门口对账扩叉积核验（地形门口集 + 课程门双臂）、§3 门口梯队口径注记；读侧 BlockView.door_refs + TerrainView 每门口块覆盖统计 + 过门自检读侧展示（声明写侧归 m2）。v1.7（e2，E2E 修复波）：§6 生成轮次随实码同步——时序反转为「① 前置地形 ② 知识结构」（e2 判定输入通道：门口清单经 `door_list_markdown` 装配注入结构装配，`prerequisite_doors` 逐字全收、块级 door_refs 判定源同此）+ 同指纹早停注记；零机械条款改动。v1.8（f2，结构生成模型面打磨）：§2.2 gd.blocks.count 三档化——硬下限 40→**25**、新增 25–39「低于 40 参考档」警告档（小目标课如实精简、密度抽验兜底；不拒收、不进重试反馈），警告级汇总并入两 warn、smoke structure/repair 档 OK 读数行追加 `warnings={n}`；§6 `prerequisite_doors` 行文随提示词同步（只写编号本身——door_list 注入行「逐字全收」被模型误读为整行照抄，f2 票面法证）；§7 增 learnhub 块数量级档差异记档。v1.9（y01，名字形态三层）：§2.2 gd.blocks.one_name 收缩为 L0 纯标点硬门（`、`/`，`），新增 gd.blocks.name_hint 警告级（`与/和/及/,//`，取消词边 `和` 豁免）与 §2.3 名字形态三层表 + 新增 name-bundle 裁决资产（结构生成 L2 批量中立裁决，失败降级）；生长侧 `ng.mints.name_hint` 只提示不阻断（v1 不接 L2）；§7 增与 learnhub 的差异记档。v1.10（sf18，块 slug 撞名机械消歧）：§2.2 gd.blocks.slug 拆读记档——格式/`name` 空仍红；slug 重复在校验器维持红条（修补两条调用点的兜底），但生成门前先机械消歧放行（首现保留、后者取 `slug-n` 第一个空位编号，warn 留痕随非拒绝 warnings 透出、不进重试反馈）——一次撞名不再整份两产物重生成；§7 增与 learnhub（上游 #255）的差异记档
 sources: [docs/tracker/learning-absorb/map.md, docs/tracker/learning-absorb-2/map.md, docs/tracker/learning-absorb-3/map.md, docs/tracker/learning-absorb-5/map.md, docs/tracker/learning-absorb-7/map.md, docs/adr/0010-endpoint-anchors-and-compass-retirement.md, learnhub decomposition-artifacts v2.14]
 ---
 
@@ -131,7 +131,7 @@ door_refs 标签）；声明写侧（勾选 → 铸概念）归 m2。**一物一
 | gd.blocks.door_refs | `door_refs` 逐条形态 `G<数字>` 且块内不重复；跨产物解析（引用 ⊆ 地形门口产出 **且** ⊆ 本课声明课程门）归 §4 对账面（悬挂/越出 = 红，learnhub `check_door_references` 同款） |
 | gd.blocks.one_name | **L0 硬门**：块名不含纯标点并列符 `、`/`，`；「…」段内豁免。多主题须拆条（出路文案同前） |
 | gd.blocks.name_hint | **L1 提示**（警告级，不拒收）：块名含歧义字/半角标点 `与/和/及/,//`；「…」段内豁免；`和` 无词首/词尾豁免 |
-| gd.blocks.slug | slug 匹配 `^[a-z0-9-]+$`；name 唯一、slug 唯一 |
+| gd.blocks.slug | slug 匹配 `^[a-z0-9-]+$`；name 唯一、slug 唯一。slug 重复在**生成门前**先机械消歧放行（v1.10，见下方警告级段），校验器条款保留为修补路径兜底（修补静态门与修补后复核不消歧，重复仍红）；name 空/格式违规仍红 |
 | gd.blocks.spine_ref | 每块 spine ∈ spines 名集 |
 | gd.blocks.quota | 每主干块数 ≥5；不足者该主干须 `thin_spine: true` + 非空 reason，否则红 |
 | gd.edges.endpoints | 边两端 ∈ 块表名集（解析域就是块表，悬挂 = 红） |
@@ -142,7 +142,7 @@ door_refs 标签）；声明写侧（勾选 → 铸概念）归 m2。**一物一
 | gd.quality | ≥5 条；status ∈ {met, unmet}；unmet 必带非空 reason |
 | gd.no_schedule | 全文无排期语词（机械代理词表：排期/日程/时间表/进度/计划/小时/每天/每周/每月/个月/半天/整周；裸「天/周/月」误报高，不扫）。**quality 清单与 disclaimer 豁免**（元声明面——自检理由合法地谈论红线本身） |
 
-警告级（不拒收、随报告透出、不进重试反馈）：`gd.blocks.count` 低于 40 参考档（25 ≤ n < 40，小目标课如实精简——密度抽验兜底）与越档（80 < n ≤ 100），以及 `gd.blocks.name_hint` 名字并列形态提示（v1.9，y01；L2 裁决维持捆绑时才升红条）。smoke structure/repair 档 OK 读数行以 `warnings={n}` 透出计数（f2/A2，warn 可见性走读数不走打回）。
+警告级（不拒收、随报告透出、不进重试反馈）：`gd.blocks.count` 低于 40 参考档（25 ≤ n < 40，小目标课如实精简——密度抽验兜底）与越档（80 < n ≤ 100），`gd.blocks.name_hint` 名字并列形态提示（v1.9，y01；L2 裁决维持捆绑时才升红条），以及 `gd.blocks.slug` 撞名的**生成门前机械消歧留痕**（v1.10，sf18）：结构 25–80 条块 slug 由模型自写，文档内无引用（边按块名、门位按编号）——一次撞名不再整份两产物重生成，门前（词表归一/删键同纪律挂点）首现保留、后续撞名者改名「原 slug-n」（n 从 2 起取**第一个空位**，空位判据看全产物占用集：`foo, foo, foo-2` 的第二个 `foo` 得 `foo-3`，盲加 `-2` 会撞第三条原文）；每处改写一行 warn 随非拒绝 warnings 透出（不进重试反馈），消歧后过门已无重复、红条不触发。只作用于新生成结构、落库前完成；修补路径两条调用点不消歧，校验器红条保留兜底（重复落库会让 mount_index slug→块名折叠）。smoke structure/repair 档 OK 读数行以 `warnings={n}` 透出计数（f2/A2，warn 可见性走读数不走打回）。
 
 ### 2.3 名字形态三层（v1.9，y01）
 
@@ -268,6 +268,7 @@ structure 的 `prerequisite_doors` 逐个编号必须能在 terrain 的 doors �
 | gd.edges.audit 参考质量告警 | 未引入（v1 观测面后置） | 契约 = validator 1:1，不纸上设条款 |
 | 块数量级档 40–80（learnhub validator「低于量级档下限」即红） | gd.blocks.count 三档：< 25 红、25–39「低于 40 参考档」警告（不拒收、不进重试反馈）、80 < n ≤ 100 越档警告、> 100 红 | E2E 两轮对照 31 条与 51 条的课程内容密度无差，硬凑 40 产出「底数与指数」类边缘块（f2 票面法证）；learnhub 40–80 按其大课设计；警告级先例同构 |
 | 名字三层 L0/L1/L2 + 批量裁决（learnhub #199） | 同构移植（§2.3）：L0 `、`/`，` 红、L1 `与/和/及/,//` 提示、L2 仅「红条为空 ∧ 点名非空」触发；生长侧只接 L1 提示（`ng.mints.name_hint`），不接 L2 | y01 裁决：先修结构侧真实误杀（「求和公式」不再被硬门杀），生长侧 v1 只提示控成本；**取消词边 `和` 豁免**（learnhub 契约文档旧句与其代码矛盾，不抄） |
+| 批内 slug 撞名机械消歧（上游 learnhub #255：首现保留、后者加 `-2`/`-3`，提示不违规） | 同构落**生成门前**（§2.2/警告级段）：消歧住在 `structure_gen` 删键之后、契约门之前，后缀取「slug-n 第一个空位」（不盲加 `-2`），warn 留痕不进重试反馈；校验器红条不动 | sf18 裁决：校验器 `gd.blocks.slug` slug 重复条款保留——修补静态门与修补后全量复核两条调用点不消歧，红条是重复落库（mount_index 折叠）的最后兜底；消歧只作用于新生成结构、落库前完成 |
 
 ## 8 契约文本随批注记（v1.1，j01）
 
