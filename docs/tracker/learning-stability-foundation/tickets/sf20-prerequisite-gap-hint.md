@@ -2,8 +2,8 @@
 id: sf20
 title: 情形 A 前置错位提示位——「建议先学 X」，零 LLM 零重排
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -93,3 +93,33 @@ part_of: map.md
   建议新增一条词条，参照 `:167-169` Soft Gate 的写法。
 - **与 sf22**：sf22 第三分叉原写「复用 sf20 的 `prerequisite_gaps`」是错
   的——gap 只提示不挡，不会导致推荐集为空。sf22 已订正改用 `blocked`。
+
+## Resolution
+
+**结论速览**：情形 A 落地为纯读侧提示（集成分支合并提交 `6b21b91f6`；票提
+交 `302811084` 后端读侧、`9d19ee527` 前端渲染 + i18n、`0ea1de328` CONTEXT.md
+词条）。红→绿 9 例（后端 5 + 前端 4）；合并后主仓验证：learning 两跑
+**1238 / 0**（基线 1233 + 5）、app `--lib learning_smoke::` 38 / 0；前端
+typecheck、学习页 **652 / 0**（基线 648 + 4）、i18n 服务 49 / 0、
+check:i18n 12611 键（+3）、motion 82/82、dead-css / error-surface 全过。
+CONTEXT.md diff 纯新增一条词条。
+
+- **承载方式 (ii)**：新结构 `GraphPrerequisiteGapView` + `LearningGraphView.
+  prerequisite_gaps`；`ready_partition` 旁路产出（候选, 供给）缺口行（三元
+  返回），`:4665/:4709` 两处早退带空 gaps。**零 LLM、零重排、两份就绪谓词
+  副本均未动、不挡**。
+- **四个数据坑全避**：①「已学/已跳过」= `LessonStatus::satisfies()`；②跨
+  课程供给带课程名（前端点击 no-op 不跳）；③已会声明概念经
+  `declared_concept_ids()` 排除；④`user_id = None` 恒空。
+- **R6 默认裁决**：课时级行内标签「建议先学 X」上限 3 条 + 「还有 N 条」
+  余量计数；未并入薄弱条（未学节点没有卡，「去复习」行动不成立）；点击
+  原位跳转（课内）/ 显示课程名不跳转（跨课）。
+- **前端**：types.ts 手工镜像、行内标签组件、双语 3 键
+  （`learningGraphGapLead/CrossCourse/More`）、jsdom 渲染测试 + 2 个强类型
+  夹具同步（`index.course-switch` / `index.task-gate-resync` 各加一行
+  `prerequisite_gaps: []`——机械改动断言零变化）。
+- **CONTEXT.md**：新增「Prerequisite Gap（前置缺口）」词条（读侧提示位，
+  不挡不排；Avoid：前置锁定、就绪缺口）。
+- **实现注**：夹具强转面比订正节预估多两处（`index.course-switch` /
+  `index.task-gate-resync` 的 graphDetail 直接标注类型）——机械同步。
+- **计量**：首编约 3 分钟、实现后重编 1m06s；磁盘 41G 持平。
