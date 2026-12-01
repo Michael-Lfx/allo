@@ -2,14 +2,14 @@
 id: rs11
 title: 评审分块冻结实现——开关缺省 off，`concept_review` 分轮状态机
 type: task
-status: parked
+status: closed
 assignee: zhangyj
 blocked_by: [rs10]
 part_of: map.md
 ---
 
-<!-- 2026-12-02：rs10 三闸门 1 过 2 不过（守恒 ✅ / 泄漏 −46pp ❌ / 成本 ≥10× ❌），
-     本票按数据闸条件不开，置 parked 待用户裁决换法方向（map §八）。 -->
+<!-- 2026-12-02：rs10 三闸门 1 过 2 不过（守恒 ✅ / 泄漏 −46pp ❌ / 成本 ~2–4× ❌），
+     本票按数据闸条件不开，置 parked 待用户裁决换法方向（map §八）；终态 closed：数据闸未过，方向留档关闭。 -->
 
 ## Question
 
