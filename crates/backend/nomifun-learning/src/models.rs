@@ -2343,6 +2343,24 @@ pub struct GraphBlockedView {
     pub due_count: i64,
 }
 
+/// 前置缺口读侧提示（sf20，情形 A「建议先学 X」，零 LLM 零重排）：一条 =
+/// 就绪候选的某条 assumes 指向的概念，其供给节点（教它的节点）该学习者
+/// 未学完也未跳过。**只提示**——不进就绪谓词、不挡、零重排（检测/处置
+/// 分离铁律）；与 [`GraphBlockedView`]（语义「供给已遗忘」）分开：缺口
+/// 语义是「供给从未学过」，未学节点没有复习卡，不进薄弱条。
+#[derive(Debug, Clone, Serialize)]
+pub struct GraphPrerequisiteGapView {
+    /// 有缺口的就绪候选节点。
+    pub lesson_id: LearningLessonId,
+    pub title: String,
+    /// 供给节点（教该候选所假定概念的节点，跨课程）。
+    pub supplier_lesson_id: LearningLessonId,
+    pub supplier_title: String,
+    /// 供给节点所属课程标题：跨课程供给 `Some`（前端只展示课程名、不跳转），
+    /// 同课程 `None`（前端原位跳转该节点）。
+    pub supplier_course_title: Option<String>,
+}
+
 /// 学习结构读侧投影（`GET /courses/{id}/graph/structure`，wayfinder 票 t1）：
 /// 200 恒答、`structure: null` = 未生成（Missing 合法空状态，生成中态由 WS
 /// structure_* 事件表达）。投影运行时重算、永不落盘；**严格课程内**——只读
@@ -2504,6 +2522,10 @@ pub struct LearningGraphView {
     pub recommended: Vec<LearningLessonId>,
     /// R 软闸建议（≤3 条，按供给节点回忆率升序）。
     pub blocked: Vec<GraphBlockedView>,
+    /// 前置缺口提示（sf20，只提示不挡）：候选 assumes 指向的供给节点该
+    /// 学习者未学完也未跳过。不进就绪谓词、零重排；`user_id` 为 None 时
+    /// 恒空（缺口是「该学习者」的读侧）。
+    pub prerequisite_gaps: Vec<GraphPrerequisiteGapView>,
     /// 当前就绪存量与水位契约（目标/水位随 `NOMI_LEARNING_READY_TARGET`
     /// 单旋钮联动，rs7；未设 = 5/3 历史常数）。
     pub ready_count: usize,
