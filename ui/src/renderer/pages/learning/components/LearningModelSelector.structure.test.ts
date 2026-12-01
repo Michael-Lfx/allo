@@ -15,7 +15,9 @@ const source = readFileSync(
 describe('learning explicit model preference', () => {
   test('uses ChatModelPickerMenu and resolves through the persisted-choice resolver', () => {
     expect(source.includes('ChatModelPickerMenu')).toBe(true);
-    expect(source.includes('buildChatModelPickerViewModel(groups, effectiveModelTier)')).toBe(true);
+    expect(
+      source.includes('buildChatModelPickerViewModel(groups, effectiveModelTier, memberPlan)'),
+    ).toBe(true);
     expect(source.includes('resolvePersistedModelChoice(modelPicker, stored, catalogResolved)')).toBe(true);
     expect(source.includes('findChatModelOption')).toBe(true);
   });
