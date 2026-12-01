@@ -1,0 +1,47 @@
+[package]
+name = "flowy-mcp"
+description = "MCP client: mounts MCP server tools as Worker ToolProviders"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-agent-core = { workspace = true }
+flowy-core = { workspace = true }
+rmcp = { version = "3.12", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "which-command",
+] }
+process-wrap = { version = "10.0", features = ["tokio1"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", features = [
+    "io-util",
+    "macros",
+    "process",
+    "rt",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Threading"] }
+
+[dev-dependencies]
+rmcp = { version = "3.12", default-features = false, features = [
+    "client",
+    "server",
+    "transport-async-rw",
+] }
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
