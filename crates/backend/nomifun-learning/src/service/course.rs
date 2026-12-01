@@ -218,6 +218,10 @@ impl LearningService {
         // 各消费面按「现存且启用」口径自筛（三轮 g3），目录本身不藏归档课。
         // due_today 徽标（t1，ADR-0017 可服务性计数面）：归档课卡不可复服务，
         // 计数如实滤归档——子查询接外层现存课 c 补 enabled = 1（deleted_at 外层已滤）。
+        // sf12 单源口径：徽章与出队面同一活性链——接可服务卡骨架（题目行
+        // 存在 + 注册表白名单，退役 matching 存量卡不再虚高），课程关联走
+        // 外层 `c` 经 `m.course_id`（骨架刻意不连 courses，防别名遮蔽）。
+        let served_kinds = served_kind_sql_list();
         let skipped_clause = skipped_not_settled_clause("l");
         let rows = sqlx::query(&format!(
             "SELECT c.course_id, c.title, c.description, c.domain, c.course_kind, c.source_kb_id, c.source_kb_ids, c.version, c.updated_at, \
@@ -242,11 +246,10 @@ impl LearningService {
                        AND x.kind = 'node-completed' AND x.node_id IS NOT NULL) AS settled_nodes, \
                     (SELECT COALESCE(SUM(x.earned_xp), 0) FROM learning_xp_events x \
                      WHERE x.course_id = c.course_id AND x.user_id = ?) AS total_xp, \
-                    (SELECT COUNT(*) FROM learning_review_items r \
-                     JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
-                     WHERE e.user_id = ? AND e.course_id = c.course_id AND c.enabled = 1 \
+                    (SELECT COUNT(*) {SERVED_CARD_FROM} \
+                     WHERE e.user_id = ? AND m.course_id = c.course_id AND c.enabled = 1 \
                        AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
-                       AND r.due_at <= ?) AS due_today \
+                       AND r.due_at <= ? AND a.kind IN ({served_kinds})) AS due_today \
              FROM learning_courses c WHERE c.deleted_at IS NULL \
              ORDER BY c.updated_at DESC, c.course_id",
         ))
@@ -280,6 +283,10 @@ impl LearningService {
         let user_value = user_id.map(UserId::as_str);
         // due_today 徽标（t1，ADR-0017 可服务性计数面）：归档课卡不可复服务，
         // 计数如实滤归档——子查询接外层现存课 c 补 enabled = 1（deleted_at 外层已滤）。
+        // sf12 单源口径：徽章与出队面同一活性链——接可服务卡骨架（题目行
+        // 存在 + 注册表白名单，退役 matching 存量卡不再虚高），课程关联走
+        // 外层 `c` 经 `m.course_id`（骨架刻意不连 courses，防别名遮蔽）。
+        let served_kinds = served_kind_sql_list();
         let skipped_clause = skipped_not_settled_clause("l");
         let row = sqlx::query(&format!(
             "SELECT c.course_id, c.title, c.description, c.domain, c.course_kind, c.source_kb_id, c.source_kb_ids, c.version, c.updated_at, \
@@ -304,11 +311,10 @@ impl LearningService {
                        AND x.kind = 'node-completed' AND x.node_id IS NOT NULL) AS settled_nodes, \
                     (SELECT COALESCE(SUM(x.earned_xp), 0) FROM learning_xp_events x \
                      WHERE x.course_id = c.course_id AND x.user_id = ?) AS total_xp, \
-                    (SELECT COUNT(*) FROM learning_review_items r \
-                     JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
-                     WHERE e.user_id = ? AND e.course_id = c.course_id AND c.enabled = 1 \
+                    (SELECT COUNT(*) {SERVED_CARD_FROM} \
+                     WHERE e.user_id = ? AND m.course_id = c.course_id AND c.enabled = 1 \
                        AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
-                       AND r.due_at <= ?) AS due_today, \
+                       AND r.due_at <= ? AND a.kind IN ({served_kinds})) AS due_today, \
                     (SELECT COUNT(*) FROM learning_lessons l \
                      JOIN learning_modules m ON m.module_id = l.module_id \
                      WHERE m.course_id = c.course_id \
@@ -456,12 +462,12 @@ impl LearningService {
             // completed, so every row already represents a due-able card.
             // ADR-0017 可服务性计数面（t1）：接共享「现存且启用」片段滤归档——
             // 归档课卡不可复服务，计数如实归零（与 due_reviews 队列同口径）。
+            // sf12 单源口径：再接可服务卡骨架（题目行存在 + 注册表白名单）。
             sqlx::query_scalar(&format!(
-                "SELECT COUNT(*) FROM learning_review_items r \
-                 JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+                "SELECT COUNT(*) {SERVED_CARD_FROM} \
                  {COURSE_ARRANGEMENT_JOIN} \
                  WHERE r.enrollment_id = ? AND r.due_at <= ? AND r.archived_at IS NULL \
-                 AND r.edit_pending_at IS NULL",
+                 AND r.edit_pending_at IS NULL AND a.kind IN ({served_kinds})",
             ))
             .bind(enrollment_id.as_str())
             .bind(now_ms())

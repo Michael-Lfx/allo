@@ -92,11 +92,14 @@ impl LearningService {
         // course + custom. 前瞻可行动面（ADR-0017）：接共享「现存且启用」
         // 片段，墓碑课程的死卡不计入负荷预报/overdue（与 due_reviews 队列
         // 口径一致——面板不再出现「到期」点进队列却是空的幽灵读数）。
+        // sf12 单源口径：再接可服务卡骨架（题目行存在 + 注册表白名单，
+        // 退役 matching 存量卡不再虚高）。
+        let served_kinds = served_kind_sql_list();
         let mut due_moments: Vec<i64> = sqlx::query_scalar(&format!(
-            "SELECT r.due_at FROM learning_review_items r \
-             JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+            "SELECT r.due_at {SERVED_CARD_FROM} \
              {COURSE_ARRANGEMENT_JOIN} \
-             WHERE e.user_id = ? AND r.archived_at IS NULL AND r.edit_pending_at IS NULL",
+             WHERE e.user_id = ? AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
+               AND a.kind IN ({served_kinds})",
         ))
         .bind(user_id.as_str())
         .fetch_all(&self.pool)
@@ -128,6 +131,7 @@ impl LearningService {
         // Panel 2 — state distribution over the active pool, course + custom.
         // 前瞻可行动面（ADR-0017）：课程侧查询接共享「现存且启用」片段，
         // 墓碑课程的死卡不进分布；自建题无课程归属，不受删除影响。
+        // sf12 单源口径：再接可服务卡骨架（题目行存在 + 注册表白名单）。
         let mut state_counts: HashMap<String, i64> = HashMap::new();
         let course_state_sql = format!(
             "SELECT CASE \
@@ -135,10 +139,10 @@ impl LearningService {
               WHEN r.stability_days < 7 THEN 'young' \
               WHEN r.stability_days < 30 THEN 'mature' \
               ELSE 'master' END AS key, COUNT(*) \
-             FROM learning_review_items r \
-             JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+             {SERVED_CARD_FROM} \
              {COURSE_ARRANGEMENT_JOIN} \
              WHERE e.user_id = ? AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
+               AND a.kind IN ({served_kinds}) \
              GROUP BY key",
         );
         for sql in [

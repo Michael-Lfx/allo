@@ -4925,20 +4925,25 @@ impl LearningService {
             supplier_r.insert(lesson_id.clone(), worst);
             supplier_due.insert(lesson_id.clone(), 0);
         }
-        // 到期题数（未归档、已到期）。u9 R1 修复：IN 列表只放 lesson ids，
-        // user_id 挪进 WHERE 段——每个占位符与绑定经 push_bind 同生（字面
-        // `?` 与 push_bind 计数错位正是原缺陷：user_id 被推进 IN 列表后，
-        // 尾部 `ri.due_at <= ?` 落到无绑定态，SQLite 按 NULL → 恒假 →
-        // due_count 恒 0 且无报错）。
+        // 到期题数（未归档、未待修、注册表白名单、供给课程现存且启用、已
+        // 到期）。u9 R1 修复：IN 列表只放 lesson ids，user_id 挪进 WHERE 段
+        // ——每个占位符与绑定经 push_bind 同生（字面 `?` 与 push_bind 计数
+        // 错位正是原缺陷：user_id 被推进 IN 列表后，尾部 `ri.due_at <= ?`
+        // 落到无绑定态，SQLite 按 NULL → 恒假 → due_count 恒 0 且无报错）。
+        // sf12 单源口径：接可服务卡骨架 + COURSE_ARRANGEMENT_JOIN——软闸
+        // due 是「现在有多少可行动的到期卡」读数，与徽章/队列同一活性链；
+        // 归档供给课的 due 归 0（前端转早练文案，票面订正节已裁可接受）。
+        // R 面不受影响（上面的 card_rows 仍全宽——记忆强度读数不是行动
+        // 读数，归档课已掌握的前置照常支撑就绪门）。
         {
             let ids: Vec<String> = supplier_ids.iter().cloned().collect();
-            let mut query = sqlx::QueryBuilder::new(
-                "SELECT l.lesson_id, COUNT(*) AS due FROM learning_review_items ri \
-                 JOIN learning_enrollments e ON e.enrollment_id = ri.enrollment_id \
-                 JOIN learning_activities a ON a.activity_id = ri.activity_id \
-                 JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
-                 WHERE l.lesson_id IN (",
-            );
+            let served_kinds = served_kind_sql_list();
+            let mut query = sqlx::QueryBuilder::new("SELECT l.lesson_id, COUNT(*) AS due ");
+            query
+                .push(SERVED_CARD_FROM)
+                .push(" ")
+                .push(COURSE_ARRANGEMENT_JOIN)
+                .push(" WHERE l.lesson_id IN (");
             let mut separated = query.separated(", ");
             for lesson_id in &ids {
                 separated.push_bind(lesson_id.clone());
@@ -4946,9 +4951,12 @@ impl LearningService {
             query
                 .push(") AND e.user_id = ")
                 .push_bind(user_id.as_str())
-                .push(" AND ri.due_at <= ")
+                .push(" AND r.due_at <= ")
                 .push_bind(now)
-                .push(" AND ri.archived_at IS NULL GROUP BY l.lesson_id");
+                .push(" AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
+                        AND a.kind IN (")
+                .push(&served_kinds)
+                .push(") GROUP BY l.lesson_id");
             let rows = query.build().fetch_all(&self.pool).await.map_err(internal)?;
             for row in rows {
                 let lesson_id: String = row.try_get("lesson_id").map_err(internal)?;
