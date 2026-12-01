@@ -257,6 +257,7 @@ const graphDetail = (lessons: Lesson[] = [lesson(LESSON, '节点甲', false)]): 
     goal: '冒烟目标',
     recommended: lessons.slice(0, 1).map((item) => item.id),
     blocked: [],
+    prerequisite_gaps: [],
     ready_count: lessons.length,
     ready_target: 7,
     ready_trigger: 3,

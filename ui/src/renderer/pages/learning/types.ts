@@ -587,6 +587,20 @@ export interface GraphBlockedView {
   due_count: number;
 }
 
+/** 前置缺口读侧提示（sf20，情形 A「建议先学 X」，零 LLM 零重排）：候选的
+ * assumes 指向的概念，其供给节点该学习者未学完也未跳过。只提示——不进
+ * 就绪谓词、不挡、零重排；与 GraphBlockedView（供给已遗忘，有卡）分开：
+ * 缺口的供给从未学过，没有复习卡，不进薄弱条。 */
+export interface GraphPrerequisiteGapView {
+  lesson_id: string;
+  title: string;
+  supplier_lesson_id: string;
+  supplier_title: string;
+  /** 供给节点所属课程标题：跨课程供给非空（前端只展示课程名、不跳转），
+   * 同课程 null（前端原位跳转该节点） */
+  supplier_course_title: string | null;
+}
+
 /** 图视图（挂在 CourseDetail.graph 下）：就绪集与水位。
  * 没有先修边、没有锁定态——发布即就绪。结构读侧投影走独立的
  * LearningStructureView（GET graph/structure）。 */
@@ -596,6 +610,9 @@ export interface LearningGraphView {
   recommended: string[];
   /** R 软闸建议（≤3 条，按供给节点回忆率升序） */
   blocked: GraphBlockedView[];
+  /** 前置缺口提示（sf20，只提示不挡）：候选 assumes 指向的供给节点该
+   * 学习者未学完也未跳过；user_id 为 None 时恒空 */
+  prerequisite_gaps: GraphPrerequisiteGapView[];
   /** 当前就绪存量与水位契约（补货目标 7 / 自动触发线 3） */
   ready_count: number;
   ready_target: number;

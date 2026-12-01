@@ -4919,10 +4919,15 @@ impl LearningService {
         let goal: String = course.try_get("learning_goal").map_err(internal)?;
 
         // R 软闸分桶：结构就绪集合不变（ready_count 是水位口径），被挡的
-        // 候选从推荐里剔除并出建议（ADR-0009 Amendment 1）。
-        let (ready, blocked) = match user_id {
+        // 候选从推荐里剔除并出建议（ADR-0009 Amendment 1）。sf20 前置缺口
+        // 只提示不挡——推荐序零重排，缺口行不回流就绪谓词（检测/处置分离）。
+        let (ready, blocked, prerequisite_gaps) = match user_id {
             Some(user_id) => self.ready_partition(course_id, user_id).await?,
-            None => (self.ready_set_for(course_id, None).await?, Vec::new()),
+            None => (
+                self.ready_set_for(course_id, None).await?,
+                Vec::new(),
+                Vec::new(),
+            ),
         };
         let ready_count = ready.len();
         let recommended = ready.into_iter().take(GRAPH_RECOMMEND_LIMIT).collect();
@@ -4931,6 +4936,7 @@ impl LearningService {
             goal,
             recommended,
             blocked,
+            prerequisite_gaps,
             ready_count,
             ready_target: crate::learning_graph::ready_target(),
             ready_trigger: crate::learning_graph::ready_trigger(),
@@ -4942,15 +4948,29 @@ impl LearningService {
     /// 回忆率 ≥ 0.85」分为推荐与被挡。供给节点 = 教该候选所假定概念的节点
     /// （跨课程）；代表 R = 该节点为该用户名下全部复习卡的最小预测回忆率，
     /// 无卡视为满血 1.0。被挡条目按 R 升序最多 3 条。
+    ///
+    /// sf20 前置缺口（第三返回值，只提示不挡）：候选 assumes 指向的概念其
+    /// 供给节点该学习者未学完也未跳过（`LessonStatus::satisfies`）。缺口
+    /// 不回流就绪谓词、零重排；已会声明概念整条排除；`user_id` 的 None
+    /// 视角不进本函数（调用侧沿 `blocked` 先例回空）。
     pub(super) async fn ready_partition(
         &self,
         course_id: &LearningCourseId,
         user_id: &UserId,
-    ) -> Result<(Vec<LearningLessonId>, Vec<crate::models::GraphBlockedView>), AppError> {
+    ) -> Result<
+        (
+            Vec<LearningLessonId>,
+            Vec<crate::models::GraphBlockedView>,
+            Vec<crate::models::GraphPrerequisiteGapView>,
+        ),
+        AppError,
+    > {
         const R_GATE: f64 = 0.85;
         const BLOCKED_LIMIT: usize = 3;
         let candidates = self.ready_candidates(course_id, Some(user_id)).await?;
         let ledger = self.taught_ledger().await?;
+        // 就绪谓词（内联副本，mod.rs ready_set 同源）：sf20 不在此处动手——
+        // 缺口是旁路读数，推荐序零变化。
         let ready: Vec<&crate::learning_graph::ReadyCandidate> = candidates
             .iter()
             .filter(|candidate| {
@@ -4961,7 +4981,7 @@ impl LearningService {
             })
             .collect();
         if ready.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
 
         // 供给表：概念 → 教它的节点（跨课程，不含被评估的候选自身）。
@@ -5005,7 +5025,7 @@ impl LearningService {
                 .iter()
                 .map(|candidate| parse_id(candidate.lesson_id.clone()))
                 .collect::<Result<Vec<_>, _>>()?;
-            return Ok((ready_ids, Vec::new()));
+            return Ok((ready_ids, Vec::new(), Vec::new()));
         }
         let mut titles: HashMap<String, String> = HashMap::new();
         {
@@ -5025,6 +5045,125 @@ impl LearningService {
                 titles.insert(lesson_id, title);
             }
         }
+
+        // ── sf20 前置缺口（只提示不挡；检测/处置分离铁律）──────────────────
+        // 缺口 = 就绪候选的 assumes 指向的概念，其供给节点该学习者未学完也
+        // 未跳过。就绪谓词（上面内联副本）不看缺口——推荐序零变化；与软闸
+        // 分开：未学节点没有复习卡，不进 blocked/weakNodes。
+        let declared_known: HashSet<String> = self
+            .declared_concept_ids()
+            .await?
+            .into_iter()
+            .collect();
+
+        // 供给节点的学习者进度：按 user 关联的报名查——跨课程供给的进度在
+        // 另一门课的报名名下（ready_candidates 只载本课进度）；无报名/无进度
+        // 行 = 未学。「已学/已跳过」口径 = LessonStatus::satisfies。
+        let mut supplier_satisfied: HashSet<String> = HashSet::new();
+        {
+            let ids: Vec<String> = supplier_ids.iter().cloned().collect();
+            let mut query = sqlx::QueryBuilder::new(
+                "SELECT l.lesson_id, p.status FROM learning_lessons l \
+                 JOIN learning_modules m ON m.module_id = l.module_id \
+                 JOIN learning_enrollments e ON e.course_id = m.course_id AND e.user_id = ? \
+                 LEFT JOIN learning_lesson_progress p \
+                   ON p.lesson_id = l.lesson_id AND p.enrollment_id = e.enrollment_id \
+                 WHERE l.lesson_id IN (",
+            );
+            let mut separated = query.separated(", ");
+            separated.push_bind(user_id.as_str());
+            for lesson_id in &ids {
+                separated.push_bind(lesson_id.clone());
+            }
+            query.push(")");
+            let rows = query.build().fetch_all(&self.pool).await.map_err(internal)?;
+            for row in rows {
+                let lesson_id: String = row.try_get("lesson_id").map_err(internal)?;
+                let satisfied = row
+                    .try_get::<Option<String>, _>("status")
+                    .map_err(internal)?
+                    .and_then(|status| LessonStatus::try_from(status.as_str()).ok())
+                    .is_some_and(|status| status.satisfies());
+                if satisfied {
+                    supplier_satisfied.insert(lesson_id);
+                }
+            }
+        }
+
+        // 供给节点所属课程（跨课程缺口带课程名；墓碑课的供给进不了 teachers，
+        // 这里同口径只接存活课程）。lesson_id → (course_id, title)。
+        let mut supplier_courses: HashMap<String, (String, String)> = HashMap::new();
+        {
+            let ids: Vec<String> = supplier_ids.iter().cloned().collect();
+            let mut query = sqlx::QueryBuilder::new(
+                "SELECT l.lesson_id, c.course_id, c.title FROM learning_lessons l \
+                 JOIN learning_modules m ON m.module_id = l.module_id \
+                 JOIN learning_courses c ON c.course_id = m.course_id \
+                    AND c.deleted_at IS NULL \
+                 WHERE l.lesson_id IN (",
+            );
+            let mut separated = query.separated(", ");
+            for lesson_id in &ids {
+                separated.push_bind(lesson_id.clone());
+            }
+            query.push(")");
+            let rows = query.build().fetch_all(&self.pool).await.map_err(internal)?;
+            for row in rows {
+                let lesson_id: String = row.try_get("lesson_id").map_err(internal)?;
+                let course_id: String = row.try_get("course_id").map_err(internal)?;
+                let title: String = row.try_get("title").map_err(internal)?;
+                supplier_courses.insert(lesson_id, (course_id, title));
+            }
+        }
+
+        // 收 (候选序, 供给 lesson_id) 对再排序构造：行序确定化（候选按花名册
+        // 序、供给按 lesson_id 升序——SQL 行序不保证），且不碰供给表本身的
+        // 消费序（teachers 的迭代序是软闸 tie-break 面，不在本票范围）。
+        let mut gap_pairs: Vec<(usize, String)> = Vec::new();
+        let mut seen_gap_pairs: HashSet<(String, String)> = HashSet::new();
+        for (candidate_index, candidate) in ready.iter().enumerate() {
+            for (concept_id, _) in &candidate.assumes {
+                // 已会声明概念整条排除：声明按满档并进就绪账（taught_ledger），
+                // 再报「建议先学」就是对着已会概念废话。
+                if declared_known.contains(concept_id) {
+                    continue;
+                }
+                for supplier in teachers.get(concept_id).into_iter().flatten() {
+                    // 自供给（候选教自己假定的概念）不成缺口；已学/已跳过
+                    // 的供给不成缺口。
+                    if supplier == &candidate.lesson_id
+                        || supplier_satisfied.contains(supplier)
+                    {
+                        continue;
+                    }
+                    if !seen_gap_pairs.insert((candidate.lesson_id.clone(), supplier.clone())) {
+                        continue;
+                    }
+                    gap_pairs.push((candidate_index, supplier.clone()));
+                }
+            }
+        }
+        gap_pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let prerequisite_gaps = gap_pairs
+            .into_iter()
+            .map(|(candidate_index, supplier_id)| {
+                let candidate = ready[candidate_index];
+                let (supplier_course_id, supplier_course_title) = supplier_courses
+                    .get(&supplier_id)
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(crate::models::GraphPrerequisiteGapView {
+                    lesson_id: parse_id(candidate.lesson_id.clone())?,
+                    title: candidate.title.clone(),
+                    supplier_lesson_id: parse_id(supplier_id.clone())?,
+                    supplier_title: titles.get(&supplier_id).cloned().unwrap_or_default(),
+                    // 同课程供给不带课程名（前端原位跳转）；跨课程带课程名
+                    // （前端只展示、不跳转——openNode 对不在本课的 id no-op）。
+                    supplier_course_title: (supplier_course_id != course_id.as_str())
+                        .then_some(supplier_course_title),
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
 
         // 供给节点代表 R：该节点名下（该用户）全部复习卡的最小预测回忆率；
         // 无卡/从未推进（stability 0）视为满血。顺带数到期题。
@@ -5148,7 +5287,7 @@ impl LearningService {
             .filter(|candidate| !blocked_ids.contains(&candidate.lesson_id))
             .map(|candidate| parse_id(candidate.lesson_id.clone()))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((ready_ids, blocked))
+        Ok((ready_ids, blocked, prerequisite_gaps))
     }
 
     /// 学习记录：批次时间线（倒序），每批带节点行与学习者进度。

@@ -6059,6 +6059,384 @@ async fn soft_gate_blocked_reports_supplier_due_count() {
     );
 }
 
+// ==== sf20 前置缺口读侧（情形 A「建议先学 X」，零 LLM 零重排） ====
+// 检测/处置分离铁律（map §五）：缺口只出提示——不进就绪谓词、不挡、零重排；
+// 与软闸（blocked，语义「供给已遗忘」）分开：缺口语义是「供给从未学过」。
+
+/// sf20 R-a：就绪候选的 assumes 指向的概念，其供给节点该学习者未学完也未
+/// 跳过时，图视图带 (候选, 供给) 前置缺口行。缺陷形态（G19）：就绪账只看
+/// 课时声明教什么、不看学习者是否真学过——跳过推荐序直接点下游课时时零
+/// 提示。红测先编译红（无 prerequisite_gaps 字段），实现后绿。同课程供给
+/// → `supplier_course_title` 为 None（前端原位跳转）。
+#[tokio::test]
+async fn prerequisite_gap_flags_unlearned_same_course_supplier() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    // 同课程盘面：S 教 X@teach（未学、无进度行），下游 D assumes X@apply——
+    // 结构就绪照旧（不进就绪谓词），但读侧带 (D, S) 缺口。
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let downstream = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert_eq!(
+        graph.prerequisite_gaps.len(),
+        1,
+        "供给节点未学 → 候选带前置缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+    let gap_row = &graph.prerequisite_gaps[0];
+    assert_eq!(gap_row.lesson_id.as_str(), downstream);
+    assert_eq!(gap_row.title, "应用特征值");
+    assert_eq!(gap_row.supplier_lesson_id.as_str(), supplier);
+    assert_eq!(gap_row.supplier_title, "教特征值");
+    assert_eq!(
+        gap_row.supplier_course_title, None,
+        "同课程供给不带课程名（前端原位跳转）"
+    );
+}
+
+/// sf20 探针②：按序学完供给节点 → 无缺口；跳过同属「已满足」
+/// （`LessonStatus::satisfies` = Completed ∨ Skipped），也不产缺口。
+#[tokio::test]
+async fn prerequisite_gap_clears_once_supplier_satisfied() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+
+    // 本课报名 + 供给节点 completed 进度行（落库形状直插，不走结算面）。
+    let pool = service.pool_for_tests();
+    let now = now_ms();
+    let enrollment_id = nomifun_common::LearningEnrollmentId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(user_id.as_str())
+    .bind(&main_course)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_lesson_progress \
+         (enrollment_id, lesson_id, status, started_at, completed_at, updated_at) \
+         VALUES (?, ?, 'completed', ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(&supplier)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "按序学完供给 → 无前置缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+
+    // skipped 同样 satisfies：跳过是声明已掌握（models.rs satisfies 注释）。
+    sqlx::query("UPDATE learning_lesson_progress SET status = 'skipped', updated_at = ?")
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "跳过供给 → 无前置缺口（satisfies = Completed ∨ Skipped）: {:?}",
+        graph.prerequisite_gaps
+    );
+}
+
+/// sf20 坑③：已会声明（`learning_basis_declarations` 锚行）的概念不产缺口
+/// ——声明按满档并进就绪账，缺口若不排除会对学习者已声明「会」的概念报
+/// 「建议先学」。锚行直插（declare_basis 需 LLM 调用，本测只锚定读侧排除）。
+#[tokio::test]
+async fn prerequisite_gap_skips_declared_known_concepts() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let downstream = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+    // 供给节点也照常落（缺口排除必须来自声明排除，而非「无供给」早退）。
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let _ = supplier;
+
+    // 已会声明锚行：concept_ids_json 指向 X（declare_basis 落库形状直插）。
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO learning_basis_declarations \
+         (course_id, doors_json, blocks_json, concept_ids_json, declared_at, note) \
+         VALUES (?, '[]', '[]', ?, ?, '')",
+    )
+    .bind(&main_course)
+    .bind(format!("[\"{concept_x}\"]"))
+    .bind(now)
+    .execute(database.pool())
+    .await
+    .unwrap();
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    // 下游照旧就绪（声明满档并网，就绪语义不变）；缺口被声明排除。
+    assert!(
+        graph.recommended.iter().any(|id| id.as_str() == downstream),
+        "声明满档 → 下游仍就绪: {:?}",
+        graph.recommended
+    );
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "已会声明的概念不产缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+}
+
+/// sf20 坑②：跨课程供给的进度在另一门课的报名名下——缺口查询按 user 关联
+/// 报名（ready_candidates 只载本课进度）；跨课程缺口带供给课程名。
+#[tokio::test]
+async fn prerequisite_gap_cross_course_supplier_carries_course_title() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    // 准备课教 X（供给），主干课 assumes X（下游）。
+    let (prep_course, prep_module) = insert_graph_course_shell(&service, "准备课").await;
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    let supplier = insert_graph_node_with_ref(
+        &service,
+        &prep_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let downstream = insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+    let _ = downstream;
+
+    // 学习者已在准备课报名但未学供给节点（有报名、无进度行 = 未学）。
+    let pool = service.pool_for_tests();
+    let now = now_ms();
+    let enrollment_id = nomifun_common::LearningEnrollmentId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(user_id.as_str())
+    .bind(&prep_course)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert_eq!(
+        graph.prerequisite_gaps.len(),
+        1,
+        "跨课程供给未学 → 候选带缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+    assert_eq!(graph.prerequisite_gaps[0].supplier_lesson_id.as_str(), supplier);
+    assert_eq!(
+        graph.prerequisite_gaps[0].supplier_course_title,
+        Some("准备课".to_string()),
+        "跨课程缺口带供给课程名（前端只展示、不跳转）"
+    );
+
+    // 在准备课报名名下学完供给节点（另一门课的进度）→ 缺口清除：
+    // 直接证明进度查询按 user 关联跨课程生效。
+    sqlx::query(
+        "INSERT INTO learning_lesson_progress \
+         (enrollment_id, lesson_id, status, started_at, completed_at, updated_at) \
+         VALUES (?, ?, 'completed', ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(&supplier)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    let detail = service
+        .course_detail(&main_course_id, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "跨课程学完供给 → 无缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+}
+
+/// sf20 坑④：`user_id` 为 None（零进度视角，建课瞬间首生长即此口径）时
+/// 前置缺口为空——沿 `blocked` 的 None 先例，缺口是「该学习者」的读侧。
+#[tokio::test]
+async fn graph_view_without_user_has_no_prerequisite_gaps() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let service = LearningService::new(database.pool().clone());
+
+    let (main_course, main_module) = insert_graph_course_shell(&service, "主干课").await;
+    let main_course_id = nomifun_common::LearningCourseId::parse(&main_course).unwrap();
+    let concept_x = mint_registry_concept(&service, "特征值").await;
+    insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "教特征值",
+        &concept_x,
+        "teaches",
+        "teach",
+    )
+    .await;
+    insert_graph_node_with_ref(
+        &service,
+        &main_module,
+        "应用特征值",
+        &concept_x,
+        "assumes",
+        "apply",
+    )
+    .await;
+
+    let detail = service.course_detail(&main_course_id, None).await.unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert!(
+        graph.prerequisite_gaps.is_empty(),
+        "无用户视角不带缺口: {:?}",
+        graph.prerequisite_gaps
+    );
+    // 就绪集本身不受影响（零进度视角两节点全就绪）。
+    assert_eq!(graph.recommended.len(), 2);
+}
+
 /// u9 R2 节点过滤：due_reviews 的多值 node_id 把队列收窄到给定节点集合
 /// （薄弱集复习会话只取供给/薄弱节点，不下发全量）。node 过滤隐含课程域
 /// ——自建题不属于任何节点，被排除；不带 due_only 时未到期卡同批出示
