@@ -368,6 +368,25 @@ pub enum PromptReplayChannel {
     Review,
 }
 
+/// `learning-smoke staged-replay` 的冻结臂（rs10）：`on` = 分轮 + 冻结（机械
+/// 核接受的行冻结回灌聚合轮，只重裁被点名块——候选解法）；`off` = 对照臂，
+/// 同样分轮编排但不冻结（每轮重发全部块、聚合轮无已核定回灌）——把「分轮」
+/// 与「冻结」两个变量分开量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum StagedReplayFreeze {
+    On,
+    Off,
+}
+
+/// `learning-smoke staged-replay` 的挂号表块粒度（rs10）：`by_nomination` =
+/// 每条提名一轮挂号表调用；`whole` = 挂号表整表一轮。量「块粒度」对守恒率
+/// 与成本的影响。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum StagedReplayTableBlocks {
+    ByNomination,
+    Whole,
+}
+
 /// `learning-smoke` 的子命令（s1 四档：structure / json / grow / loop +
 /// j07 的 content 读数面 + q1 的 quiz 触发面）。
 #[derive(Debug, Clone, Subcommand)]
@@ -672,6 +691,42 @@ pub enum LearningSmokeCommand {
         /// 每行采样数。
         #[arg(long, default_value_t = 5)]
         runs: usize,
+        /// SQLite 库路径（缺省从零临时库，没有 provider 凭据；指开发库的
+        /// 快照副本时可解出已配置的 provider）。
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Provider id（与 --model 成对）。
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名（与 --provider 成对）。
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// 分块冻结探针（rs10）：把调用档案（calls.jsonl）里选中的评审行做**多轮
+    /// 分块编排**——单回合基线（现行 system 单发）× 挂号表轮 × 碎片裁决轮 ×
+    /// 聚合轮，量守恒率（CONSERVATION）/ 泄漏率（LEAK）/ 成本（TOTAL）。每次
+    /// 调用带独立采样标记（防服务端缓存回放）；原始回包照常落观测档案
+    /// （ArchivingCompleter）。读数面非门禁，唯一硬判据 = 全部采样的聚合轮都
+    /// 没拿到评审结论才非零退出。生产评审路径零改动（rs11 的开工闸门探针）。
+    StagedReplay {
+        /// 调用档案路径（calls.jsonl，行形状同 `prompt-replay --replay-archive`；
+        /// 行内须含【待审批次】JSON 与【机械点名清单】块——评审 user 的渲染形状）。
+        #[arg(long)]
+        replay_archive: PathBuf,
+        /// 重放哪些行（0 基行号，逗号分隔）。越界或不可解析的行报错退出。
+        #[arg(long, value_delimiter = ',', required = true)]
+        rows: Vec<usize>,
+        /// 每行采样数（单回合基线与分块臂各 K 次）。
+        #[arg(long, default_value_t = 5)]
+        runs: usize,
+        /// 冻结臂：on = 机械核接受的行冻结回灌聚合轮（候选解法）；off = 对照
+        /// 臂，同样分轮但不冻结（每轮重发全部块、聚合轮无已核定回灌）。
+        #[arg(long, default_value = "on")]
+        freeze: StagedReplayFreeze,
+        /// 挂号表块粒度：by-nomination = 每条提名一轮；whole = 整表一轮
+        /// （clap ValueEnum 取 kebab 词形——票面 by_nomination 的命令行拼写）。
+        #[arg(long, default_value = "by-nomination")]
+        table_blocks: StagedReplayTableBlocks,
         /// SQLite 库路径（缺省从零临时库，没有 provider 凭据；指开发库的
         /// 快照副本时可解出已配置的 provider）。
         #[arg(long)]
@@ -1108,6 +1163,155 @@ mod tests {
             ]),
             ErrorKind::InvalidValue,
             "--channel 只认 coach | review"
+        );
+    }
+
+    /// rs10 分块冻结探针子命令 `staged-replay`：全旗标形态解析——档案 + 行号
+    /// + 采样数 + 冻结臂 + 块粒度臂 + 库 / provider / model。
+    #[test]
+    fn learning_smoke_staged_replay_parses_the_full_probe_shape() {
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "staged-replay",
+            "--replay-archive",
+            "/obs/learning-live/2026-12-01/calls.jsonl",
+            "--rows",
+            "1,7",
+            "--runs",
+            "3",
+            "--freeze",
+            "off",
+            "--table-blocks",
+            "whole",
+            "--db",
+            "/snap/smoke.sqlite",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-5",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::StagedReplay {
+            replay_archive,
+            rows,
+            runs,
+            freeze,
+            table_blocks,
+            db,
+            provider,
+            model,
+        } = command
+        else {
+            panic!("expected staged-replay");
+        };
+        assert_eq!(
+            replay_archive,
+            PathBuf::from("/obs/learning-live/2026-12-01/calls.jsonl")
+        );
+        assert_eq!(rows, [1, 7], "--rows 逗号分隔");
+        assert_eq!(runs, 3);
+        assert_eq!(freeze, super::StagedReplayFreeze::Off, "--freeze off 对照臂");
+        assert_eq!(
+            table_blocks,
+            super::StagedReplayTableBlocks::Whole,
+            "--table-blocks whole 整表一轮"
+        );
+        assert_eq!(db, Some(PathBuf::from("/snap/smoke.sqlite")));
+        assert_eq!(provider.as_deref(), Some("openai"));
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+    }
+
+    /// 最小形态：只有档案 + 行号也合法——冻结臂缺省 on、块粒度缺省
+    /// by_nomination、采样数缺省 5、库与模型缺省。
+    #[test]
+    fn learning_smoke_staged_replay_defaults_to_freeze_on_by_nomination() {
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "staged-replay",
+            "--replay-archive",
+            "/obs/calls.jsonl",
+            "--rows",
+            "2",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::StagedReplay {
+            replay_archive,
+            rows,
+            runs,
+            freeze,
+            table_blocks,
+            db,
+            provider,
+            model,
+        } = command
+        else {
+            panic!("expected staged-replay");
+        };
+        assert_eq!(replay_archive, PathBuf::from("/obs/calls.jsonl"));
+        assert_eq!(rows, [2]);
+        assert_eq!(runs, 5, "采样数缺省 5");
+        assert_eq!(freeze, super::StagedReplayFreeze::On, "冻结臂缺省 on");
+        assert_eq!(
+            table_blocks,
+            super::StagedReplayTableBlocks::ByNomination,
+            "块粒度缺省 by_nomination"
+        );
+        assert_eq!(db, None);
+        assert_eq!(provider, None);
+        assert_eq!(model, None);
+    }
+
+    /// 用法错误在解析期就拦下：`--replay-archive` 与 `--rows` 必填；`--freeze`
+    /// 只认 on | off；`--table-blocks` 只认 by_nomination | whole。
+    #[test]
+    fn learning_smoke_staged_replay_rejects_usage_errors_at_parse_time() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["nomicore", "learning-smoke", "staged-replay"]
+                    .iter()
+                    .copied()
+                    .chain(args.iter().copied()),
+            )
+        };
+        let kind = |args: &[&str]| match parse(args) {
+            Ok(_) => panic!("must be a usage error: {args:?}"),
+            Err(error) => error.kind(),
+        };
+
+        assert_eq!(
+            kind(&["--replay-archive", "/obs/calls.jsonl"]),
+            ErrorKind::MissingRequiredArgument,
+            "--rows 必填"
+        );
+        assert_eq!(
+            kind(&["--rows", "1"]),
+            ErrorKind::MissingRequiredArgument,
+            "--replay-archive 必填"
+        );
+        assert_eq!(
+            kind(&["--replay-archive", "/obs/calls.jsonl", "--rows", "1", "--freeze", "maybe"]),
+            ErrorKind::InvalidValue,
+            "--freeze 只认 on | off"
+        );
+        assert_eq!(
+            kind(&[
+                "--replay-archive",
+                "/obs/calls.jsonl",
+                "--rows",
+                "1",
+                "--table-blocks",
+                "per_word",
+            ]),
+            ErrorKind::InvalidValue,
+            "--table-blocks 只认 by_nomination | whole"
         );
     }
 

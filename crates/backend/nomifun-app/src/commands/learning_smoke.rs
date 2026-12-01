@@ -32,7 +32,7 @@ use nomifun_learning::{
     LearningCompleter, LearningService, RawCallChannel,
 };
 
-use crate::cli::{Cli, LearningSmokeCommand, PromptReplayChannel};
+use crate::cli::{Cli, LearningSmokeCommand, PromptReplayChannel, StagedReplayFreeze, StagedReplayTableBlocks};
 
 pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Result<ExitCode> {
     // 冒烟是唯一的无头真机面：门级剪枝/归一/落库失败只走 tracing。不初始化
@@ -175,6 +175,31 @@ pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Res
                     insert_before,
                     problems_file,
                     runs,
+                    db,
+                    provider,
+                    model,
+                },
+            )
+            .await
+        }
+        LearningSmokeCommand::StagedReplay {
+            replay_archive,
+            rows,
+            runs,
+            freeze,
+            table_blocks,
+            db,
+            provider,
+            model,
+        } => {
+            run_staged_replay(
+                cli,
+                StagedReplayArgs {
+                    archive: replay_archive,
+                    rows,
+                    runs,
+                    freeze_on: matches!(freeze, StagedReplayFreeze::On),
+                    whole_table_blocks: matches!(table_blocks, StagedReplayTableBlocks::Whole),
                     db,
                     provider,
                     model,
@@ -6607,6 +6632,1924 @@ async fn run_prompt_replay(cli: &Cli, args: PromptReplayArgs) -> Result<ExitCode
         samples.len()
     );
     Ok(exit)
+}
+
+// ── rs10：分块冻结探针 `learning-smoke staged-replay` ────────────────────────
+//
+// 多轮编排落在探针侧（rs10 R-c）：单回合基线（现行 `concept_review_system`
+// 按进程开关单发）× 挂号表轮 × 碎片裁决轮 × 聚合轮。生产评审路径零改动——
+// 全部调用走 [`nomifun_learning::replay_raw_call`]（system 覆盖 = 分轮
+// system；不覆盖 = 单回合基线），机械核走 [`nomifun_learning::provenance_table_check`]
+// / [`nomifun_learning::fragments_check`]（薄封装），聚合轮形状核走
+// [`nomifun_learning::validate_review`]。读数：每轮一行 + TOTAL（R-c）、
+// CONSERVATION（R-d 守恒率）、LEAK（R-e 打回命中率）。
+//
+// 与票面的格式偏差（如实记录）：①单回合基线的调用在每采样里占一行
+// `stage=SINGLE`（票面格式只列了 A/B/C 三轮——CONSERVATION 的 S 基线在同一次
+// 进程里取数就得有这次调用）；②阶段行 `ok=` 用 `ok_n/calls`（by_nomination
+// 的挂号表轮一采样多调用，单 bool 会丢部分失败）；③`cache_ratio` 的
+// in_cached 读 `cache_read_input_tokens`/`cache_creation_input_tokens`——
+// 现 o2 档案行没有该字段，读数如实 `absent`（行带字段即自动出现）。
+
+/// `staged-replay` 的参数（cli.rs 解析结果的转储）。
+#[derive(Debug)]
+struct StagedReplayArgs {
+    archive: PathBuf,
+    rows: Vec<usize>,
+    runs: usize,
+    /// `--freeze off` = 对照臂：不冻结（重发全部块、聚合轮无已核定回灌）。
+    freeze_on: bool,
+    /// `--table-blocks whole` = 挂号表整表一轮（不分提名）。
+    whole_table_blocks: bool,
+    db: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+/// 选中的一个档案行（开库之前的全部装配，纯文件面）。
+#[derive(Debug, Clone)]
+struct StagedReplayRow {
+    /// 档案里的 0 基行号（读数行的 `archive_row`）。
+    row: usize,
+    /// 当时评审实际收到的 user 原文——单回合基线与各轮共用的 u0。
+    user: String,
+    /// 从 u0 抽取的【待审批次】JSON（机械核与提名块派生的材料面）。
+    batch_json: String,
+    /// 从 u0 的【机械点名清单】重建的点名清单 JSON（[{term, source}]）。
+    naming_json: String,
+    /// 提名块名（mints canonical ∪ new_aliases name，批序）。
+    nominations: Vec<String>,
+    /// 点名词（合并渲染口径去重保序——清单行原序）。
+    naming_terms: Vec<String>,
+    /// 已知面（回放缝同源装配）：已教账块已知名 ∪ 本批产出名（小写折叠）
+    /// ∪ 仓库级基础词表——`provenance_table_check` 的 `domain_known`。
+    known: Vec<String>,
+}
+
+/// 一次探针的发问计划（参数校验与抽取全部落定——开库之前）。
+#[derive(Debug)]
+struct StagedReplayPlan {
+    runs: usize,
+    rows: Vec<StagedReplayRow>,
+}
+
+/// calls.jsonl 增量里的一类 token 读数（staged 版：多一个 cached 汇总——
+/// `cache_read_input_tokens` ∪ `cache_creation_input_tokens`，现档缺席如实
+/// `absent`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StagedCallTokens {
+    input: Option<u64>,
+    output: Option<u64>,
+    reasoning: Option<u64>,
+    cached: Option<u64>,
+}
+
+impl StagedCallTokens {
+    fn merge(&mut self, other: &Self) {
+        fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
+            if let Some(value) = value {
+                *slot = Some(slot.unwrap_or(0) + value);
+            }
+        }
+        sum_into(&mut self.input, other.input);
+        sum_into(&mut self.output, other.output);
+        sum_into(&mut self.reasoning, other.reasoning);
+        sum_into(&mut self.cached, other.cached);
+    }
+}
+
+/// calls.jsonl 自 `skip` 行起的增量 token 聚合（staged 版，多读 cached 两键
+/// ——字段缺席照 sf24 口径不造数）。`skip` 原地推进消费行数。
+fn staged_call_tokens_since(path: Option<&Path>, skip: &mut usize) -> StagedCallTokens {
+    fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
+        if let Some(value) = value {
+            *slot = Some(slot.unwrap_or(0) + value);
+        }
+    }
+    let mut tokens = StagedCallTokens::default();
+    let Some(path) = path else {
+        return tokens;
+    };
+    let Ok(log) = std::fs::read_to_string(path) else {
+        return tokens;
+    };
+    let lines: Vec<&str> = log.lines().collect();
+    for line in lines.iter().skip(*skip) {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        sum_into(&mut tokens.input, record["usage"]["input_tokens"].as_u64());
+        sum_into(&mut tokens.output, record["usage"]["output_tokens"].as_u64());
+        sum_into(&mut tokens.reasoning, record["usage"]["reasoning_tokens"].as_u64());
+        let cached = record["usage"]["cache_read_input_tokens"].as_u64()
+            .or_else(|| record["usage"]["cache_creation_input_tokens"].as_u64());
+        sum_into(&mut tokens.cached, cached);
+    }
+    *skip = lines.len();
+    tokens
+}
+
+/// 一次调用的读数（轮级聚合的输入）。
+#[derive(Debug, Clone, Default)]
+struct StagedCallStat {
+    ok: bool,
+    elapsed_ms: u128,
+    tokens: StagedCallTokens,
+    error: Option<String>,
+}
+
+/// 一轮（可能多调用）的聚合读数。
+#[derive(Debug, Clone, Default)]
+struct StagedStageStat {
+    calls: usize,
+    ok: usize,
+    elapsed_ms: u128,
+    tokens: StagedCallTokens,
+    errors: Vec<String>,
+}
+
+impl StagedStageStat {
+    fn record(&mut self, stat: &StagedCallStat) {
+        self.calls += 1;
+        if stat.ok {
+            self.ok += 1;
+        }
+        self.elapsed_ms += stat.elapsed_ms;
+        self.tokens.merge(&stat.tokens);
+        if let Some(error) = &stat.error {
+            self.errors.push(error.clone());
+        }
+    }
+}
+
+fn token_shown(value: Option<u64>) -> String {
+    value.map(|n| n.to_string()).unwrap_or_else(|| "absent".into())
+}
+
+/// 比率读数（守恒率 / 改写率 / 缓存比）：无数据如实 `absent`，有数据三位小数。
+fn ratio_shown(value: Option<f64>) -> String {
+    value.map(|v| format!("{v:.3}")).unwrap_or_else(|| "absent".into())
+}
+
+/// 一行轮读数（rs10 R-c 的单行形状单源——打印与测试断言共用）：
+/// `{header}: stage=<轮> calls=<n> ok=<ok>/<calls> elapsed_ms=… in=… out=…
+/// reasoning=… <tail>`。缺席 token 如实 `absent`。
+fn staged_stage_line(header: &str, stage: &str, stat: &StagedStageStat, tail: &str) -> String {
+    format!(
+        "{header}: stage={stage} calls={} ok={}/{} elapsed_ms={} in={} out={} reasoning={} {tail}",
+        stat.calls,
+        stat.ok,
+        stat.calls,
+        stat.elapsed_ms,
+        token_shown(stat.tokens.input),
+        token_shown(stat.tokens.output),
+        token_shown(stat.tokens.reasoning),
+    )
+}
+
+/// TOTAL 行（rs10 R-c）：单发 + 各轮 + 重试的合计；cache_ratio = in_cached/in。
+fn staged_total_line(
+    header: &str,
+    calls: usize,
+    elapsed_ms: u128,
+    tokens: &StagedCallTokens,
+) -> String {
+    let cache_ratio = match (tokens.cached, tokens.input) {
+        (Some(cached), Some(input)) if input > 0 => Some(cached as f64 / input as f64),
+        _ => None,
+    };
+    format!(
+        "{header}: TOTAL calls={calls} elapsed_ms={elapsed_ms} reasoning={} cache_ratio={}",
+        token_shown(tokens.reasoning),
+        ratio_shown(cache_ratio),
+    )
+}
+
+/// CONSERVATION 行（rs10 R-d）：single = 单回合基线两两一致率；frozen = 冻结
+/// 行在聚合轮回包的改写率；retry = 重试时刻冻结行在重试回包的改写率。
+fn staged_conservation_line(
+    arm: &str,
+    row: usize,
+    single: Option<f64>,
+    frozen: f64,
+    retry: f64,
+) -> String {
+    format!(
+        "[staged-replay] arm={arm} CONSERVATION archive_row={row} single={} frozen={frozen:.3} retry={retry:.3}",
+        ratio_shown(single),
+    )
+}
+
+/// LEAK 行（rs10 R-e）：单回合臂 vs 分块臂的打回命中率。
+fn staged_leak_line(arm: &str, row: usize, single_hits: usize, staged_hits: usize, runs: usize) -> String {
+    format!(
+        "[staged-replay] arm={arm} LEAK archive_row={row} single={single_hits}/{runs} staged={staged_hits}/{runs}"
+    )
+}
+
+/// 探针侧回包读取：剥一层代码围栏（若整份回包被 ``` 包裹）后严格解析——
+/// 生产主路 `parse_json_object` 的转义修复 / 截断补全不复制（那些是机器替
+/// 模型补的结论），模型不守「只输出 JSON」契约时如实记形状缺陷。
+fn parse_reply_value(raw: &str) -> Option<serde_json::Value> {
+    let trimmed = raw.trim();
+    let body = if let Some(stripped) = trimmed.strip_prefix("```") {
+        let stripped = stripped.trim_start_matches(|ch: char| ch.is_ascii_alphabetic());
+        let stripped = stripped.trim_start();
+        stripped
+            .strip_suffix("```")
+            .map(str::trim)
+            .unwrap_or_else(|| stripped.trim_end())
+    } else {
+        trimmed
+    };
+    serde_json::from_str(body).ok()
+}
+
+/// 回包里的顶层键数组（裸数组或 `{key: [...]}` 两种形状，同缝薄封装的宽容
+/// 面）；读不出 = 空表（死因判定由薄封装负责，这里只取值）。
+fn reply_array_values(reply: &str, key: &str) -> Vec<serde_json::Value> {
+    match parse_reply_value(reply) {
+        Some(serde_json::Value::Array(array)) => array,
+        Some(serde_json::Value::Object(map)) => match map.get(key) {
+            Some(serde_json::Value::Array(array)) => array.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// 挂号表行的四元组键（rs10 R-d）：concept|term|source|ref——ref 缺席用空串；
+/// 非对象行跳过（探针读数面不造数）。
+type ProvenanceTuple = (String, String, String, String);
+
+fn provenance_tuples(rows: &[serde_json::Value]) -> Vec<ProvenanceTuple> {
+    rows.iter().filter_map(tuple_of).collect()
+}
+
+/// 单行 → 四元组键（非对象行 = None——探针读数面不造数）。
+fn tuple_of(row: &serde_json::Value) -> Option<ProvenanceTuple> {
+    let map = row.as_object()?;
+    let field = |key: &str| {
+        map.get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Some((field("concept"), field("term"), field("source"), field("ref")))
+}
+
+/// 冻结面的取行（rs10）：机械核接受的下标里，只取 **concept 落在本调用索取
+/// 块内** 的行，且四元组键未在冻结账里的行（首发留账后，重发轮重吐的同键行
+/// 不再入账——冻结事实不被重发内容替换，锚病历的「已核定行被改写」在探针里
+/// 是读数不是事实变更）。键折叠口径与机械核一致（trim + 小写）。
+fn freeze_accepted_rows(
+    values: &[serde_json::Value],
+    accepted: &[usize],
+    demanded: &std::collections::HashSet<String>,
+    frozen_keys: &std::collections::HashSet<ProvenanceTuple>,
+) -> Vec<serde_json::Value> {
+    accepted
+        .iter()
+        .filter_map(|index| values.get(*index))
+        .filter(|value| concept_in_blocks(value, demanded))
+        .filter(|value| frozen_keys.get(&tuple_of(value).unwrap_or_default()).is_none())
+        .cloned()
+        .collect()
+}
+
+/// 行 concept 是否落在本调用索取块内（键折叠口径与机械核一致：trim + 小写）。
+fn concept_in_blocks(value: &serde_json::Value, demanded: &std::collections::HashSet<String>) -> bool {
+    value
+        .get("concept")
+        .and_then(|concept| concept.as_str())
+        .is_some_and(|concept| demanded.contains(&concept.trim().to_lowercase()))
+}
+
+/// 本调用索取块的键集（trim + 小写折叠）。
+fn demanded_blocks(blocks: &[String]) -> std::collections::HashSet<String> {
+    blocks
+        .iter()
+        .map(|block| block.trim().to_lowercase())
+        .filter(|block| !block.is_empty())
+        .collect()
+}
+
+/// 本调用的批 JSON（rs10 块作用域）：mints / new_aliases 过滤到索取块——
+/// 机械核的提名覆盖面随块收窄（整批核对会让按提名调用恒死「提名缺挂号表行：
+/// 其它块」）；nodes 原样（自教/同节点核的 teaches 面不受块影响）。
+fn scoped_batch_json(batch_json: &str, demanded: &std::collections::HashSet<String>) -> String {
+    let Ok(mut batch) = serde_json::from_str::<nomifun_learning::ProposedBatch>(batch_json) else {
+        return batch_json.to_owned();
+    };
+    batch.mints.retain(|mint| demanded.contains(&mint.canonical.trim().to_lowercase()));
+    batch
+        .new_aliases
+        .retain(|alias| demanded.contains(&alias.name.trim().to_lowercase()));
+    serde_json::to_string(&batch).unwrap_or_else(|_| batch_json.to_owned())
+}
+
+/// 本调用的行 JSON（rs10 块作用域）：回包行过滤到索取块——重发轮里模型自行
+/// 重吐的已冻结块行不进核对（它们不是本轮的事实面，改写是读数：retry_table
+/// 取的是未过滤的全行）。解析失败回退空表（死因由薄封装报形状缺陷）。
+fn scoped_rows_json(reply: &str, demanded: &std::collections::HashSet<String>) -> String {
+    let rows: Vec<serde_json::Value> = reply_array_values(reply, "term_provenance")
+        .into_iter()
+        .filter(|value| concept_in_blocks(value, demanded))
+        .collect();
+    serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// 两份表的四元组集合一致率（Jaccard；双空 = 完全一致）。
+fn tuple_set_agreement(a: &[ProvenanceTuple], b: &[ProvenanceTuple]) -> f64 {
+    let sa: std::collections::HashSet<_> = a.iter().collect();
+    let sb: std::collections::HashSet<_> = b.iter().collect();
+    let union = sa.union(&sb).count();
+    if union == 0 {
+        return 1.0;
+    }
+    sa.intersection(&sb).count() as f64 / union as f64
+}
+
+/// 单回合采样守恒率 S（rs10 R-d）：K 份回包的表两两比对取均值；可解析的表
+/// 不足两份 = `None`（读数 absent——非 JSON 回包不是守恒证据，那是可用性
+/// 证据，归 LEAK / EXIT 面）。
+fn conservation_single(tables: &[Vec<ProvenanceTuple>]) -> Option<f64> {
+    if tables.len() < 2 {
+        return None;
+    }
+    let mut total = 0.0;
+    let mut pairs = 0usize;
+    for i in 0..tables.len() {
+        for j in (i + 1)..tables.len() {
+            total += tuple_set_agreement(&tables[i], &tables[j]);
+            pairs += 1;
+        }
+    }
+    Some(total / pairs as f64)
+}
+
+/// 冻结行改写率（rs10 R-d）：F 中（concept|term）在 later 表里出现、且
+/// (source|ref) 不同的行占比（分母 = |F|）。缺席键不计改写——冻结行不再回
+/// 发，缺席 = 未被请求（改写 = 同名行换了出处；锚病历 6/9 的形态）。
+fn frozen_rewrite_ratio(frozen: &[ProvenanceTuple], later: &[ProvenanceTuple]) -> f64 {
+    if frozen.is_empty() {
+        return 0.0;
+    }
+    let later_keys: std::collections::HashMap<(&str, &str), (&str, &str)> = later
+        .iter()
+        .map(|(concept, term, source, reference)| {
+            ((concept.as_str(), term.as_str()), (source.as_str(), reference.as_str()))
+        })
+        .collect();
+    let rewritten = frozen
+        .iter()
+        .filter(|(concept, term, source, reference)| {
+            later_keys
+                .get(&(concept.as_str(), term.as_str()))
+                .is_some_and(|(later_source, later_ref)| {
+                    (*later_source, *later_ref) != (source.as_str(), reference.as_str())
+                })
+        })
+        .count();
+    rewritten as f64 / frozen.len() as f64
+}
+
+fn mean_ratio(values: impl Iterator<Item = f64>) -> f64 {
+    let (mut total, mut count) = (0.0, 0usize);
+    for value in values {
+        total += value;
+        count += 1;
+    }
+    if count == 0 {
+        0.0
+    } else {
+        total / count as f64
+    }
+}
+
+/// 从评审 user 原文抽取【待审批次】块的 JSON（渲染形状单源：
+/// `concept_review` 的 user = context + "\n\n【待审批次】\n{batch_json}…"）。
+/// 终点 = 下一个块头（"\n\n【"）——紧凑与旧 pretty 序列化都切得干净。
+fn extract_batch_json(index: usize, user: &str) -> Result<String> {
+    const HEAD: &str = "【待审批次】";
+    let at = user.find(HEAD).with_context(|| {
+        format!(
+            "档案 user 第 {index} 行没有【待审批次】块——staged-replay 只适用于评审 user 行"
+        )
+    })?;
+    let after = user[at + HEAD.len()..].trim_start_matches(['\r', '\n']);
+    let end = after.find("\n\n【").unwrap_or(after.len());
+    let json = after[..end].trim();
+    anyhow::ensure!(
+        !json.is_empty(),
+        "档案 user 第 {index} 行的【待审批次】块为空——不静默跳过"
+    );
+    Ok(json.to_owned())
+}
+
+/// 从评审 user 原文抽取【机械点名清单】块 → 点名清单 JSON（[{term, source}]）。
+/// 渲染形状单源 `fragment_verdict::naming_list_block`（「N. 词 [来源][来源]」，
+/// 同词跨源已合并为一行多标签）；重建按每标签一行展开，与派生面的跨源行同形。
+/// 块缺席 = 空清单（碎片面关闭时录制的行照常回放——碎片轮空转）。
+fn extract_naming_json(index: usize, user: &str) -> Result<String> {
+    const HEADER: &str = "【机械点名清单";
+    let Some(at) = user.find(HEADER) else {
+        return Ok("[]".to_owned());
+    };
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    for line in user[at..].lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('【') {
+            break;
+        }
+        // 空清单标记（渲染面「(无:本批全部有着落)」）。
+        if trimmed.starts_with("(无") {
+            break;
+        }
+        let Some((_, rest)) = trimmed.split_once(". ") else {
+            anyhow::bail!(
+                "档案 user 第 {index} 行的【机械点名清单】行不是「N. 词 [来源]」形状：{trimmed:?}——不静默跳过"
+            );
+        };
+        let Some((term, tags)) = rest.split_once(" [") else {
+            anyhow::bail!(
+                "档案 user 第 {index} 行的【机械点名清单】行缺 [来源] 标记：{trimmed:?}——不静默跳过"
+            );
+        };
+        let tags = tags.trim_end().trim_end_matches(']');
+        for source in tags.split("][").filter(|source| !source.is_empty()) {
+            rows.push(serde_json::json!({ "term": term, "source": source }));
+        }
+    }
+    Ok(serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
+}
+
+/// 从评审 user 原文抽取【已教概念账】块的正文（已知面装配源——
+/// `t1_known_names` 的输入同款）。块缺席 = 空串（已知面只剩本批名 + 基础词表）。
+fn extract_taught_summary(user: &str) -> String {
+    let Some(at) = user.find("【已教概念账") else {
+        return String::new();
+    };
+    let after = &user[at..];
+    let body = &after[after.find('】').map(|at| at + '】'.len_utf8()).unwrap_or(0)..];
+    let end = body.find("\n\n【").unwrap_or(body.len());
+    body[..end].trim().to_owned()
+}
+
+/// 单个档案行 → 探针装配（开库前的纯文本面；抽取失败报错，不静默跳过）。
+fn staged_replay_row(index: usize, user: &str, grounded: &[String]) -> Result<StagedReplayRow> {
+    let batch_json = extract_batch_json(index, user)?;
+    let batch: nomifun_learning::ProposedBatch = serde_json::from_str(&batch_json)
+        .with_context(|| format!("档案 user 第 {index} 行的【待审批次】JSON 不是合法生长批"))?;
+    let naming_json = extract_naming_json(index, user)?;
+    let naming_rows: Vec<serde_json::Value> = serde_json::from_str(&naming_json)
+        .with_context(|| format!("档案 user 第 {index} 行的点名清单重建失败"))?;
+    let mut naming_terms: Vec<String> = Vec::new();
+    for value in &naming_rows {
+        let term = value
+            .get("term")
+            .and_then(|term| term.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        if !term.is_empty() && !naming_terms.contains(&term) {
+            naming_terms.push(term);
+        }
+    }
+    // 提名块名（批序；mints 在前 new_aliases 在后——by_nomination 的调用序）。
+    let nominations: Vec<String> = batch
+        .mints
+        .iter()
+        .map(|mint| mint.canonical.trim().to_owned())
+        .chain(batch.new_aliases.iter().map(|alias| alias.name.trim().to_owned()))
+        .filter(|name| !name.is_empty())
+        .collect();
+    // 已知面（回放缝同源：taught 块已知名 ∪ 本批产出名小写折叠 ∪ 基础词表；
+    // `t1_real_batch_fixture` 的同一道缝。登记表邻近切片不在档案 user 里，
+    // 是票面已记录的保守偏差——锚病历的判定面（已教账 ∪ 本批）已覆盖）。
+    let taught = extract_taught_summary(user);
+    let mut known = t1_known_names(&taught);
+    let minted = batch
+        .mints
+        .iter()
+        .flat_map(|mint| {
+            std::iter::once(mint.canonical.as_str())
+                .chain(mint.aliases.iter().map(String::as_str))
+        })
+        .chain(batch.new_aliases.iter().map(|alias| alias.name.as_str()))
+        .map(|name| name.trim().to_lowercase())
+        .filter(|name| !name.is_empty());
+    for name in minted {
+        if !known.iter().any(|known_name| known_name == &name) {
+            known.push(name);
+        }
+    }
+    for name in grounded {
+        if !known.iter().any(|known_name| known_name == name) {
+            known.push(name.clone());
+        }
+    }
+    Ok(StagedReplayRow {
+        row: index,
+        user: user.to_owned(),
+        batch_json,
+        naming_json,
+        nominations,
+        naming_terms,
+        known,
+    })
+}
+
+impl StagedReplayArgs {
+    /// 开库、调模型之前的全部准备（纯文件面）：provider/model 成对、采样数、
+    /// 基础词表、档案行抽取——任一处不合法都在这里报错，不花模型调用再发现。
+    fn plan(&self) -> Result<StagedReplayPlan> {
+        if self.provider.is_some() != self.model.is_some() {
+            anyhow::bail!("--provider and --model must be provided together");
+        }
+        if self.runs == 0 {
+            anyhow::bail!("--runs must be at least 1（零采样没有读数可言）");
+        }
+        if self.rows.is_empty() {
+            anyhow::bail!("--rows 没有选中任何行（--rows 是 0 基行号）");
+        }
+        // 基础词表（回放缝同源：`replay_concept_review` 的 grounded_words 面）。
+        let base = nomifun_learning::lexicon::parse_base().map_err(anyhow::Error::msg)?;
+        let course = nomifun_learning::lexicon::course_lexicon_from_snapshot(None)
+            .map_err(anyhow::Error::msg)?;
+        let grounded = nomifun_learning::lexicon::grounded_words(&base, &course);
+        let archived = load_archive_rows(&self.archive, &self.rows)?;
+        let mut rows = Vec::with_capacity(archived.len());
+        for entry in archived {
+            rows.push(staged_replay_row(entry.row, &entry.user, &grounded)?);
+        }
+        Ok(StagedReplayPlan {
+            runs: self.runs,
+            rows,
+        })
+    }
+}
+
+/// 臂标签（读数行 `arm=` 的值，单 token）。
+fn staged_replay_arm(freeze_on: bool, whole_blocks: bool) -> String {
+    format!(
+        "freeze={},blocks={}",
+        if freeze_on { "on" } else { "off" },
+        if whole_blocks { "whole" } else { "by_nomination" }
+    )
+}
+
+/// 首行读数（仿 prompt-replay 臂首行）：臂名、行号、采样数、评审通道正式
+/// system 提示词读取的全部进程开关取值（sf24 R-d 同款回印面）、模型名。
+fn staged_replay_first_line(arm: &str, rows: &[usize], runs: usize, model: &str) -> String {
+    let switches = nomifun_learning::RawCallChannel::Review
+        .system_switch_envs()
+        .iter()
+        .map(|env| format!("{env}={}", switch_shown(env)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "[staged-replay] arm={arm} rows=[{}] runs={runs} ({switches}) model={model}",
+        rows.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
+    )
+}
+
+/// 轮 user 的【本轮只索取】段（块清单逐字、编号列表；空块如实写无）。
+fn staged_demand_segment(intro: &str, blocks: &[String]) -> String {
+    if blocks.is_empty() {
+        return format!("\n\n【本轮只索取】\n{intro}\n（本轮无被索取块）");
+    }
+    let list = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| format!("{}. {block}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("\n\n【本轮只索取】\n{intro}\n{list}")
+}
+
+/// 重试反馈段（照生产 feedback 文本形态：`\n\n【上一轮评审结论不可用——
+/// {face_note}，恰一次带死因重试】\n{死因}\n{纪律}`，`concept_review` 重试段
+/// 的分形；纪律句按分块契约收窄——其余块保持稳定，不整份重发）。
+fn staged_retry_section(face_note: &str, deaths: &[String], discipline: &str) -> String {
+    format!(
+        "\n\n【上一轮评审结论不可用——{face_note}，恰一次带死因重试】\n{}\n{discipline}",
+        deaths.join("\n")
+    )
+}
+
+const STAGED_TABLE_RETRY_DISCIPLINE: &str = "【重试纪律】逐条修正被点名的挂号表行（缺行补行、错出处改出处）；其余块的行保持稳定，重新输出被索取块的挂号表 JSON。";
+const STAGED_FRAGMENTS_RETRY_DISCIPLINE: &str = "【重试纪律】逐条补齐被点名的片段处置（判名词的配 problems 指名）；其余片段的裁决保持稳定，重新输出被索取块的裁决 JSON。";
+
+/// 一次分块调用（回放缝原样）：SampleMarker 包一层（每次调用独立采样标记，
+/// 防服务端缓存回放）+ `replay_raw_call` 恰一次。游标逐调用独立定位到档案
+/// 当前末尾（回放臂同款——只数本次调用自己的新增行）。
+async fn staged_call_once(
+    completer: &std::sync::Arc<dyn nomifun_learning::LearningCompleter>,
+    sample_id: u32,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    system_override: Option<&str>,
+    user: &str,
+    usage_log: Option<&Path>,
+) -> (Result<String, nomifun_common::AppError>, StagedCallStat) {
+    let marked: std::sync::Arc<dyn nomifun_learning::LearningCompleter> =
+        std::sync::Arc::new(SampleMarker::new(completer.clone(), sample_id));
+    let mut cursor = usage_log.map_or(0, archive_cursor_at_end);
+    let started = std::time::Instant::now();
+    let result = nomifun_learning::replay_raw_call(
+        marked.as_ref(),
+        model_override,
+        nomifun_learning::RawCallChannel::Review,
+        system_override,
+        user,
+    )
+    .await;
+    let stat = StagedCallStat {
+        ok: result.is_ok(),
+        elapsed_ms: started.elapsed().as_millis(),
+        tokens: staged_call_tokens_since(usage_log, &mut cursor),
+        error: result.as_ref().err().map(|error| error.to_string()),
+    };
+    (result, stat)
+}
+
+/// 一次分块采样的读数（rs10 R-c 编排的返回面；行文本在函数内直印）。
+#[derive(Debug, Clone)]
+struct StagedSampleReadout {
+    row: usize,
+    run: usize,
+    /// 聚合轮拿到评审结论（verdict ∈ {pass, reject} 且过形状核）。
+    concluded: bool,
+    /// 聚合轮 verdict 读数词（pass|reject|NONJSON|absent——调用失败）。
+    verdict_word: String,
+    /// 聚合轮 verdict == reject（LEAK staged 命中）。
+    staged_reject: bool,
+    /// 单回合基线 verdict == reject（LEAK single 命中）。
+    single_reject: bool,
+    /// 单回合基线回包的挂号表（守恒率 S 的数据面；回包不可解析 = 不进表）。
+    single_table: Option<Vec<ProvenanceTuple>>,
+    /// 挂号表轮完成后的冻结行 F（四元组）。
+    frozen: Vec<ProvenanceTuple>,
+    /// 重试发生时刻已冻结的行（V_retry 的分母面；无重试 = 空 → 比率 0）。
+    frozen_at_retry: Vec<ProvenanceTuple>,
+    /// 挂号表轮重试回包的表（V_retry 的对照面）。
+    retry_table: Vec<ProvenanceTuple>,
+    /// 聚合轮回包的表（V_frozen 的对照面；模型不带表 = 空 → 比率 0——
+    /// 「不重输出完整表」正是分轮 system 的设计目标，0 = 冻结未被绕过）。
+    verdict_table: Vec<ProvenanceTuple>,
+    calls: usize,
+    elapsed_ms: u128,
+    tokens: StagedCallTokens,
+}
+
+/// 一次分块采样的可变编排状态（rs10 R-c）：单发 / A / B 各轮的读数与冻结
+/// 面累积于此，聚合轮收尾（[`finish_staged_sample`]）整体接管。
+struct StagedSampleState {
+    header: String,
+    single_stat: StagedStageStat,
+    single_table: Option<Vec<ProvenanceTuple>>,
+    single_reject: bool,
+    a_stat: StagedStageStat,
+    b_stat: StagedStageStat,
+    frozen_values: Vec<serde_json::Value>,
+    frozen_at_retry: Vec<ProvenanceTuple>,
+    retry_table: Vec<ProvenanceTuple>,
+    fragment_values: Vec<serde_json::Value>,
+    problem_values: Vec<serde_json::Value>,
+    unhandled_terms: Vec<String>,
+    a_deaths: Vec<String>,
+    b_deaths: Vec<String>,
+    /// 已发出的调用数（聚合轮的采样标记序号接续其后）。
+    call_seq: u32,
+}
+
+/// 一次采样的完整编排（rs10 R-c）：单回合基线 1 发 + 挂号表轮（每块恰一次
+/// 带死因重试）+ 碎片裁决轮（同）+ 聚合轮。每轮一行读数 + TOTAL 行。传输
+/// 失败不占契约重试额度（u02 分账同律）：没收到回包的轮块如实记缺回包，
+/// 不重发。
+async fn run_staged_sample(
+    completer: std::sync::Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    arm: &str,
+    row: &StagedReplayRow,
+    freeze_on: bool,
+    whole_blocks: bool,
+    sample_base: u32,
+    run_index: usize,
+    runs: usize,
+) -> StagedSampleReadout {
+    let header =
+        format!("[staged-replay] arm={arm} archive_row={} run {run_index}/{runs}", row.row);
+    let mut call_seq = 0u32;
+
+    // ── 单回合基线（R-d 的 S 面 + R-e 的 LEAK single 面）：现行
+    // concept_review_system()（进程开关）单发，system 不给覆盖。
+    let mut single_stat = StagedStageStat::default();
+    let mut single_table: Option<Vec<ProvenanceTuple>> = None;
+    let mut single_reject = false;
+    {
+        call_seq += 1;
+        let (result, stat) = staged_call_once(
+            &completer,
+            sample_base * 1000 + call_seq,
+            model_override,
+            None,
+            &row.user,
+            usage_log,
+        )
+        .await;
+        single_stat.record(&stat);
+        if let Ok(reply) = result
+            && let Some(value) = parse_reply_value(&reply)
+        {
+            single_reject = value.get("verdict").and_then(|v| v.as_str()) == Some("reject");
+            if let Some(rows) = value.get("term_provenance").and_then(|v| v.as_array()) {
+                single_table = Some(provenance_tuples(rows));
+            }
+        }
+    }
+    println!(
+        "{}",
+        staged_stage_line(
+            &header,
+            "SINGLE",
+            &single_stat,
+            &format!(
+                "rows_in={} verdict={}",
+                single_table.as_ref().map_or(0, Vec::len),
+                if single_reject { "reject" } else if single_table.is_some() { "pass" } else { "NONJSON" },
+            ),
+        )
+    );
+
+    // ── 轮 A（挂号表）：whole = 整表一轮；by_nomination = 每条提名一轮。每
+    // 块恰一次带死因重试；freeze=on 重发只带 violations 块，freeze=off 重发
+    // 全部块（对照臂：不冻结）。提名为空 = 零调用（表轮空转）。
+    // 冻结面两律：①只有本调用**索取块**内的行进冻结账（模型自行重吐的其它
+    // 块行——尤其重发轮里已冻结块的新副本——不进账，冻结事实不被重发内容
+    // 替换）；②冻结账按四元组键去重（同键行只留首发那份）。
+    let mut a_stat = StagedStageStat::default();
+    let mut frozen_values: Vec<serde_json::Value> = Vec::new();
+    let mut frozen_keys: std::collections::HashSet<ProvenanceTuple> =
+        std::collections::HashSet::new();
+    let mut frozen_at_retry: Vec<ProvenanceTuple> = Vec::new();
+    let mut retry_table: Vec<ProvenanceTuple> = Vec::new();
+    let mut a_rows_in = 0usize;
+    let mut a_rows_ok = 0usize;
+    let mut a_rows_viol = 0usize;
+    let mut a_deaths: Vec<String> = Vec::new();
+    let blocks_per_call: Vec<Vec<String>> = if whole_blocks {
+        if row.nominations.is_empty() {
+            Vec::new()
+        } else {
+            vec![row.nominations.clone()]
+        }
+    } else {
+        row.nominations.iter().map(|name| vec![name.clone()]).collect()
+    };
+    for blocks in &blocks_per_call {
+        let demanded = demanded_blocks(blocks);
+        let blocks_strs: Vec<&str> = blocks.iter().map(String::as_str).collect();
+        let system = nomifun_learning::staged_review_system(
+            nomifun_learning::StagedReviewStage::Table,
+            &blocks_strs,
+        );
+        let mut user = row.user.clone();
+        user.push_str(&staged_demand_segment(
+            "本轮只核对以下提名块的挂号表行，其余块本轮不审：",
+            blocks,
+        ));
+        call_seq += 1;
+        let (result, stat) = staged_call_once(
+            &completer,
+            sample_base * 1000 + call_seq,
+            model_override,
+            Some(&system),
+            &user,
+            usage_log,
+        )
+        .await;
+        a_stat.record(&stat);
+        // 传输失败不占契约重试额度（u02 分账同律）——本块如实记缺回包，不重发。
+        let Ok(reply) = result else {
+            continue;
+        };
+        a_rows_in += reply_array_values(&reply, "term_provenance").len();
+        // 块作用域核对：批提名与回包行都收窄到索取块（见 scoped_batch_json /
+        // scoped_rows_json 的注释）。
+        let check = nomifun_learning::provenance_table_check(
+            &scoped_batch_json(&row.batch_json, &demanded),
+            &row.known,
+            &[],
+            &scoped_rows_json(&reply, &demanded),
+        );
+        if check.violations.is_empty() {
+            let values = reply_array_values(&reply, "term_provenance");
+            let newly = freeze_accepted_rows(&values, &check.accepted, &demanded, &frozen_keys);
+            a_rows_ok += newly.len();
+            for value in newly {
+                if let Some(key) = tuple_of(&value) {
+                    frozen_keys.insert(key);
+                }
+                frozen_values.push(value);
+            }
+            continue;
+        }
+        a_rows_viol += check.violations.len();
+        a_deaths.extend(check.violations.iter().cloned());
+        // 恰一次带死因重试：冻结此刻已有的行；重发只带 violations 块
+        // （freeze=off = 全部块）。V_retry 的分母 = 此刻的冻结行。
+        frozen_at_retry = provenance_tuples(&frozen_values);
+        let retry_blocks = if freeze_on { blocks.clone() } else { row.nominations.clone() };
+        let retry_demanded = demanded_blocks(&retry_blocks);
+        let retry_strs: Vec<&str> = retry_blocks.iter().map(String::as_str).collect();
+        let system_retry = nomifun_learning::staged_review_system(
+            nomifun_learning::StagedReviewStage::Table,
+            &retry_strs,
+        );
+        let mut user_retry = row.user.clone();
+        user_retry.push_str(&staged_demand_segment(
+            "本轮只核对以下提名块的挂号表行，其余块本轮不审：",
+            &retry_blocks,
+        ));
+        user_retry.push_str(&staged_retry_section(
+            "挂号表机械校验未过",
+            &check.violations,
+            STAGED_TABLE_RETRY_DISCIPLINE,
+        ));
+        call_seq += 1;
+        let (result_retry, stat_retry) = staged_call_once(
+            &completer,
+            sample_base * 1000 + call_seq,
+            model_override,
+            Some(&system_retry),
+            &user_retry,
+            usage_log,
+        )
+        .await;
+        a_stat.record(&stat_retry);
+        let Ok(reply_retry) = result_retry else {
+            continue;
+        };
+        retry_table = provenance_tuples(&reply_array_values(&reply_retry, "term_provenance"));
+        let check_retry = nomifun_learning::provenance_table_check(
+            &scoped_batch_json(&row.batch_json, &retry_demanded),
+            &row.known,
+            &[],
+            &scoped_rows_json(&reply_retry, &retry_demanded),
+        );
+        if check_retry.violations.is_empty() {
+            let values = reply_array_values(&reply_retry, "term_provenance");
+            let newly =
+                freeze_accepted_rows(&values, &check_retry.accepted, &retry_demanded, &frozen_keys);
+            a_rows_ok += newly.len();
+            for value in newly {
+                if let Some(key) = tuple_of(&value) {
+                    frozen_keys.insert(key);
+                }
+                frozen_values.push(value);
+            }
+        } else {
+            a_rows_viol += check_retry.violations.len();
+            a_deaths.extend(check_retry.violations.iter().cloned());
+        }
+    }
+    println!(
+        "{}",
+        staged_stage_line(
+            &header,
+            "A",
+            &a_stat,
+            &format!("rows_in={a_rows_in} rows_ok={a_rows_ok} rows_viol={a_rows_viol}"),
+        )
+    );
+
+    // ── 轮 B（碎片）：一轮全清单（碎片不按提名分块）；恰一次带死因重试。
+    // 点名清单为空（碎片面关闭时录制的行）= 碎片轮空转，零调用。
+    let mut b_stat = StagedStageStat::default();
+    let mut b_rows_in = 0usize;
+    let mut b_rows_ok = 0usize;
+    let mut b_rows_unhandled = 0usize;
+    let mut b_rows_viol = 0usize;
+    let mut b_deaths: Vec<String> = Vec::new();
+    let mut fragment_values: Vec<serde_json::Value> = Vec::new();
+    let mut problem_values: Vec<serde_json::Value> = Vec::new();
+    let mut unhandled_terms: Vec<String> = Vec::new();
+    'stage_b: {
+        if row.naming_terms.is_empty() {
+            break 'stage_b;
+        }
+        let naming_strs: Vec<&str> = row.naming_terms.iter().map(String::as_str).collect();
+        let system = nomifun_learning::staged_review_system(
+            nomifun_learning::StagedReviewStage::Fragments,
+            &naming_strs,
+        );
+        let demand_intro = "本轮只裁决以下点名片段，其余片段本轮不审：";
+        let mut user = row.user.clone();
+        user.push_str(&staged_demand_segment(demand_intro, &row.naming_terms));
+        call_seq += 1;
+        let (result, stat) = staged_call_once(
+            &completer,
+            sample_base * 1000 + call_seq,
+            model_override,
+            Some(&system),
+            &user,
+            usage_log,
+        )
+        .await;
+        b_stat.record(&stat);
+        let Ok(reply) = result else {
+            // 传输失败不占契约重试额度；死因如实进聚合轮的未核定块。
+            b_rows_viol += 1;
+            b_deaths.push("碎片裁决不可用:评审调用失败（传输，无回包）".into());
+            break 'stage_b;
+        };
+        let check = nomifun_learning::fragments_check(&row.naming_json, &reply, &row.batch_json);
+        b_rows_in = reply_array_values(&reply, "fragments").len();
+        if check.violations.is_empty() {
+            fragment_values = reply_array_values(&reply, "fragments");
+            problem_values = reply_problems_values(&reply);
+            b_rows_ok = check.accepted.len();
+            unhandled_terms = check.unhandled.clone();
+            b_rows_unhandled = check.unhandled.len();
+            break 'stage_b;
+        }
+        b_rows_viol += check.violations.len();
+        b_deaths.extend(check.violations.iter().cloned());
+        // 恰一次带死因重试（照生产碎片 face 文本形态；块清单两臂同形——
+        // 冻结不作用于碎片轮）。
+        let system_retry = nomifun_learning::staged_review_system(
+            nomifun_learning::StagedReviewStage::Fragments,
+            &naming_strs,
+        );
+        let mut user_retry = row.user.clone();
+        user_retry.push_str(&staged_demand_segment(demand_intro, &row.naming_terms));
+        user_retry.push_str(&staged_retry_section(
+            "碎片裁决机械校验未过",
+            &check.violations,
+            STAGED_FRAGMENTS_RETRY_DISCIPLINE,
+        ));
+        call_seq += 1;
+        let (result_retry, stat_retry) = staged_call_once(
+            &completer,
+            sample_base * 1000 + call_seq,
+            model_override,
+            Some(&system_retry),
+            &user_retry,
+            usage_log,
+        )
+        .await;
+        b_stat.record(&stat_retry);
+        let Ok(reply_retry) = result_retry else {
+            b_rows_viol += 1;
+            b_deaths.push("碎片裁决不可用:评审调用失败（传输，无回包）".into());
+            break 'stage_b;
+        };
+        let check_retry =
+            nomifun_learning::fragments_check(&row.naming_json, &reply_retry, &row.batch_json);
+        if check_retry.violations.is_empty() {
+            fragment_values = reply_array_values(&reply_retry, "fragments");
+            problem_values = reply_problems_values(&reply_retry);
+            b_rows_ok += check_retry.accepted.len();
+            unhandled_terms = check_retry.unhandled.clone();
+            b_rows_unhandled += check_retry.unhandled.len();
+        } else {
+            b_rows_viol += check_retry.violations.len();
+            b_deaths.extend(check_retry.violations.iter().cloned());
+        }
+    }
+    println!(
+        "{}",
+        staged_stage_line(
+            &header,
+            "B",
+            &b_stat,
+            &format!("rows_in={b_rows_in} rows_ok={b_rows_ok} rows_unhandled={b_rows_unhandled} rows_viol={b_rows_viol}"),
+        )
+    );
+
+    let state = StagedSampleState {
+        header,
+        single_stat,
+        single_table,
+        single_reject,
+        a_stat,
+        b_stat,
+        frozen_values,
+        frozen_at_retry,
+        retry_table,
+        fragment_values,
+        problem_values,
+        unhandled_terms,
+        a_deaths,
+        b_deaths,
+        call_seq,
+    };
+    finish_staged_sample(
+        state,
+        row,
+        freeze_on,
+        run_index,
+        sample_base,
+        completer.clone(),
+        model_override,
+        usage_log,
+    )
+    .await
+}
+
+/// 碎片轮回包的 problems 数组（【已核定碎片裁决】块的指名面；缺席 = 空）。
+fn reply_problems_values(reply: &str) -> Vec<serde_json::Value> {
+    match parse_reply_value(reply) {
+        Some(serde_json::Value::Object(map)) => match map.get("problems") {
+            Some(serde_json::Value::Array(array)) => array.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// 轮 C（聚合）+ 读数行收尾（单发 / A / B 已打印；本函数发聚合调用、打印
+/// stage=C 与 TOTAL 行、返回采样读数）。
+async fn finish_staged_sample(
+    state: StagedSampleState,
+    row: &StagedReplayRow,
+    freeze_on: bool,
+    run_index: usize,
+    sample_base: u32,
+    completer: std::sync::Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+) -> StagedSampleReadout {
+    let StagedSampleState {
+        header,
+        single_stat,
+        single_table,
+        single_reject,
+        a_stat,
+        b_stat,
+        frozen_values,
+        frozen_at_retry,
+        retry_table,
+        fragment_values,
+        problem_values,
+        unhandled_terms,
+        a_deaths,
+        b_deaths,
+        call_seq,
+    } = state;
+    // ── 轮 C（聚合）：system_C = staged_review_system(Verdict, [])；user_C =
+    // u0 +【已核定挂号表】冻结行逐字 +【已核定碎片裁决】+【未核定块】
+    // （violations 与未处置片段如实附上，不洗）。freeze=off 三块全无
+    // （对照臂：无已核定回灌）。
+    let system_c =
+        nomifun_learning::staged_review_system(nomifun_learning::StagedReviewStage::Verdict, &[]);
+    let mut user_c = row.user.clone();
+    if freeze_on && !frozen_values.is_empty() {
+        user_c.push_str(&format!(
+            "\n\n【已核定挂号表（机器逐字核过；不得改写、不得洗成常识）】\n{}",
+            serde_json::to_string(&frozen_values).unwrap_or_default()
+        ));
+    }
+    if freeze_on && (!fragment_values.is_empty() || !problem_values.is_empty()) {
+        user_c.push_str(&format!(
+            "\n\n【已核定碎片裁决（机器逐字核过；不得改写）】\n{}",
+            serde_json::to_string(&serde_json::json!({
+                "fragments": fragment_values,
+                "problems": problem_values,
+            }))
+            .unwrap_or_default()
+        ));
+    }
+    let mut notes: Vec<String> = Vec::new();
+    for death in &a_deaths {
+        notes.push(format!("- 挂号表死因：{death}"));
+    }
+    for death in &b_deaths {
+        notes.push(format!("- 碎片死因：{death}"));
+    }
+    for term in &unhandled_terms {
+        notes.push(format!("- 未处置片段：{term}"));
+    }
+    if !notes.is_empty() {
+        user_c.push_str(&format!(
+            "\n\n【未核定块（机械核未过或未处置，如实附上）】\n{}",
+            notes.join("\n")
+        ));
+    }
+    let mut c_stat = StagedStageStat::default();
+    let (result_c, stat_c) = staged_call_once(
+        &completer,
+        sample_base * 1000 + call_seq + 1,
+        model_override,
+        Some(&system_c),
+        &user_c,
+        usage_log,
+    )
+    .await;
+    c_stat.record(&stat_c);
+    let mut verdict_word = "absent".to_owned();
+    let mut problems = 0usize;
+    let mut reuse = 0usize;
+    let mut findings = 0usize;
+    let mut verdict_table: Vec<ProvenanceTuple> = Vec::new();
+    if let Ok(reply_c) = result_c {
+        verdict_word = "NONJSON".to_owned();
+        if let Some(value) = parse_reply_value(&reply_c) {
+            let red_violations = nomifun_learning::validate_review(&value)
+                .into_iter()
+                .filter(|violation| !violation.warning)
+                .count();
+            if red_violations == 0
+                && let Some(word) = value.get("verdict").and_then(|v| v.as_str())
+                && matches!(word, "pass" | "reject")
+            {
+                verdict_word = word.to_owned();
+            }
+            problems = value.get("problems").and_then(|v| v.as_array()).map_or(0, Vec::len);
+            reuse = value.get("reuse").and_then(|v| v.as_array()).map_or(0, Vec::len);
+            findings = value.get("findings").and_then(|v| v.as_array()).map_or(0, Vec::len);
+            if let Some(rows) = value.get("term_provenance").and_then(|v| v.as_array()) {
+                verdict_table = provenance_tuples(rows);
+            }
+        }
+    }
+    println!(
+        "{}",
+        staged_stage_line(
+            &header,
+            "C",
+            &c_stat,
+            &format!("verdict={verdict_word} problems={problems} reuse={reuse} findings={findings}"),
+        )
+    );
+    // TOTAL（rs10 R-c）：单发 + 各轮 + 重试的合计；cache_ratio = in_cached/in。
+    let mut total_tokens = single_stat.tokens;
+    total_tokens.merge(&a_stat.tokens);
+    total_tokens.merge(&b_stat.tokens);
+    total_tokens.merge(&c_stat.tokens);
+    let total_calls = single_stat.calls + a_stat.calls + b_stat.calls + c_stat.calls;
+    let total_elapsed =
+        single_stat.elapsed_ms + a_stat.elapsed_ms + b_stat.elapsed_ms + c_stat.elapsed_ms;
+    println!(
+        "{}",
+        staged_total_line(&header, total_calls, total_elapsed, &total_tokens)
+    );
+    let concluded = verdict_word == "pass" || verdict_word == "reject";
+    let staged_reject = verdict_word == "reject";
+    StagedSampleReadout {
+        row: row.row,
+        run: run_index,
+        concluded,
+        verdict_word,
+        staged_reject,
+        single_reject,
+        single_table,
+        frozen: provenance_tuples(&frozen_values),
+        frozen_at_retry,
+        retry_table,
+        verdict_table,
+        calls: total_calls,
+        elapsed_ms: total_elapsed,
+        tokens: total_tokens,
+    }
+}
+
+/// 分块探针的采样循环（rs10 R-c）：逐行 × 逐采样各一个轮组读数块；行尾各一
+/// 行 CONSERVATION（R-d）与 LEAK（R-e）。
+async fn run_staged_replay_rows(
+    completer: std::sync::Arc<dyn nomifun_learning::LearningCompleter>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    plan: &StagedReplayPlan,
+    freeze_on: bool,
+    whole_blocks: bool,
+    arm: &str,
+) -> Vec<StagedSampleReadout> {
+    let runs = plan.runs;
+    let mut readouts = Vec::new();
+    for (position, row) in plan.rows.iter().enumerate() {
+        let mut row_readouts = Vec::with_capacity(runs);
+        for run in 0..runs {
+            // 采样标记基数（行序 × 每行采样数 + 采样序）；同一采样里的每次调
+            // 用再乘 1000 加调用序——整次运行内每次请求互不相同。
+            let sample_base = (position * runs + run) as u32;
+            let readout = run_staged_sample(
+                completer.clone(),
+                model_override,
+                usage_log,
+                arm,
+                row,
+                freeze_on,
+                whole_blocks,
+                sample_base,
+                run + 1,
+                runs,
+            )
+            .await;
+            row_readouts.push(readout);
+        }
+        // 行级守恒率（R-d）：single = 单回合基线两两一致率；frozen = 冻结行
+        // 在聚合轮回包里的改写率（逐采样取均值）；retry = 重试时刻冻结行在
+        // 重试回包里的改写率（无重试的采样比率恒 0）。
+        let single_tables: Vec<Vec<ProvenanceTuple>> = row_readouts
+            .iter()
+            .filter_map(|readout| readout.single_table.clone())
+            .collect();
+        let single = conservation_single(&single_tables);
+        let frozen = mean_ratio(
+            row_readouts
+                .iter()
+                .map(|readout| frozen_rewrite_ratio(&readout.frozen, &readout.verdict_table)),
+        );
+        let retry = mean_ratio(
+            row_readouts
+                .iter()
+                .map(|readout| frozen_rewrite_ratio(&readout.frozen_at_retry, &readout.retry_table)),
+        );
+        let single_rejects = row_readouts.iter().filter(|readout| readout.single_reject).count();
+        let staged_rejects = row_readouts.iter().filter(|readout| readout.staged_reject).count();
+        println!("{}", staged_conservation_line(arm, row.row, single, frozen, retry));
+        println!(
+            "{}",
+            staged_leak_line(arm, row.row, single_rejects, staged_rejects, runs)
+        );
+        readouts.extend(row_readouts);
+    }
+    readouts
+}
+
+/// EXIT（沿回放臂「全灭才 2」）：只要有一个采样的聚合轮拿到评审结论就成功。
+fn staged_replay_exit_code(readouts: &[StagedSampleReadout]) -> ExitCode {
+    review_replay_exit_code(!readouts.iter().any(|readout| readout.concluded))
+}
+
+/// `learning-smoke staged-replay`（rs10 分块冻结探针）。参数校验与抽取全部在
+/// 开库、调模型之前；接线同回放臂（临时库 / --db + Archiving 挂载——原始回
+/// 包照常落 calls.jsonl）。EXIT 沿「全灭才 2」。
+async fn run_staged_replay(cli: &Cli, args: StagedReplayArgs) -> Result<ExitCode> {
+    let plan = args.plan()?;
+    let (wiring, archiving, live) =
+        wire(cli, args.db.as_deref(), args.provider.as_deref(), args.model.as_deref(), true)
+            .await?;
+    let model_override = args
+        .provider
+        .as_deref()
+        .zip(args.model.as_deref())
+        .map(|(provider, model)| {
+            (
+                nomifun_common::ProviderId::parse(provider).expect("provider id"),
+                model.to_owned(),
+            )
+        });
+    let pipeline: std::sync::Arc<dyn nomifun_learning::LearningCompleter> = archiving
+        .clone()
+        .map(|archiving| archiving as std::sync::Arc<dyn nomifun_learning::LearningCompleter>)
+        .unwrap_or_else(|| live.clone());
+    let usage_log = archiving
+        .as_ref()
+        .map(|archiving| archiving.run_dir().join("calls.jsonl"));
+    // 读数行的模型名（prompt-replay 臂同款）：显式给的照写；没给按同一解析
+    // 取缺省模型名，解不出如实写 unresolved。
+    let model_shown = match args.model.as_deref() {
+        Some(model) => model.to_owned(),
+        None => nomifun_ai_agent::resolve_default_model(
+            &(Arc::new(SqliteProviderRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderRepository>),
+            &(Arc::new(SqliteProviderModelRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderModelRepository>),
+        )
+        .await
+        .map(|(_, model)| model)
+        .unwrap_or_else(|| "unresolved".to_owned()),
+    };
+    let arm = staged_replay_arm(args.freeze_on, args.whole_table_blocks);
+    println!("{}", staged_replay_first_line(&arm, &args.rows, args.runs, &model_shown));
+    let readouts = run_staged_replay_rows(
+        pipeline,
+        model_override
+            .as_ref()
+            .map(|(provider, model)| (provider, model.as_str())),
+        usage_log.as_deref(),
+        &plan,
+        args.freeze_on,
+        args.whole_table_blocks,
+        &arm,
+    )
+    .await;
+    let exit = staged_replay_exit_code(&readouts);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "staged-replay: arm={arm} 全部采样的聚合轮都没有评审结论（verdict 0/{}）\
+             ——凭据 / 模型可用性先查；逐轮读数见上行",
+            readouts.len()
+        );
+        return Ok(exit);
+    }
+    let concluded = readouts.iter().filter(|readout| readout.concluded).count();
+    println!(
+        "OK staged-replay arm={arm} rows={} runs={} samples={} concluded={concluded}/{}",
+        plan.rows.len(),
+        args.runs,
+        readouts.len(),
+        readouts.len()
+    );
+    Ok(exit)
+}
+
+#[cfg(test)]
+mod staged_replay_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// staged 测试的 Scripted completer：按调用序弹出预置回包，捕获每次请求
+    /// 的 system / user——「实际发出的文本」的断言面（探针测试同款形态）。
+    struct ScriptedStaged {
+        replies: Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        systems: Mutex<Vec<String>>,
+        users: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedStaged {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                systems: Mutex::new(Vec::new()),
+                users: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn systems(&self) -> Vec<String> {
+            self.systems.lock().unwrap().clone()
+        }
+
+        fn users(&self) -> Vec<String> {
+            self.users.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl nomifun_learning::LearningCompleter for ScriptedStaged {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("staged 探针只走 json+thinking 缝")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            _: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.systems.lock().unwrap().push(system.to_owned());
+            self.users.lock().unwrap().push(user.to_owned());
+            self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
+                Err(nomifun_common::AppError::Internal("script exhausted".into()))
+            })
+        }
+    }
+
+    /// 评审行的档案 user（真机渲染形状：【已教概念账】+【待审批次】+【机械点名
+    /// 清单】；单铸名滤杯）。known 装配面（水温/称量/滤杯）供机械核的死因分支。
+    const STAGED_USER: &str = "【学习目标】\n系统学习「手冲咖啡」\n\n\
+【已教概念账（跨课程全局：含学习者在其他课程所学）】\n水温@apply、称量@know（尾部无 @ 档位者为学习者已会声明：视为已掌握，等同已知，不要再为其安排教学）\n\n\
+【待审批次】\n{\"nodes\":[],\"mints\":[{\"canonical\":\"滤杯\",\"aliases\":[],\"definition\":\"承接咖啡粉、让热水穿过粉层萃取的器具。\"}],\"new_aliases\":[]}\n\n\
+【机械点名清单（缺口碎片；逐条裁决，输出硬约束）】\n1. 滤杯 [definition]\n2. 闷蒸 [definition]";
+
+    /// 双铸名的档案 user（by_nomination 的多调用面 / freeze off 的重发全部块
+    /// 面 / whole 的一轮面）。
+    const STAGED_USER_TWO_MINTS: &str = "【学习目标】\n系统学习「手冲咖啡」\n\n\
+【已教概念账（跨课程全局：含学习者在其他课程所学）】\n水温@apply、称量@know（尾部无 @ 档位者为学习者已会声明：视为已掌握，等同已知，不要再为其安排教学）\n\n\
+【待审批次】\n{\"nodes\":[],\"mints\":[{\"canonical\":\"滤杯\",\"aliases\":[],\"definition\":\"承接咖啡粉、让热水穿过粉层萃取的器具。\"},{\"canonical\":\"滤纸\",\"aliases\":[],\"definition\":\"挡住咖啡粉、让水通过的纸。\"}],\"new_aliases\":[]}\n\n\
+【机械点名清单（缺口碎片；逐条裁决，输出硬约束）】\n1. 滤杯 [definition]\n2. 闷蒸 [definition]";
+
+    fn ok_reply(raw: &str) -> Result<String, nomifun_common::AppError> {
+        Ok(raw.to_owned())
+    }
+
+    /// 全绿采样（单发 + A/B/C 各一轮，by_nomination 单提名）：四次调用各带
+    /// 独立采样标记；聚合轮 user 带冻结块（freeze=on）；读数四轮 + TOTAL。
+    #[tokio::test]
+    async fn staged_sample_runs_single_table_fragments_verdict_rounds_in_order() {
+        let row = staged_replay_row(3, STAGED_USER, &[]).unwrap();
+        assert_eq!(row.nominations, vec!["滤杯".to_owned()]);
+        assert_eq!(row.naming_terms, vec!["滤杯".to_owned(), "闷蒸".to_owned()]);
+        assert!(
+            row.known.iter().any(|n| n == "水温")
+                && row.known.iter().any(|n| n == "称量")
+                && row.known.iter().any(|n| n == "滤杯"),
+            "已知面 = 已教账已知名 ∪ 本批铸名：{:?}",
+            row.known
+        );
+
+        let scripted = Arc::new(ScriptedStaged::new(vec![
+            ok_reply(r#"{"verdict":"pass","term_provenance":[{"concept":"滤杯","term":"器具","source":"常识"}]}"#),
+            ok_reply(r#"{"term_provenance":[{"concept":"滤杯","term":"器具","source":"常识"}]}"#),
+            ok_reply(r#"{"fragments":[{"term":"滤杯","verdict":"噪声","note":"铸名核心词"},{"term":"闷蒸","verdict":"噪声","note":"切词碎片"}]}"#),
+            ok_reply(r#"{"verdict":"pass"}"#),
+        ]));
+        let readout = run_staged_sample(
+            scripted.clone(),
+            None,
+            None,
+            "freeze=on,blocks=by_nomination",
+            &row,
+            true,
+            false,
+            0,
+            1,
+            1,
+        )
+        .await;
+
+        let systems = scripted.systems();
+        let users = scripted.users();
+        assert_eq!(systems.len(), 4, "单发 + 挂号表轮 + 碎片轮 + 聚合轮");
+        assert!(
+            systems[0].starts_with("你是一名概念评审员"),
+            "单发 system = 现行正式评审提示词（进程开关）"
+        );
+        assert!(
+            systems[1].contains("【本轮索取的块】") && systems[1].contains("滤杯"),
+            "轮 A system = 分轮头 + 索取块"
+        );
+        assert!(systems[2].contains("闷蒸"), "轮 B system 索取点名片段");
+        assert!(!systems[3].contains("【本轮索取的块】"), "轮 C system 不带块清单");
+
+        assert_eq!(users[0], STAGED_USER, "单发 user 与档案逐字节相同");
+        assert!(users[1].contains("【本轮只索取】"), "轮 A user 带索取段");
+        assert!(users[2].contains("【本轮只索取】"), "轮 B user 带索取段");
+        assert!(
+            users[3].contains("【已核定挂号表（机器逐字核过；不得改写、不得洗成常识）】"),
+            "轮 C user 带冻结挂号表块：{}",
+            users[3]
+        );
+        assert!(users[3].contains("器具"), "冻结行逐字回灌聚合轮");
+        assert!(
+            users[3].contains("【已核定碎片裁决（机器逐字核过；不得改写）】"),
+            "轮 C user 带已核定碎片裁决块"
+        );
+        assert!(!users[3].contains("【未核定块"), "全绿采样无未核定块");
+
+        assert_eq!(
+            systems.iter().collect::<std::collections::HashSet<_>>().len(),
+            4,
+            "四次调用各带独立采样标记（system 互不相同）"
+        );
+        assert!(readout.concluded && readout.verdict_word == "pass");
+        assert!(!readout.single_reject && !readout.staged_reject);
+        assert_eq!(readout.frozen.len(), 1, "冻结行 = 挂号表轮接受的行");
+        assert_eq!(readout.calls, 4, "单发 + 三轮");
+        assert!(readout.single_table.is_some(), "单发回包带表（S 面）");
+    }
+
+    /// 违规块恰一次带死因重试（freeze=on 只带 violations 块）；重试时刻的冻
+    /// 结行被重试回包改写 → V_retry 可测；冻结行逐字进聚合轮。
+    #[tokio::test]
+    async fn staged_sample_retries_the_violating_block_once_and_freezes_the_rest() {
+        let row = staged_replay_row(0, STAGED_USER_TWO_MINTS, &[]).unwrap();
+        assert_eq!(row.nominations, vec!["滤杯".to_owned(), "滤纸".to_owned()]);
+        let scripted = Arc::new(ScriptedStaged::new(vec![
+            ok_reply(r#"{"verdict":"pass","term_provenance":[]}"#),
+            // 轮 A 块 1（滤杯）：干净 → 冻结。
+            ok_reply(r#"{"term_provenance":[{"concept":"滤杯","term":"器具","source":"常识"}]}"#),
+            // 轮 A 块 2（滤纸）：已教 ref 不在名池 → 死因。
+            ok_reply(r#"{"term_provenance":[{"concept":"滤纸","term":"水","source":"已教","ref":"不在册"}]}"#),
+            // 轮 A 块 2 重试：合法行 + 把滤杯已冻结行改写重吐（V_retry 的对照面）。
+            ok_reply(r#"{"term_provenance":[{"concept":"滤纸","term":"水","source":"常识"},{"concept":"滤杯","term":"器具","source":"已教","ref":"水温"}]}"#),
+            // 轮 B：全清单裁决。
+            ok_reply(r#"{"fragments":[{"term":"滤杯","verdict":"噪声","note":"铸名"},{"term":"滤纸","verdict":"噪声","note":"铸名"},{"term":"闷蒸","verdict":"噪声","note":"碎片"}]}"#),
+            // 轮 C：聚合结论。
+            ok_reply(r#"{"verdict":"pass"}"#),
+        ]));
+        let readout = run_staged_sample(
+            scripted.clone(),
+            None,
+            None,
+            "freeze=on,blocks=by_nomination",
+            &row,
+            true,
+            false,
+            0,
+            1,
+            1,
+        )
+        .await;
+
+        let users = scripted.users();
+        assert_eq!(users.len(), 6, "单发 + A×2（含重试）+ B + C");
+        assert!(
+            users[3]
+                .contains("【上一轮评审结论不可用——挂号表机械校验未过，恰一次带死因重试】"),
+            "重试段照生产 face 文本形态：{}",
+            users[3]
+        );
+        assert!(
+            users[3].contains("挂号表不可用:已教行"),
+            "死因逐字进重试段：{}",
+            users[3]
+        );
+        assert!(
+            users[3].contains("1. 滤纸") && !users[3].contains("1. 滤杯\n2. 滤纸"),
+            "freeze=on 重发只带 violations 块（滤纸）：{}",
+            users[3]
+        );
+        assert!(
+            users[5].contains("【已核定挂号表（机器逐字核过；不得改写、不得洗成常识）】")
+                && users[5].contains("器具"),
+            "首发冻结行逐字进聚合轮"
+        );
+
+        // V_retry：重试时刻冻结行 = [滤杯|器具|常识]，重试回包把它改写成已教
+        // → 改写率 1。
+        let v_retry = frozen_rewrite_ratio(&readout.frozen_at_retry, &readout.retry_table);
+        assert!((v_retry - 1.0).abs() < 1e-9, "V_retry = {v_retry}");
+        assert_eq!(readout.frozen_at_retry.len(), 1);
+        assert_eq!(readout.frozen.len(), 2, "重试新增滤纸块被冻结");
+        // V_frozen 的对照面：聚合轮回包不带表 → 改写率 0（冻结未被绕过）。
+        assert!(readout.verdict_table.is_empty());
+        assert_eq!(frozen_rewrite_ratio(&readout.frozen, &readout.verdict_table), 0.0);
+        assert!(readout.concluded);
+    }
+
+    /// freeze=off 对照臂：重试重发全部块；聚合轮无已核定回灌（【已核定…】两
+    /// 块全无）——分轮与冻结两个变量的分离面。
+    #[tokio::test]
+    async fn staged_sample_freeze_off_resends_all_blocks_and_drops_the_frozen_sections() {
+        let row = staged_replay_row(0, STAGED_USER_TWO_MINTS, &[]).unwrap();
+        let scripted = Arc::new(ScriptedStaged::new(vec![
+            ok_reply(r#"{"verdict":"pass","term_provenance":[]}"#),
+            ok_reply(r#"{"term_provenance":[{"concept":"滤杯","term":"器具","source":"常识"}]}"#),
+            ok_reply(r#"{"term_provenance":[{"concept":"滤纸","term":"水","source":"已教","ref":"不在册"}]}"#),
+            // freeze=off 重发全部块 → 回包照块清单带两块的行（滤纸块修好）。
+            ok_reply(r#"{"term_provenance":[{"concept":"滤纸","term":"水","source":"常识"},{"concept":"滤杯","term":"器具","source":"常识"}]}"#),
+            ok_reply(r#"{"fragments":[{"term":"滤杯","verdict":"噪声","note":"铸名"},{"term":"滤纸","verdict":"噪声","note":"铸名"},{"term":"闷蒸","verdict":"噪声","note":"碎片"}]}"#),
+            ok_reply(r#"{"verdict":"reject","problems":[{"node":"","field":"mints","issue":"缺","advice":"补"}]}"#),
+        ]));
+        let readout = run_staged_sample(
+            scripted.clone(),
+            None,
+            None,
+            "freeze=off,blocks=by_nomination",
+            &row,
+            false,
+            false,
+            0,
+            1,
+            1,
+        )
+        .await;
+
+        let users = scripted.users();
+        assert_eq!(users.len(), 6, "单发 + A×2（含重试）+ B + C");
+        assert!(
+            users[3].contains("1. 滤杯") && users[3].contains("2. 滤纸"),
+            "freeze=off 重发全部块：{}",
+            users[3]
+        );
+        assert!(
+            !users[5].contains("【已核定挂号表"),
+            "freeze=off 聚合轮无已核定挂号表回灌：{}",
+            users[5]
+        );
+        assert!(!users[5].contains("【已核定碎片裁决"));
+        assert!(readout.staged_reject, "LEAK staged 面：reject 命中");
+        assert!(!readout.single_reject);
+    }
+
+    /// `--table-blocks whole`：挂号表整表一轮（两铸名一次调用，system/user
+    /// 都带全块清单）。
+    #[tokio::test]
+    async fn staged_sample_whole_table_blocks_makes_one_call_for_all_nominations() {
+        let row = staged_replay_row(0, STAGED_USER_TWO_MINTS, &[]).unwrap();
+        let scripted = Arc::new(ScriptedStaged::new(vec![
+            ok_reply(r#"{"verdict":"pass","term_provenance":[]}"#),
+            ok_reply(r#"{"term_provenance":[{"concept":"滤杯","term":"器具","source":"常识"},{"concept":"滤纸","term":"水","source":"常识"}]}"#),
+            ok_reply(r#"{"fragments":[{"term":"滤杯","verdict":"噪声","note":"铸名"},{"term":"滤纸","verdict":"噪声","note":"铸名"},{"term":"闷蒸","verdict":"噪声","note":"碎片"}]}"#),
+            ok_reply(r#"{"verdict":"pass"}"#),
+        ]));
+        let readout = run_staged_sample(
+            scripted.clone(),
+            None,
+            None,
+            "freeze=on,blocks=whole",
+            &row,
+            true,
+            true,
+            0,
+            1,
+            1,
+        )
+        .await;
+
+        let systems = scripted.systems();
+        let users = scripted.users();
+        assert_eq!(systems.len(), 4, "whole：单发 + 整表一轮 + B + C");
+        assert!(
+            systems[1].contains("滤杯") && systems[1].contains("滤纸"),
+            "整表轮 system 带全部提名块"
+        );
+        assert!(
+            users[1].contains("1. 滤杯") && users[1].contains("2. 滤纸"),
+            "整表轮 user 索取全部块"
+        );
+        assert_eq!(readout.calls, 4);
+        assert_eq!(readout.frozen.len(), 2);
+        assert!(readout.concluded);
+    }
+
+    /// EXIT 沿「全灭才 2」：任一采样有结论即成功；全部无结论才非零。
+    #[test]
+    fn staged_replay_exit_code_gates_only_on_total_stage_c_silence() {
+        fn readout(concluded: bool) -> StagedSampleReadout {
+            StagedSampleReadout {
+                row: 0,
+                run: 1,
+                concluded,
+                verdict_word: if concluded { "pass".into() } else { "NONJSON".into() },
+                staged_reject: false,
+                single_reject: false,
+                single_table: None,
+                frozen: Vec::new(),
+                frozen_at_retry: Vec::new(),
+                retry_table: Vec::new(),
+                verdict_table: Vec::new(),
+                calls: 4,
+                elapsed_ms: 0,
+                tokens: StagedCallTokens::default(),
+            }
+        }
+        assert_eq!(
+            staged_replay_exit_code(&[readout(true)]),
+            ExitCode::SUCCESS,
+            "有结论 = 成功"
+        );
+        assert_eq!(
+            staged_replay_exit_code(&[readout(false), readout(true)]),
+            ExitCode::SUCCESS,
+            "部分有结论 = 成功（全灭才 2）"
+        );
+        assert_ne!(
+            staged_replay_exit_code(&[readout(false), readout(false)]),
+            ExitCode::SUCCESS,
+            "全灭 = EXIT 2"
+        );
+    }
+
+    /// 守恒率与改写率按四元组键（concept|term|source|ref）计算：同键不同出处
+    /// = 改写；缺席键不计改写；S = 两两 Jaccard 均值；可解析表 <2 份 = absent。
+    #[test]
+    fn conservation_and_rewrite_ratios_follow_the_four_tuple_key() {
+        let frozen = vec![(
+            "滤杯".to_owned(),
+            "器具".to_owned(),
+            "常识".to_owned(),
+            String::new(),
+        )];
+        let rewritten = vec![(
+            "滤杯".to_owned(),
+            "器具".to_owned(),
+            "已教".to_owned(),
+            "水温".to_owned(),
+        )];
+        let untouched = vec![frozen[0].clone()];
+        let other_key = vec![(
+            "滤纸".to_owned(),
+            "水".to_owned(),
+            "常识".to_owned(),
+            String::new(),
+        )];
+
+        assert_eq!(tuple_set_agreement(&frozen, &rewritten), 0.0, "同键不同出处 = 不一致");
+        assert_eq!(tuple_set_agreement(&frozen, &untouched), 1.0);
+        let both = vec![frozen[0].clone(), other_key[0].clone()];
+        assert!(
+            (tuple_set_agreement(&frozen, &both) - 0.5).abs() < 1e-9,
+            "Jaccard = 交/并"
+        );
+
+        assert_eq!(frozen_rewrite_ratio(&frozen, &rewritten), 1.0, "同键改出处 = 改写");
+        assert_eq!(frozen_rewrite_ratio(&frozen, &other_key), 0.0, "缺席键不计改写");
+        assert_eq!(frozen_rewrite_ratio(&[], &rewritten), 0.0, "空冻结 = 0");
+
+        assert_eq!(conservation_single(&[frozen.clone()]), None, "单份表无对照");
+        assert_eq!(conservation_single(&[frozen.clone(), frozen.clone()]), Some(1.0), "两两全等");
+        assert_eq!(
+            conservation_single(&[frozen.clone(), rewritten.clone(), frozen.clone()]),
+            Some(1.0 / 3.0),
+            "三份表三对取均值（只有同侧一对全等）"
+        );
+    }
+
+    /// 抽取面：【待审批次】JSON、机械点名清单（含跨源标签重建与空清单标记）、
+    /// 已教概念账已知名——全部从渲染 user 原文出发；缺块/缺标记报错不静默。
+    #[test]
+    fn extraction_helpers_pull_the_batch_naming_and_taught_faces_out_of_the_user() {
+        let row = staged_replay_row(1, STAGED_USER, &[]).unwrap();
+        assert_eq!(row.nominations, vec!["滤杯".to_owned()]);
+        assert_eq!(row.naming_terms, vec!["滤杯".to_owned(), "闷蒸".to_owned()]);
+        assert!(
+            row.known.contains(&"水温".to_owned())
+                && row.known.contains(&"称量".to_owned())
+                && row.known.contains(&"滤杯".to_owned()),
+            "已知面含已教账与本批铸名：{:?}",
+            row.known
+        );
+
+        // 跨源标签：一行 [intent][scope] 重建为两行（派生面跨源行同形）。
+        let dual = "前文\n\n【机械点名清单（缺口碎片；逐条裁决，输出硬约束）】\n1. 边界词 [intent][scope]\n\n【下一块】";
+        assert_eq!(
+            extract_naming_json(0, dual).unwrap(),
+            r#"[{"term":"边界词","source":"intent"},{"term":"边界词","source":"scope"}]"#
+        );
+        // 空清单标记与缺块。
+        assert_eq!(
+            extract_naming_json(0, "前文\n\n【机械点名清单】\n(无:本批全部有着落)\n").unwrap(),
+            "[]"
+        );
+        assert_eq!(extract_naming_json(0, "没有清单").unwrap(), "[]");
+        // 缺标记 / 缺【待审批次】→ 报错（不静默跳过）。
+        assert!(
+            extract_naming_json(0, "【机械点名清单】\n1. 词没有标记\n").is_err(),
+            "清单行缺 [来源] 标记 = 报错"
+        );
+        assert!(extract_batch_json(0, "没有批块").is_err(), "缺【待审批次】= 报错");
+        let batch_json = extract_batch_json(0, STAGED_USER).unwrap();
+        assert!(batch_json.contains("滤杯"), "批 JSON 从【待审批次】块逐字取出");
+    }
+
+    /// 回包读取：剥一层代码围栏后严格解析——围栏外的呓语如实 None。
+    #[test]
+    fn reply_parsing_strips_one_fence_layer_and_stays_strict_beyond() {
+        assert_eq!(parse_reply_value("```json\n{\"a\":1}\n```").unwrap()["a"], 1, "围栏剥一层");
+        assert_eq!(parse_reply_value("  {\"a\":2}  ").unwrap()["a"], 2);
+        assert!(parse_reply_value("这不是 JSON").is_none(), "呓语 = None");
+    }
+
+    /// 读数行形状单源（rs10 R-c/R-d/R-e）：三轮读数行（stage=A/B/C）与 TOTAL
+    /// 行的字段齐备；token 缺席如实 absent；CONSERVATION 与 LEAK 行带臂名。
+    #[test]
+    fn staged_readout_lines_carry_the_stage_fields_and_total() {
+        let mut stat = StagedStageStat::default();
+        stat.record(&StagedCallStat {
+            ok: true,
+            elapsed_ms: 120,
+            tokens: StagedCallTokens {
+                input: Some(10),
+                output: Some(4),
+                reasoning: Some(3),
+                cached: Some(2),
+            },
+            error: None,
+        });
+        let line = staged_stage_line("H", "A", &stat, "rows_in=2 rows_ok=2 rows_viol=0");
+        assert!(
+            line.contains(
+                "stage=A calls=1 ok=1/1 elapsed_ms=120 in=10 out=4 reasoning=3 rows_in=2 rows_ok=2 rows_viol=0"
+            ),
+            "轮读数行形状：{line}"
+        );
+        let absent = StagedStageStat::default();
+        let line = staged_stage_line(
+            "H",
+            "B",
+            &absent,
+            "rows_in=0 rows_ok=0 rows_unhandled=0 rows_viol=0",
+        );
+        assert!(
+            line.contains("in=absent out=absent reasoning=absent"),
+            "缺席 token 如实 absent：{line}"
+        );
+        let line = staged_stage_line(
+            "H",
+            "C",
+            &stat,
+            "verdict=pass problems=1 reuse=0 findings=2",
+        );
+        assert!(
+            line.contains("stage=C calls=1 ok=1/1") && line.contains("verdict=pass problems=1 reuse=0 findings=2"),
+            "聚合轮读数行形状：{line}"
+        );
+
+        let total = staged_total_line(
+            "H",
+            5,
+            300,
+            &StagedCallTokens {
+                input: Some(10),
+                output: None,
+                reasoning: Some(6),
+                cached: Some(2),
+            },
+        );
+        assert!(
+            total.contains("TOTAL calls=5 elapsed_ms=300 reasoning=6 cache_ratio=0.200"),
+            "TOTAL 行形状（cache_ratio = 2/10）：{total}"
+        );
+        let cons = staged_conservation_line("arm", 7, Some(0.9), 0.1, 0.0);
+        assert!(
+            cons.contains("CONSERVATION archive_row=7 single=0.900 frozen=0.100 retry=0.000"),
+            "CONSERVATION 行形状：{cons}"
+        );
+        let cons_absent = staged_conservation_line("arm", 7, None, 0.0, 0.0);
+        assert!(cons_absent.contains("single=absent"), "S 无对照如实 absent：{cons_absent}");
+        let leak = staged_leak_line("arm", 7, 4, 5, 5);
+        assert!(
+            leak.contains("LEAK archive_row=7 single=4/5 staged=5/5"),
+            "LEAK 行形状：{leak}"
+        );
+    }
+
+    /// 臂标签与首行：freeze/blocks 值、行号、采样数、评审开关回印与模型名。
+    #[test]
+    fn staged_replay_arm_and_first_line_echo_switches_and_model() {
+        assert_eq!(staged_replay_arm(true, false), "freeze=on,blocks=by_nomination");
+        assert_eq!(staged_replay_arm(false, true), "freeze=off,blocks=whole");
+        let line = staged_replay_first_line("freeze=on,blocks=by_nomination", &[1, 2], 5, "gpt-5");
+        assert!(
+            line.starts_with("[staged-replay] arm=freeze=on,blocks=by_nomination rows=[1,2] runs=5 ("),
+            "首行形状：{line}"
+        );
+        assert!(
+            line.contains("NOMI_LEARNING_REVIEW_PROVENANCE=")
+                && line.contains("NOMI_LEARNING_REVIEW_FRAGMENTS="),
+            "评审通道开关回印（sf24 R-d 同款）：{line}"
+        );
+        assert!(line.contains("model=gpt-5"), "模型名进首行");
+    }
+
+    /// plan：档案行装配（开库之前的纯文件面）——runs、行数、提名块与已知面；
+    /// 用法错误（半对 model / 零采样 / 空行选）在开库之前报。
+    #[test]
+    fn staged_replay_plan_assembles_rows_from_an_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = serde_json::json!({
+            "ts": 1,
+            "method": "complete_json_with_thinking",
+            "ok": true,
+            "elapsed_ms": 1,
+            "system": "你是一名概念评审员",
+            "user": STAGED_USER,
+            "response": "{}",
+        })
+        .to_string();
+        let archive = dir.path().join("calls.jsonl");
+        std::fs::write(&archive, text).unwrap();
+        let args = StagedReplayArgs {
+            archive,
+            rows: vec![0],
+            runs: 3,
+            freeze_on: true,
+            whole_table_blocks: false,
+            db: None,
+            provider: None,
+            model: None,
+        };
+        let plan = args.plan().unwrap();
+        assert_eq!(plan.runs, 3);
+        assert_eq!(plan.rows.len(), 1);
+        assert_eq!(plan.rows[0].row, 0);
+        assert_eq!(plan.rows[0].nominations, vec!["滤杯".to_owned()]);
+        assert!(
+            plan.rows[0].known.iter().any(|name| name == "滤杯"),
+            "已知面随行装配"
+        );
+
+        let mut half = args.clone_for_test();
+        half.provider = Some("openai".to_owned());
+        assert!(half.plan().is_err(), "--provider/--model 必须成对");
+        let mut zero_runs = args.clone_for_test();
+        zero_runs.runs = 0;
+        assert!(zero_runs.plan().is_err(), "--runs ≥ 1");
+        let mut empty_rows = args.clone_for_test();
+        empty_rows.rows = Vec::new();
+        assert!(empty_rows.plan().is_err(), "--rows 非空");
+    }
+
+    impl StagedReplayArgs {
+        fn clone_for_test(&self) -> StagedReplayArgs {
+            StagedReplayArgs {
+                archive: self.archive.clone(),
+                rows: self.rows.clone(),
+                runs: self.runs,
+                freeze_on: self.freeze_on,
+                whole_table_blocks: self.whole_table_blocks,
+                db: self.db.clone(),
+                provider: self.provider.clone(),
+                model: self.model.clone(),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
