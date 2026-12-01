@@ -56,7 +56,7 @@ impeccable 原文：Cards are the lazy answer。首页的 4 张示例卡成立�
 ### 排版层级
 
 - 2026-11-21 初始决策曾沿用旧 `22/28` 标语、`17/22` 标题、`15/22` 正文、`13/18` 控件、`11` 说明口径；
-- 2026-12-01 定版统一至 [`flowy18_wip/DESIGN.md`](../../DESIGN.md) 的 `14px` 基准 `TypeScale`（`page_title 20/28`、`section_title 15/22`、`body/control 14/20·21`、`helper 12/18`，多行固定 `1.5×` 行高），并同步淘汰过冲曲线 `damped_pop`（无回弹、零内联 `Duration::from_millis`）。
+- 2026-12-01 定版统一至 [`flowy18_wip/DESIGN.md`](../../DESIGN.md) 的 `14px` 基准 `TypeScale`（`page_title 20/28`、`section_title 15/22`、`body/control 14/20·21`、`helper 12/18`，多行固定 `1.5×` 行高）；`flowy-ui/src/motion.rs` 已彻底删除过冲曲线 `damped_pop`（无回弹、零内联 `Duration::from_millis`），并集中收口 UI 反馈与防抖常量（`SEARCH_DEBOUNCE` 300ms、`COPY_FEEDBACK` 1200ms、`DRAWER_COPY_FEEDBACK` 1500ms、`ARCHIVE_UNDO_TIMEOUT` 5s）。
 
 补充一条：卡片标题不靠加粗堆叠，靠正文字号 `14/15px Medium` 配合 `ink` 与 `muted` 对比及留白拉层级。
 

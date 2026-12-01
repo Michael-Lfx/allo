@@ -166,11 +166,7 @@ impl Button {
         } else {
             colors.hover
         };
-        let horizontal_padding = match self.size {
-            ControlSize::Small => px(10.),
-            ControlSize::Medium => px(12.),
-            ControlSize::Large => px(16.),
-        };
+        let horizontal_padding = theme.control_padding(self.size);
         let loading = self.loading;
         let label = self.label.clone();
         let aria_label = self.a11y_label.unwrap_or_else(|| label.clone());

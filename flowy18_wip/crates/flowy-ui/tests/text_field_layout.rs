@@ -37,10 +37,11 @@ impl Render for RawEditorsHarness {
                 &self.input,
                 &self.theme,
             )))
-            .child(div().h(px(80.)).child(flowy_ui::text_area(
+            .child(div().h(px(80.)).child(flowy_ui::text_area_with_padding(
                 "area",
                 &self.area,
                 &self.theme,
+                flowy_ui::editor_paddings(),
             )))
     }
 }
@@ -541,4 +542,381 @@ fn text_area_field_applies_paddings_line_height_and_placeholder_alignment(
             }
         }
     }
+}
+
+struct ClipAndFocusHarness {
+    text: Entity<InputState>,
+    area: Entity<TextareaState>,
+    search: Entity<InputState>,
+    theme: ResolvedTheme,
+    with_clip_probe: bool,
+}
+
+impl Render for ClipAndFocusHarness {
+    fn render(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        const LONG_HINT: &str = "Very long localized placeholder text that must clip cleanly inside narrow input bounds";
+        let probe_color = self.theme.accent();
+        let attach_probe = |enabled: bool| {
+            enabled.then(|| {
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .left(px(4.))
+                    .w(px(2.))
+                    .h(px(2.))
+                    .bg(probe_color)
+            })
+        };
+        div()
+            .size_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                TextField::new("narrow-text", "Narrow text", self.text.clone())
+                    .placeholder(LONG_HINT)
+                    .size(ControlSize::Small)
+                    .text_debug_selector("narrow-text-hint")
+                    .render(&self.theme, cx)
+                    .w(px(60.))
+                    .children(attach_probe(self.with_clip_probe)),
+            )
+            .child(
+                TextAreaField::new(
+                    "narrow-area",
+                    "Narrow area",
+                    self.area.clone(),
+                )
+                .placeholder(LONG_HINT)
+                .height(px(48.))
+                .placeholder_debug_selector("narrow-area-hint")
+                .render(&self.theme, cx)
+                .w(px(88.))
+                .children(attach_probe(self.with_clip_probe)),
+            )
+            .child(
+                SearchField::new(
+                    "narrow-search",
+                    "Narrow search",
+                    self.search.clone(),
+                )
+                .placeholder(LONG_HINT)
+                .width(px(96.))
+                .placeholder_debug_selector("narrow-search-hint")
+                .render(&self.theme, cx)
+                .children(attach_probe(self.with_clip_probe)),
+            )
+    }
+}
+
+fn hsla_approx_eq(a: gpui::Hsla, b: gpui::Hsla) -> bool {
+    (a.h - b.h).abs() < 0.01
+        && (a.s - b.s).abs() < 0.01
+        && (a.l - b.l).abs() < 0.01
+        && (a.a - b.a).abs() < 0.01
+}
+
+fn shell_quad_border(
+    window: &Window,
+    shell: gpui::Bounds<gpui::Pixels>,
+) -> gpui::Hsla {
+    let scale = window.scale_factor();
+    let expected_left = f32::from(shell.left()) * scale;
+    let expected_top = f32::from(shell.top()) * scale;
+    let expected_w = f32::from(shell.size.width) * scale;
+    let expected_h = f32::from(shell.size.height) * scale;
+    window
+        .painted_quads()
+        .into_iter()
+        .find(|quad| {
+            (quad.bounds.left().as_f32() - expected_left).abs() <= 1.0
+                && (quad.bounds.top().as_f32() - expected_top).abs() <= 1.0
+                && (quad.bounds.size.width.as_f32() - expected_w).abs() <= 1.0
+                && (quad.bounds.size.height.as_f32() - expected_h).abs() <= 1.0
+                && quad.border_widths.top.as_f32() >= 0.5
+        })
+        .unwrap_or_else(|| panic!("missing bordered quad for shell {shell:?}"))
+        .border_color
+}
+
+fn assert_inner_quad_clipped_to_shell(
+    window: &Window,
+    name: &str,
+    shell: gpui::Bounds<gpui::Pixels>,
+    max_right_inset_px: f32,
+) {
+    let scale = window.scale_factor();
+    let shell_left = f32::from(shell.left()) * scale;
+    let shell_right = f32::from(shell.right()) * scale;
+    let shell_top = f32::from(shell.top()) * scale;
+    let shell_bottom = f32::from(shell.bottom()) * scale;
+    let max_clip_right = max_right_inset_px.mul_add(-scale, shell_right) + 1.0;
+
+    let inner_quads: Vec<_> = window
+        .painted_quads()
+        .into_iter()
+        .filter(|quad| {
+            let left = quad.bounds.left().as_f32();
+            let top = quad.bounds.top().as_f32();
+            let w = quad.bounds.size.width.as_f32();
+            let h = quad.bounds.size.height.as_f32();
+            let is_shell = (left - shell_left).abs() <= 1.0
+                && (top - shell_top).abs() <= 1.0
+                && (w - (shell_right - shell_left)).abs() <= 1.0
+                && (h - (shell_bottom - shell_top)).abs() <= 1.0;
+            !is_shell
+                && left >= shell_left - 0.5
+                && left <= shell_right + 0.5
+                && top >= shell_top - 0.5
+                && top <= shell_bottom + 0.5
+        })
+        .collect();
+
+    assert!(
+        !inner_quads.is_empty(),
+        "{name} expected at least one painted inner editor quad inside shell {shell:?}"
+    );
+    for quad in inner_quads {
+        let clip = quad.content_mask.bounds;
+        assert!(
+            clip.left().as_f32() >= shell_left - 0.5,
+            "{name} content_mask left {} spilled outside shell left {shell_left}",
+            clip.left().as_f32()
+        );
+        assert!(
+            clip.right().as_f32() <= max_clip_right,
+            "{name} content_mask right {} exceeded expected clip right {max_clip_right} (shell right {shell_right})",
+            clip.right().as_f32()
+        );
+        assert!(
+            clip.top().as_f32() >= shell_top - 0.5,
+            "{name} content_mask top {} spilled outside shell top {shell_top}",
+            clip.top().as_f32()
+        );
+        assert!(
+            clip.bottom().as_f32() <= shell_bottom + 0.5,
+            "{name} content_mask bottom {} exceeded shell bottom {shell_bottom}",
+            clip.bottom().as_f32()
+        );
+    }
+}
+
+#[gpui::test]
+fn narrow_editable_fields_clip_long_placeholders_within_shell_bounds(
+    cx: &mut TestAppContext,
+) {
+    let (_view, cx) = cx.add_window_view(|window, cx| ClipAndFocusHarness {
+        text: cx.new(|cx| InputState::new(window, cx)),
+        area: cx.new(|cx| TextareaState::new(window, cx)),
+        search: cx.new(|cx| InputState::new(window, cx)),
+        theme: ResolvedTheme::default(),
+        with_clip_probe: true,
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Confirm the long placeholders genuinely exceed the narrow shells (so
+    // clipping is actively exercised) and SearchField locks control_line_height.
+    let text_hint = cx
+        .debug_bounds("narrow-text-hint")
+        .expect("narrow text placeholder bounds");
+    let area_hint = cx
+        .debug_bounds("narrow-area-hint")
+        .expect("narrow area placeholder bounds");
+    let search_hint = cx
+        .debug_bounds("narrow-search-hint")
+        .expect("narrow search placeholder bounds");
+    let expected_lh = ResolvedTheme::default().control_line_height();
+    assert!(
+        text_hint.size.width > px(60.),
+        "long text placeholder must exceed 60px box to exercise clipping: {text_hint:?}"
+    );
+    assert!(
+        area_hint.size.height > px(48.),
+        "long multiline placeholder must exceed 48px box height to exercise clipping: {area_hint:?}"
+    );
+    assert!(
+        search_hint.size.width > px(96.),
+        "long search placeholder must exceed 96px box to exercise clipping: {search_hint:?}"
+    );
+    assert!(
+        (search_hint.size.height - expected_lh).abs() <= px(1.),
+        "SearchField placeholder height {search_hint:?} must lock control_line_height {expected_lh:?}"
+    );
+
+    // Verify each narrow Editable shell installs an `.overflow_hidden()` clip
+    // mask strictly bounded to the field shell (never the outer window width).
+    cx.update(|window, _cx| {
+        for label in ["Narrow text", "Narrow area", "Narrow search"] {
+            let shell = window
+                .find_all_by_label(label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .unwrap_or_else(|| panic!("missing visible control {label:?}"))
+                .bounds();
+            assert_inner_quad_clipped_to_shell(window, label, shell, 0.0);
+        }
+    });
+}
+
+#[gpui::test]
+fn focusing_input_fields_activates_focus_ring_border_in_both_themes(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|window, cx| ClipAndFocusHarness {
+        text: cx.new(|cx| InputState::new(window, cx)),
+        area: cx.new(|cx| TextareaState::new(window, cx)),
+        search: cx.new(|cx| InputState::new(window, cx)),
+        theme: ResolvedTheme::default(),
+        with_clip_probe: false,
+    });
+
+    for dark in [false, true] {
+        let theme = ResolvedTheme::resolve(ThemeOptions::default(), dark);
+        view.update(cx, |view, cx| {
+            view.theme = theme;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let expected_idle: gpui::Hsla = theme.control_border().into();
+        let expected_focus: gpui::Hsla = theme.focus_ring().into();
+
+        // Unfocused: all three shells paint `control_border()`.
+        cx.update(|window, _cx| {
+            for label in ["Narrow text", "Narrow area", "Narrow search"] {
+                let shell = window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .expect("shell")
+                    .bounds();
+                let border = shell_quad_border(window, shell);
+                assert!(
+                    hsla_approx_eq(border, expected_idle),
+                    "unfocused {label} dark={dark}: expected {expected_idle:?}, got {border:?}"
+                );
+            }
+        });
+
+        // Focusing each control switches only its shell border to `focus_ring()`.
+        let handles = cx.read_entity(&view, |view, cx| {
+            [
+                ("Narrow text", view.text.focus_handle(cx)),
+                ("Narrow area", view.area.focus_handle(cx)),
+                ("Narrow search", view.search.focus_handle(cx)),
+            ]
+        });
+        for (focused_label, handle) in &handles {
+            cx.update(|window, cx| {
+                window.focus(handle, cx);
+                window.draw(cx).clear(cx);
+                for (label, _) in &handles {
+                    let shell = window
+                        .find_all_by_label(label)
+                        .into_iter()
+                        .find(gpui_kit::test::ElementSnapshot::visible)
+                        .expect("shell")
+                        .bounds();
+                    let border = shell_quad_border(window, shell);
+                    let expected = if label == focused_label {
+                        expected_focus
+                    } else {
+                        expected_idle
+                    };
+                    assert!(
+                        hsla_approx_eq(border, expected),
+                        "when {focused_label} focused (dark={dark}), {label} expected {expected:?}, got {border:?}"
+                    );
+                }
+            });
+        }
+
+        // Blurring restores `control_border()` on every shell.
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.draw(cx).clear(cx);
+            for (label, _) in &handles {
+                let shell = window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .expect("shell")
+                    .bounds();
+                let border = shell_quad_border(window, shell);
+                assert!(
+                    hsla_approx_eq(border, expected_idle),
+                    "blurred {label} dark={dark}: expected {expected_idle:?}, got {border:?}"
+                );
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn clicking_search_field_outer_shell_focuses_the_input(
+    cx: &mut TestAppContext,
+) {
+    struct SearchClickHarness {
+        search: Entity<InputState>,
+        theme: ResolvedTheme,
+    }
+    impl Render for SearchClickHarness {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            cx: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            div().size_full().p_4().child(
+                SearchField::new(
+                    "click-search",
+                    "Click search",
+                    self.search.clone(),
+                )
+                .placeholder("Filter items")
+                .width(px(240.))
+                .render(&self.theme, cx),
+            )
+        }
+    }
+
+    let (view, cx) = cx.add_window_view(|window, cx| SearchClickHarness {
+        search: cx.new(|cx| InputState::new(window, cx)),
+        theme: ResolvedTheme::default(),
+    });
+    let click_point = cx.update(|window, cx| {
+        window.blur(cx);
+        window.draw(cx).clear(cx);
+        let shell = window
+            .find_all_by_label("Click search")
+            .into_iter()
+            .find(gpui_kit::test::ElementSnapshot::visible)
+            .expect("Click search shell")
+            .bounds();
+        let editor = view.read(cx).search.read(cx).input_bounds();
+        // Click strictly inside the leading icon / left padding zone (outside the text input).
+        let target = gpui::point(shell.left() + px(14.), shell.center().y);
+        assert!(
+            target.x < editor.left(),
+            "click point {target:?} must lie in outer icon/padding area left of editor {editor:?}"
+        );
+        assert!(!view.read(cx).search.focus_handle(cx).is_focused(window));
+        target
+    });
+
+    cx.simulate_click(click_point, gpui::Modifiers::default());
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            view.read(cx).search.focus_handle(cx).is_focused(window),
+            "clicking SearchField outer icon/padding area must focus the search input"
+        );
+    });
 }

@@ -1,9 +1,9 @@
 //! Controlled inputs and selection controls. Domain values stay in the caller.
 use crate::{ControlSize, InteractiveDiv, ResolvedTheme, interactive, ui_font};
 use gpui::{
-    AnyElement, App, ClickEvent, Edges, ElementId, Entity, IntoElement,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, Styled, Window,
-    accesskit, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Edges, ElementId, Entity, FocusHandle,
+    Focusable, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
+    Rgba, Role, SharedString, Styled, Window, accesskit, div, prelude::*, px,
 };
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::input::{
@@ -40,19 +40,6 @@ pub fn text_input(
         theme: *theme,
     }
 }
-/// Low-level multiline editor; callers must attach their localized aria label.
-pub fn text_area(
-    _id: impl Into<ElementId>,
-    state: &Entity<TextareaState>,
-    theme: &ResolvedTheme,
-) -> impl IntoElement {
-    ThemedTextArea {
-        state: state.clone(),
-        theme: *theme,
-        paddings: None,
-    }
-}
-
 /// Shared multiline editor with explicit [`Edges`] padding and `1.5x` line height.
 ///
 /// Used by [`TextAreaField`], composer, and automation inputs so every
@@ -66,7 +53,7 @@ pub fn text_area_with_padding(
     ThemedTextArea {
         state: state.clone(),
         theme: *theme,
-        paddings: Some(paddings),
+        paddings,
     }
 }
 
@@ -101,27 +88,96 @@ impl RenderOnce for ThemedTextInput {
 struct ThemedTextArea {
     state: Entity<TextareaState>,
     theme: ResolvedTheme,
-    paddings: Option<Edges<Pixels>>,
+    paddings: Edges<Pixels>,
 }
 
 impl RenderOnce for ThemedTextArea {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         self.state.update(cx, |state, _| {
             state.set_editor_style(field_editor_style(self.theme));
-            if let Some(paddings) = self.paddings {
-                state.set_editor_paddings(paddings);
-            }
+            state.set_editor_paddings(self.paddings);
         });
-        if self.paddings.is_some() {
-            div()
-                .size_full()
-                .font(ui_font())
-                .text_size(self.theme.body_size())
-                .line_height(self.theme.multiline_line_height())
-                .child(Textarea::new(&self.state))
-                .into_any_element()
+        div()
+            .size_full()
+            .font(ui_font())
+            .text_size(self.theme.body_size())
+            .line_height(self.theme.multiline_line_height())
+            .child(Textarea::new(&self.state))
+    }
+}
+
+/// Input shell wrapper returned by [`TextField`], [`TextAreaField`], and
+/// [`SearchField`].
+///
+/// Evaluates the inner editor's [`FocusHandle`] during `RenderOnce::render` so
+/// focused inputs automatically display a `1px focus_ring()` border without
+/// breaking caller signatures or fighting hover borders.
+#[derive(IntoElement)]
+#[must_use]
+pub struct InputFieldElement {
+    shell: InteractiveDiv,
+    focus_handle: Option<FocusHandle>,
+    focus_border: Rgba,
+    hover_border: Option<Rgba>,
+}
+
+impl InputFieldElement {
+    const fn new(
+        shell: InteractiveDiv,
+        focus_handle: Option<FocusHandle>,
+        focus_border: Rgba,
+        hover_border: Option<Rgba>,
+    ) -> Self {
+        Self {
+            shell,
+            focus_handle,
+            focus_border,
+            hover_border,
+        }
+    }
+}
+
+impl std::fmt::Debug for InputFieldElement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InputFieldElement")
+            .field("has_focus_handle", &self.focus_handle.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Styled for InputFieldElement {
+    fn style(&mut self) -> &mut gpui::StyleRefinement {
+        self.shell.style()
+    }
+}
+
+impl gpui::InteractiveElement for InputFieldElement {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.shell.interactivity()
+    }
+}
+
+impl gpui::StatefulInteractiveElement for InputFieldElement {}
+
+impl ParentElement for InputFieldElement {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.shell.extend(elements);
+    }
+}
+
+impl RenderOnce for InputFieldElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let focused = self
+            .focus_handle
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
+        if focused {
+            self.shell.border_color(self.focus_border)
+        } else if let Some(hover_border) = self.hover_border {
+            self.shell
+                .hover(move |style| style.border_color(hover_border))
         } else {
-            Textarea::new(&self.state).into_any_element()
+            self.shell
         }
     }
 }
@@ -192,13 +248,21 @@ impl TextField {
         self.text_debug_selector = Some(key.into());
         self
     }
-    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InteractiveDiv {
+    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InputFieldElement {
         let disabled = self.mode == InputMode::Disabled;
-        let border = if self.error.is_some() {
+        let has_error = self.error.is_some();
+        let border = if has_error {
             theme.danger()
         } else {
             theme.control_border()
         };
+        let focus_border = if has_error {
+            theme.danger()
+        } else {
+            theme.focus_ring()
+        };
+        let hover_border =
+            (!disabled && !has_error).then(|| theme.control_border_hover());
         let height = theme.control_height(self.size);
         let mut shell = div()
             .id(self.id.clone())
@@ -209,6 +273,7 @@ impl TextField {
             .rounded(theme.radius_control())
             .border_1()
             .border_color(border)
+            .overflow_hidden()
             .bg(if self.quiet {
                 theme.canvas()
             } else {
@@ -219,12 +284,8 @@ impl TextField {
             .line_height(theme.control_line_height())
             .text_color(theme.ink())
             .flex()
-            .items_center()
-            .when(!disabled && self.error.is_none(), |shell| {
-                let hover_border = theme.control_border_hover();
-                shell.hover(move |style| style.border_color(hover_border))
-            });
-        if self.mode == InputMode::Editable {
+            .items_center();
+        let focus_handle = if self.mode == InputMode::Editable {
             // `InputState` fixes its placeholder at construction, so the hint
             // is rendered by the shell instead of the engine.
             let empty = self.state.read(cx).value().is_empty();
@@ -233,6 +294,7 @@ impl TextField {
             } else {
                 SharedString::default()
             };
+            let focus_handle = self.state.focus_handle(cx);
             // Kit keeps the single-line and multi-line engines in separate
             // states; this control owns the single-line one, `TextAreaField`
             // the multi-line one.
@@ -249,21 +311,31 @@ impl TextField {
                 hint_node = hint_node.debug_selector(move || key.to_string());
             }
             // The unstyled single-line editor fills a definite flex frame.
-            // Keep the hint in the same padded, centered content area: its
-            // zero-width slot paints beneath the editor without moving it or
-            // relying on absolute offsets that drift from the text baseline.
+            // Keep the hint in the same padded, centered, overflow-clipped
+            // content area: its zero-width slot paints beneath the editor
+            // without moving it or spilling past narrow box bounds.
             shell = shell
                 .child(
                     div()
-                        .w_0()
+                        .min_w_0()
+                        .flex_1()
                         .h_full()
-                        .flex_shrink_0()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
-                        .child(hint_node),
+                        .child(
+                            div()
+                                .w_0()
+                                .h_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .child(hint_node),
+                        )
+                        .child(input),
                 )
-                .child(input)
-                .child(A11yElement::new(div()).invalid(self.error.is_some()));
+                .child(A11yElement::new(div()).invalid(has_error));
+            Some(focus_handle)
         } else {
             // Read-only and disabled share the non-interactive text
             // presentation: neither may host an editor, because the kit engine
@@ -287,8 +359,14 @@ impl TextField {
                 .role(Role::TextInput)
                 .when(disabled, |field| field.opacity(0.5))
                 .child(value_node);
-        }
-        shell.test_support()
+            None
+        };
+        InputFieldElement::new(
+            shell.test_support(),
+            focus_handle,
+            focus_border,
+            hover_border,
+        )
     }
 }
 
@@ -360,14 +438,22 @@ impl TextAreaField {
         self.placeholder_debug_selector = Some(key.into());
         self
     }
-    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InteractiveDiv {
+    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InputFieldElement {
         let input_id: ElementId = (self.id.clone(), "input").into();
         let disabled = self.mode == InputMode::Disabled;
-        let border = if self.error.is_some() {
+        let has_error = self.error.is_some();
+        let border = if has_error {
             theme.danger()
         } else {
             theme.control_border()
         };
+        let focus_border = if has_error {
+            theme.danger()
+        } else {
+            theme.focus_ring()
+        };
+        let hover_border =
+            (!disabled && !has_error).then(|| theme.control_border_hover());
         let line_height = theme.multiline_line_height();
         // A definite height, not a minimum: the editor fills its frame and
         // needs one to resolve `h_full` against.
@@ -379,6 +465,7 @@ impl TextAreaField {
             .rounded(theme.radius_card())
             .border_1()
             .border_color(border)
+            .overflow_hidden()
             .bg(if self.quiet {
                 theme.canvas()
             } else {
@@ -387,15 +474,12 @@ impl TextAreaField {
             .font(ui_font())
             .text_size(theme.body_size())
             .line_height(line_height)
-            .text_color(theme.ink())
-            .when(!disabled && self.error.is_none(), |shell| {
-                let hover_border = theme.control_border_hover();
-                shell.hover(move |style| style.border_color(hover_border))
-            });
-        if self.mode == InputMode::Editable {
+            .text_color(theme.ink());
+        let focus_handle = if self.mode == InputMode::Editable {
             // Same shell-side hint as `TextField`: the state's placeholder is
             // fixed at construction, and these fields are built without one.
             let empty = self.state.read(cx).value().is_empty();
+            let focus_handle = self.state.focus_handle(cx);
             let area: AnyElement = text_area_with_padding(
                 input_id,
                 &self.state,
@@ -427,10 +511,12 @@ impl TextAreaField {
                         .relative()
                         .w_full()
                         .h_full()
+                        .overflow_hidden()
                         .child(area)
                         .children(placeholder),
                 )
-                .child(A11yElement::new(div()).invalid(self.error.is_some()));
+                .child(A11yElement::new(div()).invalid(has_error));
+            Some(focus_handle)
         } else {
             // Same split as `TextField`: read-only and disabled only present
             // text, so an edit can never reach the caller's state.
@@ -441,7 +527,6 @@ impl TextAreaField {
                 .pb(EDITOR_PADDING_Y)
                 .pl(EDITOR_PADDING_X)
                 .pr(EDITOR_PADDING_X)
-                .overflow_hidden()
                 .child(
                     div()
                         .font(ui_font())
@@ -450,8 +535,14 @@ impl TextAreaField {
                         .whitespace_normal()
                         .child(self.state.read(cx).value().to_string()),
                 );
-        }
-        shell.test_support()
+            None
+        };
+        InputFieldElement::new(
+            shell.test_support(),
+            focus_handle,
+            focus_border,
+            hover_border,
+        )
     }
 }
 
@@ -468,6 +559,7 @@ pub struct SearchField {
     width: Option<Pixels>,
     quiet: bool,
     clear: Option<(SharedString, ClickCallback)>,
+    placeholder_debug_selector: Option<SharedString>,
 }
 
 impl SearchField {
@@ -485,6 +577,7 @@ impl SearchField {
             width: None,
             quiet: false,
             clear: None,
+            placeholder_debug_selector: None,
         }
     }
 
@@ -519,16 +612,27 @@ impl SearchField {
         self
     }
 
-    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InteractiveDiv {
+    /// Optional debug selector attached to the placeholder node for
+    /// pixel-level alignment and clipping tests (no-op in release builds).
+    pub fn placeholder_debug_selector(
+        mut self,
+        key: impl Into<SharedString>,
+    ) -> Self {
+        self.placeholder_debug_selector = Some(key.into());
+        self
+    }
+
+    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InputFieldElement {
         let input_id: ElementId = (self.id.clone(), "input").into();
         let clear_id: ElementId = (self.id.clone(), "clear").into();
         let empty = self.state.read(cx).value().is_empty();
+        let focus_handle = self.state.focus_handle(cx);
+        let click_focus = focus_handle.clone();
         let hint = if empty {
             self.placeholder
         } else {
             SharedString::default()
         };
-        let hover_border = theme.control_border_hover();
         let clear_button = if empty {
             None
         } else {
@@ -544,8 +648,19 @@ impl SearchField {
                 })
             })
         };
+        let mut hint_node = div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .font(ui_font())
+            .text_size(theme.body_size())
+            .line_height(theme.control_line_height())
+            .text_color(theme.muted())
+            .child(hint);
+        if let Some(key) = self.placeholder_debug_selector {
+            hint_node = hint_node.debug_selector(move || key.to_string());
+        }
 
-        div()
+        let shell = div()
             .id(self.id)
             .aria_label(self.label)
             .when_some(self.width, Styled::w)
@@ -555,12 +670,15 @@ impl SearchField {
             .rounded(theme.radius_control())
             .border_1()
             .border_color(theme.control_border())
+            .overflow_hidden()
             .bg(if self.quiet {
                 theme.canvas()
             } else {
                 theme.card()
             })
-            .hover(move |style| style.border_color(hover_border))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                click_focus.focus(window, cx);
+            })
             .font(ui_font())
             .text_size(theme.body_size())
             .line_height(theme.control_line_height())
@@ -579,6 +697,7 @@ impl SearchField {
                     .min_w_0()
                     .flex_1()
                     .h_full()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .child(
@@ -588,20 +707,19 @@ impl SearchField {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .font(ui_font())
-                                    .text_size(theme.body_size())
-                                    .text_color(theme.muted())
-                                    .child(hint),
-                            ),
+                            .child(hint_node),
                     )
                     .child(text_input(input_id, &self.state, theme)),
             )
             .children(clear_button)
-            .test_support()
+            .test_support();
+
+        InputFieldElement::new(
+            shell,
+            Some(focus_handle),
+            theme.focus_ring(),
+            Some(theme.control_border_hover()),
+        )
     }
 }
 
@@ -686,13 +804,14 @@ impl SelectField {
         self
     }
 
-    /// Returns an [`InteractiveDiv`] that can be wrapped directly in
+    /// Returns an [`A11yElement<InteractiveDiv>`] that preserves disabled
+    /// accessibility semantics and can be wrapped directly in
     /// [`crate::anchor_trigger`] for anchored dropdown popovers.
     pub fn render(
         self,
         theme: &ResolvedTheme,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> InteractiveDiv {
+    ) -> A11yElement<InteractiveDiv> {
         let border = if self.expanded {
             theme.control_border_hover()
         } else {
@@ -701,52 +820,57 @@ impl SelectField {
         let hover_border = theme.control_border_hover();
         let hover_bg = theme.soft();
 
-        crate::button(self.id, self.a11y_label, self.disabled, theme, on_click)
-            .when_some(self.width, Styled::w)
-            .when(self.full_width && self.width.is_none(), Styled::w_full)
-            .h(theme.control_height(self.size))
-            .px(px(12.))
-            .rounded(theme.radius_control())
-            .border_1()
-            .border_color(border)
-            .bg(theme.card())
-            .font(ui_font())
-            .text_size(theme.body_size())
-            .line_height(theme.control_line_height())
-            .text_color(theme.ink())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .when(self.disabled, |el| el.opacity(0.5))
-            .when(!self.disabled, move |el| {
-                el.hover(move |style| {
-                    style.border_color(hover_border).bg(hover_bg)
-                })
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .children(self.leading)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(self.value_label),
-                    ),
-            )
-            .child(
-                crate::icons::chevron_down()
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(theme.muted()),
-            )
+        let element = crate::button(
+            self.id,
+            self.a11y_label,
+            self.disabled,
+            theme,
+            on_click,
+        )
+        .when_some(self.width, Styled::w)
+        .when(self.full_width && self.width.is_none(), Styled::w_full)
+        .h(theme.control_height(self.size))
+        .px(px(12.))
+        .rounded(theme.radius_control())
+        .border_1()
+        .border_color(border)
+        .bg(theme.card())
+        .font(ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
+        .text_color(theme.ink())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .when(self.disabled, |el| el.opacity(0.5))
+        .when(!self.disabled, move |el| {
+            el.hover(move |style| style.border_color(hover_border).bg(hover_bg))
+        })
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .children(self.leading)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(self.value_label),
+                ),
+        )
+        .child(
+            crate::icons::chevron_down()
+                .size(px(14.))
+                .flex_none()
+                .text_color(theme.muted()),
+        );
+        A11yElement::new(element).disabled(self.disabled)
     }
 }
 

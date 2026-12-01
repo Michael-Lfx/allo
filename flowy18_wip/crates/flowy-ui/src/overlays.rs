@@ -77,6 +77,31 @@ fn modal_shadow(theme: ResolvedTheme) -> Vec<gpui::BoxShadow> {
     ]
 }
 
+fn popover_shadow(theme: ResolvedTheme) -> Vec<gpui::BoxShadow> {
+    let base = gpui::rgb(0x000a_0a09);
+    let (ambient, key) = if theme.dark {
+        (0.38, 0.24)
+    } else {
+        (0.12, 0.06)
+    };
+    vec![
+        gpui::BoxShadow {
+            color: base.opacity(ambient).into(),
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(24.),
+            spread_radius: px(-4.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: base.opacity(key).into(),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(6.),
+            spread_radius: px(-1.),
+            inset: false,
+        },
+    ]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseReason {
     Escape,
@@ -186,16 +211,41 @@ impl OverlayHost {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.set_modal_with_restore(scope, None, window, cx);
+    }
+
+    /// Synchronizes confirmed modal state with an optional explicit focus
+    /// restoration target.
+    ///
+    /// Pass `Some(focus)` when opening (or closing) a modal whose return focus
+    /// cannot be inferred solely from `window.focused(cx)` (for example,
+    /// opening `PreviewPanel` from a non-focused list card). `OverlayHost`
+    /// remains the single owner of focus restoration so host views do not need
+    /// to call `return_focus.focus(...)` synchronously and race with
+    /// `restore_after_paint`.
+    pub fn set_modal_with_restore(
+        &mut self,
+        scope: Option<SharedString>,
+        restore_focus: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.window = Some(window.window_handle().window_id());
         if self.modal.as_ref().map(|s| &s.id) == scope.as_ref() {
+            if let (Some(modal), Some(focus)) =
+                (self.modal.as_mut(), restore_focus)
+            {
+                modal.restore = Some(focus.downgrade());
+            }
             return;
         }
         self.popup = None;
         self.anchors.retain(|_, anchor| !anchor.sticky);
         let old = self.modal.take();
         if let Some(id) = scope {
-            let restore = old
-                .and_then(|old| old.restore)
+            let restore = restore_focus
+                .map(FocusHandle::downgrade)
+                .or_else(|| old.and_then(|old| old.restore))
                 .or_else(|| window.focused(cx).map(|focus| focus.downgrade()));
             let root = cx.focus_handle().tab_stop(true);
             self.modal = Some(FocusScope {
@@ -205,8 +255,12 @@ impl OverlayHost {
             });
             focus_after_paint(root, cx.weak_entity(), window, cx);
         } else if let Some(old) = old {
+            let restore = restore_focus
+                .map(FocusHandle::downgrade)
+                .or(old.restore)
+                .or_else(|| self.fallback.clone());
             restore_after_paint(
-                old.restore.or_else(|| self.fallback.clone()),
+                restore,
                 cx.weak_entity(),
                 self.active_scope(),
                 window,
@@ -214,6 +268,14 @@ impl OverlayHost {
             );
         }
         cx.notify();
+    }
+
+    /// Overrides the focus target restored when the currently active modal
+    /// closes. Has no effect when no modal scope is active.
+    pub fn set_modal_restore_focus(&mut self, focus: &FocusHandle) {
+        if let Some(modal) = self.modal.as_mut() {
+            modal.restore = Some(focus.downgrade());
+        }
     }
 
     /// Synchronizes a focus-taking menu/popover. Information-only hover cards
@@ -573,15 +635,6 @@ pub fn dialog(
                 cx.stop_propagation();
             },
         )
-}
-
-/// Configuration for [`centered_modal_sheet`].
-#[derive(Clone, Debug)]
-pub struct ModalSheetConfig {
-    pub layer_id: ElementId,
-    pub panel_id: ElementId,
-    pub label: SharedString,
-    pub max_width_px: f32,
 }
 
 fn animate_modal_layer(
@@ -1342,32 +1395,6 @@ impl std::fmt::Debug for SplitModalShell {
     }
 }
 
-/// Responsive full-window centered modal sheet for wide visual content.
-///
-/// Composes [`modal_layer`] and [`dialog`] so outside-click dismissal routes
-/// through `OverlayHost::request_close(CloseReason::Outside)` with identical
-/// focus restoration to `Escape`, while flex centering reflows immediately on
-/// window resize.
-pub fn centered_modal_sheet(
-    config: ModalSheetConfig,
-    theme: &ResolvedTheme,
-    ui: &UiContext,
-    cx: &App,
-    body: impl IntoElement,
-) -> AnyElement {
-    let panel = dialog(config.panel_id.clone(), config.label, theme, ui, cx)
-        .flex_1()
-        .min_w_0()
-        .max_w(px(config.max_width_px))
-        .max_h_full()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(body);
-
-    animate_modal_layer(config.layer_id, config.panel_id, panel, *theme, ui)
-}
-
 /// Replacement for the retired `InteractiveElement::on_prepaint` hook.
 ///
 /// `gpui-pre` gives interactive elements no prepaint callback, but popover
@@ -1783,11 +1810,14 @@ pub fn menu(
         .bg(theme.card())
         .text_color(theme.ink())
         .font(crate::ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
         .border_1()
-        .border_color(theme.line())
-        .rounded_lg()
-        .shadow_md()
+        .border_color(theme.modal_border())
+        .rounded(theme.radius_card())
+        .shadow(popover_shadow(*theme))
         .p_1()
+        .gap(px(2.))
         .flex()
         .flex_col()
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -1812,17 +1842,6 @@ pub fn menu(
                 _ => {}
             }
         })
-}
-
-pub fn select_trigger(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    _expanded: bool,
-    theme: &ResolvedTheme,
-) -> InteractiveDiv {
-    // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
-    // `Action::Expand`, which breaks Windows UIA invocation on buttons.
-    crate::interactive(id, label, theme).test_support()
 }
 
 pub fn menu_item(
@@ -1863,18 +1882,6 @@ pub fn menu_item_with_icon(
         .test_support()
 }
 
-pub fn select_option(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    theme: &ResolvedTheme,
-) -> InteractiveDiv {
-    crate::interactive(id, label, theme)
-        .role(Role::ListBoxOption)
-        .aria_selected(selected)
-        .test_support()
-}
-
 pub fn tooltip(
     id: impl Into<gpui::ElementId>,
     text: impl Into<SharedString>,
@@ -1885,12 +1892,15 @@ pub fn tooltip(
         .role(Role::Tooltip)
         .bg(theme.card())
         .text_color(theme.ink())
+        .font(crate::ui_font())
+        .text_size(theme.caption_size())
+        .line_height(theme.caption_size() * 1.5)
         .border_1()
-        .border_color(theme.line())
-        .rounded_md()
+        .border_color(theme.modal_border())
+        .rounded(theme.radius_control())
+        .shadow(popover_shadow(*theme))
         .px_2()
         .py_1()
-        .text_sm()
         .child(text.into())
         // The only `Role::Tooltip` element in the tree; UI tests find it with
         // `find_all_by_role` instead of the removed accessibility tree.
@@ -2246,5 +2256,132 @@ mod tests {
             resolve_popover_vertical(700.0, 732.0, 820.0, false);
         assert!(above);
         assert!(max_h <= 700.0 - 12.0);
+    }
+
+    #[gpui::test]
+    fn modal_restore_focus_supports_explicit_single_source_override(
+        cx: &mut TestAppContext,
+    ) {
+        struct RestoreHarness {
+            host: Entity<OverlayHost>,
+            background: FocusHandle,
+            explicit_target: FocusHandle,
+        }
+
+        impl Render for RestoreHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
+                let modal_focus = self.host.read(cx).modal_focus();
+                div()
+                    .id("restore-root")
+                    .size_full()
+                    .child(
+                        div()
+                            .id("restore-bg")
+                            .track_focus(&self.background)
+                            .tab_stop(true)
+                            .child("Background"),
+                    )
+                    .child(
+                        div()
+                            .id("restore-target")
+                            .track_focus(&self.explicit_target)
+                            .tab_stop(true)
+                            .child("Target"),
+                    )
+                    .when_some(modal_focus, |root, focus| {
+                        root.child(
+                            div()
+                                .id("restore-modal")
+                                .role(Role::Dialog)
+                                .track_focus(&focus)
+                                .tab_stop(true)
+                                .child("Modal"),
+                        )
+                    })
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, cx| RestoreHarness {
+            host: cx.new(OverlayHost::new),
+            background: cx.focus_handle().tab_stop(true),
+            explicit_target: cx.focus_handle().tab_stop(true),
+        });
+        let (host, background, explicit_target) =
+            cx.read_entity(&view, |view, _| {
+                (
+                    view.host.clone(),
+                    view.background.clone(),
+                    view.explicit_target.clone(),
+                )
+            });
+        draw(cx);
+
+        // 1) Explicit restore handle passed when opening overrides `window.focused(cx)`.
+        cx.update(|window, cx| {
+            background.focus(window, cx);
+            host.update(cx, |host, cx| {
+                host.set_modal_with_restore(
+                    Some("preview".into()),
+                    Some(&explicit_target),
+                    window,
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            host.update(cx, |host, cx| host.set_modal(None, window, cx));
+        });
+        draw(cx);
+        assert!(
+            cx.update(|window, _| explicit_target.is_focused(window)),
+            "set_modal_with_restore on open must restore the explicit target"
+        );
+
+        // 2) `set_modal_restore_focus` updates the active modal's restore target cleanly.
+        cx.update(|window, cx| {
+            background.focus(window, cx);
+            host.update(cx, |host, cx| {
+                host.set_modal(Some("preview".into()), window, cx);
+                host.set_modal_restore_focus(&explicit_target);
+            });
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            host.update(cx, |host, cx| host.set_modal(None, window, cx));
+        });
+        draw(cx);
+        assert!(
+            cx.update(|window, _| explicit_target.is_focused(window)),
+            "set_modal_restore_focus must restore the explicit target on close"
+        );
+
+        // 3) Explicit restore handle passed on close overrides captured open focus.
+        cx.update(|window, cx| {
+            background.focus(window, cx);
+            host.update(cx, |host, cx| {
+                host.set_modal(Some("preview".into()), window, cx);
+            });
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            host.update(cx, |host, cx| {
+                host.set_modal_with_restore(
+                    None,
+                    Some(&explicit_target),
+                    window,
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.update(|window, _| explicit_target.is_focused(window)),
+            "set_modal_with_restore on close must restore the explicit target"
+        );
     }
 }

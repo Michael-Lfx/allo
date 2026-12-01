@@ -46,8 +46,8 @@ pub use scroll::{
 pub use theme::*;
 pub use tooltip::tooltip_trigger;
 pub use typeface::{
-    PAGE_MAX_WIDTH, PageColumn, PageHeader, SectionHeader, Text, TextRole,
-    Title, TitleLevel, TypeMetrics, page_inset, ui_font,
+    PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, PageHeader, SectionHeader, Text,
+    TextRole, Title, TitleLevel, TypeMetrics, page_inset, ui_font,
 };
 
 use gpui::{Div, Stateful};

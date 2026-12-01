@@ -8,6 +8,8 @@ use crate::ResolvedTheme;
 const NARROW_WIDTH: f32 = 768.;
 /// Shared maximum width for the primary page content column.
 pub const PAGE_MAX_WIDTH: f32 = 980.;
+/// Shared horizontal/bottom page inset for pure-flex responsive layouts.
+pub const PAGE_INSET: Pixels = px(24.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TitleLevel {
@@ -57,46 +59,50 @@ impl ResolvedTheme {
     }
 
     fn scale(self, base: f32) -> Pixels {
-        px((base + self.type_delta()).max(11.))
+        px((base + self.type_delta()).max(12.))
     }
 
     #[must_use]
     pub fn title_metrics(
         self,
         level: TitleLevel,
-        viewport_width: Pixels,
+        _viewport_width: Pixels,
     ) -> TypeMetrics {
         let (size, line_height) = match level {
-            TitleLevel::Page if viewport_width < px(NARROW_WIDTH) => (18., 24.),
             TitleLevel::Page => (20., 28.),
             TitleLevel::Hero => (32., 40.),
-            TitleLevel::Section | TitleLevel::Card => (16., 24.),
+            TitleLevel::Section | TitleLevel::Card => (15., 22.),
             TitleLevel::Item => (14., 20.),
         };
         TypeMetrics {
             size: self.scale(size),
             line_height: self.scale(line_height),
             weight: match level {
-                TitleLevel::Item => FontWeight::MEDIUM,
+                TitleLevel::Hero => FontWeight::SEMIBOLD,
                 TitleLevel::Page
-                | TitleLevel::Hero
                 | TitleLevel::Section
-                | TitleLevel::Card => FontWeight::SEMIBOLD,
+                | TitleLevel::Card
+                | TitleLevel::Item => FontWeight::MEDIUM,
             },
         }
     }
 
     #[must_use]
     pub fn text_metrics(self, role: TextRole) -> TypeMetrics {
-        let (size, line_height) = match role {
-            TextRole::Body => (14., 20.),
-            TextRole::Meta => (12., 18.),
-            TextRole::Caption => (11., 16.),
-        };
-        TypeMetrics {
-            size: self.scale(size),
-            line_height: self.scale(line_height),
-            weight: FontWeight::NORMAL,
+        match role {
+            TextRole::Body => TypeMetrics {
+                size: self.body_size(),
+                line_height: self.control_line_height(),
+                weight: FontWeight::NORMAL,
+            },
+            TextRole::Meta | TextRole::Caption => {
+                let size = self.caption_size();
+                TypeMetrics {
+                    size,
+                    line_height: size * 1.5,
+                    weight: FontWeight::NORMAL,
+                }
+            }
         }
     }
 
@@ -104,8 +110,8 @@ impl ResolvedTheme {
     #[must_use]
     pub fn control_metrics(self) -> TypeMetrics {
         TypeMetrics {
-            size: self.scale(14.),
-            line_height: self.scale(20.),
+            size: self.body_size(),
+            line_height: self.control_line_height(),
             weight: FontWeight::MEDIUM,
         }
     }
@@ -219,18 +225,17 @@ impl PageHeader {
         self
     }
 
-    pub fn render(self, theme: &ResolvedTheme, window: &Window) -> gpui::Div {
-        let width = window.viewport_size().width;
+    pub fn render(self, theme: &ResolvedTheme, _window: &Window) -> gpui::Div {
         div()
+            .w_full()
             .h(px(56.))
             .flex_shrink_0()
-            .px(page_inset(width))
+            .px(PAGE_INSET)
             .flex()
             .items_center()
             .gap(px(12.))
             .child(
                 Title::new(TitleLevel::Page, self.title)
-                    .viewport(width)
                     .truncate()
                     .render(theme),
             )
@@ -321,14 +326,14 @@ impl PageColumn {
         self
     }
 
-    pub fn render(self, window: &Window) -> gpui::Div {
-        let inset = page_inset(window.viewport_size().width);
-        div().w_full().pt(px(16.)).pb(inset).child(
+    pub fn render(self, _window: &Window) -> gpui::Div {
+        div().w_full().pt(px(16.)).pb(PAGE_INSET).child(
             div()
                 .w_full()
+                .min_w_0()
                 .max_w(px(PAGE_MAX_WIDTH))
                 .mx_auto()
-                .px(inset)
+                .px(PAGE_INSET)
                 .flex()
                 .flex_col()
                 .gap(px(24.))
@@ -367,33 +372,50 @@ mod tests {
     }
 
     #[test]
-    fn type_scale_follows_font_size_and_narrow_page_title() {
+    fn type_scale_aligns_with_resolved_theme_and_clamps_caption_at_12px() {
         let base = theme(14);
         let page = base.title_metrics(TitleLevel::Page, px(1280.));
+        assert_eq!(page.size, base.page_title_size());
         assert_eq!(page.size, px(20.));
         assert_eq!(page.line_height, px(28.));
-        assert_eq!(page.weight, FontWeight::SEMIBOLD);
+        assert_eq!(page.weight, FontWeight::MEDIUM);
         let narrow = base.title_metrics(TitleLevel::Page, px(700.));
-        assert_eq!(narrow.size, px(18.));
-        assert_eq!(narrow.line_height, px(24.));
-        assert_eq!(
-            base.title_metrics(TitleLevel::Section, px(1280.)).size,
-            px(16.)
-        );
-        assert_eq!(
-            base.title_metrics(TitleLevel::Item, px(1280.)).weight,
-            FontWeight::MEDIUM
-        );
+        assert_eq!(narrow, page);
+
+        let hero = base.title_metrics(TitleLevel::Hero, px(1280.));
+        assert_eq!(hero.size, px(32.));
+        assert_eq!(hero.line_height, px(40.));
+        assert_eq!(hero.weight, FontWeight::SEMIBOLD);
+
+        for level in [TitleLevel::Section, TitleLevel::Card] {
+            let metrics = base.title_metrics(level, px(1280.));
+            assert_eq!(metrics.size, base.section_title_size());
+            assert_eq!(metrics.size, px(15.));
+            assert_eq!(metrics.line_height, px(22.));
+            assert_eq!(metrics.weight, FontWeight::MEDIUM);
+        }
+
+        let item = base.title_metrics(TitleLevel::Item, px(1280.));
+        assert_eq!(item.size, base.body_size());
+        assert_eq!(item.line_height, base.control_line_height());
+        assert_eq!(item.weight, FontWeight::MEDIUM);
+
         assert_eq!(base.text_metrics(TextRole::Body).size, px(14.));
         assert_eq!(base.text_metrics(TextRole::Meta).size, px(12.));
         assert_eq!(base.text_metrics(TextRole::Meta).line_height, px(18.));
-        assert_eq!(base.text_metrics(TextRole::Caption).size, px(11.));
+        assert_eq!(base.text_metrics(TextRole::Caption).size, px(12.));
+        assert_eq!(base.text_metrics(TextRole::Caption).line_height, px(18.));
         assert_eq!(base.control_metrics().weight, FontWeight::MEDIUM);
+
         assert_eq!(
             theme(12).title_metrics(TitleLevel::Page, px(1280.)).size,
             px(18.)
         );
-        assert_eq!(theme(12).text_metrics(TextRole::Caption).size, px(11.));
+        assert_eq!(theme(12).text_metrics(TextRole::Caption).size, px(12.));
+        assert_eq!(
+            theme(12).text_metrics(TextRole::Caption).line_height,
+            px(18.)
+        );
         assert_eq!(
             theme(16).title_metrics(TitleLevel::Page, px(1280.)).size,
             px(22.)

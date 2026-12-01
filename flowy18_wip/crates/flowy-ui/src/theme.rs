@@ -1,11 +1,10 @@
 //! Window-scoped, immutable design tokens. A render never changes theme state.
 use crate::{Accent, Density};
-use gpui::{Context, Pixels, Rgba, Size, px, rgb, size};
+use gpui::{Context, Pixels, Rgba, px, rgb};
 use serde::{Deserialize, Serialize};
 
 pub const DOCK_WIDTH: f32 = 248.0;
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
-pub const MODAL_INSET: f32 = 0.08;
 
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
@@ -115,9 +114,6 @@ impl ResolvedTheme {
     pub fn multiline_line_height(self) -> Pixels {
         self.body_size() * 1.5
     }
-    pub fn label_size(self) -> Pixels {
-        self.body_size()
-    }
     /// Section heading size within pages and modals (`base + 1px`, default `15px`).
     pub fn section_title_size(self) -> Pixels {
         self.body_size() + px(1.)
@@ -154,11 +150,13 @@ impl ResolvedTheme {
     pub fn library_on_file(self) -> Rgba {
         rgb(0x00fa_faf8)
     }
+    /// Document badge identity fill (matches light `file_kind_doc`, >= 4.5:1 with `library_on_file`).
     pub fn library_document(self) -> Rgba {
-        rgb(0x004e_80ee)
+        rgb(0x0025_63eb)
     }
+    /// Website badge identity fill (matches light `file_kind_markdown`, >= 4.5:1 with `library_on_file`).
     pub fn library_website(self) -> Rgba {
-        rgb(0x0000_86ff)
+        rgb(0x000e_7490)
     }
     pub fn library_app(self) -> Rgba {
         rgb(if self.dark { 0x0065_6561 } else { 0x0033_3333 })
@@ -198,10 +196,6 @@ impl ResolvedTheme {
     /// Selected library tab fill. Cooler than `soft`.
     pub fn tab_selected_bg(self) -> Rgba {
         rgb(if self.dark { 0x0034_3432 } else { 0x00ec_ecea })
-    }
-    /// Search placeholder. Between an idle tab and a toolbar icon.
-    pub fn placeholder(self) -> Rgba {
-        rgb(if self.dark { 0x007a_7a76 } else { 0x00a9_a9a9 })
     }
     /// Search, sort, and unselected view icons.
     pub fn toolbar_icon(self) -> Rgba {
@@ -286,7 +280,6 @@ impl ResolvedTheme {
             Accent::Default => {
                 rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
             }
-            Accent::Blue => rgb(0x002e_68f5),
             other => self.swatch(other),
         }
     }
@@ -302,7 +295,6 @@ impl ResolvedTheme {
     pub fn fill(self) -> Rgba {
         match self.options.accent {
             Accent::Default => self.ink(),
-            Accent::Blue => rgb(0x002e_68f5),
             other => self.swatch(other),
         }
     }
@@ -320,16 +312,15 @@ impl ResolvedTheme {
     pub fn swatch(self, accent: Accent) -> Rgba {
         match accent {
             Accent::Default => self.muted(),
-            Accent::Blue => rgb(0x002f_6bff),
+            Accent::Blue => rgb(0x002e_68f5),
             Accent::Green => rgb(0x001f_8a4c),
             Accent::Orange => rgb(0x00d4_6b08),
             Accent::Red => rgb(0x00c4_3737),
             Accent::Purple => rgb(0x006b_46c1),
         }
     }
-    /// Teal used as ink, never as a fill: white on teal fails the contrast
-    /// check, so the selected starter chip tints its label instead of its box.
-    /// Light mode needs the darker teal to stay readable on the soft surface.
+    /// Teal used as ink for selected starter chips (tinting the label instead of
+    /// filling the box). Light mode uses the darker teal to stay readable on `soft()`.
     pub fn starter_ink(self) -> Rgba {
         rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
     }
@@ -361,12 +352,19 @@ impl ResolvedTheme {
         px(f32::from(self.options.font_size.saturating_sub(14))
             .mul_add(2., base + density))
     }
+    /// Horizontal padding for buttons (`10 / 12 / 16px` at `Compact`, scaling with `Density`).
     pub fn control_padding(self, size: ControlSize) -> Pixels {
-        self.space(match size {
-            ControlSize::Small => 8.,
+        let base = match size {
+            ControlSize::Small => 10.,
             ControlSize::Medium => 12.,
             ControlSize::Large => 16.,
-        })
+        };
+        let adjustment = match self.options.density {
+            Density::Compact => 0.,
+            Density::Regular => 2.,
+            Density::Comfortable => 4.,
+        };
+        px(base + adjustment)
     }
     /// Backdrop scrim behind centered modal shells.
     pub fn scrim(self) -> Rgba {
@@ -396,17 +394,13 @@ impl ResolvedTheme {
     pub const fn radius_pill(self) -> Pixels {
         px(999.)
     }
-    pub fn modal_size(self, viewport: Size<Pixels>) -> Size<Pixels> {
-        let scale = 2.0f32.mul_add(-MODAL_INSET, 1.);
-        size(viewport.width * scale, viewport.height * scale)
-    }
     pub fn control_colors(self, variant: ControlVariant) -> ControlColors {
         match variant {
             ControlVariant::Primary => ControlColors {
-                background: self.fill(),
-                foreground: self.on_fill(),
-                border: self.fill(),
-                hover: self.fill().opacity(0.9),
+                background: self.accent(),
+                foreground: self.on_accent(),
+                border: self.accent(),
+                hover: self.accent().opacity(0.9),
             },
             ControlVariant::Secondary => ControlColors {
                 background: self.soft(),
@@ -617,9 +611,110 @@ mod tests {
     }
     #[test]
     fn primary_and_danger_controls_have_visible_hover_feedback() {
-        for variant in [ControlVariant::Primary, ControlVariant::Danger] {
-            let colors = ResolvedTheme::default().control_colors(variant);
-            assert_ne!(colors.hover, colors.background);
+        for dark in [false, true] {
+            let theme = ResolvedTheme::resolve(ThemeOptions::default(), dark);
+            for variant in [ControlVariant::Primary, ControlVariant::Danger] {
+                let colors = theme.control_colors(variant);
+                assert_ne!(colors.hover, colors.background);
+            }
+        }
+    }
+
+    #[test]
+    fn primary_button_uses_teal_accent_and_meets_wcag_aa_in_both_themes() {
+        let light = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Light,
+                accent: Accent::Default,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                accent: Accent::Default,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        let light_primary = light.control_colors(ControlVariant::Primary);
+        assert_eq!(light_primary.background, rgb(0x000f_766e));
+        assert_eq!(light_primary.foreground, rgb(0x00fa_faf8));
+        assert_eq!(light_primary.border, rgb(0x000f_766e));
+        assert_ne!(light_primary.hover, light_primary.background);
+        assert!(
+            contrast(light_primary.foreground, light_primary.background) >= 4.5,
+            "light Primary (#fafaf8 on #0f766e) must meet WCAG AA >= 4.5:1"
+        );
+
+        let dark_primary = dark.control_colors(ControlVariant::Primary);
+        assert_eq!(dark_primary.background, rgb(0x002d_d4bf));
+        assert_eq!(dark_primary.foreground, rgb(0x0012_2724));
+        assert_eq!(dark_primary.border, rgb(0x002d_d4bf));
+        assert_ne!(dark_primary.hover, dark_primary.background);
+        assert!(
+            contrast(dark_primary.foreground, dark_primary.background) >= 4.5,
+            "dark Primary (#122724 on #2dd4bf) must meet WCAG AA >= 4.5:1"
+        );
+
+        for is_dark in [false, true] {
+            for accent in Accent::ALL {
+                let theme = ResolvedTheme::resolve(
+                    ThemeOptions {
+                        accent,
+                        ..ThemeOptions::default()
+                    },
+                    is_dark,
+                );
+                let primary = theme.control_colors(ControlVariant::Primary);
+                assert_eq!(primary.background, theme.accent());
+                assert_eq!(primary.foreground, theme.on_accent());
+                assert_eq!(primary.border, theme.accent());
+                assert!(
+                    contrast(primary.foreground, primary.background) >= 4.5,
+                    "Primary {accent:?} dark={is_dark} must meet WCAG AA"
+                );
+            }
+            let blue = ResolvedTheme::resolve(
+                ThemeOptions {
+                    accent: Accent::Blue,
+                    ..ThemeOptions::default()
+                },
+                is_dark,
+            );
+            assert_eq!(blue.accent(), rgb(0x002e_68f5));
+            assert_eq!(blue.fill(), rgb(0x002e_68f5));
+            assert_eq!(blue.swatch(Accent::Blue), rgb(0x002e_68f5));
+
+            assert!(
+                contrast(blue.library_on_file(), blue.library_document())
+                    >= 4.5
+            );
+            assert!(
+                contrast(blue.library_on_file(), blue.library_website()) >= 4.5
+            );
+        }
+    }
+
+    #[test]
+    fn control_padding_matches_design_ladder_and_scales_with_density() {
+        for (density, expected) in [
+            (Density::Compact, [px(10.), px(12.), px(16.)]),
+            (Density::Regular, [px(12.), px(14.), px(18.)]),
+            (Density::Comfortable, [px(14.), px(16.), px(20.)]),
+        ] {
+            let theme = ResolvedTheme::resolve(
+                ThemeOptions {
+                    density,
+                    ..ThemeOptions::default()
+                },
+                false,
+            );
+            assert_eq!(theme.control_padding(ControlSize::Small), expected[0]);
+            assert_eq!(theme.control_padding(ControlSize::Medium), expected[1]);
+            assert_eq!(theme.control_padding(ControlSize::Large), expected[2]);
         }
     }
 
@@ -748,7 +843,7 @@ mod reference_tests {
     use gpui::rgb;
 
     #[test]
-    fn library_tabs_and_placeholder_match_the_reference() {
+    fn library_tabs_match_the_reference() {
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -759,7 +854,6 @@ mod reference_tests {
         assert_eq!(light.tab_idle(), rgb(0x008e_8e8e));
         assert_eq!(light.tab_selected(), rgb(0x0036_3636));
         assert_eq!(light.tab_selected_bg(), rgb(0x00ec_ecea));
-        assert_eq!(light.placeholder(), rgb(0x00a9_a9a9));
         assert_eq!(light.toolbar_icon(), rgb(0x005c_5c5c));
         assert_ne!(light.tab_selected(), light.ink());
     }
