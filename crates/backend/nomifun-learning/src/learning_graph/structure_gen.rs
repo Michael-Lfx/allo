@@ -307,11 +307,16 @@ async fn attempt_once(
     // 放行 + 每键一行 warn 留痕（并入下方违约表，随 warnings 透出）——
     // 不再因多吐键整份两产物打回重烧。
     let dropped_keys = structure_contract::drop_unknown_top_keys(&mut structure);
+    // 门前消歧（sf18，上游 #255 同款）：块 slug 撞名机械改名放行——首现
+    // 保留、后者改名；warn 留痕随 warnings 透出、不进重试反馈。消歧后过门
+    // 已无重复，红条不触发；修补路径两条调用点不消歧，校验器红条兜底不变。
+    let slug_dedupes = structure_contract::dedupe_block_slugs(&mut structure);
 
     // 契约门：双产物逐条款执法 + 门口对账（g2：structure 的门口只准引用
     // 地形门口）。警告级只透出，不触发重试。
     let mut violations = structure_contract::validate_structure(&structure);
     violations.extend(dropped_keys);
+    violations.extend(slug_dedupes);
     violations.extend(structure_contract::validate_terrain(&terrain));
     violations.extend(structure_contract::reconcile_doors(&structure, &terrain));
     let warnings: Vec<String> = violations
@@ -700,6 +705,133 @@ mod tests {
         assert!(
             captured.contains("[gd.keys]") && captured.contains("未知顶层键「type」已删除放行"),
             "删键 findings 行必须在生成级 warnings 在场（点名键与处置）: {captured}"
+        );
+    }
+
+    /// sf18 红绿样：块 slug 撞名不再整份重生成——生成门前机械消歧放行（首现
+    /// 保留、后者改名），warn 留痕随非拒绝 warnings 透出（不进重试反馈——
+    /// 一轮过门，调用数 2）。消歧只动 slug 键：块名、边（按块名）与
+    /// door_refs（按编号）零触碰。校验器红条不动：消歧后过门已无重复，红
+    /// 条不触发；修补路径两条调用点不消歧，仍以红条兜底（票面订正节）。
+    #[tokio::test]
+    async fn duplicate_block_slug_passes_the_gate_disambiguated_without_regen() {
+        // 生成级输出捕获（与 p2 用例同款捕获形状 + s6 进程级垫订阅者）。
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let make_writer = {
+            let buffer = Arc::clone(&buffer);
+            move || SharedBuf(Arc::clone(&buffer))
+        };
+        let subscriber = tracing_subscriber::fmt::Subscriber::builder()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(make_writer)
+            .with_ansi(false)
+            .finish();
+        let _log_guard = tracing::subscriber::set_default(subscriber);
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt::Subscriber::builder()
+                .with_max_level(tracing::Level::TRACE)
+                .with_writer(std::io::sink)
+                .finish(),
+        );
+
+        let mut duplicated = golden_structure();
+        // blocks[1]（块01）撞 blocks[0] 的 slug（block-00）；名字与边/门位引用不动。
+        duplicated["blocks"][1]["slug"] = json!("block-00");
+        duplicated["blocks"][1]["door_refs"] = json!(["G1"]);
+        duplicated["blocks"][2]["door_refs"] = json!(["G1"]);
+        let completer = scripted(vec![
+            golden_terrain(),
+            duplicated.clone(),
+            golden_terrain(),
+            duplicated, // 消歧落地前：第二轮同指纹撞名报告 → 早停（红样面）
+        ]);
+        let artifacts = generate_structure_artifacts(
+            &completer,
+            None,
+            &StructureInput {
+                goal: "目标".into(),
+                proficiency_statement: None,
+                learner_basis: None,
+            },
+            None,
+            &|_| {},
+        )
+        .await
+        .expect("slug 撞名必须门前机械消歧放行，不再整份两产物重生成");
+        // 一轮过门：terrain + structure 各一次——消歧 warn 不触发重试反馈。
+        assert_eq!(
+            completer.calls(),
+            2,
+            "一轮过门——slug 消歧 warn 不进重试反馈"
+        );
+        // 首现保留、后者消歧。
+        assert_eq!(artifacts.structure["blocks"][0]["slug"], json!("block-00"));
+        assert_eq!(
+            artifacts.structure["blocks"][1]["slug"],
+            json!("block-00-2"),
+            "撞名者按第一个空位编号消歧"
+        );
+        // 消歧后 slug 全集唯一且匹配 ^[a-z0-9-]+$（票面验收）。
+        let slugs: Vec<&str> = artifacts.structure["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| block["slug"].as_str().unwrap())
+            .collect();
+        let mut unique = slugs.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), slugs.len(), "slug 全集唯一: {slugs:?}");
+        for slug in &slugs {
+            assert!(
+                !slug.is_empty()
+                    && slug
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "slug 必须匹配 ^[a-z0-9-]+$: {slug}"
+            );
+        }
+        // 边按块名、门位按编号——消歧零触碰。
+        assert_eq!(
+            artifacts.structure["blocks"][1]["name"],
+            json!("块01"),
+            "块名不动"
+        );
+        assert_eq!(
+            artifacts.structure["edges"][0],
+            golden_structure()["edges"][0],
+            "边引用按块名，消歧零触碰"
+        );
+        assert_eq!(
+            artifacts.structure["blocks"][1]["door_refs"],
+            json!(["G1"]),
+            "door_refs 按编号，消歧零触碰"
+        );
+        assert_eq!(artifacts.structure["blocks"][2]["door_refs"], json!(["G1"]));
+        // 生成级直断（findings 有行）：消歧 warn 随非拒绝 warnings 透出。
+        let captured = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        assert!(
+            captured.contains("structure generation warnings (non-rejecting)"),
+            "非拒绝 warnings 的生成级留痕行必须在场: {captured}"
+        );
+        assert!(
+            captured.contains("[gd.blocks.slug]") && captured.contains("block-00-2"),
+            "slug 消歧 findings 行必须在生成级 warnings 在场（点名新旧 slug）: {captured}"
         );
     }
 
