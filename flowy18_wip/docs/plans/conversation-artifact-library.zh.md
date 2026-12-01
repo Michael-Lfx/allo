@@ -620,9 +620,9 @@ M0 必须分别列出：
 
 历史文档保持原文：
 
-- [本机助理设计与原始讨论](local-agent-design.zh.md)：保留文件核验、来源、产物打开和幂等的既有方案与全部讨论。
-- [本机助理执行与验收](local-agent-execution.zh.md)：明确旧 P1 清单与交付路径于 2026-11-19 回退，本计划不假定旧实现仍存在。
-- [旧实施进度](local-agent/PROGRESS.md)：相关旧提交在本机不一定可解析，实施时不得假定能直接 cherry-pick。
+- [本机助理设计与原始讨论](https://github.com/Michael-Lfx/allo/blob/683b27cd10f0bc87d7bc5623992ecff38c390a97/flowy18_wip/docs/plans/local-agent-design.zh.md)：保留文件核验、来源、产物打开和幂等的既有方案与全部讨论。
+- [本机助理执行与验收](https://github.com/Michael-Lfx/allo/blob/683b27cd10f0bc87d7bc5623992ecff38c390a97/flowy18_wip/docs/plans/local-agent-execution.zh.md)：明确旧 P1 清单与交付路径于 2026-11-19 回退，本计划不假定旧实现仍存在。
+- [旧实施进度](https://github.com/Michael-Lfx/allo/blob/683b27cd10f0bc87d7bc5623992ecff38c390a97/flowy18_wip/docs/plans/local-agent/PROGRESS.md)：相关旧提交在本机不一定可解析，实施时不得假定能直接 cherry-pick。
 - [预览依赖调研](document-preview-dependencies.zh.md)：保持调研原文，生成能力与已实现预览区分。
 - [示例和历史验收](../../crates/flowy-studio/examples/README.md)：保存当前预览测试证据与已被取代的本地引用行为说明。
 

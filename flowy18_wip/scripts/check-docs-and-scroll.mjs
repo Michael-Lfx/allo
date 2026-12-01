@@ -20,7 +20,6 @@ const rawScrollAllowlist = new Map([
 // Shrink-only baseline of historical docs/plans links predating this check.
 // All live docs (AGENTS.md, DESIGN.md, docs/architecture/**, new plans) require 0.
 const legacyDocLinkAllowlist = new Map([
-  ["docs/plans/local-agent-design.zh.md", 18],
   ["docs/plans/conversation-artifact-library.zh.md", 3],
 ]);
 

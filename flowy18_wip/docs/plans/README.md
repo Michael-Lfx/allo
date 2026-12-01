@@ -12,6 +12,8 @@
 
 历史实施稿按需追溯。[Local-First UI v2 设计与验收](https://github.com/Michael-Lfx/allo/blob/d3757f5e90246a39c8d021a673a12469c147d2e5/flowy18_wip/docs/plans/local-first-ui-v2.zh.md) · [ClawHub 市场实施计划](https://github.com/Michael-Lfx/allo/blob/d3757f5e90246a39c8d021a673a12469c147d2e5/flowy18_wip/docs/plans/clawhub-skill-market.md)。
 
+早期本机助理的实施与实测见 [v0 证据账本](../architecture/flowy-v0/证据.md#1152-本机助理早期实测)。
+
 ## 计划与历史追溯
 
 | 文档 | 状态 | 用途 |
@@ -22,8 +24,5 @@
 | [conversation-artifact-library.zh.md](conversation-artifact-library.zh.md) | 2026-11-21 原始计划，已进入实现 | 首页对话文件交付、自动归集、独立存储、共享预览与来源定位的原始约束 |
 | [agent-core-migration-handoff.md](agent-core-migration-handoff.md) | 待启动 | agent 内核迁移后的收尾项、验收集与行为补齐项 |
 | [agent-observability-plan.md](agent-observability-plan.md) | 待确认 | 为每次 agent turn 增加本地可查询轨迹的最小方案 |
-| [local-agent-evidence.zh.md](local-agent-evidence.zh.md) | 已核对源码（2026-11-19） | 记录开源借鉴依据与 Flowy 采用范围 |
-| [local-agent-design.zh.md](local-agent-design.zh.md) | 早期设计基线 | 统一入口、Router、pi-rust 任务运行和 GPUI 渲染，附历次讨论 |
-| [local-agent-execution.zh.md](local-agent-execution.zh.md) | 早期执行与验收记录 | 设计审查、历史阶段、基线与任务书 |
 | [document-preview-dependencies.zh.md](document-preview-dependencies.zh.md) | 调研结论（2026-11-20） | GPUI CE / GPUI Web 中 PPTX、PDF、JPG 预览的依赖选型与兼容性 |
 | [windows-build-rebase-pitfalls.md](windows-build-rebase-pitfalls.md) | 已验证（Windows，2026-11-26 增补热补丁） | Windows 上 rebase / 依赖 / MSVC 编译 / 跑测试 / `dx serve --hot-patch` 热补丁的踩坑与照抄命令 |

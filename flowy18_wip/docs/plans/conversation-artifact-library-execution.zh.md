@@ -40,6 +40,8 @@
 | PDF/PPTX | 自有多页 fixture 通过同一发布、快照与恢复路径；既有 renderer 测试核对页数与非空像素 | 没有接入 Office 专业生成器 |
 | 图片 | 既有自有图片 fixture 的尺寸、像素与有界解码测试；同一共享预览入口 | 没有接入新的图片生成 API |
 
+早期独立 PowerPoint 探针生成并重开 1 页 PPTX，读回可编辑文本框并导出 960 × 540 PNG。该样本覆盖本机 PowerPoint 能力。资料库里已有 PDF/PPTX 预览，正式任务接入 Office 专业生成仍待验证。真实账号下从首页发出任务的验收见 TC-01。 [早期实测证据](../architecture/flowy-v0/证据.md#1152-本机助理早期实测)
+
 脚本 SSE 测试最初存在 Windows accepted socket 继承 nonblocking 的竞态；修复为 accepted socket blocking + 有界超时后，连续 5 次 focused 测试通过。此修复仅在测试服务，不是生产网络回退。
 
 ## 验证记录
