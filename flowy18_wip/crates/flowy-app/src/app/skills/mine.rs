@@ -208,7 +208,7 @@ impl FlowyApp {
             self.my_skills_empty(tab, !query.is_empty())
                 .into_any_element()
         } else {
-            self.my_skills_grid(cards).into_any_element()
+            Self::my_skills_grid(cards).into_any_element()
         };
         let page = theme::PageColumn::new().child(tabs.render()).child(body);
         theme::scroll_area(
@@ -234,7 +234,7 @@ impl FlowyApp {
 
     /// Three equal columns per row, like the market shelf. A short last row is
     /// padded with empty flex cells so its cards keep the same width.
-    fn my_skills_grid(&self, cards: Vec<AnyElement>) -> Div {
+    fn my_skills_grid(cards: Vec<AnyElement>) -> Div {
         let new_row = || div().flex().gap_4().items_stretch();
         let mut column = div().flex().flex_col().gap_4();
         let mut row = new_row();
