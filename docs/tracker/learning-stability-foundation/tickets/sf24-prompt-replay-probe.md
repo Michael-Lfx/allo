@@ -131,3 +131,22 @@ sf14 收票时要用的 A/B 仪器。
   C: 从 50G 吃到 40G）。
 - 覆盖文件逐字节使用、不剥 BOM；sf16 用 `--insert-file` 时块前后换行需与
   生产渲染对齐。
+
+### 真模型冒烟（补录 2026-12-01）
+
+- 前置：凭据自检 `learning-smoke json --calls 1` → **1/1 valid，EXIT 0**
+  （提供方令牌 11-30 02:38 UTC 重新登录后仍有效；库快照同日重做，
+  integrity ok）。
+- 冻结探针 `sf-probe/bin/nomicore-sf24.exe`（`3a81f75a9c9c7fd7`）：
+  `prompt-replay --channel review --replay-archive
+  Flowy/Nomi-dev/observation/learning-live/2026-11-24/calls.jsonl --rows 2
+  --runs 1 --db <快照> --provider 0190f5fe-7c00-7a00-8000-000000000201
+  --model AIPC-deepseek-v4-flash` → **1 行 `ok=true`**，票面 Acceptance 的
+  真模型一项达成：
+  - `archive_row=2 run 1/1: ok=true elapsed_ms=277646 in=11639 out=44943
+    reasoning=41083 model=AIPC-deepseek-v4-flash`
+  - 收尾 `OK prompt-replay … rows=1 runs=1 samples=1 ok=1/1`，EXIT 0
+    （约 4.6 分钟）。首行回印开关清单正常（arm=review:
+    REVIEW_PROVENANCE / REVIEW_V2 / REVIEW_FRAGMENTS / REVIEW_CONTEXT_V2
+    均未设，system=process insert=none problems=none）。
+- 日志 `sf-probe/logs/sf24-prompt-replay-smoke.log`（仓外）。

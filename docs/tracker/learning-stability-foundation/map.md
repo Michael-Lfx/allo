@@ -400,3 +400,36 @@ sf16 的提示词与注入面）先测 LLM 对新输入的实际响应，再实�
   - **sf21 / sf22 关闭**（合并分别待验 / `9ab7d5441`）：全词典闸 7 例 +
     A 类 20 对清零（R5 两族记允许词）；空态分诊 + 时长轻注 + 机器标识
     摘要句化。学习页基线 **640 / 0**、i18n 12606 键。
+
+## 十二、code-review 记录（judgement call 遗留，另票候选）
+
+出处：条 1–5 = code-review Standards 轴（2026-12-01）逐字；条 6 = 本波
+实施带回的票外遗留汇总。收尾批裁决：全部是 judgement call 且代码已全绿，
+**不做代码改动**（收尾期避免回归面），逐条落档、均按另票候选处置。
+
+1. **Duplicated Code（sf9 日志形状）**（出处：code-review Standards 轴
+   2026-12-01）：sf9 结构化日志 start/finish/failed+elapsed_ms 形状在
+   `service/{quiz,review,xp,lesson,progress}.rs` 重复约 10 份（25 处
+   `elapsed_ms = started.elapsed()`），可提 wrapper/宏。另票候选。
+2. **Duplicated Code（SQL 清单双源）**（出处同上）：
+   `quiz.rs::quiz_kind_sql_list`（解析 `OBJECTIVE_KIND_SQL_LIST` 再滤
+   review_eligible）与 `service/mod.rs::served_kind_sql_list`
+   （`ActivityKind::ALL` 滤同谓词）产出同形 SQL 清单，注释背书但双源
+   演化。另票候选。
+3. **跨语言镜像**（出处同上）：`scripts/seed-learning-triggers.mjs` 硬编码
+   served-kind 白名单字面量镜像 Rust 注册表（自认 mirror），跨语言漂移
+   只能人眼盯。另票候选。
+4. **跨语言同步靠注释**（出处同上）：`utils.ts::CONFLICT_REASON_KEYS` 与
+   `conflict.rs` 常量的同步仅靠注释约定；`errorSurface.test.ts` 钉的是
+   期望值，Rust 侧新增原因码不会令 TS 测试变红。另票候选。
+5. **Data Clumps + 语义重叠**（出处同上）：`cancellingBasis` /
+   `onCancelDeclareBasis` 与 `terrain` 两组 props 四层透传；en
+   `learningGraphNodeMinutes`「About {{min}} min (approx.)」语义重叠
+   （zh「约…（估）」同）。另票候选。
+6. **本波实施带回的票外遗留**（出处：各票实施带回记录，2026-11-30 /
+   12-01 汇总）：sf2 页面级测试装置重复约 300 行（3 个测试文件同型
+   装置）；sf7 `record_settlement` 的 `INSERT OR IGNORE` 吞账本 CHECK
+   违约（静默丢账，建议 `ON CONFLICT DO NOTHING`）；m9 fragments 随稿
+   成批写 findings 稀释修补输入；Bun 1.3.14 `declare` 变量名作用域坑
+   （页面级测试假绿）；tutorial::seed_* 与前端写点测试并行抖动（重跑即
+   绿，待观察）。各自另票候选。
