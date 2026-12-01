@@ -9,17 +9,25 @@ use super::{
 use flowy_agent_core::{DeliveryCommit, SessionOrigin};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("flowy-artifacts-{stamp}"));
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp_dir = std::env::temp_dir();
+        let _ = fs::create_dir_all(&temp_dir);
+        let path = temp_dir.join(format!(
+            "flowy-artifacts-{}-{stamp}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
         fs::create_dir_all(path.join("workspace/outputs")).unwrap();
         Self(path)
     }
