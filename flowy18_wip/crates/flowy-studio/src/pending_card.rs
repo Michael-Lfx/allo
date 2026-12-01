@@ -53,7 +53,8 @@ pub fn public_tool_stage_key(raw: &str) -> Option<&'static str> {
     let lower = trimmed.to_ascii_lowercase();
     let head = lower.split([':', ' ', '\t', '(', '/']).next().unwrap_or("");
     match head {
-        "read_file" | "glob" | "grep" | "tool_search" | "query_work_status" => {
+        "read_file" | "glob" | "grep" | "list_dir" | "find_files"
+        | "tool_search" | "query_work_status" => {
             Some("chat.progress_searching_workspace")
         }
         "write_file" | "edit_file" | "create_deck" => {
@@ -77,7 +78,9 @@ pub fn public_tool_stage_key(raw: &str) -> Option<&'static str> {
                 Some("chat.progress_running_task")
             }
         }
-        "dispatch_work" | "control_work" => Some("chat.bg_task_running"),
+        "dispatch_work" | "control_work" | "manage_work" => {
+            Some("chat.bg_task_running")
+        }
         "ask_user_choice" => Some("chat.status_waiting_for_user"),
         _ if lower.contains("http://") || lower.contains("https://") => {
             Some("chat.progress_fetching_web")
@@ -143,6 +146,14 @@ pub fn sanitize_public_error_summary(
         return t(trimmed);
     }
     let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("max_tool_turns_reached")
+        || lower.contains("max tool turn")
+    {
+        return t("chat.error_turn_limit_reached");
+    }
+    if lower.contains("same_error_circuit_breaker") {
+        return t("chat.error_retry_generic");
+    }
     if lower.contains("timed out")
         || lower.contains("timeout")
         || lower.contains("deadline elapsed")
@@ -169,6 +180,19 @@ pub fn sanitize_public_error_summary(
         || lower.contains("bash:")
         || lower.contains("sessions/workspaces/")
         || lower.contains("sessions\\workspaces\\")
+        || lower.contains("unknown tool")
+        || lower.contains("unknown_tool")
+        || lower.contains("tool_not_allowed")
+        || lower.contains("object_ownership_denied")
+        || lower.contains("artifact_not_accessible")
+        || lower.contains("artifact_read_disallowed")
+        || lower.contains("invalid_args")
+        || lower.contains("permission denied")
+        || lower.contains("permission_denied")
+        || lower.contains("sandbox")
+        || lower.contains("c:\\")
+        || lower.contains("/users/")
+        || lower.contains("/tmp/")
         || lower.contains("panicked at")
         || lower.contains("stack backtrace")
         || lower.contains("exit code")
@@ -1209,6 +1233,9 @@ impl StudioPanel {
         let sid_confirm = session_id.to_owned();
         let root_confirm = root_session_id.to_owned();
         let cid_confirm = card_id.to_owned();
+        let sid_deny = session_id.to_owned();
+        let root_deny = root_session_id.to_owned();
+        let cid_deny = card_id.to_owned();
         let confirm_ids = selected_ids;
         let boundary = crate::ports::redact_trace_text(impact_boundary.trim());
         let prompt_line = crate::ports::redact_trace_text(prompt.trim());
@@ -1250,37 +1277,69 @@ impl StudioPanel {
             )
         })
         .child(option_list)
-        .when(allow_multi && !options.is_empty(), |card| {
+        .when(!options.is_empty(), |card| {
             card.child(
-                div().w_full().flex().justify_end().child(
-                    theme::Button::new(
-                        ("disambig-confirm", card_hash),
-                        self.t("card.disambig_confirm"),
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(self.theme.space(8.))
+                    .child(
+                        theme::Button::new(
+                            ("disambig-deny", card_hash),
+                            self.t("card.tool_deny"),
+                        )
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .disabled(resolving)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                if panel.is_session_resolving(&sid_deny) {
+                                    return;
+                                }
+                                panel.resolve_pending_card(
+                                    sid_deny.clone(),
+                                    root_deny.clone(),
+                                    cid_deny.clone(),
+                                    CardSelection::DenyTool { reason: None },
+                                    cx,
+                                );
+                            }),
+                        ),
                     )
-                    .variant(theme::ControlVariant::Primary)
-                    .size(theme::ControlSize::Small)
-                    .disabled(confirm_ids.is_empty())
-                    .loading(resolving)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            if panel.is_session_resolving(&sid_confirm)
-                                || confirm_ids.is_empty()
-                            {
-                                return;
-                            }
-                            panel.resolve_pending_card(
-                                sid_confirm.clone(),
-                                root_confirm.clone(),
-                                cid_confirm.clone(),
-                                CardSelection::Disambiguate {
-                                    object_ids: confirm_ids.clone(),
-                                },
-                                cx,
-                            );
-                        }),
-                    ),
-                ),
+                    .when(allow_multi, |row| {
+                        row.child(
+                            theme::Button::new(
+                                ("disambig-confirm", card_hash),
+                                self.t("card.disambig_confirm"),
+                            )
+                            .variant(theme::ControlVariant::Primary)
+                            .size(theme::ControlSize::Small)
+                            .disabled(confirm_ids.is_empty())
+                            .loading(resolving)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    if panel.is_session_resolving(&sid_confirm)
+                                        || confirm_ids.is_empty()
+                                    {
+                                        return;
+                                    }
+                                    panel.resolve_pending_card(
+                                        sid_confirm.clone(),
+                                        root_confirm.clone(),
+                                        cid_confirm.clone(),
+                                        CardSelection::Disambiguate {
+                                            object_ids: confirm_ids.clone(),
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    }),
             )
         })
         .into_any_element()

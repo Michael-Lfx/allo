@@ -15,6 +15,10 @@ pub enum ChatLine {
     Assistant {
         text: String,
     },
+    /// Original document text read and verified by the host.
+    ArtifactText {
+        text: String,
+    },
     Reasoning {
         text: String,
         #[serde(default)]
@@ -177,13 +181,86 @@ pub struct ChatProjection {
     reasoning_started: Option<std::time::Instant>,
 }
 
+/// Semantic role assigned by the host projection for each row in `ChatHistory::rows`.
+///
+/// Legacy fixtures that construct `ChatHistory` via `..Default::default()` leave
+/// `roles` empty; consumers treat missing indices as [`Self::Legacy`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatLineRole {
+    #[default]
+    Legacy,
+    User,
+    Process,
+    PublicReply,
+    HostFact,
+}
+
+/// Deterministic host-side status phase for one user question turn.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionTurnPhase {
+    #[default]
+    Processing,
+    Queued,
+    Running,
+    Retrying,
+    WaitingForUser,
+    Completed,
+    Stopped,
+    Failed,
+    NeedsVerification,
+}
+
+/// Host-anchored status metadata bound to one user question turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionTurnStatus {
+    /// Deterministic anchor (`msg:<id>` or `turn:<turn_idx>`).
+    pub origin_key: String,
+    /// Zero-based user turn index matching ordered `ChatLine::User` rows.
+    pub turn_index: usize,
+    pub phase: QuestionTurnPhase,
+    /// Short user-facing goal or topic label after real host dispatch/acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    /// Short sanitized progress hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_hint: Option<String>,
+    /// Primary child work id when scheduled to a worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<String>,
+    /// Pending interaction card id when `phase == WaitingForUser`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChatHistory {
     pub rows: Vec<ChatLine>,
+    /// Parallel semantic role per row in `rows`; empty on legacy fixtures.
+    pub roles: Vec<ChatLineRole>,
+    /// Stable per-question host status anchors for turns that need an explicit badge.
+    pub question_statuses: Vec<QuestionTurnStatus>,
     pub streaming: Option<usize>,
     pub status: TurnStatus,
     /// Trailing user rows accepted for later execution, outside the active turn.
     pub pending_user_rows: usize,
+}
+
+impl ChatHistory {
+    /// Return the semantic role for `row_ix`, falling back to `Legacy` when
+    /// callers or fixtures did not populate parallel `roles`.
+    #[must_use]
+    pub fn role_at(&self, row_ix: usize) -> ChatLineRole {
+        self.roles
+            .get(row_ix)
+            .copied()
+            .unwrap_or(ChatLineRole::Legacy)
+    }
 }
 
 impl ChatProjection {
@@ -209,6 +286,27 @@ impl ChatProjection {
     pub fn apply_text(&mut self, delta: &str) {
         self.flush_reasoning();
         self.pending.push_str(delta);
+    }
+
+    pub(crate) fn active_turn_assistant_texts(&self) -> Vec<&str> {
+        let start = self
+            .lines
+            .iter()
+            .rposition(|line| matches!(line, ChatLine::User { .. }))
+            .map_or(0, |idx| idx + 1);
+        let mut texts: Vec<&str> = self.lines[start..]
+            .iter()
+            .filter_map(|line| match line {
+                ChatLine::Assistant { text } if !text.trim().is_empty() => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if !self.pending.trim().is_empty() {
+            texts.push(self.pending.as_str());
+        }
+        texts
     }
 
     /// Accumulate streamed reasoning; it is finalized when the turn ends.

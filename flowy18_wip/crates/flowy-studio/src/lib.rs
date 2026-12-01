@@ -40,6 +40,7 @@ pub use work_actions::{AttentionNavTarget, open_safe_local_file};
 pub use workspaces::{RecentWorkspace, WorkspaceError};
 
 pub use credits::{CreditsViewState, grouped as grouped_credits};
+pub use feed::{sanitize_user_facing_bubble, sanitize_user_facing_summary};
 
 /// Shared maximum stage width for the Home hero, composer, starters, and chat stream.
 pub(crate) const STAGE_MAX_W: f32 = 760.;

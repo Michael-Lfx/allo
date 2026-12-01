@@ -372,6 +372,8 @@ pub async fn run_turn(
             cb
         });
     let stop_slot = Arc::clone(&suspended_card);
+    let cap_truncated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cap_slot = Arc::clone(&cap_truncated);
     let tripped_breaker: Arc<Mutex<Option<SameErrorTrip>>> =
         Arc::new(Mutex::new(None));
     let breaker_slot = Arc::clone(&tripped_breaker);
@@ -394,15 +396,17 @@ pub async fn run_turn(
                 .filter(|msg| matches!(msg, AgentMessage::Assistant(_)))
                 .count();
             let hit_cap = assistant_turns >= MAX_TOOL_TURNS_PER_SUBMISSION;
-            if hit_cap {
-                tracing::warn!(
-                    target: "flowy.prompt",
-                    stage = "run_turn",
-                    assistant_turns,
-                    max_turns = MAX_TOOL_TURNS_PER_SUBMISSION,
-                    "max tool turns reached; stopping submission loop"
-                );
-            }
+            let last_needs_tool = ctx
+                .new_messages
+                .iter()
+                .rev()
+                .find_map(|msg| match msg {
+                    AgentMessage::Assistant(assistant) => {
+                        Some(assistant.stop_reason == StopReason::ToolUse)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
             let same_error_trip = (!awaiting_approval)
                 .then(|| {
                     should_trip_same_error_breaker_with_readonly(
@@ -411,6 +415,30 @@ pub async fn run_turn(
                     )
                 })
                 .flatten();
+            if hit_cap && last_needs_tool {
+                tracing::warn!(
+                    target: "flowy.prompt",
+                    stage = "run_turn",
+                    assistant_turns,
+                    max_turns = MAX_TOOL_TURNS_PER_SUBMISSION,
+                    "max tool turns reached while tool_use still pending; stopping submission loop as failed"
+                );
+            } else if hit_cap {
+                tracing::warn!(
+                    target: "flowy.prompt",
+                    stage = "run_turn",
+                    assistant_turns,
+                    max_turns = MAX_TOOL_TURNS_PER_SUBMISSION,
+                    "max tool turns reached; stopping submission loop"
+                );
+            }
+            if hit_cap
+                && last_needs_tool
+                && !awaiting_approval
+                && same_error_trip.is_none()
+            {
+                cap_slot.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if let Some(trip) = &same_error_trip {
                 tracing::warn!(
                     target: "flowy.prompt",
@@ -470,7 +498,9 @@ pub async fn run_turn(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
-    let raw_outcome = outcome_of(&new_messages);
+    let hit_cap_truncated =
+        cap_truncated.load(std::sync::atomic::Ordering::SeqCst);
+    let raw_outcome = outcome_of(&new_messages, hit_cap_truncated);
     let (outcome, error) = if raw_outcome == LoopOutcome::Aborted
         || request.signal.is_cancelled()
     {
@@ -486,6 +516,13 @@ pub async fn run_turn(
                 trip.tool_name,
                 trip.streak,
                 log_preview(&trip.error_sig, 120),
+            )),
+        )
+    } else if hit_cap_truncated && raw_outcome == LoopOutcome::Failed {
+        (
+            LoopOutcome::Failed,
+            Some(format!(
+                "MAX_TOOL_TURNS_REACHED: reached maximum tool turn limit ({MAX_TOOL_TURNS_PER_SUBMISSION}) without completing a final answer"
             )),
         )
     } else {
@@ -1083,7 +1120,10 @@ fn compact_context_messages(
     messages
 }
 
-fn outcome_of(new_messages: &[AgentMessage]) -> LoopOutcome {
+fn outcome_of(
+    new_messages: &[AgentMessage],
+    cap_truncated: bool,
+) -> LoopOutcome {
     let last = new_messages.iter().rev().find_map(|message| match message {
         AgentMessage::Assistant(assistant) => Some(assistant),
         _ => None,
@@ -1091,6 +1131,7 @@ fn outcome_of(new_messages: &[AgentMessage]) -> LoopOutcome {
     match last.map(|assistant| assistant.stop_reason) {
         Some(StopReason::Error) => LoopOutcome::Failed,
         Some(StopReason::Aborted) => LoopOutcome::Aborted,
+        Some(StopReason::ToolUse) if cap_truncated => LoopOutcome::Failed,
         Some(_) | None => LoopOutcome::Completed,
     }
 }

@@ -32,6 +32,7 @@ fn review_attention_blocks_existing_worker_continuation_and_revision() {
         requested_mode: Some(WorkAccessMode::ReadOnly),
         target_work_id: None,
         target_object_ids: Vec::new(),
+        expected_files: Vec::new(),
         request_id: None,
         call_id: None,
         caller_submission_id: None,
@@ -193,6 +194,7 @@ fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
             submission_id: submission.into(),
             attempts: 1,
             expected_task_version: None,
+            expected_deliverables: Vec::new(),
             dependency_context: None,
             attribution: SubmissionAttribution::default(),
             heartbeat_cancel: CancelToken::new(),
@@ -2212,11 +2214,18 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
             if is_router_req(req) {
                 if req.last_user == "turn1-dispatch" {
                     if req.last_tool_result.is_none() {
-                        return MockReply::ToolCalls(vec![(
-                            "c-1".into(),
-                            "dispatch_work".into(),
-                            json!({"brief": "fast-worker", "request_id": "req-fast"}),
-                        )]);
+                        return MockReply::ToolCalls(vec![
+                            (
+                                "c-1".into(),
+                                "dispatch_work".into(),
+                                json!({"brief": "fast-worker", "request_id": "req-fast"}),
+                            ),
+                            (
+                                "c-2".into(),
+                                "dispatch_work".into(),
+                                json!({"brief": "fast-worker-2", "request_id": "req-fast-2"}),
+                            ),
+                        ]);
                     }
                     g.enter_and_wait("hold-router-turn1");
                     return MockReply::Text("turn1-replied".into());
@@ -2252,12 +2261,10 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
     wait_until(
         Duration::from_secs(5),
         || {
-            handle
-                .child_works(&router_id)
-                .first()
-                .is_some_and(|w| w.state == "completed")
+            let works = handle.child_works(&router_id);
+            works.len() == 2 && works.iter().all(|w| w.state == "completed")
         },
-        "worker settled while router turn 1 held",
+        "both workers settled while router turn 1 held",
     );
 
     // Enqueue user follow-up while Router Turn 1 is STILL held.
@@ -2287,7 +2294,7 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
         "WorkEventBatch must never project as ChatLine::User: {lines:?}"
     );
     assert!(lines.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text == "worker-finished-announcement")
+        matches!(l, ChatLine::Assistant { text } if text.contains("worker-finished-announcement"))
     }));
 
     // Assert persisted `history.json` uses `MessageSource::SystemEvent { event_kind: "work_event_batch" }`!
@@ -3509,15 +3516,26 @@ fn pr495_coupling_search_folds_workers_skips_system_events_archive_checks_childr
                 if req.last_user == "launch-nebula-research"
                     && req.last_tool_result.is_none()
                 {
-                    return MockReply::ToolCalls(vec![(
-                        "c-neb".into(),
-                        "dispatch_work".into(),
-                        json!({
-                            "brief": "worker-nebula-brief",
-                            "mode": "read_only",
-                            "request_id": "req-neb-1"
-                        }),
-                    )]);
+                    return MockReply::ToolCalls(vec![
+                        (
+                            "c-neb".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-nebula-brief",
+                                "mode": "read_only",
+                                "request_id": "req-neb-1"
+                            }),
+                        ),
+                        (
+                            "c-neb-pair".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-nebula-helper",
+                                "mode": "read_only",
+                                "request_id": "req-neb-2"
+                            }),
+                        ),
+                    ]);
                 }
                 if req.last_user == "launch-queued-only"
                     && req.last_tool_result.is_none()
@@ -3553,6 +3571,10 @@ fn pr495_coupling_search_folds_workers_skips_system_events_archive_checks_childr
                         .into(),
                 );
             }
+            if req.last_user == "worker-nebula-helper" {
+                g.enter_and_wait("worker-nebula-helper-running");
+                return MockReply::Text("worker-ok".into());
+            }
             MockReply::Text("worker-ok".into())
         }),
     );
@@ -3581,6 +3603,7 @@ fn pr495_coupling_search_folds_workers_skips_system_events_archive_checks_childr
         .submit_router_message(&router_id, 16002, "launch-nebula-research")
         .unwrap();
     gate.wait_for_key("worker-nebula-running", Duration::from_secs(5));
+    gate.wait_for_key("worker-nebula-helper-running", Duration::from_secs(5));
     wait_idle(
         &handle,
         &router_id,
@@ -3622,13 +3645,28 @@ fn pr495_coupling_search_folds_workers_skips_system_events_archive_checks_childr
         Err("notice.agent_failed")
     );
 
-    // Release Worker -> completes with searchable keyword + secret -> Router gets WorkEventBatch.
+    // Release Workers -> complete with searchable keyword + secret -> Router gets WorkEventBatch.
     gate.release("worker-nebula-running");
+    gate.release("worker-nebula-helper-running");
     gate.wait_for_key("announce-nebula-done", Duration::from_secs(5));
     wait_until(
         Duration::from_secs(5),
         || {
-            !handle.session_status(&router_id).is_busy()
+            let inbox_idle = lock(&handle.inner.state.router_inboxes)
+                .get(&router_id)
+                .is_none_or(|inbox| {
+                    !inbox.announcement_in_flight
+                        && !inbox.flush_scheduled
+                        && inbox.events.is_empty()
+                });
+            let no_claims =
+                lock(&handle.inner.state.active_claims).values().all(|c| {
+                    handle.inner.root_session_id_for(&c.session_id) != router_id
+                });
+            inbox_idle
+                && no_claims
+                && !handle.has_busy_session()
+                && !handle.session_status(&router_id).is_busy()
                 && handle
                     .child_works(&router_id)
                     .iter()
@@ -5251,11 +5289,18 @@ fn router_announcement_failure_restores_prior_status_without_error_banner() {
                 if req.last_user == "run-ok-then-bad-announce"
                     && req.last_tool_result.is_none()
                 {
-                    return MockReply::ToolCalls(vec![(
-                        "c-1".into(),
-                        "dispatch_work".into(),
-                        json!({"brief": "bg-task", "request_id": "req-iso"}),
-                    )]);
+                    return MockReply::ToolCalls(vec![
+                        (
+                            "c-1".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "bg-task", "request_id": "req-iso"}),
+                        ),
+                        (
+                            "c-2".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "bg-task-2", "request_id": "req-iso-2"}),
+                        ),
+                    ]);
                 }
                 if req.last_user.starts_with("[WorkEventBatch]") {
                     g.record_arrival("announce-failed");
@@ -6517,11 +6562,18 @@ fn router_announcement_failure_requeues_batch_and_retries() {
                 if req.last_user == "run-then-retry-announce"
                     && req.last_tool_result.is_none()
                 {
-                    return MockReply::ToolCalls(vec![(
-                        "c-1".into(),
-                        "dispatch_work".into(),
-                        json!({"brief": "bg-task", "request_id": "req-retry"}),
-                    )]);
+                    return MockReply::ToolCalls(vec![
+                        (
+                            "c-1".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "bg-task", "request_id": "req-retry"}),
+                        ),
+                        (
+                            "c-2".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "bg-task-2", "request_id": "req-retry-2"}),
+                        ),
+                    ]);
                 }
                 if req.last_user.starts_with("[WorkEventBatch]") {
                     if attempts_c.fetch_add(1, AtomicOrdering::SeqCst) == 0 {
@@ -6548,7 +6600,7 @@ fn router_announcement_failure_requeues_batch_and_retries() {
         &handle,
         &router_id,
         "failed announcement must be retried with the same batch",
-        |l| matches!(l, ChatLine::Assistant { text } if text == "retried-announcement"),
+        |l| matches!(l, ChatLine::Assistant { text } if text.contains("retried-announcement")),
     );
     assert_eq!(attempts.load(AtomicOrdering::SeqCst), 2, "{lines:?}");
     assert!(
@@ -8741,6 +8793,7 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
         delivered_to_chat: true,
         delivered_via_router_message: false,
         delivered_router_message_id: None,
+        ..Default::default()
     };
     let clean_rendered =
         super::work_events::render_question_result_text(&leaked_rec);
@@ -8766,13 +8819,27 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
     assert_eq!(handle.root_pending_cards(&router_id).len(), 0);
 
     // 4) Live Turn 2 (TC-01): A-share report proceeds with defaults, 0 clarification
-    // cards, single ack, deliverable + evidence, and complex synthesis annotation.
+    // cards, direct committed deliverable result + sources + missing_items, and
+    // 0 unnecessary WorkEventBatch LLM calls on a single-worker result.
     handle
         .submit_router_message(&router_id, 20502, "帮我写一份今日A股报告")
         .unwrap();
     gate.wait_for_key("ashare-delivered", Duration::from_secs(5));
-    gate.wait_for_key("stage5-announce", Duration::from_secs(5));
-    wait_idle(&handle, &router_id, "tc01 report settled");
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(
+                        l,
+                        ChatLine::Assistant { text }
+                            if text.contains("https://finance.example.com/a-share")
+                                && text.contains("北向资金盘中实时明细")
+                    )
+                })
+        },
+        "tc01 committed result & evidence visible immediately without WorkEventBatch",
+    );
 
     assert_eq!(handle.root_pending_cards(&router_id).len(), 0);
     let works = handle.child_works(&router_id);
@@ -8781,18 +8848,8 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
     assert_eq!(works[0].delivered_artifact_ids.len(), 1);
     let batches = announce_batches.lock().unwrap().clone();
     assert!(
-        batches
-            .iter()
-            .any(|b| b.contains("[SynthesisMode complex=true]")),
-        "deliverable + missing items batch must flag complex=true for stage synthesis: {batches:?}"
-    );
-    assert!(
-        batches
-            .iter()
-            .any(|batch| batch.contains("result_evidence=")
-                && batch.contains("https://finance.example.com/a-share")
-                && batch.contains("北向资金盘中实时明细")),
-        "Router never received Worker evidence"
+        batches.is_empty(),
+        "single deliverable with body & missing items must not trigger extra WorkEventBatch synthesis: {batches:?}"
     );
     let router_lines = handle.session_lines(&router_id);
     let ashare_user_pos = router_lines
@@ -8915,6 +8972,11 @@ fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
         Arc::clone(&gate),
         Arc::new(|req, gate| {
             if !is_router_req(req) {
+                if req.last_user.contains("定位证据-2") {
+                    return MockReply::Text(
+                        "辅助核对 M-8812。来源：https://example.test/m2".into(),
+                    );
+                }
                 return MockReply::Text(
                     "唯一核对结论 N-3721。来源：https://example.test/evidence"
                         .into(),
@@ -8927,11 +8989,18 @@ fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
             if req.last_tool_result.is_none() {
                 return MockReply::TextThenToolCalls(
                     "收到，我查一下。".into(),
-                    vec![(
-                        "one-dispatch".into(),
-                        "dispatch_work".into(),
-                        json!({"brief": "定位证据", "mode": "read_only"}),
-                    )],
+                    vec![
+                        (
+                            "one-dispatch".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "定位证据", "mode": "read_only", "request_id": "req-empty-1"}),
+                        ),
+                        (
+                            "two-dispatch".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "定位证据-2", "mode": "read_only", "request_id": "req-empty-2"}),
+                        ),
+                    ],
                 );
             }
             MockReply::Text(String::new())
@@ -8949,9 +9018,11 @@ fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
         || {
             handle.session_lines(&router).iter().any(|line| {
             matches!(line, ChatLine::Assistant { text } if text.contains("N-3721"))
+        }) && handle.session_lines(&router).iter().any(|line| {
+            matches!(line, ChatLine::Assistant { text } if text.contains("M-8812"))
         })
         },
-        "empty announcement falls back to saved Worker result",
+        "empty announcement preserves saved Worker results",
     );
     let lines = handle.session_lines(&router);
     assert_eq!(
@@ -8964,9 +9035,9 @@ fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
     );
     let history = flowy_agent_core::SessionIndex::load(&root).unwrap();
     let records = &history.get(&router).unwrap().question_results;
-    assert_eq!(records.len(), 1);
-    assert!(records[0].delivered_to_chat);
-    assert!(!records[0].delivered_via_router_message);
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|r| r.delivered_to_chat));
+    assert!(records.iter().all(|r| !r.delivered_via_router_message));
 }
 
 // =========================================================================
@@ -9661,7 +9732,7 @@ fn batch2_dispatch_gate_stale_target_crash_recovery_and_unique_target_continues(
 
 #[test]
 fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::sync::mpsc;
 
     #[derive(Clone, Debug)]
@@ -9785,12 +9856,14 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     std::thread::spawn(move || {
-                        let _ = stream
-                            .set_read_timeout(Some(Duration::from_millis(500)));
-                        let mut buf = [0_u8; 1024];
-                        let n = stream.read(&mut buf).unwrap_or(0);
-                        let req_head = String::from_utf8_lossy(&buf[..n]);
-                        if req_head.contains("/slow-ok") {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut request_line = String::new();
+                        let _ = BufReader::new(&mut stream)
+                            .read_line(&mut request_line);
+                        if request_line.starts_with("GET /slow-ok ") {
                             std::thread::sleep(Duration::from_millis(320));
                             let body =
                                 r#"{"price":42.5,"source":"slow-local"}"#;
@@ -9818,7 +9891,7 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
     let stall_url = format!("http://127.0.0.1:{http_port}/stall");
     let slow_cmd = if cfg!(windows) {
         format!(
-            "(Invoke-RestMethod -Uri '{slow_url}' -TimeoutSec 5) | ConvertTo-Json -Compress"
+            "(Invoke-RestMethod -Uri '{slow_url}' -TimeoutSec 10) | ConvertTo-Json -Compress"
         )
     } else {
         format!("curl -sS --max-time 5 '{slow_url}'")
@@ -9901,13 +9974,16 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
                         shell_c.clone(),
                         json!({
                             "command": slow_cmd_c.clone(),
-                            "timeout": 5.0,
+                            "timeout": 15.0,
                             "description": "Fetch controlled slow endpoint"
                         }),
                     )]),
-                    Some(_) => MockReply::Text(format!(
-                        "取得价格 price=42.5（来源：{slow_url_c}）"
-                    )),
+                    Some(result) if result.contains("42.5") => MockReply::Text(
+                        format!("取得价格 price=42.5（来源：{slow_url_c}）"),
+                    ),
+                    Some(_) => {
+                        MockReply::Text("未能取得受控慢接口价格。".into())
+                    }
                 };
             }
             if req.last_user.contains("stall-timeout-probe") {
@@ -9951,12 +10027,12 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         .unwrap();
     handle.set_autonomous_drain(true);
 
-    // 1. Controlled slow HTTP success (~320ms).
+    // 1. Controlled slow HTTP success (~320ms plus shell startup).
     handle
         .submit_router_message(&router_id, 9301, "查询受控慢接口行情")
         .unwrap();
     wait_until(
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
@@ -10008,8 +10084,22 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
     shutdown_srv.store(true, Ordering::Release);
 
     let mut events = Vec::new();
-    while let Ok(ev) = rx.try_recv() {
-        events.push(ev.0);
+    // The global subscriber receives parallel tests' events too. HTTP
+    // events lack session IDs, so match this fixture's mock server.
+    let llm_host = format!("http://{}", server.address);
+    while let Ok(CapturedEvent(fields)) = rx.try_recv() {
+        let belongs_to_fixture = if matches!(
+            fields.get("event").map(String::as_str),
+            Some("llm_http_start" | "llm_http_end")
+        ) {
+            fields.get("host") == Some(&llm_host)
+        } else {
+            fields.get("root_session_id").map(String::as_str)
+                == Some(router_id.as_str())
+        };
+        if belongs_to_fixture {
+            events.push(fields);
+        }
     }
 
     let has_ev = |name: &str| {
@@ -10026,8 +10116,6 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         "tool_end",
         "attempt_settled",
         "worker_committed",
-        "work_event_batch_dispatched",
-        "work_event_batch_reconciled",
         "cancelled",
     ] {
         assert!(
@@ -10035,6 +10123,10 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
             "missing timeline event `{required}` in captured events: {events:?}"
         );
     }
+    assert!(
+        !has_ev("work_event_batch_dispatched"),
+        "single-worker simple completions must not trigger unnecessary WorkEventBatch turns: {events:?}"
+    );
 
     // Verify slow-ok tool_end records true slow duration (>= 200ms), safe redaction, and correlation IDs.
     let slow_ok_end = events
@@ -10042,9 +10134,14 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         .find(|m| {
             m.get("event").map(String::as_str) == Some("tool_end")
                 && m.get("tool").map(String::as_str) == Some(shell_tool)
-                && m.get("outcome").map(String::as_str) == Some("ok")
+                && m.get("call_id").map(String::as_str) == Some("w-slow-shell")
         })
         .expect("slow-ok tool_end event");
+    assert_eq!(
+        slow_ok_end.get("outcome").map(String::as_str),
+        Some("ok"),
+        "slow-ok tool must succeed: {slow_ok_end:?}"
+    );
     let slow_ms: u64 = slow_ok_end
         .get("duration_ms")
         .and_then(|s| s.parse().ok())
@@ -11590,6 +11687,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             requested_mode: Some(WorkAccessMode::ReadOnly),
             target_work_id: None,
             target_object_ids: Vec::new(),
+            expected_files: Vec::new(),
             request_id: None,
             call_id: None,
             caller_submission_id: None,
@@ -11611,6 +11709,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             requested_mode: Some(WorkAccessMode::ReadOnly),
             target_work_id: None,
             target_object_ids: Vec::new(),
+            expected_files: Vec::new(),
             request_id: None,
             call_id: None,
             caller_submission_id: None,
@@ -11950,4 +12049,3187 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
     let works_v3 = handle.child_works(&router_id);
     assert_eq!(works_v3[0].delivered_artifact_ids.len(), 1);
     assert!(!works_v3[0].verified_passed);
+}
+
+#[test]
+fn s2_t0_repro_committed_result_invisible_while_announcement_pending() {
+    let root = temp_dir("s2-t0-repro-pending-announce");
+    let gate = PromptGate::new();
+    let announce_calls = Arc::new(AtomicUsize::new(0));
+    let ac = Arc::clone(&announce_calls);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user == "查一下最新汇率"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-t0-fx".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "fx-query-t0",
+                            "mode": "read_only",
+                            "request_id": "req-t0-fx"
+                        }),
+                    )]);
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    ac.fetch_add(1, Ordering::SeqCst);
+                    g.record_arrival("t0-announce-started");
+                    g.enter_and_wait("t0-announce-hold");
+                    return MockReply::Text(
+                        "美元兑人民币最新中间价为 7.1850。".into(),
+                    );
+                }
+                return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("fx-query-t0") {
+                return MockReply::Text(
+                    "美元兑人民币最新中间价为 7.1850（来源：https://fx.example.com/daily 截至：2026-11-30 15:00）"
+                        .into(),
+                );
+            }
+            MockReply::Text("worker-ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+
+    handle
+        .submit_router_message(&router_id, 62001, "查一下最新汇率")
+        .unwrap();
+
+    // Wait until Worker A finished and committed its QuestionResultRecord on disk,
+    // while the optional WorkEventBatch announcement (if scheduled) is still pending/held!
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            flowy_agent_core::SessionIndex::load(&root)
+                .ok()
+                .and_then(|idx| idx.get(&router_id).cloned())
+                .is_some_and(|rec| {
+                    rec.question_results
+                        .iter()
+                        .any(|r| r.body.contains("7.1850"))
+                })
+        },
+        "Worker A QuestionResultRecord committed",
+    );
+
+    // Give inbox flush a brief beat so if an announcement turn was triggered, it hits the gate.
+    std::thread::sleep(Duration::from_millis(80));
+    let visible_before_announce = handle
+        .session_lines(&router_id)
+        .iter()
+        .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("7.1850")));
+    let chat_visible_before_announce = handle
+        .chat_history()
+        .rows
+        .iter()
+        .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("7.1850")));
+    let announces = announce_calls.load(Ordering::SeqCst);
+
+    gate.release("t0-announce-hold");
+    wait_idle(&handle, &router_id, "repro teardown");
+
+    assert!(
+        visible_before_announce && chat_visible_before_announce,
+        "S2-T0 REPRO: committed QuestionResultRecord ('7.1850') stayed invisible in Router chat while WorkEventBatch announcement was pending/hung (visible_session={visible_before_announce}, visible_chat={chat_visible_before_announce}, announce_calls={announces})"
+    );
+}
+
+#[test]
+fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
+    let root = temp_dir("s2-t2-counterexamples");
+    let gate = PromptGate::new();
+    let announce_calls = Arc::new(AtomicUsize::new(0));
+    let ac = Arc::clone(&announce_calls);
+    let dup_seq = Arc::new(AtomicUsize::new(0));
+    let dup_c = Arc::clone(&dup_seq);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user == "问题A并发子任务"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![
+                        (
+                            "c-a1".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "subtask-a1", "mode": "read_only", "request_id": "req-t2-a1"}),
+                        ),
+                        (
+                            "c-a2".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "subtask-a2", "mode": "read_only", "request_id": "req-t2-a2"}),
+                        ),
+                    ]);
+                }
+                if req.last_user == "问题B独立简单查询"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-b".into(),
+                        "dispatch_work".into(),
+                        json!({"brief": "subtask-b-simple", "mode": "read_only", "request_id": "req-t2-b"}),
+                    )]);
+                }
+                if req.last_user == "请核对今天销量"
+                    && req.last_tool_result.is_none()
+                {
+                    let count = dup_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    let req_id = format!("req-dup-{count}");
+                    let brief = format!("dup-sales-{count}");
+                    return MockReply::ToolCalls(vec![(
+                        format!("c-dup-{count}"),
+                        "dispatch_work".into(),
+                        json!({"brief": brief, "mode": "read_only", "request_id": req_id}),
+                    )]);
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    ac.fetch_add(1, Ordering::SeqCst);
+                    g.enter_and_wait("t2-summary-hold");
+                    return MockReply::Text(
+                        "汇总结论：A 的两路子任务（ALPHA-11 与 ALPHA-22）均已核对完成。".into(),
+                    );
+                }
+                return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("subtask-a1") {
+                g.enter_and_wait("t2-a1-hold");
+                return MockReply::Text(
+                    "结果 ALPHA-11（来源：https://example.test/a1 截至：2026-11-30 10:00 缺项：分仓库存）".into(),
+                );
+            }
+            if req.last_user.contains("subtask-a2") {
+                g.enter_and_wait("t2-a2-hold");
+                return MockReply::Text(
+                    "结果 ALPHA-22（来源：https://example.test/a2）".into(),
+                );
+            }
+            if req.last_user.contains("subtask-b-simple") {
+                g.enter_and_wait("t2-b-hold");
+                return MockReply::Text(
+                    "结果 BETA-SIMPLE（来源：https://example.test/b 截至：2026-11-30 11:00）".into(),
+                );
+            }
+            if req.last_user.contains("subtask-c-simple") {
+                return MockReply::Text(
+                    "结果 GAMMA-SIMPLE（来源：https://example.test/c）".into(),
+                );
+            }
+            if req.last_user.contains("dup-sales-") {
+                let n = if req.last_user.contains("dup-sales-1") {
+                    "销量=100"
+                } else {
+                    "销量=200"
+                };
+                return MockReply::Text(n.into());
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+
+    // 1) Launch multi-worker A AND B while their Workers pause at gates,
+    //    then settle A's workers first so A enters optional summary (hung on gate).
+    handle
+        .submit_router_message(&router_id, 63001, "问题A并发子任务")
+        .unwrap();
+    gate.wait_for_key("t2-a1-hold", Duration::from_secs(6));
+    gate.wait_for_key("t2-a2-hold", Duration::from_secs(6));
+    wait_idle(&handle, &router_id, "router dispatched A workers");
+
+    handle
+        .submit_router_message(&router_id, 63002, "问题B独立简单查询")
+        .unwrap();
+    gate.wait_for_key("t2-b-hold", Duration::from_secs(6));
+    wait_idle(&handle, &router_id, "router dispatched B worker");
+
+    gate.release("t2-a1-hold");
+    gate.release("t2-a2-hold");
+    gate.wait_for_key("t2-summary-hold", Duration::from_secs(6));
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            let h = handle.chat_history();
+            h.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("ALPHA-11"))
+            }) && h.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("ALPHA-22"))
+            })
+        },
+        "A raw results visible while optional summary is hung",
+    );
+
+    // Counterexample 1: While A's optional summary is STILL hung, B completes
+    // its simple single-worker run and appears IMMEDIATELY under B with 0 extra WorkEventBatch calls!
+    let calls_during_a_hold = announce_calls.load(Ordering::SeqCst);
+    gate.release("t2-b-hold");
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            handle.chat_history().rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("BETA-SIMPLE"))
+            })
+        },
+        "B result immediately visible under B while A summary still hung",
+    );
+    let h_mid = handle.chat_history();
+    let idx_user_b = h_mid
+        .rows
+        .iter()
+        .position(|l| matches!(l, ChatLine::User { text } if text == "问题B独立简单查询"))
+        .expect("user B row");
+    assert!(
+        h_mid.rows[..idx_user_b].iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("ALPHA-11"))
+        }),
+        "A results must sit strictly before User B"
+    );
+    assert!(
+        h_mid.rows[idx_user_b..].iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("BETA-SIMPLE") && text.contains("https://example.test/b"))
+        }),
+        "B result & source must sit under User B"
+    );
+    assert_eq!(
+        announce_calls.load(Ordering::SeqCst),
+        calls_during_a_hold,
+        "simple single-worker B must incur 0 WorkEventBatch LLM calls"
+    );
+
+    // Release A's summary gate -> ONE cohesive synthesized summary replaces A's multiple lines while keeping sources/missing items!
+    gate.release("t2-summary-hold");
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            handle.chat_history().rows.iter().any(|l| {
+                matches!(
+                    l,
+                    ChatLine::Assistant { text }
+                        if text.contains("汇总结论：A 的两路子任务")
+                            && text.contains("https://example.test/a1")
+                            && text.contains("https://example.test/a2")
+                            && text.contains("分仓库存")
+                )
+            })
+        },
+        "A summary settled preserving all underlying sources & missing items",
+    );
+
+    // Counterexample 2: Duplicate announcement notification produces 0 duplicate final bubbles.
+    let engine = lock(&handle.inner.engine).clone().expect("engine");
+    let rec_now = engine.session(&router_id).unwrap();
+    let origin_b = rec_now
+        .question_results
+        .iter()
+        .find(|r| r.body.contains("BETA-SIMPLE"))
+        .cloned()
+        .expect("result B");
+    let worker_b_id = origin_b.worker_id.clone();
+    super::work_events::push_work_event(
+        &handle.inner.state,
+        &router_id,
+        super::work_events::WorkEvent {
+            worker_id: worker_b_id.clone(),
+            submission_id: origin_b.submission_id.clone(),
+            contract_revision: Some(origin_b.contract_revision),
+            origin_message_id: origin_b.origin_message_id.clone(),
+            result_key: Some(origin_b.result_key.clone()),
+            kind: super::work_events::WorkEventKind::Completed,
+            observed_at_ms: now_ms(),
+        },
+    );
+    super::work_events::schedule_router_inbox_flush(&handle.inner, &router_id);
+    std::thread::sleep(Duration::from_millis(120));
+    let beta_count = handle
+        .chat_history()
+        .rows
+        .iter()
+        .filter(|l| matches!(l, ChatLine::Assistant { text } if text.contains("BETA-SIMPLE")))
+        .count();
+    assert_eq!(
+        beta_count, 1,
+        "duplicate notification must render strictly 1 B bubble"
+    );
+
+    // Counterexample 3: Late stale v1 summary after v2 result commits is rejected & discarded.
+    let origin_b_id = origin_b.origin_message_id.clone().expect("origin B id");
+    let v2_record = flowy_agent_core::QuestionResultRecord {
+        result_key: origin_b.result_key.clone(),
+        origin_message_id: Some(origin_b_id.clone()),
+        worker_id: worker_b_id,
+        worker_title: origin_b.worker_title.clone(),
+        receipt_id: origin_b.receipt_id.clone(),
+        attempt_id: origin_b.attempt_id.clone(),
+        submission_id: Some("submission-v2-override".into()),
+        contract_revision: origin_b.contract_revision + 1,
+        body: "v2最新结果：BETA-V2（来源：https://example.test/b-v2）".into(),
+        sources: vec!["https://example.test/b-v2".into()],
+        data_timestamp: None,
+        missing_items: Vec::new(),
+        artifact_ids: Vec::new(),
+        is_error: false,
+        updated_at_ms: now_ms(),
+        legacy_fallback: false,
+        delivered_to_chat: true,
+        delivered_via_router_message: false,
+        delivered_router_message_id: None,
+        summary_body: None,
+        summary_contract_revision: None,
+        summary_result_keys: Vec::new(),
+    };
+    assert!(
+        engine
+            .record_question_result(&router_id, v2_record)
+            .unwrap()
+    );
+    let stale_accepted = engine
+        .record_question_summary(
+            &router_id,
+            &origin_b_id,
+            &[(origin_b.result_key.clone(), origin_b.contract_revision)],
+            "过期v1总结不应覆盖新版".into(),
+        )
+        .unwrap();
+    assert!(
+        !stale_accepted,
+        "stale lower-revision summary must be discarded after v2 commits"
+    );
+    let h_v2 = handle.chat_history();
+    assert!(h_v2.rows.iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("BETA-V2"))
+    }));
+    assert!(!h_v2.rows.iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("过期v1总结"))
+    }));
+
+    // Counterexample 4: Two identical-text sequential requests produce separate anchored results.
+    handle
+        .submit_router_message(&router_id, 63003, "请核对今天销量")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            handle.chat_history().rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("销量=100"))
+            })
+        },
+        "first identical prompt settles",
+    );
+    handle
+        .submit_router_message(&router_id, 63004, "请核对今天销量")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            handle.chat_history().rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("销量=200"))
+            })
+        },
+        "second identical prompt settles independently",
+    );
+    let router_record = engine.session(&router_id).unwrap();
+    let dup_results: Vec<_> = router_record
+        .question_results
+        .iter()
+        .filter(|r| r.body.contains("销量=100") || r.body.contains("销量=200"))
+        .collect();
+    assert_eq!(dup_results.len(), 2);
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            dup_results.iter().all(|r| {
+                r.receipt_id
+                    .as_deref()
+                    .and_then(|id| handle.receipt_state(id))
+                    == Some(ReceiptState::Completed)
+            }) && !handle.has_busy_session()
+                && lock(&handle.inner.state.router_inboxes)
+                    .get(&router_id)
+                    .is_none_or(|inbox| {
+                        inbox.events.is_empty()
+                            && !inbox.flush_scheduled
+                            && !inbox.announcement_in_flight
+                    })
+        },
+        "identical prompts and prior announcements settled",
+    );
+    // A can still have another announcement in flight while both results
+    // arrive. Inspect the batch's Worker IDs to check the matching prompts.
+    for request in server.recorded() {
+        if request.last_user.starts_with("[WorkEventBatch]") {
+            for result in &dup_results {
+                let prefix = format!("- work_id={} ", result.worker_id);
+                assert!(
+                    !request
+                        .last_user
+                        .lines()
+                        .any(|line| line.starts_with(&prefix)),
+                    "identical simple sequential prompts need 0 WorkEventBatch calls"
+                );
+            }
+        }
+    }
+
+    let h_final = handle.chat_history();
+    let dup_turns: Vec<usize> = h_final
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            matches!(l, ChatLine::User { text } if text == "请核对今天销量")
+                .then_some(i)
+        })
+        .collect();
+    assert_eq!(dup_turns.len(), 2);
+    assert!(h_final.rows[dup_turns[0]..dup_turns[1]].iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("销量=100"))
+    }));
+    assert!(h_final.rows[dup_turns[1]..].iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("销量=200"))
+    }));
+
+    // Cold reopen preserves exact summary, v2 result, and both identical turns without re-execution!
+    drop(engine);
+    drop(handle);
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    reopened.select_session(&router_id).unwrap();
+    let h_reopen = reopened.chat_history();
+    assert_eq!(
+        h_reopen
+            .rows
+            .iter()
+            .filter(|l| matches!(l, ChatLine::Assistant { text } if text.contains("BETA-V2")))
+            .count(),
+        1
+    );
+    assert!(!h_reopen.rows.iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("过期v1总结"))
+    }));
+    assert!(h_reopen.rows.iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("销量=100"))
+    }));
+    assert!(h_reopen.rows.iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("销量=200"))
+    }));
+}
+
+#[test]
+fn s2_t2_ux03_disambig_confirm_stop_and_reopen_no_rerun() {
+    for confirm_variant in [true, false] {
+        let root = temp_dir(if confirm_variant {
+            "s2-ux03-confirm"
+        } else {
+            "s2-ux03-stop"
+        });
+        let ws = root.join("ws");
+        std::fs::create_dir_all(ws.join("docs")).unwrap();
+        std::fs::create_dir_all(ws.join("archive")).unwrap();
+        let docs_report = ws.join("docs/report.md");
+        let archive_report = ws.join("archive/report.md");
+        std::fs::write(&docs_report, "old-docs").unwrap();
+        std::fs::write(&archive_report, "old-archive").unwrap();
+
+        let gate = PromptGate::new();
+        let edit_execs = Arc::new(AtomicUsize::new(0));
+        let edit_c = Arc::clone(&edit_execs);
+        let server = RouterMockServer::start(
+            Arc::clone(&gate),
+            Arc::new(move |req, _g| {
+                if is_router_req(req) {
+                    if req.last_user == "把 report.md 改成新版"
+                        && req.last_tool_result.is_none()
+                    {
+                        return MockReply::ToolCalls(vec![(
+                            "c-rec".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "扫描同名 report.md", "mode": "read_only", "request_id": "req-u3-recon"}),
+                        )]);
+                    }
+                    if req.last_user == "顺便查下杭州天气"
+                        && req.last_tool_result.is_none()
+                    {
+                        return MockReply::ToolCalls(vec![(
+                            "c-hz".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "查询杭州天气", "mode": "read_only", "request_id": "req-u3-hz"}),
+                        )]);
+                    }
+                    if req.last_user.contains("[CardChoiceConfirmed]")
+                        && req.last_tool_result.is_none()
+                    {
+                        let chosen = req
+                            .last_user
+                            .split(|c: char| {
+                                !c.is_alphanumeric()
+                                    && c != ':'
+                                    && c != '-'
+                                    && c != '_'
+                            })
+                            .find(|t| t.starts_with("file:"))
+                            .unwrap()
+                            .to_owned();
+                        return MockReply::ToolCalls(vec![(
+                            "c-ed".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "更新选定文件",
+                                "mode": "read_write",
+                                "request_id": "req-u3-edit",
+                                "target_object_ids": [chosen]
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text(String::new());
+                }
+                if req.last_user.contains("查询杭州天气") {
+                    return MockReply::Text(
+                        "杭州今日小雨 18°C（来源：气象局）".into(),
+                    );
+                }
+                if req.tool_names.iter().any(|t| t == "edit_file") {
+                    return match req.last_tool_result.as_deref() {
+                        None => {
+                            edit_c.fetch_add(1, Ordering::SeqCst);
+                            MockReply::ToolCalls(vec![(
+                                "w-ed".into(),
+                                "edit_file".into(),
+                                json!({
+                                    "path": "docs/report.md",
+                                    "old_string": "old-docs",
+                                    "new_string": "new-docs"
+                                }),
+                            )])
+                        }
+                        Some(_) => {
+                            MockReply::Text("已更新 docs/report.md。".into())
+                        }
+                    };
+                }
+                match req.last_tool_result.as_deref() {
+                    None => MockReply::ToolCalls(vec![(
+                        "w-g".into(),
+                        "glob".into(),
+                        json!({"pattern": "**/report.md"}),
+                    )]),
+                    Some(_) => {
+                        MockReply::Text("已发现两份同名文件，待你确认。".into())
+                    }
+                }
+            }),
+        );
+
+        let handle =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        let rid = handle
+            .create_router_project_session(AgentWorkspace {
+                project_id: "proj-u3".into(),
+                root: ws,
+            })
+            .unwrap();
+        handle.set_autonomous_drain(true);
+
+        // A creates Disambiguation card, B runs independently and completes first!
+        handle
+            .submit_router_message(&rid, 64001, "把 report.md 改成新版")
+            .unwrap();
+        wait_until(
+            Duration::from_secs(6),
+            || !handle.root_pending_cards(&rid).is_empty(),
+            "card A parked",
+        );
+        handle
+            .submit_router_message(&rid, 64002, "顺便查下杭州天气")
+            .unwrap();
+        wait_until(
+            Duration::from_secs(6),
+            || {
+                !handle.has_busy_session()
+                    && handle.chat_history().rows.iter().any(|l| {
+                        matches!(l, ChatLine::Assistant { text } if text.contains("杭州今日小雨"))
+                    })
+            },
+            "B completes before A settles",
+        );
+
+        let cards = handle.root_pending_cards(&rid);
+        assert_eq!(cards.len(), 1);
+        let card_owner = cards[0].owner_session_id.clone();
+        let card_id = cards[0].card.card_id().to_owned();
+        if confirm_variant {
+            let PendingCard::Disambiguation { options, .. } = &cards[0].card
+            else {
+                panic!("expected Disambiguation card");
+            };
+            let docs_opt = options
+                .iter()
+                .find(|o| o.label == "docs/report.md")
+                .expect("docs option");
+            handle
+                .apply_card_action(CardAction::ResolveCard {
+                    session_id: card_owner,
+                    card_id,
+                    selection: CardSelection::Disambiguate {
+                        object_ids: vec![docs_opt.object_id.clone()],
+                    },
+                })
+                .unwrap();
+            wait_until(
+                Duration::from_secs(6),
+                || {
+                    !handle.has_busy_session()
+                        && handle.chat_history().rows.iter().any(|l| {
+                            matches!(l, ChatLine::Assistant { text } if text.contains("已更新 docs/report.md"))
+                        })
+                },
+                "confirmed A finishes under A",
+            );
+            assert_eq!(
+                std::fs::read_to_string(&docs_report).unwrap(),
+                "new-docs"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&archive_report).unwrap(),
+                "old-archive"
+            );
+            assert_eq!(edit_execs.load(Ordering::SeqCst), 1);
+        } else {
+            let outcome = handle
+                .apply_card_action(CardAction::ResolveCard {
+                    session_id: card_owner,
+                    card_id: card_id.clone(),
+                    selection: CardSelection::DenyTool { reason: None },
+                })
+                .unwrap();
+            assert_eq!(
+                outcome,
+                CardActionOutcome::CardResolved {
+                    card_id,
+                    resumed: false,
+                }
+            );
+            wait_idle(&handle, &rid, "stop A settled");
+            assert!(
+                handle.root_pending_cards(&rid).is_empty(),
+                "stopped Disambiguation card must clear"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&docs_report).unwrap(),
+                "old-docs"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&archive_report).unwrap(),
+                "old-archive"
+            );
+            assert_eq!(edit_execs.load(Ordering::SeqCst), 0);
+        }
+
+        // B stays anchored under B; reopening triggers ZERO re-executions!
+        let runs_before = edit_execs.load(Ordering::SeqCst);
+        drop(handle);
+        let reopened =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        reopened.select_session(&rid).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(edit_execs.load(Ordering::SeqCst), runs_before);
+        let h_reopen = reopened.chat_history();
+        assert!(h_reopen.rows.iter().any(|l| {
+            matches!(l, ChatLine::Assistant { text } if text.contains("杭州今日小雨"))
+        }));
+    }
+}
+
+#[test]
+fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_settle_or_fail()
+ {
+    for summary_fails in [false, true] {
+        let root = temp_dir(if summary_fails {
+            "s2-q-fail"
+        } else {
+            "s2-q-ok"
+        });
+        let gate = PromptGate::new();
+        let server = RouterMockServer::start(
+            Arc::clone(&gate),
+            Arc::new(move |req, g| {
+                if is_router_req(req) {
+                    if req.last_user == "问题A多路汇总"
+                        && req.last_tool_result.is_none()
+                    {
+                        return MockReply::ToolCalls(vec![
+                            (
+                                "q-a1".into(),
+                                "dispatch_work".into(),
+                                json!({"brief": "qa-part-1", "mode": "read_only", "request_id": "req-q-a1"}),
+                            ),
+                            (
+                                "q-a2".into(),
+                                "dispatch_work".into(),
+                                json!({"brief": "qa-part-2", "mode": "read_only", "request_id": "req-q-a2"}),
+                            ),
+                        ]);
+                    }
+                    if req.last_user.starts_with("[WorkEventBatch]") {
+                        g.enter_and_wait("t2-q-hold");
+                        if summary_fails {
+                            return MockReply::Error(
+                                "upstream summary 503".into(),
+                            );
+                        }
+                        return MockReply::Text(
+                            "汇总完成：A1 与 A2 两路结论一致。".into(),
+                        );
+                    }
+                    if req.last_user == "等A总结时才提交的问题B" {
+                        return MockReply::Text("来自B的直答结果。".into());
+                    }
+                    return MockReply::Text(String::new());
+                }
+                if req.last_user.contains("qa-part-1") {
+                    return MockReply::Text(
+                        "A1 原始证据（来源：https://example.test/qa1）".into(),
+                    );
+                }
+                if req.last_user.contains("qa-part-2") {
+                    return MockReply::Text(
+                        "A2 原始证据（来源：https://example.test/qa2）".into(),
+                    );
+                }
+                MockReply::Text("ok".into())
+            }),
+        );
+
+        let handle =
+            AgentHandle::with_config(root.to_path_buf(), server.config());
+        handle.set_autonomous_drain(true);
+        let router_id = handle.create_router_session().unwrap();
+
+        handle
+            .submit_router_message(&router_id, 65001, "问题A多路汇总")
+            .unwrap();
+        gate.wait_for_key("t2-q-hold", Duration::from_secs(6));
+
+        // Submit B WHILE A's [WorkEventBatch] is actively occupying single-lane Router.
+        handle
+            .submit_router_message(&router_id, 65002, "等A总结时才提交的问题B")
+            .unwrap();
+        assert_eq!(handle.pending_router_followups(&router_id).len(), 1);
+        let h_queued = handle.chat_history();
+        let b_idx = h_queued
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "等A总结时才提交的问题B"))
+            .expect("queued user B must remain visible immediately");
+        assert!(
+            h_queued.question_statuses.iter().any(|s| {
+                s.turn_index
+                    == h_queued.rows[..=b_idx]
+                        .iter()
+                        .filter(|l| matches!(l, ChatLine::User { .. }))
+                        .count()
+                        - 1
+                    && s.phase == QuestionTurnPhase::Queued
+                    && s.work_id.is_none()
+                    && s.card_id.is_none()
+            }),
+            "queued user B must expose real waiting/processing status: {:?}",
+            h_queued.question_statuses
+        );
+
+        // Release summary gate -> B drains automatically after A settles or fails!
+        gate.release("t2-q-hold");
+        wait_until(
+            Duration::from_secs(10),
+            || {
+                handle.pending_router_followups(&router_id).is_empty()
+                    && !handle.has_busy_session()
+                    && handle.chat_history().rows.iter().any(|l| {
+                        matches!(l, ChatLine::Assistant { text } if text.contains("来自B的直答结果"))
+                    })
+            },
+            "queued B consumed after A summary settles or fails",
+        );
+
+        let h_done = handle.chat_history();
+        assert!(
+            h_done.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("来自B的直答结果"))
+            }),
+            "B answer must appear after drain"
+        );
+        if summary_fails {
+            assert!(
+                h_done.rows.iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("A1 原始证据"))
+                }) && h_done.rows.iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("A2 原始证据"))
+                }),
+                "when optional summary fails, raw A evidence must remain visible: {:?}",
+                h_done.rows
+            );
+        } else {
+            assert!(h_done.rows.iter().any(|l| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("汇总完成：A1 与 A2"))
+            }));
+        }
+    }
+}
+
+#[test]
+fn s2_t3_copy_hygiene_strips_internal_ids_and_sandbox_paths_preserving_code_and_urls_in_zh_and_en()
+ {
+    let zh_raw = concat!(
+        "[WorkEventBatch] 后台 Worker 已在 C:\\Users\\alice\\AppData\\Local\\Temp\\flowy-test\\sessions\\workspaces\\w-1700000000123\\docs/report.md ",
+        "保存结果 (work_id=w-1700000000123, rcpt-019a2b3c4d5e, submission-00000000000000000000000000000001)，来源：https://example.test/zh?ok=1\n\n",
+        "```bash\n",
+        "cargo test --locked -p flowy-studio\n",
+        "```"
+    );
+    let zh_clean = super::work_events::sanitize_user_facing_text(zh_raw);
+    assert!(!zh_clean.contains("Worker"));
+    assert!(!zh_clean.contains("WorkEventBatch"));
+    assert!(!zh_clean.contains("w-1700000000123"));
+    assert!(!zh_clean.contains("rcpt-019a2b3c4d5e"));
+    assert!(!zh_clean.contains("submission-0000"));
+    assert!(!zh_clean.contains("AppData\\Local\\Temp"));
+    assert!(zh_clean.contains("docs/report.md"), "zh clean={zh_clean}");
+    assert!(zh_clean.contains("https://example.test/zh?ok=1"));
+    assert!(zh_clean.contains("cargo test --locked -p flowy-studio"));
+
+    let en_raw = concat!(
+        "The background worker saved /tmp/flowy-qa/sessions/workspaces/w-1700000000999/reports/q4_summary.csv ",
+        "(receipt_id: rcpt-9999aaaa8888, w-1700000000999) from https://example.test/en.\n\n",
+        "```sh\n",
+        "echo \"check docs/report.md\"\n",
+        "```"
+    );
+    let en_clean = super::work_events::sanitize_user_facing_text(en_raw);
+    assert!(!en_clean.contains("background worker"));
+    assert!(!en_clean.contains("w-1700000000999"));
+    assert!(!en_clean.contains("rcpt-9999aaaa8888"));
+    assert!(!en_clean.contains("/tmp/flowy-qa"));
+    assert!(
+        en_clean.contains("reports/q4_summary.csv"),
+        "en clean={en_clean}"
+    );
+    assert!(en_clean.contains("https://example.test/en"));
+    assert!(en_clean.contains("echo \"check docs/report.md\""));
+}
+
+#[test]
+fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
+    let root = temp_dir("s2-t0-news-brief-repro");
+    let gate = PromptGate::new();
+    let w1_calls = Arc::new(AtomicUsize::new(0));
+    let w1_calls_srv = Arc::clone(&w1_calls);
+    let announce_error = Arc::new(Mutex::new(None::<String>));
+    let ownership_error = Arc::new(Mutex::new(None::<String>));
+    let ownership_error_srv = Arc::clone(&ownership_error);
+    let shared_scratch_art_id = Arc::new(Mutex::new(None::<String>));
+    let shared_art_srv = Arc::clone(&shared_scratch_art_id);
+    let followup2_step = Arc::new(AtomicUsize::new(0));
+    let followup2_step_srv = Arc::clone(&followup2_step);
+    let w2_unbound_glob_ran = Arc::new(AtomicBool::new(false));
+    let w2_glob_srv = Arc::clone(&w2_unbound_glob_ran);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+
+            if is_router_req(req) {
+                if req.last_user == "检索今天要闻并整理简报"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-t0-news-1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "news-brief-search",
+                            "mode": "read_write",
+                            "request_id": "req-t0-news-1"
+                        }),
+                    )]);
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    if req.last_user.contains("unbound-empty-dir-scan") {
+                        return MockReply::Text(
+                            "空目录中未找到简报文件。".into(),
+                        );
+                    }
+                    return MockReply::Text("后台步骤已记录。".into());
+                }
+                if req.last_user == "现在进展怎么样了？" {
+                    if req.last_tool_result.is_none() {
+                        return MockReply::ToolCalls(vec![(
+                            "c-t0-status".into(),
+                            "query_work_status".into(),
+                            json!({}),
+                        )]);
+                    }
+                    return MockReply::Text(
+                        "当前已写入临时记录 _scratch_note.txt。".into(),
+                    );
+                }
+                if req.last_user == "把刚才简报全文贴出来" {
+                    let step =
+                        followup2_step_srv.fetch_add(1, Ordering::SeqCst);
+                    if step == 0 && req.last_tool_result.is_none() {
+                        let fake_target = shared_art_srv
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .unwrap_or_else(|| "art-missing".into());
+                        return MockReply::ToolCalls(vec![(
+                            "c-t0-bad-target".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "read-brief",
+                                "mode": "read_write",
+                                "target_object_ids": [fake_target],
+                                "request_id": "req-t0-bad-obj"
+                            }),
+                        )]);
+                    }
+                    if step == 1 {
+                        *ownership_error_srv.lock().unwrap() =
+                            req.last_tool_result.clone();
+                        return MockReply::ToolCalls(vec![(
+                            "c-t0-unbound-ro".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "unbound-empty-dir-scan",
+                                "mode": "read_only",
+                                "request_id": "req-t0-ro-scan"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text(
+                        "只读扫描为空，未找到可贴出的正文。".into(),
+                    );
+                }
+                return MockReply::Text(String::new());
+            }
+
+            if req.last_user.contains("news-brief-search") {
+                let idx = w1_calls_srv.fetch_add(1, Ordering::SeqCst);
+                if idx == 0 {
+                    return MockReply::ToolCalls(vec![(
+                        "w1-write".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("_scratch_note.txt"),
+                            "content": "todo: retry"
+                        }),
+                    )]);
+                }
+                if idx == 1 {
+                    return MockReply::ToolCalls(vec![(
+                        "w1-pub".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "_scratch_note.txt",
+                            "delivery_key": "k-t0-scratch",
+                            "display_name": "_scratch_note.txt"
+                        }),
+                    )]);
+                }
+                return MockReply::ToolCalls(vec![(
+                    format!("w1-glob-{idx}"),
+                    "glob".into(),
+                    json!({ "pattern": "*.md" }),
+                )]);
+            }
+
+            if req.last_user.contains("unbound-empty-dir-scan") {
+                if req.last_tool_result.is_none() {
+                    w2_glob_srv.store(true, Ordering::SeqCst);
+                    return MockReply::ToolCalls(vec![(
+                        "w2-glob".into(),
+                        "glob".into(),
+                        json!({ "pattern": "*" }),
+                    )]);
+                }
+                return MockReply::Text("目录为空。".into());
+            }
+
+            MockReply::Text("worker-ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+
+    // Turn 1: original request (24 assistant calls in W1, 11B _scratch_note.txt, 0 final body,
+    // settles deterministically on turn-cap with 0 redundant WorkEventBatch round-trip).
+    handle
+        .submit_router_message(&router_id, 63001, "检索今天要闻并整理简报")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&router_id)
+                    .first()
+                    .is_some_and(|w| w.state == "failed")
+        },
+        "Turn 1 W1 settled as failed",
+    );
+
+    assert_eq!(w1_calls.load(Ordering::SeqCst), 24);
+    let works = handle.child_works(&router_id);
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].state, "failed");
+    assert!(
+        works[0].delivered_artifact_ids.is_empty(),
+        "turn-cap truncation must not promote staged _scratch_note.txt into a committed delivery"
+    );
+    let ws_root = works[0].workspace_root.clone().expect("W1 workspace root");
+    let scratch_disk = [ws_root.clone(), ws_root.join("outputs")]
+        .into_iter()
+        .flat_map(|dir| std::fs::read_dir(dir).ok().into_iter().flatten())
+        .filter_map(Result::ok)
+        .flat_map(|entry| {
+            let p = entry.path();
+            if p.is_dir() {
+                std::fs::read_dir(p)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .collect::<Vec<_>>()
+            } else {
+                vec![p]
+            }
+        })
+        .find(|p| {
+            p.file_name().and_then(|n| n.to_str()) == Some("_scratch_note.txt")
+        })
+        .expect("11B _scratch_note.txt written in W1 workspace");
+    assert_eq!(std::fs::metadata(&scratch_disk).unwrap().len(), 11);
+    let idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let w1_session = idx.get(&works[0].work_id).unwrap();
+    assert!(matches!(
+        &w1_session.status,
+        flowy_agent_core::TurnState::Error { message } if message.contains("MAX_TOOL_TURNS_REACHED")
+    ));
+    let w1_has_final_body = w1_session.messages.iter().any(|m| {
+        m.role == flowy_agent_core::Role::Assistant
+            && !m.text().trim().is_empty()
+    });
+    assert!(!w1_has_final_body, "W1 stopped with 0 final body text");
+    assert!(
+        announce_error.lock().unwrap().is_none(),
+        "single host-closed turn-cap worker must skip redundant WorkEventBatch LLM calls"
+    );
+    let r_rec = idx.get(&router_id).unwrap();
+    assert!(
+        r_rec.question_results.iter().any(|r| {
+            r.worker_id == works[0].work_id
+                && r.is_error
+                && r.body == "chat.error_turn_limit_reached"
+        }),
+        "Turn 1 must persist localized error_turn_limit_reached on host closing"
+    );
+    *shared_scratch_art_id.lock().unwrap() =
+        Some("art-scratch-stale".to_owned());
+
+    // Follow-up 1: progress inquiry
+    handle
+        .submit_router_message(&router_id, 63002, "现在进展怎么样了？")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::User { text } if text == "现在进展怎么样了？")
+                })
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("_scratch_note.txt"))
+                })
+        },
+        "Follow-up 1 progress reply",
+    );
+
+    // Follow-up 2: full-text request -> Class 2 OBJECT_OWNERSHIP_DENIED + unbound empty-dir RO glob scan
+    handle
+        .submit_router_message(&router_id, 63003, "把刚才简报全文贴出来")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(8),
+        || {
+            !handle.has_busy_session()
+                && ownership_error.lock().unwrap().is_some()
+                && w2_unbound_glob_ran.load(Ordering::SeqCst)
+                && handle.child_works(&router_id).len() == 2
+        },
+        "Follow-up 2 ownership error and unbound RO scan",
+    );
+    let cls2_err = ownership_error.lock().unwrap().clone().unwrap();
+    assert!(
+        cls2_err.contains("OBJECT_OWNERSHIP_DENIED"),
+        "Class 2 error must capture artifact_id rejected as target_object_ids: {cls2_err}"
+    );
+}
+
+#[test]
+fn s2_t2a_turn_cap_persists_failure_blocks_reclaim_preserves_prior_artifacts_and_unpromoted_scratch()
+ {
+    let root = temp_dir("s2-t2a-turn-cap-host");
+    let gate = PromptGate::new();
+    let w2_calls = Arc::new(AtomicUsize::new(0));
+    let w2_calls_srv = Arc::clone(&w2_calls);
+    let w2_writes = Arc::new(AtomicUsize::new(0));
+    let w2_writes_srv = Arc::clone(&w2_writes);
+    let success_deliveries = Arc::new(AtomicUsize::new(0));
+    let success_deliveries_srv = Arc::clone(&success_deliveries);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+
+            if is_router_req(req) {
+                if req.last_user == "先产出初版简报"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-t2a-v1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "t2a-v1-report",
+                            "mode": "read_write",
+                            "request_id": "req-t2a-v1"
+                        }),
+                    )]);
+                }
+                if req.last_user == "再执行多轮检索并写入草稿"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-t2a-v2".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "t2a-v2-cap",
+                            "mode": "read_write",
+                            "request_id": "req-t2a-v2"
+                        }),
+                    )]);
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    if req.last_user.contains("t2a-v1-report")
+                        && !req.last_user.contains("t2a-v2-cap")
+                    {
+                        success_deliveries_srv.fetch_add(1, Ordering::SeqCst);
+                        return MockReply::Text("初版简报已交付。".into());
+                    }
+                    if req.last_user.contains("\"outcome\":\"completed\"")
+                        && req.last_user.contains("t2a-v2-cap")
+                    {
+                        success_deliveries_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    return MockReply::Text(
+                        "本轮在到达步数上限前未完成，请调整范围。".into(),
+                    );
+                }
+                return MockReply::Text(String::new());
+            }
+
+            if req.last_user.contains("t2a-v1-report") {
+                if req.last_tool_result.is_none() {
+                    return MockReply::ToolCalls(vec![(
+                        "t2a-v1-w".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("v1_report.md"),
+                            "content": "# 初版简报\n\n已核实正文。"
+                        }),
+                    )]);
+                }
+                if !req
+                    .last_tool_result
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("staged")
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "t2a-v1-p".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "v1_report.md",
+                            "delivery_key": "k-t2a-v1",
+                            "display_name": "v1_report.md"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("初版简报已完成。".into());
+            }
+
+            if req.last_user.contains("t2a-v2-cap") {
+                let idx = w2_calls_srv.fetch_add(1, Ordering::SeqCst);
+                if idx == 0 {
+                    w2_writes_srv.fetch_add(1, Ordering::SeqCst);
+                    return MockReply::ToolCalls(vec![(
+                        "t2a-v2-w".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("_scratch_note.txt"),
+                            "content": "todo: retry"
+                        }),
+                    )]);
+                }
+                if idx == 1 {
+                    return MockReply::ToolCalls(vec![(
+                        "t2a-v2-p".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "_scratch_note.txt",
+                            "delivery_key": "k-t2a-scratch-uncommitted",
+                            "display_name": "_scratch_note.txt"
+                        }),
+                    )]);
+                }
+                return MockReply::ToolCalls(vec![(
+                    format!("t2a-v2-g-{idx}"),
+                    "glob".into(),
+                    json!({ "pattern": "*.md" }),
+                )]);
+            }
+
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+
+    // Step 1: commit prior v1_report.md cleanly.
+    handle
+        .submit_router_message(&router_id, 63101, "先产出初版简报")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 1
+                && handle.child_works(&router_id)[0].state == "delivered"
+        },
+        "v1 report delivered",
+    );
+    let v1_art_id = handle.child_works(&router_id)[0]
+        .delivered_artifact_ids
+        .first()
+        .cloned()
+        .expect("v1_report.md artifact id");
+    let deliveries_before_v2 = success_deliveries.load(Ordering::SeqCst);
+
+    // Step 2: run v2 worker hitting 24-turn cap with scratch write + staged publish_file.
+    handle
+        .submit_router_message(&router_id, 63102, "再执行多轮检索并写入草稿")
+        .unwrap();
+    let v2_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let works_now = handle.child_works(&router_id);
+        let ready = !handle.has_busy_session()
+            && works_now.len() == 2
+            && works_now
+                .iter()
+                .any(|w| w.title.contains("t2a-v2-cap") && w.state == "failed");
+        if ready {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < v2_deadline,
+            "v2 worker settled as failed at 24-turn cap: busy={}, w2_calls={}, works={:?}, reqs={:?}",
+            handle.has_busy_session(),
+            w2_calls.load(Ordering::SeqCst),
+            works_now,
+            server
+                .recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| (
+                    r.tool_names.len(),
+                    r.last_user.chars().take(60).collect::<String>(),
+                    r.last_tool_result
+                        .as_ref()
+                        .map(|s| s.chars().take(80).collect::<String>())
+                ))
+                .collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_eq!(w2_calls.load(Ordering::SeqCst), 24);
+    assert_eq!(w2_writes.load(Ordering::SeqCst), 1);
+
+    let idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let works = handle.child_works(&router_id);
+    let w2_summary = works
+        .iter()
+        .find(|w| w.title.contains("t2a-v2-cap"))
+        .expect("v2 summary");
+    assert_eq!(w2_summary.delivered_artifact_ids, Vec::<String>::new());
+    let w2_rec = idx.get(&w2_summary.work_id).unwrap();
+    assert!(matches!(
+        &w2_rec.status,
+        flowy_agent_core::TurnState::Error { message }
+            if message.contains("MAX_TOOL_TURNS_REACHED")
+                && flowy_agent_core::classify_failure(message)
+                    == flowy_agent_core::FailureClass::Deterministic
+    ));
+    assert_eq!(
+        w2_rec.delivery_commits,
+        Vec::<flowy_agent_core::DeliveryCommit>::new()
+    );
+    assert!(w2_rec.submission_outcomes.values().any(|out| {
+        matches!(
+            out,
+            flowy_agent_core::SubmissionOutcome::Failed { message }
+                if message.contains("MAX_TOOL_TURNS_REACHED")
+        )
+    }));
+
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    let w2_receipt = queue
+        .all()
+        .unwrap()
+        .into_iter()
+        .find(|r| {
+            r.target_session_id.as_deref() == Some(w2_summary.work_id.as_str())
+        })
+        .expect("v2 receipt on disk");
+    assert_eq!(w2_receipt.attempts, 1);
+    assert!(w2_receipt.dead);
+    assert!(!w2_receipt.needs_verification);
+    assert_eq!(
+        w2_receipt.failure_class,
+        Some(flowy_agent_core::FailureClass::Deterministic)
+    );
+    assert!(
+        w2_receipt
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("MAX_TOOL_TURNS_REACHED")
+    );
+
+    // Prior committed artifact remains intact; scratch note was never promoted into ArtifactStore.
+    let store = crate::ArtifactStore::open(root.join("artifacts")).unwrap();
+    let payload = store.read_payload(&v1_art_id).unwrap();
+    assert_eq!(payload, "# 初版简报\n\n已核实正文。".as_bytes());
+    let all_items = store.list().unwrap();
+    assert!(
+        all_items
+            .iter()
+            .all(|a| a.manifest.receipt.artifact_id == v1_art_id),
+        "truncated scratch must never be promoted into committed artifacts: {all_items:?}"
+    );
+
+    // Ensure router recorded error result rather than a success delivery notice for v2.
+    let router_rec = idx.get(&router_id).unwrap();
+    assert!(
+        router_rec
+            .question_results
+            .iter()
+            .any(|r| { r.worker_id == w2_summary.work_id && r.is_error }),
+        "truncated worker must record is_error=true question result"
+    );
+    assert_eq!(
+        success_deliveries.load(Ordering::SeqCst),
+        deliveries_before_v2
+    );
+
+    // Step 3: Restart handle & trigger drain -> 0 reclaims, 0 repeated side effects, 0 success deliveries!
+    drop(handle);
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    reopened.set_autonomous_drain(true);
+    assert!(
+        reopened.run_accepted_once().unwrap().is_none(),
+        "restarted queue must NOT auto-reclaim deterministic turn-cap failure"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(w2_calls.load(Ordering::SeqCst), 24);
+    assert_eq!(w2_writes.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        success_deliveries.load(Ordering::SeqCst),
+        deliveries_before_v2
+    );
+    let receipt_after_restart = queue
+        .get(&w2_receipt.id)
+        .unwrap()
+        .expect("receipt survives restart");
+    assert_eq!(receipt_after_restart.attempts, 1);
+    assert_eq!(
+        store.read_payload(&v1_art_id).unwrap(),
+        "# 初版简报\n\n已核实正文。".as_bytes()
+    );
+}
+
+#[test]
+fn s2_t2b_state_1_scratch_only_and_pretool_prose_never_claim_delivered_and_skip_summary()
+ {
+    let root = temp_dir("s2-t2b-state1-scratch");
+    let gate = PromptGate::new();
+    let batch_calls = Arc::new(AtomicUsize::new(0));
+    let bc_srv = Arc::clone(&batch_calls);
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_srv = Arc::clone(&step);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+            if is_router_req(req) {
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    bc_srv.fetch_add(1, Ordering::SeqCst);
+                    return MockReply::Text("unexpected".into());
+                }
+                if req.last_tool_result.is_none() {
+                    return MockReply::ToolCalls(vec![(
+                        "c-s1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "整理一份简报",
+                            "expected_files": ["news_brief.md"],
+                            "mode": "read_write",
+                            "request_id": "req-t2b-s1"
+                        }),
+                    )]);
+                }
+                return MockReply::Text(String::new());
+            }
+            let n = step_srv.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // Pre-tool narration MUST NOT leak into final QuestionResultRecord.body!
+                return MockReply::TextThenToolCalls(
+                    "我先去查一下资料并记个草稿。".into(),
+                    vec![(
+                        "w-s1-write".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("_scratch_note.txt"),
+                            "content": "scratch only 11B"
+                        }),
+                    )],
+                );
+            }
+            if n == 1 {
+                return MockReply::ToolCalls(vec![(
+                    "w-s1-pub".into(),
+                    "publish_file".into(),
+                    json!({
+                        "path": "_scratch_note.txt",
+                        "delivery_key": "k-s1-scratch",
+                        "display_name": "_scratch_note.txt"
+                    }),
+                )]);
+            }
+            MockReply::Text(String::new())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+    handle
+        .submit_router_message(&router_id, 65001, "搜下今天新闻")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && !handle.child_works(&router_id).is_empty()
+                && handle.child_works(&router_id)[0].state == "failed"
+        },
+        "scratch-only worker fails honestly",
+    );
+
+    let works = handle.child_works(&router_id);
+    assert_eq!(works[0].state, "failed");
+    assert!(
+        works[0].delivered_artifact_ids.is_empty(),
+        "scratch file must NEVER count in delivered_artifact_ids: {:?}",
+        works[0].delivered_artifact_ids
+    );
+    assert!(
+        works[0]
+            .missing_items
+            .iter()
+            .any(|m| m.contains("news_brief.md")),
+        "missing news_brief.md must remain visible: {:?}",
+        works[0].missing_items
+    );
+    assert_eq!(batch_calls.load(Ordering::SeqCst), 0);
+
+    let idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let r_rec = idx.get(&router_id).unwrap();
+    let qr = r_rec
+        .question_results
+        .iter()
+        .find(|r| r.worker_id == works[0].work_id)
+        .expect("host closing result committed");
+    assert!(qr.is_error);
+    assert_eq!(qr.body, "chat.result_missing_deliverable");
+    assert_eq!(qr.artifact_ids, Vec::<String>::new());
+
+    let lines = handle.session_lines(&router_id);
+    assert!(
+        !lines.iter().any(|l| match l {
+            ChatLine::Assistant { text } => text.contains("我先去查一下资料"),
+            _ => false,
+        }),
+        "pre-tool prose must not leak as public reply: {lines:?}"
+    );
+    assert!(lines.iter().any(|l| {
+        matches!(l, ChatLine::Status { text } if text == "chat.result_missing_deliverable")
+    }));
+}
+
+#[test]
+fn s2_t2b_state_2_compliant_markdown_binds_from_router_promise_and_delivers_once()
+ {
+    let root = temp_dir("s2-t2b-state2-compliant");
+    let gate = PromptGate::new();
+    let batch_calls = Arc::new(AtomicUsize::new(0));
+    let bc_srv = Arc::clone(&batch_calls);
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_srv = Arc::clone(&step);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+            if is_router_req(req) {
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    bc_srv.fetch_add(1, Ordering::SeqCst);
+                    return MockReply::Text("unexpected".into());
+                }
+                if req.last_tool_result.is_none() {
+                    // Router explicitly promises news_brief.md in prose while brief omits filename!
+                    return MockReply::TextThenToolCalls(
+                        "好的，我将生成正式文件 news_brief.md。".into(),
+                        vec![(
+                            "c-s2".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "整理今天新闻要点",
+                                "mode": "read_write",
+                                "request_id": "req-t2b-s2"
+                            }),
+                        )],
+                    );
+                }
+                return MockReply::Text(String::new());
+            }
+            let n = step_srv.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                return MockReply::TextThenToolCalls(
+                    "正在写作，稍候。".into(),
+                    vec![(
+                        "w-s2-write".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("news_brief.md"),
+                            "content": "# 今日要闻简报\n\n1. AI 芯片新品发布。"
+                        }),
+                    )],
+                );
+            }
+            if n == 1 {
+                return MockReply::ToolCalls(vec![(
+                    "w-s2-pub".into(),
+                    "publish_file".into(),
+                    json!({
+                        "path": "news_brief.md",
+                        "delivery_key": "k-news-brief",
+                        "display_name": "news_brief.md"
+                    }),
+                )]);
+            }
+            MockReply::Text(
+                "# 今日要闻简报\n\n已整理完毕并生成 news_brief.md。".into(),
+            )
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+    handle
+        .submit_router_message(&router_id, 65002, "帮我整理今天新闻")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && !handle.child_works(&router_id).is_empty()
+                && handle.child_works(&router_id)[0].state == "delivered"
+        },
+        "compliant markdown delivered cleanly",
+    );
+
+    let works = handle.child_works(&router_id);
+    assert_eq!(works[0].state, "delivered");
+    assert_eq!(works[0].missing_items, Vec::<String>::new());
+    assert_eq!(works[0].delivered_artifact_ids.len(), 1);
+    let art_id = works[0].delivered_artifact_ids[0].clone();
+    assert_eq!(batch_calls.load(Ordering::SeqCst), 0);
+
+    let idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let w_rec = idx.get(&works[0].work_id).unwrap();
+    assert!(
+        w_rec.work_contract.as_ref().is_some_and(|wc| wc
+            .required_items
+            .iter()
+            .any(|r| r.filename.as_deref() == Some("news_brief.md"))),
+        "Router promise must bind news_brief.md to Worker WorkContract: {:?}",
+        w_rec.work_contract
+    );
+    let store = crate::ArtifactStore::open(root.join("artifacts")).unwrap();
+    assert_eq!(
+        store.read_payload(&art_id).unwrap(),
+        "# 今日要闻简报\n\n1. AI 芯片新品发布。".as_bytes()
+    );
+    let r_rec = idx.get(&router_id).unwrap();
+    let qr = r_rec
+        .question_results
+        .iter()
+        .find(|r| r.worker_id == works[0].work_id)
+        .expect("committed result");
+    assert!(!qr.is_error);
+    assert!(qr.body.contains("已整理完毕"));
+    assert!(!qr.body.contains("正在写作"));
+    assert_eq!(qr.artifact_ids, vec![art_id.clone()]);
+
+    drop(handle);
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    reopened.select_session(&router_id).unwrap();
+    let reopened_lines = reopened.chat_history().rows;
+    assert!(reopened_lines.iter().any(|l| {
+        matches!(l, ChatLine::Artifact { artifact_id } if artifact_id == &art_id)
+    }));
+}
+
+#[test]
+fn s2_t2b_state_3_missing_corrupt_artifact_and_unmatched_file_partial_library()
+{
+    let root = temp_dir("s2-t2b-state3-partial-corrupt");
+    let gate = PromptGate::new();
+    let step_a = Arc::new(AtomicUsize::new(0));
+    let step_a_srv = Arc::clone(&step_a);
+    let step_b = Arc::new(AtomicUsize::new(0));
+    let step_b_srv = Arc::clone(&step_b);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+            if is_router_req(req) {
+                if req.last_tool_result.is_none() && req.last_user == "case-a" {
+                    return MockReply::ToolCalls(vec![(
+                        "c-a".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "task-a-brief",
+                            "expected_files": ["news_brief.md"],
+                            "mode": "read_write",
+                            "request_id": "req-t2b-s3a"
+                        }),
+                    )]);
+                }
+                if req.last_tool_result.is_none() && req.last_user == "case-b" {
+                    return MockReply::ToolCalls(vec![(
+                        "c-b".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "task-b-brief",
+                            "expected_files": ["target.md"],
+                            "mode": "read_write",
+                            "request_id": "req-t2b-s3b"
+                        }),
+                    )]);
+                }
+                return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("task-a-brief") {
+                let n = step_a_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return MockReply::ToolCalls(vec![(
+                        "wa-1".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("extra_notes.md"),
+                            "content": "unmatched valid library note"
+                        }),
+                    )]);
+                }
+                if n == 1 {
+                    return MockReply::ToolCalls(vec![(
+                        "wa-2".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "extra_notes.md",
+                            "delivery_key": "k-extra",
+                            "display_name": "extra_notes.md"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("先汇总了部分调研结论。".into());
+            }
+            let n = step_b_srv.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                return MockReply::ToolCalls(vec![(
+                    "wb-1".into(),
+                    "write_file".into(),
+                    json!({
+                        "path": worker_out("target.md"),
+                        "content": "to be corrupted"
+                    }),
+                )]);
+            }
+            if n == 1 {
+                return MockReply::ToolCalls(vec![(
+                    "wb-2".into(),
+                    "publish_file".into(),
+                    json!({
+                        "path": "target.md",
+                        "delivery_key": "k-target",
+                        "display_name": "target.md"
+                    }),
+                )]);
+            }
+            MockReply::Text("已生成 target.md。".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+
+    // Case A: Unmatched valid file stays in Library WITHOUT claiming news_brief.md delivered!
+    handle
+        .submit_router_message(&router_id, 65003, "case-a")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&router_id)
+                    .iter()
+                    .any(|w| w.state == "partial")
+        },
+        "case A settles as partial",
+    );
+    let wa = handle.child_works(&router_id).into_iter().next().unwrap();
+    assert_eq!(wa.state, "partial");
+    assert!(
+        wa.delivered_artifact_ids.is_empty(),
+        "unmatched extra_notes.md must not impersonate news_brief.md"
+    );
+    assert!(wa.missing_items.iter().any(|m| m.contains("news_brief.md")));
+    let store = crate::ArtifactStore::open(root.join("artifacts")).unwrap();
+    assert_eq!(
+        store.list().unwrap().len(),
+        1,
+        "unmatched valid file preserves Library semantics in ArtifactStore"
+    );
+
+    // Case B: Corrupt/delete payload on disk -> state immediately drops from delivered to partial/non-delivered!
+    handle
+        .submit_router_message(&router_id, 65004, "case-b")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&router_id)
+                    .iter()
+                    .any(|w| w.state == "delivered")
+        },
+        "case B initial commit",
+    );
+    let wb = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.work_id != wa.work_id)
+        .unwrap();
+    let target_aid = wb.delivered_artifact_ids[0].clone();
+    let target_rec = store.get(&target_aid).unwrap().unwrap();
+    std::fs::write(
+        root.join("artifacts")
+            .join(&target_rec.manifest.payload_relative_path),
+        b"corrupted-digest-bytes",
+    )
+    .unwrap();
+    let wb_after = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.work_id == wb.work_id)
+        .unwrap();
+    assert_ne!(wb_after.state, "delivered");
+    assert_eq!(wb_after.delivered_artifact_ids, Vec::<String>::new());
+    assert!(
+        wb_after
+            .missing_items
+            .iter()
+            .any(|m| m.contains("target.md"))
+    );
+}
+
+#[test]
+fn s2_t2b_state_4_plain_search_query_infers_zero_files_and_delivers_text() {
+    let root = temp_dir("s2-t2b-state4-plain-text");
+    let gate = PromptGate::new();
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_srv = Arc::clone(&step);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            if is_router_req(req) {
+                if req.last_tool_result.is_none() {
+                    return MockReply::TextThenToolCalls(
+                        "收到，正在为您检索今日要闻。".into(),
+                        vec![(
+                            "c-s4".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "搜索今天 AI 行业主要新闻并总结要点附来源",
+                                "mode": "read_write",
+                                "request_id": "req-t2b-s4"
+                            }),
+                        )],
+                    );
+                }
+                return MockReply::Text(String::new());
+            }
+            if step_srv.fetch_add(1, Ordering::SeqCst) == 0 {
+                return MockReply::TextThenToolCalls(
+                    "正在运行搜索。".into(),
+                    vec![(
+                        "w-s4-glob".into(),
+                        "glob".into(),
+                        json!({ "pattern": "*.md" }),
+                    )],
+                );
+            }
+            MockReply::Text(
+                "今日 AI 要闻：\n1. 新推理模型发布。\n来源：https://example.com/news"
+                    .into(),
+            )
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+    handle
+        .submit_router_message(
+            &router_id,
+            65005,
+            "帮我搜一下今天 AI 行业新闻，总结要点并给来源",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && !handle.child_works(&router_id).is_empty()
+                && handle.child_works(&router_id)[0].state == "completed"
+        },
+        "plain search completes cleanly",
+    );
+
+    let works = handle.child_works(&router_id);
+    assert_eq!(works[0].state, "completed");
+    assert_eq!(works[0].missing_items, Vec::<String>::new());
+    assert_eq!(works[0].delivered_artifact_ids, Vec::<String>::new());
+
+    let idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let w_rec = idx.get(&works[0].work_id).unwrap();
+    assert!(
+        w_rec
+            .work_contract
+            .as_ref()
+            .is_none_or(|wc| wc.required_items.is_empty()),
+        "plain search query must not infer spurious file deliverables: {:?}",
+        w_rec.work_contract
+    );
+    let r_rec = idx.get(&router_id).unwrap();
+    let qr = r_rec
+        .question_results
+        .iter()
+        .find(|r| r.worker_id == works[0].work_id)
+        .unwrap();
+    assert!(!qr.is_error);
+    assert!(qr.body.contains("今日 AI 要闻"));
+    assert!(!qr.body.contains("正在运行搜索"));
+    assert_eq!(qr.sources, vec!["https://example.com/news".to_owned()]);
+}
+
+#[test]
+fn s2_t2b_state_5_stale_report_rejected_wrong_tool_batch_discarded_and_long_summary_fold()
+ {
+    let root = temp_dir("s2-t2b-state5-stale-batch");
+    let gate = PromptGate::new();
+    let v1_step = Arc::new(AtomicUsize::new(0));
+    let v1_step_srv = Arc::clone(&v1_step);
+    let wrong_tool_err = Arc::new(Mutex::new(None::<String>));
+    let wrong_err_srv = Arc::clone(&wrong_tool_err);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+            if is_router_req(req) {
+                if req.last_user == "turn-v1" && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-v1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "create v1 report",
+                            "expected_files": ["v1_report.md"],
+                            "mode": "read_write",
+                            "request_id": "req-t2b-v1"
+                        }),
+                    )]);
+                }
+                if req.last_user == "multi-wrong-tool"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![
+                        (
+                            "c-m1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "mw-a",
+                                "mode": "read_only",
+                                "request_id": "req-mw-a"
+                            }),
+                        ),
+                        (
+                            "c-m2".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "mw-b",
+                                "mode": "read_only",
+                                "request_id": "req-mw-b"
+                            }),
+                        ),
+                    ]);
+                }
+                if req.last_user == "multi-long-synth"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![
+                        (
+                            "c-ls1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "ls-a",
+                                "mode": "read_only",
+                                "request_id": "req-ls-a"
+                            }),
+                        ),
+                        (
+                            "c-ls2".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "ls-b",
+                                "mode": "read_only",
+                                "request_id": "req-ls-b"
+                            }),
+                        ),
+                    ]);
+                }
+                if req.last_user.starts_with("[WorkEventBatch]") {
+                    if req.last_user.contains("部分 A 结论")
+                        || req.last_user.contains("部分 B 结论")
+                    {
+                        if req.last_tool_result.is_none() {
+                            return MockReply::ToolCalls(vec![(
+                                "bad-batch-disp".into(),
+                                "dispatch_work".into(),
+                                json!({
+                                    "brief": "forbidden",
+                                    "mode": "read_only",
+                                    "request_id": "req-bad-disp"
+                                }),
+                            )]);
+                        }
+                        *wrong_err_srv.lock().unwrap() =
+                            req.last_tool_result.clone();
+                        return MockReply::Text(
+                            "这是禁止工具调用后的替代总结。".into(),
+                        );
+                    }
+                    if req.last_user.contains("短结论A")
+                        || req.last_user.contains("短结论B")
+                    {
+                        return MockReply::Text(
+                            "# 综合简报总结\n\n- 基于两路调研合并整理的更详尽说明，保留原要点结构并补充汇总结论。"
+                                .into(),
+                        );
+                    }
+                    return MockReply::Text(String::new());
+                }
+                return MockReply::Text(String::new());
+            }
+
+            if req.last_user.contains("create v1 report") {
+                let n = v1_step_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return MockReply::ToolCalls(vec![(
+                        "wv1-w".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("v1_report.md"),
+                            "content": "old v1 report"
+                        }),
+                    )]);
+                }
+                if n == 1 {
+                    return MockReply::ToolCalls(vec![(
+                        "wv1-p".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "v1_report.md",
+                            "delivery_key": "k-v1",
+                            "display_name": "v1_report.md"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("v1 已完成。".into());
+            }
+            if req.last_user.contains("请改写成新版") {
+                // v2 revision stops with no final text & no new file -> MUST NOT reuse v1_report.md!
+                return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("mw-a") {
+                return MockReply::Text("部分 A 结论".into());
+            }
+            if req.last_user.contains("mw-b") {
+                return MockReply::Text("部分 B 结论".into());
+            }
+            if req.last_user.contains("ls-a") {
+                return MockReply::Text("短结论A".into());
+            }
+            if req.last_user.contains("ls-b") {
+                return MockReply::Text("短结论B".into());
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+
+    // Part A: Stale v1 report cannot impersonate v2 delivery
+    handle
+        .submit_router_message(&router_id, 65006, "turn-v1")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&router_id)
+                    .first()
+                    .is_some_and(|w| w.state == "delivered")
+        },
+        "v1 delivered",
+    );
+    let w_id = handle.child_works(&router_id)[0].work_id.clone();
+    handle
+        .revise_work(
+            &router_id,
+            &w_id,
+            "请改写成新版并输出 v2_report.md",
+            "req-rev-v2",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&router_id)
+                    .iter()
+                    .find(|w| w.work_id == w_id)
+                    .is_some_and(|w| {
+                        w.state == "failed" && w.contract_revision == Some(2)
+                    })
+        },
+        "v2 settles as failed without reusing v1 report",
+    );
+    let w_v2 = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.work_id == w_id)
+        .unwrap();
+    assert_eq!(w_v2.state, "failed");
+    assert_eq!(w_v2.delivered_artifact_ids, Vec::<String>::new());
+
+    // Part B1: Wrong tool (`dispatch_work`) during WorkEventBatch discards replacement prose
+    handle
+        .submit_router_message(&router_id, 65007, "multi-wrong-tool")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && wrong_tool_err.lock().unwrap().is_some()
+        },
+        "wrong-tool WorkEventBatch reconciled",
+    );
+    let cls1 = wrong_tool_err.lock().unwrap().clone().unwrap();
+    assert!(cls1.contains("dispatch_work"));
+    let idx = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let r_rec = idx.get(&router_id).unwrap();
+    assert!(
+        r_rec
+            .question_results
+            .iter()
+            .filter(|r| r.worker_id != w_id)
+            .all(|r| r.summary_body.as_deref()
+                != Some("这是禁止工具调用后的替代总结。")),
+        "replacement text after illegal WorkEventBatch tool call must be discarded"
+    );
+    let lines = handle.session_lines(&router_id);
+    assert!(lines.iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text.contains("部分 A 结论"))
+    }));
+
+    // Part B2: Valid longer synthesis creates locatable raw fold (`ChatLine::Reasoning`) under origin
+    handle
+        .submit_router_message(&router_id, 65008, "multi-long-synth")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("综合简报总结"))
+                })
+        },
+        "longer synthesis projected",
+    );
+    let final_lines = handle.session_lines(&router_id);
+    assert!(
+        final_lines.iter().any(|l| {
+            matches!(l, ChatLine::Reasoning { text, .. } if text.contains("短结论A") && text.contains("短结论B"))
+        }),
+        "longer optional summary must leave a locatable original full-text fold entry: {final_lines:?}"
+    );
+}
+
+#[test]
+fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
+    let root = temp_dir("s2-t2c-verbatim-paste");
+    let gate = PromptGate::new();
+    let w1_step = Arc::new(AtomicUsize::new(0));
+    let w1_step_srv = Arc::clone(&w1_step);
+    let tool_ret = Arc::new(Mutex::new(None::<String>));
+    let tool_ret_srv = Arc::clone(&tool_ret);
+    let expected_md = "    indented first line\n\nchat.status_error\n\n# 今日 AI 要闻简报\n\n## 核心进展\n- 模型推理效率提升  \n  - 保留两空格换行与子项缩进  \n  - 详情见 [OpenAI 公告](https://example.com/openai?a=1&b=2)\n\n```rust\nlet x = 42;\n```\n";
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+            if is_router_req(req) {
+                if req.last_user == "检索今天 AI 要闻并生成简报"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-t2c-1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "create news_brief.md",
+                            "expected_files": ["news_brief.md"],
+                            "mode": "read_write",
+                            "request_id": "req-t2c-1"
+                        }),
+                    )]);
+                }
+                if req.last_user == "现在进展怎么样了？" {
+                    if req.last_tool_result.is_none() {
+                        return MockReply::ToolCalls(vec![(
+                            "c-t2c-stat".into(),
+                            "query_work_status".into(),
+                            json!({}),
+                        )]);
+                    }
+                    return MockReply::Text(
+                        "简报 news_brief.md 已生成并交付。".into(),
+                    );
+                }
+                if req.last_user == "把刚才简报全文贴出来" {
+                    if req.last_tool_result.is_none() {
+                        return MockReply::ToolCalls(vec![(
+                            "c-t2c-paste-1".into(),
+                            "query_work_status".into(),
+                            json!({
+                                "include_full_text": true,
+                                "read_request_id": "req-paste-1"
+                            }),
+                        )]);
+                    }
+                    let meta_val: Value = serde_json::from_str(
+                        req.last_tool_result.as_deref().unwrap_or("{}"),
+                    )
+                    .unwrap_or_else(|_| json!({}));
+                    if meta_val["deduplicated"] == false {
+                        let aid = meta_val["artifact"]["artifact_id"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_owned();
+                        let wid = meta_val["artifact"]["work_id"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_owned();
+                        return MockReply::ToolCalls(vec![(
+                            "c-t2c-paste-2".into(),
+                            "query_work_status".into(),
+                            json!({
+                                "work_id": wid,
+                                "artifact_id": aid,
+                                "include_full_text": true,
+                                "read_request_id": "req-paste-1"
+                            }),
+                        )]);
+                    }
+                    *tool_ret_srv.lock().unwrap() =
+                        req.last_tool_result.clone();
+                    return MockReply::Text("已贴出简报全文。".into());
+                }
+                if req.last_user == "生成另一份简报"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-other".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "NO NEW BRIEF AVAILABLE",
+                            "mode": "read_only",
+                            "request_id": "req-t2c-other"
+                        }),
+                    )]);
+                }
+                if req.last_user == "贴出另一份全文" {
+                    if req.last_tool_result.is_none() {
+                        return MockReply::ToolCalls(vec![(
+                            "c-other-paste".into(),
+                            "query_work_status".into(),
+                            json!({ "include_full_text": true, "read_request_id": "req-paste-1" }),
+                        )]);
+                    }
+                    *tool_ret_srv.lock().unwrap() =
+                        req.last_tool_result.clone();
+                }
+                return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("NO NEW BRIEF AVAILABLE") {
+                return MockReply::Text("此次没有产出文件。".into());
+            }
+            let n = w1_step_srv.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                return MockReply::ToolCalls(vec![(
+                    "w-t2c-w".into(),
+                    "write_file".into(),
+                    json!({
+                        "path": worker_out("news_brief.md"),
+                        "content": expected_md
+                    }),
+                )]);
+            }
+            if n == 1 {
+                return MockReply::ToolCalls(vec![(
+                    "w-t2c-p".into(),
+                    "publish_file".into(),
+                    json!({
+                        "path": "news_brief.md",
+                        "delivery_key": "k-t2c-brief",
+                        "display_name": "news_brief.md"
+                    }),
+                )]);
+            }
+            MockReply::Text("news_brief.md 已生成。".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle.select_session(&router_id).unwrap();
+
+    handle
+        .submit_router_message(&router_id, 66001, "检索今天 AI 要闻并生成简报")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&router_id)
+                    .first()
+                    .is_some_and(|w| w.state == "delivered")
+        },
+        "Turn 1 delivered",
+    );
+    let worker_calls_after_t1 = w1_step.load(Ordering::SeqCst);
+
+    handle
+        .submit_router_message(&router_id, 66002, "现在进展怎么样了？")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle.session_lines(&router_id).iter().any(|l| {
+                    matches!(l, ChatLine::Assistant { text } if text.contains("已生成并交付"))
+                })
+        },
+        "Turn 2 progress reply",
+    );
+
+    handle
+        .submit_router_message(&router_id, 66003, "把刚才简报全文贴出来")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || !handle.has_busy_session() && tool_ret.lock().unwrap().is_some(),
+        "Turn 3 verbatim paste settled",
+    );
+
+    let raw_tool_json = tool_ret.lock().unwrap().clone().unwrap();
+    let parsed_tool: Value = serde_json::from_str(&raw_tool_json).unwrap();
+    assert_eq!(parsed_tool["delivery_mode"], "inline_markdown");
+    assert_eq!(parsed_tool["pasted_to_chat"], true);
+    assert_eq!(parsed_tool["deduplicated"], true);
+    assert!(
+        !raw_tool_json.contains("模型推理效率提升"),
+        "tool JSON must return metadata/status ONLY, never duplicate full text to LLM: {raw_tool_json}"
+    );
+    assert_eq!(
+        w1_step.load(Ordering::SeqCst),
+        worker_calls_after_t1,
+        "full-text follow-up must reuse verified deliverable without re-running Worker"
+    );
+
+    let history = handle.chat_history();
+    let t3_user_idx = history
+        .rows
+        .iter()
+        .position(|l| matches!(l, ChatLine::User { text } if text == "把刚才简报全文贴出来"))
+        .unwrap();
+    let t3_public: Vec<&str> = history.rows[t3_user_idx + 1..]
+        .iter()
+        .enumerate()
+        .filter(|(rel, _)| {
+            history.roles.get(t3_user_idx + 1 + rel).copied()
+                == Some(crate::ChatLineRole::PublicReply)
+        })
+        .filter_map(|(_, line)| match line {
+            ChatLine::ArtifactText { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        t3_public.len(),
+        1,
+        "same submission and artifact must project verbatim Markdown strictly once: {t3_public:?}"
+    );
+    assert_eq!(t3_public[0], expected_md);
+
+    // Reusing a model-provided key across two user turns must not suppress the second.
+    *tool_ret.lock().unwrap() = None;
+    handle
+        .submit_router_message(&router_id, 66004, "把刚才简报全文贴出来")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || !handle.has_busy_session() && tool_ret.lock().unwrap().is_some(),
+        "second distinct paste settled",
+    );
+    let after_second = handle.chat_history();
+    assert_eq!(after_second.rows.iter().filter(|line| {
+        matches!(line, ChatLine::ArtifactText { text } if text == expected_md)
+    }).count(), 2);
+
+    handle
+        .submit_router_message(&router_id, 66005, "生成另一份简报")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).iter().any(|work| {
+                    work.state == "completed"
+                        && work.delivered_artifact_ids.is_empty()
+                })
+        },
+        "new task settled without an artifact",
+    );
+    *tool_ret.lock().unwrap() = None;
+    handle
+        .submit_router_message(&router_id, 66006, "贴出另一份全文")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || !handle.has_busy_session() && tool_ret.lock().unwrap().is_some(),
+        "missing artifact settled",
+    );
+    let missing: Value =
+        serde_json::from_str(tool_ret.lock().unwrap().as_deref().unwrap())
+            .unwrap();
+    assert_eq!(
+        missing["delivery_mode"], "none",
+        "an older artifact must never replace a missing current one"
+    );
+    assert_eq!(handle.child_works(&router_id).len(), 2);
+
+    // Cold reopen preserves each requested paste without running Worker again.
+    drop(handle);
+    let reopened =
+        AgentHandle::with_config(root.to_path_buf(), server.config());
+    reopened.select_session(&router_id).unwrap();
+    let reopened_hist = reopened.chat_history();
+    let pasted_count = reopened_hist
+        .rows
+        .iter()
+        .filter(|l| matches!(l, ChatLine::ArtifactText { text } if text == expected_md))
+        .count();
+    assert_eq!(pasted_count, 2);
+    assert_eq!(w1_step.load(Ordering::SeqCst), worker_calls_after_t1);
+}
+
+#[test]
+fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
+    let root = temp_dir("s2-t2c-modes");
+    let gate = PromptGate::new();
+    let big_step = Arc::new(AtomicUsize::new(0));
+    let big_step_srv = Arc::clone(&big_step);
+    let bin_step = Arc::new(AtomicUsize::new(0));
+    let bin_step_srv = Arc::clone(&bin_step);
+    let huge_body =
+        "# 超大简报\n".to_owned() + &"正文一行内容。\n".repeat(5_000);
+    let huge_srv = huge_body;
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+            if is_router_req(req) {
+                if req.last_user == "make-huge"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-huge".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "write huge.md",
+                            "expected_files": ["huge.md"],
+                            "mode": "read_write",
+                            "request_id": "req-t2c-huge"
+                        }),
+                    )]);
+                }
+                if req.last_user == "make-bin" && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-bin".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "write report.pdf",
+                            "expected_files": ["report.pdf"],
+                            "mode": "read_write",
+                            "request_id": "req-t2c-bin"
+                        }),
+                    )]);
+                }
+                if req.last_user == "make-running"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-run".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "slow-running-task",
+                            "mode": "read_only",
+                            "request_id": "req-t2c-run"
+                        }),
+                    )]);
+                }
+                if req.last_user == "make-empty"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-empty".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "fail-empty",
+                            "expected_files": ["none.md"],
+                            "mode": "read_write",
+                            "request_id": "req-t2c-empty"
+                        }),
+                    )]);
+                }
+                return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("write huge.md") {
+                let n = big_step_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return MockReply::ToolCalls(vec![(
+                        "w-h1".into(),
+                        "write_file".into(),
+                        json!({ "path": worker_out("huge.md"), "content": huge_srv }),
+                    )]);
+                }
+                if n == 1 {
+                    return MockReply::ToolCalls(vec![(
+                        "w-h2".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "huge.md",
+                            "delivery_key": "k-huge",
+                            "display_name": "huge.md"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("已生成超大简报 huge.md。".into());
+            }
+            if req.last_user.contains("slow-running-task") {
+                g.enter_and_wait("t2c-running-gate");
+                return MockReply::Text("finished after gate".into());
+            }
+            if req.last_user.contains("write report.pdf") {
+                let n = bin_step_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return MockReply::ToolCalls(vec![(
+                        "w-b1".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out("report.pdf"),
+                            "content": "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+                        }),
+                    )]);
+                }
+                if n == 1 {
+                    return MockReply::ToolCalls(vec![(
+                        "w-b2".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "report.pdf",
+                            "delivery_key": "k-pdf",
+                            "display_name": "report.pdf"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("已生成 PDF 文件 report.pdf。".into());
+            }
+            MockReply::Text(String::new())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    let test_ctx = |router_id: &str| flowy_agent_core::ToolRunContext {
+        signal: CancelToken::new(),
+        agent_id: Some(router_id.to_owned()),
+        cwd: None,
+        todos: None,
+        submission_id: None,
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+
+    // 1. Check announcement mode schema & execution refusal for `query_work_status`
+    let rid_ann = handle.create_router_session().unwrap();
+    let ann_reg = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        rid_ann.clone(),
+        true,
+    );
+    let q_tool_ann = ann_reg.get("query_work_status").unwrap();
+    let ann_props = q_tool_ann.parameters["properties"].as_object().unwrap();
+    assert!(
+        !ann_props.contains_key("include_full_text")
+            && !ann_props.contains_key("artifact_id")
+            && !ann_props.contains_key("read_request_id"),
+        "auto-announcement schema must not expose artifact read params: {ann_props:?}"
+    );
+    let ann_res = rt.block_on((q_tool_ann.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "ann-q".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true }),
+        },
+        test_ctx(&rid_ann),
+    ));
+    assert!(matches!(
+        &ann_res,
+        flowy_agent_core::ToolExecutionResult::Error { code, .. }
+            if code == "ARTIFACT_READ_DISALLOWED"
+    ));
+
+    // 2. Empty/missing deliverable -> "chat.no_full_text_available"
+    let rid_empty = handle.create_router_session().unwrap();
+    handle.select_session(&rid_empty).unwrap();
+    handle
+        .submit_router_message(&rid_empty, 66101, "make-empty")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&rid_empty)
+                    .first()
+                    .is_some_and(|w| w.state == "failed")
+        },
+        "empty worker settled",
+    );
+    let empty_reg = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        rid_empty.clone(),
+        false,
+    );
+    let q_empty = empty_reg.get("query_work_status").unwrap();
+    let empty_out = rt.block_on((q_empty.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "u-empty".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "read_request_id": "req-none" }),
+        },
+        test_ctx(&rid_empty),
+    ));
+    let empty_json = match empty_out {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected Success for empty check, got {other:?}")
+        }
+    };
+    assert_eq!(empty_json["delivery_mode"], "none");
+    assert_eq!(empty_json["localized_key"], "chat.no_full_text_available");
+    assert!(handle.session_lines(&rid_empty).iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text == "chat.no_full_text_available")
+    }));
+
+    // 3. Oversize >64 KiB .md -> "open_original_card" + ChatLine::Artifact card
+    let rid_huge = handle.create_router_session().unwrap();
+    handle.select_session(&rid_huge).unwrap();
+    handle
+        .submit_router_message(&rid_huge, 66102, "make-huge")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&rid_huge)
+                    .first()
+                    .is_some_and(|w| w.state == "delivered")
+        },
+        "huge.md delivered",
+    );
+    let huge_reg = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        rid_huge.clone(),
+        false,
+    );
+    let q_huge = huge_reg.get("query_work_status").unwrap();
+    let huge_out = rt.block_on((q_huge.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "u-huge".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "read_request_id": "req-huge" }),
+        },
+        test_ctx(&rid_huge),
+    ));
+    let huge_json = match huge_out {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected Success for huge check, got {other:?}")
+        }
+    };
+    assert_eq!(huge_json["delivery_mode"], "open_original_card");
+    assert_eq!(huge_json["artifact"]["display_name"], "huge.md");
+    assert!(handle.chat_history().rows.iter().any(|l| {
+        matches!(l, ChatLine::Assistant { text } if text == "chat.full_text_truncated_open_file:huge.md")
+    }));
+
+    // 4. Non-text PDF deliverable -> "open_original_card"
+    let rid_bin = handle.create_router_session().unwrap();
+    handle.select_session(&rid_bin).unwrap();
+    handle
+        .submit_router_message(&rid_bin, 66103, "make-bin")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&rid_bin)
+                    .first()
+                    .is_some_and(|w| w.state == "delivered")
+        },
+        "report.pdf delivered",
+    );
+    let bin_reg = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        rid_bin.clone(),
+        false,
+    );
+    let q_bin = bin_reg.get("query_work_status").unwrap();
+    let bin_out = rt.block_on((q_bin.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "u-bin".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "read_request_id": "req-bin" }),
+        },
+        test_ctx(&rid_bin),
+    ));
+    let bin_json = match bin_out {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected Success for pdf check, got {other:?}")
+        }
+    };
+    assert_eq!(bin_json["delivery_mode"], "open_original_card");
+    assert_eq!(bin_json["artifact"]["display_name"], "report.pdf");
+
+    // 5. Running task -> "in_progress" (zero false empty-brief message)
+    let rid_run = handle.create_router_session().unwrap();
+    handle.select_session(&rid_run).unwrap();
+    handle
+        .submit_router_message(&rid_run, 66104, "make-running")
+        .unwrap();
+    gate.wait_for_key("t2c-running-gate", Duration::from_secs(5));
+    let run_reg = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        rid_run.clone(),
+        false,
+    );
+    let q_run = run_reg.get("query_work_status").unwrap();
+    let run_out = rt.block_on((q_run.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "u-run".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "read_request_id": "req-run" }),
+        },
+        test_ctx(&rid_run),
+    ));
+    let run_json = match run_out {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected Success for in-progress check, got {other:?}")
+        }
+    };
+    assert_eq!(run_json["delivery_mode"], "in_progress");
+    assert_eq!(run_json["pasted_to_chat"], false);
+    gate.release("t2c-running-gate");
+    wait_idle(&handle, &rid_run, "running task settled after release");
+}
+
+#[test]
+fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess()
+ {
+    let root = temp_dir("s2-t2c-security-counterexamples");
+    let gate = PromptGate::new();
+    let v1_step = Arc::new(AtomicUsize::new(0));
+    let v1_step_srv = Arc::clone(&v1_step);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _g| {
+            let worker_out = |filename: &str| {
+                let out_dir = req
+                    .system_prompt
+                    .split("current turn output directory: ")
+                    .nth(1)
+                    .and_then(|s| s.split(". Use write_file").next())
+                    .unwrap_or(".");
+                std::path::Path::new(out_dir)
+                    .join(filename)
+                    .display()
+                    .to_string()
+            };
+            if is_router_req(req) {
+                if req.last_tool_result.is_none()
+                    && req.last_user == "root-a-task"
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "ca".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "write secret_a.md",
+                            "expected_files": ["secret_a.md"],
+                            "mode": "read_write",
+                            "request_id": "req-ra"
+                        }),
+                    )]);
+                }
+                if req.last_tool_result.is_none()
+                    && req.last_user == "root-b-task"
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "cb".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "write public_b.md",
+                            "expected_files": ["public_b.md"],
+                            "mode": "read_write",
+                            "request_id": "req-rb"
+                        }),
+                    )]);
+                }
+                return MockReply::Text(String::new());
+            }
+            if req.last_user.contains("write secret_a.md") {
+                let n = v1_step_srv.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return MockReply::ToolCalls(vec![(
+                        "wa-w".into(),
+                        "write_file".into(),
+                        json!({ "path": worker_out("secret_a.md"), "content": "ROOT A SECRET" }),
+                    )]);
+                }
+                if n == 1 {
+                    return MockReply::ToolCalls(vec![(
+                        "wa-p".into(),
+                        "publish_file".into(),
+                        json!({
+                            "path": "secret_a.md",
+                            "delivery_key": "k-ra",
+                            "display_name": "secret_a.md"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("done a".into());
+            }
+            MockReply::Text(String::new())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let root_a = handle.create_router_session().unwrap();
+    let root_b = handle.create_router_session().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    handle
+        .submit_router_message(&root_a, 66201, "root-a-task")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&root_a)
+                    .first()
+                    .is_some_and(|w| w.state == "delivered")
+        },
+        "root A delivered secret_a.md",
+    );
+    let art_a =
+        handle.child_works(&root_a)[0].delivered_artifact_ids[0].clone();
+    let wid_a = handle.child_works(&root_a)[0].work_id.clone();
+
+    let test_ctx = |router_id: &str| flowy_agent_core::ToolRunContext {
+        signal: CancelToken::new(),
+        agent_id: Some(router_id.to_owned()),
+        cwd: None,
+        todos: None,
+        submission_id: None,
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+
+    // 1. Cross-root / arbitrary-path attempts from root_b MUST fail closed!
+    let reg_b = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        root_b.clone(),
+        false,
+    );
+    let q_b = reg_b.get("query_work_status").unwrap();
+    for bad_args in [
+        json!({ "include_full_text": true, "artifact_id": art_a }),
+        json!({ "include_full_text": true, "work_id": wid_a }),
+        json!({ "include_full_text": true, "artifact_id": "../artifacts/secret_a.md" }),
+    ] {
+        let out = rt.block_on((q_b.execute)(
+            flowy_agent_core::ToolCallArgs {
+                call_id: "cross-read".into(),
+                name: "query_work_status".into(),
+                arguments: bad_args,
+            },
+            test_ctx(&root_b),
+        ));
+        assert!(out.is_error(), "cross-root/path read must fail: {out:?}");
+        let txt = format!("{out:?}");
+        assert!(!txt.contains("ROOT A SECRET"));
+    }
+
+    // 2. Stale revision: revise root_a's worker to v2 (empty/failed) -> art_a (v1) rejected!
+    let revision = handle
+        .revise_work(&root_a, &wid_a, "v2 empty revision", "req-ra-v2")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            // The Worker projection can settle before the queue receipt does.
+            matches!(
+                handle.receipt_state(&revision.receipt_id),
+                Some(ReceiptState::Completed | ReceiptState::Dead)
+            ) && !handle.has_busy_session()
+                && handle
+                    .child_works(&root_a)
+                    .iter()
+                    .find(|w| w.work_id == wid_a)
+                    .is_some_and(|w| {
+                        w.contract_revision == Some(2)
+                            && matches!(
+                                w.state.as_str(),
+                                "completed"
+                                    | "partial"
+                                    | "failed"
+                                    | "delivered"
+                            )
+                    })
+        },
+        "root A v2 settled",
+    );
+    let reg_a = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        root_a.clone(),
+        false,
+    );
+    let q_a = reg_a.get("query_work_status").unwrap();
+    let stale_explicit = rt.block_on((q_a.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "stale-read".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "artifact_id": art_a }),
+        },
+        test_ctx(&root_a),
+    ));
+    assert!(stale_explicit.is_error());
+    let stale_auto = rt.block_on((q_a.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "stale-auto".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "read_request_id": "req-stale" }),
+        },
+        test_ctx(&root_a),
+    ));
+    let stale_json = match stale_auto {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value,
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected Success for stale auto check, got {other:?}")
+        }
+    };
+    assert_eq!(stale_json["delivery_mode"], "none");
+
+    // 3. Corrupt / Trashed check on a fresh Root C
+    v1_step.store(0, Ordering::SeqCst);
+    let root_c = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&root_c, 66202, "root-a-task")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.has_busy_session()
+                && handle
+                    .child_works(&root_c)
+                    .first()
+                    .is_some_and(|w| w.state == "delivered")
+        },
+        "root C delivered",
+    );
+    let art_c =
+        handle.child_works(&root_c)[0].delivered_artifact_ids[0].clone();
+    let store = crate::ArtifactStore::open(root.join("artifacts")).unwrap();
+    store.trash(&art_c).unwrap();
+    let reg_c = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        root_c.clone(),
+        false,
+    );
+    let q_c = reg_c.get("query_work_status").unwrap();
+    let trashed_res = rt.block_on((q_c.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "trashed-read".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "artifact_id": art_c }),
+        },
+        test_ctx(&root_c),
+    ));
+    assert!(trashed_res.is_error());
+
+    store.restore_from_trash(&art_c).unwrap();
+    let rec_c = store.get(&art_c).unwrap().unwrap();
+    let payload = root
+        .join("artifacts")
+        .join(&rec_c.manifest.payload_relative_path);
+    let original = std::fs::read(&payload).unwrap();
+    std::fs::write(&payload, vec![b'x'; original.len()]).unwrap();
+    assert!(
+        handle.child_works(&root_c)[0]
+            .delivered_artifact_ids
+            .contains(&art_c),
+        "status must use delivery metadata rather than rereading every payload"
+    );
+    let corrupt_res = rt.block_on((q_c.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "corrupt-read".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "artifact_id": art_c }),
+        },
+        test_ctx(&root_c),
+    ));
+    assert!(corrupt_res.is_error());
+    std::fs::write(&payload, original).unwrap();
+
+    let history = root.join("sessions/history.json");
+    let backup = root.join("history-before-read.json");
+    std::fs::rename(&history, &backup).unwrap();
+    std::fs::create_dir(&history).unwrap();
+    let failed_save = rt.block_on((q_c.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "read-with-unwritable-history".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "include_full_text": true, "artifact_id": art_c }),
+        },
+        test_ctx(&root_c),
+    ));
+    std::fs::remove_dir(&history).unwrap();
+    std::fs::rename(&backup, &history).unwrap();
+    assert!(failed_save.is_error());
+    assert!(format!("{failed_save:?}").contains("ARTIFACT_RESULT_SAVE_FAILED"));
 }

@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "外部数据暂时取不到，可以重试",
   "chat.error_retry_timeout": "请求超时，可以重试或缩小范围",
   "chat.error_retry_generic": "任务处理中断，可以重试",
+  "chat.error_turn_limit_reached": "在完成最终回复前已达到工具调用步数上限，任务已停止。",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "目标文件位置或内容已变化，请重新确认后再修改。",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "打开工作区：{path}",
   "a11y.scroll_workspace_picker": "工作区选择列表滚动区",
   "composer.pin_workspace": "置顶工作区",
-  "composer.unpin_workspace": "取消置顶工作区"
+  "composer.unpin_workspace": "取消置顶工作区",
+  "chat.question_processing": "处理中…",
+  "chat.question_scheduled": "已安排后台处理",
+  "chat.question_scheduled_titled": "已安排 {goal}",
+  "chat.question_retrying": "正在重试",
+  "a11y.origin_attention_target_titled": "原问题定位 · {title}",
+  "a11y.sidebar_attention_target_titled": "侧栏定位 · {title}",
+  "a11y.queue_attention_target_titled": "任务队列定位 · {title}",
+  "a11y.board_attention_target_titled": "看板定位 · {title}",
+  "chat.result_missing_deliverable": "这次没有生成可用的简报或答复内容，也没有可交付的结果文件。",
+  "chat.no_full_text_available": "这次没有生成可用的简报，目前没有全文可贴。",
+  "chat.full_text_truncated_open_file": "原文较长或为非纯文本格式，请直接打开原文件查看：{name}",
+  "chat.choose_file_preview_prompt": "检测到多份可打开的结果文件，请选择要查看的快照："
 }

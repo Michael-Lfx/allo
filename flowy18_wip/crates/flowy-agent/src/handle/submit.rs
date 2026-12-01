@@ -489,6 +489,9 @@ impl Harness {
         let mut effective_dep_ctx = pending_claim
             .as_ref()
             .and_then(|claim| claim.dependency_context.clone());
+        let claim_expected_deliverables = pending_claim
+            .as_ref()
+            .map_or_default(|claim| claim.expected_deliverables.clone());
         if effective_dep_ctx.is_none()
             && core_session.role == SessionRole::Worker
             && let Some(dep) = core_session.dependency.as_ref()
@@ -553,7 +556,8 @@ impl Harness {
                 && let Some(session_workspace) = core_session.workspace.as_ref()
                 && let Some(store) = state.artifact_store.get().cloned()
             {
-                let contract = if let Some(resolved) = pre_resolved_contract {
+                let mut contract = if let Some(resolved) = pre_resolved_contract
+                {
                     resolved
                 } else if skip_contract_evolve {
                     core_session.work_contract.as_ref().map_or_default(
@@ -606,12 +610,17 @@ impl Harness {
                         } => contract,
                     }
                 };
+                if !skip_contract_evolve
+                    && !claim_expected_deliverables.is_empty()
+                {
+                    contract.merge_required(&claim_expected_deliverables);
+                }
                 let submission_id = format!("submission-{submission:032x}");
                 let output_root =
                     session_workspace.root.join("outputs").join(&submission_id);
-                if effective_dep_ctx.is_some() {
-                    dependency_staging_output = Some(output_root.clone());
-                }
+                // Per-submission `outputs/<submission_id>` in Home mode is always
+                // isolated turn staging, never shared user-workspace state.
+                dependency_staging_output = Some(output_root.clone());
                 std::fs::create_dir_all(&output_root).map_err(|error| {
                     log_storage_io_error(
                         "create turn output directory",
@@ -894,6 +903,22 @@ impl Harness {
                 base_max + 1
             }
         });
+        if run_config.work_contract.is_none()
+            && core_session.role == SessionRole::Worker
+            && !claim_expected_deliverables.is_empty()
+        {
+            let mut contract =
+                crate::verify::BriefContract::from_brief_with_required(
+                    text,
+                    &claim_expected_deliverables,
+                );
+            contract.revision = pending_claim
+                .as_ref()
+                .and_then(|c| c.expected_task_version)
+                .unwrap_or(1)
+                .max(1);
+            run_config.work_contract = Some(contract.to_work_contract());
+        }
         let evolved_worker_ver = run_config
             .work_contract
             .as_ref()
@@ -940,6 +965,7 @@ impl Harness {
             let now = now_ms();
             let prev_status =
                 std::mem::replace(&mut session.status, TurnStatus::Running);
+            lock(&state.deferred_terminal_statuses).insert(id.clone(), None);
             session.active_turn_is_internal = is_background_announcement;
             session.active_turn_prev_status =
                 is_background_announcement.then(|| {
@@ -1036,6 +1062,19 @@ impl Harness {
         let session_root_id = core_session.root_session_id;
         let dep_ctx_for_post = effective_dep_ctx;
         self.runtime.spawn(async move {
+            struct DeferredTerminalGuard {
+                state: Arc<super::UiState>,
+                id: String,
+            }
+            impl Drop for DeferredTerminalGuard {
+                fn drop(&mut self) {
+                    self.state.flush_deferred_terminal_status(&self.id);
+                }
+            }
+            let deferred_guard = DeferredTerminalGuard {
+                state: Arc::clone(&state),
+                id: id.clone(),
+            };
             let outcome = turn.await;
             if let Some(signal) = turn_done_signal {
                 signal.cancel();
@@ -1231,10 +1270,15 @@ impl Harness {
                 && session_root_id.as_deref().is_some_and(|root| {
                     root != id && Self::is_run_worker(&engine, root, &id)
                 });
+            let is_worker_failure = matches!(
+                outcome,
+                Ok(LoopOutcome::Failed) | Err(_)
+            );
             let saved_result = if !dep_superseded
                 && !run_worker
                 && session_role == SessionRole::Worker
-                && matches!(outcome, Ok(LoopOutcome::Completed))
+                && (matches!(outcome, Ok(LoopOutcome::Completed))
+                    || is_worker_failure)
                 && let Some(root_id) = session_root_id.as_deref()
                 && root_id != id
             {
@@ -1247,8 +1291,14 @@ impl Harness {
                         receipt_id: None,
                         attempt_id: None,
                         submission_id: expected_sub.as_deref(),
-                        is_error: false,
-                        error_body: None,
+                        is_error: is_worker_failure,
+                        error_body: is_worker_failure.then(|| {
+                            work_events::worker_failure_error_key(
+                                &engine,
+                                &id,
+                                expected_sub.as_deref(),
+                            )
+                        }),
                     },
                 )
             } else {
@@ -1265,6 +1315,8 @@ impl Harness {
                             != expected_sub.as_deref()
                 });
             }
+            let mut should_kick_drain = false;
+            let mut inbox_flush_target: Option<String> = None;
             if matches!(outcome, Ok(LoopOutcome::WaitingForUser)) {
                 // PendingCard::ToolApproval is durably persisted in
                 // `history.json`. Complete the AcceptanceQueue receipt (matching
@@ -1289,11 +1341,8 @@ impl Harness {
                         });
                     }
                 }
-                if state.autonomous_drain.load(Ordering::Acquire)
-                    && let Some(harness) = weak_harness.upgrade()
-                {
-                    harness.kick_autonomous_drain();
-                }
+                should_kick_drain =
+                    state.autonomous_drain.load(Ordering::Acquire);
             } else if state.autonomous_drain.load(Ordering::Acquire)
                 && let Some(harness) = weak_harness.upgrade()
             {
@@ -1336,7 +1385,7 @@ impl Harness {
                     })
                     .await;
                 }
-                harness.kick_autonomous_drain();
+                should_kick_drain = true;
                 drop(harness);
             }
             if !dep_superseded
@@ -1344,7 +1393,7 @@ impl Harness {
                 && let Some(root_id) = session_root_id
                 && root_id != id
             {
-                let kind = match &outcome {
+                let mut kind = match &outcome {
                     Ok(LoopOutcome::Completed) => {
                         work_events::WorkEventKind::Completed
                     }
@@ -1359,6 +1408,22 @@ impl Harness {
                     }
                 };
                 let committed = saved_result.ok().flatten();
+                if kind == work_events::WorkEventKind::Completed
+                    && committed.as_ref().is_some_and(|c| c.record.is_error)
+                {
+                    kind = work_events::WorkEventKind::Failed;
+                }
+                let parked_disambig = kind == work_events::WorkEventKind::Completed
+                    && !result_storage_failed
+                    && !run_worker
+                    && work_events::try_park_readonly_disambiguation_for_worker(
+                        &engine,
+                        &state,
+                        &root_id,
+                        &id,
+                        expected_sub.as_deref(),
+                        committed.as_ref().map(|res| res.record.result_key.as_str()),
+                    );
                 let contract_revision = engine
                     .with_session(&id, |rec| {
                         expected_sub
@@ -1371,28 +1436,33 @@ impl Harness {
                             })
                     })
                     .flatten();
-                // Card pauses (`WaitingForUser`) and explicit stops (`Cancelled`)
-                // surface immediately via UI pending cards and stop status
-                // pills without waking the Router LLM for noisy chatter.
-                let skip_router_inbox = result_storage_failed
-                    || run_worker
-                    || matches!(
+                let (origin_message_id, result_key) =
+                    committed.as_ref().map_or((None, None), |res| {
+                        (
+                            res.record.origin_message_id.clone(),
+                            Some(res.record.result_key.clone()),
+                        )
+                    });
+                // S2: Committed results render immediately without LLM round trips.
+                // Only invoke optional `[WorkEventBatch]` synthesis for failed tasks
+                // or multi-result / artifact-only same-origin summaries.
+                let needs_optional_summary = !result_storage_failed
+                    && !run_worker
+                    && !parked_disambig
+                    && matches!(
                         kind,
-                        work_events::WorkEventKind::WaitingForUser
-                            | work_events::WorkEventKind::Cancelled
+                        work_events::WorkEventKind::Completed
+                            | work_events::WorkEventKind::Failed
                     )
-                    || (kind == work_events::WorkEventKind::Completed
-                        && committed
-                            .as_ref()
-                            .is_some_and(|res| res.record.delivered_to_chat));
-                if !skip_router_inbox {
-                    let (origin_message_id, result_key) =
-                        committed.as_ref().map_or((None, None), |res| {
-                            (
-                                res.record.origin_message_id.clone(),
-                                Some(res.record.result_key.clone()),
-                            )
-                        });
+                    && work_events::worker_needs_optional_summary(
+                        &engine,
+                        &root_id,
+                        &id,
+                        origin_message_id.as_deref(),
+                        kind,
+                        committed.as_ref().map(|res| &res.record),
+                    );
+                if needs_optional_summary {
                     work_events::push_work_event(
                         &state,
                         &root_id,
@@ -1406,11 +1476,7 @@ impl Harness {
                             observed_at_ms: now_ms(),
                         },
                     );
-                    if let Some(harness) = weak_harness.upgrade() {
-                        work_events::schedule_router_inbox_flush(
-                            &harness, &root_id,
-                        );
-                    }
+                    inbox_flush_target = Some(root_id);
                 }
             } else if session_role == SessionRole::Router {
                 let harness = weak_harness.upgrade();
@@ -1431,25 +1497,43 @@ impl Harness {
                         ),
                     }
                 }
-                if !matches!(outcome, Ok(LoopOutcome::WaitingForUser))
-                    && engine
-                        .with_session(&id, |rec| {
-                            !rec.pending_cards.is_empty()
-                                && rec.status == TurnState::WaitingForUser
-                        })
-                        .unwrap_or(false)
+                if harness.is_some() {
+                    inbox_flush_target = Some(id.clone());
+                }
+            }
+            // Release deferred terminal status AFTER result commits, queue claims,
+            // and WorkEventBatch announcement reconciliation, and BEFORE syncing
+            // pending WaitingForUser cards or waking inbox/drain queues.
+            drop(deferred_guard);
+            if session_role == SessionRole::Router
+                && !matches!(outcome, Ok(LoopOutcome::WaitingForUser))
+                && engine
+                    .with_session(&id, |rec| {
+                        !rec.pending_cards.is_empty()
+                            && rec.status == TurnState::WaitingForUser
+                    })
+                    .unwrap_or(false)
+            {
+                if let Some(live) = lock(&state.live).get_mut(&id)
+                    && !live.status.is_busy()
                 {
-                    if let Some(live) = lock(&state.live).get_mut(&id)
-                        && !live.status.is_busy()
-                    {
-                        live.status = TurnStatus::WaitingForUser;
-                    }
-                    state.push_update(AgentUpdate::Session { id: id.clone() });
-                    state.push_update(AgentUpdate::Sessions);
+                    live.status = TurnStatus::WaitingForUser;
                 }
-                if let Some(harness) = harness {
-                    work_events::schedule_router_inbox_flush(&harness, &id);
-                }
+                state.push_update(AgentUpdate::Session { id: id.clone() });
+                state.push_update(AgentUpdate::Sessions);
+            }
+            if let Some(target_router) = inbox_flush_target
+                && let Some(harness) = weak_harness.upgrade()
+            {
+                work_events::schedule_router_inbox_flush(
+                    &harness,
+                    &target_router,
+                );
+            }
+            if should_kick_drain
+                && let Some(harness) = weak_harness.upgrade()
+            {
+                harness.kick_autonomous_drain();
             }
             if matches!(outcome, Ok(LoopOutcome::Completed))
                 && let Some(signal) = title_signal

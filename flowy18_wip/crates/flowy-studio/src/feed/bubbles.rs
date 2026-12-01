@@ -418,7 +418,7 @@ impl ChatFeed {
                             format!("{state_text} · {clean_title}")
                         };
                         let a11y = self.i18n.tf(
-                            "a11y.attention_target_titled",
+                            "a11y.origin_attention_target_titled",
                             &[("title", summary.as_str())],
                         );
                         let nav_target =
@@ -469,6 +469,7 @@ impl ChatFeed {
                         .into_any_element()
                     })
                     .collect();
+                let question_status = self.question_status_badge(index, row_id);
                 div()
                     .id(("chat-user", row_id))
                     .group(hover_group.clone())
@@ -583,10 +584,14 @@ impl ChatFeed {
                         true,
                         cx,
                     ))
+                    .when_some(question_status, |col, status_el| {
+                        col.child(status_el)
+                    })
                     .into_any_element()
             }
             ChatLine::Assistant { text }
-            | ChatLine::AutomationResult { text } => {
+            | ChatLine::AutomationResult { text }
+            | ChatLine::ArtifactText { text } => {
                 let row_id = self.row_ids[index];
                 let is_streaming = self.projection.streaming == Some(index);
                 let is_ack = self.projection.ack_rows.contains(&index);
@@ -596,7 +601,9 @@ impl ChatFeed {
                         .iter()
                         .all(|l| !matches!(l, ChatLine::User { .. }));
                 let cleaned;
-                let display_text = if is_process {
+                let display_text = if is_process
+                    || matches!(line, ChatLine::ArtifactText { .. })
+                {
                     text.as_str()
                 } else {
                     cleaned = sanitize_user_facing_bubble(text, &|k| self.t(k));
@@ -731,11 +738,19 @@ impl ChatFeed {
                     || text.starts_with("board.")
                 {
                     self.t(text)
-                } else {
+                } else if text.trim().starts_with("USER_CHOICE_REQUIRED:")
+                    || text.trim().starts_with("TOOL_APPROVAL_REQUIRED:")
+                {
                     sanitize_user_facing_bubble(text, &|k| self.t(k))
+                } else {
+                    crate::pending_card::sanitize_public_error_summary(
+                        text,
+                        &|k| self.t(k),
+                    )
                 };
                 div()
                     .id(("chat-status", self.row_ids[index]))
+                    .debug_selector(|| "chat-status-row".to_owned())
                     .role(gpui::Role::Status)
                     .aria_label(label.clone())
                     .flex()
@@ -866,11 +881,60 @@ pub fn sanitize_user_facing_bubble(
     if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
         return t("board.state_needs_approval");
     }
-    if trimmed.starts_with("chat.")
+    if let Some(fname) =
+        trimmed.strip_prefix("chat.full_text_truncated_open_file:")
+    {
+        return t("chat.full_text_truncated_open_file")
+            .replace("{name}", fname.trim());
+    }
+    if (trimmed.starts_with("chat.")
         || trimmed.starts_with("notice.")
-        || trimmed.starts_with("board.")
+        || trimmed.starts_with("board."))
+        && trimmed.split_whitespace().count() == 1
     {
         return t(trimmed);
     }
+    if text.lines().any(|line| {
+        let lt = line.trim();
+        lt.starts_with("chat.full_text_truncated_open_file:")
+            || ((lt.starts_with("chat.")
+                || lt.starts_with("notice.")
+                || lt.starts_with("board."))
+                && lt.split_whitespace().count() == 1)
+    }) {
+        let translated: String = text
+            .lines()
+            .map(|line| {
+                let lt = line.trim();
+                if let Some(fname) =
+                    lt.strip_prefix("chat.full_text_truncated_open_file:")
+                {
+                    t("chat.full_text_truncated_open_file")
+                        .replace("{name}", fname.trim())
+                } else if (lt.starts_with("chat.")
+                    || lt.starts_with("notice.")
+                    || lt.starts_with("board."))
+                    && lt.split_whitespace().count() == 1
+                {
+                    t(lt)
+                } else {
+                    flowy_agent::sanitize_user_facing_text(line)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return translated;
+    }
     flowy_agent::sanitize_user_facing_text(text)
+}
+
+/// Sanitize and redact user-facing summary/preview text (Board cards and
+/// Dock preview) so leaked i18n keys, suspension tokens, runtime jargon, and
+/// secrets/long payloads never render raw.
+pub fn sanitize_user_facing_summary(
+    raw: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let localized = sanitize_user_facing_bubble(raw, t);
+    crate::ports::redact_trace_text(&localized)
 }

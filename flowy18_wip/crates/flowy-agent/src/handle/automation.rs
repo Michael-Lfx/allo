@@ -129,6 +129,7 @@ impl Harness {
                 requested_mode: Some(mode),
                 target_work_id: None,
                 target_object_ids: Vec::new(),
+                expected_files: Vec::new(),
                 request_id: Some(format!("{RUN_REQUEST_PREFIX}{run_id}")),
                 call_id: None,
                 caller_submission_id: None,

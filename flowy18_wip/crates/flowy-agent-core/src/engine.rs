@@ -550,6 +550,11 @@ impl Engine {
             return Ok(false);
         };
         let slot = record.question_results.iter().position(|existing| {
+            if incoming.result_key.starts_with("paste:")
+                || existing.result_key.starts_with("paste:")
+            {
+                return existing.result_key == incoming.result_key;
+            }
             match (&incoming.origin_message_id, &existing.origin_message_id) {
                 (Some(in_o), Some(ex_o)) => {
                     in_o == ex_o && existing.worker_id == incoming.worker_id
@@ -561,6 +566,9 @@ impl Engine {
         let previous = record.question_results.clone();
         let prev_updated = record.updated_at;
         let updated_at = incoming.updated_at_ms;
+        let incoming_origin = incoming.origin_message_id.clone();
+        let incoming_rev = incoming.contract_revision;
+        let incoming_key = incoming.result_key.clone();
         if let Some(pos) = slot {
             let existing = &mut record.question_results[pos];
             if incoming.contract_revision < existing.contract_revision {
@@ -578,6 +586,28 @@ impl Engine {
             *existing = incoming;
         } else {
             record.question_results.push(incoming);
+        }
+        // Invalidate any stale summary on sibling results for the same origin
+        // when a new result commits or advances `contract_revision`.
+        if let Some(origin) = incoming_origin.as_deref() {
+            for entry in &mut record.question_results {
+                if entry.origin_message_id.as_deref() != Some(origin) {
+                    continue;
+                }
+                let stale_rev = entry
+                    .summary_contract_revision
+                    .is_some_and(|rev| rev < incoming_rev);
+                let new_uncovered = entry.summary_body.is_some()
+                    && !entry
+                        .summary_result_keys
+                        .iter()
+                        .any(|k| k == &incoming_key);
+                if stale_rev || new_uncovered {
+                    entry.summary_body = None;
+                    entry.summary_contract_revision = None;
+                    entry.summary_result_keys.clear();
+                }
+            }
         }
         record.updated_at = std::cmp::max(record.updated_at, updated_at);
         if let Err(error) = inner.index.save(&self.root) {
@@ -637,6 +667,84 @@ impl Engine {
         }
         drop(inner);
         Ok(())
+    }
+
+    /// Attach an optional synthesized summary to one origin question's committed
+    /// results only when every covered `result_key` still matches the same
+    /// `origin_message_id` and `contract_revision` and no newer revision exists.
+    pub fn record_question_summary(
+        &self,
+        router_id: &str,
+        origin_message_id: &str,
+        expected_revisions: &[(String, u32)],
+        summary_body: String,
+    ) -> std::io::Result<bool> {
+        let trimmed = summary_body.trim();
+        if trimmed.is_empty() || expected_revisions.is_empty() {
+            return Ok(false);
+        }
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(router_id) else {
+            return Ok(false);
+        };
+        let mut expected_max_rev = 0_u32;
+        let mut expected_keys = Vec::with_capacity(expected_revisions.len());
+        for (result_key, expected_rev) in expected_revisions {
+            let Some(found) = record
+                .question_results
+                .iter()
+                .find(|r| &r.result_key == result_key)
+            else {
+                return Ok(false);
+            };
+            if found.origin_message_id.as_deref() != Some(origin_message_id)
+                || found.contract_revision != *expected_rev
+            {
+                return Ok(false);
+            }
+            expected_max_rev = expected_max_rev.max(*expected_rev);
+            expected_keys.push(result_key.clone());
+        }
+        expected_keys.sort();
+        expected_keys.dedup();
+        // Reject if any committed result under the same origin already moved
+        // to a higher contract revision or arrived outside this summary batch.
+        let superseded = record.question_results.iter().any(|r| {
+            r.origin_message_id.as_deref() == Some(origin_message_id)
+                && (r.contract_revision > expected_max_rev
+                    || !expected_keys.iter().any(|k| k == &r.result_key))
+        });
+        if superseded {
+            return Ok(false);
+        }
+        let Some(anchor_key) = expected_keys.first().cloned() else {
+            return Ok(false);
+        };
+        let previous = record.question_results.clone();
+        for entry in &mut record.question_results {
+            if entry.origin_message_id.as_deref() != Some(origin_message_id) {
+                continue;
+            }
+            entry.delivered_to_chat = true;
+            if entry.result_key == anchor_key {
+                entry.summary_body = Some(trimmed.to_owned());
+                entry.summary_contract_revision = Some(expected_max_rev);
+                entry.summary_result_keys.clone_from(&expected_keys);
+            } else {
+                entry.summary_body = None;
+                entry.summary_contract_revision = None;
+                entry.summary_result_keys.clear();
+            }
+        }
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(router_id) {
+                record.question_results = previous;
+            }
+            drop(inner);
+            return Err(error);
+        }
+        drop(inner);
+        Ok(true)
     }
 
     /// Atomically persist an idempotency record for a Router dispatch request,
@@ -1176,6 +1284,74 @@ impl Engine {
                 record.pending_card_resolutions = prev_resolutions;
                 record.consumed_card_resolutions = prev_consumed;
                 record.resolved_target_locks = prev_locks;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(Some(removed))
+    }
+
+    /// Permanently dismiss a pending card (e.g. user clicked "暂不执行" on a
+    /// Disambiguation card) without staging a crash-resume record.
+    pub fn dismiss_pending_card(
+        &self,
+        id: &str,
+        card_id: &str,
+        next_status: TurnState,
+    ) -> std::io::Result<Option<PendingCard>> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        if record.consumed_card_resolutions.contains(card_id) {
+            return Ok(None);
+        }
+        let Some(pos) = record
+            .pending_cards
+            .iter()
+            .position(|card| card.card_id() == card_id)
+        else {
+            return Ok(None);
+        };
+        let prev_status = record.status.clone();
+        let prev_updated = record.updated_at;
+        let prev_resolution = record.pending_card_resolution.clone();
+        let prev_resolutions = record.pending_card_resolutions.clone();
+        let prev_consumed = record.consumed_card_resolutions.clone();
+        let prev_locks = record.resolved_target_locks.clone();
+        let prev_origins = record.card_origins.clone();
+        let removed = record.pending_cards.remove(pos);
+        record.consumed_card_resolutions.insert(card_id.to_owned());
+        record.resolved_target_locks.remove(card_id);
+        record.card_origins.remove(card_id);
+        record
+            .pending_card_resolutions
+            .retain(|item| item.card.card_id() != card_id);
+        if record
+            .pending_card_resolution
+            .as_ref()
+            .is_some_and(|item| item.card.card_id() == card_id)
+        {
+            record.pending_card_resolution = None;
+        }
+        let now = now_ms();
+        if record.pending_cards.is_empty() && !record.status.is_busy() {
+            record.status = next_status;
+        }
+        record.updated_at = now;
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.pending_cards.insert(pos, removed);
+                record.status = prev_status;
+                record.updated_at = prev_updated;
+                record.pending_card_resolution = prev_resolution;
+                record.pending_card_resolutions = prev_resolutions;
+                record.consumed_card_resolutions = prev_consumed;
+                record.resolved_target_locks = prev_locks;
+                record.card_origins = prev_origins;
             }
             return Err(error);
         }
@@ -2890,6 +3066,20 @@ fn missing_required_for_submission(
         .get(submission_id)
         .copied()
         .unwrap_or(contract.revision);
+    let committed_ids: std::collections::HashSet<&str> = record
+        .delivery_commits
+        .iter()
+        .filter(|commit| {
+            commit.completed_successfully
+                && (commit.submission_id == submission_id
+                    || record
+                        .submission_revisions
+                        .get(&commit.submission_id)
+                        .copied()
+                        == Some(current_rev))
+        })
+        .flat_map(|commit| commit.artifact_ids.iter().map(String::as_str))
+        .collect();
     let mut delivered: Vec<(String, String)> = Vec::new();
     for message in &record.messages {
         for block in &message.content {
@@ -2898,6 +3088,11 @@ fn missing_required_for_submission(
                 ..
             } = block
                 && receipt.session_id == record.id
+                && committed_ids.contains(receipt.artifact_id.as_str())
+                && !crate::session::is_scratch_deliverable_name(
+                    &receipt.display_name,
+                    &receipt.delivery_key,
+                )
             {
                 let receipt_rev = record
                     .submission_revisions

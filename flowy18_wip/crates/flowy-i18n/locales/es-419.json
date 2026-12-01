@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_turn_limit_reached": "Se detuvo al alcanzar el límite de pasos de herramientas antes de completar la respuesta final.",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "Abrir espacio de trabajo: {path}",
   "a11y.scroll_workspace_picker": "Área de desplazamiento del selector de espacio de trabajo",
   "composer.pin_workspace": "Fijar espacio de trabajo",
-  "composer.unpin_workspace": "Desfijar espacio de trabajo"
+  "composer.unpin_workspace": "Desfijar espacio de trabajo",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "No se generó un informe útil ni una respuesta final, y no hay ningún archivo entregable disponible.",
+  "chat.no_full_text_available": "Esta vez no se generó un informe útil, así que no hay texto completo para pegar.",
+  "chat.full_text_truncated_open_file": "El contenido original es demasiado largo o no es texto plano; abre directamente el archivo: {name}",
+  "chat.choose_file_preview_prompt": "Hay varias instantáneas de archivos de resultado disponibles; elige una para inspeccionar:"
 }

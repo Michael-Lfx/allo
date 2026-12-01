@@ -25,7 +25,6 @@ use super::{
     WorkspaceTargetCandidate, lock, log_storage_io_error, next_stamp, now_ms,
     persist_index,
 };
-use crate::artifact_store::PublicationState;
 
 /// Hard character budget for the Router read-only child-Work status header.
 const MAX_STATUS_HEADER_CHARS: usize = 900;
@@ -34,6 +33,7 @@ const MAX_HEADER_WORKS: usize = 8;
 const MAX_ROUTER_PROVIDER_HINTS: usize = 8;
 const MAX_ROUTER_PROVIDER_HINT_CHARS: usize = 160;
 const MAX_ROUTER_PROVIDER_TOTAL_CHARS: usize = 600;
+const MAX_INLINE_FULL_TEXT_BYTES: usize = 64 * 1024;
 
 /// Structured result returned by `dispatch_work` and `revise_work`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +96,7 @@ pub(super) struct DispatchWorkRequest {
     pub(super) requested_mode: Option<WorkAccessMode>,
     pub(super) target_work_id: Option<String>,
     pub(super) target_object_ids: Vec<String>,
+    pub(super) expected_files: Vec<String>,
     pub(super) request_id: Option<String>,
     pub(super) call_id: Option<String>,
     pub(super) caller_submission_id: Option<String>,
@@ -202,15 +203,37 @@ fn dispatch_fingerprint_with_dependency(
     brief: &str,
     target_object_ids: &[String],
     dependency: Option<&WorkDependencySpec>,
+    expected_deliverables: &[flowy_agent_core::RequiredDeliverable],
 ) -> String {
     let Some(dep) = dependency else {
-        return dispatch_fingerprint(
-            action,
-            target_work_id,
-            mode,
-            brief,
-            target_object_ids,
-        );
+        if expected_deliverables.is_empty() {
+            return dispatch_fingerprint(
+                action,
+                target_work_id,
+                mode,
+                brief,
+                target_object_ids,
+            );
+        }
+        let mut sorted_oids: Vec<&str> =
+            target_object_ids.iter().map(String::as_str).collect();
+        sorted_oids.sort_unstable();
+        sorted_oids.dedup();
+        let mode_str = match mode {
+            Some(WorkAccessMode::ReadOnly) => "read_only",
+            Some(WorkAccessMode::ReadWrite) => "read_write",
+            None => "inherit_or_default",
+        };
+        let payload = json!({
+            "action": action,
+            "brief": brief.trim(),
+            "expected_deliverables": expected_deliverables,
+            "mode": mode_str,
+            "target_object_ids": sorted_oids,
+            "target_work_id": target_work_id.unwrap_or(""),
+        });
+        let encoded = serde_json::to_string(&payload).unwrap_or_default();
+        return crate::delivery::hash_bytes(encoded.as_bytes());
     };
     let mut sorted_oids: Vec<&str> =
         target_object_ids.iter().map(String::as_str).collect();
@@ -225,12 +248,104 @@ fn dispatch_fingerprint_with_dependency(
         "action": action,
         "brief": brief.trim(),
         "dependency": dep,
+        "expected_deliverables": expected_deliverables,
         "mode": mode_str,
         "target_object_ids": sorted_oids,
         "target_work_id": target_work_id.unwrap_or(""),
     });
     let encoded = serde_json::to_string(&payload).unwrap_or_default();
     crate::delivery::hash_bytes(encoded.as_bytes())
+}
+
+fn push_unique_deliverable(
+    out: &mut Vec<flowy_agent_core::RequiredDeliverable>,
+    item: flowy_agent_core::RequiredDeliverable,
+) {
+    if item.filename.as_deref().is_some_and(|name| {
+        flowy_agent_core::is_scratch_deliverable_name(name, "")
+    }) {
+        return;
+    }
+    let dup = out.iter().any(|existing| {
+        existing.extension.eq_ignore_ascii_case(&item.extension)
+            && match (&existing.filename, &item.filename) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (None | Some(_), None) => true,
+                (None, Some(_)) => false,
+            }
+    });
+    if dup {
+        return;
+    }
+    if let Some(name) = &item.filename
+        && let Some(slot) = out.iter_mut().find(|e| {
+            e.filename.is_none()
+                && e.extension.eq_ignore_ascii_case(&item.extension)
+        })
+    {
+        slot.filename = Some(name.clone());
+        return;
+    }
+    out.push(item);
+}
+
+fn resolve_dispatch_expected_deliverables(
+    parent: &SessionRecord,
+    live_assistant_texts: &[String],
+    req: &DispatchWorkRequest,
+) -> Vec<flowy_agent_core::RequiredDeliverable> {
+    let mut out = crate::verify::parse_deliverable_specs(&req.expected_files);
+    for item in crate::verify::BriefContract::from_brief(req.brief.trim())
+        .required_items
+    {
+        push_unique_deliverable(&mut out, item);
+    }
+    let mut assistant_prose: Vec<String> = live_assistant_texts.to_vec();
+    if let Some(sub) = req.caller_submission_id.as_deref().map(str::trim)
+        && !sub.is_empty()
+        && let Some(start) = parent
+            .messages
+            .iter()
+            .position(|m| m.role == flowy_agent_core::Role::User && m.id == sub)
+    {
+        for msg in parent.messages[start + 1..]
+            .iter()
+            .take_while(|m| m.role != flowy_agent_core::Role::User)
+        {
+            if msg.role == flowy_agent_core::Role::Assistant {
+                assistant_prose.push(msg.text());
+            }
+        }
+    }
+    for text in assistant_prose {
+        let lower = text.to_ascii_lowercase();
+        let promises_file = [
+            "生成", "保存", "导出", "写入", "交付", "output", "save", "write",
+            "create", "export", "deliver",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
+        if !promises_file {
+            continue;
+        }
+        for fname in crate::verify::extract_explicit_filenames(&text) {
+            let Some(ext) = std::path::Path::new(&fname)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+            else {
+                continue;
+            };
+            push_unique_deliverable(
+                &mut out,
+                flowy_agent_core::RequiredDeliverable {
+                    filename: Some(fname),
+                    extension: ext,
+                },
+            );
+        }
+    }
+    out
 }
 
 fn validate_dependency_spec(
@@ -472,6 +587,7 @@ pub(super) fn router_tool_registry(
     registry.register(query_work_status_tool(
         Weak::clone(&harness),
         router_id.clone(),
+        is_announcement,
     ));
     if !is_announcement {
         registry.register(dispatch_work_tool(
@@ -498,6 +614,7 @@ pub(super) fn dispatch_work_tool(
                 "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. `read_only` ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Tasks needing shell commands, network/curl calls, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
+                "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit deliverables promised to the user (e.g. `news_brief.md` or `.md`) to bind to this task's contract." },
                 "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." },
                 "depends_on_work_id": { "type": "string", "description": "Optional predecessor child Worker ID that this task depends on." },
                 "dependency_mode": { "type": "string", "enum": ["current_valid", "pinned_version"], "description": "Dependency binding mode: `current_valid` (default, re-runs if predecessor revises before commit) or `pinned_version`." },
@@ -538,6 +655,19 @@ pub(super) fn dispatch_work_tool(
                 let target_object_ids: Vec<String> = args
                     .arguments
                     .get("target_object_ids")
+                    .and_then(Value::as_array)
+                    .map_or_default(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                let expected_files: Vec<String> = args
+                    .arguments
+                    .get("expected_files")
+                    .or_else(|| args.arguments.get("required_deliverables"))
                     .and_then(Value::as_array)
                     .map_or_default(|arr| {
                         arr.iter()
@@ -626,6 +756,7 @@ pub(super) fn dispatch_work_tool(
                     requested_mode,
                     target_work_id,
                     target_object_ids,
+                    expected_files,
                     request_id,
                     call_id,
                     caller_submission_id: ctx.submission_id,
@@ -763,22 +894,549 @@ pub(super) fn dispatch_work_tool(
 
 /// Child Work summaries and conversation automations for `query_work_status`,
 /// or a tool error code with its message.
-type WorkStatusLists = Result<(Vec<Value>, Vec<Value>), (&'static str, String)>;
+type WorkStatusResult = Result<Value, (&'static str, String)>;
+
+#[derive(Clone, Debug)]
+struct VerifiedReadableArtifact {
+    work_id: String,
+    artifact_id: String,
+    display_name: String,
+    extension: String,
+    media_type: Option<String>,
+    size_bytes: u64,
+    contract_revision: Option<u32>,
+}
+
+impl VerifiedReadableArtifact {
+    fn meta_json(&self) -> Value {
+        json!({
+            "work_id": self.work_id,
+            "artifact_id": self.artifact_id,
+            "display_name": self.display_name,
+            "extension": self.extension,
+            "media_type": self.media_type,
+            "size_bytes": self.size_bytes,
+            "contract_revision": self.contract_revision,
+        })
+    }
+}
+
+fn artifact_display_name_and_ext(
+    rec: &crate::artifact_store::ArtifactRecord,
+) -> (String, String) {
+    let name = if rec.manifest.receipt.display_name.trim().is_empty() {
+        rec.manifest.original_basename.clone()
+    } else {
+        rec.manifest.receipt.display_name.clone()
+    };
+    let ext = std::path::Path::new(&name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .or_else(|| {
+            std::path::Path::new(&rec.manifest.original_basename)
+                .extension()
+                .and_then(|s| s.to_str())
+        })
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    (name, ext)
+}
+
+fn deliverable_metadata_json(
+    store: Option<&crate::artifact_store::ArtifactStore>,
+    artifact_ids: &[String],
+    contract_revision: Option<u32>,
+) -> Vec<Value> {
+    let Some(store) = store else {
+        return Vec::new();
+    };
+    artifact_ids
+        .iter()
+        .filter_map(|aid| {
+            let rec = store.get(aid).ok().flatten()?;
+            if !rec.available
+                || rec.corrupt
+                || !matches!(
+                    rec.manifest.publication_state,
+                    crate::artifact_store::PublicationState::Committed
+                )
+                || rec.manifest.superseded
+                || rec.preference.trashed_at_ms.is_some()
+            {
+                return None;
+            }
+            let (display_name, extension) = artifact_display_name_and_ext(&rec);
+            Some(json!({
+                "artifact_id": aid,
+                "display_name": display_name,
+                "extension": extension,
+                "media_type": rec.manifest.receipt.media_type,
+                "size_bytes": rec.manifest.receipt.size_bytes,
+                "contract_revision": contract_revision,
+            }))
+        })
+        .collect()
+}
+
+fn artifact_read_scope(
+    router: &SessionRecord,
+    followup_origin: Option<&str>,
+    requested_work: Option<&str>,
+) -> (BTreeSet<String>, Option<String>) {
+    if let Some(work_id) = requested_work {
+        return (BTreeSet::from([work_id.to_owned()]), None);
+    }
+    let origins = super::work_events::visible_user_message_origins(router);
+    let end = followup_origin
+        .and_then(|id| origins.iter().position(|origin| origin == id))
+        .unwrap_or(origins.len());
+    // Only the latest question that actually dispatched work can be the
+    // implicit source. A missing report must never fall back to an older one.
+    for origin in origins[..end].iter().rev() {
+        let works: BTreeSet<_> = router
+            .dispatch_requests
+            .values()
+            .filter(|dispatch| {
+                dispatch.origin_message_id.as_ref() == Some(origin)
+            })
+            .map(|dispatch| dispatch.worker_id.clone())
+            .collect();
+        if !works.is_empty() {
+            return (works, Some(origin.clone()));
+        }
+    }
+    (BTreeSet::new(), None)
+}
+
+fn collect_verified_readable_artifacts(
+    engine: &Engine,
+    store: Option<&crate::artifact_store::ArtifactStore>,
+    router: &SessionRecord,
+    work_ids: &BTreeSet<String>,
+    source_origin: Option<&str>,
+) -> Vec<VerifiedReadableArtifact> {
+    let Some(store) = store else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen_aids = BTreeSet::new();
+    for worker in engine.child_sessions(&router.id) {
+        if worker.root_session_id.as_deref() != Some(router.id.as_str())
+            || !work_ids.contains(&worker.id)
+        {
+            continue;
+        }
+        let latest_sub = super::work::latest_session_submission_id(&worker);
+        let contract_revision = [
+            worker.active_task_version,
+            latest_sub
+                .as_deref()
+                .and_then(|s| worker.submission_revisions.get(s).copied()),
+            worker.work_contract.as_ref().map(|c| c.revision),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
+        let scope_to_active_version = !worker.revision_ledger.is_empty()
+            || contract_revision.is_some_and(|v| v > 1);
+        let verified = super::work_events::verify_submission_deliverables(
+            &worker,
+            Some(store),
+            None,
+            contract_revision,
+            scope_to_active_version,
+            false,
+        );
+        for aid in verified.delivered_artifact_ids {
+            if let Some(origin) = source_origin
+                && !router.question_results.iter().any(|result| {
+                    result.origin_message_id.as_deref() == Some(origin)
+                        && result.worker_id == worker.id
+                        && contract_revision
+                            .is_none_or(|rev| result.contract_revision == rev)
+                        && result.artifact_ids.contains(&aid)
+                })
+            {
+                continue;
+            }
+            if !seen_aids.insert(aid.clone()) {
+                continue;
+            }
+            let Ok(Some(rec)) = store.get(&aid) else {
+                continue;
+            };
+            if rec.manifest.receipt.session_id != worker.id
+                || !rec.available
+                || rec.corrupt
+                || !matches!(
+                    rec.manifest.publication_state,
+                    crate::artifact_store::PublicationState::Committed
+                )
+                || rec.manifest.superseded
+                || rec.preference.trashed_at_ms.is_some()
+            {
+                continue;
+            }
+            let (display_name, extension) = artifact_display_name_and_ext(&rec);
+            out.push(VerifiedReadableArtifact {
+                work_id: worker.id.clone(),
+                artifact_id: aid,
+                display_name,
+                extension,
+                media_type: rec.manifest.receipt.media_type,
+                size_bytes: rec.manifest.receipt.size_bytes,
+                contract_revision,
+            });
+        }
+    }
+    out
+}
+
+fn is_inline_readable_text(cand: &VerifiedReadableArtifact) -> bool {
+    let text_ext = matches!(
+        cand.extension.as_str(),
+        "md" | "markdown"
+            | "txt"
+            | "log"
+            | "csv"
+            | "tsv"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "html"
+            | "htm"
+    );
+    text_ext && cand.size_bytes <= MAX_INLINE_FULL_TEXT_BYTES as u64
+}
+
+struct RestrictedReadInput<'a> {
+    router_id: &'a str,
+    filter_work_id: Option<&'a str>,
+    req_artifact_id: Option<&'a str>,
+    req_key: &'a str,
+    origin_message_id: Option<String>,
+    works: &'a [ChildWorkSummary],
+}
+
+fn persist_paste_result(
+    harness: &Harness,
+    engine: &Engine,
+    router_id: &str,
+    record: flowy_agent_core::QuestionResultRecord,
+) -> Result<bool, (&'static str, String)> {
+    let inserted = engine
+        .record_question_result(router_id, record.clone())
+        .map_err(|error| ("ARTIFACT_RESULT_SAVE_FAILED", error.to_string()))?;
+    if inserted {
+        harness.state.stream_changed(router_id);
+    } else if !engine
+        .with_session(router_id, |session| {
+            session.question_results.iter().any(|saved| {
+                saved.result_key == record.result_key
+                    && saved.origin_message_id == record.origin_message_id
+                    && saved.contract_revision == record.contract_revision
+                    && saved.body == record.body
+                    && saved.artifact_ids == record.artifact_ids
+            })
+        })
+        .unwrap_or(false)
+    {
+        return Err((
+            "ARTIFACT_RESULT_SAVE_FAILED",
+            "result was not recorded".to_owned(),
+        ));
+    }
+    Ok(inserted)
+}
+
+fn record_paste_no_text(
+    harness: &Harness,
+    engine: &Engine,
+    router_id: &str,
+    req_key: &str,
+    origin_message_id: Option<String>,
+) -> WorkStatusResult {
+    let rec = flowy_agent_core::QuestionResultRecord {
+        result_key: format!("paste:{req_key}:none"),
+        origin_message_id,
+        worker_id: "paste:none".to_owned(),
+        worker_title: String::new(),
+        receipt_id: None,
+        attempt_id: None,
+        submission_id: None,
+        contract_revision: 1,
+        body: "chat.no_full_text_available".to_owned(),
+        sources: Vec::new(),
+        data_timestamp: None,
+        missing_items: Vec::new(),
+        artifact_ids: Vec::new(),
+        is_error: false,
+        updated_at_ms: now_ms(),
+        legacy_fallback: false,
+        delivered_to_chat: true,
+        delivered_via_router_message: false,
+        delivered_router_message_id: None,
+        summary_body: None,
+        summary_contract_revision: None,
+        summary_result_keys: Vec::new(),
+    };
+    persist_paste_result(harness, engine, router_id, rec)?;
+    Ok(json!({
+        "delivery_mode": "none",
+        "pasted_to_chat": true,
+        "localized_key": "chat.no_full_text_available",
+        "message": "这次没有生成可用的简报，目前没有全文可贴。",
+    }))
+}
+
+fn handle_restricted_artifact_read(
+    harness: &Harness,
+    engine: &Engine,
+    input: RestrictedReadInput<'_>,
+) -> Result<Value, (&'static str, String)> {
+    let store = harness.state.artifact_store.get();
+    let router = engine.session(input.router_id).ok_or_else(|| {
+        (
+            "ARTIFACT_NOT_ACCESSIBLE",
+            "conversation is unavailable".to_owned(),
+        )
+    })?;
+    let (source_works, source_origin) = artifact_read_scope(
+        &router,
+        input.origin_message_id.as_deref(),
+        input.filter_work_id,
+    );
+    let candidates = collect_verified_readable_artifacts(
+        engine,
+        store,
+        &router,
+        &source_works,
+        source_origin.as_deref(),
+    );
+    let selected: Option<VerifiedReadableArtifact> = if let Some(wanted) =
+        input.req_artifact_id
+    {
+        let found = candidates
+                .into_iter()
+                .find(|c| c.artifact_id == wanted)
+                .ok_or_else(|| {
+                    (
+                        "ARTIFACT_NOT_ACCESSIBLE",
+                        format!(
+                            "artifact `{wanted}` is missing, corrupt, superseded, stale, or not owned by this conversation/task"
+                        ),
+                    )
+                })?;
+        Some(found)
+    } else {
+        if candidates.len() >= 2 {
+            let ids: Vec<String> =
+                candidates.iter().map(|c| c.artifact_id.clone()).collect();
+            let meta: Vec<Value> = candidates
+                .iter()
+                .map(VerifiedReadableArtifact::meta_json)
+                .collect();
+            let rev = candidates
+                .iter()
+                .filter_map(|c| c.contract_revision)
+                .max()
+                .unwrap_or(1);
+            let rec = flowy_agent_core::QuestionResultRecord {
+                result_key: format!("paste:{}:candidates", input.req_key),
+                origin_message_id: input.origin_message_id,
+                worker_id: "paste:candidates".to_owned(),
+                worker_title: String::new(),
+                receipt_id: None,
+                attempt_id: None,
+                submission_id: None,
+                contract_revision: rev,
+                body: "chat.choose_file_preview_prompt".to_owned(),
+                sources: Vec::new(),
+                data_timestamp: None,
+                missing_items: Vec::new(),
+                artifact_ids: ids,
+                is_error: false,
+                updated_at_ms: now_ms(),
+                legacy_fallback: false,
+                delivered_to_chat: true,
+                delivered_via_router_message: false,
+                delivered_router_message_id: None,
+                summary_body: None,
+                summary_contract_revision: None,
+                summary_result_keys: Vec::new(),
+            };
+            persist_paste_result(harness, engine, input.router_id, rec)?;
+            return Ok(json!({
+                "delivery_mode": "preview_cards",
+                "pasted_to_chat": true,
+                "localized_key": "chat.choose_file_preview_prompt",
+                "candidate_count": meta.len(),
+                "candidates": meta,
+            }));
+        }
+        candidates.into_iter().next()
+    };
+
+    let Some(cand) = selected else {
+        let any_active = input.works.iter().any(|w| {
+            source_works.contains(&w.work_id)
+                && matches!(
+                    w.state.as_str(),
+                    "running"
+                        | "queued"
+                        | "retrying"
+                        | "verifying"
+                        | "awaiting_approval"
+                        | "stopping"
+                )
+        });
+        if any_active {
+            return Ok(json!({
+                "delivery_mode": "in_progress",
+                "pasted_to_chat": false,
+            }));
+        }
+        return record_paste_no_text(
+            harness,
+            engine,
+            input.router_id,
+            input.req_key,
+            input.origin_message_id,
+        );
+    };
+
+    let original_text = if is_inline_readable_text(&cand) {
+        let bytes = store
+            .ok_or_else(|| {
+                (
+                    "ARTIFACT_NOT_ACCESSIBLE",
+                    "artifact store unavailable".to_owned(),
+                )
+            })?
+            .read_chat_payload(
+                &cand.artifact_id,
+                MAX_INLINE_FULL_TEXT_BYTES as u64,
+            )
+            .map_err(|err| ("ARTIFACT_NOT_ACCESSIBLE", err.to_string()))?;
+        if bytes.contains(&0) {
+            None
+        } else {
+            String::from_utf8(bytes).ok()
+        }
+    } else {
+        None
+    };
+    if let Some(raw_text) = original_text {
+        if raw_text.trim().is_empty() {
+            return record_paste_no_text(
+                harness,
+                engine,
+                input.router_id,
+                input.req_key,
+                input.origin_message_id,
+            );
+        }
+        let rec = flowy_agent_core::QuestionResultRecord {
+            result_key: format!("paste:{}:{}", input.req_key, cand.artifact_id),
+            origin_message_id: input.origin_message_id,
+            worker_id: cand.work_id.clone(),
+            worker_title: String::new(),
+            receipt_id: None,
+            attempt_id: None,
+            submission_id: None,
+            contract_revision: cand.contract_revision.unwrap_or(1),
+            body: raw_text,
+            sources: Vec::new(),
+            data_timestamp: None,
+            missing_items: Vec::new(),
+            artifact_ids: Vec::new(),
+            is_error: false,
+            updated_at_ms: now_ms(),
+            legacy_fallback: false,
+            delivered_to_chat: true,
+            delivered_via_router_message: false,
+            delivered_router_message_id: None,
+            summary_body: None,
+            summary_contract_revision: None,
+            summary_result_keys: Vec::new(),
+        };
+        let inserted =
+            persist_paste_result(harness, engine, input.router_id, rec)?;
+        return Ok(json!({
+            "delivery_mode": "inline_markdown",
+            "pasted_to_chat": true,
+            "deduplicated": !inserted,
+            "artifact": cand.meta_json(),
+        }));
+    }
+
+    let rec = flowy_agent_core::QuestionResultRecord {
+        result_key: format!("paste:{}:{}", input.req_key, cand.artifact_id),
+        origin_message_id: input.origin_message_id,
+        worker_id: cand.work_id.clone(),
+        worker_title: String::new(),
+        receipt_id: None,
+        attempt_id: None,
+        submission_id: None,
+        contract_revision: cand.contract_revision.unwrap_or(1),
+        body: format!(
+            "chat.full_text_truncated_open_file:{}",
+            cand.display_name
+        ),
+        sources: Vec::new(),
+        data_timestamp: None,
+        missing_items: Vec::new(),
+        artifact_ids: vec![cand.artifact_id.clone()],
+        is_error: false,
+        updated_at_ms: now_ms(),
+        legacy_fallback: false,
+        delivered_to_chat: true,
+        delivered_via_router_message: false,
+        delivered_router_message_id: None,
+        summary_body: None,
+        summary_contract_revision: None,
+        summary_result_keys: Vec::new(),
+    };
+    let inserted = persist_paste_result(harness, engine, input.router_id, rec)?;
+    Ok(json!({
+        "delivery_mode": "open_original_card",
+        "pasted_to_chat": true,
+        "deduplicated": !inserted,
+        "localized_key": "chat.full_text_truncated_open_file",
+        "artifact": cand.meta_json(),
+    }))
+}
 
 fn query_work_status_tool(
     harness: Weak<Harness>,
     router_id: String,
+    is_announcement: bool,
 ) -> Arc<ToolDefinition> {
-    Arc::new(ToolDefinition::new(
-        "query_work_status",
-        "Read authoritative host status of child Works (state, verification, deliverables, records, pending approvals/cards, and stop handoffs). `automations` lists this conversation's scheduled automations as saved by the host, each with `next_run_local` and its `last_run`.",
+    let schema = if is_announcement {
         json!({
             "type": "object",
             "properties": {
                 "work_id": { "type": "string", "description": "Optional specific child Worker ID to inspect." }
             }
-        }),
-        move |args: ToolCallArgs, _ctx: ToolRunContext| {
+        })
+    } else {
+        json!({
+            "type": "object",
+            "properties": {
+                "work_id": { "type": "string", "description": "Optional specific child task ID to inspect or read from." },
+                "artifact_id": { "type": "string", "description": "Optional specific committed deliverable artifact ID from this conversation to inspect or display." },
+                "include_full_text": { "type": "boolean", "description": "When true on a user turn, host validates deliverable ownership/integrity and projects small readable text directly to chat (or preview cards for multiple/large/binary files). Tool returns metadata/status only." },
+                "read_request_id": { "type": "string", "description": "Legacy optional parameter. The host derives the read identity from the current submission." }
+            }
+        })
+    };
+    Arc::new(ToolDefinition::new(
+        "query_work_status",
+        "Read authoritative host status of child Works (state, verification, deliverables, records, pending approvals/cards, and stop handoffs). `automations` lists this conversation's scheduled automations as saved by the host, each with `next_run_local` and its `last_run`.",
+        schema,
+        move |args: ToolCallArgs, ctx: ToolRunContext| {
             let harness = Weak::clone(&harness);
             let router_id = router_id.clone();
             Box::pin(async move {
@@ -789,18 +1447,38 @@ fn query_work_status_tool(
                     );
                 };
                 let filter_work_id = arg_opt_str(&args.arguments, "work_id");
+                let include_full_text = args
+                    .arguments
+                    .get("include_full_text")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let req_artifact_id =
+                    arg_opt_str(&args.arguments, "artifact_id");
+                let read_request_id =
+                    arg_opt_str(&args.arguments, "read_request_id");
+                if is_announcement
+                    && (include_full_text
+                        || req_artifact_id.is_some()
+                        || read_request_id.is_some())
+                {
+                    return ToolExecutionResult::error(
+                        "ARTIFACT_READ_DISALLOWED",
+                        "full-text deliverable reading is only allowed during user-initiated turns",
+                    );
+                }
+                let caller_submission_id = ctx.submission_id.clone();
                 let h = Arc::clone(&harness);
                 let rid = router_id.clone();
                 let res = tokio::task::spawn_blocking(
-                    move || -> WorkStatusLists {
+                    move || -> WorkStatusResult {
+                        let engine =
+                            lock(&h.engine).clone().ok_or_else(|| {
+                                (
+                                    "HOST_UNAVAILABLE",
+                                    "engine unavailable".to_owned(),
+                                )
+                            })?;
                         if let Some(work_id) = filter_work_id.as_deref() {
-                            let engine =
-                                lock(&h.engine).clone().ok_or_else(|| {
-                                    (
-                                        "HOST_UNAVAILABLE",
-                                        "engine unavailable".to_owned(),
-                                    )
-                                })?;
                             verify_child_ownership(&engine, &rid, work_id)
                                 .map_err(|code| {
                                     (
@@ -812,7 +1490,39 @@ fn query_work_status_tool(
                                 })?;
                         }
                         let works = h.child_works(&rid);
-                        Ok(works
+                        let store = h.state.artifact_store.get();
+                        let read_outcome = if !is_announcement
+                            && (include_full_text || req_artifact_id.is_some())
+                        {
+                            let caller_sub = caller_submission_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let origin_message_id = caller_sub.and_then(|sub| {
+                                engine.origin_message_id_for_submission(
+                                    &rid, sub,
+                                )
+                            });
+                            let req_key = caller_sub
+                                .or(origin_message_id.as_deref())
+                                .unwrap_or("read")
+                                .to_owned();
+                            Some(handle_restricted_artifact_read(
+                                &h,
+                                &engine,
+                                RestrictedReadInput {
+                                    router_id: &rid,
+                                    filter_work_id: filter_work_id.as_deref(),
+                                    req_artifact_id: req_artifact_id.as_deref(),
+                                    req_key: &req_key,
+                                    origin_message_id,
+                                    works: &works,
+                                },
+                            )?)
+                        } else {
+                            None
+                        };
+                        let filtered: Vec<Value> = works
                             .into_iter()
                             .filter(|w| {
                                 filter_work_id
@@ -821,30 +1531,53 @@ fn query_work_status_tool(
                             })
                             .map(|w| {
                                 let cands: Vec<WorkspaceTargetCandidate> =
-                                    lock(&h.engine)
-                                        .as_ref()
-                                        .and_then(|eng| eng.session(&w.work_id))
+                                    engine
+                                        .session(&w.work_id)
                                         .map_or_default(|rec| {
                                             rec.target_candidates
                                                 .values()
                                                 .cloned()
                                                 .collect()
                                         });
-                                child_work_to_json(w, &cands)
+                                let meta = deliverable_metadata_json(
+                                    store,
+                                    &w.delivered_artifact_ids,
+                                    w.contract_revision,
+                                );
+                                let mut obj = child_work_to_json(w, &cands);
+                                if let Some(map) = obj.as_object_mut() {
+                                    map.insert(
+                                        "delivered_artifacts".to_owned(),
+                                        Value::Array(meta),
+                                    );
+                                }
+                                obj
                             })
-                            .collect::<Vec<_>>())
-                        .map(|works| (works, h.conversation_automations(&rid)))
+                            .collect();
+                        let automations = h.conversation_automations(&rid);
+                        let mut root_obj = serde_json::Map::new();
+                        root_obj.insert(
+                            "root_session_id".to_owned(),
+                            json!(rid),
+                        );
+                        root_obj.insert("works".to_owned(), Value::Array(filtered));
+                        root_obj.insert(
+                            "automations".to_owned(),
+                            Value::Array(automations),
+                        );
+                        if let Some(extra) =
+                            read_outcome.and_then(|v| v.as_object().cloned())
+                        {
+                            for (k, v) in extra {
+                                root_obj.insert(k, v);
+                            }
+                        }
+                        Ok(Value::Object(root_obj))
                     },
                 )
                 .await;
                 match res {
-                    Ok(Ok((filtered, automations))) => {
-                        ToolExecutionResult::success_value(json!({
-                            "root_session_id": router_id,
-                            "works": filtered,
-                            "automations": automations,
-                        }))
-                    }
+                    Ok(Ok(val)) => ToolExecutionResult::success_value(val),
                     Ok(Err((code, msg))) => {
                         ToolExecutionResult::error(code, msg)
                     }
@@ -1123,6 +1856,11 @@ pub(super) fn build_router_system_prompt(
     out.push_str(
         "\nIf the user asks to do work at a future time or on a recurring schedule, dispatch a read_write task to save the automation only; it must not perform the task itself. Include the schedule, requested action, and result requirements in its brief. If a time could mean either when to run or which data to look up, clarify before dispatching. For an agent task, always tell that background task to call `automation_run_now` right after saving, and to fix it with `automation_update` and test again until a run succeeds; the test run is separate work in this conversation and is announced here when it ends. Once `query_work_status` lists it under `automations`, confirm the schedule with its `next_run_local`. When the test run ends, report its result from `last_run`: if it failed, say so plainly and do not ask the user to confirm; if it succeeded, the host has already confirmed and enabled it, so tell the user it is active with its `next_run_local` and never ask them to confirm it. An agent task is only enabled after a test run of its current definition has succeeded.",
     );
+    if !is_announcement {
+        out.push_str(
+            "\n(6) Full-text / result display requests: when the user asks to paste, inspect, or display the full text of a completed result, call `query_work_status(include_full_text=true)`. Leave IDs unset for a follow-up about the latest dispatched question. Pass specific IDs only if the user refers to another known task or file; NEVER pass `artifact_id` to `dispatch_work(target_object_ids=...)`, NEVER guess filenames, and NEVER dispatch an unbound `read_only` scan of empty workspace folders.",
+        );
+    }
     let works = harness.child_works(router_id);
     if is_announcement {
         let (active_running, waiting_user) =
@@ -1385,14 +2123,6 @@ impl Harness {
                     .filter(|s| !s.is_empty())?;
                 Some(format!("call:{sub}:{cid}"))
             });
-        let fingerprint = dispatch_fingerprint_with_dependency(
-            "dispatch",
-            req.target_work_id.as_deref(),
-            req.requested_mode,
-            brief,
-            &req.target_object_ids,
-            req.dependency.as_ref(),
-        );
         let result = {
             let _dispatch = lock(&self.state.dispatch);
             if self.state.shutdown_requested.load(Ordering::Acquire) {
@@ -1401,9 +2131,15 @@ impl Harness {
             let engine =
                 lock(&self.engine).clone().ok_or("HOST_UNAVAILABLE")?;
             let parent = engine.session(router_id).ok_or("ROUTER_NOT_FOUND")?;
-            if parent.role != SessionRole::Router
-                || !lock(&self.state.live).contains_key(router_id)
-            {
+            let live_assistant_texts: Vec<String> = lock(&self.state.live)
+                .get(router_id)
+                .ok_or("ROUTER_NOT_FOUND")?
+                .projection
+                .active_turn_assistant_texts()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            if parent.role != SessionRole::Router {
                 return Err("ROUTER_NOT_FOUND");
             }
             if self
@@ -1414,6 +2150,20 @@ impl Harness {
             {
                 return Err("ROUTER_DELETING");
             }
+            let expected_deliverables = resolve_dispatch_expected_deliverables(
+                &parent,
+                &live_assistant_texts,
+                &req,
+            );
+            let fingerprint = dispatch_fingerprint_with_dependency(
+                "dispatch",
+                req.target_work_id.as_deref(),
+                req.requested_mode,
+                brief,
+                &req.target_object_ids,
+                req.dependency.as_ref(),
+                &expected_deliverables,
+            );
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 router_id,
@@ -1771,6 +2521,7 @@ impl Harness {
                 dispatch_identity: dispatch_identity.clone(),
                 dispatch_fingerprint: Some(fingerprint.clone()),
                 expected_task_version: initial_task_version,
+                expected_deliverables,
                 dependency: req.dependency.clone(),
             };
             let Ok(receipt) = queue.accept_strict_with_origin(
@@ -1874,9 +2625,6 @@ impl Harness {
             .all()
             .unwrap_or_default();
         let store = self.state.artifact_store.get();
-        let committed_ids = store
-            .and_then(|s| s.committed_ids().ok())
-            .unwrap_or_default();
         #[derive(Clone)]
         struct ChildLiveSnapshot {
             status: TurnStatus,
@@ -1976,44 +2724,40 @@ impl Harness {
             });
             let scope_to_active_version = !rec.revision_ledger.is_empty()
                 || contract_revision.is_some_and(|v| v > 1);
-            let mut delivered_artifact_ids = Vec::new();
-            for commit in &rec.delivery_commits {
-                if !commit.completed_successfully {
-                    continue;
-                }
-                if scope_to_active_version
-                    && let Some(rev) = contract_revision
-                    && rec
-                        .submission_revisions
-                        .get(&commit.submission_id)
-                        .copied()
-                        != Some(rev)
-                    && !(rev == 1 && rec.submission_revisions.is_empty())
-                {
-                    continue;
-                }
-                for aid in &commit.artifact_ids {
-                    if committed_ids.contains(aid)
-                        && !delivered_artifact_ids.contains(aid)
-                        && store
-                            .and_then(|s| s.get(aid).ok())
-                            .flatten()
-                            .is_none_or(|item| {
-                                !matches!(
-                                    item.manifest.publication_state,
-                                    PublicationState::Deleted
-                                        | PublicationState::DeletePending
-                                )
-                            })
-                    {
-                        delivered_artifact_ids.push(aid.clone());
-                    }
-                }
-            }
-            let missing_items = match latest_outcome {
+            let verified_delivery =
+                super::work_events::verify_submission_deliverables(
+                    &rec,
+                    store,
+                    None,
+                    contract_revision,
+                    scope_to_active_version,
+                    false,
+                );
+            let delivered_artifact_ids =
+                verified_delivery.delivered_artifact_ids;
+            let mut missing_items = match latest_outcome {
                 Some(SubmissionOutcome::Partial { missing }) => missing.clone(),
                 _ => Vec::new(),
             };
+            let waived_by_override =
+                rec.work_contract.as_ref().is_some_and(|wc| {
+                    wc.objects.iter().any(|o| {
+                        matches!(
+                            o.verify_state,
+                            ObjectVerifyState::Overridden { .. }
+                        )
+                    })
+                });
+            if !waived_by_override {
+                for item in verified_delivery.missing_items {
+                    if !missing_items.contains(&item) {
+                        missing_items.push(item);
+                    }
+                }
+            }
+            let has_corrupt_loss =
+                !verified_delivery.corrupt_or_unreadable_ids.is_empty()
+                    && delivered_artifact_ids.is_empty();
             let has_registered_correction = rec
                 .revision_ledger
                 .iter()
@@ -2051,6 +2795,7 @@ impl Harness {
                     latest_outcome,
                     Some(SubmissionOutcome::Completed)
                 ))
+                || (has_corrupt_loss && missing_items.is_empty())
             {
                 "failed"
             } else if matches!(

@@ -189,10 +189,11 @@ pub fn classify_failure(raw_error: &str) -> FailureClass {
         "context_length_exceeded",
         "maximum context length",
     ];
-    const DETERMINISTIC_INTERNAL: [&str; 4] = [
+    const DETERMINISTIC_INTERNAL: [&str; 5] = [
         "object_ownership_denied",
         "idempotency_conflict",
         "same_error_circuit_breaker",
+        "max_tool_turns_reached",
         "strict_target",
     ];
     const DETERMINISTIC_STATUS_CODES: [&str; 9] = [

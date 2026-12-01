@@ -43,6 +43,7 @@ pub use session::{
     SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
     SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
     WorkAccessMode, WorkContract, WorkDependencySpec, WorkspaceTargetCandidate,
+    is_scratch_deliverable_name,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,

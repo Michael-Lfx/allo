@@ -821,6 +821,28 @@ impl ArtifactStore {
         self.read_payload_locked(artifact_id)
     }
 
+    pub(crate) fn read_chat_payload(
+        &self,
+        artifact_id: &str,
+        max_bytes: u64,
+    ) -> io::Result<Vec<u8>> {
+        validate_identifier(artifact_id)?;
+        let _guard = self.lock();
+        let manifest = self.committed_manifest_locked(artifact_id)?;
+        if manifest.superseded
+            || manifest.receipt.size_bytes > max_bytes
+            || self
+                .preferences_locked()?
+                .get(artifact_id)
+                .is_some_and(|p| p.trashed_at_ms.is_some())
+        {
+            return Err(invalid(
+                "artifact is no longer eligible for inline chat",
+            ));
+        }
+        self.read_payload_locked(artifact_id)
+    }
+
     pub(in crate::artifact_store) fn read_payload_locked(
         &self,
         artifact_id: &str,

@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_turn_limit_reached": "Зупинено після досягнення ліміту кроків інструментів до завершення остаточної відповіді.",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "Відкрити робочу область: {path}",
   "a11y.scroll_workspace_picker": "Область прокручування вибору робочої області",
   "composer.pin_workspace": "Закріпити робочий простір",
-  "composer.unpin_workspace": "Відкріпити робочий простір"
+  "composer.unpin_workspace": "Відкріпити робочий простір",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "Не створено придатного зведення чи остаточної відповіді, і немає доступного файлу результату.",
+  "chat.no_full_text_available": "Цього разу придатне зведення не згенеровано, тому наразі немає повного тексту для вставлення.",
+  "chat.full_text_truncated_open_file": "Початковий вміст занадто великий або не є звичайним текстом; відкрийте файл безпосередньо: {name}",
+  "chat.choose_file_preview_prompt": "Доступно кілька знімків файлів результатів; виберіть один для перегляду:"
 }

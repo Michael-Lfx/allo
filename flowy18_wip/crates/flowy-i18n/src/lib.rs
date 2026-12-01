@@ -662,4 +662,142 @@ mod tests {
         assert!(text.contains('3'));
         assert!(!text.contains("{n}"));
     }
+
+    #[test]
+    fn s2_t3_four_entry_a11y_and_question_status_copy_localized() {
+        let mut i18n = I18n::embedded("Flowy");
+        let keys = [
+            "a11y.origin_attention_target_titled",
+            "a11y.sidebar_attention_target_titled",
+            "a11y.queue_attention_target_titled",
+            "a11y.board_attention_target_titled",
+        ];
+        i18n.set_locale(Locale::ZhCn);
+        assert_eq!(
+            i18n.tf(
+                "a11y.origin_attention_target_titled",
+                &[("title", "报告")]
+            ),
+            "原问题定位 · 报告"
+        );
+        assert_eq!(
+            i18n.tf(
+                "a11y.sidebar_attention_target_titled",
+                &[("title", "报告")]
+            ),
+            "侧栏定位 · 报告"
+        );
+        assert_eq!(
+            i18n.tf("a11y.queue_attention_target_titled", &[("title", "报告")]),
+            "任务队列定位 · 报告"
+        );
+        assert_eq!(
+            i18n.tf("a11y.board_attention_target_titled", &[("title", "报告")]),
+            "看板定位 · 报告"
+        );
+        assert_eq!(i18n.t("chat.question_processing"), "处理中…");
+        assert_eq!(
+            i18n.tf("chat.question_scheduled_titled", &[("goal", "查天气")]),
+            "已安排 查天气"
+        );
+        i18n.set_locale(Locale::En);
+        assert_eq!(
+            i18n.tf(
+                "a11y.origin_attention_target_titled",
+                &[("title", "Report")]
+            ),
+            "Open from prompt · Report"
+        );
+        assert_eq!(
+            i18n.tf(
+                "a11y.sidebar_attention_target_titled",
+                &[("title", "Report")]
+            ),
+            "Open from sidebar · Report"
+        );
+        assert_eq!(
+            i18n.tf(
+                "a11y.queue_attention_target_titled",
+                &[("title", "Report")]
+            ),
+            "Open from queue · Report"
+        );
+        assert_eq!(
+            i18n.tf(
+                "a11y.board_attention_target_titled",
+                &[("title", "Report")]
+            ),
+            "Open from board · Report"
+        );
+        assert_eq!(i18n.t("chat.question_processing"), "Processing…");
+        assert!(
+            !i18n.t("chat.error_turn_limit_reached").trim().is_empty(),
+            "chat.error_turn_limit_reached must be localized in en"
+        );
+        i18n.set_locale(Locale::ZhCn);
+        assert!(
+            i18n.t("chat.error_turn_limit_reached").contains("上限"),
+            "chat.error_turn_limit_reached must be localized in zh-CN"
+        );
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            for key in keys {
+                let text = i18n.tf(key, &[("title", "demo")]);
+                assert!(
+                    text.contains("demo"),
+                    "{}: {key} -> {text}",
+                    locale.code()
+                );
+                assert!(!text.contains("{title}"), "{}: {key}", locale.code());
+            }
+            let cap_msg = i18n.t("chat.error_turn_limit_reached");
+            assert!(
+                !cap_msg.trim().is_empty()
+                    && cap_msg != "chat.error_turn_limit_reached",
+                "{}: missing chat.error_turn_limit_reached",
+                locale.code()
+            );
+            for s2_key in [
+                "chat.result_missing_deliverable",
+                "chat.no_full_text_available",
+                "chat.full_text_truncated_open_file",
+                "chat.choose_file_preview_prompt",
+            ] {
+                let translated =
+                    if s2_key == "chat.full_text_truncated_open_file" {
+                        i18n.tf(s2_key, &[("name", "brief.md")])
+                    } else {
+                        i18n.t(s2_key)
+                    };
+                assert!(
+                    !translated.trim().is_empty() && translated != s2_key,
+                    "{}: missing {s2_key}",
+                    locale.code()
+                );
+                if s2_key == "chat.full_text_truncated_open_file" {
+                    assert!(
+                        translated.contains("brief.md")
+                            && !translated.contains("{name}"),
+                        "{}: placeholder failure for {s2_key} -> {translated}",
+                        locale.code()
+                    );
+                }
+            }
+        }
+        i18n.set_locale(Locale::ZhCn);
+        assert_eq!(
+            i18n.t("chat.no_full_text_available"),
+            "这次没有生成可用的简报，目前没有全文可贴。"
+        );
+        assert!(
+            !i18n.t("chat.result_missing_deliverable").trim().is_empty()
+                && i18n.t("chat.result_missing_deliverable")
+                    != "chat.result_missing_deliverable"
+        );
+        i18n.set_locale(Locale::En);
+        assert!(
+            i18n.t("chat.no_full_text_available")
+                .contains("no full text")
+        );
+    }
 }

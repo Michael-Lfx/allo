@@ -113,7 +113,8 @@ fn main() {
             ChatLine::Reminder { title, text } => {
                 println!("[{index}] reminder: {title}: {text}");
             }
-            ChatLine::AutomationResult { text } => {
+            ChatLine::AutomationResult { text }
+            | ChatLine::ArtifactText { text } => {
                 println!("[{index}] automation result: {text}");
             }
             ChatLine::TaskReceipt { task_id, .. } => {

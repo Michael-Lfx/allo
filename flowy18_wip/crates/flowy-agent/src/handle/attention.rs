@@ -150,7 +150,37 @@ fn known_delivered_outputs(
     out
 }
 
-fn default_origin_message_id(rec: &SessionRecord) -> Option<String> {
+pub(super) struct OriginTurnIndex {
+    pub(super) origin_to_turn: HashMap<String, usize>,
+    pub(super) turn_message_ids: Vec<String>,
+}
+
+pub(super) fn build_origin_turn_index(rec: &SessionRecord) -> OriginTurnIndex {
+    let mut origin_to_turn = HashMap::new();
+    let mut turn_message_ids = Vec::new();
+    for msg in rec
+        .messages
+        .iter()
+        .filter(|m| super::work_events::is_visible_user_prompt(m))
+    {
+        let turn_idx = turn_message_ids.len();
+        origin_to_turn.entry(msg.id.clone()).or_insert(turn_idx);
+        if let Some(origin) = rec
+            .submission_attributions
+            .get(&msg.id)
+            .and_then(|a| a.origin_message_id.as_ref())
+        {
+            origin_to_turn.entry(origin.clone()).or_insert(turn_idx);
+        }
+        turn_message_ids.push(msg.id.clone());
+    }
+    OriginTurnIndex {
+        origin_to_turn,
+        turn_message_ids,
+    }
+}
+
+pub(super) fn default_origin_message_id(rec: &SessionRecord) -> Option<String> {
     latest_session_submission_id(rec)
         .and_then(|sub| {
             rec.submission_attributions
@@ -447,6 +477,9 @@ fn collect_session_record_attentions(
             .and_then(|map| map.get(&card_id).cloned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| title.clone());
+        let card_title = super::sanitize_user_facing_text(card_title.trim())
+            .trim()
+            .to_owned();
         items.push((
             AttentionItem {
                 event_key: format!("card:{}:{card_id}", rec.id),
@@ -1129,6 +1162,48 @@ fn sort_attention_items(items: &mut [AttentionItem]) {
     });
 }
 
+/// Ensure active pending-card attention items across ALL owners (Router + child
+/// Workers) of one conversation never expose colliding UIA titles.
+fn disambiguate_root_attention_titles(items: &mut [(AttentionItem, bool)]) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (item, dismissed) in items.iter() {
+        if !*dismissed && item.kind == AttentionKind::PendingCard {
+            let key = item.title.trim().to_owned();
+            if !key.is_empty() {
+                *counts.entry(key).or_insert(0) += 1;
+            }
+        }
+    }
+    if counts.values().all(|&c| c <= 1) {
+        return;
+    }
+    let mut order: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, (item, dismissed))| {
+            (!*dismissed
+                && item.kind == AttentionKind::PendingCard
+                && counts.get(item.title.trim()).copied().unwrap_or(0) > 1)
+                .then_some(ix)
+        })
+        .collect();
+    order.sort_by_key(|&ix| {
+        let item = &items[ix].0;
+        (
+            item.updated_at,
+            item.owner_session_id.clone(),
+            item.card_id.clone().unwrap_or_default(),
+        )
+    });
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for ix in order {
+        let base = items[ix].0.title.trim().to_owned();
+        let seq = seen.entry(base.clone()).or_insert(0);
+        *seq += 1;
+        items[ix].0.title = format!("{base} ({seq})");
+    }
+}
+
 impl AgentHandle {
     fn collect_all_attentions_internal(
         &self,
@@ -1226,6 +1301,7 @@ impl AgentHandle {
                 };
                 (*dismissed, rank, std::cmp::Reverse(item.updated_at))
             });
+            disambiguate_root_attention_titles(list);
         }
         per_root
     }
@@ -1368,6 +1444,7 @@ impl AgentHandle {
                 verifier.as_ref(),
             ));
         }
+        disambiguate_root_attention_titles(&mut out);
         out
     }
 
@@ -1595,27 +1672,8 @@ impl AgentHandle {
         let Some(rec) = engine.session(session_id) else {
             return Vec::new();
         };
-        let mut user_turn_count = 0_usize;
-        let mut origin_to_turn: HashMap<String, usize> = HashMap::new();
-        for msg in rec
-            .messages
-            .iter()
-            .filter(|m| super::work_events::is_visible_user_prompt(m))
-        {
-            origin_to_turn
-                .entry(msg.id.clone())
-                .or_insert(user_turn_count);
-            if let Some(origin) = rec
-                .submission_attributions
-                .get(&msg.id)
-                .and_then(|a| a.origin_message_id.as_ref())
-            {
-                origin_to_turn
-                    .entry(origin.clone())
-                    .or_insert(user_turn_count);
-            }
-            user_turn_count += 1;
-        }
+        let origin_index = build_origin_turn_index(&rec);
+        let user_turn_count = origin_index.turn_message_ids.len();
         if user_turn_count == 0 {
             return Vec::new();
         }
@@ -1626,7 +1684,7 @@ impl AgentHandle {
                 let turn_idx = item
                     .origin_message_id
                     .as_deref()
-                    .and_then(|o| origin_to_turn.get(o).copied())
+                    .and_then(|o| origin_index.origin_to_turn.get(o).copied())
                     .unwrap_or(fallback_turn);
                 (turn_idx, item.clone())
             })

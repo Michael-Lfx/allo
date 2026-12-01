@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_turn_limit_reached": "หยุดการทำงานหลังจากถึงขีดจำกัดขั้นตอนของเครื่องมือแล้วก่อนสรุปคำตอบสุดท้าย",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "เปิดพื้นที่ทำงาน: {path}",
   "a11y.scroll_workspace_picker": "พื้นที่เลื่อนตัวเลือกพื้นที่ทำงาน",
   "composer.pin_workspace": "ปักหมุดพื้นที่ทำงาน",
-  "composer.unpin_workspace": "เลิกปักหมุดพื้นที่ทำงาน"
+  "composer.unpin_workspace": "เลิกปักหมุดพื้นที่ทำงาน",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "ไม่ได้สร้างรายงานสรุปหรือคำตอบสุดท้ายที่ใช้งานได้ และไม่มีไฟล์ผลลัพธ์ที่ส่งมอบได้",
+  "chat.no_full_text_available": "ครั้งนี้ไม่ได้สร้างรายงานสรุปที่ใช้งานได้ จึงยังไม่มีข้อความฉบับเต็มให้วางในขณะนี้",
+  "chat.full_text_truncated_open_file": "เนื้อหาต้นฉบับยาวเกินไปหรือไม่ใช่ข้อความล้วน กรุณาเปิดไฟล์โดยตรง: {name}",
+  "chat.choose_file_preview_prompt": "พบสแนปช็อตไฟล์ผลลัพธ์ที่เปิดได้หลายรายการ กรุณาเลือกรายการที่ต้องการดู:"
 }

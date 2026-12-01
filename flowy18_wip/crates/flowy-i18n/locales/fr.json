@@ -1040,6 +1040,7 @@
   "chat.error_retry_network": "External data is temporarily unavailable — please try again",
   "chat.error_retry_timeout": "Request timed out — retry or narrow the scope",
   "chat.error_retry_generic": "Task interrupted — please try again",
+  "chat.error_turn_limit_reached": "Arrêt après avoir atteint la limite d'étapes d'outil avant la réponse finale.",
   "a11y.task_action_titled": "{action} · {title}",
   "a11y.task_action_numbered": "{action} · {title} (#{index})",
   "notice.target_changed_reselect": "The target file moved or changed; please confirm it again before editing.",
@@ -1078,5 +1079,17 @@
   "chat.open_workspace_folder_tip": "Ouvrir l'espace de travail : {path}",
   "a11y.scroll_workspace_picker": "Zone de défilement du sélecteur d'espace de travail",
   "composer.pin_workspace": "Épingler l’espace de travail",
-  "composer.unpin_workspace": "Désépingler l’espace de travail"
+  "composer.unpin_workspace": "Désépingler l’espace de travail",
+  "chat.question_processing": "Processing…",
+  "chat.question_scheduled": "Scheduled",
+  "chat.question_scheduled_titled": "Scheduled · {goal}",
+  "chat.question_retrying": "Retrying",
+  "a11y.origin_attention_target_titled": "Open from prompt · {title}",
+  "a11y.sidebar_attention_target_titled": "Open from sidebar · {title}",
+  "a11y.queue_attention_target_titled": "Open from queue · {title}",
+  "a11y.board_attention_target_titled": "Open from board · {title}",
+  "chat.result_missing_deliverable": "Aucun rapport exploitable ni réponse finale n'a été produit, et aucun fichier livrable n'est disponible.",
+  "chat.no_full_text_available": "Aucun rapport exploitable n'a été généré cette fois-ci ; aucun texte complet n'est disponible à coller.",
+  "chat.full_text_truncated_open_file": "Le contenu d'origine est trop volumineux ou n'est pas en texte brut ; ouvrez directement le fichier : {name}",
+  "chat.choose_file_preview_prompt": "Plusieurs instantanés de fichiers livrables sont disponibles ; sélectionnez-en un à consulter :"
 }

@@ -625,9 +625,15 @@ impl StudioPanel {
         }
         if let Some(focus_cid) = self.pending_card_focus_target.take()
             && let Some(handle) =
-                self.pending_card_focus_handles.get(&focus_cid)
+                self.pending_card_focus_handles.get(&focus_cid).cloned()
         {
             handle.focus(window, cx);
+            // Closing an overlay schedules `OverlayHost::restore_after_paint`
+            // via `window.defer`; re-apply focus afterwards so queue-popover
+            // jumps stay on the selected card instead of snapping back.
+            window.defer(cx, move |window, cx| {
+                handle.focus(window, cx);
+            });
         }
     }
 

@@ -146,6 +146,7 @@ pub fn collect_step_turns(
                 }
                 ChatLine::Assistant { .. }
                 | ChatLine::AutomationResult { .. }
+                | ChatLine::ArtifactText { .. }
                 | ChatLine::Reminder { .. }
                 | ChatLine::TaskReceipt { .. } => {}
                 ChatLine::Reasoning {
@@ -1499,6 +1500,7 @@ mod tests {
                     rows: rows.clone(),
                     streaming: Some(stream_ix),
                     status: TurnStatus::Running,
+                    ..ChatHistory::default()
                 },
                 cx,
             );
@@ -1518,6 +1520,7 @@ mod tests {
                 rows: rows.clone(),
                 streaming: Some(stream_ix),
                 status: TurnStatus::Running,
+                ..ChatHistory::default()
             };
             let t0 = std::time::Instant::now();
             feed.update(cx, |feed, cx| {

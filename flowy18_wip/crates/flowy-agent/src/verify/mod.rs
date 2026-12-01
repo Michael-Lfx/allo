@@ -106,6 +106,7 @@ pub mod resolver;
 mod tests;
 
 pub use self::contract::BriefContract;
+pub use self::contract::{extract_explicit_filenames, parse_deliverable_specs};
 use self::ooxml::{
     SlideL1Stats, VerifiedArtifact, push_unique, verify_deck_file_with_shapes,
     verify_docx_file, verify_xlsx_file,

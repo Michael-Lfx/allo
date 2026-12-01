@@ -918,6 +918,7 @@ fn tail_cache_hits_unchanged_and_incrementally_parses_appends_including_torn_tai
         draft_target: None,
         expected_task_version: None,
         dependency: None,
+        expected_deliverables: Vec::new(),
     };
     let mut repaired_bytes = raw_before_torn;
     repaired_bytes

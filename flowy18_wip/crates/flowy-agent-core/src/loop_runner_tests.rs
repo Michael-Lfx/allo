@@ -594,7 +594,19 @@ async fn run_turn_stops_at_max_tool_turns_cap() {
     )
     .await
     .unwrap();
-    assert_eq!(result.outcome, LoopOutcome::Completed);
+    assert_eq!(result.outcome, LoopOutcome::Failed);
+    let err = result
+        .error
+        .as_deref()
+        .expect("max tool turn cap truncation must emit a failure reason");
+    assert!(
+        err.contains("MAX_TOOL_TURNS_REACHED"),
+        "expected deterministic cap marker, got {err:?}"
+    );
+    assert_eq!(
+        crate::retry_policy::classify_failure(err),
+        crate::retry_policy::FailureClass::Deterministic
+    );
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         super::MAX_TOOL_TURNS_PER_SUBMISSION
@@ -1493,4 +1505,421 @@ async fn custom_read_only_metadata_allows_one_transient_retry_while_mutating_tri
     .unwrap();
     assert_eq!(res_ro.outcome, LoopOutcome::Failed);
     assert_eq!(readonly_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn s2_t0_repro_24_turn_scratch_loop_without_final_body() {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-loop-s2-t0-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let scratch_path = root.join("_scratch_note.txt");
+    let scratch_writer = scratch_path.clone();
+
+    let tool = make_test_tool(
+        crate::tools::ToolDefinition::new(
+            "write_scratch",
+            "write an 11-byte scratch note",
+            serde_json::json!({
+                "type": "object",
+                "properties": { "step": { "type": "integer" } },
+                "required": ["step"]
+            }),
+            move |args, _ctx| {
+                let path = scratch_writer.clone();
+                let step = args
+                    .arguments
+                    .get("step")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                Box::pin(async move {
+                    if step == 0 {
+                        std::fs::write(&path, b"todo: retry").unwrap();
+                    }
+                    crate::types::ToolExecutionResult::success_text(
+                        format!("scratch_step_{step}"),
+                        serde_json::json!({ "step": step }),
+                    )
+                })
+            },
+        )
+        .with_read_only(false),
+    );
+
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stream_calls = Arc::clone(&calls);
+    let stream = rpi_agent::stream_fn(move |model, _context, _| {
+        let idx =
+            stream_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+            kind: rpi_ai::types::ToolCallType,
+            id: format!("t0-scratch-{idx}"),
+            name: "write_scratch".into(),
+            arguments: serde_json::json!({ "step": idx }),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        msg.stop_reason = StopReason::ToolUse;
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+
+    let (emitter, _events) = CollectorEmitter::new();
+    let res = run_turn(
+        TurnRequest {
+            session_id: None,
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "检索今天要闻并整理简报".into(),
+            route: route(),
+            tools: vec![tool],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::new(),
+            signal: CancelToken::new(),
+            pre_tool_hook: None,
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        super::MAX_TOOL_TURNS_PER_SUBMISSION
+    );
+    assert_eq!(std::fs::metadata(&scratch_path).unwrap().len(), 11);
+    let has_final_body = res.messages.iter().any(|m| {
+        m.role == crate::Role::Assistant && !m.text().trim().is_empty()
+    });
+    assert!(
+        !has_final_body,
+        "24-turn cap baseline produced 0 final body"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn s2_t2a_turn_24_normal_final_answer_still_completes() {
+    let tool = make_test_tool(crate::tools::ToolDefinition::new(
+        "probe_step",
+        "tool step before final text on turn 24",
+        serde_json::json!({"type": "object"}),
+        |_args, _ctx| {
+            Box::pin(async {
+                crate::types::ToolExecutionResult::success_text(
+                    "step ok",
+                    serde_json::json!({"ok": true}),
+                )
+            })
+        },
+    ));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stream_calls = Arc::clone(&calls);
+    let stream = rpi_agent::stream_fn(move |model, _context, _| {
+        let idx =
+            stream_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        let reason = if idx + 1 < super::MAX_TOOL_TURNS_PER_SUBMISSION {
+            msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+                kind: rpi_ai::types::ToolCallType,
+                id: format!("t24-ok-{idx}"),
+                name: "probe_step".into(),
+                arguments: serde_json::json!({"step": idx}),
+                thought_signature: None,
+                namespace: None,
+                recorded: None,
+            })];
+            msg.stop_reason = StopReason::ToolUse;
+            DoneReason::ToolUse
+        } else {
+            msg.content = vec![Content::text("第 24 轮给出最终结论。")];
+            msg.stop_reason = StopReason::Stop;
+            DoneReason::Stop
+        };
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+
+    let (emitter, _) = CollectorEmitter::new();
+    let result = run_turn(
+        TurnRequest {
+            session_id: Some("s-turn24-ok".into()),
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "整理第 24 轮结果".into(),
+            route: route(),
+            tools: vec![tool],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::new(),
+            signal: CancelToken::new(),
+            pre_tool_hook: None,
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.outcome, LoopOutcome::Completed);
+    assert_eq!(result.error, None);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        super::MAX_TOOL_TURNS_PER_SUBMISSION
+    );
+    assert!(result.messages.iter().any(|m| {
+        m.role == crate::Role::Assistant
+            && m.text().contains("第 24 轮给出最终结论")
+    }));
+}
+
+#[tokio::test]
+async fn s2_t2a_turn_24_cancel_approval_and_provider_error_preserve_semantics()
+{
+    let make_step_tool = || {
+        make_test_tool(crate::tools::ToolDefinition::new(
+            "probe_step",
+            "step tool",
+            serde_json::json!({"type": "object"}),
+            |_args, _ctx| {
+                Box::pin(async {
+                    crate::types::ToolExecutionResult::success_text(
+                        "ok",
+                        serde_json::json!({"ok": true}),
+                    )
+                })
+            },
+        ))
+    };
+
+    // 1) WaitingForUser on turn 24
+    let calls_ask = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sc_ask = Arc::clone(&calls_ask);
+    let hook_ask: super::PreToolHook = Arc::new(|call_id, name, args| {
+        if call_id == "ask-23" {
+            super::PreToolDecision::Ask {
+                target_summary: name.to_owned(),
+                args_hash: super::canonical_tool_args_json(name, args),
+                risk_reason: "turn 24 confirm".to_owned(),
+                command_preview: "echo confirm".to_owned(),
+            }
+        } else {
+            super::PreToolDecision::Allow
+        }
+    });
+    let stream_ask = rpi_agent::stream_fn(move |model, _, _| {
+        let idx = sc_ask.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+            kind: rpi_ai::types::ToolCallType,
+            id: format!("ask-{idx}"),
+            name: "probe_step".into(),
+            arguments: serde_json::json!({"step": idx}),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        msg.stop_reason = StopReason::ToolUse;
+        let (mut p, c) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            p.push(AssistantMessageEvent::Done {
+                reason: DoneReason::ToolUse,
+                message: msg,
+            })
+            .await;
+        });
+        c
+    });
+    let (e1, _) = CollectorEmitter::new();
+    let r_ask = run_turn(
+        TurnRequest {
+            session_id: Some("s-t24-ask".into()),
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "p".into(),
+            route: route(),
+            tools: vec![make_step_tool()],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::new(),
+            signal: CancelToken::new(),
+            pre_tool_hook: Some(hook_ask),
+        },
+        stream_ask,
+        Arc::new(e1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_ask.outcome, LoopOutcome::WaitingForUser);
+    assert!(r_ask.pending_approval.is_some());
+
+    // 2) Aborted on turn 24
+    let sig = CancelToken::new();
+    let hook_sig = sig.clone();
+    let calls_ab = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sc_ab = Arc::clone(&calls_ab);
+    let hook_ab: super::PreToolHook = Arc::new(move |call_id, _, _| {
+        if call_id == "ab-23" {
+            hook_sig.cancel();
+        }
+        super::PreToolDecision::Allow
+    });
+    let stream_ab = rpi_agent::stream_fn(move |model, _, _| {
+        let idx = sc_ab.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+            kind: rpi_ai::types::ToolCallType,
+            id: format!("ab-{idx}"),
+            name: "probe_step".into(),
+            arguments: serde_json::json!({"step": idx}),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        msg.stop_reason = StopReason::ToolUse;
+        let (mut p, c) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            p.push(AssistantMessageEvent::Done {
+                reason: DoneReason::ToolUse,
+                message: msg,
+            })
+            .await;
+        });
+        c
+    });
+    let (e2, _) = CollectorEmitter::new();
+    let r_ab = run_turn(
+        TurnRequest {
+            session_id: Some("s-t24-ab".into()),
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "p".into(),
+            route: route(),
+            tools: vec![make_step_tool()],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::new(),
+            signal: sig,
+            pre_tool_hook: Some(hook_ab),
+        },
+        stream_ab,
+        Arc::new(e2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_ab.outcome, LoopOutcome::Aborted);
+
+    // 3) Provider StopReason::Error on turn 24 preserves provider error message
+    let calls_err = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sc_err = Arc::clone(&calls_err);
+    let stream_err = rpi_agent::stream_fn(move |model, _, _| {
+        let idx = sc_err.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        let reason = if idx + 1 < super::MAX_TOOL_TURNS_PER_SUBMISSION {
+            msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+                kind: rpi_ai::types::ToolCallType,
+                id: format!("err-{idx}"),
+                name: "probe_step".into(),
+                arguments: serde_json::json!({"step": idx}),
+                thought_signature: None,
+                namespace: None,
+                recorded: None,
+            })];
+            msg.stop_reason = StopReason::ToolUse;
+            DoneReason::ToolUse
+        } else {
+            msg.stop_reason = StopReason::Error;
+            msg.error_message = Some("upstream 502 bad gateway".into());
+            DoneReason::Stop
+        };
+        let (mut p, c) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            p.push(AssistantMessageEvent::Done {
+                reason,
+                message: msg,
+            })
+            .await;
+        });
+        c
+    });
+    let (e3, _) = CollectorEmitter::new();
+    let r_err = run_turn(
+        TurnRequest {
+            session_id: Some("s-t24-err".into()),
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "p".into(),
+            route: route(),
+            tools: vec![make_step_tool()],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::new(),
+            signal: CancelToken::new(),
+            pre_tool_hook: None,
+        },
+        stream_err,
+        Arc::new(e3),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_err.outcome, LoopOutcome::Failed);
+    let err_msg = r_err.error.as_deref().unwrap_or("");
+    assert!(err_msg.contains("upstream 502"), "got {err_msg:?}");
+    assert!(!err_msg.contains("MAX_TOOL_TURNS_REACHED"));
 }

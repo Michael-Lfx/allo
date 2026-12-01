@@ -37,8 +37,8 @@ use crate::config::LlmConfig;
 pub use crate::index::AgentWorkspace;
 use crate::index::{SessionIndex, SessionRecord as IndexRecord};
 use crate::projection::{
-    ChatHistory, ChatLine, ChatProjection, FileChangeKind, TurnStatus,
-    VerificationIssue,
+    ChatHistory, ChatLine, ChatLineRole, ChatProjection, FileChangeKind,
+    QuestionTurnPhase, QuestionTurnStatus, TurnStatus, VerificationIssue,
 };
 use crate::title::{self, TITLE_MAX_CHARS};
 
@@ -397,6 +397,7 @@ struct AcceptedClaim {
     submission_id: String,
     attempts: u32,
     expected_task_version: Option<u32>,
+    expected_deliverables: Vec<flowy_agent_core::RequiredDeliverable>,
     dependency_context: Option<work::DependencyContext>,
     attribution: SubmissionAttribution,
     heartbeat_cancel: CancelToken,
@@ -433,6 +434,10 @@ struct UiState {
     active_claims: Mutex<HashMap<String, AcceptedClaim>>,
     /// Normalized directory-level read/write leases across all running turns.
     workspace_locks: WorkspaceLockTable,
+    /// Terminal `TurnStatus` staged by `UiObserver` until `submit_message` finishes
+    /// post-turn commits (`commit_worker_question_result`, `finish_accepted_if_owned`,
+    /// `settle_announcement`) so callers never observe idle before summary/claim settlement.
+    deferred_terminal_statuses: Mutex<HashMap<String, Option<TurnStatus>>>,
     /// Per-Router bounded memory inbox for coalescing Worker terminal events.
     /// Strict leaf lock.
     router_inboxes: Mutex<HashMap<String, work_events::RouterInbox>>,
@@ -518,6 +523,7 @@ impl UiState {
             active: Mutex::new(None),
             active_claims: Mutex::new(HashMap::new()),
             workspace_locks: WorkspaceLockTable::new(),
+            deferred_terminal_statuses: Mutex::new(HashMap::new()),
             router_inboxes: Mutex::new(HashMap::new()),
             max_concurrent_works: AtomicUsize::new(
                 DEFAULT_MAX_CONCURRENT_WORKS,
@@ -583,6 +589,41 @@ impl UiState {
     ) -> bool {
         lock(&self.dependency_requeues)
             .remove(&(session_id.to_owned(), submission_id.to_owned()))
+    }
+
+    pub(super) fn flush_deferred_terminal_status(&self, session_id: &str) {
+        let Some(staged) =
+            lock(&self.deferred_terminal_statuses).remove(session_id)
+        else {
+            return;
+        };
+        let Some(status) = staged else {
+            return;
+        };
+        let root_id = {
+            let mut live = lock(&self.live);
+            if let Some(entry) = live.get_mut(session_id) {
+                if !matches!(entry.status, TurnStatus::DeliveryFailed)
+                    && !matches!(status, TurnStatus::Running)
+                {
+                    entry.status = status;
+                }
+                (entry.role == SessionRole::Worker)
+                    .then(|| entry.root_session_id.clone())
+                    .flatten()
+            } else {
+                None
+            }
+        };
+        self.push_update(AgentUpdate::Session {
+            id: session_id.to_owned(),
+        });
+        if let Some(root_id) = root_id
+            && root_id != session_id
+        {
+            self.push_update(AgentUpdate::Session { id: root_id });
+        }
+        self.push_update(AgentUpdate::Sessions);
     }
 
     fn push_update(&self, update: AgentUpdate) {
@@ -1410,8 +1451,13 @@ impl AgentHandle {
         if role == SessionRole::Router {
             let stream_snapshot =
                 streaming.and_then(|idx| rows.get(idx).cloned());
-            self.append_projected_question_results(&active_id, &mut rows);
-            self.append_projected_child_cards(&active_id, &mut rows);
+            let mut projected_result_rows =
+                self.append_projected_question_results(&active_id, &mut rows);
+            self.append_projected_child_cards(
+                &active_id,
+                &mut rows,
+                &mut projected_result_rows,
+            );
             let shifted_streaming = match (streaming, stream_snapshot.as_ref())
             {
                 (Some(idx), Some(target)) => {
@@ -1426,15 +1472,41 @@ impl AgentHandle {
             };
             let active_end = rows.len();
             self.append_pending_router_followups(&active_id, &mut rows);
+            let pending_user_rows = rows.len() - active_end;
+            let (roles, question_statuses) =
+                self.classify_history_projection(&HistoryClassifyInput {
+                    session_id: &active_id,
+                    role,
+                    rows: &rows,
+                    streaming: shifted_streaming,
+                    status: &status,
+                    pending_user_rows,
+                    projected_result_rows: &projected_result_rows,
+                });
             return ChatHistory {
-                pending_user_rows: rows.len() - active_end,
+                pending_user_rows,
                 rows,
+                roles,
+                question_statuses,
                 streaming: shifted_streaming,
                 status,
             };
         }
+        let empty_results = BTreeSet::new();
+        let (roles, question_statuses) =
+            self.classify_history_projection(&HistoryClassifyInput {
+                session_id: &active_id,
+                role,
+                rows: &rows,
+                streaming,
+                status: &status,
+                pending_user_rows: 0,
+                projected_result_rows: &empty_results,
+            });
         ChatHistory {
             rows,
+            roles,
+            question_statuses,
             streaming,
             status,
             pending_user_rows: 0,
@@ -1442,20 +1514,22 @@ impl AgentHandle {
     }
 
     /// Deterministically project host-saved per-question Worker conclusions
-    /// under their originating Router user prompt (strictly before any later prompt).
+    /// under their originating Router user prompt (strictly before any later prompt),
+    /// returning the final row indices in `rows` that belong to committed results.
     fn append_projected_question_results(
         &self,
         router_id: &str,
         rows: &mut Vec<ChatLine>,
-    ) {
+    ) -> BTreeSet<usize> {
+        let mut tracked_rows = BTreeSet::new();
         let Some(engine) = lock(&self.inner.engine).clone() else {
-            return;
+            return tracked_rows;
         };
         let Some(router_rec) = engine.session(router_id) else {
-            return;
+            return tracked_rows;
         };
         if router_rec.question_results.is_empty() {
-            return;
+            return tracked_rows;
         }
         let user_positions: Vec<usize> = rows
             .iter()
@@ -1464,28 +1538,20 @@ impl AgentHandle {
                 matches!(line, ChatLine::User { .. }).then_some(idx)
             })
             .collect();
-        let mut origin_to_turn: HashMap<String, usize> = HashMap::new();
-        for (turn_idx, msg) in router_rec
-            .messages
-            .iter()
-            .filter(|m| work_events::is_visible_user_prompt(m))
-            .enumerate()
-        {
-            if turn_idx >= user_positions.len() {
-                break;
-            }
-            origin_to_turn.entry(msg.id.clone()).or_insert(turn_idx);
-            if let Some(origin) = router_rec
-                .submission_attributions
-                .get(&msg.id)
-                .and_then(|a| a.origin_message_id.as_ref())
-            {
-                origin_to_turn.entry(origin.clone()).or_insert(turn_idx);
-            }
-        }
-        let mut turn_inserts: Vec<Vec<ChatLine>> =
+        let origin_index = attention::build_origin_turn_index(&router_rec);
+        let mut turn_inserts: Vec<Vec<(ChatLine, bool)>> =
             vec![Vec::new(); user_positions.len()];
-        let mut tail_inserts: Vec<ChatLine> = Vec::new();
+        let mut tail_inserts: Vec<(ChatLine, bool)> = Vec::new();
+
+        // Partition committed QuestionResultRecords per `(target_turn, origin_message_id)`
+        // so valid multi-worker optional summaries replace the individual lines strictly
+        // when the summary matches all current records for that origin; otherwise each
+        // committed record stays readable directly under its originating question.
+        let mut grouped: Vec<(
+            Option<usize>,
+            Option<String>,
+            Vec<&flowy_agent_core::QuestionResultRecord>,
+        )> = Vec::new();
         for result in &router_rec.question_results {
             if result.delivered_via_router_message || !result.delivered_to_chat
             {
@@ -1497,9 +1563,25 @@ impl AgentHandle {
                 result
                     .origin_message_id
                     .as_deref()
-                    .and_then(|o| origin_to_turn.get(o).copied())
+                    .and_then(|o| origin_index.origin_to_turn.get(o).copied())
             };
-            let (seg_start, seg_end) = match target_turn {
+            let origin_opt = (!result.legacy_fallback)
+                .then(|| result.origin_message_id.clone())
+                .flatten();
+            if let Some(bucket) = origin_opt.as_ref().and_then(|origin| {
+                grouped.iter_mut().find(|(t, o, _)| {
+                    *t == target_turn && o.as_deref() == Some(origin.as_str())
+                })
+            }) {
+                bucket.2.push(result);
+            } else {
+                grouped.push((target_turn, origin_opt, vec![result]));
+            }
+        }
+
+        for (target_turn, _origin_opt, group) in grouped {
+            let valid_turn = target_turn.filter(|&t| t < user_positions.len());
+            let (seg_start, seg_end) = match valid_turn {
                 Some(t) => (
                     user_positions[t],
                     user_positions.get(t + 1).copied().unwrap_or(rows.len()),
@@ -1508,45 +1590,159 @@ impl AgentHandle {
                     (user_positions.last().copied().unwrap_or(0), rows.len())
                 }
             };
-            if result.is_error {
-                let already = rows[seg_start..seg_end].iter().any(|l| {
-                    matches!(l, ChatLine::Status { text } if text == "chat.status_error")
-                });
-                if !already {
-                    let line = ChatLine::Status {
-                        text: "chat.status_error".into(),
+            let max_rev =
+                group.iter().map(|r| r.contract_revision).max().unwrap_or(0);
+            let mut cur_keys: Vec<&str> =
+                group.iter().map(|r| r.result_key.as_str()).collect();
+            cur_keys.sort_unstable();
+            cur_keys.dedup();
+            let valid_summary = group.iter().find_map(|r| {
+                let body = r.summary_body.as_deref()?;
+                let rev = r.summary_contract_revision?;
+                let mut sum_keys: Vec<&str> =
+                    r.summary_result_keys.iter().map(String::as_str).collect();
+                sum_keys.sort_unstable();
+                sum_keys.dedup();
+                (rev == max_rev && sum_keys == cur_keys).then_some(body)
+            });
+
+            if let Some(summary) = valid_summary {
+                let combined_raw_body = group
+                    .iter()
+                    .filter(|r| !r.is_error && !r.body.trim().is_empty())
+                    .map(|r| {
+                        let title = work_events::sanitize_user_facing_text(
+                            r.worker_title.trim(),
+                        );
+                        let body = work_events::sanitize_user_facing_text(
+                            r.body.trim(),
+                        );
+                        if title.is_empty() {
+                            body
+                        } else {
+                            format!("**{title}**\n\n{body}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let summary_is_longer = !combined_raw_body.trim().is_empty()
+                    && summary.trim().chars().count()
+                        > combined_raw_body.chars().count();
+                if summary_is_longer {
+                    let raw_line = ChatLine::Reasoning {
+                        text: combined_raw_body,
+                        duration_secs: 0,
+                        live: false,
                     };
-                    if let Some(t) = target_turn {
-                        turn_inserts[t].push(line);
+                    if let Some(t) = valid_turn {
+                        turn_inserts[t].push((raw_line, false));
                     } else {
-                        tail_inserts.push(line);
+                        tail_inserts.push((raw_line, false));
                     }
+                }
+                let rendered =
+                    work_events::render_origin_group_text(summary, &group);
+                let line = ChatLine::Assistant { text: rendered };
+                if let Some(t) = valid_turn {
+                    turn_inserts[t].push((line, true));
+                } else {
+                    tail_inserts.push((line, true));
                 }
                 continue;
             }
-            let rendered = work_events::render_question_result_text(result);
-            let needle = result.body.trim();
-            let already = rows[seg_start..seg_end].iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text == &rendered || (!needle.is_empty() && text.contains(needle)))
-            });
-            let dup_pending = match target_turn {
-                Some(t) => turn_inserts[t].iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text == &rendered)
-                }),
-                None => tail_inserts.iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text == &rendered)
-                }),
-            };
-            if !already && !dup_pending {
-                let line = ChatLine::Assistant { text: rendered };
-                if let Some(t) = target_turn {
-                    turn_inserts[t].push(line);
-                } else {
-                    tail_inserts.push(line);
+
+            for result in group {
+                if result.result_key.starts_with("paste:")
+                    && result.artifact_ids.is_empty()
+                    && !result.worker_id.starts_with("paste:")
+                {
+                    let row = (
+                        ChatLine::ArtifactText {
+                            text: result.body.clone(),
+                        },
+                        true,
+                    );
+                    if let Some(turn) = valid_turn {
+                        turn_inserts[turn].push(row);
+                    } else {
+                        tail_inserts.push(row);
+                    }
+                    continue;
+                }
+                if result.is_error {
+                    let trimmed = result.body.trim();
+                    let status_key = if trimmed.starts_with("chat.")
+                        || trimmed.starts_with("notice.")
+                        || trimmed.starts_with("board.")
+                    {
+                        trimmed.to_owned()
+                    } else {
+                        "chat.status_error".to_owned()
+                    };
+                    let already = rows[seg_start..seg_end].iter().any(|l| {
+                        matches!(l, ChatLine::Status { text } if text == &status_key)
+                    }) || match valid_turn {
+                        Some(t) => turn_inserts[t].iter().any(|(l, _)| {
+                            matches!(l, ChatLine::Status { text } if text == &status_key)
+                        }),
+                        None => tail_inserts.iter().any(|(l, _)| {
+                            matches!(l, ChatLine::Status { text } if text == &status_key)
+                        }),
+                    };
+                    if !already {
+                        let line = ChatLine::Status { text: status_key };
+                        if let Some(t) = valid_turn {
+                            turn_inserts[t].push((line, false));
+                        } else {
+                            tail_inserts.push((line, false));
+                        }
+                    }
+                    continue;
+                }
+                let rendered = work_events::render_question_result_text(result);
+                if result.legacy_fallback {
+                    let needle = result.body.trim();
+                    let existing_pos =
+                        rows[seg_start..seg_end].iter().position(|l| {
+                            matches!(
+                                l,
+                                ChatLine::Assistant { text }
+                                    if text == &rendered
+                                        || (!needle.is_empty()
+                                            && text.contains(needle))
+                            )
+                        });
+                    if let Some(rel) = existing_pos {
+                        tracked_rows.insert(seg_start + rel);
+                        continue;
+                    }
+                }
+                let dup_pending = match valid_turn {
+                    Some(t) => turn_inserts[t].iter().any(|(l, _)| {
+                        matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                    }),
+                    None => tail_inserts.iter().any(|(l, _)| {
+                        matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                    }),
+                };
+                if !dup_pending {
+                    let line = ChatLine::Assistant { text: rendered };
+                    if let Some(t) = valid_turn {
+                        turn_inserts[t].push((line, true));
+                    } else {
+                        tail_inserts.push((line, true));
+                    }
                 }
             }
         }
-        splice_turn_inserts(rows, &user_positions, turn_inserts, tail_inserts);
+        splice_turn_inserts(
+            rows,
+            &user_positions,
+            turn_inserts,
+            tail_inserts,
+            &mut tracked_rows,
+        );
+        tracked_rows
     }
 
     /// Deterministically project owned child Workers' `Verification` (tagged
@@ -1557,12 +1753,18 @@ impl AgentHandle {
         &self,
         router_id: &str,
         rows: &mut Vec<ChatLine>,
+        tracked_result_rows: &mut BTreeSet<usize>,
     ) {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return;
         };
         let child_ids = engine.child_session_ids(router_id);
-        if child_ids.is_empty() {
+        let has_qr_artifacts = engine.session(router_id).is_some_and(|rec| {
+            rec.question_results
+                .iter()
+                .any(|qr| !qr.is_error && !qr.artifact_ids.is_empty())
+        });
+        if child_ids.is_empty() && !has_qr_artifacts {
             return;
         }
 
@@ -1603,21 +1805,21 @@ impl AgentHandle {
             .collect();
         let work_turns =
             Self::collect_work_dispatch_turns(rows, &user_positions);
-        let mut turn_inserts: Vec<Vec<ChatLine>> =
+        let mut turn_inserts: Vec<Vec<(ChatLine, bool)>> =
             vec![Vec::new(); user_positions.len()];
-        let mut tail_inserts: Vec<ChatLine> = Vec::new();
+        let mut tail_inserts: Vec<(ChatLine, bool)> = Vec::new();
         let push_to_slot = |target_turn: Option<usize>,
                             card: ChatLine,
-                            turn_inserts: &mut [Vec<ChatLine>],
-                            tail_inserts: &mut Vec<ChatLine>|
+                            turn_inserts: &mut [Vec<(ChatLine, bool)>],
+                            tail_inserts: &mut Vec<(ChatLine, bool)>|
          -> CardSlot {
             if let Some(turn) = target_turn {
                 let pos = turn_inserts[turn].len();
-                turn_inserts[turn].push(card);
+                turn_inserts[turn].push((card, false));
                 CardSlot::Turn(turn, pos)
             } else {
                 let pos = tail_inserts.len();
-                tail_inserts.push(card);
+                tail_inserts.push((card, false));
                 CardSlot::Tail(pos)
             }
         };
@@ -1663,10 +1865,10 @@ impl AgentHandle {
                         match seen_reports.get(&key).copied() {
                             Some(CardSlot::Row(idx)) => rows[idx] = card,
                             Some(CardSlot::Turn(t, p)) => {
-                                turn_inserts[t][p] = card;
+                                turn_inserts[t][p] = (card, false);
                             }
                             Some(CardSlot::Tail(p)) => {
-                                tail_inserts[p] = card;
+                                tail_inserts[p] = (card, false);
                             }
                             None => {
                                 let slot = push_to_slot(
@@ -1701,8 +1903,427 @@ impl AgentHandle {
                 }
             }
         }
+        if let Some(router_rec) = engine.session(router_id)
+            && let Some(store) = self.inner.state.artifact_store.get()
+        {
+            let origin_index = attention::build_origin_turn_index(&router_rec);
+            for qr in &router_rec.question_results {
+                if qr.is_error || qr.legacy_fallback {
+                    continue;
+                }
+                let is_paste = qr.result_key.starts_with("paste:");
+                let target_turn = qr
+                    .origin_message_id
+                    .as_deref()
+                    .and_then(|o| origin_index.origin_to_turn.get(o).copied())
+                    .or_else(|| {
+                        work_turns.latest_by_work.get(&qr.worker_id).copied()
+                    });
+                for aid in &qr.artifact_ids {
+                    let already_here = if is_paste {
+                        match target_turn {
+                            Some(t) => {
+                                let seg_start = user_positions[t];
+                                let seg_end = user_positions
+                                    .get(t + 1)
+                                    .copied()
+                                    .unwrap_or(rows.len());
+                                rows[seg_start..seg_end].iter().any(|l| {
+                                    matches!(l, ChatLine::Artifact { artifact_id } if artifact_id == aid)
+                                }) || turn_inserts[t].iter().any(|(l, _)| {
+                                    matches!(l, ChatLine::Artifact { artifact_id } if artifact_id == aid)
+                                })
+                            }
+                            None => tail_inserts.iter().any(|(l, _)| {
+                                matches!(l, ChatLine::Artifact { artifact_id } if artifact_id == aid)
+                            }),
+                        }
+                    } else {
+                        seen_artifacts.contains(aid)
+                    };
+                    if !already_here
+                        && store.get(aid).ok().flatten().is_some_and(|item| {
+                            item.available
+                                && !item.corrupt
+                                && matches!(
+                                    item.manifest.publication_state,
+                                    crate::artifact_store::PublicationState::Committed
+                                )
+                                && !item.manifest.superseded
+                                && item.preference.trashed_at_ms.is_none()
+                        })
+                    {
+                        seen_artifacts.insert(aid.clone());
+                        push_to_slot(
+                            target_turn,
+                            ChatLine::Artifact {
+                                artifact_id: aid.clone(),
+                            },
+                            &mut turn_inserts,
+                            &mut tail_inserts,
+                        );
+                    }
+                }
+            }
+        }
         drop(live);
-        splice_turn_inserts(rows, &user_positions, turn_inserts, tail_inserts);
+        splice_turn_inserts(
+            rows,
+            &user_positions,
+            turn_inserts,
+            tail_inserts,
+            tracked_result_rows,
+        );
+    }
+
+    fn classify_history_projection(
+        &self,
+        input: &HistoryClassifyInput<'_>,
+    ) -> (Vec<ChatLineRole>, Vec<QuestionTurnStatus>) {
+        let mut roles = Vec::with_capacity(input.rows.len());
+        let mut statuses = Vec::new();
+        let user_positions: Vec<usize> = input
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| {
+                matches!(line, ChatLine::User { .. }).then_some(idx)
+            })
+            .collect();
+        let prefix_end =
+            user_positions.first().copied().unwrap_or(input.rows.len());
+        for line in &input.rows[..prefix_end] {
+            roles.push(default_non_turn_role(line));
+        }
+        if user_positions.is_empty() {
+            return (roles, statuses);
+        }
+
+        let active_turn_end =
+            input.rows.len().saturating_sub(input.pending_user_rows);
+        let engine = lock(&self.inner.engine).clone();
+        let session_rec =
+            engine.as_ref().and_then(|e| e.session(input.session_id));
+        let origin_index =
+            session_rec.as_ref().map(attention::build_origin_turn_index);
+        let child_ids = if input.role == SessionRole::Router {
+            engine.as_ref().map_or_else(Vec::new, |e| {
+                e.child_session_ids(input.session_id)
+            })
+        } else {
+            Vec::new()
+        };
+        let child_works = if child_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.child_works(input.session_id)
+        };
+        let work_turns =
+            Self::collect_work_dispatch_turns(input.rows, &user_positions);
+
+        // Map each child Worker deterministically to its originating user turn.
+        let mut works_by_turn: HashMap<usize, Vec<&ChildWorkSummary>> =
+            HashMap::new();
+        if !child_works.is_empty()
+            && let Some(rec) = session_rec.as_ref()
+            && let Some(oi) = origin_index.as_ref()
+        {
+            for work in &child_works {
+                let child_rec =
+                    engine.as_ref().and_then(|e| e.session(&work.work_id));
+                let origin_opt = rec
+                    .dispatch_requests
+                    .values()
+                    .find(|d| d.worker_id == work.work_id)
+                    .and_then(|d| d.origin_message_id.clone())
+                    .or_else(|| {
+                        child_rec
+                            .as_ref()
+                            .and_then(attention::default_origin_message_id)
+                    });
+                let turn_opt = origin_opt
+                    .as_deref()
+                    .and_then(|o| oi.origin_to_turn.get(o).copied())
+                    .or_else(|| {
+                        work_turns.latest_by_work.get(&work.work_id).copied()
+                    });
+                if let Some(t) = turn_opt
+                    && t < user_positions.len()
+                {
+                    works_by_turn.entry(t).or_default().push(work);
+                }
+            }
+        }
+
+        // Map Router-owned and Worker-owned PendingCards to their originating user turn.
+        let mut cards_by_turn: HashMap<usize, Vec<(String, String)>> =
+            HashMap::new();
+        if let Some(rec) = session_rec.as_ref() {
+            let active_user_turns = user_positions
+                .iter()
+                .filter(|&&pos| pos < active_turn_end)
+                .count();
+            let fallback_turn = active_user_turns.checked_sub(1);
+            for card in &rec.pending_cards {
+                let cid = card.card_id().to_owned();
+                let turn_opt = rec
+                    .card_origins
+                    .get(&cid)
+                    .and_then(|o| {
+                        origin_index.as_ref()?.origin_to_turn.get(o).copied()
+                    })
+                    .or(fallback_turn);
+                if let Some(t) = turn_opt {
+                    cards_by_turn.entry(t).or_default().push((
+                        cid,
+                        attention::pending_card_summary_title(card),
+                    ));
+                }
+            }
+            for (t, works) in &works_by_turn {
+                for w in works {
+                    for card in &w.pending_cards {
+                        let cid = card.card_id().to_owned();
+                        let t_resolved = rec
+                            .card_origins
+                            .get(&cid)
+                            .and_then(|o| {
+                                origin_index
+                                    .as_ref()?
+                                    .origin_to_turn
+                                    .get(o)
+                                    .copied()
+                            })
+                            .unwrap_or(*t);
+                        cards_by_turn.entry(t_resolved).or_default().push((
+                            cid,
+                            attention::pending_card_summary_title(card),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Map committed QuestionResultRecords to their originating turn.
+        let mut results_by_turn: HashMap<
+            usize,
+            Vec<&flowy_agent_core::QuestionResultRecord>,
+        > = HashMap::new();
+        if let Some(rec) = session_rec.as_ref() {
+            let active_user_turns = user_positions
+                .iter()
+                .filter(|&&pos| pos < active_turn_end)
+                .count();
+            let fallback_turn = active_user_turns.checked_sub(1);
+            for res in &rec.question_results {
+                let target = if res.legacy_fallback {
+                    fallback_turn
+                } else {
+                    res.origin_message_id
+                        .as_deref()
+                        .and_then(|o| {
+                            origin_index
+                                .as_ref()?
+                                .origin_to_turn
+                                .get(o)
+                                .copied()
+                        })
+                        .or(fallback_turn)
+                };
+                if let Some(t) = target {
+                    results_by_turn.entry(t).or_default().push(res);
+                }
+            }
+        }
+
+        let active_user_turns = user_positions
+            .iter()
+            .filter(|&&pos| pos < active_turn_end)
+            .count();
+
+        for turn_idx in 0..user_positions.len() {
+            let start = user_positions[turn_idx];
+            let end = user_positions
+                .get(turn_idx + 1)
+                .copied()
+                .unwrap_or(input.rows.len());
+            let is_pending_followup = start >= active_turn_end;
+            let is_active_turn = !is_pending_followup
+                && (end == active_turn_end)
+                && input.status.is_busy();
+
+            let origin_msg_id = origin_index
+                .as_ref()
+                .and_then(|oi| oi.turn_message_ids.get(turn_idx).cloned())
+                .or_else(|| {
+                    if !is_pending_followup {
+                        return None;
+                    }
+                    let rec = session_rec.as_ref()?;
+                    let unprinted: Vec<
+                        &flowy_agent_core::PendingRouterFollowup,
+                    > = rec
+                        .pending_router_followups
+                        .iter()
+                        .filter(|item| {
+                            !rec.messages.iter().any(|m| {
+                                m.role == Role::User
+                                    && m.id == item.submission_id
+                            })
+                        })
+                        .collect();
+                    let fu_idx = turn_idx.saturating_sub(active_user_turns);
+                    unprinted.get(fu_idx).map(|item| item.submission_id.clone())
+                });
+            let origin_key = origin_msg_id.as_deref().map_or_else(
+                || format!("turn:{turn_idx}"),
+                |id| format!("msg:{id}"),
+            );
+
+            let turn_works = works_by_turn.get(&turn_idx);
+            let turn_cards = cards_by_turn.get(&turn_idx);
+            let turn_results = results_by_turn.get(&turn_idx);
+            let has_dispatch_tool = input.rows[start + 1..end].iter().any(|l| {
+                matches!(l, ChatLine::ToolCall { name, .. } if name == "dispatch_work")
+            });
+            let turn_has_child_work = turn_works.is_some_and(|w| !w.is_empty());
+            let turn_has_results = turn_results.is_some_and(|r| !r.is_empty());
+            let legacy_router_delivered = turn_results.is_some_and(|r| {
+                r.iter().any(|entry| entry.delivered_via_router_message)
+            });
+            let legacy_empty_results_compat = !turn_has_results
+                && turn_works.is_some_and(|works| {
+                    works.iter().all(|w| {
+                        matches!(
+                            w.state.as_str(),
+                            "completed" | "delivered" | "partial"
+                        )
+                    })
+                })
+                && session_rec.as_ref().is_some_and(|rec| {
+                    rec.question_results.is_empty() && !rec.messages.is_empty()
+                });
+            let turn_aborted_or_failed = matches!(
+                input.rows[start + 1..end].last(),
+                Some(ChatLine::Status { text })
+                    if matches!(
+                        text.as_str(),
+                        "chat.status_stopped"
+                            | "chat.status_error"
+                            | "chat.error_turn_limit_reached"
+                            | "chat.result_missing_deliverable"
+                    )
+            );
+
+            let last_process_or_tool = input.rows[start + 1..end]
+                .iter()
+                .enumerate()
+                .rfind(|(rel, l)| {
+                    !input.projected_result_rows.contains(&(start + 1 + *rel))
+                        && matches!(
+                            l,
+                            ChatLine::Reasoning { .. }
+                                | ChatLine::Tool { .. }
+                                | ChatLine::ToolCall { .. }
+                                | ChatLine::ToolResult { .. }
+                        )
+                })
+                .map(|(rel, _)| start + 1 + rel);
+
+            let direct_final_assistant = if is_active_turn
+                || turn_aborted_or_failed
+                || (has_dispatch_tool
+                    && turn_has_child_work
+                    && !legacy_router_delivered
+                    && !legacy_empty_results_compat)
+                || turn_has_results
+                    && !legacy_router_delivered
+                    && !legacy_empty_results_compat
+            {
+                None
+            } else {
+                let floor =
+                    last_process_or_tool.map_or(start + 1, |idx| idx + 1);
+                (floor..end).rfind(|&idx| {
+                    !input.projected_result_rows.contains(&idx)
+                        && input.streaming != Some(idx)
+                        && matches!(input.rows[idx], ChatLine::Assistant { .. })
+                })
+            };
+
+            let turn_has_status = (start + 1..end)
+                .any(|idx| matches!(input.rows[idx], ChatLine::Status { .. }));
+            let turn_recovered = direct_final_assistant.is_some()
+                || turn_results
+                    .is_some_and(|rs| rs.iter().any(|r| !r.is_error));
+
+            roles.push(ChatLineRole::User);
+            for row_ix in start + 1..end {
+                let role = if input.projected_result_rows.contains(&row_ix) {
+                    ChatLineRole::PublicReply
+                } else {
+                    match &input.rows[row_ix] {
+                        ChatLine::User { .. } => ChatLineRole::User,
+                        ChatLine::Reasoning { .. }
+                        | ChatLine::Tool { .. }
+                        | ChatLine::ToolCall { .. }
+                        | ChatLine::ToolResult {
+                            is_error: false, ..
+                        } => ChatLineRole::Process,
+                        ChatLine::ToolResult { is_error: true, .. } => {
+                            let has_later_step = (row_ix + 1..end).any(|idx| {
+                                !matches!(
+                                    input.rows[idx],
+                                    ChatLine::ToolResult { is_error: true, .. }
+                                )
+                            });
+                            if input.role == SessionRole::Router
+                                || turn_recovered
+                                || turn_has_status
+                                || !is_active_turn
+                                || has_later_step
+                            {
+                                ChatLineRole::Process
+                            } else {
+                                ChatLineRole::HostFact
+                            }
+                        }
+                        ChatLine::AutomationResult { .. }
+                        | ChatLine::ArtifactText { .. } => {
+                            ChatLineRole::PublicReply
+                        }
+                        ChatLine::Assistant { .. } => {
+                            if Some(row_ix) == direct_final_assistant {
+                                ChatLineRole::PublicReply
+                            } else {
+                                ChatLineRole::Process
+                            }
+                        }
+                        ChatLine::Status { .. }
+                        | ChatLine::TaskReceipt { .. }
+                        | ChatLine::FileChange { .. }
+                        | ChatLine::FileChanges { .. }
+                        | ChatLine::Artifact { .. }
+                        | ChatLine::Verification { .. }
+                        | ChatLine::Reminder { .. } => ChatLineRole::HostFact,
+                    }
+                };
+                roles.push(role);
+            }
+
+            if let Some(qs) = build_question_turn_status(&QuestionStatusInput {
+                origin_key,
+                turn_index: turn_idx,
+                is_pending_followup,
+                is_active_turn,
+                works: turn_works.map_or(&[][..], Vec::as_slice),
+                cards: turn_cards.map_or(&[][..], Vec::as_slice),
+                results: turn_results.map_or(&[][..], Vec::as_slice),
+            }) {
+                statuses.push(qs);
+            }
+        }
+        (roles, statuses)
     }
 
     /// Project queued FIFO Router follow-up user messages strictly at the end
@@ -2485,15 +3106,17 @@ impl Harness {
 fn splice_turn_inserts(
     rows: &mut Vec<ChatLine>,
     user_positions: &[usize],
-    mut turn_inserts: Vec<Vec<ChatLine>>,
-    tail_inserts: Vec<ChatLine>,
+    mut turn_inserts: Vec<Vec<(ChatLine, bool)>>,
+    tail_inserts: Vec<(ChatLine, bool)>,
+    tracked_rows: &mut BTreeSet<usize>,
 ) {
+    let prev_tracked = std::mem::take(tracked_rows);
     if turn_inserts.iter().any(|bucket| !bucket.is_empty()) {
         let extra: usize = turn_inserts.iter().map(Vec::len).sum::<usize>()
             + tail_inserts.len();
         let existing = std::mem::take(rows);
         let mut out = Vec::with_capacity(existing.len() + extra);
-        let mut iter = existing.into_iter();
+        let mut iter = existing.into_iter().enumerate();
         let mut emitted = 0_usize;
         for (turn_idx, bucket) in turn_inserts
             .iter_mut()
@@ -2505,20 +3128,186 @@ fn splice_turn_inserts(
                 .copied()
                 .unwrap_or(usize::MAX);
             while emitted < end {
-                let Some(row) = iter.next() else {
+                let Some((old_ix, row)) = iter.next() else {
                     break;
                 };
+                if prev_tracked.contains(&old_ix) {
+                    tracked_rows.insert(out.len());
+                }
                 out.push(row);
                 emitted += 1;
             }
-            out.append(bucket);
+            for (row, is_tracked) in bucket.drain(..) {
+                if is_tracked {
+                    tracked_rows.insert(out.len());
+                }
+                out.push(row);
+            }
         }
-        out.extend(iter);
-        out.extend(tail_inserts);
+        for (old_ix, row) in iter {
+            if prev_tracked.contains(&old_ix) {
+                tracked_rows.insert(out.len());
+            }
+            out.push(row);
+        }
+        for (row, is_tracked) in tail_inserts {
+            if is_tracked {
+                tracked_rows.insert(out.len());
+            }
+            out.push(row);
+        }
         *rows = out;
     } else {
-        rows.extend(tail_inserts);
+        *tracked_rows = prev_tracked;
+        for (row, is_tracked) in tail_inserts {
+            if is_tracked {
+                tracked_rows.insert(rows.len());
+            }
+            rows.push(row);
+        }
     }
+}
+
+struct HistoryClassifyInput<'a> {
+    session_id: &'a str,
+    role: SessionRole,
+    rows: &'a [ChatLine],
+    streaming: Option<usize>,
+    status: &'a TurnStatus,
+    pending_user_rows: usize,
+    projected_result_rows: &'a BTreeSet<usize>,
+}
+
+struct QuestionStatusInput<'a> {
+    origin_key: String,
+    turn_index: usize,
+    is_pending_followup: bool,
+    is_active_turn: bool,
+    works: &'a [&'a ChildWorkSummary],
+    cards: &'a [(String, String)],
+    results: &'a [&'a flowy_agent_core::QuestionResultRecord],
+}
+
+const fn default_non_turn_role(line: &ChatLine) -> ChatLineRole {
+    match line {
+        ChatLine::User { .. } => ChatLineRole::User,
+        ChatLine::Reasoning { .. }
+        | ChatLine::Tool { .. }
+        | ChatLine::ToolCall { .. }
+        | ChatLine::ToolResult {
+            is_error: false, ..
+        } => ChatLineRole::Process,
+        ChatLine::Assistant { .. }
+        | ChatLine::AutomationResult { .. }
+        | ChatLine::ArtifactText { .. } => ChatLineRole::PublicReply,
+        ChatLine::Status { .. }
+        | ChatLine::TaskReceipt { .. }
+        | ChatLine::FileChange { .. }
+        | ChatLine::FileChanges { .. }
+        | ChatLine::Artifact { .. }
+        | ChatLine::Verification { .. }
+        | ChatLine::Reminder { .. }
+        | ChatLine::ToolResult { is_error: true, .. } => ChatLineRole::HostFact,
+    }
+}
+
+fn build_question_turn_status(
+    input: &QuestionStatusInput<'_>,
+) -> Option<QuestionTurnStatus> {
+    if input.is_pending_followup {
+        return Some(QuestionTurnStatus {
+            origin_key: input.origin_key.clone(),
+            turn_index: input.turn_index,
+            phase: QuestionTurnPhase::Queued,
+            goal: None,
+            stage_hint: None,
+            work_id: None,
+            card_id: None,
+        });
+    }
+    if !input.works.is_empty() || !input.cards.is_empty() {
+        let waiting = !input.cards.is_empty()
+            || input.works.iter().any(|w| w.state == "awaiting_approval");
+        let running = input.works.iter().find(|w| {
+            matches!(w.state.as_str(), "running" | "stopping" | "verifying")
+        });
+        let phase = if waiting {
+            QuestionTurnPhase::WaitingForUser
+        } else if running.is_some() {
+            QuestionTurnPhase::Running
+        } else if input.works.iter().any(|w| w.state == "retrying") {
+            QuestionTurnPhase::Retrying
+        } else if input.works.iter().any(|w| w.state == "queued") {
+            QuestionTurnPhase::Queued
+        } else if input.works.iter().any(|w| w.state == "needs_verification") {
+            QuestionTurnPhase::NeedsVerification
+        } else if input.works.iter().any(|w| w.state == "failed") {
+            QuestionTurnPhase::Failed
+        } else if input.works.iter().any(|w| w.state == "stopped") {
+            QuestionTurnPhase::Stopped
+        } else {
+            QuestionTurnPhase::Completed
+        };
+        let primary = running.copied().or_else(|| input.works.first().copied());
+        let goal = primary
+            .and_then(|w| {
+                let clean =
+                    work_events::sanitize_user_facing_text(w.title.trim());
+                let trimmed = clean.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            })
+            .or_else(|| {
+                input.cards.first().and_then(|(_, label)| {
+                    let clean =
+                        work_events::sanitize_user_facing_text(label.trim());
+                    let trimmed = clean.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                })
+            });
+        let stage_hint = if phase == QuestionTurnPhase::Running {
+            primary.and_then(|w| w.heartbeat.as_ref()).and_then(|hb| {
+                let clean = work_events::sanitize_user_facing_text(
+                    hb.current_action.trim(),
+                );
+                let trimmed = clean.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            })
+        } else {
+            None
+        };
+        return Some(QuestionTurnStatus {
+            origin_key: input.origin_key.clone(),
+            turn_index: input.turn_index,
+            phase,
+            goal,
+            stage_hint,
+            work_id: primary.map(|w| w.work_id.clone()),
+            card_id: input.cards.first().map(|(cid, _)| cid.clone()),
+        });
+    }
+    if input.is_active_turn {
+        return Some(QuestionTurnStatus {
+            origin_key: input.origin_key.clone(),
+            turn_index: input.turn_index,
+            phase: QuestionTurnPhase::Processing,
+            goal: None,
+            stage_hint: None,
+            work_id: None,
+            card_id: None,
+        });
+    }
+    if input.results.iter().any(|r| r.is_error) {
+        return Some(QuestionTurnStatus {
+            origin_key: input.origin_key.clone(),
+            turn_index: input.turn_index,
+            phase: QuestionTurnPhase::Failed,
+            goal: None,
+            stage_hint: None,
+            work_id: None,
+            card_id: None,
+        });
+    }
+    None
 }
 
 #[derive(Debug, Default)]

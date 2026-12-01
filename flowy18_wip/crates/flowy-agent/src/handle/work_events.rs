@@ -114,14 +114,14 @@ pub(super) fn push_work_event(
 ) {
     tracing::info!(
         target: "flowy.timeline",
-        event = "worker_committed",
+        event = "work_event_enqueued",
         work_id = %event.worker_id,
         submission_id = event.submission_id.as_deref().unwrap_or(""),
         origin_message_id = event.origin_message_id.as_deref().unwrap_or(""),
         root_session_id = %router_id,
         kind = ?event.kind,
         result_key = event.result_key.as_deref().unwrap_or(""),
-        "worker committed event into router inbox"
+        "queued worker event into router inbox"
     );
     let mut inboxes = lock(&state.router_inboxes);
     let inbox = inboxes.entry(router_id.to_owned()).or_default();
@@ -172,8 +172,9 @@ pub(super) fn settle_announcement(
         let settled = if !failed || batch.is_empty() {
             inbox.failed_attempts = 0;
             drop(inboxes);
+            let engine = lock(&harness.engine).clone();
             if !batch.is_empty()
-                && let Some(engine) = lock(&harness.engine).clone()
+                && let Some(engine) = engine
             {
                 reconcile_successful_announcement(
                     harness,
@@ -325,7 +326,13 @@ impl Harness {
                 continue;
             }
             let is_error = event.kind == WorkEventKind::Failed;
-            let error_hint = is_error.then_some("chat.status_error");
+            let error_hint = is_error.then(|| {
+                worker_failure_error_key(
+                    &engine,
+                    &event.worker_id,
+                    event.submission_id.as_deref(),
+                )
+            });
             if let Some(outcome) = commit_worker_question_result(
                 &engine,
                 &self.state,
@@ -430,15 +437,11 @@ fn is_control_signal_text(trimmed: &str) -> bool {
         || trimmed.starts_with("TOOL_APPROVAL_REQUIRED:")
 }
 
-/// Extract the settled Worker's output strictly scoped to `submission_id` so
-/// earlier or later revisions on the same Worker never cross-contaminate.
-pub(super) fn extract_worker_submission_output(
-    worker_rec: &SessionRecord,
-    live_lines: Option<&[ChatLine]>,
+fn submission_message_slice<'a>(
+    messages: &'a [Message],
     submission_id: Option<&str>,
-) -> Option<(String, Vec<String>)> {
-    let messages = &worker_rec.messages;
-    let slice = match submission_id {
+) -> &'a [Message] {
+    match submission_id {
         Some(sub) => {
             if let Some(start) = messages
                 .iter()
@@ -457,41 +460,302 @@ pub(super) fn extract_worker_submission_output(
                 &[][..]
             }
         }
-        None => messages.as_slice(),
-    };
-    let mut body = slice
+        None => messages,
+    }
+}
+
+fn confirmed_final_assistant_body(
+    slice: &[Message],
+    live_lines: Option<&[ChatLine]>,
+    allow_live_fallback: bool,
+) -> Option<String> {
+    let last_tool_idx = slice.iter().rposition(|m| {
+        matches!(m.source, MessageSource::Tool { .. })
+            || m.content.iter().any(|b| {
+                matches!(
+                    b,
+                    flowy_agent_core::ContentBlock::ToolCall { .. }
+                        | flowy_agent_core::ContentBlock::ToolResult { .. }
+                )
+            })
+    });
+    let tail_slice = &slice[last_tool_idx.map_or(0, |idx| idx + 1)..];
+    let mut body = tail_slice
         .iter()
         .rev()
-        .filter(|m| m.role == Role::Assistant)
+        .filter(|m| {
+            m.role == Role::Assistant
+                && !m.content.iter().any(|b| {
+                    matches!(b, flowy_agent_core::ContentBlock::ToolCall { .. })
+                })
+        })
         .map(flowy_agent_core::Message::text)
         .map(|t| t.trim().to_owned())
         .find(|t| !t.is_empty() && !is_control_signal_text(t));
 
-    if body.is_none() && submission_id.is_none() {
-        body = live_lines
-            .and_then(last_assistant_text)
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty() && !is_control_signal_text(t));
+    if body.is_none() && allow_live_fallback {
+        body = live_lines.and_then(|lines| {
+            let last_live_tool = lines.iter().rposition(|l| {
+                matches!(
+                    l,
+                    ChatLine::ToolCall { .. }
+                        | ChatLine::ToolResult { .. }
+                        | ChatLine::Tool { .. }
+                )
+            });
+            last_assistant_text(&lines[last_live_tool.map_or(0, |i| i + 1)..])
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty() && !is_control_signal_text(t))
+        });
     }
+    body
+}
 
-    let mut artifact_ids = Vec::new();
+#[derive(Clone, Debug, Default)]
+pub(super) struct VerifiedDeliverables {
+    pub(super) delivered_artifact_ids: Vec<String>,
+    pub(super) matched_artifact_ids: Vec<String>,
+    pub(super) missing_items: Vec<String>,
+    pub(super) corrupt_or_unreadable_ids: Vec<String>,
+}
+
+fn deliverable_item_matches_artifact(
+    req: &flowy_agent_core::RequiredDeliverable,
+    filename: &str,
+    delivery_key: &str,
+) -> bool {
+    fn base_of(s: &str) -> &str {
+        std::path::Path::new(s)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(s)
+    }
+    if let Some(expected) = req.filename.as_deref() {
+        let exp_base = base_of(expected);
+        return filename.eq_ignore_ascii_case(expected)
+            || base_of(filename).eq_ignore_ascii_case(exp_base)
+            || delivery_key.eq_ignore_ascii_case(expected)
+            || base_of(delivery_key).eq_ignore_ascii_case(exp_base);
+    }
+    let ext = req.extension.trim_start_matches('.');
+    std::path::Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        || std::path::Path::new(delivery_key)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Strictly verify committed deliverables scoped to `target_sub` (or active
+/// revision when `target_sub` is omitted), checking store availability,
+/// `PublicationState::Committed`, `!superseded`, payload digest readability,
+/// scratch exclusion, and `WorkContract.required_items` matching.
+pub(super) fn verify_submission_deliverables(
+    worker_rec: &SessionRecord,
+    store: Option<&crate::artifact_store::ArtifactStore>,
+    target_sub: Option<&str>,
+    target_rev: Option<u32>,
+    scope_to_active_version: bool,
+    verify_payload: bool,
+) -> VerifiedDeliverables {
+    let slice = submission_message_slice(&worker_rec.messages, target_sub);
+    let sub_tool_call_ids: std::collections::BTreeSet<&str> = target_sub
+        .map_or_default(|_| {
+            slice
+                .iter()
+                .flat_map(|m| m.content.iter())
+                .filter_map(|b| match b {
+                    flowy_agent_core::ContentBlock::ToolCall { id, .. } => {
+                        Some(id.as_str())
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+
+    let mut verified_entries: Vec<(String, String, String)> = Vec::new();
+    let mut corrupt_or_unreadable_ids = Vec::new();
+    let mut seen_ids = std::collections::BTreeSet::new();
+
     for commit in &worker_rec.delivery_commits {
-        let matches_sub =
-            submission_id.is_none_or(|sub| commit.submission_id == sub);
-        if matches_sub && commit.completed_successfully {
-            for aid in &commit.artifact_ids {
-                if !artifact_ids.contains(aid) {
-                    artifact_ids.push(aid.clone());
-                }
+        if !commit.completed_successfully {
+            continue;
+        }
+        let matches_scope = if let Some(sub) = target_sub {
+            commit.submission_id == sub
+                || (!sub_tool_call_ids.is_empty()
+                    && store.is_some_and(|s| {
+                        commit.artifact_ids.iter().any(|aid| {
+                            s.get(aid).ok().flatten().is_some_and(|rec| {
+                                sub_tool_call_ids.contains(
+                                    rec.manifest.receipt.tool_call_id.as_str(),
+                                )
+                            })
+                        })
+                    }))
+        } else if scope_to_active_version && let Some(rev) = target_rev {
+            worker_rec
+                .submission_revisions
+                .get(&commit.submission_id)
+                .copied()
+                == Some(rev)
+                || (rev == 1 && worker_rec.submission_revisions.is_empty())
+        } else {
+            true
+        };
+        if !matches_scope {
+            continue;
+        }
+        for aid in &commit.artifact_ids {
+            if !seen_ids.insert(aid.clone()) {
+                continue;
             }
+            let Some(store) = store else {
+                verified_entries.push((
+                    aid.clone(),
+                    String::new(),
+                    String::new(),
+                ));
+                continue;
+            };
+            let Ok(Some(rec)) = store.get(aid) else {
+                corrupt_or_unreadable_ids.push(aid.clone());
+                continue;
+            };
+            if rec.manifest.receipt.session_id != worker_rec.id
+                || !rec.available
+                || rec.corrupt
+                || !matches!(
+                    rec.manifest.publication_state,
+                    crate::artifact_store::PublicationState::Committed
+                )
+                || rec.manifest.superseded
+                || rec.preference.trashed_at_ms.is_some()
+                || (verify_payload && store.read_payload(aid).is_err())
+            {
+                corrupt_or_unreadable_ids.push(aid.clone());
+                continue;
+            }
+            let fname = if rec.manifest.receipt.display_name.trim().is_empty() {
+                rec.manifest.original_basename.clone()
+            } else {
+                rec.manifest.receipt.display_name.clone()
+            };
+            let dkey = rec.manifest.receipt.delivery_key.clone();
+            if flowy_agent_core::is_scratch_deliverable_name(&fname, &dkey)
+                || flowy_agent_core::is_scratch_deliverable_name(
+                    &rec.manifest.source_relative_path,
+                    "",
+                )
+            {
+                continue;
+            }
+            verified_entries.push((aid.clone(), fname, dkey));
         }
     }
 
+    let non_scratch_required: Vec<flowy_agent_core::RequiredDeliverable> =
+        worker_rec
+            .work_contract
+            .as_ref()
+            .map_or_else(Vec::new, |wc| {
+                wc.required_items
+                    .iter()
+                    .filter(|item| {
+                        !flowy_agent_core::is_scratch_deliverable_name(
+                            item.filename.as_deref().unwrap_or(""),
+                            "",
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            });
+
+    if non_scratch_required.is_empty() {
+        let matched: Vec<String> =
+            verified_entries.into_iter().map(|(id, _, _)| id).collect();
+        return VerifiedDeliverables {
+            delivered_artifact_ids: matched.clone(),
+            matched_artifact_ids: matched,
+            missing_items: Vec::new(),
+            corrupt_or_unreadable_ids,
+        };
+    }
+
+    let mut matched_artifact_ids = Vec::new();
+    let mut matched_pairs: Vec<(String, String)> = Vec::new();
+    for (aid, fname, dkey) in verified_entries {
+        if store.is_none()
+            || non_scratch_required.iter().any(|req| {
+                deliverable_item_matches_artifact(req, &fname, &dkey)
+            })
+        {
+            matched_artifact_ids.push(aid);
+            if !fname.is_empty() || !dkey.is_empty() {
+                matched_pairs.push((fname, dkey));
+            }
+        }
+    }
+    let pair_refs: Vec<(&str, &str)> = matched_pairs
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let contract_for_check = flowy_agent_core::WorkContract {
+        required_items: non_scratch_required,
+        ..flowy_agent_core::WorkContract::default()
+    };
+    let missing_items = contract_for_check.missing_deliverables(&pair_refs);
+    VerifiedDeliverables {
+        delivered_artifact_ids: matched_artifact_ids.clone(),
+        matched_artifact_ids,
+        missing_items,
+        corrupt_or_unreadable_ids,
+    }
+}
+
+/// Extract the settled Worker's output strictly scoped to `submission_id` so
+/// earlier or later revisions on the same Worker never cross-contaminate.
+pub(super) fn extract_worker_submission_output(
+    worker_rec: &SessionRecord,
+    live_lines: Option<&[ChatLine]>,
+    submission_id: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    extract_worker_submission_output_verified(
+        worker_rec,
+        None,
+        live_lines,
+        submission_id,
+    )
+    .map(|(body, v)| (body, v.matched_artifact_ids))
+}
+
+fn extract_worker_submission_output_verified(
+    worker_rec: &SessionRecord,
+    store: Option<&crate::artifact_store::ArtifactStore>,
+    live_lines: Option<&[ChatLine]>,
+    submission_id: Option<&str>,
+) -> Option<(String, VerifiedDeliverables)> {
+    let slice = submission_message_slice(&worker_rec.messages, submission_id);
+    let body = confirmed_final_assistant_body(
+        slice,
+        live_lines,
+        submission_id.is_none(),
+    );
+    let verified = verify_submission_deliverables(
+        worker_rec,
+        store,
+        submission_id,
+        None,
+        false,
+        true,
+    );
     let text = body.unwrap_or_default();
-    if text.is_empty() && artifact_ids.is_empty() {
+    if text.is_empty() && verified.matched_artifact_ids.is_empty() {
         None
     } else {
-        Some((text, artifact_ids))
+        Some((text, verified))
     }
 }
 
@@ -611,58 +875,145 @@ fn trim_matched_empty_parens(
     idx
 }
 
+fn strip_prefixed_token(
+    text: &str,
+    prefix: &str,
+    min_tail_len: usize,
+    is_tail: impl Fn(u8) -> bool,
+) -> Option<usize> {
+    if !text.starts_with(prefix) {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut end = prefix.len();
+    while end < bytes.len() && is_tail(bytes[end]) {
+        end += 1;
+    }
+    if end.saturating_sub(prefix.len()) >= min_tail_len
+        && !bytes
+            .get(end)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn match_sandbox_workspace_prefix(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    let needle = if lower.contains("sessions/workspaces/") {
+        "sessions/workspaces/"
+    } else if lower.contains("sessions\\workspaces\\") {
+        "sessions\\workspaces\\"
+    } else {
+        return None;
+    };
+    let bytes = text.as_bytes();
+    let starts_abs = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || bytes[0] == b'/';
+    if !starts_abs {
+        return None;
+    }
+    let marker = lower.find(needle)?;
+    // Never cross whitespace, quotes, or URL delimiters before `sessions/...`.
+    if lower[..marker].chars().any(|c| {
+        c.is_whitespace()
+            || matches!(c, '"' | '\'' | '`' | '(' | ')' | '（' | '）')
+    }) {
+        return None;
+    }
+    let after_root = marker + needle.len();
+    let rest = &text[after_root..];
+    let sep_pos = rest.find(['/', '\\'])?;
+    if sep_pos == 0 || rest[..sep_pos].chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(after_root + sep_pos + 1)
+}
+
 fn strip_generated_work_ids(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0_usize;
     while i < bytes.len() {
-        if text[i..].starts_with("work_id") {
-            let after_kw = i + "work_id".len();
-            let mut cursor = after_kw;
-            while cursor < bytes.len()
-                && matches!(bytes[cursor], b' ' | b':' | b'=')
-            {
-                cursor += 1;
-            }
-            if cursor < bytes.len() && text[cursor..].starts_with("w-") {
-                let mut end = cursor + 2;
-                while end < bytes.len() && bytes[end].is_ascii_digit() {
-                    end += 1;
-                }
-                if end.saturating_sub(cursor + 2) >= 10
-                    && !bytes.get(end).is_some_and(|b| {
-                        b.is_ascii_alphanumeric() || *b == b'_'
-                    })
+        if let Some(advance) = match_sandbox_workspace_prefix(&text[i..])
+            && !out.as_bytes().last().is_some_and(|b| {
+                b.is_ascii_alphanumeric() || *b == b':' || *b == b'_'
+            })
+        {
+            i += advance;
+            continue;
+        }
+        for kw in ["work_id", "receipt_id", "submission_id"] {
+            if text[i..].starts_with(kw) {
+                let mut cursor = i + kw.len();
+                while cursor < bytes.len()
+                    && matches!(bytes[cursor], b' ' | b':' | b'=')
                 {
+                    cursor += 1;
+                }
+                let matched_end =
+                    strip_prefixed_token(&text[cursor..], "w-", 10, |b| {
+                        b.is_ascii_digit()
+                    })
+                    .or_else(|| {
+                        strip_prefixed_token(&text[cursor..], "rcpt-", 8, |b| {
+                            b.is_ascii_hexdigit() || b == b'-'
+                        })
+                    })
+                    .or_else(|| {
+                        strip_prefixed_token(
+                            &text[cursor..],
+                            "submission-",
+                            16,
+                            |b| b.is_ascii_hexdigit(),
+                        )
+                    })
+                    .map(|rel| cursor + rel);
+                if let Some(end) = matched_end {
                     while out.ends_with(' ') {
                         out.pop();
                     }
                     i = trim_matched_empty_parens(&mut out, text, end);
-                    continue;
+                    cursor = usize::MAX;
+                }
+                if cursor == usize::MAX {
+                    break;
                 }
             }
         }
-        if text[i..].starts_with("w-")
-            && !out
-                .as_bytes()
-                .last()
-                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        if i >= bytes.len() {
+            break;
+        }
+        let prev_is_word = out
+            .as_bytes()
+            .last()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+        if !prev_is_word
+            && let Some(rel_end) =
+                strip_prefixed_token(&text[i..], "w-", 10, |b| {
+                    b.is_ascii_digit()
+                })
+                .or_else(|| {
+                    strip_prefixed_token(&text[i..], "rcpt-", 8, |b| {
+                        b.is_ascii_hexdigit() || b == b'-'
+                    })
+                })
+                .or_else(|| {
+                    strip_prefixed_token(&text[i..], "submission-", 16, |b| {
+                        b.is_ascii_hexdigit()
+                    })
+                })
         {
-            let mut end = i + 2;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
+            while out.ends_with(' ') {
+                out.pop();
             }
-            if end.saturating_sub(i + 2) >= 10
-                && !bytes
-                    .get(end)
-                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            {
-                while out.ends_with(' ') {
-                    out.pop();
-                }
-                i = trim_matched_empty_parens(&mut out, text, end);
-                continue;
-            }
+            i = trim_matched_empty_parens(&mut out, text, i + rel_end);
+            continue;
         }
         if let Some(ch) = text[i..].chars().next() {
             out.push(ch);
@@ -712,7 +1063,11 @@ fn sanitize_prose_segment(segment: &str) -> String {
         } else {
             stripped
         };
-        let cleaned = stripped.replace("  ", " ").trim_end().to_owned();
+        let cleaned = if stripped == raw_line {
+            raw_line.to_owned()
+        } else {
+            stripped.replace("  ", " ").trim_end().to_owned()
+        };
         if !raw_line.trim().is_empty() && cleaned.trim().is_empty() {
             continue;
         }
@@ -770,14 +1125,53 @@ pub fn sanitize_user_facing_text(text: &str) -> String {
     out.trim().to_owned()
 }
 
+fn format_evidence_footer(
+    body_text: &str,
+    sources: &[String],
+    data_timestamp: Option<&str>,
+    missing_items: &[String],
+    artifact_count: usize,
+) -> Vec<String> {
+    let mut extras = Vec::new();
+    let missing_sources: Vec<String> = sources
+        .iter()
+        .map(|s| sanitize_user_facing_text(s.trim()))
+        .filter(|s| !s.is_empty() && !body_text.contains(s.as_str()))
+        .collect();
+    if !missing_sources.is_empty() {
+        extras.push(format!("来源：{}", missing_sources.join("、")));
+    }
+    if let Some(ts) = data_timestamp {
+        let clean_ts = sanitize_user_facing_text(ts.trim());
+        if !clean_ts.is_empty() && !body_text.contains(&clean_ts) {
+            extras.push(format!("数据时点：{clean_ts}"));
+        }
+    }
+    let unmentioned_missing: Vec<String> = missing_items
+        .iter()
+        .map(|m| sanitize_user_facing_text(m.trim()))
+        .filter(|m| !m.is_empty() && !body_text.contains(m.as_str()))
+        .collect();
+    if !unmentioned_missing.is_empty() {
+        extras.push(format!("缺项：{}", unmentioned_missing.join("、")));
+    }
+    if body_text.trim().is_empty() && artifact_count > 0 {
+        extras.push(format!("已交付 {artifact_count} 份文件。"));
+    }
+    extras
+}
+
 #[must_use]
 pub(super) fn render_question_result_text(
     rec: &QuestionResultRecord,
 ) -> String {
+    if rec.result_key.starts_with("paste:") {
+        return rec.body.replace("\r\n", "\n").trim().to_owned();
+    }
     let body = sanitize_user_facing_text(rec.body.trim());
     let clean_title = sanitize_user_facing_text(rec.worker_title.trim());
     let title = clean_title.trim();
-    if title.is_empty()
+    let mut base = if title.is_empty()
         || is_generated_work_id(title)
         || body.starts_with(&format!("**{title}**"))
     {
@@ -786,7 +1180,67 @@ pub(super) fn render_question_result_text(
         format!("**{title}**")
     } else {
         format!("**{title}**\n\n{body}")
+    };
+    let extras = format_evidence_footer(
+        &base,
+        &rec.sources,
+        rec.data_timestamp.as_deref(),
+        &rec.missing_items,
+        rec.artifact_ids.len(),
+    );
+    if !extras.is_empty() {
+        if !base.trim().is_empty() {
+            base.push_str("\n\n");
+        }
+        base.push_str(&extras.join("\n"));
     }
+    base
+}
+
+/// Render an authoritative synthesized summary anchored to a group of committed
+/// `QuestionResultRecord` entries sharing one `origin_message_id`, preserving any
+/// underlying sources, timestamps, missing items, or artifact counts omitted by
+/// the summary prose.
+#[must_use]
+pub(super) fn render_origin_group_text(
+    summary_body: &str,
+    records: &[&QuestionResultRecord],
+) -> String {
+    let mut base = sanitize_user_facing_text(summary_body.trim());
+    let mut all_sources = Vec::new();
+    let mut latest_ts: Option<String> = None;
+    let mut all_missing = Vec::new();
+    let mut total_artifacts = 0_usize;
+    for rec in records {
+        for s in &rec.sources {
+            if !all_sources.contains(s) {
+                all_sources.push(s.clone());
+            }
+        }
+        if let Some(ts) = &rec.data_timestamp {
+            latest_ts = Some(ts.clone());
+        }
+        for m in &rec.missing_items {
+            if !all_missing.contains(m) {
+                all_missing.push(m.clone());
+            }
+        }
+        total_artifacts += rec.artifact_ids.len();
+    }
+    let extras = format_evidence_footer(
+        &base,
+        &all_sources,
+        latest_ts.as_deref(),
+        &all_missing,
+        total_artifacts,
+    );
+    if !extras.is_empty() {
+        if !base.trim().is_empty() {
+            base.push_str("\n\n");
+        }
+        base.push_str(&extras.join("\n"));
+    }
+    base
 }
 
 pub(super) fn commit_worker_question_result(
@@ -815,23 +1269,77 @@ pub(super) fn commit_worker_question_result(
     let live_lines = lock(&state.live)
         .get(input.worker_id)
         .map(|s| s.projection.lines.clone());
-    let (extracted_body, artifact_ids) = if input.is_error {
-        let msg = input
-            .error_body
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("chat.status_error");
-        (msg.to_owned(), Vec::new())
-    } else {
-        let Some(output) = extract_worker_submission_output(
-            &worker_rec,
-            live_lines.as_deref(),
-            input.submission_id,
-        ) else {
-            return Ok(None);
+    let slice =
+        submission_message_slice(&worker_rec.messages, input.submission_id);
+    let verified = verify_submission_deliverables(
+        &worker_rec,
+        state.artifact_store.get(),
+        input.submission_id,
+        None,
+        false,
+        true,
+    );
+    let (extracted_body, artifact_ids, effective_is_error, contract_missing) =
+        if input.is_error {
+            let msg = input
+                .error_body
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("chat.status_error");
+            (msg.to_owned(), Vec::new(), true, Vec::new())
+        } else {
+            let final_body = confirmed_final_assistant_body(
+                slice,
+                live_lines.as_deref(),
+                input.submission_id.is_none(),
+            )
+            .unwrap_or_default();
+            let has_usable = !final_body.trim().is_empty()
+                || !verified.matched_artifact_ids.is_empty();
+            if has_usable {
+                if !verified.missing_items.is_empty()
+                    && let Some(sub) = input.submission_id
+                {
+                    let _ = engine.set_submission_outcome(
+                        input.worker_id,
+                        sub,
+                        flowy_agent_core::SubmissionOutcome::Partial {
+                            missing: verified.missing_items.clone(),
+                        },
+                    );
+                }
+                (
+                    final_body,
+                    verified.matched_artifact_ids,
+                    false,
+                    verified.missing_items,
+                )
+            } else {
+                if let Some(sub) = input.submission_id {
+                    let already_failed = matches!(
+                        worker_rec.submission_outcomes.get(sub),
+                        Some(
+                            flowy_agent_core::SubmissionOutcome::Failed { .. }
+                        )
+                    );
+                    if !already_failed {
+                        let _ = engine.set_submission_outcome(
+                            input.worker_id,
+                            sub,
+                            flowy_agent_core::SubmissionOutcome::Failed {
+                                message: "MISSING_DELIVERABLE".to_owned(),
+                            },
+                        );
+                    }
+                }
+                (
+                    "chat.result_missing_deliverable".to_owned(),
+                    Vec::new(),
+                    true,
+                    verified.missing_items,
+                )
+            }
         };
-        output
-    };
     if extracted_body.trim().is_empty() && artifact_ids.is_empty() {
         return Ok(None);
     }
@@ -903,13 +1411,22 @@ pub(super) fn commit_worker_question_result(
         .map(|rid| format!("receipt:{rid}"))
         .or_else(|| input.submission_id.map(|sub| format!("sub:{sub}")))
         .unwrap_or_else(|| format!("worker:{}", input.worker_id));
-    let has_later =
+    let _has_later =
         has_later_visible_user(&router_rec, origin_message_id.as_deref());
-    let (sources, data_timestamp, missing_items) = if input.is_error {
-        (Vec::new(), None, Vec::new())
+    let (sources, data_timestamp, mut missing_items) = if effective_is_error {
+        (Vec::new(), None, contract_missing)
     } else {
-        extract_result_evidence(&extracted_body)
+        let (s, ts, mut items) = extract_result_evidence(&extracted_body);
+        for m in contract_missing {
+            if !items.contains(&m) {
+                items.push(m);
+            }
+        }
+        (s, ts, items)
     };
+    for m in &mut missing_items {
+        *m = m.trim().to_owned();
+    }
     let worker_title = worker_rec.title.trim().to_owned();
     let record = QuestionResultRecord {
         result_key,
@@ -927,14 +1444,31 @@ pub(super) fn commit_worker_question_result(
         data_timestamp,
         missing_items,
         artifact_ids,
-        is_error: input.is_error,
+        is_error: effective_is_error,
         updated_at_ms: now_ms(),
         legacy_fallback,
-        delivered_to_chat: has_later,
+        // S2: Valid committed results are immediately visible under their
+        // originating question without waiting on optional LLM announcements.
+        delivered_to_chat: true,
         delivered_via_router_message: false,
         delivered_router_message_id: None,
+        summary_body: None,
+        summary_contract_revision: None,
+        summary_result_keys: Vec::new(),
     };
     if engine.record_question_result(input.router_id, record.clone())? {
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "worker_committed",
+            work_id = %record.worker_id,
+            submission_id = record.submission_id.as_deref().unwrap_or(""),
+            origin_message_id = record.origin_message_id.as_deref().unwrap_or(""),
+            root_session_id = %input.router_id,
+            contract_revision = record.contract_revision,
+            is_error = record.is_error,
+            result_key = %record.result_key,
+            "committed worker question result directly for origin"
+        );
         if record.delivered_to_chat {
             state.stream_changed(input.router_id);
         }
@@ -976,6 +1510,36 @@ fn engine_last_error_is_deterministic(
         })
 }
 
+/// Resolve the localized error i18n key for a failed Worker submission so
+/// deterministic turn-cap truncations carry `chat.error_turn_limit_reached`
+/// across both live delivery and fallback settlement.
+pub(super) fn worker_failure_error_key(
+    engine: &Engine,
+    worker_id: &str,
+    submission_id: Option<&str>,
+) -> &'static str {
+    let Some(rec) = engine.session(worker_id) else {
+        return "chat.status_error";
+    };
+    let sub_err =
+        submission_id.and_then(|sub| match rec.submission_outcomes.get(sub) {
+            Some(flowy_agent_core::SubmissionOutcome::Failed { message }) => {
+                Some(message.as_str())
+            }
+            _ => None,
+        });
+    let status_err = match &rec.status {
+        TurnState::Error { message } => Some(message.as_str()),
+        _ => None,
+    };
+    let raw = sub_err.or(status_err).unwrap_or("");
+    if raw.to_ascii_lowercase().contains("max_tool_turns_reached") {
+        "chat.error_turn_limit_reached"
+    } else {
+        "chat.status_error"
+    }
+}
+
 fn reconcile_successful_announcement(
     harness: &Harness,
     engine: &Engine,
@@ -986,60 +1550,184 @@ fn reconcile_successful_announcement(
     let Some(router_rec) = engine.session(router_id) else {
         return;
     };
-    let reply = reply_submission
-        .and_then(|submission| router_rec.messages.iter().position(|message| {
-            message.id == submission
-                && matches!(&message.source, MessageSource::SystemEvent { event_kind }
-                    if event_kind == "work_event_batch")
-        }))
-        .and_then(|start| {
-            router_rec.messages[start + 1..].iter()
+    let batch_msgs: Vec<&Message> = reply_submission
+        .and_then(|submission| {
+            router_rec.messages.iter().position(|message| {
+                message.id == submission
+                    && matches!(
+                        &message.source,
+                        MessageSource::SystemEvent { event_kind }
+                        if event_kind == "work_event_batch"
+                    )
+            })
+        })
+        .map_or_default(|start| {
+            router_rec.messages[start + 1..]
+                .iter()
                 .take_while(|message| message.role != Role::User)
-                .filter(|message| message.role == Role::Assistant)
-                .last()
+                .collect()
         });
-    let mut keys_via_router = Vec::new();
+    let wrong_tool_or_error = batch_msgs.iter().any(|message| {
+        message.content.iter().any(|block| match block {
+            flowy_agent_core::ContentBlock::ToolCall { name, .. } => {
+                matches!(
+                    name.as_str(),
+                    "dispatch_work"
+                        | "control_work"
+                        | "ask_user_choice"
+                        | "manage_work"
+                )
+            }
+            flowy_agent_core::ContentBlock::ToolResult {
+                is_error: Some(true),
+                ..
+            } => true,
+            _ => false,
+        })
+    });
+    let reply = if wrong_tool_or_error {
+        None
+    } else {
+        batch_msgs.iter().copied().rfind(|message| {
+            message.role == Role::Assistant
+                && !message.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        flowy_agent_core::ContentBlock::ToolCall { .. }
+                    )
+                })
+        })
+    };
     let mut keys_for_slot = Vec::new();
+    let mut grouped: Vec<(Option<String>, String, u32)> = Vec::new();
     for ev in batch {
         if !matches!(ev.kind, WorkEventKind::Completed | WorkEventKind::Failed)
         {
             continue;
         }
-        if ev.contract_revision.is_some_and(|ev_ver| {
-            engine
-                .current_task_version(&ev.worker_id)
-                .is_some_and(|cur| ev_ver < cur)
-        }) {
+        let current_ver = engine.current_task_version(&ev.worker_id);
+        if ev
+            .contract_revision
+            .is_some_and(|ev_ver| current_ver.is_some_and(|cur| ev_ver < cur))
+        {
             continue;
         }
-        let matching = result_for_event(&router_rec, ev);
-        let Some(rec) = matching else {
+        let Some(rec) = result_for_event(&router_rec, ev) else {
             continue;
         };
-        let is_earlier = has_later_visible_user(
-            &router_rec,
-            rec.origin_message_id.as_deref(),
-        );
-        let reply_carries_result = reply.is_some_and(|message| {
-            let text = message.text();
-            let body = sanitize_user_facing_text(rec.body.trim());
-            !body.trim().is_empty()
-                && sanitize_user_facing_text(&text).contains(body.trim())
-                && rec.sources.iter().all(|source| text.contains(source))
-        });
-        if is_earlier || !reply_carries_result {
-            keys_for_slot.push(rec.result_key.clone());
-        } else {
-            keys_via_router.push(rec.result_key.clone());
+        if current_ver.is_some_and(|cur| rec.contract_revision < cur) {
+            continue;
         }
+        keys_for_slot.push(rec.result_key.clone());
+        grouped.push((
+            rec.origin_message_id.clone(),
+            rec.result_key.clone(),
+            rec.contract_revision,
+        ));
     }
-    if !keys_via_router.is_empty() {
-        let _ = engine.mark_question_results_delivered(
-            router_id,
-            &keys_via_router,
-            true,
-            reply.map(|message| message.id.as_str()),
-        );
+
+    let summary_text = reply
+        .map(|m| sanitize_user_facing_text(&m.text()))
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let needs_synthesis = batch_needs_stage_synthesis(
+        &harness.child_works(router_id),
+        Some(&router_rec),
+        batch,
+    );
+    let single_origin = grouped
+        .first()
+        .and_then(|(origin, _, _)| origin.clone())
+        .filter(|first_origin| {
+            grouped
+                .iter()
+                .all(|(o, _, _)| o.as_deref() == Some(first_origin.as_str()))
+        });
+    let summary_grounded = summary_text
+        .as_deref()
+        .zip(single_origin.as_deref())
+        .is_some_and(|(summary, origin_id)| {
+            let group_recs: Vec<&QuestionResultRecord> = router_rec
+                .question_results
+                .iter()
+                .filter(|r| {
+                    r.origin_message_id.as_deref() == Some(origin_id)
+                        && !r.legacy_fallback
+                        && !r.is_error
+                })
+                .collect();
+            if group_recs.is_empty() {
+                return false;
+            }
+            let store = harness.state.artifact_store.get();
+            let claimed_files =
+                crate::verify::extract_explicit_filenames(summary);
+            claimed_files.iter().all(|fname| {
+                let low = fname.to_ascii_lowercase();
+                group_recs.iter().any(|r| {
+                    r.body.to_ascii_lowercase().contains(&low)
+                        || r.sources
+                            .iter()
+                            .any(|s| s.to_ascii_lowercase().contains(&low))
+                        || store.is_some_and(|s| {
+                            r.artifact_ids.iter().any(|aid| {
+                                s.get(aid).ok().flatten().is_some_and(|item| {
+                                    item.manifest
+                                        .original_basename
+                                        .eq_ignore_ascii_case(fname)
+                                        || item
+                                            .manifest
+                                            .receipt
+                                            .display_name
+                                            .eq_ignore_ascii_case(fname)
+                                        || item
+                                            .manifest
+                                            .source_relative_path
+                                            .to_ascii_lowercase()
+                                            .ends_with(&low)
+                                })
+                            })
+                        })
+                })
+            })
+        });
+    let mut summary_saved = false;
+    if needs_synthesis
+        && summary_grounded
+        && let (Some(origin_id), Some(summary)) = (single_origin, summary_text)
+    {
+        let mut expected_revs: Vec<(String, u32)> = router_rec
+            .question_results
+            .iter()
+            .filter(|r| {
+                r.origin_message_id.as_deref() == Some(origin_id.as_str())
+                    && !r.legacy_fallback
+            })
+            .filter_map(|r| {
+                let cur = engine.current_task_version(&r.worker_id);
+                cur.is_none_or(|c| r.contract_revision >= c)
+                    .then(|| (r.result_key.clone(), r.contract_revision))
+            })
+            .collect();
+        for (_, key, rev) in &grouped {
+            if !expected_revs.iter().any(|(k, _)| k == key) {
+                expected_revs.push((key.clone(), *rev));
+            }
+        }
+        if !expected_revs.is_empty()
+            && engine
+                .record_question_summary(
+                    router_id,
+                    &origin_id,
+                    &expected_revs,
+                    summary,
+                )
+                .unwrap_or(false)
+        {
+            summary_saved = true;
+            harness.state.stream_changed(router_id);
+        }
     }
     if !keys_for_slot.is_empty() {
         let _ = engine.mark_question_results_delivered(
@@ -1054,7 +1742,7 @@ fn reconcile_successful_announcement(
         target: "flowy.timeline",
         event = "work_event_batch_reconciled",
         root_session_id = %router_id,
-        delivered_via_router = keys_via_router.len(),
+        summary_saved,
         delivered_to_slot = keys_for_slot.len(),
         "reconciled WorkEventBatch delivery"
     );
@@ -1101,35 +1789,119 @@ fn result_for_event<'a>(
     })
 }
 
+fn is_host_closed_terminal_error(rec: &QuestionResultRecord) -> bool {
+    rec.is_error
+        && matches!(
+            rec.body.trim(),
+            "chat.result_missing_deliverable" | "chat.error_turn_limit_reached"
+        )
+}
+
+pub(super) fn worker_needs_optional_summary(
+    engine: &Engine,
+    router_id: &str,
+    _worker_id: &str,
+    origin_message_id: Option<&str>,
+    kind: WorkEventKind,
+    record: Option<&QuestionResultRecord>,
+) -> bool {
+    if record.is_some_and(|rec| {
+        !rec.is_error
+            && rec.body.trim().is_empty()
+            && !rec.artifact_ids.is_empty()
+    }) {
+        return true;
+    }
+    let Some(origin) = origin_message_id else {
+        return kind == WorkEventKind::Failed
+            && record.is_none_or(|r| !is_host_closed_terminal_error(r));
+    };
+    let router_rec = engine.session(router_id);
+    let children = engine.child_sessions(router_id);
+    let matching_workers = children
+        .iter()
+        .filter(|child| {
+            let child_origin = router_rec
+                .as_ref()
+                .and_then(|r| {
+                    r.dispatch_requests
+                        .values()
+                        .find(|d| d.worker_id == child.id)
+                        .and_then(|d| d.origin_message_id.clone())
+                })
+                .or_else(|| super::attention::default_origin_message_id(child));
+            child_origin.as_deref() == Some(origin)
+                && child.status != TurnState::Stopped
+        })
+        .count();
+    let matching_results = router_rec.as_ref().map_or(0, |r| {
+        r.question_results
+            .iter()
+            .filter(|q| q.origin_message_id.as_deref() == Some(origin))
+            .count()
+    });
+    if matching_workers >= 2 || matching_results >= 2 {
+        return true;
+    }
+    kind == WorkEventKind::Failed
+        && record.is_none_or(|r| !is_host_closed_terminal_error(r))
+}
+
 pub(super) fn batch_needs_stage_synthesis(
     works: &[super::router::ChildWorkSummary],
     router_rec: Option<&SessionRecord>,
     events: &[WorkEvent],
 ) -> bool {
-    let (active_running, waiting_user) = sibling_work_counts(works);
-    if events.len() > 1
-        || active_running > 0
-        || waiting_user > 0
-        || events
-            .iter()
-            .any(|event| event.kind == WorkEventKind::Failed)
-    {
+    if events.iter().any(|event| {
+        event.kind == WorkEventKind::Failed
+            && router_rec
+                .and_then(|router| result_for_event(router, event))
+                .is_none_or(|r| !is_host_closed_terminal_error(r))
+    }) {
         return true;
     }
+    let mut origin_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
     for event in events {
-        if let Some(work) = works.iter().find(|w| w.work_id == event.worker_id)
-            && (!work.delivered_artifact_ids.is_empty()
-                || !work.missing_items.is_empty())
+        let rec_opt =
+            router_rec.and_then(|router| result_for_event(router, event));
+        if let Some(rec) = rec_opt
+            && rec.body.trim().is_empty()
+            && !rec.artifact_ids.is_empty()
         {
             return true;
         }
-        if let Some(rec) =
-            router_rec.and_then(|router| result_for_event(router, event))
-            && (!rec.artifact_ids.is_empty()
-                || !rec.missing_items.is_empty()
-                || rec.body.trim().is_empty())
-        {
-            return true;
+        let origin_opt = event
+            .origin_message_id
+            .as_deref()
+            .or_else(|| rec_opt.and_then(|r| r.origin_message_id.as_deref()));
+        if let Some(origin) = origin_opt {
+            let count = origin_counts.entry(origin).or_insert(0);
+            *count += 1;
+            if *count >= 2 {
+                return true;
+            }
+            if let Some(router) = router_rec {
+                let dispatches_for_origin = router
+                    .dispatch_requests
+                    .values()
+                    .filter(|d| d.origin_message_id.as_deref() == Some(origin))
+                    .filter(|d| {
+                        works
+                            .iter()
+                            .find(|w| w.work_id == d.worker_id)
+                            .is_none_or(|w| w.state != "stopped")
+                    })
+                    .count();
+                let results_for_origin = router
+                    .question_results
+                    .iter()
+                    .filter(|r| r.origin_message_id.as_deref() == Some(origin))
+                    .count();
+                if dispatches_for_origin >= 2 || results_for_origin >= 2 {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -1396,6 +2168,57 @@ pub(super) fn schedule_router_inbox_flush(
             return;
         };
         park_readonly_file_disambiguations(&harness, &router_id, &mut drained);
+        let engine_opt = lock(&harness.engine).clone();
+        let router_rec_opt =
+            engine_opt.as_ref().and_then(|eng| eng.session(&router_id));
+        let works_snapshot = harness.child_works(&router_id);
+        let all_settled_current_simple = !drained.is_empty()
+            && !batch_needs_stage_synthesis(
+                &works_snapshot,
+                router_rec_opt.as_ref(),
+                &drained,
+            )
+            && router_rec_opt.as_ref().is_some_and(|router| {
+                drained.iter().all(|ev| {
+                    let current_ver = works_snapshot
+                        .iter()
+                        .find(|w| w.work_id == ev.worker_id)
+                        .and_then(|w| w.contract_revision);
+                    let not_stale = ev.contract_revision.is_none_or(|ev_ver| {
+                        current_ver.is_none_or(|cur| ev_ver >= cur)
+                    });
+                    not_stale
+                        && ((ev.kind == WorkEventKind::Completed
+                            && result_for_event(router, ev)
+                                .is_some_and(|rec| !rec.is_error))
+                            || (ev.kind == WorkEventKind::Failed
+                                && result_for_event(router, ev).is_some_and(
+                                    |rec| {
+                                        is_host_closed_terminal_error(rec)
+                                            && rec.delivered_to_chat
+                                    },
+                                )))
+                })
+            });
+        if all_settled_current_simple {
+            if let (Some(eng), Some(router)) =
+                (engine_opt.as_ref(), router_rec_opt.as_ref())
+            {
+                let keys: Vec<String> = drained
+                    .iter()
+                    .filter_map(|ev| result_for_event(router, ev))
+                    .filter(|rec| !rec.delivered_to_chat)
+                    .map(|rec| rec.result_key.clone())
+                    .collect();
+                if !keys.is_empty() {
+                    let _ = eng.mark_question_results_delivered(
+                        &router_id, &keys, false, None,
+                    );
+                }
+            }
+            drained.clear();
+            harness.state.stream_changed(&router_id);
+        }
         if let Some(inbox) =
             lock(&harness.state.router_inboxes).get_mut(&router_id)
         {
@@ -1462,145 +2285,114 @@ pub(super) fn schedule_router_inbox_flush(
     });
 }
 
-/// If a settled `ReadOnly` Worker discovered `>= 2` same-basename regular
-/// workspace files for an originating user prompt expressing modification
-/// intent, park a [`PendingCard::Disambiguation`] directly on the Router
-/// anchored to `origin_message_id` (0 premature writes, skips unnecessary
-/// `[WorkEventBatch]` LLM turn).
-fn park_readonly_file_disambiguations(
-    harness: &Arc<Harness>,
+pub(super) fn try_park_readonly_disambiguation_for_worker(
+    engine: &Engine,
+    state: &UiState,
     router_id: &str,
-    drained: &mut Vec<WorkEvent>,
-) {
-    let Some(engine) = lock(&harness.engine).clone() else {
-        return;
+    worker_id: &str,
+    submission_id: Option<&str>,
+    result_key: Option<&str>,
+) -> bool {
+    let Some(router) = engine.session(router_id) else {
+        return false;
     };
-    let mut parked_any = false;
-    let mut keys_to_mark: Vec<String> = Vec::new();
-    drained.retain(|event| {
-        if event.kind != WorkEventKind::Completed {
-            return true;
-        }
-        if event.contract_revision.is_some_and(|ev_ver| {
-            engine
-                .current_task_version(&event.worker_id)
-                .is_some_and(|cur| ev_ver < cur)
-        }) {
-            return true;
-        }
-        let Some(router) = engine.session(router_id) else {
-            return true;
-        };
-        let Some(worker) = engine.session(&event.worker_id) else {
-            return true;
-        };
-        if worker.access_mode != WorkAccessMode::ReadOnly
-            || worker.target_candidates.is_empty()
-        {
-            return true;
-        }
-        let origin_id = worker
-            .target_candidates
-            .values()
-            .find_map(|c| c.origin_message_id.clone())
-            .or_else(|| {
-                event
-                    .submission_id
-                    .as_deref()
-                    .and_then(|sub| worker.submission_attributions.get(sub))
-                    .and_then(|a| a.origin_message_id.clone())
-            });
-        if let Some(ref oid) = origin_id
-            && (router.resolved_target_locks.contains_key(oid)
-                || router.pending_cards.iter().any(|card| {
-                    router.card_origins.get(card.card_id()).map(String::as_str)
-                        == Some(oid.as_str())
-                }))
-        {
-            return true;
-        }
-        let prompt_text = origin_id
-            .as_deref()
-            .and_then(|oid| router.messages.iter().find(|m| m.id == oid))
-            .map(Message::text)
-            .or_else(|| {
-                router
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|m| {
-                        m.role == Role::User
-                            && matches!(m.source, MessageSource::User)
-                    })
-                    .map(Message::text)
-            })
-            .unwrap_or_default();
-        if prompt_text.trim().is_empty()
-            || !super::target_scope::prompt_has_edit_intent(&prompt_text)
-        {
-            return true;
-        }
-        let cands: Vec<_> =
-            worker.target_candidates.values().cloned().collect();
-        let Some((_basename, group)) =
-            super::target_scope::find_ambiguous_candidate_group(
-                &cands,
-                Some(&prompt_text),
-            )
-        else {
-            return true;
-        };
-        let _ = engine.record_target_candidates(router_id, group.clone());
-        let now = now_ms();
-        let card_id = format!("choice-{now}-{}", super::next_stamp());
-        let options = group
-            .iter()
-            .map(|c| flowy_agent_core::DisambiguationOption {
-                object_id: c.candidate_id.clone(),
-                label: c.rel_path.clone(),
-                anchor_summary: c.rel_path.clone(),
-                extension: std::path::Path::new(&c.rel_path)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_owned(),
-            })
-            .collect();
-        let card = PendingCard::Disambiguation {
-            card_id,
-            created_at_ms: now,
-            prompt: prompt_text,
-            impact_boundary: "仅修改你选中的这 1 个文件，其他同名文件保持原样"
-                .to_owned(),
-            options,
-            allow_multi: false,
-            dispatch_receipt_id: None,
-        };
-        if engine
-            .park_pending_card_with_origin(router_id, card, None, origin_id)
-            .is_err()
-        {
-            return true;
-        }
-        if let Some(key) = event.result_key.clone() {
-            keys_to_mark.push(key);
-        }
-        parked_any = true;
-        false
-    });
-    if !parked_any {
-        return;
+    let Some(worker) = engine.session(worker_id) else {
+        return false;
+    };
+    if worker.access_mode != WorkAccessMode::ReadOnly
+        || worker.target_candidates.is_empty()
+    {
+        return false;
     }
+    let origin_id = worker
+        .target_candidates
+        .values()
+        .find_map(|c| c.origin_message_id.clone())
+        .or_else(|| {
+            submission_id
+                .and_then(|sub| worker.submission_attributions.get(sub))
+                .and_then(|a| a.origin_message_id.clone())
+        });
+    if let Some(ref oid) = origin_id
+        && (router.resolved_target_locks.contains_key(oid)
+            || router.pending_cards.iter().any(|card| {
+                router.card_origins.get(card.card_id()).map(String::as_str)
+                    == Some(oid.as_str())
+            }))
+    {
+        return false;
+    }
+    let prompt_text = origin_id
+        .as_deref()
+        .and_then(|oid| router.messages.iter().find(|m| m.id == oid))
+        .map(Message::text)
+        .or_else(|| {
+            router
+                .messages
+                .iter()
+                .rev()
+                .find(|m| {
+                    m.role == Role::User
+                        && matches!(m.source, MessageSource::User)
+                })
+                .map(Message::text)
+        })
+        .unwrap_or_default();
+    if prompt_text.trim().is_empty()
+        || !super::target_scope::prompt_has_edit_intent(&prompt_text)
+    {
+        return false;
+    }
+    let cands: Vec<_> = worker.target_candidates.values().cloned().collect();
+    let Some((_basename, group)) =
+        super::target_scope::find_ambiguous_candidate_group(
+            &cands,
+            Some(&prompt_text),
+        )
+    else {
+        return false;
+    };
+    let _ = engine.record_target_candidates(router_id, group.clone());
     let now = now_ms();
-    if !keys_to_mark.is_empty() {
+    let card_id = format!("choice-{now}-{}", super::next_stamp());
+    let options = group
+        .iter()
+        .map(|c| flowy_agent_core::DisambiguationOption {
+            object_id: c.candidate_id.clone(),
+            label: c.rel_path.clone(),
+            anchor_summary: c.rel_path.clone(),
+            extension: std::path::Path::new(&c.rel_path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_owned(),
+        })
+        .collect();
+    let card = PendingCard::Disambiguation {
+        card_id,
+        created_at_ms: now,
+        prompt: prompt_text,
+        impact_boundary: "仅修改你选中的这 1 个文件，其他同名文件保持原样"
+            .to_owned(),
+        options,
+        allow_multi: false,
+        dispatch_receipt_id: None,
+    };
+    if engine
+        .park_pending_card_with_origin(router_id, card, None, origin_id)
+        .is_err()
+    {
+        return false;
+    }
+    if let Some(key) = result_key {
         let _ = engine.mark_question_results_delivered(
             router_id,
-            &keys_to_mark,
+            &[key.to_owned()],
             false,
             None,
         );
     }
-    if let Some(live) = lock(&harness.state.live).get_mut(router_id) {
+    if let Some(live) = lock(&state.live).get_mut(router_id) {
         live.status = super::TurnStatus::WaitingForUser;
         live.updated_at = now;
         let already_waiting = matches!(
@@ -1614,9 +2406,45 @@ fn park_readonly_file_disambiguations(
             });
         }
     }
-    let _ = persist_index(&harness.state);
-    harness.state.push_update(super::AgentUpdate::Session {
+    let _ = persist_index(state);
+    state.push_update(super::AgentUpdate::Session {
         id: router_id.to_owned(),
     });
-    harness.state.push_update(super::AgentUpdate::Sessions);
+    state.push_update(super::AgentUpdate::Sessions);
+    true
+}
+
+/// If a settled `ReadOnly` Worker discovered `>= 2` same-basename regular
+/// workspace files for an originating user prompt expressing modification
+/// intent, park a [`PendingCard::Disambiguation`] directly on the Router
+/// anchored to `origin_message_id` (0 premature writes, skips unnecessary
+/// `[WorkEventBatch]` LLM turn).
+fn park_readonly_file_disambiguations(
+    harness: &Arc<Harness>,
+    router_id: &str,
+    drained: &mut Vec<WorkEvent>,
+) {
+    let Some(engine) = lock(&harness.engine).clone() else {
+        return;
+    };
+    drained.retain(|event| {
+        if event.kind != WorkEventKind::Completed {
+            return true;
+        }
+        if event.contract_revision.is_some_and(|ev_ver| {
+            engine
+                .current_task_version(&event.worker_id)
+                .is_some_and(|cur| ev_ver < cur)
+        }) {
+            return true;
+        }
+        !try_park_readonly_disambiguation_for_worker(
+            &engine,
+            &harness.state,
+            router_id,
+            &event.worker_id,
+            event.submission_id.as_deref(),
+            event.result_key.as_deref(),
+        )
+    });
 }

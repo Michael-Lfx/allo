@@ -1536,12 +1536,19 @@ fn cancel_task_stops_background_session_a_while_ui_focus_stays_on_b() {
             .unwrap(),
         CancelOutcome::Cancelled
     );
-    // Focus remains on B, and A is stopped (not busy).
+    // Cancellation can return while the background turn is still reaping.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while handle.session_status(&session_a).is_busy()
+        && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(handle.session_status(&session_a), TurnStatus::Stopped);
+    assert!(!handle.busy_session_ids().contains(&session_a));
     assert_eq!(
         handle.active_session_id().as_deref(),
         Some(session_b.as_str())
     );
-    assert!(!handle.busy_session_ids().contains(&session_a));
     // Re-cancelling an already-settled session reports AlreadySettled.
     assert_eq!(
         handle.cancel_task(TaskTarget::Session(session_a)).unwrap(),

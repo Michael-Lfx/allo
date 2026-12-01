@@ -1329,6 +1329,56 @@ impl AgentHandle {
                     denial_rollback: DenialRollback::Restore(previous_denial),
                 })
             }
+            (
+                PendingCard::Disambiguation { .. },
+                CardSelection::DenyTool { .. },
+            ) => {
+                engine
+                    .dismiss_pending_card(
+                        session_id,
+                        card_id,
+                        TurnState::Stopped,
+                    )
+                    .map_err(|_| {
+                        self.inner.state.report_storage_error();
+                        "notice.session_storage_failed"
+                    })?
+                    .ok_or("notice.card_not_found")?;
+                let has_remaining = engine
+                    .with_session(session_id, |rec| {
+                        !rec.pending_cards.is_empty()
+                    })
+                    .unwrap_or(false);
+                {
+                    let mut live = lock(&self.inner.state.live);
+                    if let Some(sess) = live.get_mut(session_id) {
+                        if !has_remaining && !sess.status.is_busy() {
+                            sess.status = TurnStatus::Stopped;
+                            sess.turn_started_at = None;
+                            sess.projection.lines.retain(|line| {
+                                !matches!(
+                                    line,
+                                    ChatLine::Status { text }
+                                        if text == TurnStatus::WaitingForUser.key()
+                                )
+                            });
+                        }
+                        sess.updated_at = now_ms();
+                    }
+                }
+                if persist_index(&self.inner.state).is_err() {
+                    self.inner.state.report_storage_error();
+                }
+                let root_id = self.root_session_id(session_id);
+                self.inner
+                    .state
+                    .push_update(AgentUpdate::Session { id: root_id });
+                self.inner.state.push_update(AgentUpdate::Sessions);
+                Ok(CardActionOutcome::CardResolved {
+                    card_id: card_id.to_owned(),
+                    resumed: false,
+                })
+            }
             _ => Err("notice.card_selection_invalid"),
         }
     }
@@ -2158,6 +2208,9 @@ impl Harness {
                         dispatch_identity: dispatch_identity.clone(),
                         dispatch_fingerprint: Some(fingerprint.clone()),
                         expected_task_version: Some(target_version),
+                        expected_deliverables:
+                            crate::verify::BriefContract::from_brief(brief)
+                                .required_items,
                         dependency: None,
                     },
                     now,

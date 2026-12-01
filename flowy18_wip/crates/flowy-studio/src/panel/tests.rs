@@ -2236,6 +2236,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
                     }],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
                 },
                 cx,
             );
@@ -2464,6 +2465,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                     ],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
                 },
                 cx,
             );
@@ -2507,6 +2509,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                     ],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
                 },
                 cx,
             );
@@ -2560,6 +2563,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                     ],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
                 },
                 cx,
             );
@@ -2691,6 +2695,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
                     ],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
                 },
                 cx,
             );
@@ -2862,6 +2867,7 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
                     }],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
                 },
                 cx,
             );
@@ -3034,6 +3040,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
                     }],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
                 },
                 cx,
             );
@@ -5246,7 +5253,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
     });
     draw(vcx);
 
-    let (origin_pill_a11y, board_chip_a11y) =
+    let (origin_pill_a11y, queue_row_a11y, board_chip_a11y) =
         vcx.read_entity(&panel, |p, _| {
             let card2_label = format!(
                 "{} · {}",
@@ -5255,11 +5262,15 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
             );
             (
                 p.tf(
-                    "a11y.attention_target_titled",
+                    "a11y.origin_attention_target_titled",
                     &[("title", card2_label.as_str())],
                 ),
                 p.tf(
-                    "a11y.attention_target_titled",
+                    "a11y.queue_attention_target_titled",
+                    &[("title", "请求B目标文件选择")],
+                ),
+                p.tf(
+                    "a11y.board_attention_target_titled",
                     &[("title", "请求B目标文件选择")],
                 ),
             )
@@ -5291,7 +5302,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
     // Entry 2: click Worker #2 row in Background Tasks popover.
     let bg_row_btn = vcx.update(|window, _| {
         window
-            .find_all_by_label("请求B目标文件选择")
+            .find_all_by_label(&queue_row_a11y)
             .into_iter()
             .find(gpui_kit::test::ElementSnapshot::visible)
             .expect("bg-tasks row for 请求B目标文件选择")
@@ -6034,18 +6045,21 @@ fn router_dual_cards_surface_per_card_counts_distinct_labels_and_target_second_c
             c1.title.clone(),
             c2.title.clone(),
             p.tf(
-                "a11y.attention_target_titled",
+                "a11y.origin_attention_target_titled",
                 &[("title", origin_summary.as_str())],
             ),
             p.tf(
-                "a11y.attention_target_titled",
+                "a11y.board_attention_target_titled",
                 &[("title", c2.title.as_str())],
             ),
             p.tf(
                 "a11y.attention_target_titled",
                 &[("title", c2.title.as_str())],
             ),
-            c2.title.clone(),
+            p.tf(
+                "a11y.queue_attention_target_titled",
+                &[("title", c2.title.as_str())],
+            ),
         )
     });
     assert_ne!(card1_title, card2_title);
@@ -6462,5 +6476,203 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
 
     drop(vcx2);
     drop(panel2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
+    cx: &TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-s2-t4a-board-key-{}",
+        std::process::id(),
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r-board-leak",
+            "sessions": [
+                {
+                    "id": "r-board-leak",
+                    "title": "科技新闻简报",
+                    "titled": true,
+                    "updated_at": 600,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": [
+                        {
+                            "id": "u-1",
+                            "role": "user",
+                            "content": [{"type": "text", "text": "查一下今天科技新闻并全文贴出来"}],
+                            "source": {"kind": "user"}
+                        },
+                        {
+                            "id": "a-1",
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "chat.no_full_text_available"}],
+                            "source": {"kind": "model", "provider": "mock", "model": "lite"}
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let ui = cx.update(|cx| {
+        UiContext::new(flowy_ui::ThemeOptions::default(), false, cx)
+    });
+    let mut window_slot = None;
+    let mut panel_slot = None;
+    cx.update(|cx| {
+        let slot = &mut panel_slot;
+        let root_panel = root.clone();
+        let bounds = gpui::Bounds::centered(
+            None,
+            gpui::size(gpui::px(1200.), gpui::px(760.)),
+            cx,
+        );
+        let handle = cx
+            .open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    ..gpui::WindowOptions::default()
+                },
+                move |window, cx| {
+                    let built = cx.new(|cx| {
+                        StudioPanel::new(
+                            StudioConfig {
+                                product: "Flowy",
+                                i18n: I18n::embedded("Flowy"),
+                                model: Model::Lite,
+                                plan: Plan::Free,
+                                model_info_version: String::new(),
+                                model_info_open: false,
+                                store_root: root_panel,
+                                llm: LlmConfig::default(),
+                            },
+                            ui,
+                            window,
+                            cx,
+                        )
+                    });
+                    *slot = Some(built.clone());
+                    built
+                },
+            )
+            .expect("open window");
+        window_slot = Some(handle);
+    });
+    let panel = panel_slot.expect("panel");
+    let handle = window_slot.expect("window");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    let draw = |vcx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        vcx.run_until_parked();
+    };
+    panel.update(&mut vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updates = panel.agent.drain_updates();
+        if !updates.is_empty() {
+            panel.process_agent_updates(updates, cx);
+        }
+        panel.open_session("r-board-leak", cx);
+        panel.set_surface(StudioSurface::Board, cx);
+        panel.board_width_px = 1200.0;
+        panel.refresh_board_snapshot();
+        let group = panel
+            .board_snapshot
+            .sessions
+            .iter()
+            .find(|g| g.session_id == "r-board-leak")
+            .expect("r-board-leak must load into board_snapshot");
+        assert_eq!(
+            group.assistant_summary.as_deref(),
+            Some("chat.no_full_text_available")
+        );
+        panel.select_board_session("r-board-leak".to_owned(), None, false, cx);
+        assert_eq!(
+            panel
+                .resolve_board_inspector()
+                .map(|g| g.session_id.as_str()),
+            Some("r-board-leak")
+        );
+        cx.notify();
+    });
+    draw(&mut vcx);
+
+    for locale in [flowy_i18n::Locale::ZhCn, flowy_i18n::Locale::En] {
+        let mut expected_i18n = I18n::embedded("Flowy");
+        expected_i18n.set_locale(locale);
+        let expected_summary = expected_i18n.t("chat.no_full_text_available");
+        assert!(
+            !expected_summary.is_empty() && !expected_summary.contains("chat."),
+            "expected localized text for {locale:?}, got {expected_summary}"
+        );
+        panel.update(&mut vcx, |panel, cx| {
+            let mut next = I18n::embedded("Flowy");
+            next.set_locale(locale);
+            panel.sync_i18n(next, cx);
+            panel.board_width_px = 1200.0;
+            panel.refresh_board_snapshot();
+            cx.notify();
+        });
+        draw(&mut vcx);
+
+        assert!(
+            vcx.debug_bounds("board-answer-summary").is_some(),
+            "board-answer-summary selector must be mounted ({locale:?})"
+        );
+        let leaked = vcx.update(|window, _| {
+            window.find_all_by_label("chat.no_full_text_available")
+        });
+        assert!(
+            leaked.is_empty(),
+            "raw i18n key must never render on Board ({locale:?})"
+        );
+        let hits = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&expected_summary)
+                .into_iter()
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            hits.len(),
+            1,
+            "localized board answer summary must render and expose Status aria_label ({locale:?})"
+        );
+
+        let sanitized_trunc = crate::sanitize_user_facing_summary(
+            "chat.full_text_truncated_open_file:brief.md",
+            &|k| expected_i18n.t(k),
+        );
+        assert!(
+            sanitized_trunc.contains("brief.md")
+                && !sanitized_trunc.contains("chat.full_text_truncated"),
+            "truncated file hint must localize cleanly ({locale:?}): {sanitized_trunc}"
+        );
+        assert_eq!(
+            crate::sanitize_user_facing_summary(
+                "chat.no_full_text_available",
+                &|k| expected_i18n.t(k),
+            ),
+            expected_summary
+        );
+    }
+
+    drop(vcx);
+    drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
