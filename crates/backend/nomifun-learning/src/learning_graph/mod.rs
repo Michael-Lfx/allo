@@ -2649,19 +2649,6 @@ pub fn staged_review_system(stage: StagedReviewStage, blocks: &[&str]) -> String
     out
 }
 
-/// rs10 探针锚（公开投影）：`ExternalAnchor` 为 crate 内私有，探针锚用这份
-/// 扁平三字段——挂号表行的批外放行域只消费 canonical（f1 A1），来源注记在
-/// 探针读数面不参与机械核。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StagedReviewAnchor {
-    /// 产生本锚的提名名。
-    pub name: String,
-    /// 登记表概念 id。
-    pub concept_id: String,
-    /// 登记表正名（行 concept 的放行对照面）。
-    pub canonical: String,
-}
-
 /// 一次挂号表机械核的探针读数（rs10）：`accepted` = 被机械核接受（可冻结）
 /// 的行下标（行级作废的循环自证/自落行除外——sf13）；`violations` = 死因
 /// （格式对齐生产「挂号表不可用:…」），非空 = 整表否决、无冻结行。
@@ -2707,15 +2694,14 @@ fn staged_top_level_array(raw: &str, key: &str) -> Result<Vec<serde_json::Value>
 }
 
 /// 挂号表机械核的公开薄封装（rs10）：[`provenance::validate_term_provenance_domain`]
-/// 同款核对，域/锚装配与 [`replay_concept_review`] 同源——`domain_known` 小写
-/// 折叠进兼容构造（covered ∪ pool 同集），`anchors` 折成批外放行锚；执法档
-/// 与行级作废开关按进程现取（与生产每轮同缝）。`pass` 取 false（集料脚位）
-/// ——分块探针的表轮没有 verdict 通道，「缺失」行是合法自认，裁决让渡聚合
-/// 轮；`rows_json` 接受裸数组或 `{"term_provenance": [...]}`。
+/// 同款核对，域装配与 [`replay_concept_review`] 同源——`domain_known` 小写
+/// 折叠进兼容构造（covered ∪ pool 同集）；执法档与行级作废开关按进程现取
+/// （与生产每轮同缝）。`pass` 取 false（集料脚位）——分块探针的表轮没有
+/// verdict 通道，「缺失」行是合法自认，裁决让渡聚合轮；`rows_json` 接受裸
+/// 数组或 `{"term_provenance": [...]}`。
 pub fn provenance_table_check(
     batch_json: &str,
     domain_known: &[String],
-    anchors: &[StagedReviewAnchor],
     rows_json: &str,
 ) -> ProvenanceCheck {
     let batch: ProposedBatch = match serde_json::from_str(batch_json) {
@@ -2746,15 +2732,6 @@ pub fn provenance_table_check(
         .map(|name| name.trim().to_lowercase())
         .collect();
     let domain = provenance::ProvenanceDomain::from_known_names(&known);
-    let external: Vec<ExternalAnchor> = anchors
-        .iter()
-        .map(|anchor| ExternalAnchor {
-            name: anchor.name.trim().to_lowercase(),
-            concept_id: anchor.concept_id.clone(),
-            canonical: anchor.canonical.trim().to_owned(),
-            source: AnchorSource::ReviewReuse,
-        })
-        .collect();
     let mode = review_provenance_stage1_mode(!domain.covered.is_empty());
     let void_circular = crate::switches::provenance_void_circular_enabled();
     match provenance::validate_term_provenance_domain(
@@ -2762,7 +2739,7 @@ pub fn provenance_table_check(
         false,
         &batch,
         &domain,
-        &external,
+        &[],
         mode,
         void_circular,
     ) {
@@ -8105,7 +8082,7 @@ mod tests {
             {"concept":"滤杯","term":"器具","source":"常识"},
             {"concept":"滤杯","term":"水温","source":"已教","ref":"水温"}
         ]"#;
-        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], rows_json);
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), rows_json);
         assert!(check.violations.is_empty(), "干净表无死因：{check:?}");
         assert_eq!(check.accepted, vec![0, 1], "全部行被接受");
 
@@ -8143,7 +8120,7 @@ mod tests {
     fn provenance_table_check_carries_the_direct_death_cause_verbatim() {
         let batch_json = serde_json::to_string(&staged_probe_batch()).unwrap();
         let rows_json = r#"[{"concept":"滤杯","term":"水温","source":"已教","ref":"不在册"}]"#;
-        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], rows_json);
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), rows_json);
         assert!(check.accepted.is_empty(), "整表否决 = 无冻结行：{check:?}");
 
         let known: HashSet<String> = staged_probe_known()
@@ -8184,7 +8161,7 @@ mod tests {
             {"concept":"滤杯","term":"器具","source":"常识"},
             {"concept":"滤杯","term":"滤杯","source":"自教","ref":"滤杯"}
         ]"#;
-        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], rows_json);
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), rows_json);
         assert!(check.violations.is_empty(), "作废不连坐：{check:?}");
         assert_eq!(check.accepted, vec![0], "自落行作废，accepted 只收存活行");
     }
@@ -8195,7 +8172,7 @@ mod tests {
     fn provenance_table_check_reports_shape_drift_and_tolerates_legacy_rows() {
         let batch_json = serde_json::to_string(&staged_probe_batch()).unwrap();
         let off_vocabulary = r#"[{"concept":"滤杯","term":"水温","source":"道听途说","ref":"水温"}]"#;
-        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], off_vocabulary);
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), off_vocabulary);
         assert!(
             check
                 .violations
@@ -8207,7 +8184,7 @@ mod tests {
 
         // 容旧：常识行缺 ref（serde default）照常解析并接受。
         let legacy = r#"[{"concept":"滤杯","term":"器具","source":"常识"}]"#;
-        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], legacy);
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), legacy);
         assert!(check.violations.is_empty(), "容旧行无死因：{check:?}");
         assert_eq!(check.accepted, vec![0]);
     }

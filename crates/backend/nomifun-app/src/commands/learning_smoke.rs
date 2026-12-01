@@ -6424,23 +6424,36 @@ impl PromptReplayPlan {
     }
 }
 
-/// calls.jsonl 增量里的一类 token 读数（`in=` / `out=` / `reasoning=`）。
+/// calls.jsonl 增量里的一类 token 读数（`in=` / `out=` / `reasoning=` / `cached`）。
+/// `cached` 汇总 `cache_read_input_tokens` ∪ `cache_creation_input_tokens`，
+/// 现档缺席如实 `None`（`absent`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct CallTokens {
     input: Option<u64>,
     output: Option<u64>,
     reasoning: Option<u64>,
+    cached: Option<u64>,
 }
 
-/// calls.jsonl 自 `skip` 行起的增量 token 聚合：三类各自求和；没有任何行上报
+fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
+    if let Some(value) = value {
+        *slot = Some(slot.unwrap_or(0) + value);
+    }
+}
+
+impl CallTokens {
+    fn merge(&mut self, other: &Self) {
+        sum_into(&mut self.input, other.input);
+        sum_into(&mut self.output, other.output);
+        sum_into(&mut self.reasoning, other.reasoning);
+        sum_into(&mut self.cached, other.cached);
+    }
+}
+
+/// calls.jsonl 自 `skip` 行起的增量 token 聚合：四类各自求和；没有任何行上报
 /// 该数字 = `None`（读数写 `absent`，不造数）；absent / error 行如实跳过。
 /// `skip` 原地推进消费行数；文件缺席 / 不可读 / 没给路径 = 全 `None`。
 fn call_tokens_since(path: Option<&Path>, skip: &mut usize) -> CallTokens {
-    fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
-        if let Some(value) = value {
-            *slot = Some(slot.unwrap_or(0) + value);
-        }
-    }
     let mut tokens = CallTokens::default();
     let Some(path) = path else {
         return tokens;
@@ -6456,6 +6469,10 @@ fn call_tokens_since(path: Option<&Path>, skip: &mut usize) -> CallTokens {
         sum_into(&mut tokens.input, record["usage"]["input_tokens"].as_u64());
         sum_into(&mut tokens.output, record["usage"]["output_tokens"].as_u64());
         sum_into(&mut tokens.reasoning, record["usage"]["reasoning_tokens"].as_u64());
+        let cached = record["usage"]["cache_read_input_tokens"]
+            .as_u64()
+            .or_else(|| record["usage"]["cache_creation_input_tokens"].as_u64());
+        sum_into(&mut tokens.cached, cached);
     }
     *skip = lines.len();
     tokens
@@ -6652,7 +6669,7 @@ async fn run_prompt_replay(cli: &Cli, args: PromptReplayArgs) -> Result<ExitCode
 // 现 o2 档案行没有该字段，读数如实 `absent`（行带字段即自动出现）。
 
 /// `staged-replay` 的参数（cli.rs 解析结果的转储）。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct StagedReplayArgs {
     archive: PathBuf,
     rows: Vec<usize>,
@@ -6693,69 +6710,12 @@ struct StagedReplayPlan {
     rows: Vec<StagedReplayRow>,
 }
 
-/// calls.jsonl 增量里的一类 token 读数（staged 版：多一个 cached 汇总——
-/// `cache_read_input_tokens` ∪ `cache_creation_input_tokens`，现档缺席如实
-/// `absent`）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct StagedCallTokens {
-    input: Option<u64>,
-    output: Option<u64>,
-    reasoning: Option<u64>,
-    cached: Option<u64>,
-}
-
-impl StagedCallTokens {
-    fn merge(&mut self, other: &Self) {
-        fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
-            if let Some(value) = value {
-                *slot = Some(slot.unwrap_or(0) + value);
-            }
-        }
-        sum_into(&mut self.input, other.input);
-        sum_into(&mut self.output, other.output);
-        sum_into(&mut self.reasoning, other.reasoning);
-        sum_into(&mut self.cached, other.cached);
-    }
-}
-
-/// calls.jsonl 自 `skip` 行起的增量 token 聚合（staged 版，多读 cached 两键
-/// ——字段缺席照 sf24 口径不造数）。`skip` 原地推进消费行数。
-fn staged_call_tokens_since(path: Option<&Path>, skip: &mut usize) -> StagedCallTokens {
-    fn sum_into(slot: &mut Option<u64>, value: Option<u64>) {
-        if let Some(value) = value {
-            *slot = Some(slot.unwrap_or(0) + value);
-        }
-    }
-    let mut tokens = StagedCallTokens::default();
-    let Some(path) = path else {
-        return tokens;
-    };
-    let Ok(log) = std::fs::read_to_string(path) else {
-        return tokens;
-    };
-    let lines: Vec<&str> = log.lines().collect();
-    for line in lines.iter().skip(*skip) {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        sum_into(&mut tokens.input, record["usage"]["input_tokens"].as_u64());
-        sum_into(&mut tokens.output, record["usage"]["output_tokens"].as_u64());
-        sum_into(&mut tokens.reasoning, record["usage"]["reasoning_tokens"].as_u64());
-        let cached = record["usage"]["cache_read_input_tokens"].as_u64()
-            .or_else(|| record["usage"]["cache_creation_input_tokens"].as_u64());
-        sum_into(&mut tokens.cached, cached);
-    }
-    *skip = lines.len();
-    tokens
-}
-
 /// 一次调用的读数（轮级聚合的输入）。
 #[derive(Debug, Clone, Default)]
 struct StagedCallStat {
     ok: bool,
     elapsed_ms: u128,
-    tokens: StagedCallTokens,
-    error: Option<String>,
+    tokens: CallTokens,
 }
 
 /// 一轮（可能多调用）的聚合读数。
@@ -6764,8 +6724,7 @@ struct StagedStageStat {
     calls: usize,
     ok: usize,
     elapsed_ms: u128,
-    tokens: StagedCallTokens,
-    errors: Vec<String>,
+    tokens: CallTokens,
 }
 
 impl StagedStageStat {
@@ -6776,9 +6735,6 @@ impl StagedStageStat {
         }
         self.elapsed_ms += stat.elapsed_ms;
         self.tokens.merge(&stat.tokens);
-        if let Some(error) = &stat.error {
-            self.errors.push(error.clone());
-        }
     }
 }
 
@@ -6813,7 +6769,7 @@ fn staged_total_line(
     header: &str,
     calls: usize,
     elapsed_ms: u128,
-    tokens: &StagedCallTokens,
+    tokens: &CallTokens,
 ) -> String {
     let cache_ratio = match (tokens.cached, tokens.input) {
         (Some(cached), Some(input)) if input > 0 => Some(cached as f64 / input as f64),
@@ -7270,8 +7226,7 @@ async fn staged_call_once(
     let stat = StagedCallStat {
         ok: result.is_ok(),
         elapsed_ms: started.elapsed().as_millis(),
-        tokens: staged_call_tokens_since(usage_log, &mut cursor),
-        error: result.as_ref().err().map(|error| error.to_string()),
+        tokens: call_tokens_since(usage_log, &mut cursor),
     };
     (result, stat)
 }
@@ -7302,7 +7257,7 @@ struct StagedSampleReadout {
     verdict_table: Vec<ProvenanceTuple>,
     calls: usize,
     elapsed_ms: u128,
-    tokens: StagedCallTokens,
+    tokens: CallTokens,
 }
 
 /// 一次分块采样的可变编排状态（rs10 R-c）：单发 / A / B 各轮的读数与冻结
@@ -7455,7 +7410,6 @@ async fn run_staged_sample(
         let check = nomifun_learning::provenance_table_check(
             &scoped_batch_json(&row.batch_json, &demanded),
             &row.known,
-            &[],
             &scoped_rows_json(&reply, &demanded),
         );
         if check.violations.is_empty() {
@@ -7510,7 +7464,6 @@ async fn run_staged_sample(
         let check_retry = nomifun_learning::provenance_table_check(
             &scoped_batch_json(&row.batch_json, &retry_demanded),
             &row.known,
-            &[],
             &scoped_rows_json(&reply_retry, &retry_demanded),
         );
         if check_retry.violations.is_empty() {
@@ -8294,9 +8247,9 @@ mod staged_replay_tests {
                 frozen_at_retry: Vec::new(),
                 retry_table: Vec::new(),
                 verdict_table: Vec::new(),
-                calls: 4,
+                calls: 3,
                 elapsed_ms: 0,
-                tokens: StagedCallTokens::default(),
+                tokens: CallTokens::default(),
             }
         }
         assert_eq!(
@@ -8446,13 +8399,12 @@ mod staged_replay_tests {
         stat.record(&StagedCallStat {
             ok: true,
             elapsed_ms: 120,
-            tokens: StagedCallTokens {
+            tokens: CallTokens {
                 input: Some(10),
                 output: Some(4),
                 reasoning: Some(3),
                 cached: Some(2),
             },
-            error: None,
         });
         let line = staged_stage_line("H", "A", &stat, "rows_in=2 rows_ok=2 rows_viol=0");
         assert!(
@@ -8487,7 +8439,7 @@ mod staged_replay_tests {
             "H",
             5,
             300,
-            &StagedCallTokens {
+            &CallTokens {
                 input: Some(10),
                 output: None,
                 reasoning: Some(6),
@@ -8567,30 +8519,15 @@ mod staged_replay_tests {
             "已知面随行装配"
         );
 
-        let mut half = args.clone_for_test();
+        let mut half = args.clone();
         half.provider = Some("openai".to_owned());
         assert!(half.plan().is_err(), "--provider/--model 必须成对");
-        let mut zero_runs = args.clone_for_test();
+        let mut zero_runs = args.clone();
         zero_runs.runs = 0;
         assert!(zero_runs.plan().is_err(), "--runs ≥ 1");
-        let mut empty_rows = args.clone_for_test();
+        let mut empty_rows = args.clone();
         empty_rows.rows = Vec::new();
         assert!(empty_rows.plan().is_err(), "--rows 非空");
-    }
-
-    impl StagedReplayArgs {
-        fn clone_for_test(&self) -> StagedReplayArgs {
-            StagedReplayArgs {
-                archive: self.archive.clone(),
-                rows: self.rows.clone(),
-                runs: self.runs,
-                freeze_on: self.freeze_on,
-                whole_table_blocks: self.whole_table_blocks,
-                db: self.db.clone(),
-                provider: self.provider.clone(),
-                model: self.model.clone(),
-            }
-        }
     }
 }
 
@@ -8983,6 +8920,7 @@ mod prompt_replay_tests {
                 input: Some(9500),
                 output: Some(31000),
                 reasoning: Some(30000),
+                cached: None,
             },
             error: None,
         };
@@ -9042,16 +8980,17 @@ mod prompt_replay_tests {
                 input: Some(10),
                 output: Some(100),
                 reasoning: Some(9561),
+                cached: None,
             }
         );
         // skip 已推进：无新行 = 全 None。
         assert_eq!(call_tokens_since(Some(&log), &mut skip), CallTokens::default());
-        // 追加一行只报 reasoning 的调用：增量只有它。
+        // 追加一行只报 reasoning + cache_read_input_tokens 的调用：增量只有它。
         std::fs::OpenOptions::new()
             .append(true)
             .open(&log)
             .unwrap()
-            .write_all(b"{\"usage\":{\"reasoning_tokens\":28579}}\n")
+            .write_all(b"{\"usage\":{\"reasoning_tokens\":28579,\"cache_read_input_tokens\":42}}\n")
             .unwrap();
         assert_eq!(
             call_tokens_since(Some(&log), &mut skip),
@@ -9059,6 +8998,7 @@ mod prompt_replay_tests {
                 input: None,
                 output: None,
                 reasoning: Some(28579),
+                cached: Some(42),
             }
         );
         // 文件缺席臂。

@@ -115,8 +115,8 @@ pub use learning_graph::{RawCallChannel, replay_raw_call};
 /// rs10 分块冻结探针缝（smoke staged-replay）：分轮 system 装配 + 挂号表 /
 /// 碎片机械核公开薄封装——多轮编排落在探针侧，生产评审路径零改动。
 pub use learning_graph::{
-    FragmentsCheck, ProvenanceCheck, StagedReviewAnchor, StagedReviewStage, fragments_check,
-    provenance_table_check, staged_review_system,
+    FragmentsCheck, ProvenanceCheck, StagedReviewStage, fragments_check, provenance_table_check,
+    staged_review_system,
 };
 /// rs10 探针聚合轮的输出契约核（与生产评审主路同款 `validate_review` 薄导出
 /// ——聚合轮回包过同一形状门，读数不另立标准。ContractViolation 的正主在

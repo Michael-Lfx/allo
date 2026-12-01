@@ -378,7 +378,7 @@ pub enum StagedReplayFreeze {
     Off,
 }
 
-/// `learning-smoke staged-replay` 的挂号表块粒度（rs10）：`by_nomination` =
+/// `learning-smoke staged-replay` 的挂号表块粒度（rs10）：`by-nomination` =
 /// 每条提名一轮挂号表调用；`whole` = 挂号表整表一轮。量「块粒度」对守恒率
 /// 与成本的影响。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -1226,7 +1226,7 @@ mod tests {
     }
 
     /// 最小形态：只有档案 + 行号也合法——冻结臂缺省 on、块粒度缺省
-    /// by_nomination、采样数缺省 5、库与模型缺省。
+    /// by-nomination、采样数缺省 5、库与模型缺省。
     #[test]
     fn learning_smoke_staged_replay_defaults_to_freeze_on_by_nomination() {
         let cli = Cli::try_parse_from([
@@ -1262,7 +1262,7 @@ mod tests {
         assert_eq!(
             table_blocks,
             super::StagedReplayTableBlocks::ByNomination,
-            "块粒度缺省 by_nomination"
+            "块粒度缺省 by-nomination"
         );
         assert_eq!(db, None);
         assert_eq!(provider, None);
@@ -1270,7 +1270,7 @@ mod tests {
     }
 
     /// 用法错误在解析期就拦下：`--replay-archive` 与 `--rows` 必填；`--freeze`
-    /// 只认 on | off；`--table-blocks` 只认 by_nomination | whole。
+    /// 只认 on | off；`--table-blocks` 只认 by-nomination | whole。
     #[test]
     fn learning_smoke_staged_replay_rejects_usage_errors_at_parse_time() {
         let parse = |args: &[&str]| {
@@ -1311,7 +1311,7 @@ mod tests {
                 "per_word",
             ]),
             ErrorKind::InvalidValue,
-            "--table-blocks 只认 by_nomination | whole"
+            "--table-blocks 只认 by-nomination | whole"
         );
     }
 
