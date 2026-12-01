@@ -1,4 +1,4 @@
-use super::{FlowyApp, InstallPhase, SHELF_SUMMARY_LINES};
+use super::{FlowyApp, InstallPhase};
 use crate::app::{
     Section,
     state::{ActiveDialog, MySkillsTab},
@@ -111,7 +111,7 @@ impl FlowyApp {
                     )
                     .variant(theme::ControlVariant::Ghost)
                     .icon(theme::icons::refresh_cw().size(px(14.)))
-                    .size(theme::ControlSize::Small)
+                    .size(theme::ControlSize::Medium)
                     .render(
                         &self.theme,
                         cx.listener(|app, _event, _window, cx| {
@@ -286,7 +286,7 @@ impl FlowyApp {
     fn my_skill_mark(&self, icon: theme::icons::Icon) -> Div {
         div()
             .size(px(42.))
-            .rounded_lg()
+            .rounded(self.theme.radius_tile())
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -299,65 +299,11 @@ impl FlowyApp {
         div()
             .min_w_0()
             .truncate()
+            .font(theme::ui_font())
             .text_size(self.theme.body_size() + px(4.))
             .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.theme.ink())
             .child(name)
-    }
-
-    /// Card interior shared with the market shelf: semibold title, a middle
-    /// slot that takes the remaining height, and one tag row at the bottom.
-    fn my_card_body(
-        &self,
-        title: String,
-        manage: Option<AnyElement>,
-        middle: AnyElement,
-        tags: AnyElement,
-        try_action: Option<AnyElement>,
-    ) -> Div {
-        div()
-            .h_full()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(self.theme.body_size())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .children(manage),
-            )
-            .child(div().w_full().min_w_0().flex_1().min_h_0().child(middle))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .max_h(self.shelf_tag_row_height())
-                            .overflow_hidden()
-                            .child(tags),
-                    )
-                    .children(try_action),
-            )
     }
 
     fn my_installed_card(
@@ -370,16 +316,6 @@ impl FlowyApp {
         let identity = (owner.clone(), slug.clone());
         let use_identity = identity.clone();
         let summary = skill.description.replace(['\n', '\r'], " ");
-        let description = div()
-            .w_full()
-            .min_w_0()
-            .text_size(self.theme.caption_size())
-            .text_color(self.theme.muted())
-            .whitespace_normal()
-            .line_clamp(SHELF_SUMMARY_LINES)
-            .text_ellipsis()
-            .child(summary)
-            .into_any_element();
         let origin = self.skill_text_tag(self.t(origin_key(skill)));
         let manage = theme::IconButton::new(
             "my-skill-manage",
@@ -396,7 +332,7 @@ impl FlowyApp {
         );
         let try_action =
             theme::Button::new("my-skill-use", self.t("skills.try_out"))
-                .variant(theme::ControlVariant::Ghost)
+                .variant(theme::ControlVariant::Secondary)
                 .size(theme::ControlSize::Small)
                 .trailing_icon(theme::icons::arrow_right().size(px(14.)))
                 .render(
@@ -413,23 +349,33 @@ impl FlowyApp {
                         }
                     }),
                 );
-        div()
+        theme::ObjectCard::new(skill.name.clone())
+            .icon(installed_icon(skill).size(px(18.)))
+            .icon_bg(self.theme.tab_selected_bg())
+            .description(summary)
+            .trailing(manage)
+            .footer(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_h(self.shelf_tag_row_height())
+                            .overflow_hidden()
+                            .child(div().flex().child(origin)),
+                    )
+                    .child(try_action),
+            )
+            .render(&self.theme)
             .id(SharedString::from(format!("my-skill-{owner}/{slug}")))
             .flex_1()
             .min_w_0()
             .h(self.shelf_card_height() + px(20.))
-            .rounded_xl()
-            .border_1()
-            .border_color(self.theme.line())
-            .bg(self.theme.card())
-            .overflow_hidden()
-            .child(self.my_card_body(
-                skill.name.clone(),
-                Some(manage.into_any_element()),
-                description,
-                div().flex().child(origin).into_any_element(),
-                Some(try_action.into_any_element()),
-            ))
     }
 
     fn my_saved_card(
@@ -479,23 +425,22 @@ impl FlowyApp {
             tags = tags
                 .child(self.skill_text_tag(self.t("skills.library_installed")));
         }
-        div()
+        theme::ObjectCard::new(name.to_owned())
+            .icon(theme::icons::star().size(px(18.)))
+            .icon_bg(self.theme.tab_selected_bg())
+            .trailing(actions)
+            .footer(
+                div()
+                    .w_full()
+                    .max_h(self.shelf_tag_row_height())
+                    .overflow_hidden()
+                    .child(tags),
+            )
+            .render(&self.theme)
             .id(SharedString::from(format!("my-saved-skill-{key}")))
             .flex_1()
             .min_w_0()
             .h(self.shelf_card_height())
-            .rounded_xl()
-            .border_1()
-            .border_color(self.theme.line())
-            .bg(self.theme.card())
-            .overflow_hidden()
-            .child(self.my_card_body(
-                name.to_owned(),
-                None,
-                actions.into_any_element(),
-                tags.into_any_element(),
-                None,
-            ))
     }
 
     fn my_skill_install_action(
@@ -545,7 +490,7 @@ impl FlowyApp {
             )
             .child(
                 theme::Button::new("my-skills-install", label)
-                    .framed()
+                    .variant(theme::ControlVariant::Primary)
                     .size(theme::ControlSize::Small)
                     .loading(loading)
                     .disabled(busy && !loading)
@@ -706,22 +651,9 @@ impl FlowyApp {
     }
 
     fn my_skill_option(&self, label: String, control: impl IntoElement) -> Div {
-        div()
-            .flex()
-            .justify_between()
-            .items_center()
-            .gap_3()
-            .pt_3()
-            .border_t_1()
-            .border_color(self.theme.line())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(self.theme.label_size())
-                    .child(label),
-            )
-            .child(div().flex_shrink_0().child(control))
+        theme::SettingRow::new(label, control)
+            .top_divider()
+            .render(&self.theme)
     }
 }
 

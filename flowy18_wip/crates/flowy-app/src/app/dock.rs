@@ -69,12 +69,19 @@ impl FlowyApp {
             .flex_shrink_0()
             .h_full()
             .flex()
-            .flex_col()
+            .flex_row()
             .bg(self.theme.dock())
-            .border_r_1()
-            .border_color(self.theme.line())
-            .child(self.dock_scroll(&name, window, cx))
-            .child(self.dock_footer(&name, &initial, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.dock_scroll(&name, window, cx))
+                    .child(self.dock_footer(&name, &initial, cx)),
+            )
+            .child(theme::v_divider(&self.theme))
     }
 
     fn dock_scroll(
@@ -210,14 +217,11 @@ impl FlowyApp {
             ))
             .child(skills_row);
         let mut secondary = div()
-            .mt_1()
-            .pt_1()
             .mx_2()
-            .border_t_1()
-            .border_color(self.theme.line())
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(px(2.))
+            .child(div().my_1().child(theme::h_divider(&self.theme)));
         for (id, key, section, icon) in NAV {
             if *id == "library" {
                 continue;
@@ -276,7 +280,7 @@ impl FlowyApp {
         let badge_core = div()
             .size(px(34.))
             .flex_shrink_0()
-            .rounded_xl()
+            .rounded(self.theme.radius_tile())
             .overflow_hidden()
             .shadow_sm()
             .flex()
@@ -349,7 +353,7 @@ impl FlowyApp {
         } else if hovered || selected {
             self.theme.ink().opacity(0.18)
         } else {
-            self.theme.line()
+            self.theme.hairline()
         };
         let active_tint = self.theme.status_active();
         let flow_bar = if is_working {
@@ -367,8 +371,7 @@ impl FlowyApp {
                     .bg(active_tint)
                     .with_animation(
                         "dock-chief-flow",
-                        Animation::new(std::time::Duration::from_millis(1600))
-                            .repeat(),
+                        Animation::new(theme::motion::RING_PULSE).repeat(),
                         move |el, t| {
                             // Smooth left-to-right sweep with soft edge fade.
                             let fade =
@@ -399,7 +402,7 @@ impl FlowyApp {
             .mb_3()
             .px(self.theme.space(8.))
             .py(px(9.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
             .border_color(border_color)
             .flex()
@@ -596,7 +599,7 @@ impl FlowyApp {
             .mx_2()
             .px(self.theme.space(8.))
             .py(self.theme.space(4.))
-            .rounded_md()
+            .rounded(self.theme.radius_control())
             .flex()
             .items_center()
             .gap_2()
@@ -726,7 +729,7 @@ impl FlowyApp {
                 .min_w_0()
                 .px(self.theme.space(6.))
                 .py(px(2.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .cursor_pointer()
                 .hover(|row| row.bg(self.theme.dock_hover()))
                 .flex()
@@ -934,7 +937,7 @@ impl FlowyApp {
             .mx_2()
             .px(self.theme.space(8.))
             .py(self.theme.space(4.))
-            .rounded_md()
+            .rounded(self.theme.radius_control())
             .flex()
             .items_center()
             .gap_2()
@@ -1006,50 +1009,52 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         div()
-            .border_t_1()
-            .border_color(self.theme.line())
-            .px_3()
-            .py_2()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(theme::h_divider(&self.theme))
             .child(
-                theme::anchor_trigger(
-                    theme::interactive(
-                        "dock-user",
-                        name.to_string(),
-                        &self.theme,
-                    )
-                    .px_1()
-                    .rounded_lg()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .hover(|row| row.bg(self.theme.soft()))
-                    .on_click(cx.listener(
-                        |app, _event, _window, cx| {
-                            cx.stop_propagation();
-                            app.toggle_user_menu(cx);
-                        },
-                    )),
-                    "dock-user",
-                    &self.ui,
-                )
-                .child(
-                    div()
+                div().px_3().py_2().child(
+                    theme::anchor_trigger(
+                        theme::interactive(
+                            "dock-user",
+                            name.to_string(),
+                            &self.theme,
+                        )
+                        .px_1()
+                        .rounded(self.theme.radius_control())
                         .flex()
                         .items_center()
+                        .justify_between()
                         .gap_2()
-                        .min_w_0()
-                        .child(avatar(&self.theme, initial))
-                        .child(
-                            div()
-                                .h(px(28.))
-                                .flex()
-                                .items_center()
-                                .text_size(self.theme.body_size())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(name.to_string()),
-                        ),
+                        .hover(|row| row.bg(self.theme.dock_hover()))
+                        .on_click(cx.listener(
+                            |app, _event, _window, cx| {
+                                cx.stop_propagation();
+                                app.toggle_user_menu(cx);
+                            },
+                        )),
+                        "dock-user",
+                        &self.ui,
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(avatar(&self.theme, initial))
+                            .child(
+                                div()
+                                    .h(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(self.theme.body_size())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(name.to_string()),
+                            ),
+                    ),
                 ),
             )
     }
@@ -1230,7 +1235,7 @@ impl FlowyApp {
             .mb_0()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .bg(self.theme.account_menu_surface())
             .flex()
             .flex_col()
@@ -1272,7 +1277,7 @@ impl FlowyApp {
                 )
                 .px_2()
                 .py(px(1.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1330,7 +1335,7 @@ impl FlowyApp {
         theme::interactive(id, label.clone(), &self.theme)
             .px_2()
             .py(px(1.))
-            .rounded_md()
+            .rounded(self.theme.radius_control())
             .flex()
             .items_center()
             .gap_2()
@@ -1359,7 +1364,7 @@ impl FlowyApp {
         theme::interactive("user-sign-out", label.clone(), &self.theme)
             .px_2()
             .py(px(1.))
-            .rounded_md()
+            .rounded(self.theme.radius_control())
             .flex()
             .items_center()
             .gap_2()
@@ -1425,7 +1430,7 @@ fn quiet_row(
     theme::interactive(id, label.clone(), &theme)
         .px(theme.space(8.))
         .py(theme.space(4.))
-        .rounded_md()
+        .rounded(theme.radius_control())
         .flex()
         .items_center()
         .gap_2()
@@ -1456,6 +1461,7 @@ fn item_row(
     icon: DockIcon,
 ) -> flowy_ui::InteractiveDiv {
     theme::nav_item(id, label, selected, icon.render(), &theme)
+        .rounded(theme.radius_control())
 }
 
 fn avatar(theme: &flowy_ui::ResolvedTheme, initial: &str) -> impl IntoElement {
@@ -1472,7 +1478,7 @@ fn avatar(theme: &flowy_ui::ResolvedTheme, initial: &str) -> impl IntoElement {
 }
 
 fn menu_divider(theme: &flowy_ui::ResolvedTheme) -> impl IntoElement {
-    div().my_1().mx_1().h(px(1.)).bg(theme.line())
+    div().my_1().mx_1().child(theme::h_divider(theme))
 }
 
 fn running_dot(
@@ -1506,4 +1512,56 @@ fn attention_dot(
         flowy_agent::AttentionSeverity::Warning => theme.status_attention(),
     };
     div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::{FlowyApp, Screen};
+    use crate::session::SessionStore;
+    use gpui::{TestAppContext, px};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn dock_uses_shared_ring_pulse_duration_token() {
+        assert_eq!(
+            flowy_ui::motion::RING_PULSE,
+            std::time::Duration::from_millis(1600)
+        );
+    }
+
+    #[gpui::test]
+    fn dock_paints_main_nav_rows_cleanly(cx: &mut TestAppContext) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "flowy-dock-render-test-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create test root");
+
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                cx.notify();
+            });
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        let nav = vcx
+            .debug_bounds("dock-nav-item")
+            .expect("dock-nav-item must be painted");
+        assert!(nav.size.width > px(0.));
+        assert!(nav.size.height > px(0.));
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

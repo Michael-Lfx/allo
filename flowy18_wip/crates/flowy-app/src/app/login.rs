@@ -76,9 +76,9 @@ impl FlowyApp {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .rounded_xl()
+                    .rounded(self.theme.modal_radius())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.modal_border())
                     .bg(self.theme.card())
                     .shadow_lg()
                     .child(self.login_brand_pane(cx))
@@ -175,9 +175,9 @@ impl FlowyApp {
                     .child(
                         div()
                             .size(px(48.))
-                            .rounded_lg()
+                            .rounded(self.theme.radius_tile())
                             .border_1()
-                            .border_color(self.theme.line())
+                            .border_color(self.theme.hairline())
                             .bg(self.theme.card())
                             .flex()
                             .items_center()
@@ -248,104 +248,56 @@ impl FlowyApp {
 
     pub(super) fn legal_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let super::state::ActiveDialog::Legal(doc) = self.active_dialog else {
             return div().id("legal-layer-empty").into_any_element();
         };
-        let max_h = self
-            .theme
-            .modal_size(window.viewport_size())
-            .height
-            .min(px(520.));
-        theme::modal_layer(
-            "legal-layer",
-            &self.theme,
-            &self.ui,
-            self.legal_dialog(doc, max_h, cx),
-        )
-        .into_any_element()
-    }
+        let title = self.t(doc.title_key());
+        let body = div()
+            .w_full()
+            .rounded(self.theme.radius_card())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.soft())
+            .p_4()
+            .font(theme::ui_font())
+            .text_size(self.theme.body_size())
+            .line_height(self.theme.multiline_line_height())
+            .text_color(self.theme.ink())
+            .whitespace_normal()
+            .child(doc.body().to_string());
 
-    fn legal_dialog(
-        &self,
-        doc: LegalDoc,
-        dialog_max_h: gpui::Pixels,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let body_max_h = (dialog_max_h - px(160.)).max(px(80.));
-        theme::dialog(
-            "legal-dialog",
-            self.t(doc.title_key()),
-            &self.theme,
-            &self.ui,
-            cx,
-        )
-        .w(px(560.))
-        .max_h(dialog_max_h)
-        .overflow_hidden()
-        .rounded(self.theme.modal_radius())
-        .bg(self.theme.card())
-        .shadow_lg()
-        .px_8()
-        .pt_6()
-        .pb_6()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .on_click(cx.listener(|_app, _event, _window, cx| {
-            cx.stop_propagation();
-        }))
-        .child(
-            div()
-                .text_xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(self.theme.ink())
-                .child(self.t(doc.title_key())),
-        )
-        .child(
-            theme::scroll_area("legal-body", &self.theme)
-                .a11y_label(self.t("a11y.scroll_legal_document"))
-                .min_h(px(180.).min(body_max_h))
-                .max_h_viewport(body_max_h)
-                .scrollbar_inset(px(8.))
-                .rounded_lg()
-                .border_1()
-                .border_color(self.theme.line())
-                .bg(self.theme.soft())
-                .overflow_hidden()
-                .viewport_style(|s| s.px_4().py_3())
-                .child(
-                    div()
-                        .text_size(self.theme.body_size())
-                        .text_color(self.theme.ink())
-                        .whitespace_normal()
-                        .child(doc.body().to_string()),
-                ),
-        )
-        .child(
-            theme::interactive(
-                "legal-confirm",
-                self.t("model.got_it"),
-                &self.theme,
+        theme::ModalShell::new("legal-dialog", title.clone())
+            .layer_id("legal-layer")
+            .size(theme::ModalSize::Medium)
+            .debug_selector("legal-dialog")
+            .title(title)
+            .close_button(
+                self.t("ui.close"),
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.close_legal(cx);
+                }),
             )
-            .h(px(40.))
-            .rounded_lg()
-            .bg(self.theme.auth_accent())
-            .text_color(self.theme.auth_on_accent())
-            .font_weight(FontWeight::SEMIBOLD)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|style| style.opacity(0.92))
-            .child(self.t("model.got_it"))
-            .on_click(cx.listener(|app, _event, _window, cx| {
-                cx.stop_propagation();
-                app.close_legal(cx);
-            })),
-        )
+            .scroll_a11y_label(self.t("a11y.scroll_legal_document"))
+            .body_max_height(px(420.))
+            .body(body)
+            .footer(
+                theme::Button::new("legal-confirm", self.t("model.got_it"))
+                    .variant(theme::ControlVariant::Primary)
+                    .size(theme::ControlSize::Medium)
+                    .min_width(px(88.))
+                    .render(
+                        &self.theme,
+                        cx.listener(|app, _event, _window, cx| {
+                            cx.stop_propagation();
+                            app.close_legal(cx);
+                        }),
+                    ),
+            )
+            .render(&self.theme, &self.ui, cx)
     }
 
     fn legal_link(
@@ -390,9 +342,8 @@ impl FlowyApp {
             .child(
                 div()
                     .flex_1()
-                    .h(px(1.))
                     .min_w(px(20.))
-                    .bg(self.theme.line()),
+                    .child(theme::h_divider(&self.theme)),
             )
             .child(progress_step(
                 &self.theme,
@@ -521,9 +472,9 @@ impl FlowyApp {
         .mt(px(20.))
         .h(px(48.))
         .w_full()
-        .rounded_lg()
+        .rounded(self.theme.radius_control())
         .border_1()
-        .border_color(self.theme.line())
+        .border_color(self.theme.control_border())
         .bg(self.theme.card())
         .text_color(if can_resend {
             self.theme.ink()
@@ -581,35 +532,20 @@ impl FlowyApp {
         locked: bool,
         cx: &Context<'_, Self>,
     ) -> impl gpui::IntoElement {
-        // `InputState` fixes its placeholder at construction, so the hint is
-        // drawn by the shell instead of the editing engine.
-        let hint = if self.auth.email.read(cx).value().is_empty() {
-            self.t("login.email_placeholder")
+        theme::TextField::new(
+            "email",
+            self.t("login.email"),
+            self.auth.email.clone(),
+        )
+        .placeholder(self.t("login.email_placeholder"))
+        .size(theme::ControlSize::Large)
+        .mode(if locked {
+            theme::InputMode::ReadOnly
         } else {
-            String::new()
-        };
-        let field = div()
-            .relative()
-            .w_full()
-            .min_h_auto()
-            .whitespace_nowrap()
-            .px_3()
-            .py(px(10.))
-            .rounded_lg()
-            .border_1()
-            .border_color(self.theme.line())
-            .bg(self.theme.soft())
-            .text_color(self.theme.ink())
-            .child(text_input("email", &self.auth.email, &self.theme))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(10.))
-                    .left(px(12.))
-                    .text_color(self.theme.muted())
-                    .child(hint),
-            );
-        if locked { field.opacity(0.7) } else { field }
+            theme::InputMode::Editable
+        })
+        .render(&self.theme, cx)
+        .when(locked, |field| field.opacity(0.7))
     }
 
     fn code_field(&self, locked: bool) -> impl gpui::IntoElement {
@@ -620,13 +556,16 @@ impl FlowyApp {
             .w_full()
             .h_full()
             .flex()
+            .items_center()
             .whitespace_nowrap()
             .px_3()
-            .py(px(12.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.control_border())
             .bg(self.theme.soft())
+            .font(theme::ui_font())
+            .text_size(self.theme.body_size())
+            .line_height(self.theme.control_line_height())
             .text_color(self.theme.ink())
             .child(text_input("otp", &self.auth.code, &self.theme));
         if locked { field.opacity(0.7) } else { field }
@@ -656,7 +595,7 @@ fn progress_step(
         .border_color(if active {
             theme.auth_accent()
         } else {
-            theme.line()
+            theme.control_border()
         })
         .bg(if active {
             theme.auth_accent()
@@ -700,12 +639,12 @@ fn otp_cells(theme: &flowy_ui::ResolvedTheme, code: &str) -> impl IntoElement {
                 .id(("otp-cell", index as u64))
                 .flex_1()
                 .h(px(52.))
-                .rounded_lg()
+                .rounded(theme.radius_control())
                 .border_1()
                 .border_color(if filled {
                     theme.auth_accent()
                 } else {
-                    theme.line()
+                    theme.control_border()
                 })
                 .bg(theme.soft())
                 .flex()
@@ -812,4 +751,75 @@ fn wire_line(x: f32, y: f32, w: f32, h: f32) -> impl IntoElement {
         .w(px(w))
         .h(px(h))
         .bg(rgb(0x00c4_c0b8))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::{
+        FlowyApp, Screen,
+        state::{ActiveDialog, LegalDoc},
+    };
+    use crate::session::SessionStore;
+    use gpui::{TestAppContext, Window, px};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[gpui::test]
+    fn login_legal_modal_centers_with_24px_inset_and_closes_cleanly(
+        cx: &mut TestAppContext,
+    ) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "flowy-login-modal-test-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create test root");
+
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                assert_eq!(app.screen, Screen::Login);
+                app.active_dialog = ActiveDialog::Legal(LegalDoc::Terms);
+                cx.notify();
+            });
+        });
+        for _ in 0..60 {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_millis(32));
+            let callbacks = vcx.update(Window::simulate_next_frame);
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            if callbacks == 0 {
+                break;
+            }
+        }
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let vp = vcx.update(|window, _| window.viewport_size());
+        let panel = vcx
+            .debug_bounds("legal-dialog")
+            .expect("legal-dialog bounds must be painted");
+        let inset = flowy_ui::MODAL_VIEWPORT_INSET;
+        assert!(panel.left() >= inset - px(0.5));
+        assert!(panel.right() <= vp.width - inset + px(0.5));
+        assert!(panel.top() >= inset - px(0.5));
+        assert!(panel.bottom() <= vp.height - inset + px(0.5));
+        assert!(panel.size.width <= px(640.5));
+        assert!((panel.center().x - vp.width / 2.).abs() <= px(1.));
+        assert!((panel.center().y - vp.height / 2.).abs() <= px(1.));
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.close_legal(cx);
+                assert_eq!(app.active_dialog, ActiveDialog::None);
+            });
+        });
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

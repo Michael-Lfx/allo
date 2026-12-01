@@ -442,22 +442,21 @@ impl FlowyApp {
 
     pub(super) fn artifact_preview_layer(
         &self,
-        cx: &Context<'_, Self>,
+        _cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let content = div().children(self.artifact_preview.view.clone());
-        flowy_ui::modal_layer(
-            "artifact-preview-layer",
-            &self.theme,
-            &self.ui,
-            content,
-        )
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            cx.listener(|app, _, _, cx| {
-                app.active_dialog = ActiveDialog::None;
-                cx.notify();
-            }),
-        )
+        // PreviewPanel owns the single ModalShell/centered_modal_sheet overlay
+        // (including modal_layer + outside-click OverlayHost close), so keep
+        // this host as a pass-through full-window slot to avoid double scrims.
+        div()
+            .id("artifact-preview-layer")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(self.artifact_preview.view.clone())
     }
 }
 
