@@ -21,6 +21,8 @@ export function DeclarationWindow({
   basisChecked,
   onBasisCheckedChange,
   onDeclare,
+  cancellingBasis,
+  onCancelDeclareBasis,
   starting,
   growthRunning,
   onStart,
@@ -33,6 +35,10 @@ export function DeclarationWindow({
   basisChecked: string[];
   onBasisCheckedChange: (doors: string[]) => void;
   onDeclare?: (doors: string[]) => void;
+  /** 声明取消请求在途（sf10 R-c）。 */
+  cancellingBasis?: boolean;
+  /** 声明进行中的取消入口（sf10 R-c，透传过门自检卡）。 */
+  onCancelDeclareBasis?: () => void;
   starting: boolean;
   growthRunning: boolean;
   onStart: () => void;
@@ -79,6 +85,8 @@ export function DeclarationWindow({
             onCheckedChange={onBasisCheckedChange}
             declaring={declaring}
             onDeclare={onDeclare}
+            cancelling={cancellingBasis}
+            onCancel={onCancelDeclareBasis}
           />
         )}
         <div className='flex flex-wrap items-center gap-8px'>

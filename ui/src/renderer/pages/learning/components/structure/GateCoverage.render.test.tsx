@@ -107,6 +107,9 @@ const renderCard = async (
     structure: StructureView;
     basis?: BasisView | null;
     interactive?: boolean;
+    declaring?: boolean;
+    cancelling?: boolean;
+    onCancel?: () => void;
   }
 ): Promise<string> => {
   const instance = await initTestI18n(locale);
@@ -119,6 +122,9 @@ const renderCard = async (
         checked={[]}
         onCheckedChange={props.interactive ? () => undefined : undefined}
         onDeclare={props.interactive ? () => undefined : undefined}
+        declaring={props.declaring}
+        cancelling={props.cancelling}
+        onCancel={props.onCancel}
       />
     </I18nextProvider>
   );
@@ -206,5 +212,55 @@ describe('GateCoverage render (o4)', () => {
     const source = readFileSync(new URL('./GateCoverage.tsx', import.meta.url), 'utf8');
     expect(source).not.toContain('pendingSelection.join');
     expect(source).not.toContain('basis.doors.join');
+  });
+});
+
+describe('GateCoverage 声明进行中的取消钮（sf10 R-c）', () => {
+  test('声明进行中（declaring）出现取消钮：复用按任务键取消端点的文案（zh）', async () => {
+    const html = await renderCard('zh-CN', {
+      terrain: terrain([{ id: 'G1' }]),
+      structure: structure(['G1']),
+      interactive: true,
+      declaring: true,
+      onCancel: () => undefined,
+    });
+    expect(html).toContain(learningZh.genCancel);
+    // 取消钮不是声明钮的替代品：声明钮仍在（转圈）。
+    expect(html).toContain('声明已会（0）');
+  });
+
+  test('非声明态不渲染取消钮', async () => {
+    const html = await renderCard('zh-CN', {
+      terrain: terrain([{ id: 'G1' }]),
+      structure: structure(['G1']),
+      interactive: true,
+      onCancel: () => undefined,
+    });
+    expect(html).not.toContain(learningZh.genCancel);
+  });
+
+  test('取消请求在途（cancelling）时取消钮转圈', async () => {
+    const html = await renderCard('zh-CN', {
+      terrain: terrain([{ id: 'G1' }]),
+      structure: structure(['G1']),
+      interactive: true,
+      declaring: true,
+      cancelling: true,
+      onCancel: () => undefined,
+    });
+    expect(html).toContain(learningZh.genCancel);
+    // 声明钮与取消钮都在转圈：loading 图标恰两处。
+    expect(html.split('arco-icon-loading').length - 1).toBe(2);
+  });
+
+  test('en 同口径：取消钮出 Cancel', async () => {
+    const html = await renderCard('en-US', {
+      terrain: terrain([{ id: 'G1' }]),
+      structure: structure(['G1']),
+      interactive: true,
+      declaring: true,
+      onCancel: () => undefined,
+    });
+    expect(html).toContain(learningEn.genCancel);
   });
 });
