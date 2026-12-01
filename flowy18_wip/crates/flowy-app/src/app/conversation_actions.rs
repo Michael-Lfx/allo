@@ -269,8 +269,10 @@ impl FlowyApp {
             cx,
         )
         .w(width)
+        .rounded(self.theme.radius_card())
+        .border_color(self.theme.modal_border())
         .p_1()
-        .gap_1()
+        .gap(px(2.))
         .on_click(
             cx.listener(|_app, _event, _window, cx| cx.stop_propagation()),
         )
@@ -300,7 +302,7 @@ impl FlowyApp {
                 app.toggle_session_archived(&archive_id, !archived, cx);
             },
         ))
-        .child(div().my(px(2.)).h(px(1.)).w_full().bg(self.theme.line()))
+        .child(div().my(px(2.)).w_full().child(ui::h_divider(&self.theme)))
         .child(self.context_menu_row(
             "delete-conversation",
             ui::icons::trash(),
@@ -326,16 +328,20 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
         action: impl Fn(&mut Self, &mut Context<'_, Self>) + 'static,
     ) -> impl IntoElement {
+        let hover_bg = self.theme.soft();
         ui::interactive(id, label.clone(), &self.theme)
             .w_full()
-            .min_h(px(32.))
-            .rounded_md()
-            .px_2()
+            .h(self.theme.control_height(ui::ControlSize::Medium))
+            .rounded(self.theme.radius_control())
+            .px(px(10.))
             .flex()
             .items_center()
-            .gap_2()
-            .hover(|row| row.bg(self.theme.account_menu_hover()))
-            .child(icon)
+            .gap(px(8.))
+            .font(ui::ui_font())
+            .text_size(self.theme.body_size())
+            .line_height(self.theme.control_line_height())
+            .hover(move |row| row.bg(hover_bg))
+            .child(icon.size(px(14.)))
             .text_color(if danger {
                 self.theme.danger()
             } else {
@@ -345,7 +351,6 @@ impl FlowyApp {
                 div()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .text_size(self.theme.body_size())
                     .text_color(if danger {
                         self.theme.danger()
                     } else {
@@ -495,77 +500,90 @@ impl FlowyApp {
         let undo_label = self.t("chat.undo");
         let close_label = self.t("ui.close");
         let bottom_offset = if self.prefs.activity { 108. } else { 20. };
+        let helper_size = self.theme.helper_size();
         Some(
             div()
-                .id("archive-undo-banner")
-                .occlude()
-                .role(gpui::Role::Status)
                 .absolute()
-                .bottom(px(bottom_offset))
-                .right(px(24.))
-                .max_w(px(420.))
-                .px(px(14.))
-                .py(px(10.))
-                .rounded_xl()
-                .bg(self.theme.card())
-                .border_1()
-                .border_color(self.theme.line())
-                .shadow_md()
+                .top_0()
+                .left_0()
+                .size_full()
+                .pb(px(bottom_offset))
+                .px(px(24.))
                 .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    ui::icons::archive()
-                        .size(px(15.))
-                        .flex_none()
-                        .text_color(self.theme.muted()),
-                )
+                .items_end()
+                .justify_end()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .text_sm()
-                        .text_color(self.theme.ink())
-                        .child(message),
-                )
-                .child(
-                    ui::interactive(
-                        "archive-undo-action",
-                        undo_label.clone(),
-                        &self.theme,
-                    )
-                    .flex_none()
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .bg(self.theme.status_active_bg())
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(self.theme.status_active())
-                    .hover(|s| s.opacity(0.85))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.undo_last_archive(cx);
-                    }))
-                    .child(undo_label),
-                )
-                .child(
-                    ui::IconButton::new(
-                        "archive-undo-dismiss",
-                        close_label,
-                        ui::icons::x().size(px(13.)),
-                    )
-                    .size(ui::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _, _, cx| {
-                            app.archive_undo.clear();
-                            cx.notify();
-                        }),
-                    ),
+                        .id("archive-undo-banner")
+                        .occlude()
+                        .role(gpui::Role::Status)
+                        .max_w(px(420.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(self.theme.radius_card())
+                        .bg(self.theme.card())
+                        .border_1()
+                        .border_color(self.theme.modal_border())
+                        .shadow_md()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            ui::icons::archive()
+                                .size(px(15.))
+                                .flex_none()
+                                .text_color(self.theme.muted()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .font(ui::ui_font())
+                                .text_size(self.theme.body_size())
+                                .line_height(self.theme.control_line_height())
+                                .text_color(self.theme.ink())
+                                .child(message),
+                        )
+                        .child(
+                            ui::interactive(
+                                "archive-undo-action",
+                                undo_label.clone(),
+                                &self.theme,
+                            )
+                            .flex_none()
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded(self.theme.radius_control())
+                            .bg(self.theme.status_active_bg())
+                            .font(ui::ui_font())
+                            .text_size(helper_size)
+                            .line_height(helper_size * 1.5)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.status_active())
+                            .hover(|s| s.opacity(0.85))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.undo_last_archive(cx);
+                            }))
+                            .child(undo_label),
+                        )
+                        .child(
+                            ui::IconButton::new(
+                                "archive-undo-dismiss",
+                                close_label,
+                                ui::icons::x().size(px(13.)),
+                            )
+                            .size(ui::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(|app, _, _, cx| {
+                                    app.archive_undo.clear();
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -622,102 +640,105 @@ impl FlowyApp {
 
     pub(super) fn conversation_rename_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
         let value = self.conversation_rename.input.read(cx).value();
         let can_save = !value.trim().is_empty();
-        let dialog = ui::dialog(
+        let helper_size = self.theme.helper_size();
+        let mut field = ui::TextField::new(
+            "conversation-rename-input",
+            self.t("chat.rename_title"),
+            self.conversation_rename.input.clone(),
+        )
+        .placeholder(self.t("chat.rename_placeholder"));
+        if let Some(key) = self.conversation_rename.error {
+            field = field.invalid(self.t(key));
+        }
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_action(cx.listener(
+                |app, _: &flowy_studio::SubmitComposer, _, cx| {
+                    app.confirm_conversation_rename(cx);
+                },
+            ))
+            .child(field.render(&self.theme, cx))
+            .when_some(self.conversation_rename.error, |col, key| {
+                col.child(
+                    div()
+                        .id("conversation-rename-error")
+                        .role(gpui::Role::Alert)
+                        .font(ui::ui_font())
+                        .text_size(helper_size)
+                        .line_height(helper_size * 1.5)
+                        .text_color(self.theme.danger())
+                        .whitespace_normal()
+                        .child(self.t(key)),
+                )
+            });
+
+        let shell = ui::ModalShell::new(
             "conversation-rename-card",
             self.t("chat.rename_title"),
-            &self.theme,
-            &self.ui,
-            cx,
         )
-        .w(px(400.))
-        .max_w(frame.width)
-        .max_h(frame.height)
-        .p_5()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-        .on_action(cx.listener(
-            |app, _: &flowy_studio::SubmitComposer, _, cx| {
-                app.confirm_conversation_rename(cx);
-            },
-        ))
-        .child(
-            ui::Title::new(ui::TitleLevel::Card, self.t("chat.rename_title"))
-                .render(&self.theme),
+        .layer_id("conversation-rename-layer")
+        .size(ui::ModalSize::Compact)
+        .title(self.t("chat.rename_title"))
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _, _, cx| {
+                app.conversation_rename.id = None;
+                app.conversation_rename.error = None;
+                app.active_dialog = ActiveDialog::None;
+                cx.notify();
+            }),
         )
-        .child(
-            ui::TextField::new(
-                "conversation-rename-input",
-                self.t("chat.rename_title"),
-                self.conversation_rename.input.clone(),
+        .body(body)
+        .footer_leading(
+            ui::Button::new(
+                "cancel-conversation-rename",
+                self.t("library.cancel"),
             )
-            .placeholder(self.t("chat.rename_placeholder"))
-            .render(&self.theme, cx),
+            .variant(ui::ControlVariant::Secondary)
+            .min_width(px(72.))
+            .render(
+                &self.theme,
+                cx.listener(|app, _, _, cx| {
+                    app.conversation_rename.id = None;
+                    app.conversation_rename.error = None;
+                    app.active_dialog = ActiveDialog::None;
+                    cx.notify();
+                }),
+            ),
         )
-        .when_some(self.conversation_rename.error, |dialog, key| {
-            dialog.child(
-                ui::Text::new(ui::TextRole::Body, self.t(key))
-                    .render(&self.theme)
-                    .text_color(self.theme.danger())
-                    .whitespace_normal(),
+        .footer(
+            ui::Button::new(
+                "confirm-conversation-rename",
+                self.t("library.save"),
             )
-        })
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    ui::Button::new(
-                        "cancel-conversation-rename",
-                        self.t("library.cancel"),
-                    )
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _, _, cx| {
-                            app.conversation_rename.id = None;
-                            app.conversation_rename.error = None;
-                            app.active_dialog = ActiveDialog::None;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    ui::Button::new(
-                        "confirm-conversation-rename",
-                        self.t("library.save"),
-                    )
-                    .variant(ui::ControlVariant::Primary)
-                    .disabled(!can_save)
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _, _, cx| {
-                            app.confirm_conversation_rename(cx);
-                        }),
-                    ),
-                ),
+            .variant(ui::ControlVariant::Primary)
+            .min_width(px(72.))
+            .disabled(!can_save)
+            .render(
+                &self.theme,
+                cx.listener(|app, _, _, cx| {
+                    app.confirm_conversation_rename(cx);
+                }),
+            ),
         );
-        ui::modal_layer(
-            "conversation-rename-layer",
-            &self.theme,
-            &self.ui,
-            dialog,
-        )
+        #[cfg(test)]
+        let shell = shell.debug_selector("conversation-rename-card-bounds");
+        shell.render(&self.theme, &self.ui, cx)
     }
 
     pub(super) fn conversation_delete_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
         let title = self
             .conversation_delete
             .id
@@ -736,104 +757,111 @@ impl FlowyApp {
             .id
             .as_deref()
             .map_or(0, |id| self.conversation_automation_count(id));
-        let dialog = ui::dialog(
+        let helper_size = self.theme.helper_size();
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .when(!title.is_empty(), |col| {
+                col.child(
+                    div()
+                        .font(ui::ui_font())
+                        .text_size(self.theme.body_size())
+                        .line_height(self.theme.multiline_line_height())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.theme.ink())
+                        .whitespace_normal()
+                        .child(title),
+                )
+            })
+            .child(
+                div()
+                    .font(ui::ui_font())
+                    .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
+                    .text_color(self.theme.muted())
+                    .whitespace_normal()
+                    .child(self.t("chat.delete_confirm.body")),
+            )
+            .when(automation_count > 0, |col| {
+                let count = automation_count.to_string();
+                col.child(
+                    div()
+                        .font(ui::ui_font())
+                        .text_size(helper_size)
+                        .line_height(helper_size * 1.5)
+                        .text_color(self.theme.status_attention())
+                        .whitespace_normal()
+                        .child(self.tf(
+                            "chat.delete_confirm.automations",
+                            &[("count", count.as_str())],
+                        )),
+                )
+            })
+            .when_some(self.conversation_delete.error, |col, key| {
+                col.child(
+                    div()
+                        .id("conversation-delete-error")
+                        .role(gpui::Role::Alert)
+                        .font(ui::ui_font())
+                        .text_size(helper_size)
+                        .line_height(helper_size * 1.5)
+                        .text_color(self.theme.danger())
+                        .whitespace_normal()
+                        .child(self.t(key)),
+                )
+            });
+
+        let shell = ui::ModalShell::new(
             "conversation-delete-card",
             self.t("chat.delete_confirm.title"),
-            &self.theme,
-            &self.ui,
-            cx,
         )
-        .w(px(420.))
-        .max_w(frame.width)
-        .max_h(frame.height)
-        .p_5()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(
-            ui::Title::new(
-                ui::TitleLevel::Card,
-                self.t("chat.delete_confirm.title"),
-            )
-            .render(&self.theme),
+        .layer_id("conversation-delete-layer")
+        .size(ui::ModalSize::Compact)
+        .title(self.t("chat.delete_confirm.title"))
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _, _, cx| {
+                app.active_dialog = ActiveDialog::None;
+                cx.notify();
+            }),
         )
-        .when(!title.is_empty(), |dialog| {
-            dialog.child(
-                ui::Text::new(ui::TextRole::Body, title)
-                    .render(&self.theme)
-                    .whitespace_normal(),
+        .body(body)
+        .footer_leading(
+            ui::Button::new(
+                "cancel-conversation-delete",
+                self.t("library.cancel"),
             )
-        })
-        .child(
-            ui::Text::new(
-                ui::TextRole::Body,
-                self.t("chat.delete_confirm.body"),
-            )
-            .render(&self.theme)
-            .whitespace_normal(),
+            .variant(ui::ControlVariant::Secondary)
+            .min_width(px(72.))
+            .disabled(self.conversation_delete.busy)
+            .render(
+                &self.theme,
+                cx.listener(|app, _, _, cx| {
+                    app.active_dialog = ActiveDialog::None;
+                    cx.notify();
+                }),
+            ),
         )
-        .when(automation_count > 0, |dialog| {
-            let count = automation_count.to_string();
-            dialog.child(
-                ui::Text::new(
-                    ui::TextRole::Body,
-                    self.tf(
-                        "chat.delete_confirm.automations",
-                        &[("count", count.as_str())],
-                    ),
-                )
-                .render(&self.theme)
-                .whitespace_normal(),
+        .footer(
+            ui::Button::new(
+                "confirm-conversation-delete",
+                self.t("chat.delete"),
             )
-        })
-        .when_some(self.conversation_delete.error, |dialog, key| {
-            dialog.child(
-                ui::Text::new(ui::TextRole::Body, self.t(key))
-                    .render(&self.theme)
-                    .text_color(self.theme.danger())
-                    .whitespace_normal(),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    ui::Button::new(
-                        "cancel-conversation-delete",
-                        self.t("library.cancel"),
-                    )
-                    .disabled(self.conversation_delete.busy)
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _, _, cx| {
-                            app.active_dialog = ActiveDialog::None;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    ui::Button::new(
-                        "confirm-conversation-delete",
-                        self.t("chat.delete"),
-                    )
-                    .variant(ui::ControlVariant::Danger)
-                    .disabled(self.conversation_delete.busy)
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _, _, cx| {
-                            app.confirm_conversation_delete(cx);
-                        }),
-                    ),
-                ),
+            .variant(ui::ControlVariant::Danger)
+            .min_width(px(72.))
+            .loading(self.conversation_delete.busy)
+            .render(
+                &self.theme,
+                cx.listener(|app, _, _, cx| {
+                    app.confirm_conversation_delete(cx);
+                }),
+            ),
         );
-        ui::modal_layer(
-            "conversation-delete-layer",
-            &self.theme,
-            &self.ui,
-            dialog,
-        )
+        #[cfg(test)]
+        let shell = shell.debug_selector("conversation-delete-card-bounds");
+        shell.render(&self.theme, &self.ui, cx)
     }
 
     fn confirm_conversation_delete(&mut self, cx: &mut Context<'_, Self>) {
@@ -885,9 +913,14 @@ impl FlowyApp {
 #[cfg(test)]
 mod tests {
     use super::{ConversationDeleteState, FlowyApp};
-    use crate::app::state::ActiveDialog;
+    use crate::app::{Screen, state::ActiveDialog};
     use crate::session::SessionStore;
-    use gpui::TestAppContext;
+    use flowy_ui::{ControlSize, MODAL_VIEWPORT_INSET, ModalSize};
+    use gpui::{
+        AppContext as _, Bounds, Entity, Pixels, TestAppContext,
+        VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
+    };
+    use gpui_kit::test::TestQueryExt as _;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -994,6 +1027,171 @@ mod tests {
                 assert!(!app.conversation_delete.busy);
             });
         });
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn open_sized_app(
+        cx: &TestAppContext,
+        root: &std::path::Path,
+        width: f32,
+        height: f32,
+    ) -> (Entity<FlowyApp>, VisualTestContext) {
+        let mut view_slot = None;
+        let mut window_slot = None;
+        let root = root.to_path_buf();
+        cx.update(|cx| {
+            let bounds =
+                Bounds::centered(None, size(px(width), px(height)), cx);
+            let handle = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..WindowOptions::default()
+                    },
+                    |window, cx| {
+                        let entity = cx.new(|cx| {
+                            FlowyApp::new(
+                                SessionStore::new(root),
+                                false,
+                                window,
+                                cx,
+                            )
+                        });
+                        view_slot = Some(entity.clone());
+                        entity
+                    },
+                )
+                .expect("test window opened");
+            window_slot = Some(handle);
+        });
+        let view = view_slot.expect("app entity");
+        let handle = window_slot.expect("window handle");
+        let vcx = VisualTestContext::from_window(handle.into(), cx);
+        (view, vcx)
+    }
+
+    fn settle_frames(vcx: &mut VisualTestContext) {
+        for _ in 0..80 {
+            vcx.executor()
+                .advance_clock(std::time::Duration::from_millis(32));
+            let callbacks = vcx.update(Window::simulate_next_frame);
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            if callbacks == 0 {
+                break;
+            }
+        }
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn assert_compact_modal(
+        panel: Bounds<Pixels>,
+        vp: gpui::Size<Pixels>,
+        context: &str,
+    ) {
+        assert!(
+            panel.left() >= MODAL_VIEWPORT_INSET - px(0.5)
+                && panel.right() <= vp.width - MODAL_VIEWPORT_INSET + px(0.5)
+                && panel.top() >= MODAL_VIEWPORT_INSET - px(0.5)
+                && panel.bottom() <= vp.height - MODAL_VIEWPORT_INSET + px(0.5),
+            "{context}: violates 24px inset: {panel:?} vs {vp:?}"
+        );
+        assert!(
+            (panel.center().x - vp.width / 2.).abs() <= px(1.)
+                && (panel.center().y - vp.height / 2.).abs() <= px(1.),
+            "{context}: not centered: {panel:?} vs {vp:?}"
+        );
+        assert!(
+            (panel.size.width - ModalSize::Compact.max_width()).abs() <= px(1.),
+            "{context}: expected Compact 460px, got {:?}",
+            panel.size.width
+        );
+    }
+
+    #[gpui::test]
+    fn rename_and_delete_modals_use_compact_modal_shell_centered_with_footer_order(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root();
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        let (
+            rename_title,
+            cancel_label,
+            save_label,
+            delete_label,
+            expected_input_h,
+        ) = app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.open_conversation_rename("s-1", cx);
+            (
+                app.t("chat.rename_title"),
+                app.t("library.cancel"),
+                app.t("library.save"),
+                app.t("chat.delete"),
+                app.theme.control_height(ControlSize::Medium),
+            )
+        });
+        settle_frames(&mut vcx);
+
+        let vp = vcx.update(|window, _| window.viewport_size());
+        let rename_bounds = vcx
+            .debug_bounds("conversation-rename-card-bounds")
+            .expect("rename modal bounds");
+        assert_compact_modal(rename_bounds, vp, "conversation-rename");
+
+        let (input_b, cancel_r, save_r) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .unwrap_or_else(|| panic!("missing {label:?}"))
+                    .bounds()
+            };
+            // The TextField shares `chat.rename_title` with the outer Dialog; pick the input-sized one.
+            let input_b = window
+                .find_all_by_label(&rename_title)
+                .into_iter()
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .map(|snap| snap.bounds())
+                .find(|bounds| bounds.size.height == expected_input_h)
+                .expect("rename TextField visible at control height");
+            (input_b, find(&cancel_label), find(&save_label))
+        });
+        assert_eq!(input_b.size.height, expected_input_h);
+        assert!(
+            cancel_r.right() < save_r.left(),
+            "cancel must sit left of save: {cancel_r:?} vs {save_r:?}"
+        );
+
+        app.update(&mut vcx, |app, cx| {
+            assert!(app.conversation_delete.open("s-1".into()));
+            app.activate_dialog(ActiveDialog::ConversationDelete, cx);
+        });
+        settle_frames(&mut vcx);
+
+        let delete_bounds = vcx
+            .debug_bounds("conversation-delete-card-bounds")
+            .expect("delete modal bounds");
+        assert_compact_modal(delete_bounds, vp, "conversation-delete");
+
+        let (cancel_d, confirm_d) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .unwrap_or_else(|| panic!("missing {label:?}"))
+                    .bounds()
+            };
+            (find(&cancel_label), find(&delete_label))
+        });
+        assert!(
+            cancel_d.right() < confirm_d.left(),
+            "cancel must sit left of danger delete: {cancel_d:?} vs {confirm_d:?}"
+        );
+
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -1,17 +1,20 @@
 use super::FlowyApp;
 use flowy_ui as ui;
-use gpui::{Context, Entity, Pixels, div, prelude::*, px};
+use gpui::{Context, Entity, FontWeight, div, prelude::*, px};
 use gpui_kit::base::input::{InputState, TextareaState};
 
 pub(super) fn form(
     app: &FlowyApp,
-    width: Pixels,
     cx: &Context<'_, FlowyApp>,
 ) -> impl IntoElement {
+    let helper_size = app.theme.helper_size();
     let identity = div()
+        .w_full()
+        .min_w_0()
         .flex()
-        .when(width < px(480.), Styled::flex_col)
-        .gap_4()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(16.))
         .child(field(
             app,
             cx,
@@ -30,9 +33,11 @@ pub(super) fn form(
         ));
 
     div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap_4()
+        .gap(px(16.))
         .child(identity)
         .child(area(
             app,
@@ -43,11 +48,16 @@ pub(super) fn form(
             &app.persona.about,
         ))
         .child(
-            ui::Text::new(ui::TextRole::Meta, app.t("more.about_hint"))
-                .render(&app.theme),
+            div()
+                .font(ui::ui_font())
+                .text_size(helper_size)
+                .line_height(helper_size * 1.5)
+                .text_color(app.theme.muted())
+                .whitespace_normal()
+                .child(app.t("more.about_hint")),
         )
-        .child(div().border_b_1().border_color(app.theme.chrome_line()))
-        .child(div().pt_2().child(area(
+        .child(ui::h_divider(&app.theme))
+        .child(div().pt(px(4.)).child(area(
             app,
             cx,
             "more-instructions",
@@ -72,11 +82,20 @@ fn field(
 
     div()
         .flex_1()
-        .min_w_0()
+        .min_w(px(220.))
+        .max_w_full()
         .flex()
         .flex_col()
-        .gap_2()
-        .child(ui::Text::new(ui::TextRole::Body, label).render(&app.theme))
+        .gap(px(6.))
+        .child(
+            div()
+                .font(ui::ui_font())
+                .text_size(app.theme.body_size())
+                .line_height(app.theme.control_line_height())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(app.theme.ink())
+                .child(label),
+        )
         .child(input.render(&app.theme, cx))
 }
 
@@ -105,11 +124,19 @@ fn area(
         }));
 
     div()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_2()
-        .child(ui::Text::new(ui::TextRole::Body, label).render(&app.theme))
+        .gap(px(6.))
+        .child(
+            div()
+                .font(ui::ui_font())
+                .text_size(app.theme.body_size())
+                .line_height(app.theme.control_line_height())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(app.theme.ink())
+                .child(label),
+        )
         .child(input)
 }

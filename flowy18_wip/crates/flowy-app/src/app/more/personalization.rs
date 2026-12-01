@@ -1,12 +1,13 @@
 use super::{FlowyApp, Tab};
 use flowy_ui as ui;
-use gpui::{Context, Pixels, Window, div, prelude::*, px};
+use gpui::{Context, Window, div, prelude::*, px};
 
 mod memory;
 mod profile;
 mod tabs;
 
 const CONTENT_WIDTH: f32 = 768.;
+const CONTENT_INSET: f32 = 32.;
 
 impl FlowyApp {
     pub(super) fn personal_canvas(
@@ -14,13 +15,6 @@ impl FlowyApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let width = window.viewport_size().width
-            - if self.dock_visible {
-                px(ui::DOCK_WIDTH)
-            } else {
-                px(0.)
-            };
-        let inset = ui::page_inset(width);
         let selected = self.persona.tab;
         let tabs = tabs::render(self, window, cx);
 
@@ -38,7 +32,7 @@ impl FlowyApp {
                 .flex_col()
                 .gap_6()
                 .child(memory::card(self, cx))
-                .child(profile::form(self, width - inset * 2., cx)),
+                .child(profile::form(self, cx)),
             Tab::Knowledge => panel
                 .aria_label(self.t("more.knowledge"))
                 .child(self.knowledge_pane(cx)),
@@ -59,13 +53,11 @@ impl FlowyApp {
                     .a11y_label(self.t("a11y.scroll_personalization"))
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        content_column(inset).pb_6().child(tabs).child(panel),
-                    ),
+                    .child(content_column().pb_6().child(tabs).child(panel)),
             )
             .when(selected == Tab::Profile, |page| {
                 page.child(
-                    content_column(inset)
+                    content_column()
                         .flex_shrink_0()
                         .pb_6()
                         .child(memory::footer(self, cx)),
@@ -74,11 +66,11 @@ impl FlowyApp {
     }
 }
 
-fn content_column(inset: Pixels) -> gpui::Div {
+fn content_column() -> gpui::Div {
     div()
         .w_full()
         .min_w_0()
-        .max_w(px(CONTENT_WIDTH) + inset * 2.)
+        .max_w(px(CONTENT_INSET.mul_add(2., CONTENT_WIDTH)))
         .mx_auto()
-        .px(inset)
+        .px(px(CONTENT_INSET))
 }
