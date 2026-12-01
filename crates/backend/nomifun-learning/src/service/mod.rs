@@ -282,6 +282,20 @@ pub struct GrowthRunStats {
     /// true——「评审缺席的成功」与「评审通过」在 smoke 读数上可区分
     ///（findings 通道同步留痕，issue 含「评审缺席」与死因）。
     pub review_degraded: bool,
+    /// 终局种类判别位（sf17 R-2，读数面非门禁）：stop_reason × 末轮打回源
+    /// 逐分支对号——success / budget_expired / cancelled / gate_exhausted /
+    /// gate_early_stop / draft_exhausted / draft_early_stop /
+    /// review_rejected_exhausted / review_rejected_early_stop /
+    /// alias_exhausted / alias_early_stop。**这些读数是 rs9 数据闸与
+    /// sf17-R4 拆分决策的判据**——「评审打回耗尽」终局里可拆占比显著才做
+    /// R-4；stop_reason 字符串本身零变化（只加信息不改控制流）。
+    pub terminal_kind: String,
+    /// 终局为评审打回（exhausted / early_stop）时，末轮 problems 里 node
+    /// 精确命中候选稿节点标题的条数；其余终局恒零（sf17 R-3）。
+    pub terminal_named_problem_count: usize,
+    /// 终局为评审打回时，末轮 problems 里批级（node 空白）或对不上批内
+    /// 标题的条数；其余终局恒零（sf17 R-3）。
+    pub terminal_unnamed_problem_count: usize,
 }
 
 /// 生成注册的内部状态（见 [`LearningService::generation_tasks`]）。

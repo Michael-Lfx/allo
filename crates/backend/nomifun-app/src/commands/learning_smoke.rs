@@ -1466,6 +1466,19 @@ fn fragments_readout_segment(stats: &nomifun_learning::GrowthRunStats) -> String
     )
 }
 
+/// 终局读数行段（sf17 R-3，读数面非门禁）：grow/loop OK 行的
+/// `[terminal: …]` 段单源——终局种类判别位（kind）与末轮评审打回
+/// problems 的 named/unnamed 计数。**这些读数是 rs9 数据闸与 sf17-R4
+/// 拆分决策的判据**（「评审打回耗尽」终局里可拆占比显著才做 R-4）。
+fn terminal_readout_segment(stats: &nomifun_learning::GrowthRunStats) -> String {
+    format!(
+        "[terminal: kind={} named_problem_count={} unnamed_problem_count={}]",
+        stats.terminal_kind,
+        stats.terminal_named_problem_count,
+        stats.terminal_unnamed_problem_count,
+    )
+}
+
 #[cfg(test)]
 mod fragments_readout_tests {
     use super::fragments_readout_segment;
@@ -1506,6 +1519,9 @@ mod fragments_readout_tests {
             review_state: false,
             review_state_injections: 0,
             review_degraded: false,
+            terminal_kind: "review_rejected_exhausted".into(),
+            terminal_named_problem_count: 0,
+            terminal_unnamed_problem_count: 0,
         };
         let segment = fragments_readout_segment(&stats);
         assert!(segment.contains("verdicts="), "读数段缺三值分布：{segment}");
@@ -1515,6 +1531,66 @@ mod fragments_readout_tests {
             "三值分布逐值落段：{segment}"
         );
         assert!(segment.contains("definition=2"), "分源计数逐源落段：{segment}");
+    }
+}
+
+#[cfg(test)]
+mod terminal_readout_tests {
+    use super::terminal_readout_segment;
+
+    /// sf17 R-3 探针：终局读数段扩列——kind（终局种类判别位）与末轮评审
+    /// 打回 named/unnamed 计数必须逐值落段（读数面非门禁，行文无逐字解析
+    /// 方——只在段形状层面钉死，防字段漏印）。
+    #[test]
+    fn terminal_readout_segment_carries_kind_and_problem_counts() {
+        let stats = nomifun_learning::GrowthRunStats {
+            attempts_used: 3,
+            stop_reason: "exhausted".into(),
+            review_provenance_rows: 0,
+            review_provenance_invalid: 0,
+            review_provenance_retried: 0,
+            review_provenance_degraded: false,
+            review_provenance_external_hits: 0,
+            review_provenance_normalized: 0,
+            review_provenance_declared_rows: 0,
+            review_provenance_registry_only: 0,
+            review_provenance_direct_violations: 0,
+            review_provenance_sibling_self_taught: 0,
+            review_provenance_voided: 0,
+            review_provenance_stage1: "off".into(),
+            review_fragments_total: 0,
+            review_fragments_rows: 0,
+            review_fragments_unhandled: 0,
+            review_fragments_degraded: false,
+            review_fragments_noise: 0,
+            review_fragments_noun: 0,
+            review_fragments_out_of_scope: 0,
+            review_fragments_by_definition: 0,
+            review_fragments_by_node_title: 0,
+            review_fragments_by_intent: 0,
+            review_fragments_by_scope: 0,
+            name_hints: 0,
+            redraft_spliced: 0,
+            review_state: false,
+            review_state_injections: 0,
+            review_degraded: false,
+            terminal_kind: "review_rejected_exhausted".into(),
+            terminal_named_problem_count: 1,
+            terminal_unnamed_problem_count: 2,
+        };
+        let segment = terminal_readout_segment(&stats);
+        assert!(
+            segment.contains("kind=review_rejected_exhausted"),
+            "读数段缺终局种类判别位：{segment}"
+        );
+        assert!(
+            segment.contains("named_problem_count=1"),
+            "读数段缺 named 计数：{segment}"
+        );
+        assert!(
+            segment.contains("unnamed_problem_count=2"),
+            "读数段缺 unnamed 计数：{segment}"
+        );
     }
 }
 
@@ -1665,6 +1741,9 @@ async fn run_grow(
         match stats {
             Some(stats) => {
                 let fragments_segment = fragments_readout_segment(&stats);
+                // 终局读数段（sf17 R-3）：kind + 末轮评审打回 named/unnamed
+                // 计数——rs9 数据闸与 sf17-R4 拆分决策的判据。
+                let terminal_segment = terminal_readout_segment(&stats);
                 println!(
                     "  round {round}: batch #{seq}, {nodes} nodes, criteria green  \
                      [retry: attempts_used={}, stop_reason={}]  \
@@ -1672,7 +1751,8 @@ async fn run_grow(
                      {fragments_segment}  \
                      [names: name_hints={}]  \
                      [redraft_spliced={}]  \
-                     [review_state: {} injections={} review_degraded={}]",
+                     [review_state: {} injections={} review_degraded={}]  \
+                     {terminal_segment}",
                     stats.attempts_used,
                     stats.stop_reason,
                     stats.review_provenance_rows,
