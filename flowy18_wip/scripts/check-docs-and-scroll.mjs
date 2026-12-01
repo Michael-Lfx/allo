@@ -22,7 +22,6 @@ const rawScrollAllowlist = new Map([
 const legacyDocLinkAllowlist = new Map([
   ["docs/plans/local-agent-design.zh.md", 18],
   ["docs/plans/conversation-artifact-library.zh.md", 3],
-  ["docs/plans/local-first-ui-v2.zh.md", 5],
 ]);
 
 function codeOnly(source) {

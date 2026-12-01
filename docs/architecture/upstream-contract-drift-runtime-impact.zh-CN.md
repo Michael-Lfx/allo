@@ -94,6 +94,8 @@ P50≈1.97s / P95≈2.26s。
 因此该结论只对"当前网络 + 本次探测"成立；若后续真实使用中再次出现
 "全 provider 失败"或串行等待占比升高，按同一工具重新采样后再决策。
 
+原收尾记录中的验证边界继续保留。Gemini 输出上限拒绝样本仅用 Wiremock 覆盖。OBS-1 的 30 次受控探针未达到 100 条修复后真实调用的长期判断门槛，Stage 8 保持关闭。完整提交、验收和环境限制见[固定版本的收尾记录](https://github.com/Michael-Lfx/allo/blob/d3757f5e90246a39c8d021a673a12469c147d2e5/docs/handoffs/2026-09-15-upstream-contract-drift-complete.md)。
+
 ## 4. 如何复现
 
 ```text

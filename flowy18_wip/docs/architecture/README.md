@@ -2,9 +2,22 @@
 
 [← 文档总索引](../README.md)
 
-| 文档 | 状态 | 用途 |
-| --- | --- | --- |
-| [router-work-and-tool-extension.md](router-work-and-tool-extension.md) | ✅ 底座已实现并硬化收口（`PR #530` @ `58f88471a` + `PR #534` @ `2b783e385`） | Router 与 Worker 角色/物理工具隔离全景、有状态 `ToolProvider` 接口（含 `version()` 绑定、锁外预装配与重名拒绝）、通用 `Ask` 防过期防绕过审批、`Deferred`/`tool_search` 快照与上限接入指南 |
-| [flowy-v0/README.md](flowy-v0/README.md) | 修订 9.24（基线 `origin/main @ 604691e65` [`PR #546–#547`] + `feat/studio-scroll-area` 全域 `ScrollArea` 收口） | Flowy 1.8 本地优先 Agent 内核架构方案、工作契约、OOXML/L3/UI/ScrollArea 门禁、跨平台沙箱、个人自动化与实测证据索引 |
-| [agent-core-migration.md](agent-core-migration.md) | 迁移已完成，收尾项见 plans | agent 内核从 dsh-rs 迁到自有 `flowy-agent-core` 的进度、验证与修复记录 |
-| [agent-shell-strategy.md](agent-shell-strategy.md) | 已采纳 | 多端 shell 决策：Windows 使用 PowerShell，macOS/Linux 使用 bash |
+## 现行导航
+
+以下状态核对到 `origin/main@d3757f5e9`。修改功能时以对应入口和回归测试为准。
+
+| 要改什么 | 先看什么 |
+| --- | --- |
+| Router、Worker、能力发现、MCP 接入 | [工具扩展规范](router-work-and-tool-extension.md) · [工具注册](../../crates/flowy-agent/src/handle/router.rs) · [ToolProvider](../../crates/flowy-agent-core/src/tools/provider.rs)。现有注册、延迟发现、审批和版本绑定可为新的 MCP Provider 复用。 |
+| 会话、目录、待处理卡与结果归属 | [对话提交](../../crates/flowy-studio/src/panel/submit.rs) · [提醒与卡片定位](../../crates/flowy-studio/src/work_actions.rs) · [Worker 结果投递](../../crates/flowy-agent/src/handle/work_events.rs)。#555 改为会话优先绑定目录。#556 让已提交结果直接回原问题，复杂结果按需汇总。 |
+| 进度看板、任务详情和外部打开 | [看板筛选与窄宽布局](../../crates/flowy-studio/src/overview/mod.rs) · [任务详情与打开入口](../../crates/flowy-studio/src/overview/inspector.rs) · [默认应用打开规则](../../crates/flowy-agent/src/artifact_store/io_helpers.rs)。修改时核对筛选、窄窗布局及外部打开的允许和拒绝用例。 |
+| 验核和资料库 | [验核实现](../../crates/flowy-agent/src/verify/mod.rs) · [交付门禁](../../crates/flowy-agent/src/delivery.rs) · [资料库实施和待验收记录](../plans/conversation-artifact-library-execution.zh.md)。 |
+| Shell、目录隔离与取消 | [Shell 策略](agent-shell-strategy.md) · [沙箱能力和 Windows 可行性](flowy-v0/跨平台Shell沙箱与进程回收.md)。Linux 与 macOS 已接 OS 后端，Windows 产品仍上报 Degraded。 |
+| 技能市场、安装与本地导入 | [市场实现](../../crates/flowy-skills/src/market.rs) · [安装状态机与审核门禁](../../crates/flowy-skills/src/install.rs) · [技能页](../../crates/flowy-app/src/app/skills.rs) · [导入入口](../../crates/flowy-app/src/app/skills_jobs.rs)。#557 调整市场、安装与试用入口，#558 新增本地技能包导入和内置技能创建器。 |
+| 仍待补验的范围 | [BLOCKED](flowy-v0/BLOCKED.md) §§5–8。真实云端、前台物理键盘、Windows AppContainer 生产接入和外发决策各有验收边界。 |
+
+## 按需追溯
+
+- [Flowy v0 证据索引](flowy-v0/README.md) 按需导向待验项、验收记录和早期架构历史。
+- [开发与验收账本](flowy-v0/PROGRESS.md) 可定位当时的提交和夹具。查 S2 用末尾「S2 审查返修与 #555 基线同步」。
+- [Agent 内核迁移记录](agent-core-migration.md) 记录从 dsh-rs 到 `flowy-agent-core` 的过程。

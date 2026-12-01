@@ -21,7 +21,7 @@
 - core：`cargo test -p flowy-agent-core` → **34 passed / 0 failed / 2 ignored**（真实 loop 执行宿主工具、错误终态、工具历史无损往返、传输构造、闸门、引擎持久化、并发拒绝、历史保存失败上报、推理增量、模型切换、pi 结构化错误映射、catalog 限制、标题持久化、平台 shell 选择；pi bash / Windows PowerShell 各以 ignored 用例单独验证通过）。
 - agent：`cargo test -p flowy-agent`（TEMP 重定向到工作区可写目录）→ **24 passed / 0 failed / 1 ignored**（恢复、中断修复、损坏索引/历史保护与隔离、保存失败上报、mock 回显、标题回退、工具注册与路径约束、推理投影、index 重建、guard 豁免）。
 - 依赖树：`cargo tree -p flowy-agent --depth 1` → `flowy-agent-core` / `serde` / `serde_json` / `tokio`，无 `dsh-rs`；core 额外依赖同 SHA 的 `rpi-tools`（bash 工具来源）。
-- 删除：`dsh-rs` 目录与 workspace 引用已移除，回滚标签 `archive/dsh-rs-20261117`；验证见 [dsh-rs-removal-plan.md](../plans/dsh-rs-removal-plan.md)。
+- 删除：`dsh-rs` 目录与 workspace 引用已移除，回滚标签 `archive/dsh-rs-20261117`。验证见[迁移计划历史版本](https://github.com/Michael-Lfx/allo/blob/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/plans/dsh-rs-removal-plan.md)。
 - 上层：`cargo check --workspace` 退出 0；`cargo build -p flowy-desktop` 退出 0，`target/debug/flowy-app.exe` 已更新。
 - 收尾项与验收标准：[agent-core-migration-handoff.md](../plans/agent-core-migration-handoff.md)。
 - 多端 shell 策略：[agent-shell-strategy.md](agent-shell-strategy.md)。

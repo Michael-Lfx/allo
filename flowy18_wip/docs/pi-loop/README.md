@@ -22,19 +22,10 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| PLAN.md | 实验目标、顺序与风险 |
 | REPORT.md | 结论、实测、边界与接入建议 |
 | MIGRATION-REVIEW.md | 迁移前对抗审查与计划 |
-| PROGRESS.md | 逐轮执行记录 |
-| BLOCKED.md | 当时未决事项 |
-| dependency-tree.txt | 锁定依赖树（仅 rpi-agent/rpi-ai/rpi-telemetry） |
-| final-test-output.txt | 最终 4/4 绿 |
-| contract-test-output.txt | 契约负向测试 2 项 |
-| mutation-red.txt | 桥接变异测试红（0/1） |
-| cancel-test-output.txt | 取消传播与迟到输出 |
-| bridge-test-output.txt | 旧文本协议桥接 |
-| tool-test-output.txt | 工具续跑 |
-| test-output.txt | 首次集成测试 |
+
+原始计划、进度、阻塞、依赖树与测试输出可在[固定历史提交](https://github.com/Michael-Lfx/allo/tree/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/pi-loop)查阅。
 
 ## 复现
 

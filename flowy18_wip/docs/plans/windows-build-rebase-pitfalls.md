@@ -2,7 +2,7 @@
 
 状态：2026-11-17 实测通过（Windows）；macOS / Linux 本轮未验证。
 适用：`flowy18_wip` 嵌套 Cargo 工作区（GPUI 桌面端）在 Windows 上 rebase 最新 main、编译、跑测试。
-本文只记录环境与操作，不改变产品行为；配套的测试失败分析见 [session-index-storage-error-test.md](session-index-storage-error-test.md)。
+本文记录构建环境与验证操作。会话索引损坏的[早期测试分析](https://github.com/Michael-Lfx/allo/blob/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/plans/session-index-storage-error-test.md)保存在固定历史提交。
 
 ## 一、Git：拉取与 rebase
 
@@ -138,9 +138,8 @@ cargo test -p flowy-app -- --test-threads=1
 
 2. 2026-11-17 记录：`flowy-app` 共 21 个测试，**21 passed / 0 failed**
    （2026-11-18 收尾分支新增 1 个刷新门禁测试后为 22 passed）；
-   其中 `failed_new_task_is_not_hidden_by_navigation` 已按
-   [session-index-storage-error-test.md](session-index-storage-error-test.md) 重写为
-   「隔离损坏索引 + 从 history 重建 + 导航不清提示」的断言，不再依赖旧磁盘状态。
+   其中[会话索引损坏回归](../../crates/flowy-app/src/app/tests.rs#L812)断言
+   「隔离损坏索引 + 从 history 重建 + 导航保留提示」。
 3. 测试需串行（`--test-threads=1`），避免共享临时目录互相干扰。
 
 ## 五、下次照抄的流程

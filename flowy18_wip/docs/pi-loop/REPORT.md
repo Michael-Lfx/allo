@@ -5,10 +5,10 @@
 
 ## 实测
 - cargo metadata --format-version 1 --manifest-path experiments/pi-loop/Cargo.toml：退出0，首次锁定177个packages。该数字包含目标平台/构建等解析包，不等于生产新增依赖数。
-- cargo tree --manifest-path experiments/pi-loop/Cargo.toml --locked --offline -e normal：退出0，见dependency-tree.txt。上游crate仅rpi-agent/rpi-ai/rpi-telemetry；没有rpi-tools/harness/durable/cli/tui/runtime/extensions。jsonschema 0.18.3间接引入clap 4.6.7与reqwest 0.12.28。
-- cargo test --manifest-path experiments/pi-loop/Cargo.toml --locked --offline：4 passed/0 failed/0 ignored，见final-test-output.txt。
+- cargo tree --manifest-path experiments/pi-loop/Cargo.toml --locked --offline -e normal：退出0，见[原始依赖树](https://github.com/Michael-Lfx/allo/blob/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/pi-loop/dependency-tree.txt)。上游crate仅rpi-agent/rpi-ai/rpi-telemetry；没有rpi-tools/harness/durable/cli/tui/runtime/extensions。jsonschema 0.18.3间接引入clap 4.6.7与reqwest 0.12.28。
+- cargo test --manifest-path experiments/pi-loop/Cargo.toml --locked --offline：4 passed/0 failed/0 ignored，见[原始测试输出](https://github.com/Michael-Lfx/allo/blob/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/pi-loop/final-test-output.txt)。
 - 测试覆盖真实run_agent_loop：文本增量和唯一结束；保留历史model-a→model-b；echo工具真实execute后call-1结果进入第二次provider请求；取消token抵达provider，Aborted终态及迟到文本抑制；现有StreamChunk序列化文本协议经薄桥接进入loop。
-- 故意将桥接text.push_str(delta)改为broken-mapping，指定桥接测试0passed/1failed，退出101（mutation-red.txt）；恢复实现不改断言，全套4/4绿。
+- 故意将桥接text.push_str(delta)改为broken-mapping，指定桥接测试0passed/1failed，退出101，见[原始变异测试输出](https://github.com/Michael-Lfx/allo/blob/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/pi-loop/mutation-red.txt)。恢复实现后使用原断言，全套4/4绿。
 - git diff --stat无输出，生产已跟踪文件零修改。
 
 ## 边界和已知未知
@@ -25,4 +25,4 @@ Windows本机通过；其他OS、上游声明MSRV、二进制尺寸、网络故�
 5. 只有实测依赖预算不接受时才开小补丁fork裁剪jsonschema默认features，先证明参数校验不退化；不为看起来小而复制/拆散loop源码。
 
 ## 复现
-在仓库根执行上述cargo test/tree，使用独立锁文件。运行会使用当前Cargo配置与缓存。原始实验计划见PLAN.md，进度见PROGRESS.md。
+在仓库根执行上述cargo test/tree，使用独立锁文件。运行会使用当前Cargo配置与缓存。原始材料见[实验归档索引](README.md#证据文件)。

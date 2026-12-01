@@ -44,5 +44,5 @@ F. 清理：按cargo tree与实际引用删除不再依赖的旧调度模块；�
 - 真实云端SSE是否存在未覆盖事件？需脱敏录制或本地HTTP脚本服务器验证；fixture不能代替真实网关验收。
 
 ## 本轮实际证据
-cargo test --manifest-path experiments/pi-loop/Cargo.toml --locked --offline：contract_attacks 2 passed/0 failed；loop_probe 4 passed/0 failed；0ignored，退出0，2.66s构建。见contract-test-output.txt。
+cargo test --manifest-path experiments/pi-loop/Cargo.toml --locked --offline：contract_attacks 2 passed/0 failed；loop_probe 4 passed/0 failed；0ignored，退出0，2.66s构建。见[契约测试原始输出](https://github.com/Michael-Lfx/allo/blob/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/pi-loop/contract-test-output.txt)。
 工具源码只读检查：flowy18_wip/crates/dsh-rs/src/tools/builtin.rs:19、:64及registry.rs:152。生产文件未修改，不提交推送。

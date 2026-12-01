@@ -24,7 +24,7 @@
 5. auth/agent 核心初稿已导出；auth 4个测试绿，缺失cloud测试实测红3/1→绿4/0。agent两个新增测试绿。prefs新增model_id/model_account且保留旧字段；panel新增目录/ready/事件和send门禁；studio菜单已初步改目录（旧辅助方法未删）；composer标签改目录。上层尚未编译，app事件未接，当前工作区非交付状态。
 6. auth 基线三次尝试尚未进入测试：权限拒绝、cmd 引号错误、未初始化 cl.exe。
 7. MSVC 包装修正成功：临时脚本 C:/Users/38788/AppData/Local/Temp/flowy-catalog-test.cmd 调用 vcvars64 后 cargo %* --ignore-rust-version。auth 实际 8 passed/1 failed，agent 9 passed/6 failed/1 ignored；新增3+2测试通过，失败均为原文所列存储/临时目录权限错误。原始源基线未在修改前跑通，不能把当前结果称作未修改基线。下一步补边界测试与上层接入。
-8. 现有 cloud-provider-thin-plan.md 为早期范围记录，以本会话已批准计划为准。
+8. [早期接入计划](https://github.com/Michael-Lfx/allo/blob/6ca616d5c9275d5c0dca55334a42d925a2950c72/flowy18_wip/docs/plans/cloud-provider-thin-plan.md)用于追溯初期范围；此处记录当时批准的接入计划。
 9. 原有未跟踪 .cargo/.scratch/build.noindex/docs 内容不修改；不触碰旧测试/locale/依赖表。
 10. 上层检查命令已实际运行：cargo check -p flowy-app -p flowy-studio --tests --ignore-rust-version，退出101，下载 atomic/0.5.3 时本机镜像 http://127.0.0.1:18778 返回 Empty reply from server；尚未编译到上层。job bash-701a52cf29464d64 已收集。
 11. 第1轮续做：app已新增catalog_task/generation，启动恢复和登录成功拉目录，退出清目录/停止agent/清配置；刷新结果按generation丢弃，选中后固定flowy provider配置JWT+endpoint+id并保存model_account/model_id。移除生产prefs.llm_config及sync_agent_llm调用。auth按账号API同源HTTPS过滤endpoint。composer副标签改Flowy。上层编译仍被atomic下载阻断，尚未验证，严禁以当前状态交付完成。所有已启动后台作业均收集完成。
