@@ -847,6 +847,12 @@ const LearningGraphWorkspace: React.FC<{
   }
   const readyCount = graph.ready_count;
   const readyStockFull = readyCount >= graph.ready_target;
+  // sf20 前置缺口：选中课时的 (候选, 供给) 缺口行——只提示不挡（不进就绪
+  // 谓词、零重排）。`?? []` 是对旧快照/强转夹具的宽容读取（DTO 镜像手工
+  // 维护，字段自 sf20 起才下发）。
+  const selectedGaps = (graph.prerequisite_gaps ?? []).filter(
+    (gapRow) => gapRow.lesson_id === selectedLesson?.id
+  );
 
   // ── 空态分叉（sf22 R-a）：推荐集为空时的如实分诊 ──────────────────────
   // 零节点走 DeclarationWindow，不在此列。旧句「暂无可学的节点」一句兜三种
@@ -1393,6 +1399,42 @@ const LearningGraphWorkspace: React.FC<{
                       </Button>
                     )}
                   </div>
+                  {/* sf20 前置缺口行内标签（R6 默认裁决：课时级、上限 3 条 +
+                      「还有 N 条」；情形 A「建议先学 X」，零 LLM 零重排）。与
+                      薄弱条分开：weakNodes 语义是「去复习供给节点」（有卡），
+                      缺口的供给从未学过（无卡），不并入。点击供给标签 =
+                      openNode 原位跳转；跨课程供给不在本课 lessonsById，
+                      openNode no-op——标签带课程名，不做假跳转（同软闸守卫）。 */}
+                  {selectedGaps.length > 0 && (
+                    <div className='mt-4px flex flex-wrap items-center gap-4px'>
+                      <Text type='secondary' className='text-12px'>
+                        {t('learning.learningGraphGapLead')}
+                      </Text>
+                      {selectedGaps.slice(0, 3).map((gapRow) => (
+                        <Tag
+                          key={`${gapRow.lesson_id}:${gapRow.supplier_lesson_id}`}
+                          size='small'
+                          color='orange'
+                          className='!mx-0 cursor-pointer'
+                          onClick={() => openNode(gapRow.supplier_lesson_id)}
+                        >
+                          {gapRow.supplier_course_title === null
+                            ? gapRow.supplier_title
+                            : t('learning.learningGraphGapCrossCourse', {
+                                node: gapRow.supplier_title,
+                                course: gapRow.supplier_course_title,
+                              })}
+                        </Tag>
+                      ))}
+                      {selectedGaps.length > 3 && (
+                        <span className='text-11px text-t-tertiary'>
+                          {t('learning.learningGraphGapMore', {
+                            count: selectedGaps.length - 3,
+                          })}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className='mt-12px'>
                     <LessonBlock
                       lesson={selectedLesson}
