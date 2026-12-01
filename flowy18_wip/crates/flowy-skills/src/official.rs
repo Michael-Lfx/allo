@@ -121,11 +121,10 @@ fn seed_official_catalog(
         let content_hash = sha256_hex(markdown.as_bytes());
         let dir = install_dir(root, &skill.id);
         let resources = bundled_resources(&skill.id.slug);
-        let should_write = fs::read_to_string(dir.join("SKILL.md"))
-            .map_or(true, |existing| {
+        let should_write =
+            fs::read_to_string(dir.join("SKILL.md")).map_or(true, |existing| {
                 sha256_hex(existing.as_bytes()) != content_hash
-            })
-            || resources.iter().any(|(relative, body)| {
+            }) || resources.iter().any(|(relative, body)| {
                 fs::read_to_string(dir.join(relative))
                     .map_or(true, |existing| existing != *body)
             });
