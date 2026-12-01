@@ -984,7 +984,7 @@ function printReadout(db, userId, courseId, now, tz, seedInfo = { isGraph: false
        WHERE e.user_id = ? AND e.course_id = ? AND e.kind = 'node-completed' AND e.node_id IS NOT NULL \
          AND NOT EXISTS (SELECT 1 FROM learning_xp_events q \
            WHERE q.user_id = e.user_id AND q.course_id = e.course_id \
-             AND q.kind = 'quiz-completed' AND q.rowid > e.rowid)",
+             AND q.kind IN ('quiz-completed', 'quiz-skipped') AND q.rowid > e.rowid)",
     )
     .get(userId, courseId).n;
   const todayXp = db
@@ -1107,13 +1107,14 @@ function assertSeedInvariants(db, userId, courseId, ctx) {
     ctx.completedCount,
   );
 
-  // due 翻转：settled 计数（app 口径 NOT EXISTS，xp.rs 同语义）与 due 标志同源
+  // due 翻转：settled 计数（app 口径 NOT EXISTS，xp.rs 同语义——sf11 起
+  // quiz-skipped 顺延事件同款复位）与 due 标志同源
   const settled = scalar(
     "SELECT COUNT(*) AS n FROM learning_xp_events e \
      WHERE e.user_id = ? AND e.course_id = ? AND e.kind = 'node-completed' AND e.node_id IS NOT NULL \
        AND NOT EXISTS (SELECT 1 FROM learning_xp_events q \
          WHERE q.user_id = e.user_id AND q.course_id = e.course_id \
-           AND q.kind = 'quiz-completed' AND q.rowid > e.rowid)",
+           AND q.kind IN ('quiz-completed', 'quiz-skipped') AND q.rowid > e.rowid)",
     userId,
     courseId,
   );

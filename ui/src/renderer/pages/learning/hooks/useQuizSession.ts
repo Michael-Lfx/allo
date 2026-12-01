@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { learningApi } from '../api';
 import type { QuizGradeFeedback, QuizRoundReport, QuizRoundView } from '../types';
-import { errorMessage, quizNotDueTrigger, type Translate } from '../utils';
+import { conflictReasonKind, errorMessage, quizNotDueTrigger, type Translate } from '../utils';
 
 /** quiz 会话状态机（u3，票面 R1）：打开即 start → 回合态机
  * `{ phase, busy, round, index, answers, feedback, error }`。状态迁移全部
@@ -127,6 +127,9 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
      *   （K 提取自 Conflict 报文）+ onConflict 触发进度刷新 + onRequestClose
      *   关闭会话（onClose 语义）；提不到 K 的 409 交 errorMessage 按原因码
      *   映射（sf5：归档 / 无题 / 未配置各有专门句，无原因码回落 conflictBusy）；
+     *   sf11 在 409 之内再分一叉：quiz.no_questions（空计划顺延，后端已落
+     *   顺延事件复位计数）词典句 toast + 进度刷新照走，但落 error 相留窗
+     *   可关可重试，不自动关窗；
      * - R3：`status !== 'active'` 的异常回合（completed/abandoned）不进作答
      *   流——error 相如实呈现 quizRoundNotActive 专用文案，出口即关闭按钮
      *   （onClose 回课程页），不自动关窗（呈现先可见）；
@@ -170,7 +173,19 @@ export function createQuizSessionController(deps: QuizSessionControllerDeps) {
         // 分流——未到期（提得到 K）沿用 quizNotDueHint；其余交 errorMessage
         // 单源按 `details.kind` 映射（归档课 / 无题 / 未配置…各有专门句，
         // 无原因码仍落 conflictBusy）。刷新与关闭通道对各 409 照走。
+        // sf11：空计划顺延（quiz.no_questions）单独分支——后端已落
+        // `quiz-skipped` 顺延事件复位计数，toast 词典句 + onConflict 进度
+        // 刷新照走（bump 后入口卡重拉 N=0、徽章消隐），但**不自动关窗**：
+        // 落 error 相留窗（容器有重试 + 关闭按钮），如实呈现「本课暂无可
+        // 检测的题目」，由用户自己关或重试。
         if (isBackendHttpError(startError) && startError.status === 409) {
+          if (conflictReasonKind(startError) === 'quiz.no_questions') {
+            const message = errorMessage(t, startError);
+            notify(message);
+            emit({ ...initialQuizSessionState, phase: 'error', error: message });
+            deps.onConflict?.();
+            return false;
+          }
           const trigger = quizNotDueTrigger(startError);
           notify(
             trigger !== null
