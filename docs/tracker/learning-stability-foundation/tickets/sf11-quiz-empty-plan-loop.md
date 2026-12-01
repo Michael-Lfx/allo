@@ -2,8 +2,8 @@
 id: sf11
 title: quiz「到期但无可出题」死环——徽章永挂、提示误导、窗口自关
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -84,3 +84,33 @@ Resolution 记录混合课残余。上面的回退条件（d1）实测不会触�
   sf12 R-b 会缩小可出题池、把更多课推进空计划路径 → sf12 与本票同批或
   在本票之前（map 原把 sf12 排批二、sf11 排批四，需对调）。
 - 空计划分支目前零测试覆盖。
+
+## Resolution
+
+**结论速览**：顺延事件 + 计数复位 + 前端按码分支落地（集成分支合并提交
+`b9ff52135`；票提交 `3ab73b788` 后端、`0fd421521` 前端 + seed 镜像）。红→
+绿 5 例（第 4 例 Trimmed 形态钉修前即绿——印证 `validate_settlement` 放行）。
+合并后主仓验证：learning 三跑 **1228 / 0**（基线 1224 + 4）、前端 **648 / 0**
+（基线 647 + 1）、typecheck、i18n 12608 键（零新增——复用 sf5 词典句）、
+各 check 全过。**纯阅读课徽章点开即消、不再永挂。**
+
+- **后端**：`quiz_start` 空计划经 sf7 `record_settlement(executor)` 落
+  `kind='quiz-skipped'` + `SettlementBasis::Trimmed`（恰 0、不过桥）、
+  anchor = `quiz-skip:{course_id}:{末位已结算节点}`（同日多次不撞——测试
+  钉）、node_id 空；`QUIZ_SETTLED_SINCE_LAST_QUIZ` 改
+  `kind IN ('quiz-completed','quiz-skipped')`；`xp.rs` 常量注释补迁移 070
+  「kind 三线」过时注记（迁移文件不动）；settle.rs 条款钉。
+- **前端**：`start()` catch 在纪元守卫后、409 分支内按 `quiz.no_questions`
+  分流——词典句 toast + error 相留窗可关可重试，**不调 onRequestClose**；
+  `onConflict` 照走（语义核实 = bump quizProgressToken 重拉 N/K，服务端
+  已归零故徽章即消隐）。
+- **各读面核实清单**（R-b）：xp_reading SUM 加 0；进度尺只认
+  node-completed；84 格日历 0 值不显色；打卡 SUM 加 0；课程卡 total_xp
+  SUM 加 0、settled_nodes 不变；跳过置位守卫按 node_id 精确匹配（顺延行
+  node_id 空不误伤）；校准读回合表不读账本；smoke quiz 臂按
+  `kind='quiz-completed'` 过滤且夹具有题——顺延 kind 不入镜。
+- **混合课残余（R1 裁决如实确证）**：clamp 先于取题过滤——15 零题节点占
+  满预算时空计划仍会发生，但走顺延不挂死；重排不做。
+- **seed 镜像**：`seed-learning-triggers.mjs` 两处同步（实际 `:987/:1116`
+  ——sf12 勘误的行号又偏移，同一对）。
+- **计量**：首编 1m43s（build-dir 路径键控命中，同哈希）；磁盘 47G → 46G。
