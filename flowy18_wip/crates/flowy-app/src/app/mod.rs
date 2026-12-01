@@ -25,7 +25,7 @@ mod titlebar;
 use crate::i18n::I18n;
 use crate::prefs::Preferences;
 use crate::session::SessionStore;
-pub use bootstrap::{default_store_root, open_main_window, run};
+pub use bootstrap::run;
 use flowy_studio::library::{LibraryEvent, LibraryPanel};
 use flowy_studio::{StudioEvent, StudioPanel, StudioSurface};
 use gpui::{

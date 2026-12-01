@@ -33,7 +33,14 @@ fn main() {
         .unwrap_or_else(|error| panic!("brand {brand_id}: {error}"));
     println!("cargo:rerun-if-changed={}", brand.logo.display());
     println!("cargo:rerun-if-changed={}", brand.icon.display());
-    rustc_env("FLOWY_PRODUCT", &brand.product);
+    let product = if brand_id == "flowy"
+        && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+    {
+        "FlowyStudio"
+    } else {
+        &brand.product
+    };
+    rustc_env("FLOWY_PRODUCT", product);
     rustc_env("FLOWY_BUNDLE_ID", &brand.bundle_id);
     rustc_env("FLOWY_QUALIFIER_TLD", &brand.qualifier_tld);
     rustc_env("FLOWY_QUALIFIER_ORG", &brand.qualifier_org);

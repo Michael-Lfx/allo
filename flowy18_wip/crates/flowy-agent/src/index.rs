@@ -108,6 +108,11 @@ impl SessionIndex {
     }
 }
 
+/// Check the projected session index with the same decoder used during boot.
+pub fn validate_session_index(root: &Path) -> io::Result<()> {
+    SessionIndex::load(root).map(drop)
+}
+
 fn log_storage_error(operation: &'static str, path: &Path, error: &io::Error) {
     tracing::error!(
         target: "flowy.storage",

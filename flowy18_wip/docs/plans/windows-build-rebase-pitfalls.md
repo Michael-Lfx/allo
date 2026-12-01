@@ -249,6 +249,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev-hotpatch.p
 | 直接手敲 `dx serve --hot-patch` 仍报 `LNK1104` | 必须通过 `.\scripts\dev-hotpatch.ps1` 启动，不要绕过脚本手敲 `dx serve`（脚本负责清 `sccache`、挂双 wrapper、配 `LIB` 与 `lld-link.exe`） |
 | PS 5.1 下编 wrapper 报 `--config` TOML 错误 | 脚本已改用临时 `CARGO_BUILD_BUILD_DIR` 并在 `finally` 还原，切勿改回裸 `--config 'build.build-dir="..."'` |
 
+## FlowyStudio 程序导出与用户数据验证
+
+- 从 `flowy18_wip` 运行 `pwsh -File scripts/export-windows.ps1`，发行构建导出到 `.scratch/windows-export/FlowyStudio.exe`。可用 `-DebugBuild` 导出调试构建。导出文件可直接运行，安装器交付有独立的验收流程。
+- Windows 默认数据根为 `%APPDATA%\FlowyStudio\data`。请先退出使用旧数据的 Flowy。新版验证暂存副本并记下待切换状态后，将 `%APPDATA%\Flowy\Flowy\data\instance.lock` 封存为只读，再启用新目录。若封存后中断，从默认入口重试。切换完成前，同一目标的 `FLOWY_DATA_DIR` 启动会提示恢复。重试会清理有迁移归属标记的暂存数据，早期开发版本留下的无标记目录需按内容人工核对。
+- 如需查看旧版快照，先退出 FlowyStudio，再复制旧目录到独立位置。只在该副本里解除实例锁文件的只读属性，并通过绝对 `FLOWY_DATA_DIR` 启动旧版。旧队列反映迁移前的时点，需在隔离环境中核对任务再用于回退。开发版 v1 升级会保留新根已有数据并封存旧根。旧根可确认的遥测退出标记也会保留。
+- Windows 热补丁使用工作树自己的 `.scratch/hotpatch-data`，并跳过写入系统开机脚本、托盘和 URL 注册。
+- 常规桌面验证使用独立的绝对 `FLOWY_DATA_DIR` 和 `FLOWY_E2E_ISOLATED=1`。要验默认路径升级，请在隔离 Windows 用户或虚拟机使用旧数据夹具，然后启动导出程序并复验重启，日用目录只作为实际用户的升级来源。
+
 ## 七、别做的事
 
 - 不要把 `flowy18_wip/.cargo/config.toml`、`profile.dev.package."*".debug=false` 当作长期修复提交进仓库。

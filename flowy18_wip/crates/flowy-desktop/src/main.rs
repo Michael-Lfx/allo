@@ -1,7 +1,18 @@
 use flowy_obs::{BootNoteLevel, LogGuards, Telemetry, TelemetryConfig};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(windows)]
+mod migration;
+
 static LOG_GUARDS: OnceLock<LogGuards> = OnceLock::new();
+
+fn report_startup_error(message: &str) {
+    eprintln!("{message}");
+    #[cfg(windows)]
+    if !flowy_shell::is_isolated_e2e() {
+        migration::show_error(message);
+    }
+}
 
 /// Exclusive lock on the data directory, one per running instance.
 ///
@@ -16,12 +27,15 @@ struct InstanceLock {
 impl InstanceLock {
     fn acquire(data_root: &std::path::Path) -> std::io::Result<Self> {
         std::fs::create_dir_all(data_root)?;
-        let path = data_root.join("instance.lock");
+        Self::acquire_file(&data_root.join("instance.lock"))
+    }
+
+    fn acquire_file(path: &std::path::Path) -> std::io::Result<Self> {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(&path)?;
+            .open(path)?;
         file.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
@@ -63,7 +77,37 @@ fn extract_deep_link_args(args: &[String], scheme: &str) -> Vec<String> {
 fn main() {
     // tracing is not live yet — queue notes until init_tracing drains them.
     flowy_obs::record_boot_note(BootNoteLevel::Info, "stage=main enter");
-    let data_root = flowy_app::app::default_store_root();
+    let (data_root, legacy_root) = match flowy_app::session::startup_roots() {
+        Ok(roots) => roots,
+        Err(error) => {
+            report_startup_error(&format!(
+                "Could not locate user data: {error}"
+            ));
+            return;
+        }
+    };
+    #[cfg(windows)]
+    let startup_gate = {
+        let startup = if let Some(legacy) = legacy_root.as_deref() {
+            migration::prepare(&data_root, legacy)
+        } else if let Ok(Some((canonical, legacy))) =
+            flowy_app::session::windows_product_roots()
+        {
+            migration::lock_override(&data_root, &canonical, &legacy)
+        } else {
+            Ok(None)
+        };
+        match startup {
+            Ok(gate) => gate,
+            Err(error) => {
+                report_startup_error(&format!(
+                    "FlowyStudio could not prepare user data at {}: {error}",
+                    data_root.display()
+                ));
+                return;
+            }
+        }
+    };
     flowy_obs::record_boot_note(
         BootNoteLevel::Info,
         format!(
@@ -100,6 +144,18 @@ fn main() {
             return;
         }
     };
+    #[cfg(windows)]
+    drop(startup_gate);
+    // Explicit overrides may be temporary or test executables. Only the default
+    // Windows product should repair its existing Start Menu launcher on boot.
+    let repair_startup =
+        cfg!(windows)
+            && legacy_root.is_some()
+            && std::env::current_exe().is_ok_and(|exe| {
+                exe.file_name().and_then(|name| name.to_str()).is_some_and(
+                    |name| name.eq_ignore_ascii_case("FlowyStudio.exe"),
+                )
+            });
     match flowy_app::session::snapshot_sessions_before_boot(&data_root) {
         Ok(true) => flowy_obs::record_boot_note(
             BootNoteLevel::Info,
@@ -157,7 +213,7 @@ fn main() {
         "prefs loaded"
     );
     let telemetry = Arc::new(Telemetry::open(TelemetryConfig {
-        data_dir: data_root,
+        data_dir: data_root.clone(),
         opt_out: prefs.telemetry_opt_out,
     }));
     flowy_app::set_telemetry(Arc::clone(&telemetry));
@@ -214,6 +270,11 @@ fn main() {
             enabled = prefs.launch_at_login,
             "synced"
         );
+    } else if repair_startup
+        && prefs.launch_at_login
+        && let Err(error) = flowy_shell::refresh_autostart()
+    {
+        tracing::warn!(%error, "could not refresh the Windows startup launcher");
     }
 
     let application =
@@ -240,7 +301,7 @@ fn main() {
         stage = "main::application.run",
         "→ app::run"
     );
-    application.run(flowy_app::app::run);
+    application.run(move |cx| flowy_app::app::run(cx, data_root));
 }
 
 #[cfg(test)]

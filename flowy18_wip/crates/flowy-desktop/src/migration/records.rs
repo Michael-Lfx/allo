@@ -1,0 +1,320 @@
+use std::borrow::Cow;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::{Component, Path};
+
+use flowy_agent::delivery::{DeliveryStore, Report};
+use flowy_agent_core::{AcceptanceQueue, SessionIndex};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::invalid;
+
+pub(super) fn relocate_and_validate(
+    stage: &Path,
+    old: &Path,
+    new: &Path,
+) -> io::Result<()> {
+    SessionIndex::load(stage)?;
+    rewrite_json(&SessionIndex::path(stage), |index| paths(index, old, new))?;
+    match flowy_agent::validate_session_index(stage) {
+        Ok(()) => rewrite_json(&stage.join("sessions/index.json"), |index| {
+            paths(index, old, new);
+        })?,
+        // Boot already quarantines this derived index and rebuilds it from
+        // the structured history, which has passed its own decoder above.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+        Err(error) => return Err(error),
+    }
+    rewrite_journal(
+        &AcceptanceQueue::path(stage),
+        AcceptanceQueue::is_valid_journal_record,
+        |entry| {
+            if let Some(draft) = entry.get_mut("draft_target") {
+                paths(draft, old, new);
+            }
+        },
+    )?;
+    rewrite_journal(
+        &stage.join("delivery/reports.jsonl"),
+        |bytes| serde_json::from_slice::<Report>(bytes).is_ok(),
+        |entry| paths(entry, old, new),
+    )?;
+    rewrite_journal(
+        &stage.join("delivery/events.jsonl"),
+        DeliveryStore::is_valid_audit_event,
+        |entry| paths(entry, old, new),
+    )?;
+
+    for file in [
+        "preferences.json",
+        "profile.json",
+        "auth/session.json",
+        "invite.json",
+    ] {
+        match File::open(stage.join(file)) {
+            Ok(file) => {
+                let value: Value =
+                    serde_json::from_reader(BufReader::new(file))
+                        .map_err(invalid)?;
+                if !value.is_object() {
+                    return Err(invalid("invalid local configuration record"));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    for file in ["automation/automations.sqlite3", "skills/market.sqlite3"] {
+        let path = stage.join(file);
+        if path.try_exists()? {
+            let connection = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(invalid)?;
+            let check: String = connection
+                .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+                .map_err(invalid)?;
+            if check != "ok" {
+                return Err(invalid(format!(
+                    "database integrity check failed: {file}"
+                )));
+            }
+        }
+    }
+
+    verify_artifacts(&stage.join("artifacts"))
+}
+
+fn paths(value: &mut Value, old: &Path, new: &Path) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                paths(item, old, new);
+            }
+        }
+        Value::Object(fields) => {
+            if relocate(fields.get_mut("artifact_path"), old, new) {
+                // The delivery store lazily derives the key from the new path.
+                fields.remove("artifact_key");
+            }
+            relocate(fields.get_mut("workspace_root"), old, new);
+            if fields.get("kind").and_then(Value::as_str) == Some("file_change")
+            {
+                relocate(fields.get_mut("path"), old, new);
+            }
+            if fields.get("kind").and_then(Value::as_str)
+                == Some("file_changes")
+                && let Some(files) =
+                    fields.get_mut("files").and_then(Value::as_array_mut)
+            {
+                for file in files {
+                    relocate(file.get_mut("path"), old, new);
+                }
+            }
+            for (name, child) in fields {
+                match name.as_str() {
+                    "workspace" | "session_workspace" => {
+                        relocate(child.get_mut("root"), old, new);
+                    }
+                    "last_stop_handoff" => {
+                        if let Some(files) = child
+                            .get_mut("modified_files")
+                            .and_then(Value::as_array_mut)
+                        {
+                            for file in files {
+                                relocate(Some(file), old, new);
+                            }
+                        }
+                    }
+                    // Historical model messages may contain arbitrary tool JSON.
+                    "messages" => {}
+                    _ => paths(child, old, new),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn relocate(value: Option<&mut Value>, old: &Path, new: &Path) -> bool {
+    let Some(Value::String(value)) = value else {
+        return false;
+    };
+    let raw = normalize_windows_prefix(value);
+    let old = old.to_string_lossy();
+    let old = normalize_windows_prefix(&old);
+    let old = Path::new(old.as_ref());
+    let path = Path::new(raw.as_ref());
+    let mut path_components = path.components();
+    for component in old.components() {
+        let Some(candidate) = path_components.next() else {
+            return false;
+        };
+        if !candidate
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&component.as_os_str().to_string_lossy())
+        {
+            return false;
+        }
+    }
+    if !path.is_absolute()
+        || path_components
+            .clone()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return false;
+    }
+    *value = new
+        .join(path_components.as_path())
+        .to_string_lossy()
+        .into_owned();
+    true
+}
+
+fn normalize_windows_prefix(value: &str) -> Cow<'_, str> {
+    if let Some(rest) = value.strip_prefix(r"\\?\") {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return Cow::Borrowed(rest);
+        }
+        if rest
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\"))
+            && let Some(share_path) = rest.get(4..)
+        {
+            return Cow::Owned(format!(r"\\{share_path}"));
+        }
+    }
+    Cow::Borrowed(value)
+}
+
+fn rewrite_json(path: &Path, apply: impl FnOnce(&mut Value)) -> io::Result<()> {
+    let mut value = match File::open(path) {
+        Ok(file) => {
+            serde_json::from_reader(BufReader::new(file)).map_err(invalid)?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    apply(&mut value);
+    let mut writer = BufWriter::new(File::create(path)?);
+    serde_json::to_writer(&mut writer, &value).map_err(invalid)?;
+    writer.flush()?;
+    writer.get_ref().sync_all()
+}
+
+fn rewrite_journal(
+    path: &Path,
+    is_record: impl Fn(&[u8]) -> bool,
+    apply: impl Fn(&mut Value),
+) -> io::Result<()> {
+    let mut input = match File::open(path) {
+        Ok(file) => BufReader::new(file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let temp = path.with_extension("migration");
+    let mut output = BufWriter::new(File::create_new(&temp)?);
+    let mut line = Vec::new();
+    while input.read_until(b'\n', &mut line)? != 0 {
+        if is_record(&line)
+            && let Ok(original) = serde_json::from_slice::<Value>(&line)
+        {
+            let mut entry = original.clone();
+            apply(&mut entry);
+            if entry != original {
+                serde_json::to_writer(&mut output, &entry).map_err(invalid)?;
+                if line.ends_with(b"\n") {
+                    output.write_all(b"\n")?;
+                }
+                line.clear();
+                continue;
+            }
+        }
+        // Keep unrecognized records and interrupted appends byte-for-byte.
+        // The existing replay code decides whether to repair or quarantine.
+        output.write_all(&line)?;
+        line.clear();
+    }
+    drop(input);
+    output.flush()?;
+    output.get_ref().sync_all()?;
+    drop(output);
+    fs::rename(temp, path)
+}
+
+fn verify_artifacts(root: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(root.join("items")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let manifest_path = entry.path().join("manifest.json");
+        let reader = match File::open(manifest_path) {
+            Ok(file) => BufReader::new(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let manifest: Value =
+            serde_json::from_reader(reader).map_err(invalid)?;
+        if manifest["publication_state"] != "committed" {
+            continue;
+        }
+        let payload = Path::new(
+            manifest["payload_relative_path"]
+                .as_str()
+                .ok_or_else(|| invalid("missing artifact payload path"))?,
+        );
+        let expected_path =
+            Path::new("items").join(entry.file_name()).join("payload");
+        if payload != expected_path {
+            return Err(invalid("invalid artifact payload path"));
+        }
+        let expected_hash = manifest["receipt"]["sha256"]
+            .as_str()
+            .ok_or_else(|| invalid("missing artifact payload hash"))?;
+        let mut hasher = Sha256::new();
+        io::copy(&mut File::open(root.join(payload))?, &mut hasher)?;
+        if format!("{:x}", hasher.finalize()) != expected_hash {
+            return Err(invalid("artifact payload hash mismatch"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::Value;
+
+    use super::relocate;
+
+    #[test]
+    fn relocates_unc_alias_without_crossing_share_or_parent_boundaries() {
+        let old = Path::new(r"\\server\profiles\Flowy\Flowy\data");
+        let new = Path::new(r"\\server\profiles\FlowyStudio\data");
+        let mut value = Value::from(
+            r"\\?\UNC\SERVER\profiles\Flowy\Flowy\data\sessions\report.md",
+        );
+        assert!(relocate(Some(&mut value), old, new));
+        assert_eq!(
+            value,
+            r"\\server\profiles\FlowyStudio\data\sessions\report.md"
+        );
+
+        for path in [
+            r"\\?\UNC\server\other\Flowy\Flowy\data\sessions\report.md",
+            r"\\?\UNC\server\profiles\Flowy\Flowy\data\..\report.md",
+        ] {
+            let mut value = Value::from(path);
+            assert!(!relocate(Some(&mut value), old, new));
+            assert_eq!(value, path);
+        }
+    }
+}
