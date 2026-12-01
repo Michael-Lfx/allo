@@ -4,6 +4,7 @@ mod archive;
 mod catalog;
 mod id;
 mod install;
+mod local;
 mod market;
 mod official;
 mod plan;
@@ -29,6 +30,7 @@ pub use install::{
     InstallRecord, InstallStep, SkillInstaller, UpdateCheck, advance,
     begin_community_install, cleanup_staging, download_url, install_dir,
 };
+pub use local::{LocalImportError, LocalImportOutcome, import_local_skill};
 pub use market::{
     CachedShelf, MarketError, ShelfWindow, SkillMarket,
     category_cache_reusable, trending_cache_reusable,

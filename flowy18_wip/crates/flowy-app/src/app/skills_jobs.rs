@@ -1,5 +1,5 @@
-use super::FlowyApp;
 use super::skills::{InstallPhase, InstallUi, unix_now};
+use super::{FlowyApp, Section};
 use gpui::Context;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,57 @@ enum InstallNote {
 }
 
 impl FlowyApp {
+    pub(super) fn import_skill_path(
+        &self,
+        source: PathBuf,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let root = self.store.root().to_path_buf();
+        let job = cx.background_executor().spawn(async move {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                flowy_skills::import_local_skill(&root, &source)
+                    .map(|outcome| (outcome.skill, outcome.record.id))
+                    .map_err(|error| error.to_string())
+            }))
+            .unwrap_or_else(|_| Err("local skill importer panicked".to_owned()))
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |app, cx| {
+                app.skills.importing = false;
+                match result {
+                    Ok((skill, id)) => {
+                        app.skills.import_error = None;
+                        app.skills
+                            .installed
+                            .retain(|existing| existing.id != id);
+                        app.skills.installed.push(skill);
+                        let installed = app.skills.installed.clone();
+                        app.studio.update(cx, |panel, cx| {
+                            panel.set_skill_catalog(installed, cx);
+                        });
+                        app.skills.mine_tab =
+                            super::state::MySkillsTab::Installed;
+                        app.skills.mine_selected =
+                            Some((id.owner_handle, id.slug));
+                        app.push_section(Section::MySkills, cx);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "flowy.skills",
+                            error = %error,
+                            "local skill import failed"
+                        );
+                        app.skills.import_error = Some("skills.import_failed");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn run_skill_job<T, W, A>(
         &mut self,
         work: W,
@@ -211,7 +262,7 @@ impl FlowyApp {
                 for record in
                     store.installed().map_err(|error| error.to_string())?
                 {
-                    if record.origin == flowy_skills::InstallOrigin::Official {
+                    if record.origin != flowy_skills::InstallOrigin::Community {
                         continue;
                     }
                     if let Ok(check) = installer.check_update(&record) {

@@ -76,6 +76,9 @@ pub(super) enum MySkillsTab {
 }
 
 pub(super) struct SkillsState {
+    pub(super) create_menu: bool,
+    pub(super) importing: bool,
+    pub(super) import_error: Option<&'static str>,
     /// Selected market category slug. `None` is the trending shelf.
     pub(super) category: Option<String>,
     pub(super) query: Entity<InputState>,

@@ -600,7 +600,7 @@ impl FlowyApp {
             .border_color(self.theme.line())
             .bg(self.theme.soft())
             .text_color(self.theme.ink())
-            .child(text_input("email", &self.auth.email))
+            .child(text_input("email", &self.auth.email, &self.theme))
             .child(
                 div()
                     .absolute()
@@ -628,7 +628,7 @@ impl FlowyApp {
             .border_color(self.theme.line())
             .bg(self.theme.soft())
             .text_color(self.theme.ink())
-            .child(text_input("otp", &self.auth.code));
+            .child(text_input("otp", &self.auth.code, &self.theme));
         if locked { field.opacity(0.7) } else { field }
     }
 }

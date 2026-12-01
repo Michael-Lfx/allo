@@ -46,7 +46,56 @@ pub fn bundled_markdown(slug: &str) -> Option<&'static str> {
     match slug {
         "excel" => Some(include_str!("../assets/official/excel/SKILL.md")),
         "pdf" => Some(include_str!("../assets/official/pdf/SKILL.md")),
+        "skill-creator" => {
+            Some(include_str!("../assets/official/skill-creator/SKILL.md"))
+        }
         _ => None,
+    }
+}
+
+/// Files shipped next to `SKILL.md` (relative path, content). Paths use `/`.
+#[must_use]
+pub fn bundled_resources(
+    slug: &str,
+) -> &'static [(&'static str, &'static str)] {
+    match slug {
+        "skill-creator" => &[
+            (
+                "LICENSE.txt",
+                include_str!("../assets/official/skill-creator/LICENSE.txt"),
+            ),
+            (
+                "references/output-patterns.md",
+                include_str!(
+                    "../assets/official/skill-creator/references/output-patterns.md"
+                ),
+            ),
+            (
+                "references/workflows.md",
+                include_str!(
+                    "../assets/official/skill-creator/references/workflows.md"
+                ),
+            ),
+            (
+                "scripts/init_skill.py",
+                include_str!(
+                    "../assets/official/skill-creator/scripts/init_skill.py"
+                ),
+            ),
+            (
+                "scripts/package_skill.py",
+                include_str!(
+                    "../assets/official/skill-creator/scripts/package_skill.py"
+                ),
+            ),
+            (
+                "scripts/quick_validate.py",
+                include_str!(
+                    "../assets/official/skill-creator/scripts/quick_validate.py"
+                ),
+            ),
+        ],
+        _ => &[],
     }
 }
 
@@ -71,9 +120,13 @@ fn seed_official_catalog(
         })?;
         let content_hash = sha256_hex(markdown.as_bytes());
         let dir = install_dir(root, &skill.id);
-        let should_write = fs::read_to_string(dir.join("SKILL.md"))
-            .map_or(true, |existing| {
+        let resources = bundled_resources(&skill.id.slug);
+        let should_write =
+            fs::read_to_string(dir.join("SKILL.md")).map_or(true, |existing| {
                 sha256_hex(existing.as_bytes()) != content_hash
+            }) || resources.iter().any(|(relative, body)| {
+                fs::read_to_string(dir.join(relative))
+                    .map_or(true, |existing| existing != *body)
             });
         if should_write {
             if dir.exists() {
@@ -81,6 +134,13 @@ fn seed_official_catalog(
             }
             fs::create_dir_all(&dir)?;
             fs::write(dir.join("SKILL.md"), markdown)?;
+            for (relative, body) in resources {
+                let target = dir.join(relative);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(target, body)?;
+            }
         }
         let existing =
             store.find_install(&skill.id.owner_handle, &skill.id.slug)?;
@@ -211,7 +271,16 @@ mod tests {
     fn seed_is_idempotent_and_preserves_user_toggles() {
         let dir = TestDir::new("seed");
         let records = seed_official(&dir.0).unwrap();
-        assert_eq!(records.len(), 2);
+        assert_eq!(records.len(), 3);
+        let creator = records
+            .iter()
+            .find(|record| record.id.slug == "skill-creator")
+            .unwrap();
+        let creator_dir = install_dir(&dir.0, &creator.id);
+        assert!(creator_dir.join("SKILL.md").is_file());
+        assert!(creator_dir.join("scripts/init_skill.py").is_file());
+        assert!(creator_dir.join("references/workflows.md").is_file());
+        assert!(creator_dir.join("LICENSE.txt").is_file());
         let excel = records
             .iter()
             .find(|record| record.id.slug == "excel")

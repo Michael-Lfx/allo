@@ -2,25 +2,78 @@
 use crate::{ControlSize, InteractiveDiv, ResolvedTheme, interactive};
 use gpui::{
     AnyElement, App, ElementId, Entity, IntoElement, ParentElement, Pixels,
-    Role, SharedString, Styled, Window, accesskit, div, prelude::*, px,
+    RenderOnce, Role, SharedString, Styled, Window, accesskit, div, prelude::*,
+    px,
 };
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::base::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::base::input::{
+    Input, InputEditorStyle, InputState, Textarea, TextareaState,
+};
 use std::rc::Rc;
 
 /// Low-level single-line editor; callers must attach their localized aria label.
 pub fn text_input(
     _id: impl Into<ElementId>,
     state: &Entity<InputState>,
-) -> Input {
-    Input::new(state)
+    theme: &ResolvedTheme,
+) -> impl IntoElement {
+    ThemedTextInput {
+        state: state.clone(),
+        theme: *theme,
+    }
 }
 /// Low-level multiline editor; callers must attach their localized aria label.
 pub fn text_area(
     _id: impl Into<ElementId>,
     state: &Entity<TextareaState>,
-) -> Textarea {
-    Textarea::new(state)
+    theme: &ResolvedTheme,
+) -> impl IntoElement {
+    ThemedTextArea {
+        state: state.clone(),
+        theme: *theme,
+    }
+}
+
+fn field_editor_style(theme: ResolvedTheme) -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: theme.ink().into(),
+        muted_foreground: theme.muted().into(),
+        caret: theme.ink().into(),
+        selection: theme.focus_ring().opacity(0.28).into(),
+        ..InputEditorStyle::default()
+    }
+}
+
+#[derive(IntoElement)]
+struct ThemedTextInput {
+    state: Entity<InputState>,
+    theme: ResolvedTheme,
+}
+
+impl RenderOnce for ThemedTextInput {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The editor paints selection and caret itself; inherited text colors
+        // on the shell do not reach them. Refresh for this window's theme.
+        self.state.update(cx, |state, _| {
+            state.set_editor_style(field_editor_style(self.theme));
+        });
+        Input::new(&self.state)
+    }
+}
+
+#[derive(IntoElement)]
+struct ThemedTextArea {
+    state: Entity<TextareaState>,
+    theme: ResolvedTheme,
+}
+
+impl RenderOnce for ThemedTextArea {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.state.update(cx, |state, _| {
+            state.set_editor_style(field_editor_style(self.theme));
+        });
+        Textarea::new(&self.state)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,7 +129,6 @@ impl TextField {
         self
     }
     pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InteractiveDiv {
-        let input_id: ElementId = (self.id.clone(), "input").into();
         let disabled = self.mode == InputMode::Disabled;
         let border = if self.error.is_some() {
             theme.danger()
@@ -115,19 +167,32 @@ impl TextField {
             // Kit keeps the single-line and multi-line engines in separate
             // states; this control owns the single-line one, `TextAreaField`
             // the multi-line one.
-            let input: AnyElement =
-                text_input(input_id, &self.state).into_any_element();
+            let input = text_input(self.id.clone(), &self.state, theme);
+            // The unstyled single-line editor fills a definite flex frame.
+            // Keep the hint in the same padded, centered content area: its
+            // zero-width slot paints beneath the editor without moving it or
+            // relying on absolute offsets that drift from the text baseline.
             shell = shell
+                .h(theme.control_height(ControlSize::Medium))
+                .px_3()
+                .flex()
+                .items_center()
                 .child(
-                    div().relative().w_full().child(input).child(
-                        div()
-                            .absolute()
-                            .top(px(8.))
-                            .left(px(12.))
-                            .text_color(theme.muted())
-                            .child(hint),
-                    ),
+                    div()
+                        .w_0()
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .text_color(theme.muted())
+                                .child(hint),
+                        ),
                 )
+                .child(input)
                 .child(A11yElement::new(div()).invalid(self.error.is_some()));
         } else {
             // Read-only and disabled share the non-interactive text
@@ -242,7 +307,7 @@ impl TextAreaField {
                 SharedString::default()
             };
             let area: AnyElement =
-                text_area(input_id, &self.state).into_any_element();
+                text_area(input_id, &self.state, theme).into_any_element();
             shell = shell
                 .child(
                     div().relative().w_full().h_full().child(area).child(
@@ -700,6 +765,32 @@ mod tests {
     use super::*;
     use gpui::{Context, Focusable, Modifiers, Render, TestAppContext};
     use gpui_kit::test::TestQueryExt;
+
+    #[test]
+    fn field_selection_uses_the_window_theme_instead_of_kit_defaults() {
+        for dark in [false, true] {
+            let theme =
+                ResolvedTheme::resolve(crate::ThemeOptions::default(), dark);
+            let style = field_editor_style(theme);
+            assert_eq!(
+                style.selection,
+                theme.focus_ring().opacity(0.28).into()
+            );
+            assert!((0.25..0.5).contains(&style.selection.a));
+            assert_ne!(style.selection, theme.soft().into());
+            assert_eq!(style.foreground, theme.ink().into());
+            assert_eq!(style.caret, theme.ink().into());
+        }
+        let light = field_editor_style(ResolvedTheme::resolve(
+            crate::ThemeOptions::default(),
+            false,
+        ));
+        let dark = field_editor_style(ResolvedTheme::resolve(
+            crate::ThemeOptions::default(),
+            true,
+        ));
+        assert_ne!(light.selection, dark.selection);
+    }
 
     // GPUI's actions macro emits PartialEq without Eq.
     #[allow(clippy::derive_partial_eq_without_eq)]

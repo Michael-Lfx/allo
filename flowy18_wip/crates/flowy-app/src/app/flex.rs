@@ -320,6 +320,7 @@ impl FlowyApp {
                             .child(text_input(
                                 "flex-api-key",
                                 &self.flex.api_key,
+                                &self.theme,
                             ))
                             .when_some(hint, |field, hint| {
                                 field.child(

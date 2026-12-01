@@ -14,5 +14,13 @@
     "title": "PDF",
     "summary": "Read and edit PDF documents",
     "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "skill-creator",
+    "version": "1.0.0",
+    "title": "Skill Creator",
+    "summary": "Guide for creating effective skills",
+    "auto_invoke": true
   }
 ]

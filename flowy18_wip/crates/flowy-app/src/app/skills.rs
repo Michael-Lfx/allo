@@ -373,6 +373,9 @@ impl FlowyApp {
             .flex()
             .flex_col()
             .child(self.skills_header(window, cx))
+            .children(self.skills.import_error.map(|key| {
+                self.skills_import_error(key, cx).into_any_element()
+            }))
             .child(
                 theme::scroll_area("skills-scroll", &self.theme)
                     .track_scroll(&self.skills.scroll)
@@ -425,16 +428,219 @@ impl FlowyApp {
     }
 
     fn skills_create_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        theme::Button::new("skills-create", self.t("skills.create"))
-            .framed()
-            .trailing_icon(theme::icons::chevron_down().size(px(14.)))
-            .render(
+        let open = self.skills.create_menu;
+        theme::anchor_trigger(
+            theme::select_trigger(
+                "skills-create",
+                self.t("skills.create"),
+                open,
+                &self.theme,
+            )
+            .min_h(self.theme.control_height(theme::ControlSize::Medium))
+            .px(self.theme.control_padding(theme::ControlSize::Medium))
+            .py(px(4.))
+            .border_1()
+            .border_color(self.theme.chrome_line())
+            .rounded(px(10.))
+            .bg(self.theme.card())
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .text_size(self.theme.label_size())
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .hover(|style| style.bg(self.theme.soft()))
+            .child(self.t("skills.create"))
+            .child(
+                theme::icons::chevron_down()
+                    .size(px(14.))
+                    .text_color(self.theme.muted()),
+            ),
+            "skills-create",
+            &self.ui,
+        )
+        .on_click(cx.listener(|app, _event, _window, cx| {
+            cx.stop_propagation();
+            app.skills.create_menu = !app.skills.create_menu;
+            cx.notify();
+        }))
+    }
+
+    fn skills_import_error(
+        &self,
+        key: &'static str,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("skills-import-error")
+            .mx_4()
+            .mb_2()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(self.theme.danger())
+            .bg(self.theme.soft())
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                theme::icons::circle_alert()
+                    .size(px(16.))
+                    .text_color(self.theme.danger()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(self.theme.body_size())
+                    .text_color(self.theme.ink())
+                    .whitespace_normal()
+                    .child(self.t(key)),
+            )
+            .child(
+                theme::IconButton::new(
+                    "skills-import-error-close",
+                    self.t("ui.close"),
+                    theme::icons::x(),
+                )
+                .size(theme::ControlSize::Small)
+                .render(
+                    &self.theme,
+                    cx.listener(|app, _event, _window, cx| {
+                        app.skills.import_error = None;
+                        cx.notify();
+                    }),
+                ),
+            )
+    }
+
+    pub(super) fn skills_create_menu(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let new_skill_label = self.t("skills.new_skill");
+        let hover_bg = self.theme.soft();
+        theme::menu(
+            "skills-create-menu-content",
+            self.t("skills.create"),
+            &self.theme,
+            &self.ui,
+            cx,
+        )
+        .w(px(220.))
+        .p(px(6.))
+        .rounded(px(12.))
+        .gap(px(2.))
+        .child(
+            theme::menu_item_with_icon(
+                "skills-create-new",
+                new_skill_label,
+                theme::icons::sparkles()
+                    .size(px(16.))
+                    .text_color(self.theme.ink()),
+                false,
                 &self.theme,
                 cx.listener(|app, _event, _window, cx| {
                     cx.stop_propagation();
-                    app.open_skill("create", cx);
+                    app.skills.create_menu = false;
+                    app.studio.update(cx, |panel, cx| {
+                        panel.new_task_with_installed_skill(
+                            "flowy/skill-creator",
+                            cx,
+                        );
+                    });
+                    app.push_section(super::Section::Studio, cx);
                 }),
             )
+            .h(px(36.))
+            .max_h(px(36.))
+            .px(px(10.))
+            .border_0()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .text_color(self.theme.muted()),
+        )
+        .child(div().my(px(4.)).mx(px(4.)).h(px(1.)).bg(self.theme.line()))
+        .child(
+            theme::menu_item_with_icon(
+                "skills-import",
+                self.t(if self.skills.importing {
+                    "skills.installing"
+                } else {
+                    "skills.import"
+                }),
+                theme::icons::download()
+                    .size(px(16.))
+                    .text_color(self.theme.ink()),
+                self.skills.importing,
+                &self.theme,
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.skills.create_menu = false;
+                    app.prompt_import_skill(cx);
+                }),
+            )
+            .h(px(36.))
+            .max_h(px(36.))
+            .px(px(10.))
+            .border_0()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .hover(move |style| style.bg(hover_bg)),
+        )
+    }
+
+    pub(super) fn prompt_import_skill(&mut self, cx: &mut Context<'_, Self>) {
+        if self.skills.importing {
+            return;
+        }
+        self.skills.importing = true;
+        self.skills.import_error = None;
+        cx.notify();
+        let selected = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.t("skills.import_prompt").into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let path = match selected.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                Ok(Ok(None)) => None,
+                _ => {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.skills.importing = false;
+                        app.skills.import_error = Some("skills.import_failed");
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Some(path) = path else {
+                let _ = weak.update(cx, |app, cx| {
+                    app.skills.importing = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let _ = weak.update(cx, |app, cx| {
+                app.import_skill_path(path, cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn touch_skills_query(&mut self, cx: &mut Context<'_, Self>) {
@@ -1278,14 +1484,6 @@ impl FlowyApp {
             .text_size(self.theme.caption_size())
             .text_color(self.theme.muted())
             .child(label.into())
-    }
-
-    pub(super) fn open_skill(
-        &mut self,
-        id: &'static str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.activate_dialog(super::state::ActiveDialog::Skill(id), cx);
     }
 
     pub(super) fn skill_layer(

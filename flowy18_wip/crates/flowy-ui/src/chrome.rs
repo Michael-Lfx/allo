@@ -57,7 +57,7 @@ impl ToolbarSearch {
                     .font_weight(FontWeight::NORMAL)
                     .text_color(theme.ink())
                     .child(
-                        crate::text_input(self.id, &self.state)
+                        crate::text_input(self.id, &self.state, theme)
                             .into_any_element(),
                     ),
             )
