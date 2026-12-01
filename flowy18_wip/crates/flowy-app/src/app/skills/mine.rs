@@ -744,6 +744,7 @@ fn installed_icon(skill: &InstalledSkill) -> theme::icons::Icon {
     match (skill.id.owner_handle.as_str(), skill.id.slug.as_str()) {
         ("flowy", "excel") => theme::icons::layout_grid(),
         ("flowy", "pdf") => theme::icons::book(),
+        ("flowy", "skill-creator") => theme::icons::sparkles(),
         _ => theme::icons::puzzle(),
     }
 }

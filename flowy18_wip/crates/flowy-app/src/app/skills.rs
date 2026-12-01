@@ -519,11 +519,7 @@ impl FlowyApp {
         &self,
         cx: &Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let new_skill_label = format!(
-            "{} ({})",
-            self.t("skills.new_skill"),
-            self.t("skills.coming_soon")
-        );
+        let new_skill_label = self.t("skills.new_skill");
         let hover_bg = self.theme.soft();
         theme::menu(
             "skills-create-menu-content",
@@ -542,10 +538,20 @@ impl FlowyApp {
                 new_skill_label,
                 theme::icons::sparkles()
                     .size(px(16.))
-                    .text_color(self.theme.muted()),
-                true,
+                    .text_color(self.theme.ink()),
+                false,
                 &self.theme,
-                |_event, _window, _cx| {},
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.skills.create_menu = false;
+                    app.studio.update(cx, |panel, cx| {
+                        panel.new_task_with_installed_skill(
+                            "flowy/skill-creator",
+                            cx,
+                        );
+                    });
+                    app.push_section(super::Section::Studio, cx);
+                }),
             )
             .h(px(36.))
             .max_h(px(36.))
