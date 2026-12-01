@@ -2,8 +2,8 @@
 id: sf17
 title: 评审终局节点级部分落位——先修孤儿铸名与读数，拆分后置待数据
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -136,3 +136,29 @@ part_of: map.md
 
 **后置**：R-2（终局留痕）/ R-3（读数）排在后端链 sf18 之后；R-4（拆分）
 数据闸，默认不做。
+
+## Resolution（R-2 / R-3，2026-12-01；R-4 拆分为数据闸候选留 map 演进线）
+
+**结论速览**：终局留痕与读数落地（集成分支合并提交 `4544b1a77`；票提交
+`4f1b053ba`，4 文件 +407/−1）。红→绿 3 例；合并后主仓 learning 三跑
+**1233 / 0**（基线 1230 + 3）、app `--lib learning_smoke::` **38 / 0**。
+纯留痕零行为变化：`stop_reason` 字符串、Err 文案、零写、重试次数逐字节
+同基线。
+
+- **R-2 终局留痕**：循环外 `TerminalTrace` 每轮覆盖只留末轮（problems 原文
+  + rulings 索引 = R-4 拆分的输入面，届时直接可用）；终局种类判别位按
+  **既有分支逐一对号**扩到 11 值（票面 7 + `draft_*`×2 + `alias_early_stop`
+  + `success`）。
+- **R-3 读数**：`GrowthRunStats` 增 `terminal_kind`、
+  `terminal_named_problem_count`（末轮 problems node 精确命中候选稿标题，
+  同 t9 口径）、`terminal_unnamed_problem_count`（批级 / 对不上）；smoke
+  grow 行扩列。计数在 early_stop 终局也填（末轮 problems 在场）。这三个
+  读数就是 rs9 数据闸与 R-4 拆分决策的判据——注释写明用途。
+- **诚实发现**：旧「烧满预算」夹具（`growth_burns_the_full_budget_when_
+  violations_differ`）实为**起草契约**耗尽——门错耗尽此前无服务级覆盖；
+  实现者用 `ng.assumes.uncovered` 三轮互异重建夹具（旧测试未动，如实注）。
+- **未做**：learning-tasks finish 行无 growth stats 通道（按票面「若已有
+  则跟随」→ 不动）；门后取消与传输失败两路本就不记 stats（既有缺口保持）；
+  「被退节点转欠账 findings」属 R-4 拆分接口，不做。
+- **判读指引**：攒 ≥3 轮真机读数后——若「评审打回耗尽」终局里可拆占比
+  显著，按票面 R-4 约束开工（开关缺省 off）；否则数据闸关闭，票面归档。
