@@ -6494,9 +6494,35 @@ impl LearningService {
         Ok(ids)
     }
 
+    /// 已会声明的取消终态收尾（sf10 R-a/R-d）：finish_cancelled（对取消端点
+    /// 先置的 cancelled 终态是无操作——首写即定）+ 取消帧（`phase: cancelled`
+    /// 既有形制，不动 x12 互钉）+ 409 取消冲突（前端按 `generation.cancelled`
+    /// 原因码分流为中性提示，不弹红色失败）。取消 = 整单零写入：实码是
+    /// 1–2 次 LLM + 单事务，不存在「停在已完成概念」。
+    fn declare_cancelled_outcome(
+        &self,
+        task: crate::service::GenerationTaskGuard,
+        course_id: &LearningCourseId,
+    ) -> AppError {
+        task.finish_cancelled();
+        self.emit_graph_event(
+            course_id,
+            "basis_declare_cancelled",
+            serde_json::json!({
+                "phase": crate::events::phase::CANCELLED,
+                "outcome": "cancelled",
+            }),
+        );
+        crate::conflict::cancelled()
+    }
+
     /// 运行一次已会声明（learnhub basis_declaration/facade 同构）：
     /// 勾选校验 → 幂等增量 → AND 命中块 → 一次结构化 LLM 调用 → 既有命名门
     /// → 单事务写锚行。零 learning_nodes / learning_lessons / growth 写入。
+    /// 真取消（sf10）：四处检查点（登记后 / 二次 LLM 前 / 事务前 / commit 前）
+    /// + 两次 LLM 调用与任务 token `select!` 竞速（CancellationCompleter）。
+    /// 取消端点此前就能把本任务置 cancelled（只拒 KIND_LESSON）——收口后
+    /// 任务体认 token，假取消不再发生；事务首句另复核课程未墓碑（R-b）。
     pub async fn declare_basis(
         &self,
         user_id: &UserId,
@@ -6547,6 +6573,12 @@ impl LearningService {
             )
             .await?;
         task.set_step("declare", "正在按声明铸概念…");
+        let token = task.token();
+        // 检查点 1（sf10 R-a，登记后）：排队期取消（等闸窗取消 / 凭证 abandon）
+        // 已把终态落账并触发 token——起步前先看，零 LLM 零写。
+        if token.is_cancelled() {
+            return Err(self.declare_cancelled_outcome(task, course_id));
+        }
 
         // 快照行读（goal + 结构 + 地形）。
         let row: (String, Option<String>) = sqlx::query_as(
@@ -6646,8 +6678,13 @@ impl LearningService {
             "已会声明开始（只铸概念，不落节点——ADR-0032）"
         );
 
-        // 一次结构化 LLM 调用（概念清单；最小可教单元条款住模板）。
-        let completer = self.course_completer()?;
+        // 一次结构化 LLM 调用（概念清单；最小可教单元条款住模板）。两次调用
+        // 都经取消包（sf10 R-a）：调用前已取消 = 零调用；调用中被取消 = 竞速
+        // 丢弃回稿（断 LLM HTTP），错误带取消文案。
+        let inner_completer = self.course_completer()?;
+        let cancellation =
+            crate::service::CancellationCompleter::new(inner_completer.as_ref(), token.clone());
+        let completer: &dyn LearningCompleter = &cancellation;
         let model_override = request
             .provider_id
             .as_ref()
@@ -6687,8 +6724,8 @@ impl LearningService {
             ],
         )
         .map_err(|error| AppError::Internal(format!("declaration prompt assembly failed: {error}")))?;
-        let raw = crate::generation::complete_json_coach(
-            completer.as_ref(),
+        let raw = match crate::generation::complete_json_coach(
+            completer,
             model_override,
             "basis_declare",
             basis::DECLARATION_SYSTEM,
@@ -6696,7 +6733,20 @@ impl LearningService {
             crate::generation::STRUCTURE_MAX_TOKENS,
             Some(basis::BASIS_DECLARATION.temperature),
         )
-        .await?;
+        .await
+        {
+            Ok(raw) => raw,
+            Err(error) => {
+                // 竞速落败 = 取消（token 先触发或错误带取消文案）：取消终态收
+                // 尾（finish + 取消帧 + 409 取消冲突），整单零写入。
+                let cancelled = token.is_cancelled()
+                    || error.to_string().contains(crate::service::CANCELLED_MESSAGE);
+                if cancelled {
+                    return Err(self.declare_cancelled_outcome(task, course_id));
+                }
+                return Err(error);
+            }
+        };
         let batch: basis::DeclarationBatch = crate::generation::parse_json_object(&raw)
             .map_err(|error| {
                 AppError::Internal(format!("声明产物形态不合契约（缺 concepts 四字段）:{error}"))
@@ -6764,6 +6814,11 @@ impl LearningService {
         // j04 复用裁决（歧义多候选走评审 reuse 通道；缺席 = 新铸；裁决宿主
         // 必须在该提名的候选集内——编造即违约，如实失败）。
         if !ambiguous.is_empty() {
+            // 检查点 2（sf10 R-a，二次 LLM 前）：纯内存分类循环无 await，
+            // 竞速无法覆盖——入口先看 token。
+            if token.is_cancelled() {
+                return Err(self.declare_cancelled_outcome(task, course_id));
+            }
             let mut user = String::from("【待裁决提名】\n");
             for (nomination, candidates) in &ambiguous {
                 user.push_str(&format!(
@@ -6777,8 +6832,8 @@ impl LearningService {
                     ));
                 }
             }
-            let raw = crate::generation::complete_json_coach(
-                completer.as_ref(),
+            let raw = match crate::generation::complete_json_coach(
+                completer,
                 model_override,
                 "reuse_ruling",
                 basis::REUSE_RULING_SYSTEM,
@@ -6786,7 +6841,18 @@ impl LearningService {
                 crate::generation::CONCEPT_REVIEW_MAX_TOKENS,
                 Some(0.0),
             )
-            .await?;
+            .await
+            {
+                Ok(raw) => raw,
+                Err(error) => {
+                    let cancelled = token.is_cancelled()
+                        || error.to_string().contains(crate::service::CANCELLED_MESSAGE);
+                    if cancelled {
+                        return Err(self.declare_cancelled_outcome(task, course_id));
+                    }
+                    return Err(error);
+                }
+            };
             #[derive(serde::Deserialize)]
             struct Ruling {
                 name: String,
@@ -6828,7 +6894,32 @@ impl LearningService {
         // 单事务落库：铸名/落池 → 锚行。零 learning_nodes / learning_lessons
         // / growth_batches 写入（锚表即铸造出处）。
         let now = now_ms();
+        // 检查点 3（sf10 R-a，事务前）：裁决回稿被竞速丢弃时走不到这里；纯
+        // 内存的 resolutions 循环无 await，入口先看 token。
+        if token.is_cancelled() {
+            return Err(self.declare_cancelled_outcome(task, course_id));
+        }
         let mut transaction = self.pool.begin().await.map_err(internal)?;
+        // R-b（sf10）：事务首句复核课程未墓碑（pg3 四条迟到写守卫未覆盖声明
+        // 路径）——分钟级 LLM 窗口里删课/归档，声明不得把概念写回墓碑课。
+        // 失败即整事务回滚（零写入），注册表行由守卫兜底收口。
+        let liveness: Option<(Option<i64>, i64)> = sqlx::query_as(
+            "SELECT deleted_at, enabled FROM learning_courses WHERE course_id = ?",
+        )
+        .bind(course_id.as_str())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(internal)?;
+        match liveness {
+            Some((None, enabled)) if enabled != 0 => {}
+            Some((None, _)) => {
+                return Err(crate::conflict::conflict(
+                    "课程已归档，声明不再写回",
+                    crate::conflict::COURSE_ARCHIVED,
+                ));
+            }
+            _ => return Err(AppError::NotFound(format!("course {course_id}"))),
+        }
         let mut concepts: Vec<crate::learning_graph::basis_declaration::DeclaredConceptView> =
             Vec::new();
         let mut minted = 0u32;
@@ -6952,6 +7043,13 @@ impl LearningService {
         .execute(&mut *transaction)
         .await
         .map_err(internal)?;
+        // 检查点 4（sf10 R-a，commit 前）：落库循环的每个 INSERT 都是 await，
+        // 取消可能落在事务窗内——commit 前最后一看，Err 即整事务回滚（零写入）。
+        // 若取消落在 commit 之后的毫秒竞态：注册表记 cancelled 而声明已落库，
+        // 读数为准（票面缺省裁决，前端重拉后如实显示已声明态）。
+        if token.is_cancelled() {
+            return Err(self.declare_cancelled_outcome(task, course_id));
+        }
         transaction.commit().await.map_err(internal)?;
 
         tracing::info!(

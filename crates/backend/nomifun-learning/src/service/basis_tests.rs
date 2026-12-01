@@ -895,3 +895,353 @@ async fn declared_floor_hides_declared_block_only_in_first_batch_context() {
         declared.terrain_list
     );
 }
+
+// ── sf10 真取消（假取消收口）────────────────────────────────────────────
+//
+// 票面缺陷：取消端点只拒 KIND_LESSON，basis_declare 在注册表层能被置
+// cancelled，但任务体不认 token——照跑到底、落库并发 basis_declared 帧
+// （静默假取消）。下列探针按票面「探针先行」节逐条落地：
+// 1) LLM 阶段取消 → 零锚行、零新概念、任务终态 cancelled、零 basis_declared 帧；
+// 2) 二次 LLM（复用裁决）阶段取消 → 同上（事务前取消零写入）；
+// 3) 取消后重发一次成功且不重复（门口级幂等）；
+// 4) 分钟级 LLM 窗口里删课（墓碑）→ 事务内存活复核，零写入。
+
+/// 捕获 WS 帧的测试旁路（tests.rs CapturingBroadcaster 同构；跨测试模块
+/// 不互引，本地重建）。
+#[derive(Default)]
+struct CapturingSink {
+    events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+impl CapturingSink {
+    fn course_frames(&self) -> Vec<serde_json::Value> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == "learning.course-generation")
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    }
+}
+
+impl nomifun_realtime::UserEventSink for CapturingSink {
+    fn send_to_user(
+        &self,
+        _user_id: &str,
+        event: nomifun_api_types::WebSocketMessage<serde_json::Value>,
+    ) {
+        self.events.lock().unwrap().push((event.name, event.data));
+    }
+}
+
+/// 取消型 completer（tests.rs CancelMidCallCompleter 竞速形态的声明版）：
+/// 第 `cancel_on_call` 次调用在回稿前先对服务置位取消（注册表 cancel 触发
+/// 任务 token）再短暂等待——修后（LLM 调用与 token 竞速）回稿被丢弃；修前
+/// （无竞速）回稿照常被消费、管线走到落库（红）。逐调用按序出稿。
+struct CancellingScriptedCompleter {
+    service: LearningService,
+    replies: std::sync::Mutex<Vec<String>>,
+    calls: std::sync::atomic::AtomicUsize,
+    cancel_on_call: usize,
+}
+
+impl CancellingScriptedCompleter {
+    fn new(service: LearningService, cancel_on_call: usize, replies: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            service,
+            replies: std::sync::Mutex::new(replies),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            cancel_on_call,
+        })
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn record(&self, _user: &str) -> Result<String, AppError> {
+        let call = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let reply = {
+            let mut replies = self.replies.lock().unwrap();
+            match replies.len() {
+                0 => Err(AppError::Internal("empty script".into())),
+                1 => Ok(replies[0].clone()),
+                _ => Ok(replies.remove(0)),
+            }
+        };
+        if call == self.cancel_on_call {
+            // 注册表置 cancelled + 触发任务 token（用户取消端点的同款落点）。
+            assert!(
+                self.service.cancel_generation(),
+                "取消型 completer：第 {call} 次调用时取消必须命中在跑任务"
+            );
+            // 让取消先于回稿被 token 观察到（竞速才可能赢）。
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        reply
+    }
+}
+
+#[async_trait::async_trait]
+impl LearningCompleter for CancellingScriptedCompleter {
+    async fn complete(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        user: &str,
+        _max_tokens: u32,
+    ) -> Result<String, AppError> {
+        self.record(user).await
+    }
+
+    async fn complete_json_with_thinking(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        user: &str,
+        _max_tokens: u32,
+        _temperature: Option<f32>,
+    ) -> Result<String, AppError> {
+        self.record(user).await
+    }
+}
+
+/// 墓碑探针 completer：调用中把课程软删成墓碑（pg3 形态：deleted_at 置位、
+/// 行保留），再回稿——复刻「分钟级 LLM 窗口里删课」的迟到写场景。
+struct DeleteCourseMidCallCompleter {
+    service: LearningService,
+    course_id: String,
+    calls: std::sync::atomic::AtomicUsize,
+    reply: String,
+}
+
+impl DeleteCourseMidCallCompleter {
+    fn new(service: LearningService, course_id: &LearningCourseId, reply: String) -> Arc<Self> {
+        Arc::new(Self {
+            service,
+            course_id: course_id.as_str().to_owned(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            reply,
+        })
+    }
+
+    async fn record(&self) -> Result<String, AppError> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        sqlx::query("UPDATE learning_courses SET deleted_at = ? WHERE course_id = ?")
+            .bind(now_ms())
+            .bind(&self.course_id)
+            .execute(self.service.pool_for_tests())
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        Ok(self.reply.clone())
+    }
+}
+
+#[async_trait::async_trait]
+impl LearningCompleter for DeleteCourseMidCallCompleter {
+    async fn complete(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        _user: &str,
+        _max_tokens: u32,
+    ) -> Result<String, AppError> {
+        self.record().await
+    }
+
+    async fn complete_json_with_thinking(
+        &self,
+        _model_override: Option<(&str, &str)>,
+        _system: &str,
+        _user: &str,
+        _max_tokens: u32,
+        _temperature: Option<f32>,
+    ) -> Result<String, AppError> {
+        self.record().await
+    }
+}
+
+/// 探针 1（票面 G6 + 订正节）：LLM 阶段取消。取消落在第一次（概念清单）
+/// 调用内——修前假取消：任务体照跑到底，锚行落库、概念入册、发
+/// basis_declared 帧；修后真取消：零锚行、零新概念、任务终态 cancelled、
+/// 零 basis_declared 帧（有 basis_declare_cancelled 取消帧）。
+#[tokio::test]
+#[serial_test::serial]
+async fn mid_call_cancel_lands_cancelled_with_zero_writes_and_zero_declared_frames() {
+    // 取消型 completer 需要服务句柄；seed_basis_course 装配即互持——先 seed
+    // 再替换 completer（course_completer 是 RwLock 可写）。
+    let plain = SequencedCompleter::new(vec![]);
+    let (service, user, course) = seed_basis_course(plain.clone()).await;
+    let cancelling = CancellingScriptedCompleter::new(service.clone(), 1, vec![
+        BASIS_DECLARE_CAN.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(cancelling.clone());
+    let sink = Arc::new(CapturingSink::default());
+    service.set_event_sink(crate::events::LearningEventEmitter::new(
+        sink.clone(),
+        std::sync::Arc::from(user.as_str()),
+    ));
+
+    let outcome = service
+        .declare_basis(&user, &course, basis_request(&["G1", "G2"]))
+        .await;
+
+    // 取消 = 409 取消冲突（前端按 generation.cancelled 原因码分流）。
+    let error = outcome.expect_err("取消必须以冲突错误收口，不得照跑到底");
+    assert!(
+        error.to_string().contains(crate::service::CANCELLED_MESSAGE),
+        "报文是取消文案：{error}"
+    );
+
+    // 整单零写入：零锚行、零新概念。
+    assert_eq!(
+        basis_anchor_count(&service, &course).await,
+        0,
+        "取消声明零锚行"
+    );
+    assert_eq!(basis_registry_count(&service).await, 0, "取消声明零新概念");
+
+    // 任务终态 = cancelled（中性终态，可重发）。
+    let row = service
+        .generation_task_snapshot()
+        .into_iter()
+        .find(|task| task.kind == "basis_declare" && task.course_id == course.as_str())
+        .expect("basis_declare registry row present");
+    assert_eq!(row.state, "cancelled");
+
+    // 帧面：零 basis_declared；恰一帧 basis_declare_cancelled（cancelled 相位）。
+    let frames = sink.course_frames();
+    assert!(
+        !frames
+            .iter()
+            .any(|payload| payload["event"] == "basis_declared"),
+        "取消后不得发完成帧：{frames:?}"
+    );
+    let cancelled_frames: Vec<&serde_json::Value> = frames
+        .iter()
+        .filter(|payload| payload["event"] == "basis_declare_cancelled")
+        .collect();
+    assert_eq!(cancelled_frames.len(), 1, "恰一帧取消帧：{frames:?}");
+    assert_eq!(cancelled_frames[0]["phase"], "cancelled");
+    assert_eq!(cancelling.call_count(), 1, "内层调用恰一次（回稿被竞速丢弃）");
+}
+
+/// 探针 2：二次 LLM（复用裁决）阶段取消 = 事务前取消。取消落在第二次调用
+/// 内——修前假取消：裁决回稿被消费、管线走到单事务并提交（锚行落库）；
+/// 修后：竞速丢弃回稿、整单零写入、终态 cancelled。
+#[tokio::test]
+#[serial_test::serial]
+async fn ruling_phase_cancel_before_transaction_persists_nothing() {
+    let host_id = LearningConceptId::new().into_string();
+    let batch = r#"{"concepts":[
+        {"name":"加法运算","slug":"addition-op","definition":"把两个数合并成一个总数的操作","source":"声明自述"}
+    ]}"#;
+    let ruling = format!(
+        r#"{{"rulings":[{{"name":"加法运算","verdict":"reuse","concept_id":"{host_id}"}}]}}"#
+    );
+    let plain = SequencedCompleter::new(vec![]);
+    let (service, user, course) = seed_basis_course(plain.clone()).await;
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, '加法', '[]', '求和的运算', 1, 1)",
+    )
+    .bind(&host_id)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let cancelling = CancellingScriptedCompleter::new(
+        service.clone(),
+        2,
+        vec![batch.to_owned(), ruling],
+    );
+    *service.course_completer.write().unwrap() = Some(cancelling.clone());
+
+    let outcome = service
+        .declare_basis(&user, &course, basis_request(&["G1"]))
+        .await;
+    let error = outcome.expect_err("裁决阶段取消必须收口，不得走到事务提交");
+    assert!(error.to_string().contains(crate::service::CANCELLED_MESSAGE));
+
+    // 整单零写入：零锚行；登记表只有种子的宿主行（提名未落池）。
+    assert_eq!(basis_anchor_count(&service, &course).await, 0);
+    assert_eq!(basis_registry_count(&service).await, 1);
+    let row = service
+        .generation_task_snapshot()
+        .into_iter()
+        .find(|task| task.kind == "basis_declare" && task.course_id == course.as_str())
+        .expect("basis_declare registry row present");
+    assert_eq!(row.state, "cancelled");
+    assert_eq!(cancelling.call_count(), 2, "两次 LLM 调用都发生了");
+}
+
+/// 探针 3：取消后重发一次成功且不重复。门口级幂等（pending 剔除已声明门口）
+/// 保证重发只处理剩余门口；取消过的第一次零写入，重发落恰好一行锚行。
+#[tokio::test]
+#[serial_test::serial]
+async fn cancelled_declare_can_be_resent_once_and_does_not_duplicate() {
+    // 重发用 completer（同脚本产物：两概念四字段）。
+    let plain = SequencedCompleter::new(vec![BASIS_DECLARE_CAN.to_owned()]);
+    let (service, user, course) = seed_basis_course(plain.clone()).await;
+    let cancelling = CancellingScriptedCompleter::new(service.clone(), 1, vec![
+        BASIS_DECLARE_CAN.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(cancelling.clone());
+    let cancelled = service
+        .declare_basis(&user, &course, basis_request(&["G1", "G2"]))
+        .await;
+    assert!(cancelled.is_err(), "第一次取消收口");
+
+    // 重发：换成正常 completer（同脚本产物）。
+    *service.course_completer.write().unwrap() = Some(plain);
+    let resent = service
+        .declare_basis(&user, &course, basis_request(&["G1", "G2"]))
+        .await
+        .expect("取消后重发必须可成功（中性终态可重发）");
+    assert!(!resent.noop);
+    assert_eq!((resent.minted, resent.reused), (2, 0));
+    // 不重复：恰好一行锚行、登记表恰两行（第一次零写入已由探针 1 断言，
+    // 这里再钉总数）。
+    assert_eq!(basis_anchor_count(&service, &course).await, 1);
+    assert_eq!(basis_registry_count(&service).await, 2);
+    let row = service
+        .generation_task_snapshot()
+        .into_iter()
+        .find(|task| task.kind == "basis_declare" && task.course_id == course.as_str())
+        .expect("basis_declare registry row present");
+    assert_eq!(row.state, "done", "同键终态被重发替换");
+}
+
+/// 探针 4：分钟级 LLM 窗口里删课（墓碑）→ 事务内存活复核，整单零写入。
+/// pg3 四条迟到写守卫未覆盖声明路径；修前锚行会写回墓碑课（红）。
+#[tokio::test]
+#[serial_test::serial]
+async fn course_deleted_mid_call_writes_nothing() {
+    let plain = SequencedCompleter::new(vec![]);
+    let (service, user, course) = seed_basis_course(plain.clone()).await;
+    let deleting = DeleteCourseMidCallCompleter::new(
+        service.clone(),
+        &course,
+        BASIS_DECLARE_CAN.to_owned(),
+    );
+    *service.course_completer.write().unwrap() = Some(deleting.clone());
+
+    let outcome = service
+        .declare_basis(&user, &course, basis_request(&["G1", "G2"]))
+        .await;
+    let error = outcome.expect_err("墓碑课的声明必须拒绝，不得写回");
+    assert!(
+        matches!(error, AppError::NotFound(_)),
+        "课程已删按 NotFound 拒绝：{error}"
+    );
+
+    // 整单零写入：零锚行、零新概念。
+    assert_eq!(basis_anchor_count(&service, &course).await, 0, "墓碑课零锚行");
+    assert_eq!(basis_registry_count(&service).await, 0, "墓碑课零新概念");
+}
