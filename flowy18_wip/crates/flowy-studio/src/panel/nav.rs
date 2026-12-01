@@ -48,6 +48,29 @@ impl StudioPanel {
     }
 
     pub fn new_task(&mut self, cx: &mut Context<'_, Self>) {
+        self.start_new_task(None, cx);
+    }
+
+    pub fn new_task_with_installed_skill(
+        &mut self,
+        id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(skill) = self
+            .installed_skills
+            .iter()
+            .find(|chip| chip.id == id)
+            .cloned()
+        {
+            self.start_new_task(Some(skill), cx);
+        }
+    }
+
+    fn start_new_task(
+        &mut self,
+        skill: Option<crate::ports::SkillChip>,
+        cx: &mut Context<'_, Self>,
+    ) {
         match self.agent.clear_active() {
             Ok(()) => {
                 self.invalidate_submission(cx);
@@ -60,6 +83,9 @@ impl StudioPanel {
                 self.refresh_board_snapshot();
                 self.emit_notice(None, cx);
                 self.set_prompt_text("", cx);
+                if let Some(skill) = skill {
+                    self.selected_skill = Some(skill);
+                }
                 cx.emit(StudioEvent::SessionsChanged);
                 cx.notify();
             }
