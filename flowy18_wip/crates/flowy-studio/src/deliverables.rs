@@ -62,22 +62,20 @@ impl DeliverableScope {
 }
 
 /// Computes adaptive right-drawer width `(width_px, can_toggle_wide)` clamped
-/// against viewport width and sidebar visibility so the chat canvas stays at
-/// least `MIN_CHAT_W` (`420px`) wide.
+/// against the measured persistent workspace container width so the chat canvas
+/// stays at least `MIN_CHAT_W` (`420px`) wide.
 #[must_use]
-pub fn compute_drawer_width(
-    viewport_w: f32,
-    dock_visible: bool,
-    wide: bool,
-) -> (f32, bool) {
-    if viewport_w <= 0.0 {
-        return (if wide { 520.0 } else { COMPACT_DRAWER_W }, true);
+pub fn compute_drawer_width(workspace_w: f32, wide: bool) -> (f32, bool) {
+    if workspace_w <= 0.0 {
+        // Conservative fallback before the first workspace prepaint: stay
+        // compact and hide the wide toggle so narrow windows never flash wide
+        // mode on frame 1.
+        return (COMPACT_DRAWER_W, false);
     }
-    let dock_w = if dock_visible { theme::DOCK_WIDTH } else { 0.0 };
-    let available = (viewport_w - dock_w - MIN_CHAT_W).max(MIN_DRAWER_W);
+    let available = (workspace_w - MIN_CHAT_W).max(MIN_DRAWER_W);
     let can_toggle_wide = available >= WIDE_MIN_W;
     let target = if wide && can_toggle_wide {
-        (viewport_w * 0.44)
+        (workspace_w * 0.54)
             .clamp(WIDE_MIN_W, WIDE_MAX_W)
             .min(available)
     } else {
@@ -171,20 +169,11 @@ impl StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        // Measure live container/window width via PrepaintBounds on a stationary
-        // wrapper so resizes recalculate drawer clamping instead of reading
-        // stale `window.viewport_size()`, with a clean frame-1 fallback (`0.0`).
-        let window_w_state = window.use_keyed_state(
-            "deliverables-drawer-window-w",
-            cx,
-            |_, _| 0.0_f32,
-        );
-        let measured_viewport_w = *window_w_state.read(cx);
-        let (drawer_w, can_toggle_wide) = compute_drawer_width(
-            measured_viewport_w,
-            self.dock_visible,
-            self.drawer_wide,
-        );
+        // Workspace width is sampled continuously on the persistent `workspace`
+        // container (`StudioPanel::workspace`), so opening the drawer already
+        // knows the real container width on frame 1 with zero wide-toggle flash.
+        let (drawer_w, can_toggle_wide) =
+            compute_drawer_width(self.workspace_width_px, self.drawer_wide);
         let active_session = self.agent.active_session_id();
         let deliverable_badge_count = self.deliverable_count(cx);
 
@@ -312,22 +301,24 @@ impl StudioPanel {
             } else {
                 self.t("drawer.width_wide")
             };
-            self.icon_tooltip_button(
-                "drawer-width-toggle",
-                "drawer-width-toggle-tip",
-                label,
-                theme::icons::panel_right().size(px(14.)),
-                if self.drawer_wide {
-                    theme::ControlVariant::Secondary
-                } else {
-                    theme::ControlVariant::Ghost
-                },
-                |panel, _, cx| {
-                    panel.toggle_drawer_width(cx);
-                },
-                window,
-                cx,
-            )
+            div()
+                .debug_selector(|| "drawer-width-toggle".to_owned())
+                .child(self.icon_tooltip_button(
+                    "drawer-width-toggle",
+                    "drawer-width-toggle-tip",
+                    label,
+                    theme::icons::panel_right().size(px(14.)),
+                    if self.drawer_wide {
+                        theme::ControlVariant::Secondary
+                    } else {
+                        theme::ControlVariant::Ghost
+                    },
+                    |panel, _, cx| {
+                        panel.toggle_drawer_width(cx);
+                    },
+                    window,
+                    cx,
+                ))
         });
 
         let trace_active = self.drawer_tab == RightDrawerTab::Trace;
@@ -528,28 +519,12 @@ impl StudioPanel {
                 .into_any_element()
         };
 
-        let host = div()
+        div()
             .id("deliverables-drawer-host")
             .h_full()
             .flex_none()
-            .child(animated);
-        let weak_panel = cx.entity().downgrade();
-        theme::PrepaintBounds::new(host, move |bounds, cx| {
-            let next_w = f32::from(bounds.right());
-            if next_w >= 200.0 {
-                let mut changed = false;
-                window_w_state.update(cx, |current, _| {
-                    if (*current - next_w).abs() > 2.0 {
-                        *current = next_w;
-                        changed = true;
-                    }
-                });
-                if changed {
-                    let _ = weak_panel.update(cx, |_, cx| cx.notify());
-                }
-            }
-        })
-        .into_any_element()
+            .child(animated)
+            .into_any_element()
     }
 
     fn work_inspector_view(
@@ -1945,37 +1920,140 @@ impl StudioPanel {
 #[cfg(test)]
 mod tests {
     use super::compute_drawer_width;
-    use crate::panel::StudioPanel;
+    use crate::panel::{StudioPanel, StudioSurface};
+    use gpui::prelude::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         std::env::temp_dir()
             .join(format!("flowy-deliverables-{}-{name}", std::process::id()))
     }
 
+    struct DockAndStudioHarness {
+        dock_visible: bool,
+        panel: gpui::Entity<StudioPanel>,
+    }
+
+    impl gpui::Render for DockAndStudioHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<'_, Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .when(self.dock_visible, |row| {
+                    row.child(
+                        gpui::div()
+                            .w(gpui::px(crate::deliverables::theme::DOCK_WIDTH))
+                            .h_full()
+                            .flex_none(),
+                    )
+                })
+                .child(self.panel.clone())
+        }
+    }
+
+    fn build_harness<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        tag: &str,
+        dock_visible: bool,
+    ) -> (
+        gpui::Entity<StudioPanel>,
+        std::path::PathBuf,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "flowy-deliverables-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos(),
+        ));
+        let store_root = root.clone();
+        let (harness, cx) = cx.add_window_view(move |window, cx| {
+            let ui = crate::deliverables::theme::UiContext::new(
+                crate::deliverables::theme::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            let panel = cx.new(|cx| {
+                StudioPanel::new(
+                    crate::panel::StudioConfig {
+                        product: "Flowy",
+                        i18n: flowy_i18n::I18n::embedded("Flowy"),
+                        model: flowy_agent::Model::Lite,
+                        plan: flowy_agent::Plan::Free,
+                        model_info_version: String::new(),
+                        model_info_open: false,
+                        store_root,
+                        llm: flowy_agent::LlmConfig {
+                            api_key: None,
+                            ..flowy_agent::LlmConfig::default()
+                        },
+                    },
+                    ui,
+                    window,
+                    cx,
+                )
+            });
+            DockAndStudioHarness {
+                dock_visible,
+                panel,
+            }
+        });
+        let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
+        (panel, root, cx)
+    }
+
+    fn draw_settled(cx: &mut gpui::VisualTestContext) {
+        for step in 0..24 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(48));
+            cx.run_until_parked();
+            let callbacks = cx.update(|window, cx| {
+                let pending = window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+                pending
+            });
+            if step >= 4 && callbacks == 0 {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
     #[test]
     fn drawer_width_clamps_responsively_across_viewports_and_dock() {
-        // 1280px with dock open: 1280 - 248 - 420 = 612px available -> compact 360, wide 563.2
-        assert_eq!(compute_drawer_width(1280.0, true, false), (360.0, true));
-        let (wide_1280, can_wide_1280) =
-            compute_drawer_width(1280.0, true, true);
+        // 1280px window with 248px dock -> workspace_w = 1032px, available = 612px
+        assert_eq!(compute_drawer_width(1032.0, false), (360.0, true));
+        let (wide_1280, can_wide_1280) = compute_drawer_width(1032.0, true);
         assert!(can_wide_1280);
-        assert!((wide_1280 - 563.2).abs() < 0.01);
+        assert!((wide_1280 - 557.28).abs() < 0.01);
 
-        // 960px with dock open: 960 - 248 - 420 = 292px available -> clamps below WIDE_MIN_W
-        let (narrow_open, can_wide_narrow) =
-            compute_drawer_width(960.0, true, true);
+        // 960px window with 248px dock -> workspace_w = 712px, available = 292px
+        let (narrow_open, can_wide_narrow) = compute_drawer_width(712.0, true);
         assert!(!can_wide_narrow);
         assert!((narrow_open - 292.0).abs() < 0.01);
 
-        // 960px with dock hidden: 960 - 0 - 420 = 540px -> wide toggle unlocked
-        let (narrow_dock_hidden, can_wide_hidden) =
-            compute_drawer_width(960.0, false, true);
-        assert!(can_wide_hidden);
-        assert!((narrow_dock_hidden - 480.0).abs() < 0.01);
+        // 900px window with 248px dock -> workspace_w = 652px, available clamps to 280px
+        let (narrow_900, can_wide_900) = compute_drawer_width(652.0, true);
+        assert!(!can_wide_900);
+        assert!((narrow_900 - 280.0).abs() < 0.01);
 
-        // Frame-1 fallback when PrepaintBounds has not measured yet (`0.0`).
-        assert_eq!(compute_drawer_width(0.0, true, false), (360.0, true));
-        assert_eq!(compute_drawer_width(0.0, true, true), (520.0, true));
+        // 960px window with dock hidden -> workspace_w = 960px, available = 540px -> wide unlocked
+        let (narrow_dock_hidden, can_wide_hidden) =
+            compute_drawer_width(960.0, true);
+        assert!(can_wide_hidden);
+        assert!((narrow_dock_hidden - 518.4).abs() < 0.01);
+
+        // Unmeasured fallback (`0.0`) stays compact with wide toggle hidden
+        // so narrow windows never flash wide mode before workspace prepaint.
+        assert_eq!(compute_drawer_width(0.0, false), (360.0, false));
+        assert_eq!(compute_drawer_width(0.0, true), (360.0, false));
     }
 
     #[test]
@@ -2003,40 +2081,7 @@ mod tests {
     fn deliverables_drawer_resizes_via_prepaint_bounds(
         cx: &mut gpui::TestAppContext,
     ) {
-        let root = std::env::temp_dir().join(format!(
-            "flowy-deliverables-resize-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos(),
-        ));
-        let store_root = root.clone();
-        let (panel, cx) = cx.add_window_view(move |window, cx| {
-            let ui = crate::deliverables::theme::UiContext::new(
-                crate::deliverables::theme::ThemeOptions::default(),
-                false,
-                cx,
-            );
-            StudioPanel::new(
-                crate::panel::StudioConfig {
-                    product: "Flowy",
-                    i18n: flowy_i18n::I18n::embedded("Flowy"),
-                    model: flowy_agent::Model::Lite,
-                    plan: flowy_agent::Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root,
-                    llm: flowy_agent::LlmConfig {
-                        api_key: None,
-                        ..flowy_agent::LlmConfig::default()
-                    },
-                },
-                ui,
-                window,
-                cx,
-            )
-        });
+        let (panel, root, cx) = build_harness(cx, "resize", true);
         panel.update(cx, |panel, cx| {
             panel.right_drawer_open = true;
             panel.dock_visible = true;
@@ -2044,48 +2089,125 @@ mod tests {
             cx.notify();
         });
 
-        let draw = |cx: &mut gpui::VisualTestContext| {
-            for _ in 0..4 {
-                cx.run_until_parked();
-                cx.update(|window, cx| {
-                    window.simulate_next_frame(cx);
-                    window.draw(cx).clear(cx);
-                });
-            }
-            cx.run_until_parked();
-        };
-
         cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
-        draw(cx);
+        draw_settled(cx);
         let wide_bounds = cx
             .debug_bounds("deliverables-drawer")
             .expect("deliverables-drawer bounds at 1280");
         assert!(
-            (f32::from(wide_bounds.size.width) - 563.2).abs() < 2.0,
-            "expected wide drawer ~563.2px at 1280px, got {:?}",
+            (f32::from(wide_bounds.size.width) - 557.28).abs() < 2.0,
+            "expected wide drawer ~557.3px at 1280px with dock, got {:?}",
             wide_bounds.size.width
         );
+        assert!(cx.debug_bounds("drawer-width-toggle").is_some());
 
         cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(720.)));
-        draw(cx);
+        draw_settled(cx);
         let narrow_bounds = cx
             .debug_bounds("deliverables-drawer")
             .expect("deliverables-drawer bounds at 960");
         assert!(
             (f32::from(narrow_bounds.size.width) - 292.0).abs() < 2.0,
-            "expected clamped drawer ~292px at 960px, got {:?}",
+            "expected clamped drawer ~292px at 960px with dock, got {:?}",
             narrow_bounds.size.width
         );
+        assert!(cx.debug_bounds("drawer-width-toggle").is_none());
 
         cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
-        draw(cx);
+        draw_settled(cx);
         let restored_bounds = cx
             .debug_bounds("deliverables-drawer")
             .expect("deliverables-drawer bounds restored to 1280");
         assert!(
-            (f32::from(restored_bounds.size.width) - 563.2).abs() < 2.0,
-            "expected drawer to restore ~563.2px at 1280px, got {:?}",
+            (f32::from(restored_bounds.size.width) - 557.28).abs() < 2.0,
+            "expected drawer to restore ~557.3px at 1280px with dock, got {:?}",
             restored_bounds.size.width
+        );
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn narrow_900x640_drawer_opens_compact_on_frame_one_without_flash_or_inflation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) = build_harness(cx, "narrow-900", true);
+        panel.update(cx, |panel, cx| {
+            panel.surface = StudioSurface::Chat;
+            panel.dock_visible = true;
+            panel.drawer_wide = true;
+            panel.right_drawer_open = false;
+            panel.feed.update(cx, |feed, cx| {
+                feed.sync_history(
+                    Some("narrow-900".to_owned()),
+                    flowy_agent::ChatHistory {
+                        rows: vec![flowy_agent::ChatLine::Assistant {
+                            text: format!(
+                                "```\n{}\n```",
+                                "wide_unbroken_token_".repeat(48)
+                            ),
+                        }],
+                        roles: vec![flowy_agent::ChatLineRole::PublicReply],
+                        status: flowy_agent::TurnStatus::Completed,
+                        ..flowy_agent::ChatHistory::default()
+                    },
+                    cx,
+                );
+            });
+            cx.notify();
+        });
+
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(640.)));
+        draw_settled(cx);
+        let measured_before =
+            cx.read_entity(&panel, |panel, _| panel.workspace_width_px);
+        assert!(
+            (measured_before - 652.0).abs() < 2.0,
+            "persistent workspace PrepaintBounds must measure ~652px before drawer opens, got {measured_before}"
+        );
+
+        // Open the drawer while `drawer_wide == true` and inspect frame 1
+        // immediately: it must clamp to ~280px with no wide-toggle flash.
+        panel.update(cx, |panel, cx| {
+            panel.right_drawer_open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let frame1_bounds = cx
+            .debug_bounds("deliverables-drawer")
+            .expect("deliverables-drawer bounds on frame 1");
+        assert!(
+            (f32::from(frame1_bounds.size.width) - 280.0).abs() < 2.0,
+            "frame 1 at 900x640 must open at compact ~280px (no 520px flash), got {:?}",
+            frame1_bounds.size.width
+        );
+        assert!(
+            cx.debug_bounds("drawer-width-toggle").is_none(),
+            "frame 1 at 900x640 must not flash drawer-width-toggle"
+        );
+
+        // Additional frames with wide chat content must never inflate width,
+        // and once the 32px slide-in spring settles the drawer stays strictly
+        // inside the 900px viewport.
+        draw_settled(cx);
+        let settled_bounds = cx
+            .debug_bounds("deliverables-drawer")
+            .expect("deliverables-drawer settled bounds at 900x640");
+        assert!(
+            (f32::from(settled_bounds.size.width) - 280.0).abs() < 2.0,
+            "drawer width must remain stably ~280px without feedback inflation, got {:?}",
+            settled_bounds.size.width
+        );
+        assert!(
+            settled_bounds.right() <= gpui::px(901.0),
+            "settled drawer must stay inside 900px viewport: {settled_bounds:?}"
+        );
+        let measured_after =
+            cx.read_entity(&panel, |panel, _| panel.workspace_width_px);
+        assert!(
+            (measured_after - 652.0).abs() < 2.0,
+            "workspace width must not inflate past ~652px, got {measured_after}"
         );
 
         drop(panel);

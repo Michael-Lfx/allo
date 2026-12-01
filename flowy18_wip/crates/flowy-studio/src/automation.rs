@@ -1,8 +1,7 @@
-use flowy_i18n::I18n;
 use flowy_ui::{self as ui, icons};
 use gpui::{
-    Context, Entity, Focusable, FontWeight, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    Context, Entity, Focusable, FontWeight, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 
@@ -39,7 +38,6 @@ impl LaunchMode {
 
 pub struct AutomationDraft {
     prompt: Entity<TextareaState>,
-    placeholder: SharedString,
     _input_subscription: Subscription,
     pub(crate) started: bool,
     show_modes: bool,
@@ -48,40 +46,18 @@ pub struct AutomationDraft {
 
 impl AutomationDraft {
     pub(crate) fn new(
-        i18n: &I18n,
         window: &mut Window,
         cx: &mut Context<'_, StudioPanel>,
     ) -> Self {
-        let placeholder = SharedString::from(i18n.t("auto.prompt_placeholder"));
-        let prompt = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx);
-            state.set_placeholder(placeholder.clone(), window, cx);
-            state
-        });
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
         let input_subscription =
             cx.subscribe(&prompt, |_, _, _: &InputEvent, cx| cx.notify());
         Self {
             prompt,
-            placeholder,
             _input_subscription: input_subscription,
             started: false,
             show_modes: true,
             launch_mode: None,
-        }
-    }
-
-    pub(crate) fn sync_editor(
-        &mut self,
-        placeholder: SharedString,
-        _theme: ui::ResolvedTheme,
-        window: &mut Window,
-        cx: &mut Context<'_, StudioPanel>,
-    ) {
-        if self.placeholder != placeholder {
-            self.placeholder = placeholder.clone();
-            self.prompt.update(cx, |state, cx| {
-                state.set_placeholder(placeholder, window, cx);
-            });
         }
     }
 
@@ -434,7 +410,6 @@ impl StudioPanel {
     fn automation_composer(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let mode = self.automation.launch_mode;
         let placeholder = self.t("auto.prompt_placeholder");
-        let hover_border = self.theme.control_border_hover();
         div()
             .rounded(self.theme.radius_card())
             .border_1()
@@ -446,25 +421,15 @@ impl StudioPanel {
             .flex_col()
             .gap(self.theme.space(10.))
             .child(
-                div()
-                    .id("automation-draft")
-                    .aria_label(placeholder)
-                    .w_full()
-                    .h(px(92.))
-                    .rounded(self.theme.radius_control())
-                    .border_1()
-                    .border_color(self.theme.control_border())
-                    .bg(self.theme.canvas())
-                    .font(ui::ui_font())
-                    .text_size(self.theme.body_size())
-                    .line_height(self.theme.multiline_line_height())
-                    .hover(move |style| style.border_color(hover_border))
-                    .child(ui::text_area_with_padding(
-                        "automation-draft-input",
-                        &self.automation.prompt,
-                        &self.theme,
-                        ui::editor_paddings(),
-                    )),
+                ui::TextAreaField::new(
+                    "automation-draft",
+                    placeholder.clone(),
+                    self.automation.prompt.clone(),
+                )
+                .placeholder(placeholder)
+                .quiet()
+                .height(px(92.))
+                .render(&self.theme, cx),
             )
             .child(
                 div()

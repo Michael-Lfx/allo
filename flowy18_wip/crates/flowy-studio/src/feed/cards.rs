@@ -827,7 +827,7 @@ impl ChatFeed {
         .child(
             div()
                 .size(px(16.))
-                .rounded(px(4.))
+                .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if checked {
                     self.theme.accent()

@@ -397,9 +397,6 @@ impl ChatComposer {
                             .min_h(px(48.))
                             .max_h(px(160.))
                             .pb(px(2.))
-                            .font(theme::ui_font())
-                            .text_size(self.theme.body_size())
-                            .line_height(self.theme.multiline_line_height())
                             .child(
                                 theme::text_area_with_padding(
                                     "chat-prompt",
@@ -573,7 +570,7 @@ impl ChatComposer {
                         div()
                             .size(px(20.))
                             .flex_none()
-                            .rounded(px(6.))
+                            .rounded(self.theme.radius_control())
                             .bg(self.theme.status_active_bg())
                             .flex()
                             .items_center()
@@ -663,7 +660,7 @@ impl ChatComposer {
                         div()
                             .size(px(20.))
                             .flex_none()
-                            .rounded(px(6.))
+                            .rounded(self.theme.radius_control())
                             .bg(self.theme.status_attention_bg())
                             .flex()
                             .items_center()

@@ -352,9 +352,10 @@ impl StudioPanel {
                 .w_full()
                 .px(self.theme.space(10.))
                 .py(self.theme.space(12.))
-                .rounded_lg()
+                .rounded(self.theme.radius_card())
                 .bg(self.theme.soft().opacity(0.45))
-                .text_xs()
+                .font(theme::ui_font())
+                .text_size(self.theme.helper_size())
                 .text_color(self.theme.muted())
                 .whitespace_normal()
                 .child(self.t("drawer.work_no_steps"))
@@ -411,7 +412,7 @@ impl StudioPanel {
         .w_full()
         .px(self.theme.space(10.))
         .py(self.theme.space(8.))
-        .rounded_lg()
+        .rounded(self.theme.radius_control())
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.soft().opacity(0.6)))
         .flex()
@@ -422,10 +423,11 @@ impl StudioPanel {
                 .flex_none()
                 .px(px(6.))
                 .py(px(1.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .bg(self.theme.soft())
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font(theme::ui_font())
+                .text_size(self.theme.caption_size())
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(self.theme.ink())
                 .child(turn_tag),
         )
@@ -503,9 +505,9 @@ impl StudioPanel {
 
         let mut card = div()
             .w_full()
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.canvas())
             .flex()
             .flex_col()
@@ -516,9 +518,7 @@ impl StudioPanel {
                 .w_full()
                 .px(self.theme.space(8.))
                 .pb(self.theme.space(8.))
-                .pt(px(2.))
-                .border_t_1()
-                .border_color(self.theme.line())
+                .pt(self.theme.space(6.))
                 .flex()
                 .flex_col()
                 .gap(self.theme.space(6.));
@@ -527,7 +527,8 @@ impl StudioPanel {
                     div()
                         .px(self.theme.space(8.))
                         .py(self.theme.space(6.))
-                        .text_xs()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.helper_size())
                         .text_color(self.theme.muted())
                         .child(self.t("chat.status_running")),
                 );
@@ -536,7 +537,7 @@ impl StudioPanel {
                     body = body.child(self.render_step_item(step, window, cx));
                 }
             }
-            card = card.child(body);
+            card = card.child(theme::h_divider(&self.theme)).child(body);
         }
 
         card.into_any_element()
@@ -752,7 +753,7 @@ impl StudioPanel {
                     .w_full()
                     .px(self.theme.space(8.))
                     .py(px(5.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.soft().opacity(0.45))
                     .flex()
                     .items_center()
@@ -797,12 +798,12 @@ impl StudioPanel {
                         )
                         .px(px(6.))
                         .py(px(2.))
-                        .rounded_md()
+                        .rounded(self.theme.radius_control())
                         .border_1()
                         .border_color(if failed {
                             self.theme.status_attention()
                         } else {
-                            self.theme.line()
+                            self.theme.hairline()
                         })
                         .bg(self.theme.card())
                         .cursor_pointer()
@@ -836,7 +837,7 @@ impl StudioPanel {
                     .id(SharedString::from(format!("step-{item_id}")))
                     .w_full()
                     .p(self.theme.space(8.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.soft().opacity(0.45))
                     .flex()
                     .flex_col()
@@ -912,12 +913,12 @@ impl StudioPanel {
                     .id(SharedString::from(format!("step-{item_id}")))
                     .w_full()
                     .p(self.theme.space(8.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .border_1()
                     .border_color(if failed_unsettled {
                         self.theme.danger().opacity(0.45)
                     } else {
-                        self.theme.line()
+                        self.theme.hairline()
                     })
                     .bg(if failed_unsettled {
                         self.theme.danger().opacity(0.06)
@@ -1045,7 +1046,7 @@ impl StudioPanel {
                 .w_full()
                 .px(self.theme.space(8.))
                 .py(px(6.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .bg(self.theme.soft().opacity(0.45))
                 .cursor_pointer()
                 .hover(|style| style.bg(self.theme.soft()))
@@ -1112,7 +1113,7 @@ impl StudioPanel {
             .w_full()
             .px(self.theme.space(8.))
             .py(px(6.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .cursor_pointer()
             .hover(|style| style.bg(self.theme.soft().opacity(0.6)))
             .flex()
@@ -1205,7 +1206,7 @@ impl StudioPanel {
         let mut card = div()
             .id(SharedString::from(format!("step-{item_id}")))
             .w_full()
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .bg(self.theme.soft().opacity(0.45))
             .flex()
             .flex_col()
@@ -1219,8 +1220,6 @@ impl StudioPanel {
                 .px(self.theme.space(8.))
                 .pb(self.theme.space(8.))
                 .pt(self.theme.space(6.))
-                .border_t_1()
-                .border_color(self.theme.line())
                 .flex()
                 .flex_col()
                 .gap(self.theme.space(6.))
@@ -1292,7 +1291,7 @@ impl StudioPanel {
                     }
                     bar
                 });
-            card = card.child(detail_box);
+            card = card.child(theme::h_divider(&self.theme)).child(detail_box);
         }
 
         card.into_any_element()

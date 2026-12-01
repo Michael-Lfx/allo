@@ -627,11 +627,7 @@ impl Renderer<'_> {
         skip_task: &mut bool,
     ) -> AnyElement {
         let OwnedNode::Element(tag, children) = node else {
-            return div()
-                .h(px(1.))
-                .w_full()
-                .bg(self.theme.line())
-                .into_any_element();
+            return theme::h_divider(self.theme).into_any_element();
         };
         match tag {
             OwnedTag::Paragraph => self
@@ -662,7 +658,7 @@ impl Renderer<'_> {
             OwnedTag::BlockQuote => self
                 .blocks(children)
                 .border_l_2()
-                .border_color(self.theme.line())
+                .border_color(self.theme.hairline())
                 .pl(self.theme.space(12.))
                 .into_any_element(),
             OwnedTag::List(start) => div()
@@ -721,7 +717,9 @@ impl Renderer<'_> {
                     .w_full()
                     .min_w_0()
                     .max_w_full()
-                    .rounded_md()
+                    .rounded(self.theme.radius_control())
+                    .border_1()
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.soft())
                     .p(self.theme.space(8.))
                     .when(self.interactive || !language.is_empty(), |block| {
@@ -828,7 +826,7 @@ impl Renderer<'_> {
                                             .py(self.theme.space(4.))
                                             .when(has_next, |cell| {
                                                 cell.border_b_1().border_color(
-                                                    self.theme.line(),
+                                                    self.theme.hairline(),
                                                 )
                                             })
                                             .when(header, |cell| {
@@ -852,12 +850,17 @@ impl Renderer<'_> {
                     ),
                 );
                 let inner = if self.interactive {
-                    div()
-                        .id(("markdown-table", self.control()))
-                        .w_full()
-                        .overflow_x_scroll()
-                        .child(table_body)
-                        .into_any_element()
+                    theme::scroll_area(
+                        ("markdown-table", self.control()),
+                        self.theme,
+                    )
+                    .horizontal()
+                    .a11y_label(self.i18n.t("a11y.scroll_table_preview"))
+                    .debug_selector(|| "markdown-table-scroll".to_owned())
+                    .w_full()
+                    .viewport_style(|s| s.pb(px(12.)))
+                    .child(table_body)
+                    .into_any_element()
                 } else {
                     div()
                         .w_full()
@@ -866,10 +869,11 @@ impl Renderer<'_> {
                         .into_any_element()
                 };
                 div()
+                    .debug_selector(|| "markdown-table-wrap".to_owned())
                     .w_full()
                     .border_1()
-                    .border_color(self.theme.line())
-                    .rounded_md()
+                    .border_color(self.theme.hairline())
+                    .rounded(self.theme.radius_control())
                     .overflow_hidden()
                     .child(inner)
                     .into_any_element()
@@ -1386,6 +1390,53 @@ mod tests {
         assert!(
             copied.ends_with('\n'),
             "copy payload must preserve trailing newline verbatim: {copied:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn markdown_table_scroll_area_preserves_height_and_bounds_in_narrow_container(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let wide_table = concat!(
+            "| Column One | Column Two | Column Three | Column Four |\n",
+            "| :--- | :---: | ---: | :--- |\n",
+            "| Alpha value | Beta value | 123456 | Delta long cell text |\n",
+            "| Gamma value | Epsilon value | 789012 | Zeta long cell text |\n",
+        );
+        let (_view, cx) =
+            cx.add_window_view(|_window, _cx| NarrowCodeHarness {
+                source: wide_table.to_owned(),
+                streaming: false,
+                theme: ResolvedTheme::resolve(
+                    ThemeOptions {
+                        mode: ThemeMode::Light,
+                        ..ThemeOptions::default()
+                    },
+                    false,
+                ),
+                i18n: I18n::embedded("Flowy"),
+            });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let wrap_bounds = cx
+            .debug_bounds("markdown-table-wrap")
+            .expect("markdown-table-wrap must render");
+        let scroll_bounds = cx
+            .debug_bounds("markdown-table-scroll")
+            .expect("markdown-table-scroll must render");
+        assert!(
+            wrap_bounds.size.width <= gpui::px(320.),
+            "table wrapper exceeded narrow 320px container: {:?}",
+            wrap_bounds.size
+        );
+        assert!(
+            wrap_bounds.size.height >= gpui::px(60.),
+            "horizontal ScrollArea table wrapper must not collapse height: {:?}",
+            wrap_bounds.size
+        );
+        assert!(
+            scroll_bounds.size.height >= gpui::px(50.),
+            "horizontal ScrollArea table viewport must preserve height: {:?}",
+            scroll_bounds.size
         );
     }
 }

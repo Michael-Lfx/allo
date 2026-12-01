@@ -131,7 +131,7 @@ impl StudioPanel {
         div()
             .w_full()
             .p(self.theme.space(8.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .bg(self.theme.soft().opacity(0.6))
             .flex()
             .flex_col()
@@ -153,7 +153,7 @@ impl StudioPanel {
                         row.child(
                             div()
                                 .text_color(self.theme.muted())
-                                .child(format!("rev {rev}")),
+                                .child(self.contract_rev_label(rev)),
                         )
                     }),
             )
@@ -354,6 +354,17 @@ impl StudioPanel {
             .into_any_element()
     }
 
+    fn contract_rev_label(&self, rev: u32) -> String {
+        const KEY: &str = "board.contract_rev";
+        let rev_str = rev.to_string();
+        let localized = self.tf(KEY, &[("rev", &rev_str)]);
+        if localized == KEY {
+            format!("rev {rev}")
+        } else {
+            localized
+        }
+    }
+
     fn trace_filter_pill(
         &self,
         filter: TraceFilter,
@@ -371,7 +382,7 @@ impl StudioPanel {
         )
         .px(self.theme.space(8.))
         .py(px(3.))
-        .rounded_full()
+        .rounded(self.theme.radius_pill())
         .cursor_pointer()
         .text_xs()
         .bg(if selected {

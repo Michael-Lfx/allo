@@ -380,6 +380,11 @@ impl LibraryPanel {
             .get(id)
             .cloned()
             .or_else(|| window.focused(cx));
+        if let Some(focus) = self.return_focus.as_ref() {
+            self.ui.overlays.update(cx, |host, _| {
+                host.set_modal_restore_focus(focus);
+            });
+        }
         self.preview_request_id = self.preview_request_id.wrapping_add(1);
         let request_id = self.preview_request_id;
         let view = cx.new(|cx| {
@@ -509,7 +514,12 @@ impl LibraryPanel {
         self.ui.overlays.update(cx, |host, cx| {
             host.begin_frame(window);
             host.set_fallback_focus(&self.focus);
-            host.set_modal(modal, window, cx);
+            host.set_modal_with_restore(
+                modal,
+                self.return_focus.as_ref(),
+                window,
+                cx,
+            );
             host.set_popup(popup, window, cx);
         });
     }
@@ -598,25 +608,33 @@ impl LibraryPanel {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .child(
+                    .child({
+                        let search_label = self.t("library.search");
                         // The wrapper owns the toolbar slot so the search field
                         // still grows to `max_w` inside it.
-                        div()
-                            .id("library-search")
-                            .debug_selector(|| "library-search".to_owned())
-                            .flex_1()
-                            .max_w(px(440.))
-                            .flex()
-                            .child(
-                                theme::ToolbarSearch::new(
-                                    "library-search",
-                                    self.t("library.search"),
-                                    self.query_state(),
-                                )
-                                .render(&t)
-                                .flex_1(),
-                            ),
-                    )
+                        div().flex_1().min_w_0().max_w(px(440.)).flex().child(
+                            theme::SearchField::new(
+                                "library-search",
+                                search_label.clone(),
+                                self.query_state(),
+                            )
+                            .placeholder(search_label)
+                            .clear_button(
+                                self.t("library.clear_search"),
+                                cx.listener(|panel, _, window, cx| {
+                                    panel.query_state().update(
+                                        cx,
+                                        |state, cx| {
+                                            state.set_value("", window, cx);
+                                        },
+                                    );
+                                    cx.notify();
+                                }),
+                            )
+                            .render(&t, cx)
+                            .debug_selector(|| "library-search".to_owned()),
+                        )
+                    })
                     .child(test_control("library-favorites", favorite)),
             )
     }
@@ -1062,9 +1080,11 @@ impl LibraryPanel {
         if self.model.view == LibraryView::List {
             let t = self.theme(cx);
             let mut rows = div().w_full().flex().flex_col();
-            for item in entries {
-                rows =
-                    rows.child(self.row(item, cx)).child(theme::h_divider(&t));
+            for (index, item) in entries.iter().enumerate() {
+                if index > 0 {
+                    rows = rows.child(theme::h_divider(&t));
+                }
+                rows = rows.child(self.row(item, cx));
             }
             rows.into_any_element()
         } else {
@@ -1758,9 +1778,11 @@ impl Render for LibraryPanel {
             view.update(cx, |view, cx| view.release(window, cx));
             self.preview_subscription = None;
             self.preview_observer = None;
-            if let Some(focus) = self.return_focus.take() {
-                focus.focus(window, cx);
-            }
+            // `OverlayHost` is the sole owner of focus restoration on modal
+            // close (`set_modal_with_restore` / `set_modal_restore_focus`); do
+            // not synchronously call `focus.focus(...)` here and race with
+            // `restore_after_paint`.
+            self.return_focus = None;
         }
         let _ = self.ensure_query(window, cx);
         let t = self.theme(cx);

@@ -41,10 +41,7 @@ impl StudioPanel {
     ) -> gpui::Div {
         div()
             .when(top_divider, |el| {
-                el.mt(px(4.))
-                    .pt(px(4.))
-                    .border_t_1()
-                    .border_color(self.theme.line())
+                el.mt(px(4.)).child(theme::h_divider(&self.theme))
             })
             .flex()
             .flex_col()
@@ -52,9 +49,10 @@ impl StudioPanel {
             .child(
                 div()
                     .px(self.theme.space(8.))
-                    .pt(px(4.))
+                    .pt(px(if top_divider { 8. } else { 4. }))
                     .pb(px(2.))
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
                     .child(self.t(heading_key)),
@@ -80,7 +78,7 @@ impl StudioPanel {
             .w_full()
             .px(self.theme.space(8.))
             .py(px(6.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .cursor_pointer()
             .hover(|style| style.bg(self.theme.soft()))
             .flex()
@@ -101,7 +99,8 @@ impl StudioPanel {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .font(theme::ui_font())
+                                    .text_size(self.theme.helper_size())
                                     .when(has_subtitle, |el| {
                                         el.font_weight(FontWeight::MEDIUM)
                                     })
@@ -114,7 +113,8 @@ impl StudioPanel {
                             .when_some(subtitle, |col, sub| {
                                 col.child(
                                     div()
-                                        .text_xs()
+                                        .font(theme::ui_font())
+                                        .text_size(self.theme.caption_size())
                                         .text_color(self.theme.muted())
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -148,10 +148,11 @@ impl StudioPanel {
                 .w_full()
                 .px(self.theme.space(8.))
                 .py(px(5.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .cursor_pointer()
                 .hover(|style| style.bg(self.theme.soft()))
-                .text_xs()
+                .font(theme::ui_font())
+                .text_size(self.theme.helper_size())
                 .text_color(self.theme.muted())
                 .child(self.t("composer.skill_clear"))
                 .on_click(cx.listener(|panel, _, _, cx| {
@@ -167,7 +168,8 @@ impl StudioPanel {
                 div()
                     .px(self.theme.space(8.))
                     .py(px(6.))
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .text_color(self.theme.muted())
                     .child(self.t("composer.skill_empty")),
             );
@@ -206,7 +208,8 @@ impl StudioPanel {
                     .items_center()
                     .justify_between()
                     .gap(px(6.))
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .text_color(self.theme.muted())
                     .child(
                         div()
@@ -224,9 +227,10 @@ impl StudioPanel {
                         div()
                             .px(px(6.))
                             .py(px(1.))
-                            .rounded_full()
+                            .rounded(self.theme.radius_pill())
                             .bg(self.theme.soft())
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(self.t("composer.add_connectors_soon")),
                     ),
@@ -251,7 +255,7 @@ impl StudioPanel {
                 .w_full()
                 .px(self.theme.space(8.))
                 .py(px(6.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .cursor_pointer()
                 .hover(|style| style.bg(self.theme.soft()))
                 .flex()
@@ -262,7 +266,8 @@ impl StudioPanel {
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_xs()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.helper_size())
                         .text_color(self.theme.ink())
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -274,12 +279,12 @@ impl StudioPanel {
                         .flex_none()
                         .px(px(8.))
                         .py(px(2.))
-                        .rounded_full()
+                        .rounded(self.theme.radius_pill())
                         .border_1()
                         .border_color(if verify_on {
                             self.theme.status_verified().opacity(0.45)
                         } else {
-                            self.theme.line()
+                            self.theme.control_border()
                         })
                         .bg(if verify_on {
                             self.theme.status_verified_bg()
@@ -289,7 +294,8 @@ impl StudioPanel {
                         .flex()
                         .items_center()
                         .gap(px(3.))
-                        .text_xs()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if verify_on {
                             self.theme.status_verified()

@@ -21,7 +21,7 @@ impl ChatFeed {
         cx.notify();
         cx.spawn(async move |weak, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(1200))
+                .timer(crate::motion::COPY_FEEDBACK)
                 .await;
             let _ = weak.update(cx, |feed, cx| {
                 if feed.copied_row == Some((row_id, epoch)) {
@@ -524,18 +524,31 @@ impl ChatFeed {
                                                 })
                                                 .max_w_full()
                                                 .min_w_0()
-                                                .pl(px(8.))
-                                                .border_l_2()
+                                                .px(px(8.))
+                                                .py(px(4.))
+                                                .rounded(
+                                                    self.theme.radius_control(),
+                                                )
+                                                .border_1()
                                                 .border_color(
-                                                    self.theme
-                                                        .accent()
-                                                        .opacity(0.65),
+                                                    self.theme.hairline(),
                                                 )
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(4.))
-                                                .text_xs()
+                                                .gap(px(5.))
+                                                .font(theme::ui_font())
+                                                .text_size(
+                                                    self.theme.helper_size(),
+                                                )
                                                 .text_color(self.theme.muted())
+                                                .child(
+                                                    theme::icons::quote()
+                                                        .size(px(11.))
+                                                        .flex_none()
+                                                        .text_color(
+                                                            self.theme.muted(),
+                                                        ),
+                                                )
                                                 .child(div().flex_none().child(
                                                     format!(
                                                         "{}:",

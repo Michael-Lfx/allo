@@ -290,6 +290,7 @@ pub struct StudioPanel {
     pub(crate) board_format_filter: Option<crate::ports::DeliverableFormat>,
     pub(crate) board_older_expanded: bool,
     pub(crate) board_width_px: f32,
+    pub(crate) workspace_width_px: f32,
     pub(crate) board_inspector: BoardInspectorState,
     pub(crate) trace_filter: crate::overview::TraceFilter,
     /// Dirty-cached structured chat lines for the currently inspected Board
@@ -644,8 +645,7 @@ impl StudioPanel {
         let pending_receipts = agent.pending_acceptances();
         let visible_receipts = agent.visible_acceptances();
         let dismissed_receipt_ids = agent.dismissed_receipt_ids();
-        let automation =
-            crate::automation::AutomationDraft::new(&i18n, window, cx);
+        let automation = crate::automation::AutomationDraft::new(window, cx);
         let mut panel = Self {
             ui,
             theme,
@@ -710,6 +710,7 @@ impl StudioPanel {
             board_format_filter: None,
             board_older_expanded: false,
             board_width_px: 1040.0,
+            workspace_width_px: 0.0,
             board_inspector: BoardInspectorState::default(),
             trace_filter: crate::overview::TraceFilter::All,
             cached_board_lines: None,
@@ -1260,15 +1261,6 @@ impl Render for StudioPanel {
     ) -> impl IntoElement {
         self.apply_prompt_pending(window, cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
-        if self.surface == StudioSurface::Automation {
-            let placeholder = self.t("auto.prompt_placeholder");
-            self.automation.sync_editor(
-                placeholder.into(),
-                self.theme,
-                window,
-                cx,
-            );
-        }
         let model_label = self.model_label();
         let can_submit = self.can_submit_prompt();
         let active_sid = self.agent.active_session_id();

@@ -555,7 +555,9 @@ impl Render for PreviewPanel {
             .filter(|doc| doc.is_paginated())
             .and_then(|doc| doc.dims.get(self.page))
             .copied();
-        if let Some((w, h)) = dims {
+        if let Some((w, h)) = dims
+            && (self.zoom.is_some() || self.stage_size.is_some())
+        {
             self.effective_zoom =
                 self.zoom.unwrap_or_else(|| (stage.0 / w).min(stage.1 / h));
             self.request_render(
@@ -747,19 +749,27 @@ impl Render for PreviewPanel {
                 })
                 .cloned(),
         ) {
-            let (w, h) = (w * self.effective_zoom, h * self.effective_zoom);
+            let (fit_w, fit_h) = if self.zoom.is_none() {
+                (
+                    (w * self.effective_zoom).floor().min(stage.0),
+                    (h * self.effective_zoom).floor().min(stage.1),
+                )
+            } else {
+                (w * self.effective_zoom, h * self.effective_zoom)
+            };
             scroll_body = scroll_body.child(
                 div()
-                    .w(px(stage.0.max(w + 32.)))
-                    .h(px(stage.1.max(h + 32.)))
+                    .debug_selector(|| "preview-fit-canvas".to_owned())
+                    .w(px((stage.0 + 32.).max(fit_w + 32.)))
+                    .h(px((stage.1 + 32.).max(fit_h + 32.)))
                     .flex()
                     .items_center()
                     .justify_center()
                     .p(px(16.))
                     .child(
                         gpui::img(image)
-                            .w(px(w))
-                            .h(px(h))
+                            .w(px(fit_w))
+                            .h(px(fit_h))
                             .object_fit(gpui::ObjectFit::Contain),
                     ),
             );
@@ -843,27 +853,27 @@ impl Render for PreviewPanel {
             );
         }
         let weak_panel = cx.entity().downgrade();
-        let stage_box = ui::PrepaintBounds::new(
+        // Mount `PrepaintBounds` inside `.border_1()` so Fit mode measures the
+        // true inner viewport (excluding the 2px border) and never triggers
+        // permanent overflow scrollbars.
+        let stage_inner = ui::PrepaintBounds::new(
             div()
+                .debug_selector(|| "preview-stage-inner".to_owned())
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .rounded(t.radius_card())
-                .border_1()
-                .border_color(t.hairline())
-                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .child(scroll_body),
             move |bounds, cx| {
-                let raw_w = f32::from(bounds.size.width);
-                let raw_h = f32::from(bounds.size.height);
-                if raw_w >= 100. && raw_h >= 80. {
-                    let next_w = (raw_w - 32.).max(200.);
-                    let next_h = (raw_h - 32.).max(100.);
+                let inner_w = f32::from(bounds.size.width).floor();
+                let inner_h = f32::from(bounds.size.height).floor();
+                if inner_w >= 100. && inner_h >= 80. {
+                    let next_w = (inner_w - 32.).max(64.);
+                    let next_h = (inner_h - 32.).max(48.);
                     let _ = weak_panel.update(cx, |this, cx| {
                         let changed = this.stage_size.is_none_or(|(w, h)| {
-                            (w - next_w).abs() > 2.0 || (h - next_h).abs() > 2.0
+                            (w - next_w).abs() > 1.0 || (h - next_h).abs() > 1.0
                         });
                         if changed {
                             this.stage_size = Some((next_w, next_h));
@@ -873,6 +883,17 @@ impl Render for PreviewPanel {
                 }
             },
         );
+        let stage_box = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .rounded(t.radius_card())
+            .border_1()
+            .border_color(t.hairline())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(stage_inner);
         let warning = self.document.as_ref().is_some_and(|doc| doc.warning);
         let meta_line = match file_info {
             Some(info) => format!("{source_label} \u{00b7} {info}"),
@@ -1009,7 +1030,7 @@ pub fn render_table_preview(
                     .flex()
                     .bg(t.soft())
                     .border_b_1()
-                    .border_color(t.line())
+                    .border_color(t.hairline())
                     .children((0..col_count).map(|c| {
                         div()
                             .w(px(col_widths[c]))
@@ -1021,7 +1042,7 @@ pub fn render_table_preview(
                             .text_color(t.ink())
                             .whitespace_normal()
                             .when(c + 1 < col_count, |cell| {
-                                cell.border_r_1().border_color(t.line())
+                                cell.border_r_1().border_color(t.hairline())
                             })
                             .child(headers.get(c).cloned().unwrap_or_default())
                     })),
@@ -1031,7 +1052,7 @@ pub fn render_table_preview(
             div()
                 .flex()
                 .when(row_idx + 1 < rows.len() || truncated_rows, |el| {
-                    el.border_b_1().border_color(t.line())
+                    el.border_b_1().border_color(t.hairline())
                 })
                 .children((0..col_count).map(|c| {
                     div()
@@ -1522,6 +1543,128 @@ mod tests {
         assert!(
             cx.read_entity(&panel, |panel, _| panel.effective_zoom)
                 < large_zoom
+        );
+    }
+
+    #[gpui::test]
+    fn fit_mode_skips_premature_frame_one_render_and_fits_without_overflow_scrollbars(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let ui = UiContext::new(ui::ThemeOptions::default(), false, cx);
+            PreviewPanel::new(
+                LibraryItem {
+                    id: "preview-fit-test".into(),
+                    title: "sample.pdf".into(),
+                    original_name: "sample.pdf".into(),
+                    description: String::new(),
+                    category: super::super::Category::Document,
+                    date: String::new(),
+                    time: String::new(),
+                    pending: false,
+                    preview: None,
+                    size_bytes: None,
+                    extension: "pdf".into(),
+                    media_type: None,
+                    delivered_at_ms: 0,
+                    delivered_date: String::new(),
+                    delivered_time: String::new(),
+                    source_session_id: "session".into(),
+                    source_title: "Preview test".into(),
+                    source_deleted: false,
+                    source_unavailable: false,
+                    favorite: false,
+                    availability: ArtifactAvailability::Available,
+                    override_used: false,
+                },
+                1,
+                I18n::embedded("Flowy"),
+                ui,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(1100.), px(760.)));
+        panel.update(cx, |panel, cx| {
+            panel.set_bytes(
+                1,
+                Ok(include_bytes!(
+                    "../../examples/fixtures/preview/sample.pdf"
+                )
+                .to_vec()),
+                cx,
+            );
+        });
+        // Wait for document load, then reset `stage_size` / render state to
+        // exercise the exact frame-1 condition where `dims == Some(...)`,
+        // `zoom == None`, and `stage_size == None` before `PrepaintBounds` runs.
+        cx.run_until_parked();
+        panel.update(cx, |panel, _| {
+            panel.stage_size = None;
+            panel.zoom = None;
+            panel.requested = None;
+            panel.render_task = None;
+            panel.cache.clear();
+        });
+        cx.read_entity(&panel, |panel, _| {
+            assert!(panel.document.is_some());
+            assert!(panel.stage_size.is_none());
+            assert!(panel.requested.is_none());
+            assert!(panel.render_task.is_none());
+        });
+
+        // Frame 1: must NOT fire a premature fallback-sized raster request,
+        // while `PrepaintBounds` measures the real inner stage dimensions.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read_entity(&panel, |panel, _| {
+            assert!(
+                panel.requested.is_none(),
+                "frame 1 must skip premature Fit render before stage_size is measured"
+            );
+            assert!(
+                panel.render_task.is_none(),
+                "frame 1 must not spawn a wasted fallback raster task"
+            );
+            assert!(
+                panel.stage_size.is_some(),
+                "PrepaintBounds must measure real inner stage size during frame 1"
+            );
+        });
+
+        // Frame 2+: now that `stage_size` is known, render runs once and the
+        // Fit canvas fits cleanly inside the inner scroll viewport with zero
+        // overflow scrollbar delta.
+        for _ in 0..80 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(32));
+            let callbacks = cx.update(Window::simulate_next_frame);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if callbacks == 0 {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.read_entity(&panel, |panel, _| {
+            assert!(panel.requested.is_some());
+            assert!(!panel.cache.is_empty());
+            let max_offset = panel.scroll.max_offset();
+            assert!(
+                max_offset.x <= px(0.5) && max_offset.y <= px(0.5),
+                "Fit mode must not produce overflow scrollbars; got max_offset={max_offset:?}"
+            );
+        });
+        let inner = cx
+            .debug_bounds("preview-stage-inner")
+            .expect("preview-stage-inner bounds");
+        let canvas = cx
+            .debug_bounds("preview-fit-canvas")
+            .expect("preview-fit-canvas bounds");
+        assert!(
+            canvas.size.width <= inner.size.width + px(0.5)
+                && canvas.size.height <= inner.size.height + px(0.5),
+            "Fit canvas {canvas:?} must fit cleanly inside inner viewport {inner:?}"
         );
     }
 }
