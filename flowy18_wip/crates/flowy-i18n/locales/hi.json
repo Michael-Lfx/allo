@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "फिर कतार में जोड़ें",
   "board.contract_progress": "अनुबंध {done}/{total}",
   "board.contract_missing": "शेष: {items}",
+  "board.contract_rev": "संस्करण v{rev}",
   "composer.add_label": "अधिक विकल्प",
   "composer.add_skills_heading": "इंस्टॉल किए गए कौशल",
   "composer.add_connectors_heading": "कनेक्टर",

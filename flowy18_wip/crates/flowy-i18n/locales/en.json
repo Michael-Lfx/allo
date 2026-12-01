@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Requeue task",
   "board.contract_progress": "Contract {done}/{total}",
   "board.contract_missing": "Missing: {items}",
+  "board.contract_rev": "Rev {rev}",
   "composer.add_label": "More options",
   "composer.add_skills_heading": "Installed skills",
   "composer.add_connectors_heading": "Connectors",

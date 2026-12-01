@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Voltar a colocar em fila",
   "board.contract_progress": "Contrato {done}/{total}",
   "board.contract_missing": "Em falta: {items}",
+  "board.contract_rev": "Rev. {rev}",
   "composer.add_label": "Mais opções",
   "composer.add_skills_heading": "Competências instaladas",
   "composer.add_connectors_heading": "Conectores",

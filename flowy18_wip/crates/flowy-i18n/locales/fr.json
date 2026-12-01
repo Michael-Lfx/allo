@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Remettre en file",
   "board.contract_progress": "Contrat {done}/{total}",
   "board.contract_missing": "Manquant : {items}",
+  "board.contract_rev": "Rév. {rev}",
   "composer.add_label": "Plus d’options",
   "composer.add_skills_heading": "Compétences installées",
   "composer.add_connectors_heading": "Connecteurs",

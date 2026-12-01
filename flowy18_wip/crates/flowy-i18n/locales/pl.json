@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Dodaj ponownie do kolejki",
   "board.contract_progress": "Kontrakt {done}/{total}",
   "board.contract_missing": "Brakuje: {items}",
+  "board.contract_rev": "Wersja v{rev}",
   "composer.add_label": "Więcej opcji",
   "composer.add_skills_heading": "Zainstalowane umiejętności",
   "composer.add_connectors_heading": "Łączniki",

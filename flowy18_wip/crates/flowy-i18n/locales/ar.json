@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "إعادة للإدراج",
   "board.contract_progress": "العقد {done}/{total}",
   "board.contract_missing": "ينقص: {items}",
+  "board.contract_rev": "المراجعة v{rev}",
   "composer.add_label": "خيارات إضافية",
   "composer.add_skills_heading": "المهارات المثبّتة",
   "composer.add_connectors_heading": "الموصّلات",

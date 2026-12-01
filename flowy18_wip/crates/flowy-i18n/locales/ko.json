@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "다시 대기열에 추가",
   "board.contract_progress": "납품 계약 {done}/{total}",
   "board.contract_missing": "누락됨: {items}",
+  "board.contract_rev": "개정 v{rev}",
   "composer.add_label": "추가 옵션",
   "composer.add_skills_heading": "설치된 스킬",
   "composer.add_connectors_heading": "커넥터",

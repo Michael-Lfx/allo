@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Znovu zařadit",
   "board.contract_progress": "Smlouva {done}/{total}",
   "board.contract_missing": "Chybí: {items}",
+  "board.contract_rev": "Rev. v{rev}",
   "composer.add_label": "Další možnosti",
   "composer.add_skills_heading": "Nainstalované dovednosti",
   "composer.add_connectors_heading": "Konektory",

@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Đưa lại vào hàng chờ",
   "board.contract_progress": "Cam kết {done}/{total}",
   "board.contract_missing": "Còn thiếu: {items}",
+  "board.contract_rev": "Bản v{rev}",
   "composer.add_label": "Tùy chọn khác",
   "composer.add_skills_heading": "Kỹ năng đã cài",
   "composer.add_connectors_heading": "Trình kết nối",

@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Yeniden sıraya al",
   "board.contract_progress": "Sözleşme {done}/{total}",
   "board.contract_missing": "Eksik: {items}",
+  "board.contract_rev": "Rev. {rev}",
   "composer.add_label": "Daha fazla seçenek",
   "composer.add_skills_heading": "Yüklü beceriler",
   "composer.add_connectors_heading": "Bağlayıcılar",

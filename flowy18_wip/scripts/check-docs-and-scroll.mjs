@@ -7,14 +7,22 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import {
+  codeOnly,
+  collectCrateProductionSources,
+  resolveTestOnlyPaths,
+  stripTestCode,
+} from "./lib/rust-scan.mjs";
+
+export { stripTestCode };
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Shrink-only allowlist of legacy raw scroll viewports outside flowy-ui/src/scroll.rs.
-// New files and migrated ScrollArea viewports must stay at 0.
+// flowy-studio/src/markdown.rs has migrated to ScrollArea (0); only legacy
+// popover_with_direction in flowy-ui/src/overlays.rs remains (1).
 const rawScrollAllowlist = new Map([
   ["flowy-ui/src/overlays.rs", 1],
-  ["flowy-studio/src/markdown.rs", 1],
 ]);
 
 // Shrink-only baseline of historical docs/plans links predating this check.
@@ -22,129 +30,6 @@ const rawScrollAllowlist = new Map([
 const legacyDocLinkAllowlist = new Map([
   ["docs/plans/conversation-artifact-library.zh.md", 3],
 ]);
-
-function codeOnly(source) {
-  const out = source.split("");
-  const blank = (a, b) => {
-    for (let j = a; j < b; j++) if (out[j] !== "\n") out[j] = " ";
-  };
-  for (let i = 0; i < source.length;) {
-    if (source.startsWith("//", i)) {
-      const end = source.indexOf("\n", i);
-      const next = end < 0 ? source.length : end;
-      blank(i, next);
-      i = next;
-    } else if (source.startsWith("/*", i)) {
-      const start = i;
-      let depth = 1;
-      i += 2;
-      while (i < source.length && depth) {
-        if (source.startsWith("/*", i)) {
-          depth++;
-          i += 2;
-        } else if (source.startsWith("*/", i)) {
-          depth--;
-          i += 2;
-        } else i++;
-      }
-      blank(start, i);
-    } else {
-      const raw = source.slice(i).match(/^(?:br|r)(#*)"/);
-      if (raw) {
-        const endMark = `"${raw[1]}`;
-        const end = source.indexOf(endMark, i + raw[0].length);
-        const next = end < 0 ? source.length : end + endMark.length;
-        blank(i, next);
-        i = next;
-      } else if (source[i] === '"') {
-        const start = i++;
-        while (i < source.length) {
-          if (source[i] === "\\") i += 2;
-          else if (source[i++] === '"') break;
-        }
-        blank(start, i);
-      } else if (source[i] === "'" && /^'(?:[^'\\]|\\(?:.|u\{[^}]+\}))'/.test(source.slice(i))) {
-        const literal = source.slice(i).match(/^'(?:[^'\\]|\\(?:.|u\{[^}]+\}))'/)[0];
-        blank(i, i + literal.length);
-        i += literal.length;
-      } else i++;
-    }
-  }
-  return out.join("");
-}
-
-function closing(code, start) {
-  const pair = { "(": ")", "[": "]", "{": "}" };
-  const stack = [];
-  for (let i = start; i < code.length; i++) {
-    if (pair[code[i]]) stack.push(pair[code[i]]);
-    else if (code[i] === stack.at(-1)) {
-      stack.pop();
-      if (!stack.length) return i;
-    }
-  }
-  return code.length - 1;
-}
-
-function testItemEnd(masked, attrStart) {
-  let cursor = attrStart;
-  while (cursor < masked.length) {
-    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
-    if (masked[cursor] === "#") {
-      const rest = masked.slice(cursor + 1).match(/^\s*\[/);
-      if (rest) {
-        cursor = closing(masked, cursor + 1 + rest[0].length - 1) + 1;
-        continue;
-      }
-    }
-    break;
-  }
-  const rest = masked.slice(cursor);
-  const vis = "(?:pub(?:\\s*\\([^)]*\\))?\\s+)?";
-  const qual = "(?:(?:default|unsafe|async|const)\\s+)*";
-  const isBraceItem =
-    masked[cursor] === "{" ||
-    new RegExp(`^${vis}${qual}(?:mod|fn|impl|trait|struct|enum|union)\\b`).test(rest) ||
-    /^macro_rules\s*!/.test(rest);
-  let depth = 0;
-  for (let i = cursor; i < masked.length; i++) {
-    const ch = masked[i];
-    if (isBraceItem) {
-      if (ch === "(" || ch === "[") depth++;
-      else if ((ch === ")" || ch === "]") && depth > 0) depth--;
-      else if (depth === 0) {
-        if (ch === ";") return i + 1;
-        if (ch === "{") return closing(masked, i) + 1;
-      }
-    } else {
-      if (ch === "(" || ch === "[" || ch === "{") depth++;
-      else if (ch === ")" || ch === "]") {
-        if (depth > 0) depth--;
-      } else if (ch === "}") {
-        if (depth > 0) depth--;
-        else return i;
-      } else if (depth === 0 && (ch === ";" || ch === ",")) {
-        return i + 1;
-      }
-    }
-  }
-  return masked.length;
-}
-
-export function stripTestCode(source) {
-  const masked = codeOnly(source);
-  const out = source.split("");
-  let coveredUntil = 0;
-  for (const match of masked.matchAll(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g)) {
-    if (match.index < coveredUntil) continue;
-    const end = testItemEnd(masked, match.index + match[0].length);
-    for (let i = match.index; i < end; i++) {
-      if (out[i] !== "\n") out[i] = " ";
-    }
-    coveredUntil = end;
-  }
-  return out.join("");
-}
 
 export function inspectScrollUsage(path, source) {
   if (path === "flowy-ui/src/scroll.rs") return [];
@@ -252,9 +137,8 @@ export function runChecks(root = defaultRoot) {
   const issues = [];
   const cratesRoot = join(root, "crates");
   for (const crate of ["flowy-ui", "flowy-app", "flowy-studio"]) {
-    for (const file of collectFiles(join(cratesRoot, crate, "src"), ".rs")) {
-      const rel = relative(cratesRoot, file).replaceAll("\\", "/");
-      issues.push(...inspectScrollUsage(rel, readFileSync(file, "utf8")));
+    for (const { relPath, source } of collectCrateProductionSources(cratesRoot, crate)) {
+      issues.push(...inspectScrollUsage(relPath, source));
     }
   }
 
@@ -284,27 +168,37 @@ export function runChecks(root = defaultRoot) {
 }
 
 export function selfTest() {
-  assert.deepEqual(inspectScrollUsage("flowy-ui/src/scroll.rs", "fn wrap() { div().overflow_y_scroll().scrollbar_width(px(10.0)); }"), []);
-  assert.deepEqual(inspectScrollUsage("flowy-app/src/app/dock.rs", "fn list() { div().overflow_y_scroll(); }").length, 1);
-  assert.deepEqual(inspectScrollUsage("flowy-app/src/app/dock.rs", "fn list() { div().scrollbar_width(px(6.0)); }").length, 1);
-  assert.deepEqual(inspectScrollUsage("flowy-app/src/app/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []);
-  assert.deepEqual(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); }"), []);
-  assert.equal(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1);
-  assert.deepEqual(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); }"), []);
-  assert.equal(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); div().overflow_x_scroll(); }").length, 1);
+  let count = 0;
+  const check = (fn) => { fn(); count++; };
+
+  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/scroll.rs", "fn wrap() { div().overflow_y_scroll().scrollbar_width(px(10.0)); }"), []));
+  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/dock.rs", "fn list() { div().overflow_y_scroll(); }").length, 1));
+  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/dock.rs", "fn list() { div().scrollbar_width(px(6.0)); }").length, 1));
+  check(() => assert.deepEqual(inspectScrollUsage("flowy-app/src/app/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []));
+  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); }"), []));
+  check(() => assert.equal(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1));
+  check(() => assert.equal(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); }").length, 1));
+
+  // Verify out-of-line #[cfg(test)] mod files are skipped via shared rust-scan.mjs
+  const testOnly = resolveTestOnlyPaths("demo", [
+    { relPath: "demo/src/lib.rs", source: "mod prod;\n#[cfg(test)]\nmod scroll_tests;" },
+    { relPath: "demo/src/prod.rs", source: "fn ok() {}" },
+    { relPath: "demo/src/scroll_tests.rs", source: "fn t() { div().overflow_y_scroll(); }" },
+  ]);
+  check(() => assert.equal(testOnly.has("demo/src/scroll_tests.rs") && !testOnly.has("demo/src/prod.rs"), true));
 
   const memExists = (p) => p.endsWith("ok.md");
-  assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("# Title\n[link](./ok.md)\n", "utf8"), "/repo/docs", memExists), []);
-  assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from([0xef, 0xbb, 0xbf, 0x23]), "/repo/docs", memExists).length, 1);
-  assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("line1\r\nline2\n", "utf8"), "/repo/docs", memExists).length, 1);
-  assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("```rs\nfn a() {}\n", "utf8"), "/repo/docs", memExists).length, 1);
-  assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[bad](./missing.md)\n", "utf8"), "/repo/docs", memExists).length, 1);
-  assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[abs](D:/foo/bar.md)\n", "utf8"), "/repo/docs", memExists).length, 1);
-  assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("```\n[skip](./missing.md)\n```\n`[inline](./missing.md)`\n", "utf8"), "/repo/docs", memExists), []);
+  check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("# Title\n[link](./ok.md)\n", "utf8"), "/repo/docs", memExists), []));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from([0xef, 0xbb, 0xbf, 0x23]), "/repo/docs", memExists).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("line1\r\nline2\n", "utf8"), "/repo/docs", memExists).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("```rs\nfn a() {}\n", "utf8"), "/repo/docs", memExists).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[bad](./missing.md)\n", "utf8"), "/repo/docs", memExists).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[abs](D:/foo/bar.md)\n", "utf8"), "/repo/docs", memExists).length, 1));
+  check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("```\n[skip](./missing.md)\n```\n`[inline](./missing.md)`\n", "utf8"), "/repo/docs", memExists), []));
 
-  assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []);
-  assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1);
-  console.log("Flowy 1.8 docs & scroll scanner: 17 fixture assertions passed");
+  check(() => assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []));
+  check(() => assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1));
+  console.log(`Flowy 1.8 docs & scroll scanner: ${count} fixture assertions passed`);
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";

@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "เข้าคิวอีกครั้ง",
   "board.contract_progress": "สัญญา {done}/{total}",
   "board.contract_missing": "ยังขาด: {items}",
+  "board.contract_rev": "ฉบับที่ {rev}",
   "composer.add_label": "ตัวเลือกเพิ่มเติม",
   "composer.add_skills_heading": "ทักษะที่ติดตั้งแล้ว",
   "composer.add_connectors_heading": "ตัวเชื่อมต่อ",

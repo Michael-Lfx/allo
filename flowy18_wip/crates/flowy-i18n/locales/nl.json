@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Opnieuw in wachtrij",
   "board.contract_progress": "Contract {done}/{total}",
   "board.contract_missing": "Ontbreekt: {items}",
+  "board.contract_rev": "Rev. {rev}",
   "composer.add_label": "Meer opties",
   "composer.add_skills_heading": "Geïnstalleerde vaardigheden",
   "composer.add_connectors_heading": "Koppelingen",

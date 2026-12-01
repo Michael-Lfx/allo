@@ -821,6 +821,7 @@
   "board.retry_dead_receipt": "Поставити знову в чергу",
   "board.contract_progress": "Контракт {done}/{total}",
   "board.contract_missing": "Бракує: {items}",
+  "board.contract_rev": "Ред. v{rev}",
   "composer.add_label": "Більше опцій",
   "composer.add_skills_heading": "Встановлені навички",
   "composer.add_connectors_heading": "Конектори",
