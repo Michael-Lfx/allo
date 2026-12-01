@@ -270,6 +270,50 @@ struct QuizCompleteOutcome {
     absorbed: usize,
 }
 
+/// quiz 选题专用题型清单（sf12 R-b）：库存单源仍挂
+/// [`OBJECTIVE_KIND_SQL_LIST`]（教新 XP 比例、题目管理列表共用——原地删
+/// matching 会改含 matching 题课时的 XP 金额、让存量 matching 题从题目
+/// 管理消失），quiz 面在运行时按注册表（`review_eligible`）过滤 deprecated
+/// （首例 matching）。种卡清单含 classify、此处不含的既有漂移不在本票
+/// 处置（map §十 R13 另票裁决）——解析按清单字面，不补不删。
+fn quiz_kind_sql_list() -> String {
+    OBJECTIVE_KIND_SQL_LIST
+        .split(',')
+        .filter_map(|piece| {
+            let kind = piece.trim().trim_matches('\'');
+            if kind.is_empty() {
+                return None;
+            }
+            match ActivityKind::try_from(kind) {
+                Ok(kind) if kind.review_eligible() => Some(format!("'{}'", kind.as_str())),
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod quiz_kind_list_tests {
+    use super::*;
+
+    #[test]
+    fn quiz_kind_list_drops_deprecated_and_keeps_objective_inventory() {
+        let list = quiz_kind_sql_list();
+        assert!(list.contains("'single_choice'"), "{list}");
+        assert!(list.contains("'ordering'"), "{list}");
+        assert!(
+            !list.contains("matching"),
+            "退役 matching 不得进 quiz 清单: {list}"
+        );
+        assert_eq!(
+            list.matches('\'').count() / 2,
+            6,
+            "清单字面 = 客观 7 类 − matching: {list}"
+        );
+    }
+}
+
 impl LearningService {
     /// 开测（q2 载体 + q3 质量增量）：due 门 → 弱先选题 → 变体生成 →
     /// 既有 active 回合 supersede → 落回合行 → 脱敏投影（跨节点交错）。
@@ -414,6 +458,9 @@ impl LearningService {
         // 回合收集序）——以「避免与以下题面重复」清单附给后续变式提示词；
         // 命中不加硬门，只记 `variant_same_stem_hits` 读数（见变式装配处）。
         let mut round_stems: Vec<String> = Vec::new();
+        // sf12 R-b 选题活性：quiz 专用题型清单（OBJECTIVE_KIND_SQL_LIST 运行
+        // 时过滤 deprecated，见 quiz_kind_sql_list）+ 题级活性谓词。
+        let quiz_kinds = quiz_kind_sql_list();
         for node in &selected {
             let rows = sqlx::query(&format!(
                 "SELECT a.activity_id, a.kind, a.prompt, a.config_json, l.title AS node_title, \
@@ -426,11 +473,16 @@ impl LearningService {
                          WHERE i.activity_id = a.activity_id AND e.user_id = ?) AS last_reviewed \
                  FROM learning_activities a \
                  JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
-                 WHERE a.lesson_id = ? AND a.kind IN ({OBJECTIVE_KIND_SQL_LIST})"
+                 WHERE a.lesson_id = ? AND a.kind IN ({quiz_kinds}) \
+                   AND NOT EXISTS (SELECT 1 FROM learning_review_items r \
+                                    WHERE r.activity_id = a.activity_id AND r.enrollment_id = ? \
+                                      AND (r.archived_at IS NOT NULL \
+                                           OR r.edit_pending_at IS NOT NULL))"
             ))
             .bind(enrollment_id.as_deref().unwrap_or_default())
             .bind(user_id.as_str())
             .bind(node)
+            .bind(enrollment_id.as_deref().unwrap_or_default())
             .fetch_all(&self.pool)
             .await
             .map_err(internal)?;

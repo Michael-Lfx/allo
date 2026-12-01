@@ -76,6 +76,39 @@ pub(super) const COURSE_ARRANGEMENT_JOIN: &str = "JOIN learning_courses c \
 pub(super) const SKIPPED_LESSON_FILTER: &str = "FROM learning_lesson_progress p \
      JOIN learning_enrollments e ON e.enrollment_id = p.enrollment_id";
 
+/// 「可服务卡」FROM/JOIN 骨架（单源口径，sf12）：回答「现在有多少可行动
+/// 的到期卡」的读数（due_today 徽章、due_review_count、记忆负荷/逾期/
+/// 状态分布、软闸供给 due 计数）与出队面（due_reviews）收敛到同一条活性
+/// 链——卡未归档、未待修、题型在注册表白名单（[`served_kind_sql_list`]，
+/// 与 review.rs 出队排除清单同源派生）、题目行存在。别名依赖：卡行 `r`、
+/// 报名行 `e`、题目行 `a`、课时 `l`、模块 `m`（与队列逐字同形）。
+/// **骨架刻意不连 `learning_courses`**：course.rs 两处徽章是相关子查询，
+/// 靠外层别名 `c` 关联（`m.course_id = c.course_id`）——片段若自带
+/// `JOIN learning_courses c`，内层 `c` 遮蔽外层，关联恒真，每门课都会数
+/// 到全用户的到期卡。课程「现存且启用」的过滤由各站点另给（徽章经外层
+/// `c`，独立查询经 COURSE_ARRANGEMENT_JOIN）；谓词（未归档/未待修/到期）
+/// 也站点另给——到期形状各异（徽章带 `due_at <= ?`，负荷/分布面无到期
+/// 过滤）。回望历史面（记忆校准、XP 总账、复习日志）不接本片段，理由同
+/// COURSE_ARRANGEMENT_JOIN 的「账本永远保留」。
+pub(super) const SERVED_CARD_FROM: &str = "FROM learning_review_items r \
+     JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+     JOIN learning_activities a ON a.activity_id = r.activity_id \
+     JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
+     JOIN learning_modules m ON m.module_id = l.module_id";
+
+/// 注册表派生的「可服务题型」正向白名单（运行时派生，非 const——
+/// deprecated 名单随注册表演进）：`ActivityKind::ALL × review_eligible`，
+/// 与 review.rs 出队排除清单（NOT IN 反向形）同源。嵌进
+/// `a.kind IN (…)` 使用。
+pub(super) fn served_kind_sql_list() -> String {
+    ActivityKind::ALL
+        .iter()
+        .filter(|kind| kind.review_eligible())
+        .map(|kind| format!("'{}'", kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// 「跳过但未结算」排除片段（pg4 单源）：已结算/已完成课时的历史 skipped
 /// 状态不算 skipped（已学完优先）。参数 = 课时 id 的 SQL 别名（course 查询
 /// 用 `l`，xp 用 `p`）；片段自带一个 `?`（user_id），绑定顺序紧跟 skipped
