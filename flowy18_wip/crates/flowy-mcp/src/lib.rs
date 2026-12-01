@@ -13,7 +13,9 @@ pub mod stdio;
 pub use config::{
     ConfigError, McpConfig, McpServerConfig, McpTransport, provider_id,
 };
-pub use connection::{McpServerStatus, ServerConnection, ToolListSnapshot};
+pub use connection::{
+    McpServerStatus, ServerConnection, StatusChanged, ToolListSnapshot,
+};
 pub use hub::{ConnectorFactory, McpHub, ProviderSink, default_connectors};
 pub use provider::McpServerProvider;
 

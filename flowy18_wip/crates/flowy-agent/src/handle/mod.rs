@@ -144,6 +144,11 @@ pub enum AgentUpdate {
     },
     /// The session index could not be loaded or saved.
     StorageError,
+    /// An MCP server changed its connection lifecycle state.
+    McpStatus {
+        server: String,
+        status: flowy_mcp::McpServerStatus,
+    },
 }
 
 /// Explicit target for host-level task cancellation, decoupled from UI focus.

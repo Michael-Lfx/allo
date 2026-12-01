@@ -112,23 +112,79 @@ impl FlowyApp {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        config.servers.push(McpServerConfig {
-            name,
-            enabled: true,
-            transport: McpTransport::Stdio {
-                command,
-                args,
-                env: std::collections::BTreeMap::new(),
-                cwd: None,
-            },
-            auto_approve: Vec::new(),
-            call_timeout_secs: None,
-        });
+        let auto_approve = self
+            .settings
+            .mcp_auto_approve
+            .read(cx)
+            .value()
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let transport = McpTransport::Stdio {
+            command,
+            args,
+            env: std::collections::BTreeMap::new(),
+            cwd: None,
+        };
+        if let Some(editing_name) = self.settings.mcp_editing_name.clone() {
+            if let Some(server) = config
+                .servers
+                .iter_mut()
+                .find(|server| server.name == editing_name)
+            {
+                server.name = name;
+                server.transport = transport;
+                server.auto_approve = auto_approve;
+            }
+        } else {
+            config.servers.push(McpServerConfig {
+                name,
+                enabled: true,
+                transport,
+                auto_approve,
+                call_timeout_secs: None,
+            });
+        }
         if self.save_mcp(config, cx) {
+            self.settings.mcp_editing_name = None;
             self.set_input_text(&self.settings.mcp_name, "", cx);
             self.set_input_text(&self.settings.mcp_command, "", cx);
             self.set_input_text(&self.settings.mcp_args, "", cx);
+            self.set_input_text(&self.settings.mcp_auto_approve, "", cx);
         }
+    }
+
+    fn edit_mcp_server(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        let Some(config) = self.settings.mcp_config.as_ref() else {
+            return;
+        };
+        let Some(server) =
+            config.servers.iter().find(|server| server.name == name)
+        else {
+            return;
+        };
+        let McpTransport::Stdio { command, args, .. } = &server.transport;
+        self.settings.mcp_editing_name = Some(server.name.clone());
+        self.set_input_text(&self.settings.mcp_name, &server.name, cx);
+        self.set_input_text(&self.settings.mcp_command, command, cx);
+        self.set_input_text(&self.settings.mcp_args, &args.join(" "), cx);
+        self.set_input_text(
+            &self.settings.mcp_auto_approve,
+            &server.auto_approve.join(", "),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn cancel_edit_mcp(&mut self, cx: &mut Context<'_, Self>) {
+        self.settings.mcp_editing_name = None;
+        self.set_input_text(&self.settings.mcp_name, "", cx);
+        self.set_input_text(&self.settings.mcp_command, "", cx);
+        self.set_input_text(&self.settings.mcp_args, "", cx);
+        self.set_input_text(&self.settings.mcp_auto_approve, "", cx);
+        cx.notify();
     }
 
     fn open_mcp_file(&mut self, cx: &mut Context<'_, Self>) {
@@ -155,6 +211,12 @@ impl FlowyApp {
                     .text_color(self.theme.muted())
                     .child(self.t("settings.mcp_help")),
             );
+        area = area.child(
+            div()
+                .text_size(self.theme.caption_size())
+                .text_color(self.theme.status_attention())
+                .child(self.t("settings.mcp_warning")),
+        );
         if let Some(error) = &self.settings.mcp_error {
             area = area.child(
                 div()
@@ -228,6 +290,7 @@ impl FlowyApp {
         };
         let toggle_name = server.name.clone();
         let remove_name = server.name.clone();
+        let edit_name = server.name.clone();
         div()
             .flex()
             .items_center()
@@ -282,6 +345,19 @@ impl FlowyApp {
             )
             .child(
                 theme::Button::new(
+                    format!("mcp-edit-{index}"),
+                    self.t("settings.mcp_edit"),
+                )
+                .size(theme::ControlSize::Small)
+                .render(
+                    &self.theme,
+                    cx.listener(move |app, _event, _window, cx| {
+                        app.edit_mcp_server(&edit_name, cx);
+                    }),
+                ),
+            )
+            .child(
+                theme::Button::new(
                     format!("mcp-remove-{index}"),
                     self.t("settings.mcp_remove"),
                 )
@@ -319,18 +395,46 @@ impl FlowyApp {
                 div()
                     .text_size(self.theme.body_size())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.t("settings.mcp_add")),
+                    .child(if self.settings.mcp_editing_name.is_some() {
+                        self.t("settings.mcp_edit_title")
+                    } else {
+                        self.t("settings.mcp_add")
+                    }),
             )
-            .child(field("mcp-name", "settings.mcp_name", &self.settings.mcp_name))
+            .child(field(
+                "mcp-name",
+                "settings.mcp_name",
+                &self.settings.mcp_name,
+            ))
             .child(field(
                 "mcp-command",
                 "settings.mcp_command",
                 &self.settings.mcp_command,
             ))
-            .child(field("mcp-args", "settings.mcp_args", &self.settings.mcp_args))
+            .child(field(
+                "mcp-args",
+                "settings.mcp_args",
+                &self.settings.mcp_args,
+            ))
+            .child(field(
+                "mcp-auto-approve",
+                "settings.mcp_auto_approve",
+                &self.settings.mcp_auto_approve,
+            ))
             .child(
-                div().flex().justify_end().child(
-                    theme::Button::new("mcp-add", self.t("settings.mcp_add"))
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        theme::Button::new(
+                            "mcp-save",
+                            if self.settings.mcp_editing_name.is_some() {
+                                self.t("settings.mcp_save")
+                            } else {
+                                self.t("settings.mcp_add")
+                            },
+                        )
                         .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
                         .disabled(!editable)
@@ -340,7 +444,22 @@ impl FlowyApp {
                                 app.add_mcp_server(cx);
                             }),
                         ),
-                ),
+                    )
+                    .when(self.settings.mcp_editing_name.is_some(), |el| {
+                        el.child(
+                            theme::Button::new(
+                                "mcp-cancel-edit",
+                                self.t("settings.mcp_cancel"),
+                            )
+                            .size(theme::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(|app, _event, _window, cx| {
+                                    app.cancel_edit_mcp(cx);
+                                }),
+                            ),
+                        )
+                    }),
             )
     }
 
@@ -385,7 +504,7 @@ mod tests {
     use super::super::settings::Page;
     use crate::app::{FlowyApp, Screen, SessionStore};
     use flowy_agent::{McpConfig, McpServerConfig, McpTransport};
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
     fn server(name: &str) -> McpServerConfig {
         McpServerConfig {
@@ -439,7 +558,10 @@ mod tests {
                 assert!(!disk.servers[0].enabled);
 
                 app.toggle_mcp_server("demo", cx);
-                assert!(app.settings.mcp_config.as_ref().unwrap().servers[0].enabled);
+                assert!(
+                    app.settings.mcp_config.as_ref().unwrap().servers[0]
+                        .enabled
+                );
                 app.toggle_mcp_server("demo", cx);
                 app.remove_mcp_server("demo", cx);
                 let disk = app.studio.read(cx).agent.mcp_config().unwrap();

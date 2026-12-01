@@ -134,3 +134,25 @@ fn broken_mcp_json_leaves_mcp_disabled_and_agent_usable() {
     assert!(handle.mcp_config().is_err());
     handle.create_home_session().unwrap();
 }
+
+#[test]
+fn reloading_broken_mcp_json_stops_existing_servers() {
+    let dir = scratch("reload-broken");
+    let config = McpConfig {
+        servers: vec![ghost_server("ghost", true)],
+    };
+    config.save(&dir.0).unwrap();
+    let handle = offline_handle(&dir.0);
+    assert_eq!(handle.mcp_statuses().len(), 1);
+
+    std::fs::write(McpConfig::path(&dir.0), b"{ not json").unwrap();
+    assert!(handle.reload_mcp_config().is_err());
+    let empty: [(String, flowy_mcp::McpServerStatus); 0] = [];
+    assert_eq!(handle.mcp_statuses().as_slice(), empty);
+    assert!(
+        handle
+            .registered_tool_provider_ids()
+            .iter()
+            .all(|id| { !id.starts_with("mcp:") })
+    );
+}

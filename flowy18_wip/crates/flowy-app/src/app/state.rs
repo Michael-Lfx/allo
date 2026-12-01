@@ -115,6 +115,8 @@ pub struct SettingsState {
     pub(super) mcp_name: Entity<InputState>,
     pub(super) mcp_command: Entity<InputState>,
     pub(super) mcp_args: Entity<InputState>,
+    pub(super) mcp_auto_approve: Entity<InputState>,
+    pub(super) mcp_editing_name: Option<String>,
 }
 
 pub struct InviteState {

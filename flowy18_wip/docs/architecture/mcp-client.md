@@ -1,6 +1,6 @@
 # MCP 客户端（`flowy-mcp`）· 技术方案
 
-> **状态**：🔧 部分实现（stdio ＋ tools、`flowy-agent` 接入已落；设置页与 Streamable HTTP 见 §2.2）
+> **状态**：🔧 部分实现（stdio ＋ tools、`flowy-agent` 接入与设置页已落；Streamable HTTP 见 §2.2）
 > **核心原则**：MCP 工具只是又一个 `ToolProvider`。协议交给官方 `rmcp`，审批、按需激活与注册注销全部复用宿主现有机制，`flowy-agent-core` 不改一行。
 
 [← 架构索引](README.md)
@@ -71,7 +71,7 @@ flowchart LR
 | OAuth、token 存储 | 不做 | 凭据存储在 `BLOCKED.md` §5 硬阻塞 |
 | 旧 HTTP+SSE 传输 | 不做 | 已被 Streamable HTTP 取代 |
 | Streamable HTTP（无鉴权） | 📋 第二版 | 见 D5 |
-| 设置页 | 📋 计划 | 见 §3.6 |
+| 设置页 | ✅ 已实现 | 见 §3.6 |
 | 图片 / 音频结果 | 丢弃并留说明 | `ContentBlock` 无 `Image` 变体（`router-work-and-tool-extension.md` D6） |
 
 ### 2.3 架构不变量
@@ -160,7 +160,7 @@ sequenceDiagram
 
 `Connecting` →（列表成功）`Ready { tool_count }` →（断开）`Failed { message }` →（退避后）`Connecting`；禁用或关闭时任何状态 → `Stopped`（终态）。`Failed` 的消息会附带 stderr 最后一行非空输出，便于定位「找不到命令」「缺少运行时」等问题。
 
-### 3.6 设置页（计划）
+### 3.6 设置页（已实现）
 
 增删、启停 server，显示状态与失败原因，明确提示「stdio server 以你的完整用户权限运行」；文案覆盖 23 语种，遵守 `DESIGN.md` 与 `check-ui-contracts`。
 

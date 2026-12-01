@@ -66,6 +66,9 @@ pub type Connector = Arc<
 /// Called each time the published tool list changes (by hash).
 pub type ToolsChanged = Arc<dyn Fn(ToolListSnapshot) + Send + Sync>;
 
+/// Called whenever the supervised connection changes lifecycle state.
+pub type StatusChanged = Arc<dyn Fn(McpServerStatus) + Send + Sync>;
+
 /// Client-side rmcp handler: advertises Flowy and turns `list_changed`
 /// notifications into a refresh signal for the supervisor.
 #[derive(Clone, Debug)]
@@ -162,6 +165,10 @@ impl ServerConnection {
             tail.pop_front();
         }
         tail.push_back(line);
+    }
+
+    fn clear_stderr(&self) {
+        lock(&self.stderr_tail).clear();
     }
 
     fn last_stderr_line(&self) -> Option<String> {
@@ -267,9 +274,12 @@ pub fn spawn_supervisor(
     connection: Arc<ServerConnection>,
     connector: Connector,
     on_tools: ToolsChanged,
+    on_status: StatusChanged,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
-    runtime.spawn(supervise(connection, connector, on_tools, cancel))
+    runtime.spawn(supervise(
+        connection, connector, on_tools, on_status, cancel,
+    ))
 }
 
 enum SessionEnd {
@@ -281,13 +291,22 @@ async fn supervise(
     connection: Arc<ServerConnection>,
     connector: Connector,
     on_tools: ToolsChanged,
+    on_status: StatusChanged,
     cancel: CancellationToken,
 ) {
     let mut backoff = INITIAL_BACKOFF;
     while !cancel.is_cancelled() {
-        connection.set_status(McpServerStatus::Connecting);
-        let end =
-            run_session(&connection, &connector, &on_tools, &cancel).await;
+        let status = McpServerStatus::Connecting;
+        connection.set_status(status.clone());
+        on_status(status);
+        let end = run_session(
+            &connection,
+            &connector,
+            &on_tools,
+            &on_status,
+            &cancel,
+        )
+        .await;
         connection.set_peer(None);
         let SessionEnd::Failed { message, was_ready } = end else {
             break;
@@ -305,7 +324,9 @@ async fn supervise(
             retry_in_secs = backoff.as_secs(),
             "{message}"
         );
-        connection.set_status(McpServerStatus::Failed { message });
+        let status = McpServerStatus::Failed { message };
+        connection.set_status(status.clone());
+        on_status(status);
         tokio::select! {
             () = cancel.cancelled() => break,
             () = tokio::time::sleep(backoff) => {}
@@ -313,7 +334,9 @@ async fn supervise(
         backoff = (backoff * 2).min(MAX_BACKOFF);
     }
     connection.set_peer(None);
-    connection.set_status(McpServerStatus::Stopped);
+    let status = McpServerStatus::Stopped;
+    connection.set_status(status.clone());
+    on_status(status);
 }
 
 struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
@@ -330,8 +353,12 @@ async fn run_session(
     connection: &Arc<ServerConnection>,
     connector: &Connector,
     on_tools: &ToolsChanged,
+    on_status: &StatusChanged,
     cancel: &CancellationToken,
 ) -> SessionEnd {
+    // Keep diagnostics scoped to this connection attempt. Otherwise a later
+    // failure with no stderr would incorrectly repeat an old line.
+    connection.clear_stderr();
     let refresh = Arc::new(Notify::new());
     let handler = McpClientHandler {
         refresh: Arc::clone(&refresh),
@@ -394,7 +421,9 @@ async fn run_session(
         }
     };
     connection.set_peer(Some(peer.clone()));
+    let tool_count = tools.len();
     connection.publish(tools, on_tools);
+    on_status(McpServerStatus::Ready { tool_count });
     tracing::info!(
         target: "flowy.mcp",
         server = %connection.server,
@@ -416,7 +445,11 @@ async fn run_session(
             }
             () = refresh.notified() => {
                 match tokio::time::timeout(LIST_TIMEOUT, peer.list_all_tools()).await {
-                    Ok(Ok(tools)) => connection.publish(tools, on_tools),
+                    Ok(Ok(tools)) => {
+                        let tool_count = tools.len();
+                        connection.publish(tools, on_tools);
+                        on_status(McpServerStatus::Ready { tool_count });
+                    }
                     Ok(Err(error)) => tracing::warn!(
                         target: "flowy.mcp",
                         server = %connection.server,

@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{McpConfig, McpServerConfig, McpTransport};
 use crate::connection::{
-    Connector, McpServerStatus, ServerConnection, ToolListSnapshot,
-    ToolsChanged, spawn_supervisor,
+    Connector, McpServerStatus, ServerConnection, StatusChanged,
+    ToolListSnapshot, ToolsChanged, spawn_supervisor,
 };
 use crate::provider::McpServerProvider;
 use crate::stdio::stdio_connector;
@@ -18,6 +18,8 @@ use crate::stdio::stdio_connector;
 pub trait ProviderSink: Send + Sync {
     fn register(&self, provider: Arc<dyn ToolProvider>);
     fn unregister(&self, provider_id: &str);
+
+    fn status_changed(&self, _server: &str, _status: &McpServerStatus) {}
 }
 
 /// Builds a [`Connector`] for a server config. Tests substitute in-process
@@ -147,11 +149,17 @@ impl McpHub {
                 sink.register(Arc::new(provider));
             });
         let connector = (self.connectors)(&config);
+        let status_sink = Arc::clone(&self.sink);
+        let status_server = config.name.clone();
+        let on_status: StatusChanged = Arc::new(move |status| {
+            status_sink.status_changed(&status_server, &status);
+        });
         let task = spawn_supervisor(
             &self.runtime,
             Arc::clone(&connection),
             connector,
             on_tools,
+            on_status,
             cancel.clone(),
         );
         RunningServer {

@@ -25,23 +25,21 @@ impl ProviderSink for HarnessSink {
             let _ = harness.unregister_tool_provider(provider_id);
         }
     }
+
+    fn status_changed(&self, server: &str, status: &McpServerStatus) {
+        if let Some(harness) = self.0.upgrade() {
+            harness.state.push_update(super::AgentUpdate::McpStatus {
+                server: server.to_owned(),
+                status: status.clone(),
+            });
+        }
+    }
 }
 
 impl AgentHandle {
     /// Start the MCP hub with the persisted config. Called once at boot; a
     /// broken `mcp.json` is logged and leaves MCP disabled.
     pub(super) fn start_mcp(&self) {
-        let config = match McpConfig::load(&self.inner.state.root) {
-            Ok(config) => config,
-            Err(error) => {
-                tracing::warn!(
-                    target: "flowy.mcp",
-                    error = %error,
-                    "mcp.json could not be loaded; MCP servers disabled"
-                );
-                McpConfig::default()
-            }
-        };
         let hub = self.inner.mcp.get_or_init(|| {
             McpHub::new(
                 self.inner.runtime.clone(),
@@ -49,7 +47,17 @@ impl AgentHandle {
                 flowy_mcp::default_connectors(),
             )
         });
-        hub.apply(&config);
+        match McpConfig::load(&self.inner.state.root) {
+            Ok(config) => hub.apply(&config),
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.mcp",
+                    error = %error,
+                    "mcp.json could not be loaded; MCP servers disabled"
+                );
+                hub.shutdown();
+            }
+        }
     }
 
     /// Persist `config` and apply it to the running hub.
@@ -73,12 +81,20 @@ impl AgentHandle {
     ///
     /// # Errors
     ///
-    /// Returns the read, parse, or validation error; the running set is
-    /// unchanged then.
+    /// Returns the read, parse, or validation error. A broken file disables
+    /// the currently running MCP servers before returning the error.
     pub fn reload_mcp_config(
         &self,
     ) -> Result<McpConfig, flowy_mcp::ConfigError> {
-        let config = McpConfig::load(&self.inner.state.root)?;
+        let config = match McpConfig::load(&self.inner.state.root) {
+            Ok(config) => config,
+            Err(error) => {
+                if let Some(hub) = self.inner.mcp.get() {
+                    hub.shutdown();
+                }
+                return Err(error);
+            }
+        };
         if let Some(hub) = self.inner.mcp.get() {
             hub.apply(&config);
         }

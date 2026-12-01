@@ -145,6 +145,7 @@ fn duplex_connector(server: TestServer, slot: ServerSlot) -> Connector {
 struct RecordingSink {
     registered: Mutex<Vec<Arc<dyn ToolProvider>>>,
     unregistered: Mutex<Vec<String>>,
+    statuses: Mutex<Vec<(String, McpServerStatus)>>,
 }
 
 impl ProviderSink for RecordingSink {
@@ -157,6 +158,13 @@ impl ProviderSink for RecordingSink {
             .lock()
             .unwrap()
             .push(provider_id.to_owned());
+    }
+
+    fn status_changed(&self, server: &str, status: &McpServerStatus) {
+        self.statuses
+            .lock()
+            .unwrap()
+            .push((server.to_owned(), status.clone()));
     }
 }
 
@@ -281,6 +289,19 @@ fn mounted(provider: &Arc<dyn ToolProvider>) -> ToolRegistry {
 #[tokio::test(flavor = "multi_thread")]
 async fn hub_registers_deferred_namespaced_tools_and_calls_them() {
     let fixture = connected_fixture().await;
+    let statuses = Arc::clone(&fixture.sink);
+    wait_until("ready status event", || {
+        statuses
+            .statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(server, status)| {
+                server == "demo"
+                    && matches!(status, McpServerStatus::Ready { .. })
+            })
+    })
+    .await;
     let provider = fixture.sink.latest();
     assert_eq!(provider.id(), "mcp:demo");
     assert_eq!(provider.version().map(str::len), Some(64));
