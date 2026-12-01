@@ -21885,3 +21885,460 @@ async fn sf16_repair_round_with_only_coach_class_rows_consumes_and_skips_next() 
     assert_eq!(second.status, "skipped");
     assert_eq!(calls.calls.load(AtomicOrdering::SeqCst), 1, "二回合零 LLM");
 }
+
+
+// ---------------------------------------------------------------------------
+// sf12 到期读数单源片段 + quiz 选题活性过滤（G10 / G11）
+// ---------------------------------------------------------------------------
+
+/// sf12 卡夹具：给课时插一枚活动行 + 一枚到期复习卡（stability 1 / 上次
+/// 推进 5 天前 = 软闸低 R 形态），返回 (activity_id, review_item_id)。
+async fn seed_served_card(
+    service: &LearningService,
+    lesson_id: &str,
+    enrollment_id: &str,
+    kind: &str,
+    due_at: i64,
+) -> (String, String) {
+    let pool = service.pool_for_tests();
+    let activity_id = LearningActivityId::new().into_string();
+    let position: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(position) + 1, 0) FROM learning_activities WHERE lesson_id = ?",
+    )
+    .bind(lesson_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_activities \
+         (activity_id, lesson_id, kind, prompt, config_json, position) \
+         VALUES (?, ?, ?, 'sf12 题面', ?, ?)",
+    )
+    .bind(&activity_id)
+    .bind(lesson_id)
+    .bind(kind)
+    .bind(r#"{"answer":"B","options":["A","B"],"explanation":"","distractors":[],"matches":[]}"#)
+    .bind(position)
+    .execute(pool)
+    .await
+    .unwrap();
+    let review_item_id = LearningReviewItemId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_review_items \
+         (review_item_id, enrollment_id, activity_id, due_at, stability_days, difficulty, \
+          review_count, lapse_count, last_reviewed_at, updated_at) \
+         VALUES (?, ?, ?, ?, 1.0, 5.0, 1, 0, ?, ?)",
+    )
+    .bind(&review_item_id)
+    .bind(enrollment_id)
+    .bind(&activity_id)
+    .bind(due_at)
+    .bind(due_at - 5 * 86_400_000)
+    .bind(now_ms())
+    .execute(pool)
+    .await
+    .unwrap();
+    (activity_id, review_item_id)
+}
+
+/// sf12 软闸供给节点夹具：准备课教 X@teach，主干课候选 assumes X@apply
+/// （soft_gate_blocked_reports_supplier_due_count 同构），返回
+/// (准备课 id, 供给节点 id, 主干课 id, 准备课 enrollment_id)。
+async fn seed_soft_gate_pair(
+    service: &LearningService,
+    user_id: &UserId,
+) -> (String, String, LearningCourseId, String) {
+    let (prep_course, prep_module) = insert_graph_course_shell(service, "准备课").await;
+    let concept_x = mint_registry_concept(service, "特征值").await;
+    let supplier =
+        insert_graph_node_with_ref(service, &prep_module, "教特征值", &concept_x, "teaches", "teach")
+            .await;
+    let (main_course, main_module) = insert_graph_course_shell(service, "主干课").await;
+    let main_course_id = LearningCourseId::parse(&main_course).unwrap();
+    insert_graph_node_with_ref(service, &main_module, "应用特征值", &concept_x, "assumes", "apply")
+        .await;
+    let enrollment_id = LearningEnrollmentId::new().into_string();
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&enrollment_id)
+    .bind(user_id.as_str())
+    .bind(&prep_course)
+    .bind(now)
+    .bind(now)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    (prep_course, supplier, main_course_id, enrollment_id)
+}
+
+/// 软闸供给 due 读数（真实组装面 course_detail → ready_partition），
+/// 并钉住「被挡条目恰一条」的夹具前提。
+async fn soft_gate_supplier_due(
+    service: &LearningService,
+    main_course: &LearningCourseId,
+    user_id: &UserId,
+) -> i64 {
+    let detail = service
+        .course_detail(main_course, Some(user_id))
+        .await
+        .unwrap();
+    let graph = detail
+        .graph
+        .expect("graph course detail carries the graph view");
+    assert_eq!(
+        graph.blocked.len(),
+        1,
+        "低 R 供给挡候选（夹具必须成立）: {:?}",
+        graph.blocked
+    );
+    graph.blocked[0].due_count
+}
+
+/// sf12 红→绿（票面 G10 探针 1 的软闸臂）：edit-pending 的卡，复习队列与
+/// 徽章早已排除（review.rs / course.rs WHERE），但软闸供给 due 只滤归档
+/// ——「现在有多少可行动的到期卡」四处读数必须同一活性链。接入可服务卡
+/// 片段后 edit-pending 卡在软闸 due 里退场；R 面不受影响（记忆强度读数
+/// 不是行动读数，被挡条目照在）。
+#[tokio::test]
+async fn soft_gate_supplier_due_matches_served_queue_on_card_liveness() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+    let (prep_course, supplier, main_course, enrollment_id) =
+        seed_soft_gate_pair(&service, &user_id).await;
+    let now = now_ms();
+    let day = 86_400_000i64;
+    let (_, _) =
+        seed_served_card(&service, &supplier, &enrollment_id, "single_choice", now - day).await;
+    let (_, b_item) =
+        seed_served_card(&service, &supplier, &enrollment_id, "true_false", now - day).await;
+    let (_, c_item) =
+        seed_served_card(&service, &supplier, &enrollment_id, "fill_in_blank", now - day).await;
+    service
+        .archive_review_item(&LearningReviewItemId::parse(&c_item).unwrap(), &user_id)
+        .await
+        .unwrap();
+    service
+        .mark_review_edit_pending(&LearningReviewItemId::parse(&b_item).unwrap(), &user_id, None)
+        .await
+        .unwrap();
+
+    // 队列与徽章（改前已对）：三张卡只服务未归档未待修的 A。
+    let queue = service
+        .due_reviews(
+            &user_id,
+            30,
+            &[LearningCourseId::parse(&prep_course).unwrap()],
+            true,
+            false,
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "队列只出未归档未待修卡");
+    assert_eq!(queue[0].question.kind, ActivityKind::SingleChoice);
+    let badge = service
+        .list_courses(&user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id.as_str() == prep_course)
+        .unwrap()
+        .due_today;
+    assert_eq!(badge, 1, "徽章同口径");
+
+    // 软闸 due（红）：edit-pending 的 B 现在仍被数进去（2 ≠ 1）。
+    assert_eq!(
+        soft_gate_supplier_due(&service, &main_course, &user_id).await,
+        1,
+        "软闸 due 必须与队列同活性口径"
+    );
+}
+
+/// sf12 软闸语义变化钉（票面订正节已裁可接受）：归档供给课的 due 归 0
+/// （前端转早练文案）。R 面照旧全宽——被挡条目保留，只是到期数如实归零
+/// （ADR-0017 修正案：归档课已掌握的前置照常支撑就绪门）。
+#[tokio::test]
+async fn soft_gate_supplier_due_drops_to_zero_when_supply_course_is_archived() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let owner_id = nomifun_db::installation_owner_id(database.pool())
+        .await
+        .unwrap();
+    let user_id = UserId::parse(owner_id).unwrap();
+    let service = LearningService::new(database.pool().clone());
+    let (prep_course, supplier, main_course, enrollment_id) =
+        seed_soft_gate_pair(&service, &user_id).await;
+    let (_, _) = seed_served_card(
+        &service,
+        &supplier,
+        &enrollment_id,
+        "single_choice",
+        now_ms() - 86_400_000,
+    )
+    .await;
+    assert!(
+        soft_gate_supplier_due(&service, &main_course, &user_id).await >= 1,
+        "夹具必须先数到供给到期卡"
+    );
+
+    service
+        .set_course_archived(&LearningCourseId::parse(&prep_course).unwrap(), true)
+        .await
+        .unwrap();
+    let detail = service
+        .course_detail(&main_course, Some(&user_id))
+        .await
+        .unwrap();
+    let graph = detail.graph.expect("graph view survives supplier archiving");
+    assert_eq!(
+        graph.blocked.len(),
+        1,
+        "R 面全宽：归档供给课照旧支撑就绪门（ADR-0017 修正案）"
+    );
+    assert_eq!(
+        graph.blocked[0].due_count, 0,
+        "归档供给课的 due 归 0（红：改前仍照数）"
+    );
+}
+
+/// sf12 别名遮蔽护栏（实现正确性测试，先写好放着）：「可服务卡」骨架
+/// 刻意不带 learning_courses join——course.rs 的徽章子查询靠外层别名 `c`
+/// 关联。片段若自带 `JOIN learning_courses c`，内层 `c` 遮蔽外层，
+/// 关联恒真，每门课都数到全用户的到期卡。两门课、不同卡数，另加他人卡
+/// 与死卡干扰项，各自计数必须分毫不差。
+#[tokio::test]
+async fn due_badge_counts_stay_per_course_with_shared_card_join() {
+    let (service, user_id) = checkin_test_service().await;
+    let now = now_ms();
+    let (course_a, lesson_a, enrollment_a) =
+        seed_course_with_lesson(&service, &user_id, now).await;
+    let (course_b, lesson_b, enrollment_b) =
+        seed_course_with_lesson(&service, &user_id, now).await;
+
+    // A：两张到期活卡。B：一张到期活卡 + 一张归档卡 + 一张待修卡。
+    let (_, _) =
+        seed_served_card(&service, &lesson_a, &enrollment_a, "single_choice", now - 1000).await;
+    let (_, _) =
+        seed_served_card(&service, &lesson_a, &enrollment_a, "true_false", now - 1000).await;
+    let (_, _) =
+        seed_served_card(&service, &lesson_b, &enrollment_b, "single_choice", now - 1000).await;
+    let (_, b_archived) =
+        seed_served_card(&service, &lesson_b, &enrollment_b, "true_false", now - 1000).await;
+    let (_, b_pending) =
+        seed_served_card(&service, &lesson_b, &enrollment_b, "fill_in_blank", now - 1000).await;
+    service
+        .archive_review_item(&LearningReviewItemId::parse(&b_archived).unwrap(), &user_id)
+        .await
+        .unwrap();
+    service
+        .mark_review_edit_pending(&LearningReviewItemId::parse(&b_pending).unwrap(), &user_id, None)
+        .await
+        .unwrap();
+
+    // 他人卡干扰项：课程 A 里另一个用户的到期卡不进本用户徽章。
+    let other_enrollment = LearningEnrollmentId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_enrollments \
+         (enrollment_id, user_id, course_id, enrolled_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&other_enrollment)
+    .bind(generate_id())
+    .bind(&course_a)
+    .bind(now)
+    .bind(now)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    let (_, _) =
+        seed_served_card(&service, &lesson_a, &other_enrollment, "single_choice", now - 1000).await;
+
+    let summaries = service.list_courses(&user_id).await.unwrap();
+    let a = summaries
+        .iter()
+        .find(|c| c.id.as_str() == course_a)
+        .expect("course A listed");
+    let b = summaries
+        .iter()
+        .find(|c| c.id.as_str() == course_b)
+        .expect("course B listed");
+    assert_eq!(
+        a.due_today, 2,
+        "A 只数本用户两张活卡（别名遮蔽陷阱会数到全部到期卡）"
+    );
+    assert_eq!(b.due_today, 1, "B 只数本用户一张活卡");
+    let detail_a = service
+        .course_detail(&LearningCourseId::parse(&course_a).unwrap(), Some(&user_id))
+        .await
+        .unwrap();
+    let detail_b = service
+        .course_detail(&LearningCourseId::parse(&course_b).unwrap(), Some(&user_id))
+        .await
+        .unwrap();
+    assert_eq!(detail_a.due_review_count, 2, "详情计数同口径");
+    assert_eq!(detail_b.due_review_count, 1, "详情计数同口径");
+}
+
+/// sf12 红→绿（票面 G10 探针 3 的读数臂）：退役题型（matching）的存量卡
+/// 「保留只是不出队」（models.rs review_eligible），但徽章/记忆负荷不过
+/// 题型也不连题目行——计入即误导（点进队列没有这张卡）。可服务卡片段接
+/// 注册表白名单 + 活性链后：due_today / due_review_count / 逾期 / 状态
+/// 分布全部退场；队列口径逐字不动（它就是收敛目标口径）。
+#[tokio::test]
+async fn retired_matching_cards_stay_out_of_due_readouts() {
+    let (service, user_id) = checkin_test_service().await;
+    let now = now_ms();
+    let (course_id, lesson_id, enrollment_id) =
+        seed_course_with_lesson(&service, &user_id, now).await;
+    let (_, _) =
+        seed_served_card(&service, &lesson_id, &enrollment_id, "single_choice", now - 1000).await;
+    // 旧档模拟：matching 活动上 pf5 前种下的存量死卡（due）。
+    let (_, _) =
+        seed_served_card(&service, &lesson_id, &enrollment_id, "matching", now - 1000).await;
+
+    let badge = service
+        .list_courses(&user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id.as_str() == course_id)
+        .unwrap()
+        .due_today;
+    assert_eq!(badge, 1, "matching 存量卡不入 due_today（红：改前 2）");
+    let detail = service
+        .course_detail(&LearningCourseId::parse(&course_id).unwrap(), Some(&user_id))
+        .await
+        .unwrap();
+    assert_eq!(detail.due_review_count, 1, "详情计数同口径（红：改前 2）");
+    let stats = service.memory_health_stats(&user_id, 480).await.unwrap();
+    assert_eq!(
+        stats.overdue_count, 1,
+        "matching 卡不入逾期/负荷预报（红：改前 2）"
+    );
+    let young = stats
+        .state_distribution
+        .iter()
+        .find(|bucket| bucket.key == "young")
+        .unwrap()
+        .count;
+    assert_eq!(young, 1, "状态分布同活性链（红：改前 2）");
+    // 账本零触碰 + 队列口径不动（收敛目标）。
+    let stored: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM learning_review_items r \
+         JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+         WHERE e.user_id = ?",
+    )
+    .bind(user_id.as_str())
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(stored.0, 2, "存量卡行保留，不被清理");
+    let queue = service
+        .due_reviews(&user_id, 30, &[], true, false, &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "队列口径不动：matching 不出队");
+    assert_eq!(queue[0].question.kind, ActivityKind::SingleChoice);
+}
+
+/// sf12 红→绿（票面 G11 探针 2）：quiz 选题不看题目活性——卡被归档或
+/// 待修（用户明确搁置）的题照出。R-b 题级谓词（本报名下无卡或卡未归档
+/// 未待修）后：这两个节点如实跳过（无题可选）。
+#[tokio::test]
+async fn quiz_round_skips_questions_with_archived_or_edit_pending_cards() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    // 完成课时种卡（seed_lesson_review_items）后，把节点 0 的卡归档、
+    // 节点 1 的卡待修——队列面早已排除，quiz 面跟进同一活性口径。
+    async fn card_of(service: &LearningService, activity_id: &str) -> LearningReviewItemId {
+        let id: String = sqlx::query_scalar(
+            "SELECT review_item_id FROM learning_review_items WHERE activity_id = ?",
+        )
+        .bind(activity_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+        LearningReviewItemId::parse(&id).unwrap()
+    }
+    service
+        .archive_review_item(&card_of(&service, &activities[0]).await, &user_id)
+        .await
+        .unwrap();
+    service
+        .mark_review_edit_pending(&card_of(&service, &activities[1]).await, &user_id, None)
+        .await
+        .unwrap();
+
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+    assert_eq!(
+        round.questions.len(),
+        4,
+        "归档/待修节点如实跳过（红：改前 6）"
+    );
+    assert!(
+        round.questions.iter().all(|q| q.node_id.as_str() != lessons[0]
+            && q.node_id.as_str() != lessons[1]),
+        "被搁置题不得进回合: {:?}",
+        round
+            .questions
+            .iter()
+            .map(|q| q.node_id.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// sf12 红→绿（票面 G11 的退役臂）：quiz 选题白名单含退役 matching——
+/// 存量 matching 题照出。R-b 换 quiz 专用清单（OBJECTIVE_KIND_SQL_LIST
+/// 原地不动——教新 XP / 题目管理共用）后：matching 节点如实跳过。
+#[tokio::test]
+async fn quiz_round_never_serves_retired_matching_questions() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    // 节点 0 换成纯 matching（pf5 前存量课形态）：删单选题、插 matching。
+    sqlx::query("DELETE FROM learning_activities WHERE activity_id = ?")
+        .bind(&activities[0])
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_activities \
+         (activity_id, lesson_id, kind, prompt, config_json, position) \
+         VALUES (?, ?, 'matching', '旧匹配题', ?, 0)",
+    )
+    .bind(LearningActivityId::new().into_string())
+    .bind(&lessons[0])
+    .bind(r#"{"answer":[],"options":[],"explanation":"","distractors":[],"matches":[]}"#)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    for lesson in &lessons {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+
+    let round = service.quiz_start(&user_id, &course).await.unwrap();
+    assert_eq!(
+        round.questions.len(),
+        5,
+        "matching 节点如实跳过（红：改前 6）"
+    );
+    assert!(
+        round
+            .questions
+            .iter()
+            .all(|q| q.kind != ActivityKind::Matching),
+        "退役题型不得进 quiz 回合"
+    );
+}

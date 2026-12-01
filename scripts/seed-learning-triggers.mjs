@@ -961,12 +961,21 @@ function cleanupFresh(db, userId, courseId) {
 
 /** App-口径 readout: the same SQL shapes the backend uses. */
 function printReadout(db, userId, courseId, now, tz, seedInfo = { isGraph: false, lessonIds: [], completedCount: 0 }) {
+  // sf12 single-source: mirrors course.rs due_today — the served-card FROM
+  // skeleton (card → enrollment → activity → lesson → module) plus the
+  // existing-and-enabled course filter, and the registry-derived
+  // review_eligible whitelist (ActivityKind::ALL minus deprecated matching).
   const dueCount = db
     .query(
       'SELECT COUNT(*) AS n FROM learning_review_items r \
        JOIN learning_enrollments e ON e.enrollment_id = r.enrollment_id \
+       JOIN learning_activities a ON a.activity_id = r.activity_id \
+       JOIN learning_lessons l ON l.lesson_id = a.lesson_id \
+       JOIN learning_modules m ON m.module_id = l.module_id \
        JOIN learning_courses c ON c.course_id = e.course_id AND c.deleted_at IS NULL AND c.enabled = 1 \
-       WHERE e.user_id = ? AND r.due_at <= ? AND r.archived_at IS NULL AND r.edit_pending_at IS NULL',
+       WHERE e.user_id = ? AND r.due_at <= ? AND r.archived_at IS NULL AND r.edit_pending_at IS NULL \
+         AND a.kind IN (\'single_choice\', \'true_false\', \'reflection\', \'fill_in_blank\', \
+                        \'multi_choice\', \'numeric\', \'ordering\', \'classify\', \'open_question\')',
     )
     .get(userId, now).n;
   const settledNodes = db
