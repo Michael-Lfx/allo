@@ -112,6 +112,17 @@ pub use learning_graph::{ReplayRawReply, ReplayRawReview, replay_review_with_raw
 /// sf24 通用探针回放缝（smoke prompt-replay）：教练 / 评审两通道、system 可
 /// 覆盖、只调一次、回包原文返回——不解析、不过门、不重试。
 pub use learning_graph::{RawCallChannel, replay_raw_call};
+/// rs10 分块冻结探针缝（smoke staged-replay）：分轮 system 装配 + 挂号表 /
+/// 碎片机械核公开薄封装——多轮编排落在探针侧，生产评审路径零改动。
+pub use learning_graph::{
+    FragmentsCheck, ProvenanceCheck, StagedReviewAnchor, StagedReviewStage, fragments_check,
+    provenance_table_check, staged_review_system,
+};
+/// rs10 探针聚合轮的输出契约核（与生产评审主路同款 `validate_review` 薄导出
+/// ——聚合轮回包过同一形状门，读数不另立标准。ContractViolation 的正主在
+/// structure_contract；growth_contract 里的是私有借用，不可直接再导）。
+pub use learning_graph::growth_contract::validate_review;
+pub use learning_graph::structure_contract::ContractViolation;
 /// sf24 探针的装配单源（R-b）：重裁 user 全文与教练面概念缺口块——探针与
 /// 实验侧离线装配合成输入时与生产模板同源，不另抄一份。
 pub use learning_graph::{concept_gap_block, redraft_user};

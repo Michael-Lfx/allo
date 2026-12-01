@@ -2549,6 +2549,323 @@ fn read_raw_review_reply(raw: &str) -> ReplayRawReply {
     })
 }
 
+// ── rs10 分块冻结探针缝（smoke staged-replay 臂专用公开面）────────────────
+//
+// 分块冻结（挂号表按提名分块 → 机械核 → 冻结接受行 → 只重裁被点名块 → 聚合
+// 轮拿已核定表出 verdict）在动生产路径（rs11）之前先量三件事：守恒率 / 泄漏
+// 率 / 成本。本节只提供探针侧的公开缝——分轮 system 装配与两件机械核的公开
+// 薄封装；多轮编排本身落在 `nomifun-app` 的 smoke 臂里。生产评审路径
+// （`concept_review` / `concept_review_system` / 9 份既有提示词常量 / 机械核
+// 三件实现体）零改动：以下常量全部新增，既有常量一字不动。
+
+/// 分轮评审判（rs10）：挂号表轮 / 碎片裁决轮 / 聚合轮——[`staged_review_system`]
+/// 按判取段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedReviewStage {
+    /// 挂号表轮：只核对并输出被索取提名的 `term_provenance` 行。
+    Table,
+    /// 碎片裁决轮：只对被索取的点名片段逐条给 `fragments` 裁决行。
+    Fragments,
+    /// 聚合轮：输入是已核定表与裁决，只输出 verdict/problems/reuse/findings。
+    Verdict,
+}
+
+/// 分轮评审的公共头（rs10）：多轮分块的角色框定 + 各轮通用的材料纪律——
+/// 语义从 [`CONCEPT_REVIEW_HEAD`] 收窄（严格加法：既有常量一字不动）。
+const STAGED_REVIEW_HEAD: &str = r#"你是一名概念评审员：本批评审改为多轮分块进行——挂号表轮、碎片裁决轮、聚合轮各司其职，每轮只产出自己被索取的块。结构门（机器，已通过）保证过：名字都能解析、每条 assumes 都被既往批次的已教账覆盖（同批兄弟的 teaches 与本批铸名不算供给）、批量与标题合法。你只查结构门查不了的概念面问题。
+
+【分轮纪律（每一轮都适用）】
+- 口径分层：【已教概念账】是跨课程全局账——学习者在其他课程学会的概念也在里面；【花名册】与【覆盖读数】是本课程口径。账非空而花名册为空是常态（老学习者开新课），不是材料矛盾，不要报。
+- 事实以材料为准：【已教概念账】【花名册】与待批 JSON 里的 mints 是全部事实源——名单里有的就是有，没有的才是没有；不要凭印象断言「某概念没人教过」。
+- 「简单」不等于常识——课程内的基础概念也要挂号；既像常识又像本课概念的两可词，按概念处理（要求挂号）。
+"#;
+
+/// 挂号表轮的契约段（rs10，探针候选文本）：语义从 [`CRITERION_ONE_V2`] 与
+/// [`TABLE_OUTPUT_CONTRACT`] 收窄——只保留「逐词落行 + 行形状 + 五值出处 +
+/// 自证禁令 + 缺失自认」的面，处置权（打回/放行）让渡给聚合轮。
+const STAGED_TABLE_BODY: &str = r#"
+【本轮：挂号表轮——本轮只输出被索取的块，禁止输出其它键】
+- 本轮只核对并输出被索取块的 `term_provenance` 挂号表行，回包形状：{ "term_provenance": [ 行… ] }——禁止输出 verdict、problems、fragments、reuse、findings 等其它任何键。
+- 逐块独立判定：每个被索取的提名各看各的定义与出处，与其它提名、其它块无关；不要因为别的块的判断改写本块的行。
+- 逐词落行：把被索取提名的**定义**里引用或预设的领域名词逐个一行。出处核对四入口：①已教/已会声明（已教账里的正名或别名）、②本节点 teaches（本节点自教）、③本节点 assumes、④课程外通用常识；四处皆无 = 如实报「缺失」——缺失是合法的自认通道，处置交给聚合轮，绝不要把查无出处的缺口洗成常识。
+- 每行形状：{ "concept": "提名名", "term": "该提名定义里引用或预设的领域名词", "source": "已教|已会声明|自教|常识|缺失", "ref": "出处概念名" }；常识/缺失行不写 ref。
+- 自查首项：自教行 ref ≠ 本行 concept——自己不能证明自己：`{ "concept": "X", "term": "T", "source": "自教", "ref": "X" }` 恒无效。
+- 报**已教/已会声明**：ref 必填，逐字照抄**已教账/已会声明**的正名或别名——**登记表在册不等于已教**；ref 写了本批铸名或提名的名字 = 无效（本批产出不是已教出处）。
+- 报**自教**：ref 必填，逐字照抄**教本行 concept 的节点自己的 teaches** 里的概念名；多节点教同一概念取交集；**批内兄弟不供给**。
+- **直接出处（已教/已会声明/自教行）**：term 必须等于 ref 本身或其活跃别名——父概念/整体/描述短语不算直接出处。
+- 报**常识**：term 是课程外、无需教学的通用背景词，不写 ref；常识/缺失行的 term 必须逐字取自该提名定义原文（可带尾随括注）。
+"#;
+
+/// 碎片裁决轮的契约段（rs10，探针候选文本）：语义从 [`FRAGMENT_OUTPUT_CONTRACT`]
+/// 收窄——保留行形状、三值裁决词表、「判名词必配 problems 指名」的机械核配对
+/// 约束与范围外边界来源约束；修法菜单照录（与 [`FRAGMENT_FIX_MENU_BASELINE`]
+/// 同文，机械核 `check_out_of_scope_row` 的三件面照在）。
+const STAGED_FRAGMENTS_BODY: &str = r#"
+【本轮：碎片裁决轮——本轮只输出被索取的块，禁止输出其它键】
+- 本轮只对被索取的片段逐条裁决，回包形状：{ "fragments": [ 行… ], "problems": [ 仅当裁了名词 ] }——禁止输出 verdict、term_provenance、reuse、findings 等其它任何键。
+- 逐块独立判定：每个片段各看各的出处与声明，与其它片段、其它块无关；不要因为别的片段的裁决改写本片段的结论。
+- 每行形状：{ "term": "片段原文", "verdict": "噪声|名词|范围外", "source": "definition|node_title|intent|scope", "note": "一句话依据" }。term 与清单逐字对照（子串互含也算处置）。
+- 裁**噪声**：切词碎片或元语言组合，放行；note 写一句依据。「像名词」但拿不准的，按名词处理。
+- 裁**名词**：像样的领域名词却无出处——必须**同时在 problems 里指名该片段**（issue 写清缺的是什么），否则本轮结论无效。修法限三选一：并入本批某提名定义改写绕开 / 并入某节点 teaches 挂号自教 / 课程用语表增词提案（写进 findings，勿自行改登记表）。
+- 裁**范围外**：该片段是某节点 intent/scope 声明里的边界提及（「不教 X」「X 留待后续」类否定边界）或本批教出可指认的正向声明——诚实写边界、正向声明教什么不打回。范围外行必须引 [intent] 或 [scope] 来源、且 term 逐字命中对应字段原文；显示名/定义里的正向用词不构成边界声明，不得判范围外。「为后续…」的路线图提及判噪声。
+- problems 行形状：{ "node": "节点标题或空串", "field": "teaches|assumes|mints|title|difficulty", "issue": "问题是什么，指名具体概念", "advice": "一条可执行的修复提示" }。
+"#;
+
+/// 聚合轮的契约段（rs10，探针候选文本）：语义从 [`CONCEPT_REVIEW_TAIL`] 收窄
+/// ——判据②③④ + 复用裁决 + findings 通道 + 输出契约，叠加冻结纪律（已核定
+/// 行是机器核过的事实：不得改写、不得洗成常识、不重新输出两表）。
+const STAGED_VERDICT_BODY: &str = r#"
+【本轮：聚合轮——本轮只输出被索取的块，禁止输出其它键】
+- 输入中的【已核定挂号表】与【已核定碎片裁决】是机器核过的事实：**不得改写、不得重新找出处、不得把已核定的出处洗成常识**；挂号表与碎片裁决本轮不重做、不重新输出。回包形状：{ "verdict": "pass|reject", "problems": […], "reuse": […], "findings": […] }——verdict 必填，其余为可省数组；禁止输出 term_provenance、fragments 键。
+- 前提足够：把「已教账 ∪ 节点声明的 assumes」当作学习者此刻已知的全部（本批 teaches 不算——同批互不依赖），逐节点问：凭这些，学得了这条节点的内容吗？内容真实依赖、却既无出处也未声明的对象/方法/记号 = 跳步——打回并指名缺的是哪一个。**禁则：批内兄弟节点教出的概念不算已教，不得以「批内兄弟会教」为由建议任何节点挂 assumes**。
+- 命名与内涵一致：铸名的定义说的就是名字所指的东西；同一概念用了两个不同名字（应复用既有名）时，**不要打回**——写进 reuse 数组；只有重叠对象在材料里没有任何 concept_id 可指时才打回。
+- 难度诚实：节点申报的 difficulty 与内容实际相符——形式化/证明类内容不得压 1-2 档；内容过载可附拆分建议。
+- 已核定挂号表里报「缺失」的行是机器核过的自认缺口：如该缺口构成打回硬伤，在 problems 里指名该名词；不要当无缺口放行，也不要改写它的出处。
+- 复用裁决（每条提名必裁）：候选缺席 = 登记表无近邻，直接裁新铸。裁复用 = 写进 reuse 数组（{ "name": "<提名名>", "concept_id": "<登记表概念 id>" }）；concept_id 必须是评审材料里出现过的真实 id，编造即违约。new_aliases 提名的语义就是「既有概念的新名字」——必须裁复用。
+- findings：数据缺陷观察（不打回，只留痕）写进 findings 数组（{ "node": "", "field": "", "issue": "", "advice": "" }）；没有观察就不写这个键。
+- 问题按严重度降序，至多 8 条；每条都必须是你能从材料确认的硬伤；一条硬伤都没有就 pass，绝不为了「显得尽责」凑问题。只输出 JSON，不要任何解释。
+"#;
+
+/// 分轮 system 装配（rs10）：`STAGED_REVIEW_HEAD` + 按判取的契约段 + 索取块
+/// 清单（Table = 提名名；Fragments = 被点名片段；Verdict = 无块清单——聚合
+/// 轮的输入在 user 侧）。`blocks` 只进 system 的索取面，被索取块的实际材料
+/// 由探针在 user 侧携带（`u0` 本就含全批）。
+pub fn staged_review_system(stage: StagedReviewStage, blocks: &[&str]) -> String {
+    let body = match stage {
+        StagedReviewStage::Table => STAGED_TABLE_BODY,
+        StagedReviewStage::Fragments => STAGED_FRAGMENTS_BODY,
+        StagedReviewStage::Verdict => STAGED_VERDICT_BODY,
+    };
+    let mut out = format!("{STAGED_REVIEW_HEAD}{body}");
+    if !blocks.is_empty() {
+        let list = blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| format!("{}. {block}", index + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push_str(&format!("\n\n【本轮索取的块】\n{list}"));
+    }
+    out
+}
+
+/// rs10 探针锚（公开投影）：`ExternalAnchor` 为 crate 内私有，探针锚用这份
+/// 扁平三字段——挂号表行的批外放行域只消费 canonical（f1 A1），来源注记在
+/// 探针读数面不参与机械核。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedReviewAnchor {
+    /// 产生本锚的提名名。
+    pub name: String,
+    /// 登记表概念 id。
+    pub concept_id: String,
+    /// 登记表正名（行 concept 的放行对照面）。
+    pub canonical: String,
+}
+
+/// 一次挂号表机械核的探针读数（rs10）：`accepted` = 被机械核接受（可冻结）
+/// 的行下标（行级作废的循环自证/自落行除外——sf13）；`violations` = 死因
+/// （格式对齐生产「挂号表不可用:…」），非空 = 整表否决、无冻结行。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProvenanceCheck {
+    pub accepted: Vec<usize>,
+    pub violations: Vec<String>,
+}
+
+/// 一次碎片机械核的探针读数（rs10）：`accepted` = 被接受的裁决行下标（Ok =
+/// 全部；Err = 空）；`unhandled` = 未处置片段词（如实上报不洗）；`violations`
+/// = 死因（格式对齐生产「碎片裁决不可用:…」）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FragmentsCheck {
+    pub accepted: Vec<usize>,
+    pub unhandled: Vec<String>,
+    pub violations: Vec<String>,
+}
+
+/// 点名清单 JSON 行（rs10 探针输入形状）：`source` 复用
+/// [`fragment_verdict::FragmentSource`] 的既有 serde 词表（definition/
+/// node_title/intent/scope），不另立一套。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct StagedNamingRow {
+    pub(crate) term: String,
+    pub(crate) source: fragment_verdict::FragmentSource,
+}
+
+/// 探针回包 → 顶层键的 JSON 数组（rs10）：接受裸数组与 `{key: [...]}` 对象
+/// 两种形状（分轮契约只要索取块；裸数组是宽容面）。其余形状如实报错——探
+/// 针只给「围栏缺失」级的宽容，机器替模型补结论的宽容不复制。
+fn staged_top_level_array(raw: &str, key: &str) -> Result<Vec<serde_json::Value>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw.trim()).map_err(|error| error.to_string())?;
+    match value {
+        serde_json::Value::Array(array) => Ok(array),
+        serde_json::Value::Object(map) => match map.get(key) {
+            Some(serde_json::Value::Array(array)) => Ok(array.clone()),
+            _ => Err(format!("缺 {key} 数组")),
+        },
+        _ => Err("不是 JSON 数组或对象".into()),
+    }
+}
+
+/// 挂号表机械核的公开薄封装（rs10）：[`provenance::validate_term_provenance_domain`]
+/// 同款核对，域/锚装配与 [`replay_concept_review`] 同源——`domain_known` 小写
+/// 折叠进兼容构造（covered ∪ pool 同集），`anchors` 折成批外放行锚；执法档
+/// 与行级作废开关按进程现取（与生产每轮同缝）。`pass` 取 false（集料脚位）
+/// ——分块探针的表轮没有 verdict 通道，「缺失」行是合法自认，裁决让渡聚合
+/// 轮；`rows_json` 接受裸数组或 `{"term_provenance": [...]}`。
+pub fn provenance_table_check(
+    batch_json: &str,
+    domain_known: &[String],
+    anchors: &[StagedReviewAnchor],
+    rows_json: &str,
+) -> ProvenanceCheck {
+    let batch: ProposedBatch = match serde_json::from_str(batch_json) {
+        Ok(batch) => batch,
+        Err(error) => {
+            return ProvenanceCheck {
+                violations: vec![format!("挂号表不可用:批材料不可解析：{error}")],
+                ..ProvenanceCheck::default()
+            };
+        }
+    };
+    let parse_rows = || -> Result<Vec<provenance::TermProvenance>, String> {
+        let rows = staged_top_level_array(rows_json, "term_provenance")?;
+        serde_json::from_value::<Vec<provenance::TermProvenance>>(serde_json::Value::Array(rows))
+            .map_err(|error| error.to_string())
+    };
+    let mut rows = match parse_rows() {
+        Ok(rows) => rows,
+        Err(error) => {
+            return ProvenanceCheck {
+                violations: vec![format!("挂号表不可用：结论不可解析（表形状缺陷）：{error}")],
+                ..ProvenanceCheck::default()
+            };
+        }
+    };
+    let known: HashSet<String> = domain_known
+        .iter()
+        .map(|name| name.trim().to_lowercase())
+        .collect();
+    let domain = provenance::ProvenanceDomain::from_known_names(&known);
+    let external: Vec<ExternalAnchor> = anchors
+        .iter()
+        .map(|anchor| ExternalAnchor {
+            name: anchor.name.trim().to_lowercase(),
+            concept_id: anchor.concept_id.clone(),
+            canonical: anchor.canonical.trim().to_owned(),
+            source: AnchorSource::ReviewReuse,
+        })
+        .collect();
+    let mode = review_provenance_stage1_mode(!domain.covered.is_empty());
+    let void_circular = crate::switches::provenance_void_circular_enabled();
+    match provenance::validate_term_provenance_domain(
+        &mut rows,
+        false,
+        &batch,
+        &domain,
+        &external,
+        mode,
+        void_circular,
+    ) {
+        Ok(outcome) => {
+            let voided: HashSet<usize> = outcome.voided.iter().map(|row| row.index).collect();
+            ProvenanceCheck {
+                accepted: (0..rows.len()).filter(|index| !voided.contains(index)).collect(),
+                violations: Vec::new(),
+            }
+        }
+        Err(reason) => ProvenanceCheck {
+            accepted: Vec::new(),
+            violations: vec![format!("挂号表不可用:{reason}")],
+        },
+    }
+}
+
+/// 碎片机械核的公开薄封装（rs10）：[`fragment_verdict::validate_fragments`]
+/// 同款核对。`naming_json` = 机械点名清单（[{term, source}]，source 复用既有
+/// serde 词表）；`rows_json` = 碎片轮回包（{"fragments": […], "problems": […]}
+/// 或裸裁决行数组，serde default 容旧键缺席）。碎片轮没有 verdict 通道：
+/// `pass` 按 problems 为空派生（空 = 本轮无打回面 ≈ pass）——「判名词必配
+/// problems 指名」的生产机械核配对约束原样生效。
+pub fn fragments_check(naming_json: &str, rows_json: &str, batch_json: &str) -> FragmentsCheck {
+    let batch: ProposedBatch = match serde_json::from_str(batch_json) {
+        Ok(batch) => batch,
+        Err(error) => {
+            return FragmentsCheck {
+                violations: vec![format!("碎片裁决不可用:批材料不可解析：{error}")],
+                ..FragmentsCheck::default()
+            };
+        }
+    };
+    let naming: Vec<fragment_verdict::NameFragment> =
+        match serde_json::from_str::<Vec<StagedNamingRow>>(naming_json.trim()) {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|row| fragment_verdict::NameFragment {
+                    term: row.term,
+                    source: row.source,
+                })
+                .collect(),
+            Err(error) => {
+                return FragmentsCheck {
+                    violations: vec![format!("碎片裁决不可用:点名清单不可解析：{error}")],
+                    ..FragmentsCheck::default()
+                };
+            }
+        };
+    let reply = || -> Result<(Vec<fragment_verdict::FragmentVerdict>, Vec<ReviewProblem>), String> {
+        let value: serde_json::Value =
+            serde_json::from_str(rows_json.trim()).map_err(|error| error.to_string())?;
+        let (fragment_values, problem_values) = match value {
+            serde_json::Value::Array(fragment_values) => (fragment_values, Vec::new()),
+            serde_json::Value::Object(map) => {
+                let fragment_values = match map.get("fragments") {
+                    Some(serde_json::Value::Array(array)) => array.clone(),
+                    Some(_) => return Err("fragments 不是数组".into()),
+                    None => Vec::new(),
+                };
+                let problem_values = match map.get("problems") {
+                    Some(serde_json::Value::Array(array)) => array.clone(),
+                    Some(_) => return Err("problems 不是数组".into()),
+                    None => Vec::new(),
+                };
+                (fragment_values, problem_values)
+            }
+            _ => return Err("不是 JSON 数组或对象".into()),
+        };
+        let fragments = serde_json::from_value::<Vec<fragment_verdict::FragmentVerdict>>(
+            serde_json::Value::Array(fragment_values),
+        )
+        .map_err(|error| error.to_string())?;
+        let problems = serde_json::from_value::<Vec<ReviewProblem>>(serde_json::Value::Array(
+            problem_values,
+        ))
+        .map_err(|error| error.to_string())?;
+        Ok((fragments, problems))
+    };
+    let (verdicts, problems) = match reply() {
+        Ok(reply) => reply,
+        Err(error) => {
+            return FragmentsCheck {
+                violations: vec![format!("碎片裁决不可用：结论不可解析（形状缺陷）：{error}")],
+                ..FragmentsCheck::default()
+            };
+        }
+    };
+    let pass = problems.is_empty();
+    match fragment_verdict::validate_fragments(&verdicts, pass, &problems, &naming, &batch) {
+        Ok(unhandled) => FragmentsCheck {
+            accepted: (0..verdicts.len()).collect(),
+            unhandled: unhandled.into_iter().map(|frag| frag.term).collect(),
+            violations: Vec::new(),
+        },
+        Err(reason) => FragmentsCheck {
+            accepted: Vec::new(),
+            unhandled: Vec::new(),
+            violations: vec![format!("碎片裁决不可用:{reason}")],
+        },
+    }
+}
+
 /// Render the review problems for the redraft prompt.
 pub fn format_review_problems(problems: &[ReviewProblem]) -> String {
     problems
@@ -7663,6 +7980,376 @@ mod tests {
             reply.unwrap(),
             contract_breaking,
             "不过门、不解析：违约回包原样返回"
+        );
+    }
+
+    // ── rs10 分块冻结探针缝（staged_review_system + 机械核薄封装）────────────
+
+    /// rs10 探针夹具批：一节点（teaches 水温）+ 一铸名「滤杯」（定义含「器具」
+    /// 供常识行逐字落地）；known 面 = 手冲入门 ∪ 滤杯 ∪ 水温（水温进 covered）。
+    fn staged_probe_batch() -> ProposedBatch {
+        ProposedBatch {
+            nodes: vec![ProposedNode {
+                title: "手冲入门".into(),
+                purpose: String::new(),
+                intent: String::new(),
+                scope: String::new(),
+                est: Some(20),
+                difficulty: None,
+                teaches: vec![reference("水温", ConceptTier::Apply)],
+                assumes: Vec::new(),
+            }],
+            mints: vec![ConceptMint {
+                canonical: "滤杯".into(),
+                aliases: Vec::new(),
+                definition: "承接咖啡粉、让热水穿过粉层萃取的器具。".into(),
+                source: None,
+            }],
+            new_aliases: Vec::new(),
+            note: String::new(),
+        }
+    }
+
+    fn staged_probe_known() -> Vec<String> {
+        vec!["手冲入门".into(), "滤杯".into(), "水温".into()]
+    }
+
+    /// rs10 R-a：分轮 system 的三段各自显式声明「只输出被索取的块」纪律；
+    /// 索取块清单织进 Table/Fragments 两轮的 system；聚合轮不带块清单，且
+    /// 带冻结纪律（已核定行不得改写、不得洗成常识）。
+    #[test]
+    fn staged_review_system_declares_the_blocks_only_contract_per_stage() {
+        let table = staged_review_system(StagedReviewStage::Table, &["滤杯", "迭代器协议"]);
+        assert!(
+            table.contains("本轮只输出被索取的块") && table.contains("禁止输出其它键"),
+            "表轮必须显式只索取被点名的块：{table}"
+        );
+        assert!(table.contains("逐块独立判定"), "表轮逐块独立判定：{table}");
+        assert!(table.contains("【本轮索取的块】"), "索取块清单进 system：{table}");
+        assert!(
+            table.contains("滤杯") && table.contains("迭代器协议"),
+            "块名逐字进清单：{table}"
+        );
+        assert!(
+            table.contains("term_provenance") && table.contains("缺失"),
+            "表轮带挂号表契约（含缺失自认通道）：{table}"
+        );
+
+        let fragments = staged_review_system(StagedReviewStage::Fragments, &["闷蒸"]);
+        assert!(
+            fragments.contains("本轮只输出被索取的块") && fragments.contains("禁止输出其它键"),
+            "碎片轮必须显式只索取被点名的片段：{fragments}"
+        );
+        assert!(
+            fragments.contains("逐块独立判定"),
+            "碎片轮逐块独立判定：{fragments}"
+        );
+        assert!(
+            fragments.contains("【本轮索取的块】") && fragments.contains("闷蒸"),
+            "被点名片段进清单：{fragments}"
+        );
+        assert!(
+            fragments.contains("problems"),
+            "碎片轮带判名词配 problems 指名的契约：{fragments}"
+        );
+
+        let verdict = staged_review_system(StagedReviewStage::Verdict, &[]);
+        assert!(
+            verdict.contains("本轮只输出被索取的块") && verdict.contains("禁止输出其它键"),
+            "聚合轮显式只索取 verdict 块：{verdict}"
+        );
+        assert!(
+            verdict.contains("机器核过的事实") && verdict.contains("不得改写"),
+            "聚合轮带冻结纪律：{verdict}"
+        );
+        assert!(
+            verdict.contains("洗成常识"),
+            "聚合轮禁洗常识（锚病历根因）：{verdict}"
+        );
+        assert!(
+            verdict.contains("verdict") && verdict.contains("problems") && verdict.contains("reuse")
+                && verdict.contains("findings"),
+            "聚合轮索取四个输出键：{verdict}"
+        );
+        assert!(
+            !verdict.contains("【本轮索取的块】"),
+            "聚合轮 blocks=[] 不渲染块清单：{verdict}"
+        );
+    }
+
+    /// rs10 R-a：分轮 system 是新增常量——与现行单回合提示词不同文
+    /// （单回合臂 = `concept_review_system()` 原样，既有常量一字不动）。
+    #[test]
+    fn staged_review_system_is_a_new_text_not_the_single_round_prompt() {
+        let single = concept_review_system();
+        for (stage, blocks) in [
+            (StagedReviewStage::Table, vec!["滤杯"]),
+            (StagedReviewStage::Fragments, vec!["闷蒸"]),
+            (StagedReviewStage::Verdict, vec![]),
+        ] {
+            let staged = staged_review_system(stage, &blocks);
+            assert_ne!(
+                staged, single,
+                "分轮 system {stage:?} 不得与单回合提示词同文"
+            );
+        }
+    }
+
+    /// rs10 R-a：薄封装前后逐字段相等（干净表臂）——封装的 accepted/violations
+    /// 与直接调 `validate_term_provenance_domain`（同源装配）逐字段一致。
+    #[test]
+    fn provenance_table_check_matches_the_direct_mechanical_check_field_for_field() {
+        let batch = staged_probe_batch();
+        let batch_json = serde_json::to_string(&batch).unwrap();
+        let rows_json = r#"[
+            {"concept":"滤杯","term":"器具","source":"常识"},
+            {"concept":"滤杯","term":"水温","source":"已教","ref":"水温"}
+        ]"#;
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], rows_json);
+        assert!(check.violations.is_empty(), "干净表无死因：{check:?}");
+        assert_eq!(check.accepted, vec![0, 1], "全部行被接受");
+
+        // 直接调同款（封装文档所载的同源装配：known 小写折叠 → 兼容构造、
+        // stage1 分档与 void 开关按进程现取）逐字段对照。
+        let known: HashSet<String> = staged_probe_known()
+            .iter()
+            .map(|name| name.trim().to_lowercase())
+            .collect();
+        let domain = provenance::ProvenanceDomain::from_known_names(&known);
+        let mut rows =
+            serde_json::from_str::<Vec<provenance::TermProvenance>>(rows_json).unwrap();
+        let direct = provenance::validate_term_provenance_domain(
+            &mut rows,
+            false,
+            &batch,
+            &domain,
+            &[],
+            review_provenance_stage1_mode(!domain.covered.is_empty()),
+            crate::switches::provenance_void_circular_enabled(),
+        );
+        let outcome = direct.expect("直接调同判通过");
+        assert_eq!(outcome.rows, 2, "行数读数一致");
+        assert!(outcome.voided.is_empty(), "干净表无作废行");
+        assert_eq!(
+            check.accepted,
+            (0..2).collect::<Vec<_>>(),
+            "accepted = 存活行下标（与 outcome 的 voided 过滤一致）"
+        );
+    }
+
+    /// rs10 R-a：薄封装前后逐字段相等（违规臂）——封装的 violations 死因与
+    /// 直接调的 Err 逐字节相等，accepted 清空（机械核整表否决时无冻结行）。
+    #[test]
+    fn provenance_table_check_carries_the_direct_death_cause_verbatim() {
+        let batch_json = serde_json::to_string(&staged_probe_batch()).unwrap();
+        let rows_json = r#"[{"concept":"滤杯","term":"水温","source":"已教","ref":"不在册"}]"#;
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], rows_json);
+        assert!(check.accepted.is_empty(), "整表否决 = 无冻结行：{check:?}");
+
+        let known: HashSet<String> = staged_probe_known()
+            .iter()
+            .map(|name| name.trim().to_lowercase())
+            .collect();
+        let domain = provenance::ProvenanceDomain::from_known_names(&known);
+        let mut rows =
+            serde_json::from_str::<Vec<provenance::TermProvenance>>(rows_json).unwrap();
+        let reason = provenance::validate_term_provenance_domain(
+            &mut rows,
+            false,
+            &staged_probe_batch(),
+            &domain,
+            &[],
+            review_provenance_stage1_mode(!domain.covered.is_empty()),
+            crate::switches::provenance_void_circular_enabled(),
+        )
+        .expect_err("直接调同判否决");
+        assert_eq!(
+            check.violations,
+            vec![format!("挂号表不可用:{reason}")],
+            "死因逐字节对齐生产格式（挂号表不可用:…）"
+        );
+    }
+
+    /// rs10 R-a：行级作废（sf13）——循环自证/自落行不连坐整表，封装的
+    /// accepted 只收存活行（与 outcome.voided 过滤一致）。
+    #[test]
+    #[serial_test::serial]
+    fn provenance_table_check_excludes_voided_rows_from_accepted() {
+        let _guard = crate::switches::switch_env_guard(
+            crate::switches::PROVENANCE_VOID_CIRCULAR_SWITCH_ENV,
+            Some("on"),
+        );
+        let batch_json = serde_json::to_string(&staged_probe_batch()).unwrap();
+        let rows_json = r#"[
+            {"concept":"滤杯","term":"器具","source":"常识"},
+            {"concept":"滤杯","term":"滤杯","source":"自教","ref":"滤杯"}
+        ]"#;
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], rows_json);
+        assert!(check.violations.is_empty(), "作废不连坐：{check:?}");
+        assert_eq!(check.accepted, vec![0], "自落行作废，accepted 只收存活行");
+    }
+
+    /// rs10 R-a：表键解析失败（词表外 source）= 形状缺陷死因，与生产
+    /// 「结论不可解析」同文；serde default 容旧（缺 ref 的常识行照常解析）。
+    #[test]
+    fn provenance_table_check_reports_shape_drift_and_tolerates_legacy_rows() {
+        let batch_json = serde_json::to_string(&staged_probe_batch()).unwrap();
+        let off_vocabulary = r#"[{"concept":"滤杯","term":"水温","source":"道听途说","ref":"水温"}]"#;
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], off_vocabulary);
+        assert!(
+            check
+                .violations
+                .iter()
+                .any(|violation| violation.starts_with("挂号表不可用：结论不可解析（表形状缺陷）：")),
+            "词表外 source = 形状缺陷死因：{check:?}"
+        );
+        assert!(check.accepted.is_empty(), "解析失败 = 无冻结行");
+
+        // 容旧：常识行缺 ref（serde default）照常解析并接受。
+        let legacy = r#"[{"concept":"滤杯","term":"器具","source":"常识"}]"#;
+        let check = provenance_table_check(&batch_json, &staged_probe_known(), &[], legacy);
+        assert!(check.violations.is_empty(), "容旧行无死因：{check:?}");
+        assert_eq!(check.accepted, vec![0]);
+    }
+
+    /// rs10 R-a：碎片薄封装前后逐字段相等——噪声全裁臂（封装 accepted = 全部
+    /// 裁决行、unhandled 与直接调 `validate_fragments` 一致）。
+    #[test]
+    fn fragments_check_matches_the_direct_mechanical_check_field_for_field() {
+        let batch = staged_probe_batch();
+        let batch_json = serde_json::to_string(&batch).unwrap();
+        let naming_json = r#"[
+            {"term":"滤杯","source":"definition"},
+            {"term":"闷蒸","source":"definition"}
+        ]"#;
+        let rows_json = r#"{"fragments":[
+            {"term":"滤杯","verdict":"噪声","source":"definition","note":"铸名核心词"},
+            {"term":"闷蒸","verdict":"噪声","source":"definition","note":"切词碎片"}
+        ]}"#;
+        let check = fragments_check(naming_json, rows_json, &batch_json);
+        assert!(check.violations.is_empty(), "噪声全放行：{check:?}");
+        assert_eq!(check.accepted, vec![0, 1], "裁决行全部被接受");
+        assert!(check.unhandled.is_empty(), "无未处置片段");
+
+        // 直接调同款（pass = problems 为空派生——碎片轮无 verdict 通道）。
+        let naming: Vec<fragment_verdict::NameFragment> =
+            serde_json::from_str::<Vec<StagedNamingRow>>(naming_json)
+                .unwrap()
+                .into_iter()
+                .map(|row| fragment_verdict::NameFragment {
+                    term: row.term,
+                    source: row.source,
+                })
+                .collect();
+        let verdicts =
+            serde_json::from_str::<Vec<fragment_verdict::FragmentVerdict>>(r#"[
+            {"term":"滤杯","verdict":"噪声","source":"definition","note":"铸名核心词"},
+            {"term":"闷蒸","verdict":"噪声","source":"definition","note":"切词碎片"}
+        ]"#)
+            .unwrap();
+        let direct = fragment_verdict::validate_fragments(
+            &verdicts,
+            true,
+            &[],
+            &naming,
+            &batch,
+        )
+        .expect("直接调同判通过");
+        assert!(
+            direct.is_empty(),
+            "直接调 unhandled 与封装一致：{:?} vs {:?}",
+            direct,
+            check.unhandled
+        );
+    }
+
+    /// rs10 R-a：未处置片段如实进 unhandled（不洗）；「名词」裁决缺 problems
+    /// 指名 = 自相矛盾死因（与直接调的 Err 逐字节相等）；配 problems 指名的
+    /// 名词裁决过核。
+    #[test]
+    fn fragments_check_reports_unhandled_and_the_noun_contradiction_verbatim() {
+        let batch_json = serde_json::to_string(&staged_probe_batch()).unwrap();
+        let naming_json = r#"[
+            {"term":"滤杯","source":"definition"},
+            {"term":"闷蒸","source":"definition"}
+        ]"#;
+
+        // 未处置：闷蒸无裁决行 → unhandled（封装与直接调一致）。
+        let unhandled_rows = r#"{"fragments":[{"term":"滤杯","verdict":"噪声","note":"铸名核心词"}]}"#;
+        let check = fragments_check(naming_json, unhandled_rows, &batch_json);
+        assert_eq!(check.unhandled, vec!["闷蒸".to_owned()], "未处置如实上报");
+        assert_eq!(check.accepted, vec![0], "已有裁决行被接受");
+
+        // 名词无指名 = 死因。
+        let noun_bare = r#"{"fragments":[{"term":"闷蒸","verdict":"名词","source":"definition","note":"像样名词"}]}"#;
+        let check = fragments_check(naming_json, noun_bare, &batch_json);
+        assert!(check.accepted.is_empty(), "死因轮无冻结裁决：{check:?}");
+
+        let naming: Vec<fragment_verdict::NameFragment> =
+            serde_json::from_str::<Vec<StagedNamingRow>>(naming_json)
+                .unwrap()
+                .into_iter()
+                .map(|row| fragment_verdict::NameFragment {
+                    term: row.term,
+                    source: row.source,
+                })
+                .collect();
+        let verdicts = serde_json::from_str::<Vec<fragment_verdict::FragmentVerdict>>(r#"[
+            {"term":"闷蒸","verdict":"名词","source":"definition","note":"像样名词"}
+        ]"#)
+        .unwrap();
+        let reason = fragment_verdict::validate_fragments(&verdicts, true, &[], &naming, &staged_probe_batch())
+            .expect_err("直接调同判否决");
+        assert_eq!(
+            check.violations,
+            vec![format!("碎片裁决不可用:{reason}")],
+            "死因逐字节对齐生产格式（碎片裁决不可用:…）"
+        );
+
+        // 名词 + problems 指名 = 过核（另一片段的噪声裁决照常在册）。
+        let noun_named = r#"{"fragments":[
+            {"term":"滤杯","verdict":"噪声","note":"铸名核心词"},
+            {"term":"闷蒸","verdict":"名词","source":"definition","note":"像样名词"}
+        ],"problems":[{"node":"","field":"mints","issue":"「闷蒸」是像样的领域名词却无出处","advice":"并入定义改写或自教"}]}"#;
+        let check = fragments_check(naming_json, noun_named, &batch_json);
+        assert!(check.violations.is_empty(), "指名后过核：{check:?}");
+        assert_eq!(check.accepted, vec![0, 1]);
+        assert!(check.unhandled.is_empty());
+    }
+
+    /// rs10 R-a：裁决词表外 = 形状缺陷死因；批材料/点名清单不可解析也如实报
+    /// 死因（探针侧装配错误的可见面）。
+    #[test]
+    fn fragments_check_reports_shape_drift_and_unparseable_inputs() {
+        let batch_json = serde_json::to_string(&staged_probe_batch()).unwrap();
+        let naming_json = r#"[{"term":"滤杯","source":"definition"}]"#;
+        let off_vocabulary = r#"{"fragments":[{"term":"滤杯","verdict":"不知道","note":"…"}]}"#;
+        let check = fragments_check(naming_json, off_vocabulary, &batch_json);
+        assert!(
+            check
+                .violations
+                .iter()
+                .any(|violation| violation.starts_with("碎片裁决不可用：结论不可解析（形状缺陷）：")),
+            "词表外裁决 = 形状缺陷死因：{check:?}"
+        );
+
+        let check = fragments_check(naming_json, r#"{"fragments":[]}"#, "不是 JSON");
+        assert!(
+            check
+                .violations
+                .iter()
+                .any(|violation| violation.starts_with("碎片裁决不可用:批材料不可解析")),
+            "批材料不可解析如实报死因：{check:?}"
+        );
+
+        let bad_naming = r#"[{"term":"滤杯","source":"梦话"}]"#;
+        let check = fragments_check(bad_naming, r#"{"fragments":[]}"#, &batch_json);
+        assert!(
+            check
+                .violations
+                .iter()
+                .any(|violation| violation.starts_with("碎片裁决不可用:点名清单不可解析")),
+            "点名清单不可解析如实报死因：{check:?}"
         );
     }
 }
