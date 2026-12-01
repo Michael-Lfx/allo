@@ -11030,6 +11030,170 @@ async fn removal_advice_without_exact_match_stays_a_rejection() {
     assert_eq!(applied, 0, "nothing lands");
 }
 
+/// sf17 R-2/R-3 探针（纯留痕票，零行为变化）：三轮评审打回（problems 互异
+/// → 指纹互异，不触发早停）烧满预算 → 终局种类判别位 =
+/// `review_rejected_exhausted`，且 named/unnamed 计数取**末轮** problems——
+/// node 精确命中批内节点标题的条数 vs 批级/对不上的条数。stop_reason 仍
+/// `exhausted`、批行仍 failed（判别位与计数只进读数，不改控制流）。
+#[tokio::test]
+async fn review_rejected_exhaustion_records_terminal_kind_and_named_problem_counts() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"}
+        ],
+        "new_aliases": [],
+        "note": "打回稿"
+    }"#;
+    // 三轮互异打回：第一轮点名命中、第二轮批级、末轮 named=1 + unnamed=2。
+    let review_round_1 = r#"{"verdict":"reject","problems":[{"node":"用位权展开读出二进制数","field":"teaches","issue":"第一轮：定义不完整。","advice":"补充定义后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let review_round_2 = r#"{"verdict":"reject","problems":[{"node":"","field":"teaches","issue":"第二轮批级意见：整体口径偏窄。","advice":"放宽口径后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let review_round_3 = r#"{"verdict":"reject","problems":[{"node":"用位权展开读出二进制数","field":"teaches","issue":"末轮：定义仍不完整。","advice":"补充定义后再提交。"},{"node":"","field":"teaches","issue":"末轮批级意见：示例不足。","advice":"补示例后再提交。"},{"node":"不存在的节点标题","field":"teaches","issue":"末轮：标题对不上。","advice":"核对标题后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_round_1.to_owned(),
+        batch_json.to_owned(),
+        review_round_2.to_owned(),
+        batch_json.to_owned(),
+        review_round_3.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "three distinct review rejections must exhaust the budget"
+    );
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(
+        stats.stop_reason, "exhausted",
+        "零行为变化：stop_reason 逐字节同基线"
+    );
+    assert_eq!(
+        stats.terminal_kind, "review_rejected_exhausted",
+        "评审打回耗尽终局必须有专属判别位: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_named_problem_count, 1,
+        "末轮 problems 里 node 精确命中批内标题的恰 1 条: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_unnamed_problem_count, 2,
+        "末轮批级（node 空白）+ 对不上标题的共 2 条: {stats:?}"
+    );
+}
+
+/// sf17 R-2/R-3 探针（纯留痕票，零行为变化）：三轮互异**门错**（指纹互异）
+/// 烧满预算 → 终局种类判别位 = `gate_exhausted`，named/unnamed 计数恒零
+/// （非评审打回终局不携带评审余量）。门错走 `ng.assumes.uncovered`——
+/// assumes 指向已教账不覆盖的概念，形状契约（起草侧）不查覆盖、只有门查；
+/// 每轮只换假定概念名（标题不动，门报告散文点名标题 → 点修守卫豁免）。
+#[tokio::test]
+async fn gate_rejection_exhaustion_records_the_gate_terminal_kind() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let gate_batch_json = |ghost: &str| {
+        format!(
+            r#"{{
+        "nodes": [
+            {{"title": "借鉴陌生前提展开", "purpose": "从假定的陌生概念切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{{"name": "本地概念甲", "tier": "know"}}],
+             "assumes": [{{"name": "{ghost}", "tier": "know"}}]}}
+        ],
+        "mints": [
+            {{"canonical": "本地概念甲", "aliases": [], "definition": "本地教的定义"}}
+        ],
+        "new_aliases": [],
+        "note": "门错稿"
+    }}"#
+        )
+    };
+    let completer = SequencedCompleter::new(vec![
+        gate_batch_json("无人教的概念甲"),
+        gate_batch_json("无人教的概念乙"),
+        gate_batch_json("无人教的概念丙"),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    assert!(
+        wait_for_batch_status(&service, &course_id, "failed").await,
+        "distinct gate violations must exhaust the budget"
+    );
+    let stats = service.growth_run_stats().expect("growth stats recorded");
+    assert_eq!(
+        stats.stop_reason, "exhausted",
+        "零行为变化：stop_reason 逐字节同基线"
+    );
+    assert_eq!(
+        stats.terminal_kind, "gate_exhausted",
+        "门错耗尽终局必须有专属判别位（与评审打回耗尽可区分）: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_named_problem_count, 0,
+        "非评审打回终局不携带评审余量计数: {stats:?}"
+    );
+    assert_eq!(stats.terminal_unnamed_problem_count, 0);
+}
+
+/// sf17 R-2 探针（纯留痕票，零行为变化）：同指纹评审打回两轮 → 早停，
+/// 判别位 = `review_rejected_early_stop`（与耗尽可区分；计数同样取末轮）。
+#[tokio::test]
+async fn review_rejected_early_stop_records_the_early_stop_terminal_kind() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let batch_json = r#"{
+        "nodes": [
+            {"title": "用位权展开读出二进制数", "purpose": "从数位对齐切入", "intent": "i", "scope": "s", "est": 15,
+             "teaches": [{"name": "位权读数", "tier": "know"}], "assumes": []}
+        ],
+        "mints": [
+            {"canonical": "位权读数", "aliases": [], "definition": "按位权读数"}
+        ],
+        "new_aliases": [],
+        "note": "早停稿"
+    }"#;
+    let review_json = r#"{"verdict":"reject","problems":[{"node":"不存在的节点标题","field":"teaches","issue":"内容依赖同批概念。","advice":"核对标题后再提交。"}],"term_provenance":[{"concept":"位权读数","term":"位权","source":"常识"}]}"#;
+    let completer = SequencedCompleter::new(vec![
+        batch_json.to_owned(),
+        review_json.to_owned(),
+        batch_json.to_owned(),
+        review_json.to_owned(),
+    ]);
+    *service.course_completer.write().unwrap() = Some(completer);
+    service
+        .kick_growth(&owner, &course, true, None)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let stats = service.growth_run_stats().expect("stats recorded");
+    assert_eq!(
+        stats.stop_reason, "early_stop",
+        "零行为变化：stop_reason 逐字节同基线: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_kind, "review_rejected_early_stop",
+        "评审打回早停终局必须有专属判别位: {stats:?}"
+    );
+    assert_eq!(
+        stats.terminal_named_problem_count, 0,
+        "node 对不上批内标题 → unnamed: {stats:?}"
+    );
+    assert_eq!(stats.terminal_unnamed_problem_count, 1);
+}
+
 /// new_aliases 归一化直定宿主：提名定义与既有概念逐字相同 → 门面机械绑定
 ///（评审零裁决也放行），别名带提名定义与出处落池。
 #[tokio::test]
