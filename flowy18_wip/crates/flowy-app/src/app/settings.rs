@@ -128,10 +128,6 @@ impl FlowyApp {
         if let Some(label) = self.settings_body_scroll_a11y() {
             shell = shell.body_scroll_a11y_label(label);
         }
-        if self.settings.page == Page::About {
-            // `ota::about_body` supplies its own `px_8()` horizontal inset.
-            shell = shell.body_padding(px(0.));
-        }
         #[cfg(test)]
         let shell = shell
             .debug_selector("settings-panel-bounds")
@@ -239,18 +235,22 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let mut column = div().w_full().flex().flex_col().gap(px(2.));
+        let mut any_visible = false;
         if group_visible(self, TOP, query) {
+            any_visible = true;
             column = column.child(self.link_list(TOP, query, cx));
         }
         for (title, pages) in GROUPS {
             if !group_visible(self, pages, query) {
                 continue;
             }
+            any_visible = true;
             column = column
                 .child(group_label(&self.theme, &self.t(title)))
                 .child(self.link_list(pages, query, cx));
         }
         if group_visible(self, BOTTOM, query) {
+            any_visible = true;
             column = column
                 .child(
                     div()
@@ -259,6 +259,22 @@ impl FlowyApp {
                         .child(theme::h_divider(&self.theme)),
                 )
                 .child(self.link_list(BOTTOM, query, cx));
+        }
+        if !any_visible {
+            let helper_size = self.theme.helper_size();
+            let empty = div()
+                .px(px(10.))
+                .py(px(12.))
+                .font(theme::ui_font())
+                .text_size(helper_size)
+                .line_height(helper_size * 1.5)
+                .text_color(self.theme.muted())
+                .whitespace_normal()
+                .child(self.t("search.empty"));
+            #[cfg(test)]
+            let empty =
+                empty.debug_selector(|| "settings-search-empty".to_owned());
+            column = column.child(empty);
         }
         column
     }
@@ -473,8 +489,6 @@ impl FlowyApp {
             cx,
         )
         .w(px(240.))
-        .rounded(self.theme.radius_card())
-        .border_color(self.theme.modal_border())
         .p_0()
         .overflow_hidden()
         .child(list)
@@ -924,83 +938,16 @@ fn initial_mark(
 #[cfg(test)]
 mod nav_click_tests {
     use super::{Page, Picker};
-    use crate::app::{FlowyApp, Screen, SessionStore};
+    use crate::app::{
+        FlowyApp, Screen, SessionStore,
+        test_support::{open_sized_app, settle_frames, test_root},
+    };
     use crate::i18n::Locale;
     use flowy_ui::{
         ControlSize, MODAL_VIEWPORT_INSET, ModalSize, SPLIT_MODAL_RAIL_WIDTH,
     };
-    use gpui::{
-        AppContext as _, Bounds, Entity, Modifiers, TestAppContext,
-        VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
-    };
+    use gpui::{AppContext as _, Modifiers, TestAppContext, px};
     use gpui_kit::test::TestQueryExt as _;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    fn test_root(tag: &str) -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-settings-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        root
-    }
-
-    fn open_sized_app(
-        cx: &TestAppContext,
-        root: &std::path::Path,
-        width: f32,
-        height: f32,
-    ) -> (Entity<FlowyApp>, VisualTestContext) {
-        let mut view_slot = None;
-        let mut window_slot = None;
-        let root = root.to_path_buf();
-        cx.update(|cx| {
-            let bounds =
-                Bounds::centered(None, size(px(width), px(height)), cx);
-            let handle = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        ..WindowOptions::default()
-                    },
-                    |window, cx| {
-                        let entity = cx.new(|cx| {
-                            FlowyApp::new(
-                                SessionStore::new(root),
-                                false,
-                                window,
-                                cx,
-                            )
-                        });
-                        view_slot = Some(entity.clone());
-                        entity
-                    },
-                )
-                .expect("test window opened");
-            window_slot = Some(handle);
-        });
-        let view = view_slot.expect("app entity");
-        let handle = window_slot.expect("window handle");
-        let vcx = VisualTestContext::from_window(handle.into(), cx);
-        (view, vcx)
-    }
-
-    fn settle_frames(vcx: &mut VisualTestContext) {
-        for _ in 0..80 {
-            vcx.executor()
-                .advance_clock(std::time::Duration::from_millis(32));
-            let callbacks = vcx.update(Window::simulate_next_frame);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| window.draw(cx).clear(cx));
-            if callbacks == 0 {
-                break;
-            }
-        }
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-    }
 
     #[gpui::test]
     fn clicking_settings_nav_link_switches_page(cx: &mut TestAppContext) {
@@ -1141,6 +1088,18 @@ mod nav_click_tests {
                 .is_some()
         );
         assert!(vcx.debug_bounds("settings-nav-settings.data").is_none());
+        assert!(vcx.debug_bounds("settings-search-empty").is_none());
+
+        app.update(&mut vcx, |app, cx| {
+            let query = app.settings.query.clone();
+            app.set_input_text(&query, "zzz-no-settings-match", cx);
+        });
+        settle_frames(&mut vcx);
+        assert!(
+            vcx.debug_bounds("settings-nav-settings.appearance")
+                .is_none()
+        );
+        assert!(vcx.debug_bounds("settings-search-empty").is_some());
 
         let clear_bounds = vcx.update(|window, _| {
             window
@@ -1154,6 +1113,7 @@ mod nav_click_tests {
         settle_frames(&mut vcx);
 
         assert!(vcx.debug_bounds("settings-nav-settings.data").is_some());
+        assert!(vcx.debug_bounds("settings-search-empty").is_none());
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

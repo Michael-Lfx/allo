@@ -32,6 +32,14 @@ pub(super) struct ArtifactPreviewState {
 }
 
 impl ArtifactPreviewState {
+    pub(super) const fn has_view(&self) -> bool {
+        self.view.is_some()
+    }
+
+    pub(super) const fn return_focus(&self) -> Option<&FocusHandle> {
+        self.return_focus.as_ref()
+    }
+
     const fn artifact_id(&self) -> Option<&str> {
         match &self.source {
             Some(PreviewSource::Artifact(id)) => Some(id.as_str()),
@@ -428,9 +436,7 @@ impl FlowyApp {
                 view.update(cx, |preview, cx| preview.release(window, cx));
                 self.artifact_preview.subscriptions.clear();
                 self.artifact_preview.source = None;
-                if let Some(focus) = self.artifact_preview.return_focus.take() {
-                    focus.focus(window, cx);
-                }
+                self.artifact_preview.return_focus = None;
             }
         } else if self.artifact_preview.focus_pending {
             self.artifact_preview.focus_pending = false;

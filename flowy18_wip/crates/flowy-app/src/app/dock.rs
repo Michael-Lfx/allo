@@ -148,6 +148,7 @@ impl FlowyApp {
             DockIcon::Board,
         )
         .when(board_blockers > 0, |row| {
+            let caption = self.theme.caption_size();
             row.child(div().flex_1().min_w_0()).child(
                 div()
                     .flex_none()
@@ -155,13 +156,16 @@ impl FlowyApp {
                     .py(px(1.))
                     .rounded_full()
                     .bg(self.theme.status_attention_bg())
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font(theme::ui_font())
+                    .text_size(caption)
+                    .line_height(caption * 1.5)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(self.theme.status_attention())
                     .child(board_blockers.to_string()),
             )
         })
         .when(board_blockers == 0 && board_active > 0, |row| {
+            let caption = self.theme.caption_size();
             row.child(div().flex_1().min_w_0()).child(
                 div()
                     .flex_none()
@@ -169,7 +173,9 @@ impl FlowyApp {
                     .py(px(1.))
                     .rounded_full()
                     .bg(self.theme.status_active_bg())
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(caption)
+                    .line_height(caption * 1.5)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(self.theme.status_active())
                     .child(board_active.to_string()),
@@ -467,14 +473,16 @@ impl FlowyApp {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .truncate()
+                                            .font(theme::ui_font())
                                             .text_size(self.theme.body_size())
                                             .font_weight(
-                                                gpui::FontWeight::SEMIBOLD,
+                                                gpui::FontWeight::MEDIUM,
                                             )
                                             .text_color(self.theme.ink())
                                             .child(title),
                                     )
                                     .when(is_working, |row| {
+                                        let caption = self.theme.caption_size();
                                         row.child(
                                             div()
                                                 .flex_none()
@@ -482,9 +490,11 @@ impl FlowyApp {
                                                 .py(px(1.))
                                                 .rounded_full()
                                                 .bg(self.theme.card())
-                                                .text_xs()
+                                                .font(theme::ui_font())
+                                                .text_size(caption)
+                                                .line_height(caption * 1.5)
                                                 .font_weight(
-                                                    gpui::FontWeight::SEMIBOLD,
+                                                    gpui::FontWeight::MEDIUM,
                                                 )
                                                 .text_color(
                                                     self.theme.status_active(),
@@ -1108,8 +1118,6 @@ impl FlowyApp {
             cx,
         )
         .w(px(USER_MENU_WIDTH))
-        .p_1()
-        .gap_1()
         .on_click(cx.listener(|_app, _event, _window, cx| {
             cx.stop_propagation();
         }))
@@ -1388,11 +1396,7 @@ fn body_line_height(
     theme: &flowy_ui::ResolvedTheme,
     window: &Window,
 ) -> gpui::Pixels {
-    // `gpui-pre` keeps the golden ratio as a `DefiniteLength` fraction; the
-    // plain constant is what the old `DefiniteLength::as_f32` handed back.
-    window.pixel_snap(px(
-        theme.body_size().as_f32() * std::f32::consts::GOLDEN_RATIO
-    ))
+    window.pixel_snap(theme.multiline_line_height())
 }
 
 /// A dock action icon.

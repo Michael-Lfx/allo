@@ -202,6 +202,17 @@ impl FlowyApp {
                     self.active_dialog = state::ActiveDialog::Skill(id);
                 }
             }
+            "conversation-delete"
+                if self.active_dialog
+                    == state::ActiveDialog::ConversationDelete
+                    && self.conversation_delete_busy() =>
+            {
+                return;
+            }
+            "flex" if self.active_dialog == state::ActiveDialog::Flex => {
+                self.close_flex(cx);
+                return;
+            }
             _ if self.active_dialog.scope() == Some(scope) => {
                 self.active_dialog = state::ActiveDialog::None;
                 self.settings.picker = settings::Picker::None;
@@ -285,7 +296,6 @@ impl FlowyApp {
         place(window, &about, &saved.about, cx);
         place(window, &instructions, &saved.instructions, cx);
         place(window, &font_size_field, &prefs.font_size.to_string(), cx);
-        place(window, &flex_api_key, &prefs.flex_api_key, cx);
         tracing::debug!(
             target: "flowy.boot",
             stage = "FlowyApp::new",
@@ -393,17 +403,17 @@ impl FlowyApp {
             cx.subscribe(&instructions, |app, _, _: &InputEvent, cx| {
                 app.touch_profile(cx);
             }),
-            cx.subscribe(&import_paste, |app, _, _: &InputEvent, cx| {
-                app.touch_paste(cx);
+            cx.subscribe(&import_paste, |_, _, _: &InputEvent, cx| {
+                cx.notify();
             }),
-            cx.subscribe(&knowledge_name, |app, _, _: &InputEvent, cx| {
-                app.touch_knowledge_name(cx);
+            cx.subscribe(&knowledge_name, |_, _, _: &InputEvent, cx| {
+                cx.notify();
             }),
-            cx.subscribe(&knowledge_usage, |app, _, _: &InputEvent, cx| {
-                app.touch_knowledge_usage(cx);
+            cx.subscribe(&knowledge_usage, |_, _, _: &InputEvent, cx| {
+                cx.notify();
             }),
-            cx.subscribe(&knowledge_body, |app, _, _: &InputEvent, cx| {
-                app.touch_knowledge_body(cx);
+            cx.subscribe(&knowledge_body, |_, _, _: &InputEvent, cx| {
+                cx.notify();
             }),
             cx.subscribe(&font_size_field, |app, _, _: &InputEvent, cx| {
                 app.touch_font_size(cx);
@@ -610,8 +620,9 @@ impl FlowyApp {
                 provider_menu: false,
                 draft_provider: prefs.flex_provider,
                 api_key: flex_api_key,
-                secret: prefs.flex_api_key.clone(),
+                secret: String::new(),
                 key_visible: false,
+                error: None,
             },
             user_menu: false,
             prefs,
@@ -1133,9 +1144,14 @@ impl Render for FlowyApp {
                 .then(|| self.library.read(cx).popup_scope())
                 .flatten()
         });
+        let modal_restore = (self.active_dialog
+            == state::ActiveDialog::ArtifactPreview
+            || (modal.is_none() && self.artifact_preview.has_view()))
+        .then(|| self.artifact_preview.return_focus())
+        .flatten();
         self.ui.overlays.update(cx, |host, cx| {
             host.begin_frame(window);
-            host.set_modal(modal, window, cx);
+            host.set_modal_with_restore(modal, modal_restore, window, cx);
             host.set_popup(popup, window, cx);
         });
         self.reconcile_artifact_preview(window, cx);
@@ -1367,36 +1383,43 @@ impl Render for FlowyApp {
             root = root.child(
                 div()
                     .id("session-storage-error")
+                    .role(gpui::Role::Alert)
                     .absolute()
                     .top(px(16.))
                     .right(px(16.))
                     .max_w(px(480.))
                     .p_3()
-                    .rounded_lg()
+                    .rounded(self.theme.radius_card())
                     .bg(self.theme.card())
                     .border_1()
                     .border_color(self.theme.danger())
+                    .font(flowy_ui::ui_font())
+                    .text_size(self.theme.body_size())
+                    .line_height(self.theme.control_line_height())
                     .text_color(self.theme.ink())
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(self.t("notice.session_storage_failed"))
                     .child(
-                        flowy_ui::button(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(self.t("notice.session_storage_failed")),
+                    )
+                    .child(
+                        flowy_ui::Button::new(
                             "dismiss-session-storage-error",
-                            dismiss.clone(),
-                            false,
+                            dismiss,
+                        )
+                        .variant(flowy_ui::ControlVariant::Secondary)
+                        .size(flowy_ui::ControlSize::Small)
+                        .render(
                             &self.theme,
                             cx.listener(|app, _, _, cx| {
                                 app.dismiss_storage_error(cx);
                             }),
-                        )
-                        .px_3()
-                        .py_1()
-                        .rounded_lg()
-                        .bg(self.theme.fill())
-                        .text_color(self.theme.on_fill())
-                        .child(dismiss),
+                        ),
                     ),
             );
         }
@@ -1488,5 +1511,7 @@ use cloud_sync::{catalog_refresh_allowed, credits_state_from_balance};
 
 #[cfg(test)]
 mod artifact_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;

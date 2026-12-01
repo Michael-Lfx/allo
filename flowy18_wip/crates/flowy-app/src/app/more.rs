@@ -7,7 +7,7 @@ use flowy_ui as theme;
 use gpui::{
     ClipboardItem, Context, Entity, FontWeight, Window, div, prelude::*, px,
 };
-use gpui_kit::base::input::{InputState, TextareaState};
+use gpui_kit::base::input::TextareaState;
 
 mod personalization;
 
@@ -51,38 +51,6 @@ impl FlowyApp {
     // keeps its live counter, so no keystroke clamp happens here.
     pub(super) fn touch_profile(&self, cx: &mut Context<'_, Self>) {
         self.write_profile(cx);
-        cx.notify();
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_paste(&self, cx: &mut Context<'_, Self>) {
-        cx.notify();
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_knowledge_name(&self, cx: &mut Context<'_, Self>) {
-        cx.notify();
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_knowledge_usage(&self, cx: &mut Context<'_, Self>) {
-        cx.notify();
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_knowledge_body(&self, cx: &mut Context<'_, Self>) {
         cx.notify();
     }
 
@@ -314,14 +282,15 @@ impl FlowyApp {
                     .flex_col()
                     .gap(px(6.))
                     .child(field_label(&self.theme, name_label.clone()))
-                    .child(single_line(
-                        cx,
-                        &self.theme,
-                        "knowledge-name",
-                        name_label,
-                        self.persona.knowledge_name.clone(),
-                        self.t("more.knowledge_name_placeholder"),
-                    )),
+                    .child(
+                        theme::TextField::new(
+                            "knowledge-name",
+                            name_label,
+                            self.persona.knowledge_name.clone(),
+                        )
+                        .placeholder(self.t("more.knowledge_name_placeholder"))
+                        .render(&self.theme, cx),
+                    ),
             )
             .child(
                 div()
@@ -330,14 +299,15 @@ impl FlowyApp {
                     .flex_col()
                     .gap(px(6.))
                     .child(field_label(&self.theme, when_label.clone()))
-                    .child(single_line(
-                        cx,
-                        &self.theme,
-                        "knowledge-usage",
-                        when_label,
-                        self.persona.knowledge_usage.clone(),
-                        self.t("more.knowledge_when_placeholder"),
-                    )),
+                    .child(
+                        theme::TextField::new(
+                            "knowledge-usage",
+                            when_label,
+                            self.persona.knowledge_usage.clone(),
+                        )
+                        .placeholder(self.t("more.knowledge_when_placeholder"))
+                        .render(&self.theme, cx),
+                    ),
             )
             .child(
                 div()
@@ -346,15 +316,17 @@ impl FlowyApp {
                     .flex_col()
                     .gap(px(6.))
                     .child(field_label(&self.theme, body_label.clone()))
-                    .child(counted_area(
+                    .child(self.counted_area(
+                        CountedAreaSpec {
+                            id: "knowledge-body",
+                            label: body_label,
+                            state: self.persona.knowledge_body.clone(),
+                            placeholder:
+                                self.t("more.knowledge_body_placeholder"),
+                            count,
+                            height: 140.,
+                        },
                         cx,
-                        &self.theme,
-                        "knowledge-body",
-                        body_label,
-                        self.persona.knowledge_body.clone(),
-                        self.t("more.knowledge_body_placeholder"),
-                        count,
-                        140.,
                     )),
             );
         let shell = theme::ModalShell::new(
@@ -625,63 +597,51 @@ impl FlowyApp {
         let max = max.to_string();
         self.tf("more.count", &[("count", &count), ("max", &max)])
     }
+    fn counted_area(
+        &self,
+        spec: CountedAreaSpec,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let helper_size = self.theme.helper_size();
+        let state = spec.state;
+        let input =
+            theme::TextAreaField::new(spec.id, spec.label, state.clone())
+                .placeholder(spec.placeholder)
+                .height(px(spec.height))
+                .render(&self.theme, cx)
+                .on_action(cx.listener(
+                    move |app, _: &flowy_studio::SubmitComposer, window, cx| {
+                        app.insert_line_break(&state, window, cx);
+                    },
+                ));
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(input)
+            .child(
+                div()
+                    .font(theme::ui_font())
+                    .text_size(helper_size)
+                    .line_height(helper_size * 1.5)
+                    .text_color(self.theme.muted())
+                    .child(spec.count),
+            )
+    }
 }
 
-fn dialog_fields() -> gpui::Div {
-    div().w_full().min_w_0().flex().flex_col().gap(px(12.))
-}
-
-fn single_line(
-    cx: &Context<'_, FlowyApp>,
-    theme: &flowy_ui::ResolvedTheme,
-    id: &'static str,
-    label: String,
-    state: Entity<InputState>,
-    placeholder: String,
-) -> impl IntoElement {
-    theme::TextField::new(id, label, state)
-        .placeholder(placeholder)
-        .render(theme, cx)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "matches single_line plus char counter and explicit textarea height"
-)]
-fn counted_area(
-    cx: &Context<'_, FlowyApp>,
-    theme: &flowy_ui::ResolvedTheme,
+struct CountedAreaSpec {
     id: &'static str,
     label: String,
     state: Entity<TextareaState>,
     placeholder: String,
     count: String,
     height: f32,
-) -> impl IntoElement {
-    let helper_size = theme.helper_size();
-    let input = theme::TextAreaField::new(id, label, state.clone())
-        .placeholder(placeholder)
-        .height(px(height))
-        .render(theme, cx)
-        .on_action(cx.listener(
-            move |app, _: &flowy_studio::SubmitComposer, window, cx| {
-                app.insert_line_break(&state, window, cx);
-            },
-        ));
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(input)
-        .child(
-            div()
-                .font(theme::ui_font())
-                .text_size(helper_size)
-                .line_height(helper_size * 1.5)
-                .text_color(theme.muted())
-                .child(count),
-        )
+}
+
+fn dialog_fields() -> gpui::Div {
+    div().w_full().min_w_0().flex().flex_col().gap(px(12.))
 }
 
 fn field_label(
@@ -762,104 +722,15 @@ fn prompt_box(theme: &flowy_ui::ResolvedTheme, text: &str) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::{FlowyApp, Screen, Section, SessionStore, state};
-    use flowy_ui::{MODAL_VIEWPORT_INSET, ModalSize};
-    use gpui::{
-        AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext,
-        VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
+    use crate::app::{
+        Screen, Section, state,
+        test_support::{
+            assert_modal_tier, open_sized_app, settle_frames, test_root,
+        },
     };
+    use flowy_ui::ModalSize;
+    use gpui::{Modifiers, TestAppContext, px};
     use gpui_kit::test::TestQueryExt as _;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    fn test_root(tag: &str) -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-more-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        root
-    }
-
-    fn open_sized_app(
-        cx: &TestAppContext,
-        root: &std::path::Path,
-        width: f32,
-        height: f32,
-    ) -> (Entity<FlowyApp>, VisualTestContext) {
-        let mut view_slot = None;
-        let mut window_slot = None;
-        let root = root.to_path_buf();
-        cx.update(|cx| {
-            let bounds =
-                Bounds::centered(None, size(px(width), px(height)), cx);
-            let handle = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        ..WindowOptions::default()
-                    },
-                    |window, cx| {
-                        let entity = cx.new(|cx| {
-                            FlowyApp::new(
-                                SessionStore::new(root),
-                                false,
-                                window,
-                                cx,
-                            )
-                        });
-                        view_slot = Some(entity.clone());
-                        entity
-                    },
-                )
-                .expect("test window opened");
-            window_slot = Some(handle);
-        });
-        let view = view_slot.expect("app entity");
-        let handle = window_slot.expect("window handle");
-        let vcx = VisualTestContext::from_window(handle.into(), cx);
-        (view, vcx)
-    }
-
-    fn settle_frames(vcx: &mut VisualTestContext) {
-        for _ in 0..80 {
-            vcx.executor()
-                .advance_clock(std::time::Duration::from_millis(32));
-            let callbacks = vcx.update(Window::simulate_next_frame);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| window.draw(cx).clear(cx));
-            if callbacks == 0 {
-                break;
-            }
-        }
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-    }
-
-    fn assert_medium_modal(
-        panel: Bounds<Pixels>,
-        vp: gpui::Size<Pixels>,
-        context: &str,
-    ) {
-        assert!(
-            panel.left() >= MODAL_VIEWPORT_INSET - px(0.5)
-                && panel.right() <= vp.width - MODAL_VIEWPORT_INSET + px(0.5)
-                && panel.top() >= MODAL_VIEWPORT_INSET - px(0.5)
-                && panel.bottom() <= vp.height - MODAL_VIEWPORT_INSET + px(0.5),
-            "{context}: violates 24px inset: {panel:?} vs {vp:?}"
-        );
-        assert!(
-            (panel.center().x - vp.width / 2.).abs() <= px(1.)
-                && (panel.center().y - vp.height / 2.).abs() <= px(1.),
-            "{context}: not centered: {panel:?} vs {vp:?}"
-        );
-        assert!(
-            (panel.size.width - ModalSize::Medium.max_width()).abs() <= px(1.),
-            "{context}: expected Medium 640px, got {:?}",
-            panel.size.width
-        );
-    }
 
     #[gpui::test]
     fn personalization_canvas_pure_flex_and_more_dialogs_use_medium_modal_shell(
@@ -920,7 +791,12 @@ mod tests {
         let import_bounds = vcx
             .debug_bounds("import-memory-dialog-bounds")
             .expect("import modal bounds");
-        assert_medium_modal(import_bounds, vp, "import-dialog");
+        assert_modal_tier(
+            import_bounds,
+            vp,
+            ModalSize::Medium,
+            "import-dialog",
+        );
 
         let (cancel_b, import_b) = vcx.update(|window, _| {
             let find = |label: &str| {
@@ -945,7 +821,12 @@ mod tests {
         let knowledge_bounds = vcx
             .debug_bounds("add-knowledge-dialog-bounds")
             .expect("knowledge modal bounds");
-        assert_medium_modal(knowledge_bounds, vp, "knowledge-dialog");
+        assert_modal_tier(
+            knowledge_bounds,
+            vp,
+            ModalSize::Medium,
+            "knowledge-dialog",
+        );
 
         let (cancel_k, save_k) = vcx.update(|window, _| {
             let find = |label: &str| {

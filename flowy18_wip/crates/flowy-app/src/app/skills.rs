@@ -9,12 +9,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const MAX_UNSCROLLABLE_FOLLOWS: u8 = 2;
 const MAX_EMPTY_FOLLOWS: u8 = 2;
 const MAX_LAYOUT_POLLS: u8 = 8;
 const FOLLOW_THRESHOLD_PX: f32 = 320.;
-const SHELF_SUMMARY_LINES: usize = 3;
+const SHELF_SUMMARY_LINES: usize = 2;
 /// Market tabs, in shelf order. Labels live in the locale files.
 const MARKET_CATEGORIES: &[(&str, &str)] = &[
     ("integrations", "skills.cat_integrations"),
@@ -401,12 +400,24 @@ impl FlowyApp {
     ) -> impl IntoElement {
         theme::PageHeader::new(self.t("more.skills"))
             .trailing(
-                theme::ToolbarSearch::new(
+                theme::SearchField::new(
                     "skills-search",
                     self.t("skills.search"),
                     self.skills.query.clone(),
                 )
-                .render(&self.theme),
+                .placeholder(self.t("skills.search"))
+                .width(px(240.))
+                .clear_button(
+                    self.t("library.clear_search"),
+                    cx.listener(|app, _event, window, cx| {
+                        app.skills.query.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        app.touch_skills_query(cx);
+                    }),
+                )
+                .render(&self.theme, cx)
+                .min_w(px(120.)),
             )
             .trailing(self.skills_mine_button(cx))
             .trailing(self.skills_create_button(cx))
@@ -503,6 +514,7 @@ impl FlowyApp {
     ) -> gpui::Stateful<gpui::Div> {
         let new_skill_label = self.t("skills.new_skill");
         let hover_bg = self.theme.dock_hover();
+        let importing = self.skills.importing;
         theme::menu(
             "skills-create-menu-content",
             self.t("skills.create"),
@@ -512,9 +524,6 @@ impl FlowyApp {
         )
         .w(px(220.))
         .p(px(6.))
-        .rounded(self.theme.radius_card())
-        .border_color(self.theme.modal_border())
-        .gap(px(2.))
         .child(
             theme::menu_item_with_icon(
                 "skills-create-new",
@@ -560,15 +569,19 @@ impl FlowyApp {
         .child(
             theme::menu_item_with_icon(
                 "skills-import",
-                self.t(if self.skills.importing {
+                self.t(if importing {
                     "skills.installing"
                 } else {
                     "skills.import"
                 }),
-                theme::icons::download()
-                    .size(px(16.))
-                    .text_color(self.theme.ink()),
-                self.skills.importing,
+                theme::icons::download().size(px(16.)).text_color(
+                    if importing {
+                        self.theme.muted()
+                    } else {
+                        self.theme.ink()
+                    },
+                ),
+                importing,
                 &self.theme,
                 cx.listener(|app, _event, _window, cx| {
                     cx.stop_propagation();
@@ -588,7 +601,7 @@ impl FlowyApp {
             .text_size(self.theme.body_size())
             .line_height(self.theme.control_line_height())
             .font_weight(gpui::FontWeight::NORMAL)
-            .hover(move |style| style.bg(hover_bg)),
+            .when(!importing, |row| row.hover(move |style| style.bg(hover_bg))),
         )
     }
 
@@ -641,7 +654,9 @@ impl FlowyApp {
             return;
         }
         self.skills.search_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            cx.background_executor()
+                .timer(theme::motion::SEARCH_DEBOUNCE)
+                .await;
             let _ = weak.update(cx, |app, cx| {
                 if app.section == super::Section::Skills {
                     app.refresh_skills(cx);
@@ -1049,23 +1064,17 @@ impl FlowyApp {
             .h(self.shelf_card_height())
     }
 
-    /// Title, three summary lines, and one tag row, including the card padding.
-    fn shelf_card_height(&self) -> Pixels {
-        let rem = px(f32::from(self.prefs.font_size) / 0.875);
-        let line = std::f32::consts::GOLDEN_RATIO;
-        let title = self.theme.body_size() * line;
-        let caption = self.theme.caption_size() * line;
-        let gap = rem * 0.5;
-        rem * 2.
-            + title
-            + gap
-            + caption * (SHELF_SUMMARY_LINES as f32)
-            + gap
-            + self.shelf_tag_row_height()
+    /// Title, two clamped summary lines, and one tag row, matching `ObjectCard` padding.
+    pub(super) fn shelf_card_height(&self) -> Pixels {
+        let title = self.theme.body_size() * 1.5;
+        let summary =
+            self.theme.helper_size() * 1.5 * (SHELF_SUMMARY_LINES as f32);
+        // 12px top/bottom card padding + 2px border + 2px title/summary gap + 8px body/footer gap.
+        px(36.) + title + summary + self.shelf_tag_row_height()
     }
 
-    fn shelf_tag_row_height(&self) -> Pixels {
-        self.theme.caption_size() * std::f32::consts::GOLDEN_RATIO + px(4.)
+    pub(super) fn shelf_tag_row_height(&self) -> Pixels {
+        self.theme.caption_size() * 1.5 + px(4.)
     }
 
     fn shelf_tags(&self, skill: &ShelfCard) -> impl IntoElement {
@@ -1150,24 +1159,26 @@ impl FlowyApp {
                 )
             });
 
-        let mut shell =
-            theme::ModalShell::new("skill-shelf-dialog", skill.title)
+        let mut shell = with_shelf_title(
+            theme::ModalShell::new("skill-shelf-dialog", skill.title.clone())
                 .layer_id("skill-shelf-layer")
                 .size(theme::ModalSize::Medium)
-                .debug_selector("skill-shelf-dialog")
-                .close_button(
-                    self.t("ui.close"),
-                    cx.listener(|app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.active_dialog = super::state::ActiveDialog::None;
-                        cx.notify();
-                    }),
-                )
-                .scroll_a11y_label(self.t("a11y.scroll_skill_shelf_dialog"))
-                .body_max_height(px(420.))
-                .body(body)
-                .footer_leading(footer_leading)
-                .footer(footer_primary);
+                .debug_selector("skill-shelf-dialog"),
+            skill.title,
+        )
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _event, _window, cx| {
+                cx.stop_propagation();
+                app.active_dialog = super::state::ActiveDialog::None;
+                cx.notify();
+            }),
+        )
+        .scroll_a11y_label(self.t("a11y.scroll_skill_shelf_dialog"))
+        .body_max_height(px(420.))
+        .body(body)
+        .footer_leading(footer_leading)
+        .footer(footer_primary);
         if let Some(share) = share_action {
             shell = shell.header_actions(share);
         }
@@ -1189,23 +1200,31 @@ impl FlowyApp {
                 .as_ref()
                 .is_some_and(|latest| latest != &installed.id.version)
         });
-        let install_label = self
+        let progress = self
             .skills
             .install
             .as_ref()
             .filter(|install| install.key == saved_key)
-            .map_or_else(
-                || {
-                    if needs_update {
-                        self.t("skills.update")
-                    } else if installed.is_some() {
-                        self.t("skills.try_out")
-                    } else {
-                        self.t("skills.install")
-                    }
-                },
-                |install| self.install_phase_label(&install.phase),
-            );
+            .map(|install| &install.phase);
+        let busy = self.skills.install.as_ref().is_some_and(|install| {
+            !matches!(install.phase, InstallPhase::Failed(_))
+        });
+        let loading = progress
+            .is_some_and(|phase| !matches!(phase, InstallPhase::Failed(_)));
+        let failed = progress
+            .is_some_and(|phase| matches!(phase, InstallPhase::Failed(_)));
+        let install_label = progress.map_or_else(
+            || {
+                if needs_update {
+                    self.t("skills.update")
+                } else if installed.is_some() {
+                    self.t("skills.try_out")
+                } else {
+                    self.t("skills.install")
+                }
+            },
+            |phase| self.install_phase_label(phase),
+        );
         let slug = skill.slug.clone();
         let version = skill.version.clone();
         let target_version = installed
@@ -1217,8 +1236,10 @@ impl FlowyApp {
         let install_key = saved_key.clone();
         let mut primary = theme::Button::new("skill-shelf-add", install_label)
             .variant(theme::ControlVariant::Primary)
-            .size(theme::ControlSize::Medium);
-        if installed.is_none() || needs_update {
+            .size(theme::ControlSize::Medium)
+            .loading(loading)
+            .disabled(busy && !loading);
+        if (installed.is_none() || needs_update) && !loading && !failed {
             primary = primary.icon(theme::icons::plus().size(px(14.)));
         }
         let primary_el = primary.render(
@@ -1393,22 +1414,6 @@ impl FlowyApp {
         skill: &Skill,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let header_actions = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(self.skill_icon_hit(
-                "skill-share",
-                self.t("skills.share"),
-                theme::icons::arrow_up_right(),
-                cx,
-            ))
-            .child(self.skill_icon_hit(
-                "skill-export",
-                self.t("skills.export"),
-                theme::icons::file_plus(),
-                cx,
-            ));
         let overview = div()
             .w_full()
             .flex()
@@ -1452,7 +1457,6 @@ impl FlowyApp {
             .size(theme::ModalSize::Medium)
             .debug_selector("skill-dialog")
             .title(self.t(skill.title))
-            .header_actions(header_actions)
             .close_button(
                 self.t("ui.close"),
                 cx.listener(|app, _event, _window, cx| {
@@ -1939,23 +1943,22 @@ impl FlowyApp {
                 app.fill_prompt_key(prompt, cx);
             }))
     }
+}
 
-    fn skill_icon_hit(
-        &self,
-        id: &'static str,
-        label: String,
-        icon: theme::icons::Icon,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        theme::IconButton::new(id, label, icon)
-            .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(move |_app, _event, _window, cx| {
-                    cx.stop_propagation();
-                }),
-            )
-    }
+#[cfg(test)]
+thread_local! {
+    static LAST_SHELF_MODAL_TITLE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn with_shelf_title(
+    shell: theme::ModalShell,
+    title: String,
+) -> theme::ModalShell {
+    #[cfg(test)]
+    LAST_SHELF_MODAL_TITLE
+        .with(|slot| *slot.borrow_mut() = Some(title.clone()));
+    shell.title(title)
 }
 
 fn skill_hero(skill: &Skill, theme: &theme::ResolvedTheme) -> impl IntoElement {
@@ -1980,7 +1983,11 @@ fn skill_mark(
     div()
         .text_size(px(size))
         .font_weight(gpui::FontWeight::BOLD)
-        .text_color(if light { theme.ink() } else { rgb(0x00ff_ffff) })
+        .text_color(if light {
+            theme.ink()
+        } else {
+            theme.library_on_file()
+        })
         .child(skill.mark.to_string())
 }
 
@@ -2495,53 +2502,17 @@ mod shelf_tests {
 
     #[gpui::test]
     fn skill_modals_center_with_24px_inset(cx: &mut gpui::TestAppContext) {
-        use crate::app::{FlowyApp, Screen, state::ActiveDialog};
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
         use crate::session::SessionStore;
-        use gpui::{Window, px};
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use flowy_ui::ModalSize;
 
-        fn settle_frames(cx: &mut gpui::VisualTestContext) {
-            for _ in 0..60 {
-                cx.executor()
-                    .advance_clock(std::time::Duration::from_millis(32));
-                let callbacks = cx.update(Window::simulate_next_frame);
-                cx.run_until_parked();
-                cx.update(|window, cx| window.draw(cx).clear(cx));
-                if callbacks == 0 {
-                    break;
-                }
-            }
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-        }
-
-        fn assert_centered(
-            vcx: &mut gpui::VisualTestContext,
-            selector: &'static str,
-            max_width: f32,
-        ) {
-            let vp = vcx.update(|window, _| window.viewport_size());
-            let panel = vcx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} bounds must be painted"));
-            let inset = flowy_ui::MODAL_VIEWPORT_INSET;
-            assert!(panel.left() >= inset - px(0.5));
-            assert!(panel.right() <= vp.width - inset + px(0.5));
-            assert!(panel.top() >= inset - px(0.5));
-            assert!(panel.bottom() <= vp.height - inset + px(0.5));
-            assert!(panel.size.width <= px(max_width + 0.5));
-            assert!((panel.center().x - vp.width / 2.).abs() <= px(1.));
-            assert!((panel.center().y - vp.height / 2.).abs() <= px(1.));
-        }
-
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-skills-modal-test-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("create test root");
-
+        let root = test_root("skills-modal");
         let (app, vcx) = cx.add_window_view(|window, cx| {
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
         });
@@ -2566,17 +2537,50 @@ mod shelf_tests {
         };
         let confirm_id = installed.id.clone();
 
-        vcx.update(|_window, cx| {
+        super::LAST_SHELF_MODAL_TITLE.with(|slot| *slot.borrow_mut() = None);
+        let close_label = vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
                 app.screen = Screen::Main;
                 app.ota.checked = true;
-                app.skills.opened = Some(card("flowy", "excel", true));
+                let mut shelf = card("flowy", "excel", true);
+                shelf.title = "Excel Automation Shelf".into();
+                app.skills.opened = Some(shelf);
                 app.active_dialog = ActiveDialog::RemoteSkill;
                 cx.notify();
-            });
+                app.t("ui.close")
+            })
         });
         settle_frames(vcx);
-        assert_centered(vcx, "skill-shelf-dialog", 640.);
+        let shelf_panel = assert_selector_centered(
+            vcx,
+            "skill-shelf-dialog",
+            ModalSize::Medium.max_width(),
+        );
+        // Verify `ModalShell::title(...)` received the visible skill title
+        // during render and the 56px modal header rendered with its close action.
+        let rendered_title =
+            super::LAST_SHELF_MODAL_TITLE.with(|slot| slot.borrow().clone());
+        assert_eq!(
+            rendered_title.as_deref(),
+            Some("Excel Automation Shelf"),
+            "skill-shelf-dialog must set ModalShell::title for visible header title"
+        );
+        vcx.update(|window, _| {
+            use gpui_kit::test::TestQueryExt as _;
+            let close_bounds = window
+                .find_all_by_label(&close_label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .expect("skill-shelf header close button visible")
+                .bounds();
+            assert!(
+                close_bounds.top() >= shelf_panel.top()
+                    && close_bounds.bottom()
+                        <= shelf_panel.top() + gpui::px(56.)
+                    && close_bounds.right() <= shelf_panel.right(),
+                "close button {close_bounds:?} must sit inside modal header of {shelf_panel:?}"
+            );
+        });
 
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
@@ -2585,7 +2589,11 @@ mod shelf_tests {
             });
         });
         settle_frames(vcx);
-        assert_centered(vcx, "skill-dialog", 640.);
+        assert_selector_centered(
+            vcx,
+            "skill-dialog",
+            ModalSize::Medium.max_width(),
+        );
 
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
@@ -2594,7 +2602,11 @@ mod shelf_tests {
             });
         });
         settle_frames(vcx);
-        assert_centered(vcx, "skill-stub-dialog", 460.);
+        assert_selector_centered(
+            vcx,
+            "skill-stub-dialog",
+            ModalSize::Compact.max_width(),
+        );
 
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
@@ -2603,7 +2615,11 @@ mod shelf_tests {
             });
         });
         settle_frames(vcx);
-        assert_centered(vcx, "skill-unlock-card", 460.);
+        assert_selector_centered(
+            vcx,
+            "skill-unlock-card",
+            ModalSize::Compact.max_width(),
+        );
 
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
@@ -2612,7 +2628,11 @@ mod shelf_tests {
             });
         });
         settle_frames(vcx);
-        assert_centered(vcx, "skill-docs-card", 460.);
+        assert_selector_centered(
+            vcx,
+            "skill-docs-card",
+            ModalSize::Compact.max_width(),
+        );
 
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
@@ -2623,7 +2643,99 @@ mod shelf_tests {
             });
         });
         settle_frames(vcx);
-        assert_centered(vcx, "skill-script-confirm", 460.);
+        assert_selector_centered(
+            vcx,
+            "skill-script-confirm",
+            ModalSize::Compact.max_width(),
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn my_saved_cards_keep_actions_in_full_width_footer_without_clipping_in_3_col_grid(
+        cx: &gpui::TestAppContext,
+    ) {
+        use crate::app::{
+            Screen, Section,
+            state::MySkillsTab,
+            test_support::{open_sized_app, settle_frames, test_root},
+        };
+        use gpui::px;
+        use gpui_kit::test::TestQueryExt as _;
+
+        let root = test_root("my-saved-grid");
+        let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+        let (install_label, remove_label) = app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.ota.checked = true;
+            app.section = Section::MySkills;
+            app.skills.mine_tab = MySkillsTab::Saved;
+            app.prefs.skills = vec![
+                "community/very-long-skill-name-alpha".into(),
+                "community/second-saved-skill-beta".into(),
+                "community/third-saved-skill-gamma".into(),
+            ];
+            app.skills.install = Some(super::InstallUi {
+                key: "community/very-long-skill-name-alpha".into(),
+                phase: super::InstallPhase::Failed("network".into()),
+            });
+            cx.notify();
+            (app.t("skills.install"), app.t("skills.remove_saved"))
+        });
+        settle_frames(&mut vcx);
+
+        for key in [
+            "community/very-long-skill-name-alpha",
+            "community/second-saved-skill-beta",
+            "community/third-saved-skill-gamma",
+        ] {
+            let card_sel: &'static str =
+                Box::leak(format!("my-saved-card-{key}").into_boxed_str());
+            let actions_sel: &'static str =
+                Box::leak(format!("my-saved-actions-{key}").into_boxed_str());
+            let card = vcx
+                .debug_bounds(card_sel)
+                .unwrap_or_else(|| panic!("missing {card_sel}"));
+            let footer = vcx
+                .debug_bounds(actions_sel)
+                .unwrap_or_else(|| panic!("missing {actions_sel}"));
+            // Footer occupies full inner card width below the header row.
+            assert!(
+                footer.top() > card.top() + px(36.),
+                "{key}: actions footer {footer:?} must sit below header row in {card:?}"
+            );
+            assert!(
+                footer.left() >= card.left()
+                    && footer.right() <= card.right() + px(0.5)
+                    && footer.bottom() <= card.bottom() + px(0.5),
+                "{key}: footer {footer:?} must stay inside card {card:?}"
+            );
+            assert!(
+                footer.size.width >= card.size.width - px(32.),
+                "{key}: footer {footer:?} should span full inner card width of {card:?}"
+            );
+        }
+
+        vcx.update(|window, _| {
+            let installs = window.find_all_by_label(&install_label);
+            let removes = window.find_all_by_label(&remove_label);
+            assert_eq!(
+                installs.len(),
+                3,
+                "all 3 saved cards render install button"
+            );
+            assert_eq!(
+                removes.len(),
+                3,
+                "all 3 saved cards render remove button"
+            );
+            for snap in installs.into_iter().chain(removes) {
+                assert!(snap.visible(), "action button must remain visible");
+                assert!(snap.bounds().size.width > px(20.));
+            }
+        });
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);

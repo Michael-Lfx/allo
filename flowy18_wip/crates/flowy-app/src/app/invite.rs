@@ -541,19 +541,17 @@ mod tests {
     fn invite_modal_centers_with_24px_inset_and_compact_width(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::app::{FlowyApp, Screen, state::ActiveDialog};
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
         use crate::session::SessionStore;
-        use gpui::{Window, px};
+        use flowy_ui::ModalSize;
 
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-invite-modal-test-{}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create test root");
-
+        let root = test_root("invite-modal");
         let (app, vcx) = cx.add_window_view(|window, cx| {
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
         });
@@ -567,30 +565,12 @@ mod tests {
                 cx.notify();
             });
         });
-        for _ in 0..60 {
-            vcx.executor()
-                .advance_clock(std::time::Duration::from_millis(32));
-            let callbacks = vcx.update(Window::simulate_next_frame);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| window.draw(cx).clear(cx));
-            if callbacks == 0 {
-                break;
-            }
-        }
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let vp = vcx.update(|window, _| window.viewport_size());
-        let panel = vcx
-            .debug_bounds("invite-card")
-            .expect("invite-card bounds must be painted");
-        let inset = flowy_ui::MODAL_VIEWPORT_INSET;
-        assert!(panel.left() >= inset - px(0.5));
-        assert!(panel.right() <= vp.width - inset + px(0.5));
-        assert!(panel.top() >= inset - px(0.5));
-        assert!(panel.bottom() <= vp.height - inset + px(0.5));
-        assert!(panel.size.width <= px(460.5));
-        assert!((panel.center().x - vp.width / 2.).abs() <= px(1.));
-        assert!((panel.center().y - vp.height / 2.).abs() <= px(1.));
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "invite-card",
+            ModalSize::Compact.max_width(),
+        );
 
         drop(app);
         let _ = fs::remove_dir_all(root);

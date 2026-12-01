@@ -305,26 +305,25 @@ impl FlowyApp {
 
     pub(super) fn about_body(&self, cx: &Context<'_, Self>) -> gpui::Div {
         let version = env!("CARGO_PKG_VERSION");
-        let mut column = div()
-            .flex_1()
-            .min_h_0()
-            .px_8()
-            .pt_4()
-            .pb_8()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .text_size(self.theme.body_size())
-                    .child(self.tf("ota.current", &[("version", version)])),
-            )
-            .child(self.update_status_line())
-            .child(self.update_actions(cx));
+        let helper_size = self.theme.helper_size();
+        let mut column = div().w_full().flex().flex_col().gap_3().child(
+            theme::SettingSection::new("")
+                .child(
+                    theme::SettingRow::new(
+                        self.tf("ota.current", &[("version", version)]),
+                        self.update_actions(cx),
+                    )
+                    .description(self.update_status_text())
+                    .render(&self.theme),
+                )
+                .render(&self.theme),
+        );
         if let Some(detail) = &self.ota.error_detail {
             column = column.child(
                 div()
-                    .text_size(self.theme.caption_size())
+                    .font(theme::ui_font())
+                    .text_size(helper_size)
+                    .line_height(helper_size * 1.5)
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(detail.clone()),
@@ -336,7 +335,9 @@ impl FlowyApp {
         {
             column = column.child(
                 div()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(notes.clone()),
@@ -345,8 +346,8 @@ impl FlowyApp {
         column
     }
 
-    fn update_status_line(&self) -> impl IntoElement {
-        let text = match &self.ota.status {
+    fn update_status_text(&self) -> String {
+        match &self.ota.status {
             UpdateStatus::Idle => self.t("ota.idle"),
             UpdateStatus::Checking => self.t("ota.checking"),
             UpdateStatus::UpToDate => self.t("ota.up_to_date"),
@@ -374,11 +375,7 @@ impl FlowyApp {
             }
             UpdateStatus::Installing => self.t("ota.installing"),
             UpdateStatus::Failed { key } => self.t(key),
-        };
-        div()
-            .text_size(self.theme.body_size())
-            .text_color(self.theme.muted())
-            .child(text)
+        }
     }
 
     fn update_actions(&self, cx: &Context<'_, Self>) -> impl IntoElement {

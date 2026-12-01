@@ -5,9 +5,6 @@ use gpui::{
     Pixels, Point, Task, TextRun, Window, div, prelude::*, px,
 };
 use gpui_kit::base::input::InputState;
-use std::time::Duration;
-
-const ARCHIVE_UNDO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Width of a context menu so every label fits on one line.
 fn context_menu_width(
@@ -269,10 +266,6 @@ impl FlowyApp {
             cx,
         )
         .w(width)
-        .rounded(self.theme.radius_card())
-        .border_color(self.theme.modal_border())
-        .p_1()
-        .gap(px(2.))
         .on_click(
             cx.listener(|_app, _event, _window, cx| cx.stop_propagation()),
         )
@@ -433,7 +426,9 @@ impl FlowyApp {
             if archived {
                 let generation = self.archive_undo.bump();
                 let timer = cx.spawn(async move |weak, cx| {
-                    cx.background_executor().timer(ARCHIVE_UNDO_TIMEOUT).await;
+                    cx.background_executor()
+                        .timer(ui::motion::ARCHIVE_UNDO_TIMEOUT)
+                        .await;
                     let _ = weak.update(cx, |app, cx| {
                         if app.archive_undo.generation == generation
                             && app.archive_undo.active.take().is_some()
@@ -813,20 +808,13 @@ impl FlowyApp {
                 )
             });
 
-        let shell = ui::ModalShell::new(
+        let mut shell = ui::ModalShell::new(
             "conversation-delete-card",
             self.t("chat.delete_confirm.title"),
         )
         .layer_id("conversation-delete-layer")
         .size(ui::ModalSize::Compact)
         .title(self.t("chat.delete_confirm.title"))
-        .close_button(
-            self.t("ui.close"),
-            cx.listener(|app, _, _, cx| {
-                app.active_dialog = ActiveDialog::None;
-                cx.notify();
-            }),
-        )
         .body(body)
         .footer_leading(
             ui::Button::new(
@@ -839,8 +827,10 @@ impl FlowyApp {
             .render(
                 &self.theme,
                 cx.listener(|app, _, _, cx| {
-                    app.active_dialog = ActiveDialog::None;
-                    cx.notify();
+                    if !app.conversation_delete.busy {
+                        app.active_dialog = ActiveDialog::None;
+                        cx.notify();
+                    }
                 }),
             ),
         )
@@ -859,6 +849,17 @@ impl FlowyApp {
                 }),
             ),
         );
+        if !self.conversation_delete.busy {
+            shell = shell.close_button(
+                self.t("ui.close"),
+                cx.listener(|app, _, _, cx| {
+                    if !app.conversation_delete.busy {
+                        app.active_dialog = ActiveDialog::None;
+                        cx.notify();
+                    }
+                }),
+            );
+        }
         #[cfg(test)]
         let shell = shell.debug_selector("conversation-delete-card-bounds");
         shell.render(&self.theme, &self.ui, cx)
@@ -913,29 +914,17 @@ impl FlowyApp {
 #[cfg(test)]
 mod tests {
     use super::{ConversationDeleteState, FlowyApp};
-    use crate::app::{Screen, state::ActiveDialog};
-    use crate::session::SessionStore;
-    use flowy_ui::{ControlSize, MODAL_VIEWPORT_INSET, ModalSize};
-    use gpui::{
-        AppContext as _, Bounds, Entity, Pixels, TestAppContext,
-        VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
+    use crate::app::{
+        Screen,
+        state::ActiveDialog,
+        test_support::{
+            assert_modal_tier, open_sized_app, settle_frames, test_root,
+        },
     };
+    use crate::session::SessionStore;
+    use flowy_ui::{ControlSize, ModalSize};
+    use gpui::TestAppContext;
     use gpui_kit::test::TestQueryExt as _;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    fn test_root() -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("build-test")
-            .join(format!(
-                "conversation-delete-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-        std::fs::create_dir_all(&path).unwrap();
-        path
-    }
 
     #[test]
     fn pending_delete_owns_its_target_and_rejects_duplicate_or_stale_results() {
@@ -962,7 +951,7 @@ mod tests {
     fn delayed_delete_completion_preserves_other_dialog_and_new_request(
         cx: &mut TestAppContext,
     ) {
-        let root = test_root();
+        let root = test_root("conversation-delete");
         let (app, _cx) = cx.add_window_view(|window, cx| {
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
         });
@@ -977,9 +966,11 @@ mod tests {
             })
         });
         cx.update(|cx| {
-            app.update(cx, |app, _| {
-                // Escape can close a busy confirmation. Opening another delete is
-                // refused until the confirmed host operation finishes.
+            app.update(cx, |app, cx| {
+                // Closing via overlay/Escape is blocked while a delete is in flight.
+                app.close_overlay("conversation-delete", cx);
+                assert_eq!(app.active_dialog, ActiveDialog::ConversationDelete);
+                // Opening another delete is refused until the confirmed host operation finishes.
                 app.active_dialog = ActiveDialog::None;
                 assert!(!app.conversation_delete.open("second".into()));
                 app.active_dialog = ActiveDialog::Settings;
@@ -1031,95 +1022,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    fn open_sized_app(
-        cx: &TestAppContext,
-        root: &std::path::Path,
-        width: f32,
-        height: f32,
-    ) -> (Entity<FlowyApp>, VisualTestContext) {
-        let mut view_slot = None;
-        let mut window_slot = None;
-        let root = root.to_path_buf();
-        cx.update(|cx| {
-            let bounds =
-                Bounds::centered(None, size(px(width), px(height)), cx);
-            let handle = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        ..WindowOptions::default()
-                    },
-                    |window, cx| {
-                        let entity = cx.new(|cx| {
-                            FlowyApp::new(
-                                SessionStore::new(root),
-                                false,
-                                window,
-                                cx,
-                            )
-                        });
-                        view_slot = Some(entity.clone());
-                        entity
-                    },
-                )
-                .expect("test window opened");
-            window_slot = Some(handle);
-        });
-        let view = view_slot.expect("app entity");
-        let handle = window_slot.expect("window handle");
-        let vcx = VisualTestContext::from_window(handle.into(), cx);
-        (view, vcx)
-    }
-
-    fn settle_frames(vcx: &mut VisualTestContext) {
-        for _ in 0..80 {
-            vcx.executor()
-                .advance_clock(std::time::Duration::from_millis(32));
-            let callbacks = vcx.update(Window::simulate_next_frame);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| window.draw(cx).clear(cx));
-            if callbacks == 0 {
-                break;
-            }
-        }
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-    }
-
-    fn assert_compact_modal(
-        panel: Bounds<Pixels>,
-        vp: gpui::Size<Pixels>,
-        context: &str,
-    ) {
-        assert!(
-            panel.left() >= MODAL_VIEWPORT_INSET - px(0.5)
-                && panel.right() <= vp.width - MODAL_VIEWPORT_INSET + px(0.5)
-                && panel.top() >= MODAL_VIEWPORT_INSET - px(0.5)
-                && panel.bottom() <= vp.height - MODAL_VIEWPORT_INSET + px(0.5),
-            "{context}: violates 24px inset: {panel:?} vs {vp:?}"
-        );
-        assert!(
-            (panel.center().x - vp.width / 2.).abs() <= px(1.)
-                && (panel.center().y - vp.height / 2.).abs() <= px(1.),
-            "{context}: not centered: {panel:?} vs {vp:?}"
-        );
-        assert!(
-            (panel.size.width - ModalSize::Compact.max_width()).abs() <= px(1.),
-            "{context}: expected Compact 460px, got {:?}",
-            panel.size.width
-        );
-    }
-
     #[gpui::test]
     fn rename_and_delete_modals_use_compact_modal_shell_centered_with_footer_order(
         cx: &TestAppContext,
     ) {
-        let root = test_root();
+        let root = test_root("conversation-modals");
         let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
         let (
             rename_title,
             cancel_label,
             save_label,
             delete_label,
+            close_label,
             expected_input_h,
         ) = app.update(&mut vcx, |app, cx| {
             app.screen = Screen::Main;
@@ -1129,6 +1043,7 @@ mod tests {
                 app.t("library.cancel"),
                 app.t("library.save"),
                 app.t("chat.delete"),
+                app.t("ui.close"),
                 app.theme.control_height(ControlSize::Medium),
             )
         });
@@ -1138,7 +1053,12 @@ mod tests {
         let rename_bounds = vcx
             .debug_bounds("conversation-rename-card-bounds")
             .expect("rename modal bounds");
-        assert_compact_modal(rename_bounds, vp, "conversation-rename");
+        assert_modal_tier(
+            rename_bounds,
+            vp,
+            ModalSize::Compact,
+            "conversation-rename",
+        );
 
         let (input_b, cancel_r, save_r) = vcx.update(|window, _| {
             let find = |label: &str| {
@@ -1174,22 +1094,50 @@ mod tests {
         let delete_bounds = vcx
             .debug_bounds("conversation-delete-card-bounds")
             .expect("delete modal bounds");
-        assert_compact_modal(delete_bounds, vp, "conversation-delete");
+        assert_modal_tier(
+            delete_bounds,
+            vp,
+            ModalSize::Compact,
+            "conversation-delete",
+        );
 
-        let (cancel_d, confirm_d) = vcx.update(|window, _| {
-            let find = |label: &str| {
-                window
-                    .find_all_by_label(label)
-                    .into_iter()
-                    .find(gpui_kit::test::ElementSnapshot::visible)
-                    .unwrap_or_else(|| panic!("missing {label:?}"))
-                    .bounds()
-            };
-            (find(&cancel_label), find(&delete_label))
-        });
+        let (cancel_d, confirm_d, close_visible_idle) =
+            vcx.update(|window, _| {
+                let find = |label: &str| {
+                    window
+                        .find_all_by_label(label)
+                        .into_iter()
+                        .find(gpui_kit::test::ElementSnapshot::visible)
+                        .unwrap_or_else(|| panic!("missing {label:?}"))
+                        .bounds()
+                };
+                let close_visible = window
+                    .find_all_by_label(&close_label)
+                    .iter()
+                    .any(gpui_kit::test::ElementSnapshot::visible);
+                (find(&cancel_label), find(&delete_label), close_visible)
+            });
+        assert!(close_visible_idle, "close button should appear when idle");
         assert!(
             cancel_d.right() < confirm_d.left(),
             "cancel must sit left of danger delete: {cancel_d:?} vs {confirm_d:?}"
+        );
+
+        // While delete is in flight, close button is omitted to stay consistent with disabled Cancel.
+        app.update(&mut vcx, |app, cx| {
+            assert!(app.conversation_delete.begin().is_some());
+            cx.notify();
+        });
+        settle_frames(&mut vcx);
+        let close_visible_busy = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&close_label)
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible)
+        });
+        assert!(
+            !close_visible_busy,
+            "close button must be omitted while conversation delete is busy"
         );
 
         drop(app);

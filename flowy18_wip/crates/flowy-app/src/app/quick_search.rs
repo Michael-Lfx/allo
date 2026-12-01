@@ -707,11 +707,17 @@ impl FlowyApp {
 
         let mut list = ui::scroll_area("quick-search-list", &self.theme)
             .track_scroll(&self.quick_search.scroll)
+            .flex_shrink_1()
+            .min_h_0()
             .max_h_viewport(px(360.))
             .a11y_label(self.t("a11y.scroll_quick_search"))
             .viewport_style(|v| {
                 v.flex().flex_col().gap(px(2.)).pt(px(8.)).pb(px(4.))
             });
+        #[cfg(test)]
+        {
+            list = list.debug_selector(|| "quick-search-list".to_owned());
+        }
 
         if rows.is_empty() {
             list = list.child(
@@ -885,6 +891,8 @@ impl FlowyApp {
 
         let body = div()
             .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .child(scope_bar)
@@ -998,20 +1006,17 @@ mod tests {
     fn quick_search_modal_centers_with_24px_inset_and_medium_width(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::app::{FlowyApp, Screen, state::ActiveDialog};
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
         use crate::session::SessionStore;
-        use gpui::{Window, px};
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use flowy_ui::ModalSize;
 
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-quick-search-modal-test-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("create test root");
-
+        let root = test_root("quick-search-modal");
         let (app, vcx) = cx.add_window_view(|window, cx| {
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
         });
@@ -1025,32 +1030,78 @@ mod tests {
                 assert_eq!(app.active_dialog, ActiveDialog::QuickSearch);
             });
         });
-        for _ in 0..60 {
-            vcx.executor()
-                .advance_clock(std::time::Duration::from_millis(32));
-            let callbacks = vcx.update(Window::simulate_next_frame);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| window.draw(cx).clear(cx));
-            if callbacks == 0 {
-                break;
-            }
-        }
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let vp = vcx.update(|window, _| window.viewport_size());
-        let panel = vcx
-            .debug_bounds("quick-search-card")
-            .expect("quick-search-card bounds must be painted");
-        let inset = flowy_ui::MODAL_VIEWPORT_INSET;
-        assert!(panel.left() >= inset - px(0.5));
-        assert!(panel.right() <= vp.width - inset + px(0.5));
-        assert!(panel.top() >= inset - px(0.5));
-        assert!(panel.bottom() <= vp.height - inset + px(0.5));
-        assert!(panel.size.width <= px(640.5));
-        assert!((panel.center().x - vp.width / 2.).abs() <= px(1.));
-        assert!((panel.center().y - vp.height / 2.).abs() <= px(1.));
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "quick-search-card",
+            ModalSize::Medium.max_width(),
+        );
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn quick_search_list_never_overflows_modal_on_short_and_narrow_viewports(
+        cx: &gpui::TestAppContext,
+    ) {
+        use crate::app::{
+            Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, open_sized_app, settle_frames,
+                test_root,
+            },
+        };
+        use flowy_ui::ModalSize;
+        use gpui::px;
+
+        for (width, height, tag) in
+            [(800., 500., "800x500"), (900., 640., "900x640")]
+        {
+            let root = test_root(&format!("quick-search-{tag}"));
+            let (app, mut vcx) = open_sized_app(cx, &root, width, height);
+            vcx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.screen = Screen::Main;
+                    app.ota.checked = true;
+                    let agent = app.studio.read(cx).agent.clone();
+                    for idx in 0..16 {
+                        if let Ok(id) = agent.create_session() {
+                            let _ = agent.rename_session(
+                                &id,
+                                &format!("Quarterly planning review {idx}"),
+                            );
+                        }
+                    }
+                    app.open_search(window, cx);
+                    assert_eq!(app.active_dialog, ActiveDialog::QuickSearch);
+                });
+            });
+            settle_frames(&mut vcx);
+
+            let card = assert_selector_centered(
+                &mut vcx,
+                "quick-search-card",
+                ModalSize::Medium.max_width(),
+            );
+            let list = vcx
+                .debug_bounds("quick-search-list")
+                .unwrap_or_else(|| panic!("{tag}: quick-search-list bounds"));
+            assert!(
+                list.size.height > px(40.),
+                "{tag}: quick-search-list collapsed: {list:?}"
+            );
+            assert!(
+                list.top() >= card.top() - px(0.5)
+                    && list.bottom() <= card.bottom() + px(0.5)
+                    && list.left() >= card.left() - px(0.5)
+                    && list.right() <= card.right() + px(0.5),
+                "{tag}: quick-search-list {list:?} overflowed card {card:?}"
+            );
+
+            drop(app);
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 }

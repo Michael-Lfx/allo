@@ -3,7 +3,7 @@ use super::{FlowyApp, Screen, SignIn};
 use flowy_auth::{EMAIL_OTP_LENGTH, valid_email};
 use flowy_ui as theme;
 use flowy_ui::text_input;
-use gpui::{Context, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, Window, div, prelude::*, px};
 
 impl FlowyApp {
     pub(super) fn login_canvas(
@@ -85,11 +85,14 @@ impl FlowyApp {
                     .child({
                         let pad_x = self.theme.space(32.);
                         let pad_y = self.theme.space(24.);
+                        let hero = self
+                            .theme
+                            .title_metrics(theme::TitleLevel::Hero, px(0.));
                         theme::scroll_area("login-panel", &self.theme)
                             .a11y_label(self.t("a11y.scroll_login_panel"))
                             .flex_1()
                             .h_full()
-                            .min_w_0()
+                            .min_w(px(360.))
                             .scrollbar_inset(px(8.))
                             .bg(self.theme.card())
                             .viewport_style(move |s| {
@@ -104,8 +107,10 @@ impl FlowyApp {
                                     .child(self.login_progress(on_otp))
                                     .child(
                                         div()
-                                            .text_3xl()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font(theme::ui_font())
+                                            .text_size(hero.size)
+                                            .line_height(hero.line_height)
+                                            .font_weight(hero.weight)
                                             .text_color(self.theme.ink())
                                             .child(heading),
                                     )
@@ -157,7 +162,9 @@ impl FlowyApp {
     fn login_brand_pane(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         div()
             .id("login-brand")
-            .w(px(560.))
+            .flex_1()
+            .min_w_0()
+            .max_w(px(540.))
             .h_full()
             .relative()
             .overflow_hidden()
@@ -197,7 +204,7 @@ impl FlowyApp {
                     .absolute()
                     .bottom(px(32.))
                     .left(px(32.))
-                    .w(px(340.))
+                    .right(px(32.))
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -432,9 +439,7 @@ impl FlowyApp {
             self.auth.phase,
             LoginPhase::Sending | LoginPhase::Verifying
         );
-        // `Button` renders to an opaque element, so the CTA spacing and its
-        // taller-than-`Large` hit target live on this shell.
-        div().mt(px(20.)).min_h(px(48.)).flex().child(
+        div().mt(px(20.)).flex().child(
             theme::Button::new("sign-in", label)
                 .variant(theme::ControlVariant::Primary)
                 .size(theme::ControlSize::Large)
@@ -462,36 +467,17 @@ impl FlowyApp {
         } else {
             self.t("login.resend_code")
         };
-        theme::button(
-            "resend-code",
-            self.t("login.resend_code"),
-            !can_resend,
-            &self.theme,
-            cx.listener(|app, _, _, cx| app.send_login_code(cx)),
-        )
-        .mt(px(20.))
-        .h(px(48.))
-        .w_full()
-        .rounded(self.theme.radius_control())
-        .border_1()
-        .border_color(self.theme.control_border())
-        .bg(self.theme.card())
-        .text_color(if can_resend {
-            self.theme.ink()
-        } else {
-            self.theme.muted()
-        })
-        .flex()
-        .items_center()
-        .justify_between()
-        .px_4()
-        .cursor_pointer()
-        .child(div().child(self.t("login.resend_code")))
-        .child(
-            div()
-                .text_size(self.theme.caption_size())
-                .text_color(self.theme.muted())
-                .child(label),
+        div().mt(px(20.)).flex().child(
+            theme::Button::new("resend-code", label)
+                .a11y_label(self.t("login.resend_code"))
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Large)
+                .full_width()
+                .disabled(!can_resend)
+                .render(
+                    &self.theme,
+                    cx.listener(|app, _, _, cx| app.send_login_code(cx)),
+                ),
         )
     }
 
@@ -551,6 +537,8 @@ impl FlowyApp {
     fn code_field(&self, locked: bool) -> impl gpui::IntoElement {
         // The real editor stays almost invisible on top of the drawn OTP cells;
         // `flex` stretches it over the whole strip so a tap anywhere focuses it.
+        // While sending/verifying, omit the editor completely so keystrokes and
+        // pastes cannot mutate the OTP state.
         let field = div()
             .relative()
             .w_full()
@@ -566,9 +554,21 @@ impl FlowyApp {
             .font(theme::ui_font())
             .text_size(self.theme.body_size())
             .line_height(self.theme.control_line_height())
-            .text_color(self.theme.ink())
-            .child(text_input("otp", &self.auth.code, &self.theme));
-        if locked { field.opacity(0.7) } else { field }
+            .text_color(self.theme.ink());
+        if locked {
+            let locked_div = field.id("otp-locked").opacity(0.7);
+            #[cfg(test)]
+            let locked_div =
+                locked_div.debug_selector(|| "otp-locked".to_owned());
+            locked_div.into_any_element()
+        } else {
+            let editable =
+                field.child(text_input("otp", &self.auth.code, &self.theme));
+            #[cfg(test)]
+            let editable =
+                editable.debug_selector(|| "otp-editable".to_owned());
+            editable.into_any_element()
+        }
     }
 }
 
@@ -672,40 +672,46 @@ fn blueprint_scene(theme: &flowy_ui::ResolvedTheme) -> impl IntoElement {
         .right_0()
         .bottom_0()
         .opacity(0.55)
-        .child(wire_card(120., 90., 150., 96.))
-        .child(wire_card(300., 70., 130., 88.))
-        .child(wire_card(200., 210., 170., 110.))
-        .child(wire_card(390., 240., 120., 84.))
-        .child(wire_card(140., 360., 140., 90.))
-        .child(wire_card(330., 380., 160., 100.))
+        .child(wire_card(theme, 120., 90., 150., 96.))
+        .child(wire_card(theme, 300., 70., 130., 88.))
+        .child(wire_card(theme, 200., 210., 170., 110.))
+        .child(wire_card(theme, 390., 240., 120., 84.))
+        .child(wire_card(theme, 140., 360., 140., 90.))
+        .child(wire_card(theme, 330., 380., 160., 100.))
         .child(wire_dot(theme, 270., 160.))
         .child(wire_dot(theme, 310., 250.))
         .child(wire_dot(theme, 250., 340.))
-        .child(wire_line(195., 140., 100., 1.))
-        .child(wire_line(270., 160., 1., 90.))
-        .child(wire_line(250., 265., 140., 1.))
-        .child(wire_line(250., 340., 1., 40.))
+        .child(wire_line(theme, 195., 140., 100., 1.))
+        .child(wire_line(theme, 270., 160., 1., 90.))
+        .child(wire_line(theme, 250., 265., 140., 1.))
+        .child(wire_line(theme, 250., 340., 1., 40.))
 }
 
-fn wire_card(x: f32, y: f32, w: f32, h: f32) -> impl IntoElement {
+fn wire_card(
+    theme: &flowy_ui::ResolvedTheme,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> impl IntoElement {
     div()
         .absolute()
         .left(px(x))
         .top(px(y))
         .w(px(w))
         .h(px(h))
-        .rounded_md()
+        .rounded(theme.radius_control())
         .border_1()
-        .border_color(rgb(0x00c4_c0b8))
-        .bg(rgb(0x00f7_f6f3))
+        .border_color(theme.hairline())
+        .bg(theme.card())
         .child(
             div()
                 .mt_3()
                 .mx_3()
                 .h(px(8.))
                 .w(px(w * 0.45))
-                .rounded_sm()
-                .bg(rgb(0x00d8_d4cc)),
+                .rounded(theme.radius_pill())
+                .bg(theme.control_border()),
         )
         .child(
             div()
@@ -713,8 +719,8 @@ fn wire_card(x: f32, y: f32, w: f32, h: f32) -> impl IntoElement {
                 .mx_3()
                 .h(px(6.))
                 .w(px(w * 0.7))
-                .rounded_sm()
-                .bg(rgb(0x00e4_e0d8)),
+                .rounded(theme.radius_pill())
+                .bg(theme.soft()),
         )
         .child(
             div()
@@ -722,8 +728,8 @@ fn wire_card(x: f32, y: f32, w: f32, h: f32) -> impl IntoElement {
                 .mx_3()
                 .h(px(6.))
                 .w(px(w * 0.55))
-                .rounded_sm()
-                .bg(rgb(0x00e4_e0d8)),
+                .rounded(theme.radius_pill())
+                .bg(theme.soft()),
         )
 }
 
@@ -739,43 +745,45 @@ fn wire_dot(
         .size(px(8.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(0x00a8_a49c))
+        .border_color(theme.control_border())
         .bg(theme.card())
 }
 
-fn wire_line(x: f32, y: f32, w: f32, h: f32) -> impl IntoElement {
+fn wire_line(
+    theme: &flowy_ui::ResolvedTheme,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) -> impl IntoElement {
     div()
         .absolute()
         .left(px(x))
         .top(px(y))
         .w(px(w))
         .h(px(h))
-        .bg(rgb(0x00c4_c0b8))
+        .bg(theme.hairline())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::app::{
         FlowyApp, Screen,
-        state::{ActiveDialog, LegalDoc},
+        state::{ActiveDialog, LegalDoc, LoginPhase, LoginStep},
+        test_support::{
+            assert_selector_centered, open_sized_app, settle_frames, test_root,
+        },
     };
     use crate::session::SessionStore;
-    use gpui::{TestAppContext, Window, px};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use flowy_ui::{ControlSize, ModalSize};
+    use gpui::{TestAppContext, px};
+    use gpui_kit::test::TestQueryExt as _;
 
     #[gpui::test]
     fn login_legal_modal_centers_with_24px_inset_and_closes_cleanly(
         cx: &mut TestAppContext,
     ) {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-login-modal-test-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("create test root");
-
+        let root = test_root("login-modal");
         let (app, vcx) = cx.add_window_view(|window, cx| {
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
         });
@@ -788,30 +796,12 @@ mod tests {
                 cx.notify();
             });
         });
-        for _ in 0..60 {
-            vcx.executor()
-                .advance_clock(std::time::Duration::from_millis(32));
-            let callbacks = vcx.update(Window::simulate_next_frame);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| window.draw(cx).clear(cx));
-            if callbacks == 0 {
-                break;
-            }
-        }
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let vp = vcx.update(|window, _| window.viewport_size());
-        let panel = vcx
-            .debug_bounds("legal-dialog")
-            .expect("legal-dialog bounds must be painted");
-        let inset = flowy_ui::MODAL_VIEWPORT_INSET;
-        assert!(panel.left() >= inset - px(0.5));
-        assert!(panel.right() <= vp.width - inset + px(0.5));
-        assert!(panel.top() >= inset - px(0.5));
-        assert!(panel.bottom() <= vp.height - inset + px(0.5));
-        assert!(panel.size.width <= px(640.5));
-        assert!((panel.center().x - vp.width / 2.).abs() <= px(1.));
-        assert!((panel.center().y - vp.height / 2.).abs() <= px(1.));
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "legal-dialog",
+            ModalSize::Medium.max_width(),
+        );
 
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
@@ -819,6 +809,98 @@ mod tests {
                 assert_eq!(app.active_dialog, ActiveDialog::None);
             });
         });
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn otp_is_locked_while_verifying_and_login_buttons_match_large_control_height(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("login-otp-lock");
+        let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+        let (send_label, resend_label, expected_large_h) =
+            app.update(&mut vcx, |app, _cx| {
+                assert_eq!(app.screen, Screen::Login);
+                (
+                    app.t("login.send_code"),
+                    app.t("login.resend_code"),
+                    app.theme.control_height(ControlSize::Large),
+                )
+            });
+        settle_frames(&mut vcx);
+
+        // Primary CTA matches ControlSize::Large with zero 12px outer dead zone.
+        let sign_in_bounds = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&send_label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .expect("sign-in button visible")
+                .bounds()
+        });
+        assert_eq!(sign_in_bounds.size.height, expected_large_h);
+        // Responsive brand pane leaves ample width for the form at 900x640.
+        assert!(
+            sign_in_bounds.size.width >= px(280.),
+            "form CTA crushed at 900x640: {sign_in_bounds:?}"
+        );
+
+        // Transition to OTP idle: editable OTP field mounted and resend button matches Large height.
+        app.update(&mut vcx, |app, cx| {
+            app.auth.step = LoginStep::Otp;
+            app.auth.phase = LoginPhase::Idle;
+            app.auth.cooldown_left = 0;
+            app.auth.pending_req_no = Some("req-1".into());
+            app.auth.attempted_code = "123456".into();
+            app.set_input_text(&app.auth.code, "123456", cx);
+            cx.notify();
+        });
+        settle_frames(&mut vcx);
+        assert!(vcx.debug_bounds("otp-editable").is_some());
+        assert!(vcx.debug_bounds("otp-locked").is_none());
+
+        let resend_bounds = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&resend_label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .expect("resend button visible")
+                .bounds()
+        });
+        assert_eq!(resend_bounds.size.height, expected_large_h);
+
+        // Transition to Verifying: OTP editor is unmounted and on_otp_changed is a no-op.
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.auth.phase = LoginPhase::Verifying;
+                let code = app.auth.code.clone();
+                code.update(cx, |state, cx| {
+                    state.set_value("123456", window, cx);
+                });
+                cx.notify();
+            });
+        });
+        settle_frames(&mut vcx);
+        assert!(vcx.debug_bounds("otp-locked").is_some());
+        assert!(vcx.debug_bounds("otp-editable").is_none());
+
+        // Even if an input change arrives while Verifying, on_otp_changed refuses to re-normalize or re-verify.
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let before_gen = app.auth.generation;
+                let before_attempted = app.auth.attempted_code.clone();
+                let code = app.auth.code.clone();
+                code.update(cx, |state, cx| {
+                    state.set_value("999999abc", window, cx);
+                });
+                app.on_otp_changed(cx);
+                assert_eq!(app.auth.generation, before_gen);
+                assert_eq!(app.auth.attempted_code, before_attempted);
+                assert_eq!(app.auth.code.read(cx).value(), "999999abc");
+            });
+        });
+
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

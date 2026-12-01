@@ -758,7 +758,7 @@ fn transport(app: &FlowyApp, cx: &Context<'_, FlowyApp>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap_3()
-                .bg(rgb(0x0000_0000).opacity(0.55))
+                .bg(rgb(0x001c_1c1c).opacity(0.55))
                 .child(transport_hit(
                     app,
                     "idea-play",
@@ -768,18 +768,28 @@ fn transport(app: &FlowyApp, cx: &Context<'_, FlowyApp>) -> impl IntoElement {
                 .child(
                     div()
                         .text_size(app.theme.caption_size())
-                        .text_color(rgb(0x00ff_ffff))
+                        .text_color(app.theme.library_on_file())
                         .child("0:00 / 0:12"),
                 )
                 .child(div().flex_1())
-                .child(transport_hit(app, "idea-volume", volume_mark(), cx))
+                .child(transport_hit(
+                    app,
+                    "idea-volume",
+                    volume_mark(app.theme),
+                    cx,
+                ))
                 .child(transport_hit(
                     app,
                     "idea-more",
                     theme::icons::ellipsis(),
                     cx,
                 ))
-                .child(transport_hit(app, "idea-full", full_mark(), cx)),
+                .child(transport_hit(
+                    app,
+                    "idea-full",
+                    full_mark(app.theme),
+                    cx,
+                )),
         )
 }
 
@@ -794,6 +804,7 @@ fn transport_hit(
         id,
         app.t(match id {
             "idea-volume" => "ui.volume",
+            "idea-more" => "library.more",
             "idea-full" => "ui.fullscreen",
             _ => "ui.play",
         }),
@@ -804,7 +815,7 @@ fn transport_hit(
     .flex()
     .items_center()
     .justify_center()
-    .text_color(rgb(0x00ff_ffff))
+    .text_color(theme.library_on_file())
     .text_size(app.theme.caption_size())
     .cursor_pointer()
     .child(mark)
@@ -815,12 +826,12 @@ fn transport_hit(
     }))
 }
 
-fn volume_mark() -> theme::icons::Icon {
-    theme::icons::volume_2().text_color(rgb(0x00ff_ffff))
+fn volume_mark(theme: flowy_ui::ResolvedTheme) -> theme::icons::Icon {
+    theme::icons::volume_2().text_color(theme.library_on_file())
 }
 
-fn full_mark() -> theme::icons::Icon {
-    theme::icons::maximize().text_color(rgb(0x00ff_ffff))
+fn full_mark(theme: flowy_ui::ResolvedTheme) -> theme::icons::Icon {
+    theme::icons::maximize().text_color(theme.library_on_file())
 }
 
 fn poster(
@@ -859,7 +870,7 @@ fn thumb(
                 .py(px(2.))
                 .rounded(theme.radius_control())
                 .bg(rgb(0x001c_1c1c).opacity(0.72))
-                .text_color(rgb(0x00ff_ffff))
+                .text_color(theme.library_on_file())
                 .text_size(theme.caption_size())
                 .child(kind),
         )
@@ -892,52 +903,17 @@ mod tests {
     fn gallery_modals_center_with_24px_inset_and_large_width(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::app::{FlowyApp, Screen, state::ActiveDialog};
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
         use crate::session::SessionStore;
-        use gpui::{Window, px};
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use flowy_ui::ModalSize;
 
-        fn settle_frames(cx: &mut gpui::VisualTestContext) {
-            for _ in 0..60 {
-                cx.executor()
-                    .advance_clock(std::time::Duration::from_millis(32));
-                let callbacks = cx.update(Window::simulate_next_frame);
-                cx.run_until_parked();
-                cx.update(|window, cx| window.draw(cx).clear(cx));
-                if callbacks == 0 {
-                    break;
-                }
-            }
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-        }
-
-        fn assert_large_centered(
-            vcx: &mut gpui::VisualTestContext,
-            selector: &'static str,
-        ) {
-            let vp = vcx.update(|window, _| window.viewport_size());
-            let panel = vcx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} bounds must be painted"));
-            let inset = flowy_ui::MODAL_VIEWPORT_INSET;
-            assert!(panel.left() >= inset - px(0.5));
-            assert!(panel.right() <= vp.width - inset + px(0.5));
-            assert!(panel.top() >= inset - px(0.5));
-            assert!(panel.bottom() <= vp.height - inset + px(0.5));
-            assert!(panel.size.width <= px(960.5));
-            assert!((panel.center().x - vp.width / 2.).abs() <= px(1.));
-            assert!((panel.center().y - vp.height / 2.).abs() <= px(1.));
-        }
-
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-gallery-modal-test-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("create test root");
-
+        let root = test_root("gallery-modal");
         let (app, vcx) = cx.add_window_view(|window, cx| {
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
         });
@@ -952,7 +928,11 @@ mod tests {
             });
         });
         settle_frames(vcx);
-        assert_large_centered(vcx, "ideas-card");
+        assert_selector_centered(
+            vcx,
+            "ideas-card",
+            ModalSize::Large.max_width(),
+        );
 
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
@@ -961,7 +941,11 @@ mod tests {
             });
         });
         settle_frames(vcx);
-        assert_large_centered(vcx, "idea-card");
+        assert_selector_centered(
+            vcx,
+            "idea-card",
+            ModalSize::Large.max_width(),
+        );
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);

@@ -321,11 +321,7 @@ impl FlowyApp {
             &self.ui,
             cx,
         )
-        .w(px(220.))
-        .rounded(self.theme.radius_card())
-        .border_color(self.theme.modal_border())
-        .p_1()
-        .gap(px(2.));
+        .w(px(220.));
         let hover_bg = self.theme.soft();
         for accent in Accent::ALL {
             let selected = self.prefs.accent == accent;
@@ -385,11 +381,7 @@ impl FlowyApp {
             &self.ui,
             cx,
         )
-        .w(px(220.))
-        .rounded(self.theme.radius_card())
-        .border_color(self.theme.modal_border())
-        .p_1()
-        .gap(px(2.));
+        .w(px(220.));
         let hover_bg = self.theme.soft();
         for density in Density::ALL {
             let selected = self.prefs.density == density;
@@ -462,80 +454,14 @@ fn theme_icon(
 #[cfg(test)]
 mod tests {
     use super::ThemeMode;
-    use crate::app::{FlowyApp, Screen, SessionStore, settings::Page};
-    use flowy_ui::ControlSize;
-    use gpui::{
-        AppContext as _, Bounds, Entity, Modifiers, TestAppContext,
-        VisualTestContext, Window, WindowBounds, WindowOptions, px, size,
+    use crate::app::{
+        Screen,
+        settings::Page,
+        test_support::{open_sized_app, settle_frames, test_root},
     };
+    use flowy_ui::ControlSize;
+    use gpui::{Modifiers, TestAppContext, px};
     use gpui_kit::test::TestQueryExt as _;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    fn test_root(tag: &str) -> PathBuf {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "flowy-appearance-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        root
-    }
-
-    fn open_sized_app(
-        cx: &TestAppContext,
-        root: &std::path::Path,
-        width: f32,
-        height: f32,
-    ) -> (Entity<FlowyApp>, VisualTestContext) {
-        let mut view_slot = None;
-        let mut window_slot = None;
-        let root = root.to_path_buf();
-        cx.update(|cx| {
-            let bounds =
-                Bounds::centered(None, size(px(width), px(height)), cx);
-            let handle = cx
-                .open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(bounds)),
-                        ..WindowOptions::default()
-                    },
-                    |window, cx| {
-                        let entity = cx.new(|cx| {
-                            FlowyApp::new(
-                                SessionStore::new(root),
-                                false,
-                                window,
-                                cx,
-                            )
-                        });
-                        view_slot = Some(entity.clone());
-                        entity
-                    },
-                )
-                .expect("test window opened");
-            window_slot = Some(handle);
-        });
-        let view = view_slot.expect("app entity");
-        let handle = window_slot.expect("window handle");
-        let vcx = VisualTestContext::from_window(handle.into(), cx);
-        (view, vcx)
-    }
-
-    fn settle_frames(vcx: &mut VisualTestContext) {
-        for _ in 0..80 {
-            vcx.executor()
-                .advance_clock(std::time::Duration::from_millis(32));
-            let callbacks = vcx.update(Window::simulate_next_frame);
-            vcx.run_until_parked();
-            vcx.update(|window, cx| window.draw(cx).clear(cx));
-            if callbacks == 0 {
-                break;
-            }
-        }
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-    }
 
     #[gpui::test]
     fn activity_floater_aligns_bottom_right_across_window_sizes_and_allows_click_through(
