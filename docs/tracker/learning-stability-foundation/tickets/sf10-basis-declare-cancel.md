@@ -2,8 +2,8 @@
 id: sf10
 title: 已会声明接真取消——「注册表能取消而任务体不认 token」的假取消收口
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -74,3 +74,37 @@ token，照跑到底、落库并发 `basis_declared`。pg3 删课走的
 ## 回退条件
 
 - 无。
+
+## Resolution
+
+**结论速览**：假取消收口为整单零写入（集成分支合并提交 `6a4d2f37e`；票提
+交 `c6fe2f307` 后端、`c6455be1d` 前端，11 文件 +1063/−10）。红→绿 12 例
+（后端 4 + 前端 8）。合并后主仓验证：learning 两跑 **1242 / 0**（基线
+1238 + 4）、app `--lib learning_smoke::` 38 / 0；前端 typecheck、学习页
+**660 / 0**（基线 652 + 8）、i18n 服务 49 / 0、check:i18n 12612 键（+1）、
+motion 82/82、button-layout（1064 TSX）、error-surface 全过。学习页一次
+通过零抖动。
+
+- **R-a 四处检查点**：登记后（`set_step` 后）、二次 LLM 前、事务前、
+  commit 前——共享 `declare_cancelled_outcome` 收尾 helper（对端点先置终
+  态无操作 + 取消帧 + 409 `generation.cancelled` 原因码——sf5 通道复用）。
+- **两次 LLM**：`CancellationCompleter` 竞速（先例 `:2326-2334` 形态）。
+- **R-b 事务内课程存活复核**：事务首句墓碑检查 → NotFound 零写入（分钟
+  级删课窗口实测）。
+- **竞态窗口处置（缺省裁决）**：LLM 竞速丢回稿、事务窗取消 = Err 回滚零
+  写入、commit 后毫秒竞态 = 注册表 cancelled 而声明已落库 → **读数为准**
+  （前端重拉后如实显示已声明态）。
+- **重发幂等**：门口级 pending 剔除已声明门口（`:6151-6158`）——实测取消
+  后重发成功、恰 1 锚行 2 概念、终态被替换为 done。
+- **R-c 前端取消钮**：declaring 显 / cancelling 转圈 / 非声明隐；queued
+  与 running 同钮（queued 走 sf8 凭证 abandon、running 走 token）；409
+  取消分支走 `generation.cancelled` 原因码——中性提示不弹红。
+- **R-d WS 帧**：`basis_declare_cancelled` 沿 `phase: cancelled` 形制，
+  x12 清单 23 值未动、无枚举测试需同步。
+- **实现注（诚实两处）**：①「事务前取消」经二次 LLM 竞速确定性实现（一
+  次 LLM 与事务间无用户可驻留 await 点）；commit 前检查点由收尾 helper 语
+  义覆盖、无独立探针（内存库事务窗微秒级无法确定性驻留）；②LLM 错误臂非
+  取消错误仍走守卫 Drop → failed（保持既有 detail 行为）。
+- **pg3 `cancel_for_course`**：未改未测——本票后任务体认 token，自然修复。
+- **计量**：首编约 4 分钟；磁盘 425G→424G 已用（共享 build-dir，增量约
+  1G 内）。
