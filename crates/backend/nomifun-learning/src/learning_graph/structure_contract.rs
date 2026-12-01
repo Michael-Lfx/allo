@@ -20,7 +20,7 @@
 //! shape and semantics, and the semantic clauses never retire.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 一条契约违规：`code` 是稳定机器标识（gd.* 条款编号——校验器报错、整批
 /// 重试反馈、提示词自查三方的公共语言）；`warning = true` 的条目只报告、
@@ -266,6 +266,41 @@ pub fn drop_unknown_top_keys(value: &mut Value) -> Vec<ContractViolation> {
             )
         })
         .collect()
+}
+
+/// 块 slug 撞名的机械消歧（sf18，生成门前）：首现保留，后续撞名者改名
+/// 「原 slug-2」。只动合法 slug 的重复（格式/空 slug 等其余 `gd.blocks.slug`
+/// 违规仍归红条条款，本票不动）；每处改写出一行 warn 留痕（不进重试反馈
+/// ——警告级只透出）。调用位 = `structure_gen` 门前删键之后、契约门之前：
+/// 消歧后过门已无重复，红条不触发；修补路径两条调用点不消歧，校验器红条
+/// 仍是兜底（票面订正节：重复 slug 落库会让 mount_index 折叠）。
+pub fn dedupe_block_slugs(value: &mut Value) -> Vec<ContractViolation> {
+    let mut violations = Vec::new();
+    let Some(blocks) = value.get_mut("blocks").and_then(Value::as_array_mut) else {
+        return violations;
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for (index, block) in blocks.iter_mut().enumerate() {
+        let slug = block
+            .get("slug")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if !slug_valid(&slug) {
+            continue;
+        }
+        if seen.insert(slug.clone()) {
+            continue; // 首现保留
+        }
+        let renamed = format!("{slug}-2");
+        block["slug"] = Value::String(renamed.clone());
+        violations.push(ContractViolation::warn(
+            "gd.blocks.slug",
+            format!("slug「{slug}」重复，blocks[{index}] 已机械消歧为「{renamed}」（首现保留）"),
+        ));
+    }
+    violations
 }
 
 /// 块表量级档：硬下限 / 密度参考档（低于即告警）/ 越档线（告警）/ 硬上限。
