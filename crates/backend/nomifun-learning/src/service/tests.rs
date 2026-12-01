@@ -20506,6 +20506,220 @@ async fn due_quiz_without_objective_questions_carries_its_reason_code() {
     );
 }
 
+/// sf11 R-a（红→绿）：纯阅读课（6 个零客观题课时已完成）到期开测，空计划
+/// 不再只是裸 409 死环——落一笔 `quiz-skipped` 顺延事件（Trimmed 恰 0、
+/// course_id 必填、node_id 空、anchor = `quiz-skip:{course}:{末位已结算
+/// 节点}`），触发计数随之复位：N=0、due=false（徽章读数面消隐）、再次开测
+/// 是 `quiz.not_due` 而不是再 409 `quiz.no_questions`。修复前：无事件、
+/// 计数不动、start 恒 `quiz.no_questions`，只有 `quiz-completed` 能复位。
+/// 传输形态保留 409 + 原因码（sf5），前端按码分支（useQuizSession）。
+#[tokio::test]
+#[serial_test::serial]
+async fn empty_plan_quiz_start_defers_with_quiz_skipped_event_and_resets_counter() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 6).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "夹具必须到期"
+    );
+    // 桥替身在场：顺延事件 Trimmed 恰 0，0 值不过桥（sf7 的 0 值臂）。
+    let sink = RecordingXpSink::new(service.pool_for_tests().clone(), None, false);
+    service.set_companion_xp_sink(sink.clone());
+
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.no_questions",
+        "quiz due but no covered node has objective questions",
+    );
+
+    // 顺延事件落账：恰一笔、形态如票面订正节。
+    let (count, earned, basis, anchor, node): (i64, i64, String, String, Option<String>) =
+        sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(earned_xp), 0), MAX(basis), MAX(anchor), \
+                    MAX(node_id) \
+             FROM learning_xp_events \
+             WHERE user_id = ? AND course_id = ? AND kind = 'quiz-skipped'",
+        )
+        .bind(user_id.as_str())
+        .bind(&course_id)
+        .fetch_one(service.pool_for_tests())
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "空计划开测必须落一笔顺延事件");
+    assert_eq!(earned, 0, "顺延事件 Trimmed 恰 0（零值不过桥的账面）");
+    assert_eq!(basis, "trimmed", "{basis}");
+    assert_eq!(
+        anchor,
+        format!("quiz-skip:{course_id}:{}", lessons[lessons.len() - 1]),
+        "anchor = 课程×末位已结算节点（同日多次顺延天然唯一）: {anchor}"
+    );
+    assert_eq!(node, None, "顺延事件不挂节点（node_id 空）");
+    assert!(
+        sink.records().is_empty(),
+        "0 值事件不过桥: {:?}",
+        sink.records()
+    );
+
+    // 计数复位：N=0、due=false；首页检测聚合不再列出本课（徽章消隐）。
+    let progress = service.quiz_progress(&user_id, &course).await.unwrap();
+    assert_eq!(progress.settled_count, 0, "顺延即复位");
+    assert!(!progress.due, "复位后不得再亮徽章");
+    let overview = service.quiz_overview(&user_id).await.unwrap();
+    assert!(
+        overview.iter().all(|entry| entry.course_id != course),
+        "顺延后本课不得再进检测聚合: {overview:?}"
+    );
+
+    // 死环解除：再次开测不再 no_questions，而是未到期（0/6）。
+    let again = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &again,
+        "quiz.not_due",
+        "quiz not due: 0/6 settlements since last quiz",
+    );
+}
+
+/// sf11 R-a anchor 唯一性（红→绿）：同日两次顺延，第二笔 `INSERT OR
+/// IGNORE` 不得被吞。窗口按「距上次检测事件之后的 node-completed」切分，
+/// 相邻窗口节点集不相交（node-completed 每节点恰一笔），末位已结算节点
+/// 天然不同；票面订正节点名的反例 = 课程级 `{course}:{day}` 锚会把第二笔
+/// 静默吸收。修复前：两笔都不存在（清单为空）。
+#[tokio::test]
+#[serial_test::serial]
+async fn same_day_second_deferral_lands_with_distinct_anchor() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, _activities) = seed_quiz_course(&service, &user_id, 12).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in &lessons {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+    }
+    // 第一窗：完成前 6 个 → 到期 → 开测顺延（anchor = 第 6 课）。
+    for lesson in &lessons[..6] {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    let first = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(&first, "quiz.no_questions", "quiz due but no covered");
+    // 第二窗（同日）：计数已被首笔顺延复位，再完成 6 个 → 再到期 → 再顺延。
+    for lesson in &lessons[6..] {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "第二窗必须重新到期"
+    );
+    let second = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(&second, "quiz.no_questions", "quiz due but no covered");
+
+    let mut anchors: Vec<String> = sqlx::query_scalar(
+        "SELECT anchor FROM learning_xp_events \
+         WHERE user_id = ? AND course_id = ? AND kind = 'quiz-skipped' ORDER BY rowid",
+    )
+    .bind(user_id.as_str())
+    .bind(&course_id)
+    .fetch_all(service.pool_for_tests())
+    .await
+    .unwrap();
+    anchors.sort();
+    assert_eq!(
+        anchors,
+        vec![
+            format!("quiz-skip:{course_id}:{}", lessons[5]),
+            format!("quiz-skip:{course_id}:{}", lessons[11]),
+        ],
+        "同日两次顺延各落一笔，anchor 带末位节点不撞: {anchors:?}"
+    );
+}
+
+/// sf11 探针（R1 裁决：只做顺延，不把「先滤有题候选再 clamp」一起做）：
+/// 混合课 15 个零题课时 + 1 个有题课时全部完成——零题节点 touch 为空在
+/// 弱先序排最前（有题课时以一行作答把 touch 抬到 Some 沉底，确定性），
+/// 预算 15 被零题节点占满 → 空计划仍发生 → 走顺延路径（事件落账、计数
+/// 复位）。有题节点进不了候选是已裁决接受的残余（Resolution 记录，本测
+/// 只钉顺延面：混合课同样不得挂死）。
+#[tokio::test]
+#[serial_test::serial]
+async fn mixed_course_budget_swallowed_by_questionless_nodes_still_defers() {
+    let (service, user_id) = checkin_test_service().await;
+    let (course_id, lessons, activities) = seed_quiz_course(&service, &user_id, 16).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    for lesson in lessons.iter().take(15) {
+        sqlx::query("DELETE FROM learning_activities WHERE lesson_id = ?")
+            .bind(lesson)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+    }
+    // 前 15 个零题课时先完成（rowid 序在前），有题课时最后完成。
+    for lesson in lessons.iter().take(15) {
+        complete_quiz_lesson(&service, &user_id, lesson).await;
+    }
+    complete_quiz_lesson(&service, &user_id, &lessons[15]).await;
+    // 有题课时一行作答：touch 抬到 Some，弱先序沉到零题节点（touch=None
+    // 排最前）之后——take(15) 恰取全部零题节点，空计划确定性复现。
+    let enrollment_id: String = sqlx::query_scalar(
+        "SELECT enrollment_id FROM learning_enrollments WHERE course_id = ?",
+    )
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO learning_attempts \
+         (attempt_id, enrollment_id, activity_id, response_json, score, passed, feedback, created_at) \
+         VALUES (?, ?, ?, '{}', 0.8, 1, 'smoke', ?)",
+    )
+    .bind(LearningAttemptId::new().as_str())
+    .bind(&enrollment_id)
+    .bind(&activities[15])
+    .bind(now_ms())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+
+    assert!(
+        service.quiz_progress(&user_id, &course).await.unwrap().due,
+        "16 个完成课时必须到期"
+    );
+    let error = service.quiz_start(&user_id, &course).await.unwrap_err();
+    assert_conflict_kind(
+        &error,
+        "quiz.no_questions",
+        "quiz due but no covered node has objective questions",
+    );
+    let (count, anchor): (i64, String) = sqlx::query_as(
+        "SELECT COUNT(*), MAX(anchor) FROM learning_xp_events \
+         WHERE user_id = ? AND course_id = ? AND kind = 'quiz-skipped'",
+    )
+    .bind(user_id.as_str())
+    .bind(&course_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(count, 1, "混合课空计划同样顺延（不挂死）");
+    assert_eq!(
+        anchor,
+        format!("quiz-skip:{course_id}:{}", lessons[15]),
+        "anchor = 末位已结算节点（rowid 序最后完成的有题课时）: {anchor}"
+    );
+    let progress = service.quiz_progress(&user_id, &course).await.unwrap();
+    assert_eq!(progress.settled_count, 0, "顺延即复位");
+    assert!(!progress.due);
+}
+
 /// 首写为终：终态回合再 complete / grade 都报 `quiz.round_superseded`。
 #[tokio::test]
 #[serial_test::serial]

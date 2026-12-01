@@ -623,7 +623,8 @@ impl LearningService {
     /// quiz 触发计数（q1 纯读投影，零新存储）：N = 距该课程**上次
     /// quiz 结算**之后的 `node-completed` 数（learnhub
     /// `settlements_since_last_quiz` 同语义——追加序为权威，账本 rowid 序
-    /// 即追加序；复习/quiz 账不推进触发进度，quiz 结算即清零重新积累）。
+    /// 即追加序；复习/quiz 账不推进触发进度，quiz 结算或空计划顺延
+    /// （sf11 R-b：`quiz-skipped` 同款复位）即清零重新积累）。
     /// 票面 COUNT 差公式（node − quiz）只在「每次积累满 K 必 quiz」的纪律
     /// 性使用下与本语义一致；quiz 后不满 K 的场景差公式会误报 due，故取
     /// 参考实码语义。
@@ -728,10 +729,21 @@ impl LearningService {
 /// [`LearningService::quiz_overview`] 原本各写一份逐字相同的 NOT EXISTS
 /// 段，抽共享 const 保证改一处即两处；插值前后 SQL 逐字节等价（parity
 /// 测试不动）。
+///
+/// sf11 R-b：复位事件扩为 `kind IN ('quiz-completed','quiz-skipped')`——
+/// 空计划顺延（quiz.rs 空计划分支落的 `quiz-skipped`）也要清零重新积累，
+/// 否则纯阅读课 start 恒 409、触发计数永不复位、徽章永挂。其余账本读面
+/// 逐面核实无需改：`xp_reading` / 日历 / 打卡 / 课程卡是 SUM 或
+/// node-completed 计数——顺延事件 Trimmed 恰 0，SUM 加 0、日历 0 值不
+/// 显色、不进节点面；校准读回合表不读账本；跳过置位认 node-completed 且
+/// node_id 精确匹配，顺延事件 node_id 空不误伤。**迁移 `070` 的「kind
+/// 三线」注释因此过时**（迁移文件校验和不可改）——第四线 `quiz-skipped`
+/// （Trimmed 恰 0、anchor `quiz-skip:{course}:{node}`、node_id 空）以本
+/// 注释为记录。
 const QUIZ_SETTLED_SINCE_LAST_QUIZ: &str = "AND e.node_id IS NOT NULL \
    AND NOT EXISTS (SELECT 1 FROM learning_xp_events q \
      WHERE q.user_id = e.user_id AND q.course_id = e.course_id \
-       AND q.kind = 'quiz-completed' AND q.rowid > e.rowid)";
+       AND q.kind IN ('quiz-completed', 'quiz-skipped') AND q.rowid > e.rowid)";
 
 /// ETA 步伐地板（c1/R-d，起步值待校准）：近 7 个学习日 XP 总和低于此值 =
 /// 无有效学习节奏（日均 < 5 XP，约为缺省日目标 40 的 1/8、不足半条最小

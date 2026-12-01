@@ -339,6 +339,34 @@ mod tests {
         }
     }
 
+    /// sf11 R-a：顺延事件的形态过写侧条款——kind `quiz-skipped` + Trimmed
+    /// 恰 0 是合法结算（「没考成」如实落账、0 值不过桥的账面前置）；非 0
+    /// 伪装 Trimmed 仍被拒（条款与 kind 正交）。quiz 恒非负条款只挂
+    /// `quiz-completed`，不得外溢到顺延事件。
+    #[test]
+    fn quiz_skipped_trimmed_zero_settlement_is_well_formed() {
+        let skipped = Settlement {
+            earned_xp: 0,
+            xp_bonus: 0,
+            basis: SettlementBasis::Trimmed,
+            ratio: None,
+        };
+        assert!(
+            validate_settlement("quiz-skipped", &skipped).is_ok(),
+            "quiz-skipped + Trimmed 恰 0 必须放行"
+        );
+        let polluted = Settlement {
+            earned_xp: 5,
+            xp_bonus: 0,
+            basis: SettlementBasis::Trimmed,
+            ratio: None,
+        };
+        assert!(
+            validate_settlement("quiz-skipped", &polluted).is_err(),
+            "Trimmed 非 0 仍违约（顺延事件不得带 XP）"
+        );
+    }
+
     #[test]
     fn clause_rejects_violations() {
         let cases: [( &str, Settlement, &str); 10] = [
