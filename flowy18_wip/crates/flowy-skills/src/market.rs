@@ -58,6 +58,7 @@ pub struct CachedShelf {
 #[must_use]
 pub const fn trending_cache_reusable(cache: &CachedShelf) -> bool {
     cache_window_is_current(cache)
+        && (cache.window.complete || !cache.window.cards.is_empty())
 }
 
 #[must_use]
@@ -539,9 +540,10 @@ const fn cache_window_is_current(cache: &CachedShelf) -> bool {
 
 const fn cache_is_current(fetch: &Fetch, hit: &CachedShelf) -> bool {
     match fetch {
-        Fetch::Search { .. }
-        | Fetch::Trending { .. }
-        | Fetch::Category { .. } => cache_window_is_current(hit),
+        Fetch::Trending { .. } => trending_cache_reusable(hit),
+        Fetch::Search { .. } | Fetch::Category { .. } => {
+            cache_window_is_current(hit)
+        }
         Fetch::Categories | Fetch::Verdicts => false,
     }
 }

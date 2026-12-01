@@ -52,7 +52,6 @@ pub(super) struct ShelfCard {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum InstallPhase {
-    Verifying,
     Downloading,
     Installing,
     Failed(String),
@@ -1698,7 +1697,6 @@ impl FlowyApp {
 
     fn install_phase_label(&self, phase: &InstallPhase) -> String {
         match phase {
-            InstallPhase::Verifying => self.t("skills.verifying"),
             InstallPhase::Downloading => self.t("skills.downloading"),
             InstallPhase::Installing => self.t("skills.installing"),
             InstallPhase::Failed(_) => self.t("skills.install_failed"),
@@ -1711,19 +1709,10 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.active_dialog = super::state::ActiveDialog::None;
-        self.studio.update(cx, flowy_studio::StudioPanel::new_task);
-        let duplicates = self
-            .skills
-            .installed
-            .iter()
-            .filter(|item| item.name == skill.name)
-            .count();
-        let command = if duplicates > 1 {
-            format!("{}/{}", skill.id.owner_handle, skill.id.slug)
-        } else {
-            skill.name.clone()
-        };
-        self.fill_prompt(&format!("/skill:{command} "), cx);
+        let id = format!("{}/{}", skill.id.owner_handle, skill.id.slug);
+        self.studio.update(cx, |panel, cx| {
+            panel.new_task_with_installed_skill(&id, cx);
+        });
         self.push_section(super::Section::Studio, cx);
     }
 
