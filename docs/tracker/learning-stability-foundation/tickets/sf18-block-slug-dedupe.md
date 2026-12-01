@@ -2,8 +2,8 @@
 id: sf18
 title: 结构块 slug 撞名机械消歧——撞一次名不再整份结构重生成
 type: task
-status: open
-assignee:
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -67,3 +67,26 @@ allo 生长批面不同病（批内标题/铸名/别名重名整批红带报告�
   「slug 唯一」一行、`:145` 警告级段、§7 差异表，建议 1.9 → 1.10。版本号
   无互钉测试。
 - **提示词**：`goal-decomposition.md:30` 只说 slug 形态、没说唯一——不动。
+
+## Resolution
+
+**结论速览**：生成门前机械消歧落地（集成分支合并提交 `510ec984f`；票提交
+`47f62c172` 消歧挂点、`19b8bf135` 占用集修正、`34138b23c` 契约 1.10，3 文件
++263/−6）。红→绿 2 例；合并后主仓 learning 两跑 **1230 / 0**（基线 1228 + 2）；
+`ui/` 零改动；零编译警告。
+
+- **实现**：`structure_gen` 生成门前（删键之后、契约门之前）新增
+  `dedupe_block_slugs`——首现保留、撞名者取 `slug-n` **第一个空位后缀**
+  （占用集 = 全部原文 slug + 本次派生名；`foo, foo, foo-2` → `foo-3`，不
+  盲加）；warn 留痕随非拒绝 warnings 透出、**不进重试反馈**；只作用于新生
+  成结构、落库前完成。
+- **兜底保留**：校验器 `structure_contract.rs:659-660` 红条未动——修补
+  两个调用点（`structure_ops.rs:842`、`service/learning_graph.rs:1287`）
+  不消歧，校验器仍拦（消歧只发生在生成门，修补路径靠红条兜底）。
+- **TDD 路径**：第一片盲加 `-2` 最小实现，第二片测试抓出新撞名（盲加得
+  两个 `foo-2`）驱动成占用集版本——诚实红→绿两片。
+- **契约文档**：`docs/contracts/learning-structure-artifacts.md` 1.9 →
+  1.10（`:134` 条款拆读、`:145` 警告级段、§7 差异表新增上游 #255 行）。
+- 金样零改动（教练 / 评审提示词没有金样，结构提示词模板未动——空操作
+  确认）；`goal-decomposition.md:30` 未动（只说形态）。
+- **计量**：首编约 3.5 分钟、增量 22–42s；磁盘 46G 持平。
