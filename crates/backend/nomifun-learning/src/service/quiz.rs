@@ -77,7 +77,7 @@ use crate::models::{
     QuizCalibrationPoint, QuizGradeFeedback, QuizRoundNodeReport, QuizRoundQuestionView,
     QuizRoundReport, QuizRoundView,
 };
-use crate::settle::{Settlement, QUIZ_QUESTION_BUDGET, QUIZ_TRIGGER_SETTLEMENTS};
+use crate::settle::{Settlement, SettlementBasis, QUIZ_QUESTION_BUDGET, QUIZ_TRIGGER_SETTLEMENTS};
 
 /// 回合行文档代际（x09）：plan/answers/report 三载荷共享一个行级版本。
 const QUIZ_ROUND_DOC_VERSION: i64 = 1;
@@ -601,6 +601,39 @@ impl LearningService {
             .flat_map(|(items, _)| items.iter().cloned())
             .collect();
         if plan.is_empty() {
+            // sf11 R-a：空计划（纯阅读课全零题 / 混合课零题节点占满预算）
+            // 先落一笔 `quiz-skipped` 顺延事件再回 409——否则触发计数只有
+            // `quiz-completed` 能复位、start 恒 409，徽章永挂（死环）。事件
+            // 形态（票面订正节）：Trimmed 恰 0（条款放行、0 值不过桥）、
+            // node_id 空、course_id 必填，anchor = 课程×末位已结算节点——
+            // 相邻窗口节点集不相交（node-completed 每节点恰一笔），末位天
+            // 然不同，同日多次顺延与跨日均不撞，`INSERT OR IGNORE` 不吞第
+            // 二笔。写点走 sf7 的 [`LearningService::record_settlement`]（单
+            // 条独立写，无需事务包裹；`phase="in_tx"` 日志面照常）。传输形
+            // 态保留 409 + 原因码（sf5），前端按码分支不自动关窗。due 门
+            // 保证窗口 ≥ K 笔，`nodes.last()` 实为必现；理论缺席时退回裸
+            // 409（行为与顺延前逐字一致）。
+            if let Some(last_node) = nodes.last() {
+                let settlement = Settlement {
+                    earned_xp: 0,
+                    xp_bonus: 0,
+                    basis: SettlementBasis::Trimmed,
+                    ratio: None,
+                };
+                let anchor = format!("quiz-skip:{}:{last_node}", course_id.as_str());
+                self.record_settlement(
+                    &self.pool,
+                    user_id,
+                    course_id.as_str(),
+                    None,
+                    "quiz-skipped",
+                    &settlement,
+                    "quiz-skip",
+                    &anchor,
+                    now,
+                )
+                .await?;
+            }
             return Err(conflict::conflict(
                 "quiz due but no covered node has objective questions",
                 conflict::QUIZ_NO_QUESTIONS,
