@@ -48,6 +48,7 @@ pub struct PreviewPanel {
     request_id: u64,
     scroll: gpui::ScrollHandle,
     focus: gpui::FocusHandle,
+    stage_size: Option<(f32, f32)>,
 }
 
 impl std::fmt::Debug for PreviewPanel {
@@ -103,6 +104,7 @@ impl PreviewPanel {
             request_id,
             scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
+            stage_size: None,
         }
     }
     pub fn set_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
@@ -418,7 +420,7 @@ impl PreviewPanel {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> gpui::Div {
+    ) -> (gpui::AnyElement, gpui::AnyElement) {
         let t = self.ui.theme.read(cx).resolved();
         let count = self.document.as_ref().map_or(0, |doc| doc.dims.len());
         let previous = super::test_control(
@@ -428,6 +430,7 @@ impl PreviewPanel {
                 self.t("library.preview.previous"),
                 ui::icons::chevron_left(),
             )
+            .size(ui::ControlSize::Small)
             .disabled(self.page == 0)
             .render(
                 &t,
@@ -443,6 +446,7 @@ impl PreviewPanel {
                 self.t("library.preview.next"),
                 ui::icons::chevron_right(),
             )
+            .size(ui::ControlSize::Small)
             .disabled(self.page + 1 >= count)
             .render(
                 &t,
@@ -457,6 +461,7 @@ impl PreviewPanel {
                     self.t("library.preview.page"),
                     self.page_field(window, cx),
                 )
+                .size(ui::ControlSize::Small)
                 .render(&t, cx),
             )
             .on_action(cx.listener(
@@ -472,6 +477,7 @@ impl PreviewPanel {
             self.t("library.preview.zoom_out"),
             ui::icons::minus(),
         )
+        .size(ui::ControlSize::Small)
         .render(&t, cx.listener(|this, _, _, cx| this.change_zoom(0.8, cx)));
         let zoom_in = super::test_control(
             "preview-zoom-in",
@@ -480,6 +486,7 @@ impl PreviewPanel {
                 self.t("library.preview.zoom_in"),
                 ui::icons::plus(),
             )
+            .size(ui::ControlSize::Small)
             .render(
                 &t,
                 cx.listener(|this, _, _, cx| this.change_zoom(1.25, cx)),
@@ -503,37 +510,29 @@ impl PreviewPanel {
                     &t,
                     cx.listener(|this, _, _, cx| this.set_zoom(Some(1.), cx)),
                 );
-        div()
+        let leading = div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(10.))
-            .rounded_b(t.modal_radius())
-            .bg(t.card())
-            .child(div().flex().items_center().gap(px(6.)).when(
-                count > 1,
-                |row| {
-                    row.child(previous)
-                        .child(next)
-                        .child(page)
-                        .child(format!("/ {count}"))
-                        .child(go)
-                },
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(out)
-                    .child(format!("{:.0}%", self.effective_zoom * 100.))
-                    .child(zoom_in)
-                    .child(fit)
-                    .child(actual),
-            )
+            .gap(px(6.))
+            .when(count > 1, |row| {
+                row.child(previous)
+                    .child(next)
+                    .child(page)
+                    .child(format!("/ {count}"))
+                    .child(go)
+            })
+            .into_any_element();
+        let trailing = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(out)
+            .child(format!("{:.0}%", self.effective_zoom * 100.))
+            .child(zoom_in)
+            .child(fit)
+            .child(actual)
+            .into_any_element();
+        (leading, trailing)
     }
 }
 
@@ -547,11 +546,7 @@ impl Render for PreviewPanel {
             cx.drop_image(image, Some(window));
         }
         let t = self.ui.theme.read(cx).resolved();
-        let frame = t.modal_size(window.viewport_size());
-        let stage = (
-            f32::from(frame.width).max(200.) - 32.,
-            (f32::from(frame.height) - 180.).max(100.),
-        );
+        let stage = self.stage_size.unwrap_or((720., 480.));
         let paginated =
             self.document.as_ref().is_some_and(|doc| doc.is_paginated());
         let dims = self
@@ -570,15 +565,21 @@ impl Render for PreviewPanel {
                 cx,
             );
         }
+        let open_is_primary = self.item.default_open_supported();
         let open = super::test_control(
             "preview-open-default",
             ui::Button::new(
                 "preview-open-default",
                 self.t("library.open_default"),
             )
+            .variant(if open_is_primary {
+                ui::ControlVariant::Primary
+            } else {
+                ui::ControlVariant::Secondary
+            })
             .size(ui::ControlSize::Small)
             .icon(ui::icons::external_link())
-            .disabled(!self.item.default_open_supported())
+            .disabled(!open_is_primary)
             .render(
                 &t,
                 cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::OpenDefault)),
@@ -586,7 +587,6 @@ impl Render for PreviewPanel {
         );
         // One primary action: "open with default app" when the format allows
         // it, otherwise "save as". The other becomes an icon-only control.
-        let open_is_primary = self.item.default_open_supported();
         let save_unavailable =
             self.item.availability != ArtifactAvailability::Available;
         let save_as = if open_is_primary {
@@ -597,6 +597,7 @@ impl Render for PreviewPanel {
                     self.t("library.save_as"),
                     ui::icons::download(),
                 )
+                .size(ui::ControlSize::Small)
                 .disabled(save_unavailable)
                 .render(
                     &t,
@@ -623,12 +624,6 @@ impl Render for PreviewPanel {
             )
             .into_any_element()
         };
-        let close = ui::IconButton::new(
-            "library-close-preview",
-            self.t("library.close"),
-            ui::icons::x(),
-        )
-        .render(&t, cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close)));
         let format = self.item.extension.to_uppercase();
         let file_info = self
             .document
@@ -660,28 +655,18 @@ impl Render for PreviewPanel {
         } else {
             self.item.source_title.clone()
         };
-        // Row 1: title block with the close button pinned to the right edge.
-        // Row 2: actions, which wrap instead of squeezing the title.
-        let mut actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .when(!self.item.id.is_empty(), |row| row.child(save_as));
-        let mut has_actions = open_is_primary || !self.item.id.is_empty();
-        if open_is_primary {
-            actions = actions.child(open);
-        }
+        let mut header_actions = div().flex().items_center().gap(px(8.));
         if !self.item.source_deleted
             && !self.item.source_unavailable
             && !self.item.source_session_id.is_empty()
         {
-            actions = actions.child(
+            header_actions = header_actions.child(
                 ui::IconButton::new(
                     "preview-locate-source",
                     self.t("library.locate_task"),
                     ui::icons::external_link(),
                 )
+                .size(ui::ControlSize::Small)
                 .render(
                     &t,
                     cx.listener(|this, _, _, cx| {
@@ -692,64 +677,25 @@ impl Render for PreviewPanel {
                     }),
                 ),
             );
-            has_actions = true;
         }
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(12.))
-            .rounded_t(t.modal_radius())
-            .bg(t.card())
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(
-                                ui::Title::new(
-                                    ui::TitleLevel::Card,
-                                    self.item.title.clone(),
-                                )
-                                .truncate()
-                                .render(&t),
-                            )
-                            .child(
-                                ui::Text::new(ui::TextRole::Meta, source_label)
-                                    .truncate()
-                                    .render(&t),
-                            )
-                            .when_some(file_info, |col, info| {
-                                col.child(
-                                    ui::Text::new(ui::TextRole::Meta, info)
-                                        .render(&t),
-                                )
-                            }),
-                    )
-                    .child(div().flex_none().child(close)),
-            )
-            .when(has_actions, |header| header.child(actions));
-        let mut body = ui::scroll_area("preview-scroll", &t)
+        if !self.item.id.is_empty() {
+            header_actions = header_actions.child(save_as);
+        }
+        if open_is_primary {
+            header_actions = header_actions.child(open);
+        }
+
+        let mut scroll_body = ui::scroll_area("preview-scroll", &t)
             .both_axes()
             .track_scroll(&self.scroll)
             .a11y_label(self.t("a11y.scroll_library_preview"))
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .scrollbar_inset(t.radius_card())
             .bg(t.soft());
-        if !paginated {
-            body = body.scrollbar_inset(px(8.)).rounded_b(t.modal_radius());
-        }
         if let Some(error) = self.error {
-            body = body.child(
+            scroll_body = scroll_body.child(
                 div()
                     .size_full()
                     .p(px(24.))
@@ -802,7 +748,7 @@ impl Render for PreviewPanel {
                 .cloned(),
         ) {
             let (w, h) = (w * self.effective_zoom, h * self.effective_zoom);
-            body = body.child(
+            scroll_body = scroll_body.child(
                 div()
                     .w(px(stage.0.max(w + 32.)))
                     .h(px(stage.1.max(h + 32.)))
@@ -820,17 +766,17 @@ impl Render for PreviewPanel {
         } else if let Some(src) =
             self.document.as_ref().and_then(|doc| doc.markdown_source())
         {
-            body = body.child(
+            scroll_body = scroll_body.child(
                 div().w_full().p(px(16.)).child(
                     div()
                         .id("preview-markdown")
                         .debug_selector(|| "preview-markdown".to_owned())
                         .w_full()
                         .p(px(20.))
-                        .rounded_lg()
+                        .rounded(t.radius_card())
                         .bg(t.card())
                         .border_1()
-                        .border_color(t.line())
+                        .border_color(t.hairline())
                         .text_color(t.ink())
                         .child(crate::markdown::render(src, t, &self.i18n)),
                 ),
@@ -838,7 +784,7 @@ impl Render for PreviewPanel {
         } else if let Some(table) =
             self.document.as_ref().and_then(|doc| doc.table_data())
         {
-            body = body.child(div().w_full().p(px(16.)).child(
+            scroll_body = scroll_body.child(div().w_full().p(px(16.)).child(
                 render_table_preview(
                     table,
                     t,
@@ -853,17 +799,17 @@ impl Render for PreviewPanel {
             } else {
                 "monospace"
             };
-            body = body.child(
+            scroll_body = scroll_body.child(
                 div().w_full().p(px(16.)).child(
                     div()
                         .id("preview-code")
                         .debug_selector(|| "preview-code".to_owned())
                         .w_full()
                         .p(px(16.))
-                        .rounded_lg()
+                        .rounded(t.radius_card())
                         .bg(t.card())
                         .border_1()
-                        .border_color(t.line())
+                        .border_color(t.hairline())
                         .font_family(mono)
                         .text_xs()
                         .text_color(t.ink())
@@ -872,7 +818,7 @@ impl Render for PreviewPanel {
                 ),
             );
         } else {
-            body = body.child(
+            scroll_body = scroll_body.child(
                 div()
                     .size_full()
                     .flex()
@@ -881,7 +827,11 @@ impl Render for PreviewPanel {
                     .justify_center()
                     .gap(px(12.))
                     .child(
-                        div().w(px(160.)).h(px(5.)).rounded_full().bg(t.line()),
+                        div()
+                            .w(px(160.))
+                            .h(px(5.))
+                            .rounded_full()
+                            .bg(t.hairline()),
                     )
                     .child(
                         ui::Text::new(
@@ -892,64 +842,127 @@ impl Render for PreviewPanel {
                     ),
             );
         }
-        let warning = self.document.as_ref().is_some_and(|doc| doc.warning);
-        ui::dialog(
-            "library-preview-dialog",
-            self.item.title.clone(),
-            &t,
-            &self.ui,
-            cx,
-        )
-        .w(frame.width)
-        .h(frame.height)
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .on_key_down(cx.listener(
-            |this, event: &gpui::KeyDownEvent, window, cx| {
-                let page_focus = this
-                    .page_input
-                    .as_ref()
-                    .map(|input| input.read(cx).focus_handle(cx));
-                if page_focus.as_ref().is_some_and(|focus| {
-                    window.focused(cx).as_ref() == Some(focus)
-                }) {
-                    return;
+        let weak_panel = cx.entity().downgrade();
+        let stage_box = ui::PrepaintBounds::new(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .rounded(t.radius_card())
+                .border_1()
+                .border_color(t.hairline())
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(scroll_body),
+            move |bounds, cx| {
+                let raw_w = f32::from(bounds.size.width);
+                let raw_h = f32::from(bounds.size.height);
+                if raw_w >= 100. && raw_h >= 80. {
+                    let next_w = (raw_w - 32.).max(200.);
+                    let next_h = (raw_h - 32.).max(100.);
+                    let _ = weak_panel.update(cx, |this, cx| {
+                        let changed = this.stage_size.is_none_or(|(w, h)| {
+                            (w - next_w).abs() > 2.0 || (h - next_h).abs() > 2.0
+                        });
+                        if changed {
+                            this.stage_size = Some((next_w, next_h));
+                            cx.notify();
+                        }
+                    });
                 }
-                match event.keystroke.key.as_str() {
-                    "left" | "pageup" => {
-                        this.go(this.page.saturating_sub(1), cx);
-                    }
-                    "right" | "pagedown" => this.go(this.page + 1, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
             },
-        ))
-        .child(header)
-        .when_some(self.status, |dialog, key| {
-            dialog.child(
-                div().px(px(16.)).py(px(8.)).child(
+        );
+        let warning = self.document.as_ref().is_some_and(|doc| doc.warning);
+        let meta_line = match file_info {
+            Some(info) => format!("{source_label} \u{00b7} {info}"),
+            None => source_label,
+        };
+        let modal_body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                ui::Text::new(ui::TextRole::Meta, meta_line)
+                    .truncate()
+                    .render(&t),
+            )
+            .when_some(self.status, |col, key| {
+                col.child(
                     ui::Text::new(ui::TextRole::Body, self.t(key))
                         .render(&t)
                         .whitespace_normal(),
-                ),
-            )
-        })
-        .when(warning, |dialog| {
-            dialog.child(
-                div().px(px(16.)).py(px(6.)).bg(t.soft()).child(
-                    ui::Text::new(
-                        ui::TextRole::Meta,
-                        self.t("library.preview.approximate"),
-                    )
-                    .render(&t)
-                    .whitespace_normal(),
-                ),
-            )
-        })
-        .child(body)
-        .when(paginated, |dialog| dialog.child(self.controls(window, cx)))
+                )
+            })
+            .when(warning, |col| {
+                col.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(t.radius_control())
+                        .bg(t.soft())
+                        .child(
+                            ui::Text::new(
+                                ui::TextRole::Meta,
+                                self.t("library.preview.approximate"),
+                            )
+                            .render(&t)
+                            .whitespace_normal(),
+                        ),
+                )
+            })
+            .child(stage_box);
+
+        let mut shell = ui::ModalShell::new(
+            "library-preview-dialog",
+            self.item.title.clone(),
+        )
+        .layer_id("library-preview-layer")
+        .size(ui::ModalSize::Large)
+        .height(px(760.))
+        .scrollable(false)
+        .body_padding(px(24.))
+        .title(self.item.title.clone())
+        .header_actions(header_actions)
+        .close_button(
+            self.t("library.close"),
+            cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Close)),
+        )
+        .body(modal_body)
+        .debug_selector("library-preview-dialog");
+        if paginated {
+            let (leading, trailing) = self.controls(window, cx);
+            shell = shell.footer_leading(leading).footer(trailing);
+        }
+        let modal = shell.render(&t, &self.ui, cx);
+        div()
+            .id("library-preview-root")
+            .size_full()
+            .on_key_down(cx.listener(
+                |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let page_focus = this
+                        .page_input
+                        .as_ref()
+                        .map(|input| input.read(cx).focus_handle(cx));
+                    if page_focus.as_ref().is_some_and(|focus| {
+                        window.focused(cx).as_ref() == Some(focus)
+                    }) {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "left" | "pageup" => {
+                            this.go(this.page.saturating_sub(1), cx);
+                        }
+                        "right" | "pagedown" => this.go(this.page + 1, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                },
+            ))
+            .child(modal)
     }
 }
 
@@ -1030,7 +1043,7 @@ pub fn render_table_preview(
                         .text_color(t.ink())
                         .whitespace_normal()
                         .when(c + 1 < col_count, |cell| {
-                            cell.border_r_1().border_color(t.line())
+                            cell.border_r_1().border_color(t.hairline())
                         })
                         .child(row.get(c).cloned().unwrap_or_default())
                 }))
@@ -1049,10 +1062,10 @@ pub fn render_table_preview(
         .id("preview-table")
         .debug_selector(|| "preview-table".to_owned())
         .w_full()
-        .rounded_lg()
+        .rounded(t.radius_card())
         .bg(t.card())
         .border_1()
-        .border_color(t.line())
+        .border_color(t.hairline())
         .overflow_hidden()
         .child(
             ui::scroll_area("preview-table-scroll", &t)
@@ -1423,5 +1436,92 @@ mod tests {
             assert!(panel.document.is_none());
             assert_eq!(panel.error, Some("library.error.large"));
         });
+    }
+
+    #[gpui::test]
+    fn preview_modal_shell_centers_and_recomputes_stage_on_resize(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, cx) = open_panel_with_bytes(
+            cx,
+            "pdf",
+            include_bytes!("../../examples/fixtures/preview/sample.pdf")
+                .to_vec(),
+        );
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..80 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(32));
+                let callbacks = cx.update(Window::simulate_next_frame);
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                if callbacks == 0 {
+                    break;
+                }
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        settle(cx);
+        let large_bounds = cx
+            .debug_bounds("library-preview-dialog")
+            .expect("library-preview-dialog bounds at 1200x800");
+        assert!(
+            large_bounds.size.width <= px(960.),
+            "unexpected wide bounds: {large_bounds:?}"
+        );
+        assert!(
+            large_bounds.left() >= ui::MODAL_VIEWPORT_INSET - px(0.5),
+            "wide left inset violated: {large_bounds:?}"
+        );
+        assert!(
+            px(1200.) - large_bounds.right()
+                >= ui::MODAL_VIEWPORT_INSET - px(0.5),
+            "wide right inset violated: {large_bounds:?}"
+        );
+        assert!(
+            (large_bounds.left() - (px(1200.) - large_bounds.right())).abs()
+                <= px(2.),
+            "wide dialog not centered: {large_bounds:?}"
+        );
+        let large_stage = cx
+            .read_entity(&panel, |panel, _| panel.stage_size)
+            .expect("measured stage_size at 1200x800");
+        let large_zoom =
+            cx.read_entity(&panel, |panel, _| panel.effective_zoom);
+
+        cx.simulate_resize(gpui::size(px(640.), px(520.)));
+        settle(cx);
+        let compact_bounds = cx
+            .debug_bounds("library-preview-dialog")
+            .expect("library-preview-dialog bounds at 640x520");
+        assert!(
+            compact_bounds.left() >= ui::MODAL_VIEWPORT_INSET - px(0.5),
+            "compact left inset violated: {compact_bounds:?}"
+        );
+        assert!(
+            px(640.) - compact_bounds.right()
+                >= ui::MODAL_VIEWPORT_INSET - px(0.5),
+            "compact right inset violated: {compact_bounds:?}"
+        );
+        assert!(
+            compact_bounds.top() >= ui::MODAL_VIEWPORT_INSET - px(0.5),
+            "compact top inset violated: {compact_bounds:?}"
+        );
+        assert!(
+            px(520.) - compact_bounds.bottom()
+                >= ui::MODAL_VIEWPORT_INSET - px(0.5),
+            "compact bottom inset violated: {compact_bounds:?}"
+        );
+        let compact_stage = cx
+            .read_entity(&panel, |panel, _| panel.stage_size)
+            .expect("measured stage_size at 640x520");
+        assert!(compact_stage.0 < large_stage.0);
+        assert!(compact_stage.1 < large_stage.1);
+        assert!(
+            cx.read_entity(&panel, |panel, _| panel.effective_zoom)
+                < large_zoom
+        );
     }
 }

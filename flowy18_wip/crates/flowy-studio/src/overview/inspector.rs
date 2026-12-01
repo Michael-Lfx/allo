@@ -118,13 +118,13 @@ impl StudioPanel {
         if is_narrow_drawer {
             shell = shell
                 .border_l_1()
-                .border_color(self.theme.border_strong())
+                .border_color(self.theme.modal_border())
                 .rounded_l(self.theme.modal_radius());
         } else {
             shell = shell
                 .border_1()
-                .border_color(self.theme.line())
-                .rounded_2xl();
+                .border_color(self.theme.hairline())
+                .rounded(self.theme.radius_card());
         }
 
         shell
@@ -136,14 +136,14 @@ impl StudioPanel {
                 window,
                 cx,
             ))
+            .child(theme::h_divider(&self.theme))
             .child(self.inspector_tab_bar(is_narrow_drawer, cx))
+            .child(theme::h_divider(&self.theme))
             .child(body)
             .when_some(sticky_action, |panel, action| {
-                panel.child(self.inspector_sticky_footer(
-                    action,
-                    is_narrow_drawer,
-                    cx,
-                ))
+                panel.child(theme::h_divider(&self.theme)).child(
+                    self.inspector_sticky_footer(action, is_narrow_drawer, cx),
+                )
             })
             .into_any_element()
     }
@@ -242,9 +242,9 @@ impl StudioPanel {
             .flex_1()
             .min_w_0()
             .h_full()
-            .rounded_2xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.card())
             .p(self.theme.space(24.))
             .flex()
@@ -325,8 +325,6 @@ impl StudioPanel {
             .w_full()
             .px(self.theme.space(16.))
             .py(self.theme.space(12.))
-            .border_b_1()
-            .border_color(self.theme.line())
             .bg(self.theme.card())
             .flex()
             .items_start()
@@ -335,7 +333,7 @@ impl StudioPanel {
         if is_narrow_drawer {
             header = header.rounded_tl(self.theme.modal_radius());
         } else {
-            header = header.rounded_t_2xl();
+            header = header.rounded_t(self.theme.radius_card());
         }
 
         header
@@ -477,8 +475,6 @@ impl StudioPanel {
             .w_full()
             .px(self.theme.space(16.))
             .py(self.theme.space(8.))
-            .border_b_1()
-            .border_color(self.theme.line())
             .flex()
             .items_center()
             .justify_between()
@@ -491,7 +487,7 @@ impl StudioPanel {
                 theme::interactive(id, label.clone(), &self.theme)
                     .px(self.theme.space(10.))
                     .py(px(5.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .cursor_pointer()
                     .text_xs()
                     .font_weight(if active {
@@ -554,9 +550,9 @@ impl StudioPanel {
                     .child(
                         div()
                             .w_full()
-                            .rounded_xl()
+                            .rounded(self.theme.radius_card())
                             .border_1()
-                            .border_color(self.theme.line())
+                            .border_color(self.theme.hairline())
                             .bg(self.theme.canvas())
                             .overflow_hidden()
                             .child(
@@ -623,7 +619,7 @@ impl StudioPanel {
             col = col.child(
                 div()
                     .p(self.theme.space(12.))
-                    .rounded_xl()
+                    .rounded(self.theme.radius_card())
                     .bg(self.theme.soft().opacity(0.45))
                     .text_xs()
                     .text_color(self.theme.muted())
@@ -722,7 +718,7 @@ impl StudioPanel {
                         .id(("bi-pending-card-jump", ix as u64))
                         .w_full()
                         .p(self.theme.space(10.))
-                        .rounded_xl()
+                        .rounded(self.theme.radius_card())
                         .border_1()
                         .border_color(
                             self.theme.status_attention().opacity(0.45),
@@ -866,9 +862,10 @@ impl StudioPanel {
             );
         }
 
+        let card_radius = self.theme.radius_card();
         div()
             .w_full()
-            .rounded_xl()
+            .rounded(card_radius)
             .border_1()
             .border_color(if highlighted {
                 self.theme.status_attention()
@@ -881,7 +878,7 @@ impl StudioPanel {
             .child(
                 div()
                     .w_full()
-                    .rounded_t_xl()
+                    .rounded_t(card_radius)
                     .px(self.theme.space(12.))
                     .py(self.theme.space(8.))
                     .bg(self.theme.status_attention_bg())
@@ -902,7 +899,7 @@ impl StudioPanel {
         let mut card = div()
             .w_full()
             .p(self.theme.space(12.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
             .border_color(self.theme.status_attention().opacity(0.5))
             .bg(self.theme.canvas())
@@ -947,7 +944,7 @@ impl StudioPanel {
         div()
             .w_full()
             .p(self.theme.space(12.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
             .border_color(self.theme.status_active().opacity(0.45))
             .bg(self.theme.canvas())
@@ -1051,12 +1048,12 @@ impl StudioPanel {
         div()
             .w_full()
             .p(self.theme.space(12.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
             .border_color(if is_dead {
                 self.theme.danger().opacity(0.5)
             } else {
-                self.theme.line()
+                self.theme.hairline()
             })
             .bg(self.theme.canvas())
             .flex()
@@ -1098,6 +1095,24 @@ impl StudioPanel {
                         .flex()
                         .items_center()
                         .gap(self.theme.space(8.))
+                        .when(can_cancel, |row| {
+                            row.child(
+                                theme::Button::new(
+                                    SharedString::from(format!(
+                                        "bi-cancel-{cancel_id}"
+                                    )),
+                                    self.t("board.cancel_receipt"),
+                                )
+                                .variant(theme::ControlVariant::Secondary)
+                                .size(theme::ControlSize::Small)
+                                .render(
+                                    &self.theme,
+                                    cx.listener(move |panel, _, _, cx| {
+                                        panel.cancel_receipt(&cancel_id, cx);
+                                    }),
+                                ),
+                            )
+                        })
                         .when(can_retry_dead, |row| {
                             row.child(
                                 theme::Button::new(
@@ -1113,24 +1128,6 @@ impl StudioPanel {
                                     &self.theme,
                                     cx.listener(move |panel, _, _, cx| {
                                         panel.retry_dead_receipt(&retry_id, cx);
-                                    }),
-                                ),
-                            )
-                        })
-                        .when(can_cancel, |row| {
-                            row.child(
-                                theme::Button::new(
-                                    SharedString::from(format!(
-                                        "bi-cancel-{cancel_id}"
-                                    )),
-                                    self.t("board.cancel_receipt"),
-                                )
-                                .variant(theme::ControlVariant::Secondary)
-                                .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |panel, _, _, cx| {
-                                        panel.cancel_receipt(&cancel_id, cx);
                                     }),
                                 ),
                             )
@@ -1200,7 +1197,7 @@ impl StudioPanel {
                 .w_full()
                 .px(self.theme.space(8.))
                 .py(px(6.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .cursor_pointer()
                 .hover(|s| s.bg(self.theme.soft()))
                 .flex()
@@ -1366,12 +1363,12 @@ impl StudioPanel {
         .min_w_0()
         .px(self.theme.space(10.))
         .py(self.theme.space(8.))
-        .rounded_xl()
+        .rounded(self.theme.radius_card())
         .border_1()
         .border_color(if is_previewing {
             self.theme.accent()
         } else {
-            self.theme.line()
+            self.theme.hairline()
         })
         .bg(self.theme.canvas())
         .cursor_pointer()
@@ -1465,9 +1462,9 @@ impl StudioPanel {
             .aria_label(safe_summary.clone())
             .w_full()
             .p(self.theme.space(12.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.canvas())
             .flex()
             .flex_col()
@@ -1520,12 +1517,12 @@ impl StudioPanel {
                 )
                 .px(self.theme.space(10.))
                 .py(px(5.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if root_selected {
                     self.theme.accent()
                 } else {
-                    self.theme.line()
+                    self.theme.hairline()
                 })
                 .bg(if root_selected {
                     self.theme.soft()
@@ -1564,14 +1561,14 @@ impl StudioPanel {
                     )
                     .px(self.theme.space(10.))
                     .py(px(5.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .border_1()
                     .border_color(if selected {
                         self.theme.accent()
                     } else if worker.has_blocker {
                         self.theme.status_attention().opacity(0.6)
                     } else {
-                        self.theme.line()
+                        self.theme.hairline()
                     })
                     .bg(if selected {
                         self.theme.soft()
@@ -1675,8 +1672,6 @@ impl StudioPanel {
             .flex_none()
             .px(self.theme.space(16.))
             .py(self.theme.space(10.))
-            .border_t_1()
-            .border_color(self.theme.line())
             .bg(self.theme.card())
             .flex()
             .flex_wrap()
@@ -1687,7 +1682,7 @@ impl StudioPanel {
         if is_narrow_drawer {
             footer = footer.rounded_bl(self.theme.modal_radius());
         } else {
-            footer = footer.rounded_b_2xl();
+            footer = footer.rounded_b(self.theme.radius_card());
         }
 
         match action {
@@ -1737,7 +1732,7 @@ impl StudioPanel {
                                 .border_color(if ack {
                                     self.theme.status_attention()
                                 } else {
-                                    self.theme.border_strong()
+                                    self.theme.control_border()
                                 })
                                 .bg(if ack {
                                     self.theme.status_attention()

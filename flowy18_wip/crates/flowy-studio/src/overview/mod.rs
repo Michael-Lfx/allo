@@ -346,9 +346,9 @@ impl StudioPanel {
             .w_full()
             .flex_none()
             .p(self.theme.space(10.))
-            .rounded_2xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.card())
             .flex()
             .flex_col()
@@ -562,7 +562,6 @@ impl StudioPanel {
                     .flex()
                     .items_center()
                     .gap(self.theme.space(6.))
-                    .children(review_cta)
                     .child(
                         theme::Button::new(
                             "board-new-task",
@@ -576,7 +575,8 @@ impl StudioPanel {
                                 panel.new_task(cx);
                             }),
                         ),
-                    ),
+                    )
+                    .children(review_cta),
             )
             .into_any_element()
     }
@@ -885,7 +885,7 @@ impl StudioPanel {
                         .whitespace_nowrap()
                         .child(older_label),
                 )
-                .child(div().flex_1().h(px(1.)).bg(self.theme.line())),
+                .child(div().flex_1().h(px(1.)).bg(self.theme.hairline())),
             );
             if self.board_older_expanded {
                 for group in older_settled {
@@ -932,9 +932,9 @@ impl StudioPanel {
             .w_full()
             .py(px(40.))
             .px(self.theme.space(16.))
-            .rounded_2xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.card())
             .flex()
             .flex_col()
@@ -1003,8 +1003,8 @@ impl StudioPanel {
                     open_chat_label,
                     &self.theme,
                 )
-                .size(px(24.))
-                .rounded_md()
+                .size(px(28.))
+                .rounded(self.theme.radius_control())
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -1029,8 +1029,8 @@ impl StudioPanel {
                         more_label,
                         &self.theme,
                     )
-                    .size(px(24.))
-                    .rounded_md()
+                    .size(px(28.))
+                    .rounded(self.theme.radius_control())
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -1185,7 +1185,7 @@ impl StudioPanel {
         } else if group.is_running {
             self.theme.status_active().opacity(0.4)
         } else {
-            self.theme.line()
+            self.theme.hairline()
         };
 
         let mut card = theme::interactive(
@@ -1195,7 +1195,7 @@ impl StudioPanel {
         )
         .w_full()
         .p(self.theme.space(12.))
-        .rounded_xl()
+        .rounded(self.theme.radius_card())
         .border_1()
         .border_color(border_color)
         .bg(if is_selected {

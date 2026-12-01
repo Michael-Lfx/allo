@@ -265,43 +265,49 @@ impl StudioPanel {
                     )
                     .children(items.into_iter().map(|item| {
                         div()
-                            .border_b_1()
-                            .border_color(self.theme.line())
                             .flex()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .items_center()
-                            .py(px(10.))
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(item.title.clone())
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .py(px(10.))
                                     .child(
                                         div()
-                                            .text_color(self.theme.muted())
-                                            .child(format!(
-                                                "{} · {}",
-                                                self.t(state_key(item)),
-                                                self.trigger_text(
-                                                    &item.trigger
-                                                )
-                                            )),
-                                    ),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(item.title.clone())
+                                            .child(
+                                                div()
+                                                    .text_color(
+                                                        self.theme.muted(),
+                                                    )
+                                                    .child(format!(
+                                                        "{} · {}",
+                                                        self.t(state_key(item)),
+                                                        self.trigger_text(
+                                                            &item.trigger
+                                                        )
+                                                    )),
+                                            ),
+                                    )
+                                    .child(self.automation_button(
+                                        gpui::SharedString::from(format!(
+                                            "auto-definition-{}",
+                                            item.id
+                                        )),
+                                        "auto.details",
+                                        AutomationUiAction::Navigate(
+                                            AutomationView::Detail(item.id),
+                                        ),
+                                        false,
+                                        ControlVariant::Secondary,
+                                        cx,
+                                    )),
                             )
-                            .child(self.automation_button(
-                                gpui::SharedString::from(format!(
-                                    "auto-definition-{}",
-                                    item.id
-                                )),
-                                "auto.details",
-                                AutomationUiAction::Navigate(
-                                    AutomationView::Detail(item.id),
-                                ),
-                                false,
-                                ControlVariant::Secondary,
-                                cx,
-                            ))
+                            .child(ui::h_divider(&self.theme))
                     }))
             }))
             .into_any_element()
@@ -358,13 +364,6 @@ impl StudioPanel {
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(button(
-                        "auto.open_conversation",
-                        AutomationUiAction::OpenConversation(
-                            item.conversation_id.clone(),
-                        ),
-                        ControlVariant::Primary,
-                    ))
                     .child(toggle)
                     .child(
                         ui::Button::new("auto-edit", self.t("auto.edit"))
@@ -386,6 +385,7 @@ impl StudioPanel {
                                 "auto-delete",
                                 self.t("auto.delete"),
                             )
+                            .variant(ControlVariant::Ghost)
                             .disabled(page.busy)
                             .render(
                                 &self.theme,
@@ -395,7 +395,14 @@ impl StudioPanel {
                                 }),
                             ),
                         )
-                    }),
+                    })
+                    .child(button(
+                        "auto.open_conversation",
+                        AutomationUiAction::OpenConversation(
+                            item.conversation_id.clone(),
+                        ),
+                        ControlVariant::Primary,
+                    )),
             )
             .when(confirming, |body| {
                 body.child(self.automation_delete_confirm(id, page.busy, cx))
@@ -491,9 +498,10 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
-            .rounded_lg()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
             .p(px(12.))
             .child(
                 ui::TextField::new(
@@ -538,6 +546,7 @@ impl StudioPanel {
                     )
                     .child(
                         ui::Button::new("auto-edit-close", self.t("auto.back"))
+                            .variant(ControlVariant::Ghost)
                             .render(
                                 &self.theme,
                                 cx.listener(|panel, _, _, cx| {
@@ -648,8 +657,6 @@ impl StudioPanel {
             })
             .children(runs.iter().map(|run| {
                 let row = div()
-                    .border_b_1()
-                    .border_color(self.theme.line())
                     .py(px(10.))
                     .flex()
                     .flex_col()
@@ -663,7 +670,7 @@ impl StudioPanel {
                             .text_color(self.theme.muted())
                             .child(self.t(status_key(run.status))),
                     );
-                if detail {
+                let inner = if detail {
                     row.when_some(run.error.clone(), |row, error| {
                         row.child(error)
                     })
@@ -682,7 +689,12 @@ impl StudioPanel {
                         ControlVariant::Secondary,
                         cx,
                     )))
-                }
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(inner)
+                    .child(ui::h_divider(&self.theme))
             }))
             .into_any_element()
     }
@@ -777,10 +789,10 @@ impl StudioPanel {
             )
             .h(self.theme.control_height(ui::ControlSize::Small))
             .px(self.theme.space(8.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .border_1()
             .border_color(if open {
-                self.theme.border_strong()
+                self.theme.control_border_hover()
             } else {
                 self.theme.canvas()
             })
@@ -839,8 +851,6 @@ impl StudioPanel {
             };
             div()
                 .py(px(10.))
-                .border_b_1()
-                .border_color(self.theme.line())
                 .flex()
                 .flex_col()
                 .gap(px(6.))
@@ -897,7 +907,7 @@ impl StudioPanel {
                     .child(
                         div()
                             .p(px(8.))
-                            .rounded_lg()
+                            .rounded(self.theme.radius_control())
                             .bg(self.theme.soft())
                             .text_xs()
                             .whitespace_normal()
@@ -935,16 +945,17 @@ impl StudioPanel {
                             cx,
                         )),
                 )
+                .child(ui::h_divider(&self.theme))
         });
         div()
             .id("conversation-automations-popover")
             .occlude()
             .w(px(360.))
             .p(self.theme.space(16.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .bg(self.theme.card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.modal_border())
             .shadow_md()
             .flex()
             .flex_col()
