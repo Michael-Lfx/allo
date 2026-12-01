@@ -390,8 +390,12 @@ impl ChatComposer {
                             .max_h(px(160.))
                             .pb(px(2.))
                             .child(
-                                text_area("chat-prompt", &self.prompt)
-                                    .into_any_element(),
+                                text_area(
+                                    "chat-prompt",
+                                    &self.prompt,
+                                    &self.theme,
+                                )
+                                .into_any_element(),
                             ),
                     )
                     .child(

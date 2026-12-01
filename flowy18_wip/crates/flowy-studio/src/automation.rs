@@ -469,6 +469,7 @@ impl StudioPanel {
                     .child(ui::text_area(
                         "automation-draft-input",
                         &self.automation.prompt,
+                        &self.theme,
                     )),
             )
             .child(
