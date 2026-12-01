@@ -606,6 +606,7 @@
   "learningGraphBasisConfirmContent": "After you confirm, the {{count}} item(s) you ticked count as already mastered: they won't be generated or scheduled, and no XP is awarded. Declaring is a one-time action and can't be changed afterwards.",
   "learningGraphBasisConfirmOk": "Declare",
   "learningGraphBasisDeclareFailed": "Declaration failed",
+  "learningGraphBasisDeclareCancelled": "Cancelled. Nothing was written this time — you can start again.",
   "learningGraphBasisCancel": "Cancel",
   "learningGraphBasisDeclaredDoors": "{{doorsCount}} entry checks declared (covering {{count}} concepts)",
   "learningGraphBasisDeclareNoop": "These were already declared before — nothing changed this time.",

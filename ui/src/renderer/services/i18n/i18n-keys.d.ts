@@ -3708,6 +3708,7 @@ export type I18nKey =
   | 'learning.learningGraphBasisConfirmOk'
   | 'learning.learningGraphBasisConfirmTitle'
   | 'learning.learningGraphBasisDeclareButton'
+  | 'learning.learningGraphBasisDeclareCancelled'
   | 'learning.learningGraphBasisDeclareDone'
   | 'learning.learningGraphBasisDeclareFailed'
   | 'learning.learningGraphBasisDeclareNoop'

@@ -36,6 +36,8 @@ export function GateCoverage({
   onCheckedChange,
   declaring = false,
   onDeclare,
+  cancelling = false,
+  onCancel,
 }: {
   structure: StructureView;
   terrain: TerrainView;
@@ -44,6 +46,10 @@ export function GateCoverage({
   onCheckedChange?: (doors: string[]) => void;
   declaring?: boolean;
   onDeclare?: (doors: string[]) => void;
+  /** 取消请求在途（取消钮转圈，sf10 R-c）。 */
+  cancelling?: boolean;
+  /** 声明进行中的取消入口（按任务键取消端点，queued 与 running 都认）。 */
+  onCancel?: () => void;
 }) {
   const { t } = useTranslation();
   const blocksByDoor = useMemo(() => {
@@ -215,6 +221,14 @@ export function GateCoverage({
               onClick={confirmDeclare}
             >
               {t('learning.learningGraphBasisDeclareButton', { count: pendingSelection.length })}
+            </Button>
+          )}
+          {/* 声明进行中的取消钮（sf10 R-c）：真取消接 token——任务体在 LLM
+              边界与事务边界认取消，整单零写入、中性终态可重发。queued 与
+              running 都走同一个按任务键取消端点。 */}
+          {declaring && onCancel && (
+            <Button size='small' status='danger' loading={cancelling} onClick={onCancel}>
+              {t('learning.genCancel')}
             </Button>
           )}
         </div>
