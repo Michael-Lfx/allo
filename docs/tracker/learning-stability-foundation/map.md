@@ -433,3 +433,33 @@ sf16 的提示词与注入面）先测 LLM 对新输入的实际响应，再实�
    成批写 findings 稀释修补输入；Bun 1.3.14 `declare` 变量名作用域坑
    （页面级测试假绿）；tutorial::seed_* 与前端写点测试并行抖动（重跑即
    绿，待观察）。各自另票候选。
+
+## 十二、code-review 记录（2026-12-01）
+
+- **Standards 轴**：硬违规零；5 条 judgement call（sf9 日志形状重复约 10 份 /
+  SQL 清单双源 / seed 跨语言镜像 / 原因码跨语言同步靠注释 / 两组 props 透传
+  + en 时长语义重叠）——零代码改动，落本节为另票候选。
+- **Spec 轴**：无缺失 / 无越界 / 无可疑实现；两处验收缺口已由修复批补录——
+  sf13 双臂 smoke 对照（两臂零病态行=模型方差未复现 pg1 形态；真回归护栏=
+  夹具回放单测；方向锚 row 2 双臂全 reject）、sf24 真模型冒烟（1 行
+  `ok=true`，Acceptance 真模型项兑现）。详见两票 Resolution 补录节与
+  `sf-probe/logs/`（仓外证据留档）。
+- **本波实施带回的票外遗留**（另票候选）：sf2 装置重复约 300 行（3 文件同
+  型装置）；sf7 `INSERT OR IGNORE` 吞 CHECK 违约；m9 fragments 随稿成批写
+  findings 稀释修补输入；Bun 1.3.14 `declare` 变量名作用域坑；tutorial::
+  seed_* 与前端写点测试并行抖动（重跑即绿，待观察）；seed 脚本 CARD_PLANS
+  第 9 张绑 undefined；门错耗尽此前无服务级覆盖（sf17 已重建夹具）。
+- **sf14 翻缺省 on**（收尾提交 `84d5e20a1`）：`NO_REFERENCE_SWAP_DEFAULT`
+  false → true；4 处断言同步（显式 off 永远生效的三态语义未动）；32 臂穷
+  举、u04/k07 锚、smoke 回印核实不受影响；learning 1242 / 0。
+
+## 十三、波终态（2026-12-01）
+
+- **24 张票全部关闭**；集成分支 `feat/learning-stability-foundation` 尖端
+  `84d5e20a1`（本波 135+ 提交，+26.5k/−6.1k）。
+- **最终基线**：learning 全量 **1242 / 0**；学习页 **660 / 0**；i18n 12612
+  键；契约文档 1.10；`NOMI_LEARNING_NO_REFERENCE_SWAP` 缺省 **on**（A/B 达
+  标后收尾翻缺省——u 波协议完整走完）。
+- **待并回**：`feat/learn1116`（推送前整波验收读数见当次会话汇总）。
+- **遗留候选**（map §十二 + §四）：均为 judgement call 或数据闸，零未决
+  缺陷。
