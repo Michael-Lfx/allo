@@ -3980,7 +3980,8 @@ mod tests {
     /// 改写（末位，不得换指）」（candidate-review-system.txt 真模型探针验证
     /// 文本逐字）；off = 逐字节基线（差分钉：on 臂把新菜单换回旧菜单 ==
     /// off 臂——replace 锚串与 [`FRAGMENT_OUTPUT_CONTRACT`] 的名词行脱钩时
-    /// 本测试红）。未设 = 缺省 off（u 波总约束）。退役钉同场：两臂都不得
+    /// 本测试红）。未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）。
+    /// 退役钉同场：两臂都不得
     /// 带回「声明面正向提及且出处已覆盖」「这些词不是登记缺口」。env 是
     /// 进程全局态：`#[serial]` 互斥。
     #[test]
@@ -3999,14 +4000,19 @@ mod tests {
         assert!(!off_arm.contains("不得换指"), "off 臂零新句：{}", off_arm);
         drop(_off);
         let _unset = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, None);
-        assert_eq!(
-            concept_review_system(),
-            off_arm,
-            "未设 = 缺省 off（u 波总约束——开发期缺省关）"
+        let unset_arm = concept_review_system();
+        assert!(
+            unset_arm.contains(ORDERED_MENU),
+            "未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）：{unset_arm}"
         );
         drop(_unset);
         let _on = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
         let on_arm = concept_review_system();
+        assert_eq!(
+            unset_arm,
+            on_arm,
+            "未设臂 = on 臂（缺省 on——sf14 正式 A/B 达标）"
+        );
         assert!(on_arm.contains(ORDERED_MENU), "on 臂新修法菜单：{}", on_arm);
         assert!(!on_arm.contains(BASE_MENU), "on 臂不再有旧菜单");
         assert_eq!(
@@ -4028,7 +4034,8 @@ mod tests {
     ///（candidate-coach-system.txt 真模型探针验证文本逐字；落点在概念纪律段，
     /// 不接声明面条款行尾——u04 replace 锚「也不要堆砌同义边界表述。
     /// \n- 道位配平」不受扰）；off = 逐字节基线（差分钉：on 臂减两条 ==
-    /// off 臂）。未设 = 缺省 off。u04 交互场：anti_loop on + 禁换指 on 时
+    /// off 臂）。未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）。
+    /// u04 交互场：anti_loop on + 禁换指 on 时
     /// 两处插入并存（各自 replace 锚互不干扰）。env 是进程全局态：`#[serial]`。
     #[test]
     #[serial_test::serial]
@@ -4045,10 +4052,19 @@ mod tests {
         );
         drop(_off);
         let _unset = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, None);
-        assert_eq!(coach_system(), off_arm, "未设 = 缺省 off（u 波总约束）");
+        let unset_arm = coach_system();
+        assert!(
+            unset_arm.contains(BULLETS),
+            "未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）：{unset_arm}"
+        );
         drop(_unset);
         let _on = crate::switch_env_guard(NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
         let on_arm = coach_system();
+        assert_eq!(
+            unset_arm,
+            on_arm,
+            "未设臂 = on 臂（缺省 on——sf14 正式 A/B 达标）"
+        );
         assert!(on_arm.contains(BULLETS), "on 臂两条新增：{}", on_arm);
         assert_eq!(
             on_arm.replace(BULLETS, ""),

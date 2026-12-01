@@ -810,13 +810,15 @@ mod tests {
 
     /// sf14（禁换指与修法排序）：合成 advice 随 `NOMI_LEARNING_NO_REFERENCE_SWAP`
     /// 两臂——on 臂 = 教 ≻ 用语表 ≻ 改写（末位，禁换指）；off 臂 = 基线原文
-    /// 逐字节（未设 = 缺省 off）。两臂都不得出现「移出本批」（t9 机械摘节点
-    /// 触发词，上邻测试同律）。advice 会落库上屏（findings 留痕段），report-only
+    /// 逐字节（未设 = 缺省 on——sf14 正式 A/B 达标，收尾提交翻 on）。两臂都
+    /// 不得出现「移出本批」（t9 机械摘节点触发词，上邻测试同律）。advice 会
+    /// 落库上屏（findings 留痕段），report-only
     /// 与 enforce 两档必须同文。env 是进程全局态：`#[serial]` + 守卫。
     #[test]
     #[serial_test::serial]
     fn synthesized_advice_orders_fixes_and_bans_reference_swap_under_switch() {
         const BASELINE: &str = "挂号自教/改写绕开/课程增词提案，三选一";
+        let on_advice: String;
         {
             let _off =
                 crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, Some("off"));
@@ -827,15 +829,6 @@ mod tests {
             for row in unhandled_findings(&[frag("内角", FragmentSource::Definition)]) {
                 assert_eq!(row.advice, BASELINE, "off 臂 findings 档基线原文");
             }
-        }
-        {
-            let _unset =
-                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, None);
-            assert_eq!(
-                unhandled_problems(&[frag("内角", FragmentSource::Definition)])[0].advice,
-                BASELINE,
-                "未设 = 缺省 off（u 波总约束）"
-            );
         }
         {
             let _on =
@@ -854,6 +847,16 @@ mod tests {
                 unhandled_findings(&[frag("内角", FragmentSource::Definition)])[0].advice,
                 row.advice,
                 "findings 档与 problems 档同文（落库上屏一致）"
+            );
+            on_advice = row.advice.clone();
+        }
+        {
+            let _unset =
+                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, None);
+            assert_eq!(
+                unhandled_problems(&[frag("内角", FragmentSource::Definition)])[0].advice,
+                on_advice,
+                "未设 = 缺省 on（sf14 正式 A/B 达标——收尾提交翻 on）"
             );
         }
     }
