@@ -2,11 +2,13 @@
 id: rs12
 title: 正式 A/B 定缺省——冻结二进制 × 夹具批 × N 跑，决定 `REVIEW_STAGED` 翻不翻 on
 type: task
-status: open
+status: parked
 assignee: zhangyj
 blocked_by: [rs11]
 part_of: map.md
 ---
+
+<!-- 2026-12-02：rs11 parked，本票随之 parked（无实现可 A/B）。 -->
 
 ## Question
 
