@@ -181,6 +181,9 @@ impl FlowyApp {
             "task-menu" => {
                 self.task_menu = None;
             }
+            "skills-create-menu" => {
+                self.skills.create_menu = false;
+            }
             "skill-unlock" => {
                 if let state::ActiveDialog::SkillUnlock(id) = self.active_dialog
                 {
@@ -542,6 +545,9 @@ impl FlowyApp {
                 idea_note: false,
             },
             skills: SkillsState {
+                create_menu: false,
+                importing: false,
+                import_error: None,
                 category: None,
                 query: skills_query,
                 cards: Vec::new(),
@@ -1102,6 +1108,9 @@ impl Render for FlowyApp {
             settings::Picker::None if self.task_menu.is_some() => {
                 Some("task-menu")
             }
+            settings::Picker::None if self.skills.create_menu => {
+                Some("skills-create-menu")
+            }
             settings::Picker::None
                 if self.active_dialog == state::ActiveDialog::None
                     && self.screen == Screen::Main
@@ -1301,6 +1310,11 @@ impl Render for FlowyApp {
                 "user-menu",
                 "dock-user",
                 self.user_menu_content(cx).into_any_element(),
+            )),
+            settings::Picker::None if self.skills.create_menu => Some((
+                "skills-create-menu",
+                "skills-create",
+                self.skills_create_menu(cx).into_any_element(),
             )),
             settings::Picker::None => None,
         };

@@ -57,6 +57,7 @@ pub enum InstallOrigin {
     Official,
     #[default]
     Community,
+    Local,
 }
 
 impl InstallOrigin {
@@ -64,6 +65,7 @@ impl InstallOrigin {
         match self {
             Self::Official => "official",
             Self::Community => "community",
+            Self::Local => "local",
         }
     }
 
@@ -71,6 +73,7 @@ impl InstallOrigin {
         match value {
             "official" => Some(Self::Official),
             "community" => Some(Self::Community),
+            "local" => Some(Self::Local),
             _ => None,
         }
     }

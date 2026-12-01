@@ -636,7 +636,7 @@ impl FlowyApp {
                 )
             }))
             .when(
-                skill.origin == flowy_skills::InstallOrigin::Community,
+                skill.origin != flowy_skills::InstallOrigin::Official,
                 |actions| {
                     actions.child(
                         theme::Button::new(
@@ -736,6 +736,7 @@ const fn origin_key(skill: &InstalledSkill) -> &'static str {
     match skill.origin {
         flowy_skills::InstallOrigin::Official => "skills.built_in",
         flowy_skills::InstallOrigin::Community => "skills.community",
+        flowy_skills::InstallOrigin::Local => "skills.local",
     }
 }
 
