@@ -224,6 +224,7 @@ const graphDetail = (id: string, title: string, lessons: Lesson[] = []): CourseD
     goal: '冒烟目标',
     recommended: lessons.slice(0, 1).map((lesson) => lesson.id),
     blocked: [],
+    prerequisite_gaps: [],
     ready_count: lessons.length,
     ready_target: 7,
     ready_trigger: 3,
