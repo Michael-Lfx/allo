@@ -1486,14 +1486,6 @@ impl FlowyApp {
             .child(label.into())
     }
 
-    pub(super) fn open_skill(
-        &mut self,
-        id: &'static str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.activate_dialog(super::state::ActiveDialog::Skill(id), cx);
-    }
-
     pub(super) fn skill_layer(
         &self,
         window: &Window,

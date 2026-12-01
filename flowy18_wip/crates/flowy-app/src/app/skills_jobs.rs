@@ -13,7 +13,7 @@ enum InstallNote {
 
 impl FlowyApp {
     pub(super) fn import_skill_path(
-        &mut self,
+        &self,
         source: PathBuf,
         cx: &mut Context<'_, Self>,
     ) {

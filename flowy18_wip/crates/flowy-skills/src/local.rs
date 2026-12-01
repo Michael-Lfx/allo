@@ -168,7 +168,7 @@ pub fn import_local_skill(
     let manifest = fs::read(staging.join("SKILL.md"))?;
     let installed_at = unix_now();
     let record = InstallRecord {
-        id: id.clone(),
+        id,
         step: InstallStep::Commit,
         auto_invoke: false,
         scripts_enabled: false,
@@ -488,7 +488,7 @@ struct StageGuard {
 }
 
 impl StageGuard {
-    fn new(path: PathBuf) -> Self {
+    const fn new(path: PathBuf) -> Self {
         Self { path: Some(path) }
     }
 
@@ -619,7 +619,10 @@ mod tests {
         assert!(matches!(result, Err(LocalImportError::Scan(_))));
         let staging = app_root.join("skills").join("staging");
         assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
-        assert!(crate::load_installed(&app_root).unwrap().skills.is_empty());
+        assert_eq!(
+            crate::load_installed(&app_root).unwrap().skills.as_slice(),
+            []
+        );
     }
 
     #[test]

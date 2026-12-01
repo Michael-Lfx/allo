@@ -34,7 +34,7 @@ pub fn text_area(
     }
 }
 
-fn field_editor_style(theme: &ResolvedTheme) -> InputEditorStyle {
+fn field_editor_style(theme: ResolvedTheme) -> InputEditorStyle {
     InputEditorStyle {
         foreground: theme.ink().into(),
         muted_foreground: theme.muted().into(),
@@ -55,7 +55,7 @@ impl RenderOnce for ThemedTextInput {
         // The editor paints selection and caret itself; inherited text colors
         // on the shell do not reach them. Refresh for this window's theme.
         self.state.update(cx, |state, _| {
-            state.set_editor_style(field_editor_style(&self.theme));
+            state.set_editor_style(field_editor_style(self.theme));
         });
         Input::new(&self.state)
     }
@@ -70,7 +70,7 @@ struct ThemedTextArea {
 impl RenderOnce for ThemedTextArea {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         self.state.update(cx, |state, _| {
-            state.set_editor_style(field_editor_style(&self.theme));
+            state.set_editor_style(field_editor_style(self.theme));
         });
         Textarea::new(&self.state)
     }
@@ -771,7 +771,7 @@ mod tests {
         for dark in [false, true] {
             let theme =
                 ResolvedTheme::resolve(crate::ThemeOptions::default(), dark);
-            let style = field_editor_style(&theme);
+            let style = field_editor_style(theme);
             assert_eq!(
                 style.selection,
                 theme.focus_ring().opacity(0.28).into()
@@ -781,11 +781,11 @@ mod tests {
             assert_eq!(style.foreground, theme.ink().into());
             assert_eq!(style.caret, theme.ink().into());
         }
-        let light = field_editor_style(&ResolvedTheme::resolve(
+        let light = field_editor_style(ResolvedTheme::resolve(
             crate::ThemeOptions::default(),
             false,
         ));
-        let dark = field_editor_style(&ResolvedTheme::resolve(
+        let dark = field_editor_style(ResolvedTheme::resolve(
             crate::ThemeOptions::default(),
             true,
         ));

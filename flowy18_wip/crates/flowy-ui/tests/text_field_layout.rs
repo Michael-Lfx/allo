@@ -154,7 +154,7 @@ fn text_field_insets_and_centers_the_editor(cx: &mut TestAppContext) {
                     cx.update(|window, cx| {
                         let input = view.read(cx).input.clone();
                         input.update(cx, |input, cx| {
-                            input.set_value(value, window, cx)
+                            input.set_value(value, window, cx);
                         });
                         window.draw(cx).clear(cx);
                     });
