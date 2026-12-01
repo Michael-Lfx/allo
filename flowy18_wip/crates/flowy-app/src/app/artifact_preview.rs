@@ -444,18 +444,17 @@ impl FlowyApp {
         &self,
         _cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        // PreviewPanel owns the single ModalShell/centered_modal_sheet overlay
-        // (including modal_layer + outside-click OverlayHost close), so keep
-        // this host as a pass-through full-window slot to avoid double scrims.
+        // PreviewPanel owns the single ModalShell overlay (including
+        // modal_layer + outside-click OverlayHost close), so keep this host as
+        // a pass-through full-window slot matching library/view.rs to avoid
+        // double scrims or flex-item shrink quirks.
         div()
             .id("artifact-preview-layer")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
             .children(self.artifact_preview.view.clone())
     }
 }
@@ -518,6 +517,26 @@ mod tests {
         assert!(
             cx.debug_bounds("preview-save-as").is_none(),
             "local preview must hide artifact-only Save As button"
+        );
+        let dialog_bounds = cx.debug_bounds("library-preview-dialog").expect(
+            "PreviewPanel ModalShell bounds via artifact_preview_layer",
+        );
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(
+            dialog_bounds.left()
+                >= flowy_ui::MODAL_VIEWPORT_INSET - gpui::px(0.5)
+                && viewport.width - dialog_bounds.right()
+                    >= flowy_ui::MODAL_VIEWPORT_INSET - gpui::px(0.5)
+                && (dialog_bounds.left()
+                    - (viewport.width - dialog_bounds.right()))
+                .abs()
+                    <= gpui::px(2.),
+            "artifact preview modal must stay centered with 24px inset: bounds={dialog_bounds:?}, viewport={viewport:?}"
+        );
+        assert!(
+            dialog_bounds.size.width <= gpui::px(960.)
+                && dialog_bounds.size.height > gpui::px(200.),
+            "artifact preview modal dimensions out of range: {dialog_bounds:?}"
         );
 
         // Open local PDF full-screen, ensure document loads cleanly, then close.

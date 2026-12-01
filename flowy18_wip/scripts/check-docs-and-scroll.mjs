@@ -14,7 +14,7 @@ const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // New files and migrated ScrollArea viewports must stay at 0.
 const rawScrollAllowlist = new Map([
   ["flowy-ui/src/overlays.rs", 1],
-  ["flowy-studio/src/markdown.rs", 2],
+  ["flowy-studio/src/markdown.rs", 1],
 ]);
 
 // Shrink-only baseline of historical docs/plans links predating this check.
@@ -259,7 +259,7 @@ export function runChecks(root = defaultRoot) {
   }
 
   const mdFiles = [
-    ...["AGENTS.md", "README.md", "DESIGN.md"]
+    ...["AGENTS.md", "README.md", "DESIGN.md", "PRODUCT.md"]
       .map((name) => join(root, name))
       .filter((p) => existsSync(p)),
     ...collectFiles(join(root, "docs"), ".md"),
@@ -290,6 +290,8 @@ export function selfTest() {
   assert.deepEqual(inspectScrollUsage("flowy-app/src/app/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []);
   assert.deepEqual(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); }"), []);
   assert.equal(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1);
+  assert.deepEqual(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); }"), []);
+  assert.equal(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); div().overflow_x_scroll(); }").length, 1);
 
   const memExists = (p) => p.endsWith("ok.md");
   assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("# Title\n[link](./ok.md)\n", "utf8"), "/repo/docs", memExists), []);
@@ -302,7 +304,7 @@ export function selfTest() {
 
   assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []);
   assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1);
-  console.log("Flowy 1.8 docs & scroll scanner: 15 fixture assertions passed");
+  console.log("Flowy 1.8 docs & scroll scanner: 17 fixture assertions passed");
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";

@@ -8,45 +8,34 @@ import assert from "node:assert/strict";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // These panels consume a click to stop propagation or dismiss a scrim. They
-// are presentation infrastructure, not operation controls. Entries are scoped
-// to both source file and stable element id.
-const infrastructure = new Map([
-  ["flowy-app/src/app/settings.rs", new Set(["settings-layer", "settings-panel"])],
-  ["flowy-app/src/app/flex.rs", new Set(["flex-layer", "flex-dialog"])],
-  ["flowy-app/src/app/gallery.rs", new Set(["ideas-layer", "ideas-panel", "idea-layer", "idea-panel"])],
-  ["flowy-app/src/app/invite.rs", new Set(["invite-layer", "invite-card"])],
-  ["flowy-app/src/app/login.rs", new Set(["legal-layer", "legal-dialog"])],
-  ["flowy-app/src/app/more.rs", new Set(["more-layer", "more-flyout"])],
-]);
+// are presentation infrastructure, not operation controls. All app modals have
+// migrated onto flowy-ui's ModalShell / SplitModalShell, so this shrink-only
+// allowlist must remain empty (0 entries).
+const infrastructure = new Map();
 
 // Illustration/media surfaces intentionally retain authored asset colors.
 // New ordinary UI colors belong in ResolvedTheme, never in this allowlist.
 const authoredColors = new Map([
   ["flowy-app/src/app/gallery.rs", new Set(["idea_stage", "transport", "transport_hit", "volume_mark", "full_mark", "poster", "thumb"])],
-  ["flowy-app/src/app/invite.rs", new Set(["social_row", "envelope"])],
+  ["flowy-app/src/app/invite.rs", new Set(["envelope"])],
   ["flowy-app/src/app/login.rs", new Set(["wire_card", "wire_dot", "wire_line"])],
-  // Fixed skill cover/hero artwork and its lettermark; action controls in the
-  // same file must still use theme tokens and shared interaction primitives.
-  ["flowy-app/src/app/skills.rs", new Set(["skill_cover", "skill_hero", "skill_mark"])],
+  // Fixed skill hero artwork and its lettermark; action controls in the same
+  // file must still use theme tokens and shared interaction primitives.
+  ["flowy-app/src/app/skills.rs", new Set(["skill_hero", "skill_mark"])],
 ]);
 
 // Shrink-only allowlist of legacy inline Duration::from_* calls inside
 // Animation::new(...) / TimedTransformation::rotation(...) across UI crates.
-// Wave 2 removes dock.rs; new inline animation durations must stay at 0.
-const inlineMotionDurationAllowlist = new Map([
-  ["flowy-app/src/app/dock.rs", 1],
-]);
+// All UI crates now use flowy_ui::motion constants (0 entries).
+const inlineMotionDurationAllowlist = new Map();
 
 // Shrink-only allowlist of legacy raw text_input(...) / text_area(...) calls
-// outside flowy-ui/src/controls.rs. Wave 2 migrates these to TextField,
-// TextAreaField, SearchField, or text_area_with_padding; new call sites
+// outside flowy-ui/src/controls.rs. Only ToolbarSearch's internal editor wrapper
+// (chrome.rs) and the invisible OTP overlay (login.rs) remain; new call sites
 // must stay at 0.
 const rawTextEditorAllowlist = new Map([
   ["flowy-ui/src/chrome.rs", 1],
-  ["flowy-app/src/app/flex.rs", 1],
-  ["flowy-app/src/app/login.rs", 2],
-  ["flowy-studio/src/composer.rs", 1],
-  ["flowy-studio/src/automation.rs", 1],
+  ["flowy-app/src/app/login.rs", 1],
 ]);
 
 /** Preserve offsets while hiding Rust comments and literal contents. */
@@ -416,16 +405,18 @@ function selfTest() {
   assert.equal(inspect("flowy-app/src/example.rs", source).length, 0);
   assert.equal(inspect("flowy-app/src/example.rs", `fn example() { div().id("bad").child(div()).on_click(callback); }`).length, 1);
   assert.equal(inspect("flowy-app/src/example.rs", `fn example() { div().id("outer").child(div().id("inner").on_click(callback)); }`).length, 1);
-  assert.equal(inspect("flowy-app/src/app/settings.rs", `fn layer() { div().id("settings-layer").on_click(callback); }`).length, 0);
+  assert.equal(inspect("flowy-app/src/app/settings.rs", `fn layer() { div().id("settings-layer").on_click(callback); }`).length, 1);
   assert.equal(inspect("flowy-app/src/example.rs", `// theme::install(false)\nfn a() { let x = r#"rgb(0); div().on_click(c)"#; }`).length, 0);
   assert.equal(inspect("flowy-app/src/example.rs", `fn a() { rgb(0xffffff); }`).length, 1);
   assert.equal(inspect("flowy-app/src/app/gallery.rs", `fn poster() { rgb(tint); }`).length, 0);
-  for (const name of ["skill_cover", "skill_hero", "skill_mark"]) {
+  for (const name of ["skill_hero", "skill_mark"]) {
     assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn ${name}() { rgb(tint); rgba(tint); }`), [], `${name} retains authored artwork colors`);
   }
-  assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn skill_cover() { rgb(tint); } fn skills_create_button() { rgb(0xffffff); }`), ["flowy-app/src/app/skills.rs:1: raw UI color outside an explicitly named illustration/media function"], "ordinary Skills controls still require theme tokens");
-  assert.deepEqual(inspect("flowy-app/src/example.rs", `fn skill_cover() { rgb(tint); }`), ["flowy-app/src/example.rs:1: raw UI color outside an explicitly named illustration/media function"], "artwork color exceptions are scoped to the exact source file");
-  assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn skill_cover() { div().bg(rgb(tint)).on_click(callback); }`), ["flowy-app/src/app/skills.rs:1: operation controls must use flowy_ui primitives (raw div id=dynamic/absent)"], "artwork color exceptions do not exempt raw operation controls");
+  assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn skill_cover() { rgb(tint); }`), ["flowy-app/src/app/skills.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_cover artwork exception stays closed");
+  assert.deepEqual(inspect("flowy-app/src/app/invite.rs", `fn social_row() { rgb(tint); }`), ["flowy-app/src/app/invite.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired invite social_row color exception stays closed");
+  assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn skill_hero() { rgb(tint); } fn skills_create_button() { rgb(0xffffff); }`), ["flowy-app/src/app/skills.rs:1: raw UI color outside an explicitly named illustration/media function"], "ordinary Skills controls still require theme tokens");
+  assert.deepEqual(inspect("flowy-app/src/example.rs", `fn skill_hero() { rgb(tint); }`), ["flowy-app/src/example.rs:1: raw UI color outside an explicitly named illustration/media function"], "artwork color exceptions are scoped to the exact source file");
+  assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn skill_hero() { div().bg(rgb(tint)).on_click(callback); }`), ["flowy-app/src/app/skills.rs:1: operation controls must use flowy_ui primitives (raw div id=dynamic/absent)"], "artwork color exceptions do not exempt raw operation controls");
   assert.equal(inspect("flowy-app/src/example.rs", `fn a() { theme::canvas(); }`).length, 1);
   assert.equal(inspect("flowy-studio/src/panel.rs", `fn a() { State { credits: 2500 } }`).length, 1);
   assert.equal(inspect("flowy-ui/src/theme.rs", `static DARK: AtomicBool = AtomicBool::new(false);`).length, 3);
@@ -478,17 +469,21 @@ function selfTest() {
   assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_millis(90)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]);
   assert.deepEqual(inspect("flowy-ui/src/icons.rs", "fn spin() { TimedTransformation::rotation(std::time::Duration::from_millis(900), t); }"), ["flowy-ui/src/icons.rs:1: inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]);
   assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(crate::motion::FAST); }"), []);
-  assert.deepEqual(inspect("flowy-app/src/app/dock.rs", "fn anim() { Animation::new(std::time::Duration::from_millis(1600)); }"), []);
-  assert.deepEqual(inspect("flowy-app/src/app/dock.rs", "fn anim() { Animation::new(Duration::from_millis(1600)); Animation::new(Duration::from_millis(120)); }"), ["flowy-app/src/app/dock.rs:1: inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (2 > 1); use flowy_ui::motion constants"]);
+  assert.deepEqual(inspect("flowy-app/src/app/dock.rs", "fn anim() { Animation::new(std::time::Duration::from_millis(1600)); }"), ["flowy-app/src/app/dock.rs:1: inline Duration::from_* inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]);
   assert.deepEqual(inspect("flowy-studio/src/example.rs", "#[cfg(test)]\nfn test_anim() { Animation::new(Duration::from_millis(90)); }"), []);
   assert.deepEqual(inspect("flowy-app/src/example.rs", "fn form() { text_input(\"a\", &s, &t); }"), ["flowy-app/src/example.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
   assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area(\"a\", &s, &t); }"), ["flowy-studio/src/example.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
   assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area_with_padding(\"a\", &s, &t, ui::editor_paddings()); }"), []);
   assert.deepEqual(inspect("flowy-ui/src/controls.rs", "fn field() { text_input(\"a\", &s, &t); text_area(\"b\", &a, &t); }"), []);
-  assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { text_area(\"p\", &s, &t); }"), []);
-  assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { text_area(\"p\", &s, &t); text_area(\"p2\", &s2, &t); }"), ["flowy-studio/src/composer.rs:1: raw text_area() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { text_area(\"p\", &s, &t); }"), ["flowy-studio/src/composer.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-app/src/app/flex.rs", "fn key() { text_input(\"k\", &s, &t); }"), ["flowy-app/src/app/flex.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-studio/src/automation.rs", "fn draft() { text_area(\"d\", &s, &t); }"), ["flowy-studio/src/automation.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn otp() { text_input(\"otp\", &s, &t); }"), []);
+  assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn otp() { text_input(\"otp\", &s, &t); text_input(\"email\", &e, &t); }"), ["flowy-app/src/app/login.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
+  assert.deepEqual(inspect("flowy-ui/src/chrome.rs", "fn search() { text_input(\"q\", &s, &t); }"), []);
+  assert.deepEqual(inspect("flowy-ui/src/chrome.rs", "fn search() { text_input(\"q\", &s, &t); text_input(\"q2\", &s2, &t); }"), ["flowy-ui/src/chrome.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]);
   assert.deepEqual(inspect("flowy-app/src/example.rs", "#[cfg(test)]\nfn test_form() { text_input(\"a\", &s, &t); }"), []);
-  console.log("UI contract scanner: 65 fixture assertions passed");
+  console.log("UI contract scanner: 70 fixture assertions passed");
 }
 
 function rustFiles(directory) {
