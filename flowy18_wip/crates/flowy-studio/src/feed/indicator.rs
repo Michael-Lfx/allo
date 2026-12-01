@@ -107,8 +107,9 @@ impl Render for WorkingIndicator {
                 element
                     .flex()
                     .items_center()
-                    .gap(self.theme.space(6.))
-                    .text_xs()
+                    .gap(self.theme.space(8.))
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .text_color(if self.error {
                         self.theme.danger()
                     } else {

@@ -767,11 +767,12 @@ impl StudioPanel {
                 .aria_label(label)
                 .px(self.theme.space(8.))
                 .py(px(3.))
-                .rounded_full()
+                .rounded(self.theme.radius_pill())
                 .border_1()
-                .border_color(self.theme.line())
+                .border_color(self.theme.hairline())
                 .bg(self.theme.soft())
-                .text_xs()
+                .font(theme::ui_font())
+                .text_size(self.theme.helper_size())
                 .text_color(self.theme.muted())
                 .max_w(px(260.))
                 .overflow_hidden()
@@ -805,31 +806,38 @@ impl StudioPanel {
             .child(
                 div()
                     .w_full()
-                    .px(self.theme.space(4.))
-                    .pb(self.theme.space(4.))
-                    .border_b_1()
-                    .border_color(self.theme.line())
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(self.theme.space(8.))
+                    .flex_col()
+                    .gap(self.theme.space(4.))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(self.t("chat.bg_tasks_title")),
+                            .w_full()
+                            .px(self.theme.space(4.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(self.theme.space(8.))
+                            .child(
+                                div()
+                                    .font(theme::ui_font())
+                                    .text_size(self.theme.helper_size())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(self.theme.ink())
+                                    .child(self.t("chat.bg_tasks_title")),
+                            )
+                            .child(
+                                div()
+                                    .px(self.theme.space(8.))
+                                    .py(px(1.))
+                                    .rounded(self.theme.radius_pill())
+                                    .bg(self.theme.soft())
+                                    .font(theme::ui_font())
+                                    .text_size(self.theme.helper_size())
+                                    .text_color(self.theme.muted())
+                                    .child(total.to_string()),
+                            ),
                     )
-                    .child(
-                        div()
-                            .px(self.theme.space(6.))
-                            .py(px(1.))
-                            .rounded_full()
-                            .bg(self.theme.soft())
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .child(total.to_string()),
-                    ),
+                    .child(theme::h_divider(&self.theme)),
             );
 
         let cur_count = snap.current_count();
@@ -967,7 +975,7 @@ impl StudioPanel {
                     .min_w_0()
                     .px(self.theme.space(8.))
                     .py(self.theme.space(6.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.soft().opacity(0.45))
                     .flex()
                     .items_center()
@@ -1017,8 +1025,8 @@ impl StudioPanel {
             .w(px(380.))
             .bg(self.theme.card())
             .border_1()
-            .border_color(self.theme.line())
-            .rounded_xl()
+            .border_color(self.theme.modal_border())
+            .rounded(self.theme.radius_card())
             .shadow_md()
             .overflow_hidden()
             .child(panel)
@@ -1075,7 +1083,7 @@ impl StudioPanel {
                 .min_w_0()
                 .px(self.theme.space(8.))
                 .py(self.theme.space(6.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
@@ -1200,7 +1208,7 @@ impl StudioPanel {
                     .min_w_0()
                     .px(self.theme.space(8.))
                     .py(self.theme.space(6.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.soft().opacity(0.45))
                     .cursor_pointer()
                     .hover(|style| style.bg(self.theme.soft()))
@@ -1433,7 +1441,7 @@ impl StudioPanel {
                 .min_w_0()
                 .px(self.theme.space(8.))
                 .py(self.theme.space(6.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
@@ -1523,19 +1531,6 @@ impl StudioPanel {
                         ),
                 )
             })
-            .when_some(can_retry_receipt, |row, rid| {
-                row.child(
-                    theme::Button::new(retry_btn_id, retry_text)
-                        .variant(theme::ControlVariant::Primary)
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.retry_dead_receipt(&rid, cx);
-                            }),
-                        ),
-                )
-            })
             .when(can_revise, |row| {
                 row.child(
                     theme::Button::new(revise_btn_id, revise_text)
@@ -1589,6 +1584,19 @@ impl StudioPanel {
                         ),
                 )
             })
+            .when_some(can_retry_receipt, |row, rid| {
+                row.child(
+                    theme::Button::new(retry_btn_id, retry_text)
+                        .variant(theme::ControlVariant::Primary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                panel.retry_dead_receipt(&rid, cx);
+                            }),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -1611,34 +1619,40 @@ impl StudioPanel {
             .child(
                 div()
                     .w_full()
-                    .pb(self.theme.space(4.))
-                    .border_b_1()
-                    .border_color(self.theme.line())
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(self.theme.space(8.))
+                    .flex_col()
+                    .gap(self.theme.space(4.))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(self.t("chat.stop_tasks_title")),
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(self.theme.space(8.))
+                            .child(
+                                div()
+                                    .font(theme::ui_font())
+                                    .text_size(self.theme.helper_size())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(self.theme.ink())
+                                    .child(self.t("chat.stop_tasks_title")),
+                            )
+                            .child(
+                                theme::Button::new(
+                                    "stop-tasks-all",
+                                    self.t("chat.stop_all"),
+                                )
+                                .variant(theme::ControlVariant::Secondary)
+                                .size(theme::ControlSize::Small)
+                                .render(
+                                    &self.theme,
+                                    cx.listener(|panel, _, _, cx| {
+                                        panel.stop_all_conversation_tasks(cx);
+                                    }),
+                                ),
+                            ),
                     )
-                    .child(
-                        theme::Button::new(
-                            "stop-tasks-all",
-                            self.t("chat.stop_all"),
-                        )
-                        .variant(theme::ControlVariant::Secondary)
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, _, cx| {
-                                panel.stop_all_conversation_tasks(cx);
-                            }),
-                        ),
-                    ),
+                    .child(theme::h_divider(&self.theme)),
             );
 
         let prepared: Vec<(String, String, String, flowy_agent::StopTarget)> =
@@ -1678,7 +1692,7 @@ impl StudioPanel {
                     .min_w_0()
                     .px(self.theme.space(6.))
                     .py(self.theme.space(4.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1727,9 +1741,9 @@ impl StudioPanel {
             .id("stop-tasks-popover")
             .occlude()
             .w(px(300.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.modal_border())
             .bg(self.theme.card())
             .shadow_md()
             .overflow_hidden()

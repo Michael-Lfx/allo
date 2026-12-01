@@ -9,12 +9,12 @@ use crate::panel::StudioPanel;
 use catalog::{CURATED, Starter};
 use flowy_ui as theme;
 use gpui::{
-    Animation, AnimationExt, Context, IntoElement, SharedString, Window, div,
-    prelude::*, px,
+    Animation, AnimationExt, Context, FontWeight, IntoElement, SharedString,
+    Window, div, prelude::*, px,
 };
 
 impl StudioPanel {
-    /// Four calm one-click prompt pills directly below the Home composer.
+    /// Four calm one-click starter cards directly below the Home composer.
     pub fn starter_section(
         &self,
         _window: &Window,
@@ -49,22 +49,43 @@ impl StudioPanel {
         let scale = crate::motion::travel_scale(self.theme.motion_policy());
         let delay = crate::motion::stagger(index, 24, crate::motion::MODERATE);
         let soft = self.theme.soft();
-        let ink = self.theme.ink();
+        let hover_border = self.theme.control_border_hover();
+        let starter_ink = self.theme.starter_ink();
+        let helper_size = self.theme.helper_size();
+        // Constant `FontWeight::MEDIUM` at rest and on hover avoids horizontal
+        // text-width reflow jitter when the pointer crosses chips.
         let pill = theme::interactive(
             ("home-starter-pill", index),
             SharedString::from(title.clone()),
             &self.theme,
         )
         .px(self.theme.space(12.))
-        .py(px(6.))
-        .rounded_full()
+        .py(self.theme.space(8.))
+        .rounded(self.theme.radius_card())
         .border_1()
-        .border_color(self.theme.line())
+        .border_color(self.theme.hairline())
         .bg(self.theme.card())
-        .text_xs()
-        .text_color(self.theme.muted())
+        .flex()
+        .items_center()
+        .gap(self.theme.space(8.))
+        .font(theme::ui_font())
+        .text_size(helper_size)
+        .line_height(helper_size * 1.5)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(self.theme.ink())
         .cursor_pointer()
-        .hover(move |style| style.bg(soft).text_color(ink))
+        .hover(move |style| {
+            style
+                .bg(soft)
+                .border_color(hover_border)
+                .text_color(starter_ink)
+        })
+        .child(
+            theme::icons::sparkles()
+                .size(px(12.))
+                .flex_none()
+                .text_color(starter_ink),
+        )
         .child(title)
         .on_click(cx.listener(move |panel, _, _, cx| {
             // Picking fills the prompt for review; it never sends automatically.
