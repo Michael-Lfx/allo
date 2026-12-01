@@ -33,6 +33,7 @@ pub use switches::{
     review_context_v2_enabled_value, tier_priority_enabled, tier_priority_enabled_value,
     variant_v2_enabled, variant_v2_enabled_value, coach_findings_input_enabled,
     coach_findings_input_enabled_value, COACH_FINDINGS_INPUT_SWITCH_ENV,
+    no_reference_swap_enabled, no_reference_swap_enabled_value, NO_REFERENCE_SWAP_SWITCH_ENV,
 };
 
 pub use completer::{CallUsage, LearningCompleter, LlmUsageDelta, LlmUsageMeter};

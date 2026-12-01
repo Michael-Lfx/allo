@@ -412,9 +412,24 @@ pub(crate) fn validate_fragments(
     Ok(unhandled)
 }
 
+/// 未处置片段的合成修法提示（sf14 两臂单源）：off 臂 = 基线原文；on 臂 =
+/// 与评审面新修法菜单同序（教 ≻ 用语表 ≻ 改写末位），并明写禁换指。两臂
+/// 都不得含「移出本批」（t9 机械摘节点触发词——`advice` 含该四字且 node
+/// 精确匹配即摘节点，本 advice 的 node 恒空串但四字本身就不该教）。
+/// 注意 advice 会落库上屏（findings 留痕段原样显示），改文案即改用户可见
+/// 留痕。
+fn synthesized_fix_advice() -> String {
+    if crate::switches::no_reference_swap_enabled() {
+        "修法按优先级三选一：并入某节点 teaches 挂号自教（优先）/ 课程用语表增词提案 / 并入本批某提名定义改写绕开（末位；不得换指——改完仍指同一对象）".into()
+    } else {
+        "挂号自教/改写绕开/课程增词提案，三选一".into()
+    }
+}
+
 /// 未处置片段的 report-only findings 行（v1 缺省档；j09 通道 → k02 水位
 /// 消费，不打回）。行文带来源标记（观测面审计可定位片段出自哪串文本）。
 pub(crate) fn unhandled_findings(unhandled: &[NameFragment]) -> Vec<ReviewFinding> {
+    let advice = synthesized_fix_advice();
     unhandled
         .iter()
         .map(|frag| ReviewFinding {
@@ -425,7 +440,7 @@ pub(crate) fn unhandled_findings(unhandled: &[NameFragment]) -> Vec<ReviewFindin
                 frag.term,
                 frag.source.as_str()
             ),
-            advice: "挂号自教/改写绕开/课程增词提案，三选一".into(),
+            advice: advice.clone(),
         })
         .collect()
 }
@@ -433,6 +448,7 @@ pub(crate) fn unhandled_findings(unhandled: &[NameFragment]) -> Vec<ReviewFindin
 /// 未处置片段的 enforce 打回问题（L1 级门失败；批级意见不点名节点——
 /// advice 范围条款同口径：修法只动随批提名自身）。
 pub(crate) fn unhandled_problems(unhandled: &[NameFragment]) -> Vec<ReviewProblem> {
+    let advice = synthesized_fix_advice();
     unhandled
         .iter()
         .map(|frag| ReviewProblem {
@@ -443,7 +459,7 @@ pub(crate) fn unhandled_problems(unhandled: &[NameFragment]) -> Vec<ReviewProble
                 frag.term,
                 frag.source.as_str()
             ),
-            advice: "挂号自教/改写绕开/课程增词提案，三选一".into(),
+            advice: advice.clone(),
         })
         .collect()
 }
@@ -790,6 +806,56 @@ mod tests {
         assert!(rows[0].issue.contains("内角") && rows[0].issue.contains("未有着落"));
         assert!(rows[0].node.is_empty(), "批级意见不点名节点（advice 范围条款）");
         assert!(!rows[0].advice.contains("移出本批"), "不触发摘节点机械面");
+    }
+
+    /// sf14（禁换指与修法排序）：合成 advice 随 `NOMI_LEARNING_NO_REFERENCE_SWAP`
+    /// 两臂——on 臂 = 教 ≻ 用语表 ≻ 改写（末位，禁换指）；off 臂 = 基线原文
+    /// 逐字节（未设 = 缺省 off）。两臂都不得出现「移出本批」（t9 机械摘节点
+    /// 触发词，上邻测试同律）。advice 会落库上屏（findings 留痕段），report-only
+    /// 与 enforce 两档必须同文。env 是进程全局态：`#[serial]` + 守卫。
+    #[test]
+    #[serial_test::serial]
+    fn synthesized_advice_orders_fixes_and_bans_reference_swap_under_switch() {
+        const BASELINE: &str = "挂号自教/改写绕开/课程增词提案，三选一";
+        {
+            let _off =
+                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, Some("off"));
+            for row in unhandled_problems(&[frag("内角", FragmentSource::Definition)]) {
+                assert_eq!(row.advice, BASELINE, "off 臂 problems 档基线原文");
+                assert!(!row.advice.contains("移出本批"));
+            }
+            for row in unhandled_findings(&[frag("内角", FragmentSource::Definition)]) {
+                assert_eq!(row.advice, BASELINE, "off 臂 findings 档基线原文");
+            }
+        }
+        {
+            let _unset =
+                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, None);
+            assert_eq!(
+                unhandled_problems(&[frag("内角", FragmentSource::Definition)])[0].advice,
+                BASELINE,
+                "未设 = 缺省 off（u 波总约束）"
+            );
+        }
+        {
+            let _on =
+                crate::switch_env_guard(crate::switches::NO_REFERENCE_SWAP_SWITCH_ENV, Some("on"));
+            let row = &unhandled_problems(&[frag("内角", FragmentSource::Definition)])[0];
+            assert!(row.advice.contains("不得换指"), "on 臂禁换指：{}", row.advice);
+            assert!(
+                !row.advice.contains("移出本批"),
+                "t9 触发词禁入合成 advice：{}",
+                row.advice
+            );
+            let teach_at = row.advice.find("挂号自教").unwrap();
+            let rewrite_at = row.advice.find("改写绕开").unwrap();
+            assert!(teach_at < rewrite_at, "教 ≻ 改（改写末位）：{}", row.advice);
+            assert_eq!(
+                unhandled_findings(&[frag("内角", FragmentSource::Definition)])[0].advice,
+                row.advice,
+                "findings 档与 problems 档同文（落库上屏一致）"
+            );
+        }
     }
 
     // ── 读数 ─────────────────────────────────────────────────────────────

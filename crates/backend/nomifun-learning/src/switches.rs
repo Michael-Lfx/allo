@@ -498,6 +498,39 @@ pub fn provenance_void_circular_enabled() -> bool {
     )
 }
 
+/// 禁换指与修法排序的提示词开关（sf14，`NOMI_LEARNING_NO_REFERENCE_SWAP`）：
+/// **缺省 off（u 波总约束）**——开发期缺省关，真机 A/B 达标后收尾统一翻 on
+///（只改 [`NO_REFERENCE_SWAP_DEFAULT`]）。取值三态：未设 = 走缺省（off）；
+/// 显式 on/1/true/… = 开（永远生效）；显式 off/0/false = 关（永远生效）。
+/// on 臂三件（模型可见面，全部提示词，探针已真模型验证的候选文本）：
+/// ①评审面「裁名词」的修法菜单改「教 ≻ 用语表 ≻ 改写（末位，不得换指）」
+///（[`crate::learning_graph::concept_review_system`] 碎片契约的名词行）；
+/// ②合成 advice（未处置碎片 report-only / enforce 两档）同步排序并禁换指
+///（「移出本批」四字两臂都不得出现——t9 机械摘节点触发词）；
+/// ③教练面「铸名≠供给」条尾新增两条——改写定义绕开出处不得换指 +
+/// scope/intent 承诺动作的批内兄弟禁供给（[`crate::learning_graph::coach_system`]）。
+/// off 臂 = 三处逐字节基线（差分型测试钉）。
+pub const NO_REFERENCE_SWAP_SWITCH_ENV: &str = "NOMI_LEARNING_NO_REFERENCE_SWAP";
+
+/// 禁换指开关缺省：**off**（开发期——真机 A/B 达标后收尾提交统一翻 on，
+/// 只改这里；依据与读数见票 sf14 Resolution）。
+pub const NO_REFERENCE_SWAP_DEFAULT: bool = false;
+
+/// 禁换指开关判定（取值注入面，纯函数——测试不触进程 env）：未设 =
+/// [`NO_REFERENCE_SWAP_DEFAULT`]；显式非 off 取值 = 开；显式 off 取值 = 关。
+pub fn no_reference_swap_enabled_value(value: Option<&str>) -> bool {
+    value
+        .map(|value| !is_off_switch_value(value))
+        .unwrap_or(NO_REFERENCE_SWAP_DEFAULT)
+}
+
+/// 禁换指开关的进程读数（[`no_reference_swap_enabled_value`] 同款语义）。
+pub fn no_reference_swap_enabled() -> bool {
+    no_reference_swap_enabled_value(
+        std::env::var(NO_REFERENCE_SWAP_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,6 +716,29 @@ mod tests {
         for value in ["on", "1", "true", "yes", ""] {
             assert!(
                 provenance_void_circular_enabled_value(Some(value)),
+                "{value:?} = 开（显式 on 永远生效）"
+            );
+        }
+    }
+
+    /// 禁换指开关（sf14）：**缺省 off**（u 波总约束——开发期缺省关，真机
+    /// A/B 达标后收尾统一翻 on）；显式 on/off 永远生效（三态判定）。纯函数
+    /// 面测试（不触进程 env）。
+    #[test]
+    fn no_reference_swap_switch_defaults_off_and_explicit_values_always_win() {
+        assert!(
+            !no_reference_swap_enabled_value(None),
+            "未设 = 缺省 off（u 波总约束：开发期缺省关）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(
+                !no_reference_swap_enabled_value(Some(value)),
+                "{value:?} = 关（显式 off 永远生效——基线逐字节回退臂）"
+            );
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                no_reference_swap_enabled_value(Some(value)),
                 "{value:?} = 开（显式 on 永远生效）"
             );
         }

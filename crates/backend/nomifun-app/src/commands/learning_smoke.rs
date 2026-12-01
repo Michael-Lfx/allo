@@ -5310,13 +5310,16 @@ async fn run_review_replay(
         .map(|archiving| archiving.run_dir().join("calls.jsonl"));
 
     if let Some(arm) = arm {
-        // 臂名与两个开关的进程取值进首行：两臂分两次进程跑，靠这一行对上。
+        // 臂名与开关的进程取值进首行：两臂分两次进程跑，靠这一行对上。臂判定
+        // 只认两个表开关（都未设 = on / 都设 off = off）；禁换指开关是独立
+        // 叠加面（sf14），不进臂判定、只在首行回印（sf24 R-f 同律）。
         println!(
-            "[review-replay-t1] arm={} runs={} (NOMI_LEARNING_REVIEW_PROVENANCE={} NOMI_LEARNING_REVIEW_FRAGMENTS={})",
+            "[review-replay-t1] arm={} runs={} (NOMI_LEARNING_REVIEW_PROVENANCE={} NOMI_LEARNING_REVIEW_FRAGMENTS={} NOMI_LEARNING_NO_REFERENCE_SWAP={})",
             arm.as_str(),
             T1_REVIEW_REPLAY_RUNS,
             switch_shown(nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV),
             switch_shown(nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV),
+            switch_shown(nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV),
         );
         return run_t1_review_replay(
             pipeline,
@@ -5331,7 +5334,12 @@ async fn run_review_replay(
 
     // G 夹具（11-20 live 批原文）为 readout-only：逐跑读数照实打印，不进
     // 方向汇总（薄面近似下方向无构造性保证——真机 2026-11-20 实录见
-    // [`live_real_batch_fixture`] 文档）。
+    // [`live_real_batch_fixture`] 文档）。默认臂首行回印禁换指开关（sf14；
+    // 与 t1/档案臂同律——臂判定不认它，读数对账靠回印）。
+    println!(
+        "[review-replay] switches (NOMI_LEARNING_NO_REFERENCE_SWAP={})",
+        switch_shown(nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV),
+    );
     let fixtures = review_replay_fixtures(false);
     let mut any_verdict = false;
     let mut summaries = Vec::new();
@@ -6020,9 +6028,10 @@ async fn run_archive_review_replay(
     let usage_log = archiving
         .as_ref()
         .map(|archiving| archiving.run_dir().join("calls.jsonl"));
-    // 臂名与两个开关的进程取值进首行：两臂分两次进程跑，靠这一行对上。
+    // 臂名与开关的进程取值进首行：两臂分两次进程跑，靠这一行对上。禁换指
+    // 开关（sf14）是独立叠加面，不进臂判定、只在首行回印（sf24 R-f 同律）。
     println!(
-        "[review-replay-archive] arm={} rows=[{}] runs={} (NOMI_LEARNING_REVIEW_PROVENANCE={} NOMI_LEARNING_REVIEW_FRAGMENTS={})",
+        "[review-replay-archive] arm={} rows=[{}] runs={} (NOMI_LEARNING_REVIEW_PROVENANCE={} NOMI_LEARNING_REVIEW_FRAGMENTS={} NOMI_LEARNING_NO_REFERENCE_SWAP={})",
         arm.as_str(),
         rows.iter()
             .map(ToString::to_string)
@@ -6031,6 +6040,7 @@ async fn run_archive_review_replay(
         ARCHIVE_REVIEW_REPLAY_RUNS,
         switch_shown(nomifun_learning::REVIEW_PROVENANCE_SWITCH_ENV),
         switch_shown(nomifun_learning::REVIEW_FRAGMENTS_SWITCH_ENV),
+        switch_shown(nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV),
     );
     let readouts = run_archive_replay(
         pipeline,
@@ -7048,9 +7058,13 @@ mod prompt_replay_tests {
             nomifun_learning::ANTI_LOOP_SWITCH_ENV,
             None,
         );
+        let _no_swap = nomifun_learning::switch_env_guard(
+            nomifun_learning::NO_REFERENCE_SWAP_SWITCH_ENV,
+            None,
+        );
 
-        let review_arm = "review:REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设";
-        let review_switches = "(NOMI_LEARNING_REVIEW_PROVENANCE=off NOMI_LEARNING_REVIEW_V2=未设 NOMI_LEARNING_REVIEW_FRAGMENTS=未设 NOMI_LEARNING_REVIEW_CONTEXT_V2=未设)";
+        let review_arm = "review:REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设,NO_REFERENCE_SWAP=未设";
+        let review_switches = "(NOMI_LEARNING_REVIEW_PROVENANCE=off NOMI_LEARNING_REVIEW_V2=未设 NOMI_LEARNING_REVIEW_FRAGMENTS=未设 NOMI_LEARNING_REVIEW_CONTEXT_V2=未设 NOMI_LEARNING_NO_REFERENCE_SWAP=未设)";
         let dir = tempfile::tempdir().unwrap();
         let system_file = write_text(dir.path(), "review-system.txt", "候选提示词\n");
         let problems_file = write_text(dir.path(), "feedback.txt", "【打回问题，逐条修复】\n- 新问题\n\n");
@@ -7070,18 +7084,19 @@ mod prompt_replay_tests {
             )
         );
 
-        let coach_arm = "coach:READY_TARGET=未设,ANTI_LOOP=未设";
+        let coach_arm = "coach:READY_TARGET=未设,ANTI_LOOP=未设,NO_REFERENCE_SWAP=未设";
         let (_archive_dir, archive) = write_probe_archive(&[(COACH_SYSTEM_HEAD, REVIEW_USER)]);
         let plan = probe_args(archive, vec![0]).plan().unwrap();
         assert_eq!(plan.arm_label(), coach_arm);
         assert_eq!(
             plan.first_line(3, "default"),
             format!(
-                "[prompt-replay] arm={coach_arm} rows=[0] runs=3 (NOMI_LEARNING_READY_TARGET=未设 NOMI_LEARNING_ANTI_LOOP=未设) model=default system=process insert=none problems=none"
+                "[prompt-replay] arm={coach_arm} rows=[0] runs=3 (NOMI_LEARNING_READY_TARGET=未设 NOMI_LEARNING_ANTI_LOOP=未设 NOMI_LEARNING_NO_REFERENCE_SWAP=未设) model=default system=process insert=none problems=none"
             )
         );
 
-        // 教练行与评审行同批：通道并列、开关取并集（教练在前，去重）。
+        // 教练行与评审行同批：通道并列、开关取并集（教练在前，去重；
+        // NO_REFERENCE_SWAP 两通道都读，并集去重后只出现一次）。
         let (_archive_dir, archive) = write_probe_archive(&[
             (REVIEW_SYSTEM_HEAD, REVIEW_USER),
             (COACH_SYSTEM_HEAD, REVIEW_USER),
@@ -7089,7 +7104,7 @@ mod prompt_replay_tests {
         let plan = probe_args(archive, vec![0, 1]).plan().unwrap();
         assert_eq!(
             plan.arm_label(),
-            "coach+review:READY_TARGET=未设,ANTI_LOOP=未设,REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设"
+            "coach+review:READY_TARGET=未设,ANTI_LOOP=未设,NO_REFERENCE_SWAP=未设,REVIEW_PROVENANCE=off,REVIEW_V2=未设,REVIEW_FRAGMENTS=未设,REVIEW_CONTEXT_V2=未设"
         );
     }
 
