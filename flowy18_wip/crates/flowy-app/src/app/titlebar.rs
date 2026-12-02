@@ -222,6 +222,7 @@ impl FlowyApp {
         if self.screen != Screen::Main {
             return;
         }
+        self.close_dock_popovers();
         self.dock_visible = !self.dock_visible;
         let visible = self.dock_visible;
         self.studio
@@ -286,7 +287,7 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.section = section;
-        self.user_menu = false;
+        self.close_dock_popovers();
         self.task_menu = None;
         if section == Section::Studio {
             self.notice = None;

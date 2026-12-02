@@ -57,11 +57,18 @@ pub enum StudioEvent {
     },
     TierSelected(Model),
     RefreshModels,
+    /// Background agent engine finished initial load; host may now reconcile
+    /// persisted state (such as post-baseline notifications).
+    Initialized,
     SessionsChanged,
     SkillsChanged,
     McpStatusChanged,
     /// A turn reached a terminal state; credit balance may have changed.
     TurnFinished,
+    /// A root conversation (foreground or background) settled with a completed result.
+    SessionResultSettled(flowy_agent::SettledSessionResult),
+    /// The user explicitly opened a root conversation in Studio.
+    SessionOpened(String),
     ArtifactsChanged,
     PreviewArtifact(String),
     PreviewLocalFile(String),
@@ -861,6 +868,9 @@ impl StudioPanel {
                 self.emit_notice(None, cx);
             }
         }
+        if initialized {
+            cx.emit(StudioEvent::Initialized);
+        }
         // Background activity updates session contents, not the selected surface.
         if initialized
             || updates.iter().any(|update| {
@@ -911,6 +921,22 @@ impl StudioPanel {
         }
         if receipt_completed {
             cx.emit(StudioEvent::TurnFinished);
+        }
+        let mut settled_sessions: Vec<String> = Vec::new();
+        for update in &updates {
+            if let flowy_agent::AgentUpdate::SessionResultSettled { session_id } =
+                update
+                && !settled_sessions.contains(session_id)
+            {
+                settled_sessions.push(session_id.clone());
+            }
+        }
+        for session_id in settled_sessions {
+            if let Some(settled) =
+                self.agent.latest_settled_session_result(&session_id)
+            {
+                cx.emit(StudioEvent::SessionResultSettled(settled));
+            }
         }
         if updates
             .iter()

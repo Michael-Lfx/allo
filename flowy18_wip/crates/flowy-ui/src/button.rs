@@ -79,6 +79,7 @@ pub struct Button {
     icon: Option<AnyElement>,
     trailing_icon: Option<AnyElement>,
     framed: bool,
+    pill: bool,
     full_width: bool,
     min_width: Option<gpui::Pixels>,
     toggled: Option<bool>,
@@ -99,6 +100,7 @@ impl Button {
             icon: None,
             trailing_icon: None,
             framed: false,
+            pill: false,
             full_width: false,
             min_width: None,
             toggled: None,
@@ -143,6 +145,11 @@ impl Button {
         self.framed = true;
         self
     }
+    /// Rounds the button into a compact capsule (`radius_pill()`).
+    pub const fn pill(mut self, value: bool) -> Self {
+        self.pill = value;
+        self
+    }
     pub const fn full_width(mut self) -> Self {
         self.full_width = true;
         self
@@ -171,7 +178,16 @@ impl Button {
         } else {
             colors.hover_border
         };
-        let horizontal_padding = theme.control_padding(self.size);
+        let horizontal_padding = if self.pill {
+            theme.control_padding(self.size) + px(2.)
+        } else {
+            theme.control_padding(self.size)
+        };
+        let radius = if self.pill {
+            theme.radius_pill()
+        } else {
+            theme.radius_control()
+        };
         let loading = self.loading;
         let label = self.label.clone();
         let aria_label = self.a11y_label.unwrap_or_else(|| label.clone());
@@ -202,7 +218,7 @@ impl Button {
         .when(self.full_width, Styled::w_full)
         .when_some(self.min_width, Styled::min_w)
         .px(horizontal_padding)
-        .rounded(theme.radius_control())
+        .rounded(radius)
         .flex()
         .items_center()
         .justify_center()
@@ -264,6 +280,7 @@ pub struct IconButton {
     icon: AnyElement,
     framed: bool,
     extent: Option<gpui::Pixels>,
+    badge_count: usize,
 }
 impl IconButton {
     pub fn new(
@@ -276,6 +293,7 @@ impl IconButton {
             icon: icon.into_any_element(),
             framed: false,
             extent: None,
+            badge_count: 0,
         }
     }
     /// Pins both axes of the hit target.
@@ -284,6 +302,11 @@ impl IconButton {
     /// revealed in. A taller button grows that row on hover.
     pub const fn extent(mut self, value: gpui::Pixels) -> Self {
         self.extent = Some(value);
+        self
+    }
+    /// Draws a compact unread count badge (`1..=9` or `9+`) at the top-right corner.
+    pub const fn badge_count(mut self, value: usize) -> Self {
+        self.badge_count = value;
         self
     }
     /// Draws the control's own border and square hit target.
@@ -327,6 +350,13 @@ impl IconButton {
             .extent
             .unwrap_or_else(|| theme.control_height(self.button.size));
         let icon_id: ElementId = (self.button.id.clone(), "icon").into();
+        let badge_id: ElementId = (self.button.id.clone(), "badge").into();
+        let badge_text: Option<SharedString> = match self.badge_count {
+            0 => None,
+            1..=9 => Some(self.badge_count.to_string().into()),
+            _ => Some("9+".into()),
+        };
+        let has_badge = badge_text.is_some();
         let label = self.button.label.clone();
         let colors = theme.control_colors(self.button.variant);
         let hover = if self.framed {
@@ -361,8 +391,10 @@ impl IconButton {
         )
         .border_1()
         .border_color(colors.border)
+        .relative()
         .min_w(side)
         .min_h(side)
+        .when(has_badge || self.extent.is_some(), |el| el.w(side).h(side))
         .rounded(theme.radius_control())
         .flex()
         .items_center()
@@ -382,7 +414,31 @@ impl IconButton {
                 .min_w(side)
                 .min_h(side)
         })
-        .child(div().id(icon_id).child(leading));
+        .child(div().id(icon_id).child(leading))
+        .when_some(badge_text, |element, count_text| {
+            let badge = div()
+                .id(badge_id)
+                .absolute()
+                .top(px(1.))
+                .right(px(1.))
+                .min_w(px(15.))
+                .h(px(15.))
+                .px(px(4.))
+                .rounded(theme.radius_pill())
+                .bg(theme.notification_badge_bg())
+                .text_color(theme.notification_badge_fg())
+                .font(crate::ui_font())
+                .text_size(px(10.))
+                .line_height(px(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(count_text);
+            #[cfg(test)]
+            let badge = badge.debug_selector(|| "icon-button-badge".to_owned());
+            element.child(badge)
+        });
         (element, loading, disabled)
     }
 
@@ -780,5 +836,75 @@ mod tests {
         });
         cx.simulate_click(loading.center(), Modifiers::default());
         cx.read_entity(&view, |view, _| assert_eq!(view.clicks, ["icon"]));
+    }
+
+    #[gpui::test]
+    fn icon_button_badge_positions_at_top_right_and_caps_at_nine_plus(
+        cx: &mut TestAppContext,
+    ) {
+        struct BadgeHarness {
+            count: usize,
+        }
+
+        impl Render for BadgeHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
+                let theme = crate::ResolvedTheme::default();
+                div()
+                    .id("badge-root")
+                    .w(px(200.))
+                    .h(px(100.))
+                    .p(px(16.))
+                    .child(
+                        IconButton::new(
+                            "bell-btn",
+                            "Notifications",
+                            crate::icons::bell(),
+                        )
+                        .extent(px(32.))
+                        .badge_count(self.count)
+                        .render(&theme, |_, _, _| {}),
+                    )
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, _| BadgeHarness { count: 12 });
+        let btn_bounds = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window
+                .find_all_by_label("Notifications")
+                .into_iter()
+                .find(|node| node.role() == Some(accesskit::Role::Button))
+                .expect("missing Notifications button")
+                .bounds()
+        });
+        let badge_bounds = cx
+            .debug_bounds("icon-button-badge")
+            .expect("badge must paint when count > 0");
+        assert!(
+            badge_bounds.origin.x >= btn_bounds.origin.x
+                && badge_bounds.right() <= btn_bounds.right() + px(2.),
+            "badge must anchor near top-right of IconButton: btn={btn_bounds:?}, badge={badge_bounds:?}"
+        );
+        assert!(
+            badge_bounds.origin.y >= btn_bounds.origin.y
+                && badge_bounds.bottom() <= btn_bounds.center().y + px(4.),
+            "badge must stay in top half of IconButton: btn={btn_bounds:?}, badge={badge_bounds:?}"
+        );
+
+        view.update(cx, |this, cx| {
+            this.count = 0;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("icon-button-badge").is_none(),
+            "badge must hide when count == 0"
+        );
     }
 }

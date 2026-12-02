@@ -721,18 +721,24 @@ impl UiObserver {
                 }
             };
             if !defer {
+                let completed = matches!(status, TurnStatus::Completed);
                 if matches!(status, TurnStatus::WaitingForUser) {
                     lock(&self.state.deferred_terminal_statuses)
                         .remove(session);
                 }
-                if let Some(live) = lock(&self.state.live).get_mut(session) {
-                    live.status = status;
+                if let Some(entry) = lock(&self.state.live).get_mut(session) {
+                    entry.status = status;
                 }
                 self.state.push_update(AgentUpdate::Session {
                     id: session.to_owned(),
                 });
                 self.notify_root_if_worker(session);
                 self.state.push_update(AgentUpdate::Sessions);
+                if completed {
+                    self.state.push_update(AgentUpdate::SessionResultSettled {
+                        session_id: session.to_owned(),
+                    });
+                }
             }
         }
     }

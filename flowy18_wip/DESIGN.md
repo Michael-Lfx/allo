@@ -183,6 +183,7 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/theme.rs) and are re
 | `status_verified()` / `_bg()` | `#15803d` (`11%`) | `#34d399` (`16%`) | Verified receipt / completed check |
 | `status_attention()` / `_bg()` | `#b45309` (`12%`) | `#fbbf24` (`18%`) | Pending approval, warning, override notice |
 | `danger()` / `_bg()` | `#9f2d2d` (`11%`) | `#f67e7e` (`18%`) | Outlined destructive button (`8%/10%` hover fill), error border, alert copy (`>= 4.5:1`) |
+| `notification_badge_bg()` / `_fg()` | `#c83737` / `#fafaf8` | `#cc3d3d` / `#fafaf8` | Unread counter badge on compact icon triggers (`>= 4.5:1`, warm ivory foreground) |
 | `scrim()` | `#0a0a09` at `0.30` | `#0a0a09` at `0.68` | Solid modal overlay backdrop fallback when no live blurred snapshot is active (never `rgb(0)`) |
 | `scrim_over_blur()` | `#0a0a09` at `0.20` | `#0a0a09` at `0.46` | Lighter modal veil composited over a live [`backdrop_blur`](crates/flowy-ui/src/backdrop_blur.rs) snapshot |
 
@@ -380,6 +381,11 @@ Defined in [`crates/flowy-ui/src/controls.rs`](crates/flowy-ui/src/controls.rs) 
 ### Scroll Areas, Page Columns, and Icons
 
 - **Scrollable Viewports**: Wrap every scrollable container in `flowy_ui::scroll_area` or `flowy_ui::scroll_list_host` ([`crates/flowy-ui/src/scroll.rs`](crates/flowy-ui/src/scroll.rs)) with localized `a11y.scroll_*` labels (distinguished as `"滚动区"` / `"scroll area"`). Raw `.overflow_*_scroll()` or `.scrollbar_width(...)` outside `scroll.rs` is forbidden by [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs).
+- **Unified Overlay Hover Scrollbar Contract**:
+  - **Default visibility (`ScrollbarMode::Hover`, viewport-level)**: Content that fits within the viewport never paints a scrollbar. When content overflows, the `4px` pill thumb stays hidden at rest, reveals on pointer hover over the viewport or on wheel/programmatic scroll, smoothly expands (`4px -> 6px`) when hovering or dragging the thumb, and smoothly fades out over `motion::FAST` (`150ms`) after pointer leave and scroll idle.
+  - **Motion registration**: Application startup and appearance updates call `flowy_ui::install_scrollbar_motion(cx, policy)` to project `motion::FAST` into `gpui_kit::base::Theme::scrollbar` under `MotionPolicy::Full` and `Duration::ZERO` under `MotionPolicy::Reduced`.
+  - **Corner clearance & explicit overrides**: Rounded containers (modals, popovers, cards) must pass `.scrollbar_inset(r)` so the thumb track stays clear of curved corners. Special persistent panes may opt into `.scrollbar_mode(ScrollbarMode::Always)` explicitly.
+  - **Accessibility decoupling**: `ScrollA11yHost` computes AccessKit / Windows UIA `ScrollView` + `ScrollBar` (`IScrollProvider`) metrics solely from layout overflow (`max > 0.5px`) and keeps `.scrollbar_width(px(6.))` intact; outer viewport hover listeners never attach `.track_focus()` or alter `Role` / `aria_*`, guaranteeing zero UIA regression when the visual thumb is faded out.
 - **Page Columns & Drawers**: Main stage uses `flex_1().min_w_0()` alongside fixed rails/drawers (`dock` `248px`, deliverables drawer `320-360px`); inner page content uses `w_full().max_w(PAGE_MAX_WIDTH).min_w_0()` inside horizontal `PAGE_INSET` (`24px`).
 - **Icons**: Vendored local Lucide SVGs in [`crates/flowy-ui/src/icons.rs`](crates/flowy-ui/src/icons.rs) on a `12 / 14 / 16 / 20px` grid. Continuous spin and angle transitions use GPU `with_transformation` / `with_timed_transformation` with zero layout jitter.
 

@@ -66,6 +66,17 @@ impl AgentHandle {
     }
 }
 
+/// Whether `worker_id` was dispatched by an automation run on `router`.
+pub(super) fn is_run_worker_record(
+    router: &SessionRecord,
+    worker_id: &str,
+) -> bool {
+    router.dispatch_requests.values().any(|record| {
+        record.worker_id == worker_id
+            && record.request_id.starts_with(RUN_REQUEST_PREFIX)
+    })
+}
+
 impl Harness {
     /// The service and owning conversation for this turn's automation tools.
     /// Only read-write Workers in a conversation qualify; Workers started by
@@ -103,10 +114,7 @@ impl Harness {
     ) -> bool {
         engine
             .with_session(conversation, |router| {
-                router.dispatch_requests.values().any(|record| {
-                    record.worker_id == worker_id
-                        && record.request_id.starts_with(RUN_REQUEST_PREFIX)
-                })
+                is_run_worker_record(router, worker_id)
             })
             .unwrap_or(false)
     }

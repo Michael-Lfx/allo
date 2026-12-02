@@ -6,6 +6,7 @@ mod brand;
 mod brand_manifest;
 mod disk;
 mod library;
+mod notifications;
 mod persona;
 pub mod prefs;
 pub mod session;

@@ -5,7 +5,9 @@
 //! here: without that measurement `OverlayHost::anchor_bounds` stays `None` and
 //! every popover renders as an empty element, so nothing ever shows up.
 
-use flowy_ui::{ThemeOptions, UiContext, anchor_trigger, popover};
+use flowy_ui::{
+    ThemeOptions, UiContext, anchor_trigger, popover, popover_beside,
+};
 use gpui::{
     Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, div, px,
@@ -105,5 +107,103 @@ fn popover_content_renders_once_the_anchor_is_measured(
     assert!(
         anchor_bounds(cx, &view, "popover-probe-anchor").is_some(),
         "popover content renders once the anchor has bounds"
+    );
+}
+
+#[gpui::test]
+fn popover_beside_anchors_right_and_bottom_aligned_with_trigger(
+    cx: &mut TestAppContext,
+) {
+    struct BesideHarness {
+        ui: UiContext,
+        show: bool,
+    }
+
+    impl Render for BesideHarness {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            self.ui
+                .overlays
+                .update(cx, |host, _| host.begin_frame(window));
+            let root = div()
+                .id("beside-root")
+                .size_full()
+                .flex()
+                .items_end()
+                .p(px(16.))
+                .child(
+                    anchor_trigger(
+                        div().id("bell-trigger"),
+                        "bell-anchor",
+                        &self.ui,
+                    )
+                    .w(px(32.))
+                    .h(px(32.)),
+                );
+            if !self.show {
+                return root;
+            }
+            root.child(popover_beside(
+                "beside-popover",
+                "bell-anchor",
+                anchor_trigger(
+                    div().id("beside-probe").w(px(372.)).h(px(440.)),
+                    "beside-probe-anchor",
+                    &self.ui,
+                ),
+                px(8.),
+                &self.ui,
+                window,
+                cx,
+                false,
+            ))
+        }
+    }
+
+    let (view, cx) = cx.add_window_view(|_, cx| BesideHarness {
+        ui: UiContext::new(ThemeOptions::default(), false, cx),
+        show: true,
+    });
+    draw(cx);
+    // Advance clock so the horizontal entrance spring (`-6px -> 0px`) settles.
+    for _ in 0..40 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        let callbacks = cx.update(Window::simulate_next_frame);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if callbacks == 0 {
+            break;
+        }
+    }
+    let trigger = cx
+        .update(|_, cx| {
+            view.read(cx)
+                .ui
+                .overlays
+                .read(cx)
+                .anchor_bounds("bell-anchor")
+        })
+        .expect("trigger measured");
+    let panel = cx
+        .update(|_, cx| {
+            view.read(cx)
+                .ui
+                .overlays
+                .read(cx)
+                .anchor_bounds("beside-probe-anchor")
+        })
+        .expect("popover_beside panel measured");
+    assert_eq!(panel.size.width, px(372.));
+    assert_eq!(panel.size.height, px(440.));
+    assert!(
+        panel.left() >= trigger.right() + px(7.),
+        "popover_beside must open to the right of its trigger: trigger={trigger:?}, panel={panel:?}"
+    );
+    assert!(
+        (f32::from(panel.bottom()) - f32::from(trigger.bottom())).abs() <= 2.0,
+        "popover_beside must bottom-align with its trigger: trigger={trigger:?}, panel={panel:?}"
     );
 }

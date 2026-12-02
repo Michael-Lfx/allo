@@ -181,7 +181,7 @@ impl FlowyApp {
             return;
         }
         let id = session_id.to_owned();
-        self.user_menu = false;
+        self.close_dock_popovers();
         self.ui
             .overlays
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
@@ -208,7 +208,7 @@ impl FlowyApp {
         }
         let id = session_id.to_owned();
         let anchor_id = format!("task-menu-point-{id}");
-        self.user_menu = false;
+        self.close_dock_popovers();
         self.ui.overlays.update(cx, |host, cx| {
             host.set_point_anchor(anchor_id.clone(), position, cx);
         });
@@ -424,6 +424,7 @@ impl FlowyApp {
                 panel.refresh_board_now(cx);
             });
             if archived {
+                self.prune_session_notifications(session_id, false, cx);
                 let generation = self.archive_undo.bump();
                 let timer = cx.spawn(async move |weak, cx| {
                     cx.background_executor()
@@ -900,6 +901,7 @@ impl FlowyApp {
             }
             self.archive_undo.clear_if_session(&request.id);
             self.delete_conversation_automations(&request.id);
+            self.prune_session_notifications(&request.id, true, cx);
             // The host deletion already succeeded even when its confirmation
             // is no longer current. Refresh global source/catalog projections.
             self.studio.update(cx, |panel, cx| {

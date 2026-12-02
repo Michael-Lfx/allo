@@ -39,7 +39,8 @@ pub use panel_resize::{
     panel_resize_capture,
 };
 pub use scroll::{
-    ScrollArea, ScrollbarAxis, ScrollbarMode, scroll_area, scroll_list_host,
+    ScrollArea, ScrollbarAxis, ScrollbarMode, install_scrollbar_motion,
+    scroll_area, scroll_list_host,
 };
 pub use theme::*;
 pub use tooltip::tooltip_trigger;

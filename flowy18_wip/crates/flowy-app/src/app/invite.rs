@@ -44,7 +44,6 @@ impl FlowyApp {
         self.invite.panel = Panel::Share;
         self.invite.status = status;
         self.invite.pending_open = false;
-        self.user_menu = false;
         cx.notify();
     }
 

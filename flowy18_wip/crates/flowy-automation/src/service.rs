@@ -47,6 +47,12 @@ impl AutomationService {
         Self { store, worker }
     }
 
+    /// Monotonic counter bumped whenever any automation run changes state.
+    #[must_use]
+    pub fn runs_revision(&self) -> u64 {
+        self.store.runs_revision()
+    }
+
     /// The worker only runs automations while the user is signed in. Signing
     /// out cancels runs in progress.
     pub fn set_signed_in(&self, signed_in: bool) {

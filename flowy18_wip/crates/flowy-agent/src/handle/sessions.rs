@@ -169,6 +169,79 @@ impl AgentHandle {
         Ok(())
     }
 
+    /// Snapshot of session IDs currently holding non-terminal receipts in
+    /// `AcceptanceQueue` (loaded once per scan to avoid O(N) disk reads).
+    pub(super) fn pending_receipt_session_ids(&self) -> BTreeSet<String> {
+        AcceptanceQueue::new(self.inner.state.root.clone())
+            .all()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|receipt| {
+                receipt.completed_at_ms.is_none()
+                    && !receipt.cancelled
+                    && !receipt.dead
+            })
+            .filter_map(|receipt| {
+                receipt.target_session_id.or(receipt.session_hint)
+            })
+            .collect()
+    }
+
+    /// Single source of truth for whether a root session or any member of its
+    /// family currently has live, claimed, engine-active, queued-receipt,
+    /// pending-followup, or router-inbox work in flight.
+    pub(super) fn session_family_has_inflight_work(
+        &self,
+        engine: &flowy_agent_core::Engine,
+        root_id: &str,
+        family_ids: &BTreeSet<String>,
+        pending_receipt_sessions: &BTreeSet<String>,
+    ) -> bool {
+        let has_pending_followups = engine
+            .with_session(root_id, |rec| {
+                !rec.pending_router_followups.is_empty()
+            })
+            .unwrap_or(false);
+        if has_pending_followups {
+            return true;
+        }
+        let any_live_busy = {
+            let live = lock(&self.inner.state.live);
+            family_ids.iter().any(|member| {
+                live.get(member).is_some_and(|s| s.status.is_busy())
+            })
+        };
+        if any_live_busy {
+            return true;
+        }
+        let any_claimed = lock(&self.inner.state.active_claims)
+            .values()
+            .any(|claim| family_ids.contains(&claim.session_id));
+        if any_claimed {
+            return true;
+        }
+        if family_ids.iter().any(|member| engine.is_active(member)) {
+            return true;
+        }
+        if family_ids
+            .iter()
+            .any(|member| pending_receipt_sessions.contains(member))
+        {
+            return true;
+        }
+        lock(&self.inner.state.router_inboxes)
+            .get(root_id)
+            .is_some_and(|inbox| {
+                inbox.announcement_in_flight
+                    || (self
+                        .inner
+                        .state
+                        .autonomous_drain
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        && (inbox.flush_scheduled || !inbox.events.is_empty()))
+            })
+    }
+
     /// Archive or unarchive a session durably across both `history.json` and
     /// `index.json` (rolling back on error) without deleting history or
     /// artifacts. Active/running sessions — including any Router whose child
@@ -189,12 +262,6 @@ impl AgentHandle {
             std::iter::once(session_id.to_owned())
                 .chain(engine.child_session_ids(session_id))
                 .collect();
-        let has_pending_followups = archived
-            && engine
-                .with_session(session_id, |rec| {
-                    !rec.pending_router_followups.is_empty()
-                })
-                .unwrap_or(false);
         let old_archived = {
             let live = lock(&self.inner.state.live);
             let Some(session) = live.get(session_id) else {
@@ -211,59 +278,20 @@ impl AgentHandle {
                     }
                 }
             }
-            let any_live_busy = archived
-                && family_ids.iter().any(|member| {
-                    live.get(member).is_some_and(|s| s.status.is_busy())
-                });
-            let any_claimed = archived
-                && lock(&self.inner.state.active_claims)
-                    .values()
-                    .any(|claim| family_ids.contains(&claim.session_id));
             drop(live);
             if archived {
                 for member in &family_ids {
                     self.inner.settle_finishing_fence(&engine, member);
                 }
-            }
-            let any_engine_active = archived
-                && family_ids.iter().any(|member| engine.is_active(member));
-            let any_queued_receipt = archived
-                && AcceptanceQueue::new(self.inner.state.root.clone())
-                    .all()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .any(|receipt| {
-                        receipt.completed_at_ms.is_none()
-                            && !receipt.cancelled
-                            && !receipt.dead
-                            && receipt
-                                .target_session_id
-                                .as_deref()
-                                .or(receipt.session_hint.as_deref())
-                                .is_some_and(|sid| family_ids.contains(sid))
-                    });
-            let any_inbox_active = archived
-                && lock(&self.inner.state.router_inboxes)
-                    .get(session_id)
-                    .is_some_and(|inbox| {
-                        inbox.announcement_in_flight
-                            || (self
-                                .inner
-                                .state
-                                .autonomous_drain
-                                .load(std::sync::atomic::Ordering::Acquire)
-                                && (inbox.flush_scheduled
-                                    || !inbox.events.is_empty()))
-                    });
-            if archived
-                && (has_pending_followups
-                    || any_live_busy
-                    || any_engine_active
-                    || any_claimed
-                    || any_queued_receipt
-                    || any_inbox_active)
-            {
-                return Err("notice.agent_busy");
+                let pending_receipts = self.pending_receipt_session_ids();
+                if self.session_family_has_inflight_work(
+                    &engine,
+                    session_id,
+                    &family_ids,
+                    &pending_receipts,
+                ) {
+                    return Err("notice.agent_busy");
+                }
             }
             prev
         };

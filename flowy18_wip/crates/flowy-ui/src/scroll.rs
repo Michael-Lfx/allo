@@ -8,6 +8,7 @@
 //! `IScrollProvider` properties synchronized on the exact same prepaint frame.
 
 use std::fmt;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, EntityId, GlobalElementId,
@@ -16,11 +17,36 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit,
     div, point, prelude::*, px,
 };
-use gpui_kit::base::{Scrollbar, ScrollbarStyles};
+use gpui_kit::base::{
+    Scrollbar, ScrollbarMotion, ScrollbarStyles, ScrollbarTheme,
+    Theme as BaseTheme,
+};
 
 pub use gpui_kit::base::{ScrollbarAxis, ScrollbarHandle, ScrollbarMode};
 
-use crate::ResolvedTheme;
+use crate::{MotionPolicy, ResolvedTheme};
+
+/// Configures global `gpui_kit::base` scrollbar transition timings.
+///
+/// Visibility fades and thumb width expansion (`4px -> 6px`) animate smoothly
+/// under [`MotionPolicy::Full`] and snap to `Duration::ZERO` under
+/// [`MotionPolicy::Reduced`].
+pub fn install_scrollbar_motion(cx: &mut App, policy: MotionPolicy) {
+    let motion = match policy {
+        MotionPolicy::Full => ScrollbarMotion::default()
+            .with_enter(crate::motion::FAST)
+            .with_exit(crate::motion::FAST)
+            .with_expand(crate::motion::FAST),
+        MotionPolicy::Reduced => ScrollbarMotion::default()
+            .with_enter(Duration::ZERO)
+            .with_exit(Duration::ZERO)
+            .with_expand(Duration::ZERO),
+    };
+    let base = BaseTheme::global_mut(cx);
+    base.scrollbar = ScrollbarTheme::new()
+        .with_mode(ScrollbarMode::Scrolling)
+        .with_motion(motion);
+}
 
 /// Logical pixel step used for small/line accessibility scroll increments.
 pub const A11Y_SCROLL_ITEM_PX: f32 = 72.0;
@@ -728,7 +754,7 @@ pub fn scroll_area(
         id: id.into(),
         theme: *theme,
         axis: ScrollbarAxis::Vertical,
-        mode: ScrollbarMode::Always,
+        mode: ScrollbarMode::Hover,
         handle: None,
         a11y_label: None,
         max_h: None,
@@ -772,8 +798,8 @@ impl ScrollArea {
         self
     }
 
-    /// Overrides the visibility policy (default: [`ScrollbarMode::Always`]
-    /// whenever content overflows the viewport).
+    /// Overrides the scrollbar visibility mode (default: [`ScrollbarMode::Hover`],
+    /// which reveals the overlay thumb on viewport hover, wheel scroll, or drag).
     pub const fn scrollbar_mode(mut self, mode: ScrollbarMode) -> Self {
         self.mode = mode;
         self
@@ -901,6 +927,9 @@ impl RenderOnce for ScrollArea {
             window.current_view(),
         );
 
+        let (shell, effective_mode) =
+            bind_hover_scrollbar_mode(shell, &self.id, self.mode, window, cx);
+
         let a11y_host = ScrollA11yHost::new(
             self.id.clone(),
             handle.clone(),
@@ -913,7 +942,7 @@ impl RenderOnce for ScrollArea {
             &handle,
             self.axis,
             self.theme,
-            self.mode,
+            effective_mode,
             self.inset_y,
         );
 
@@ -921,13 +950,55 @@ impl RenderOnce for ScrollArea {
     }
 }
 
+/// Projects [`ScrollbarMode::Hover`] onto the whole viewport container so the
+/// scrollbar reveals whenever the pointer hovers anywhere over the scrollable
+/// pane, then plays `gpui_kit`'s `150ms` exit transition on pointer leave.
+fn bind_hover_scrollbar_mode(
+    shell: Stateful<gpui::Div>,
+    id: &ElementId,
+    mode: ScrollbarMode,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Stateful<gpui::Div>, ScrollbarMode) {
+    if mode != ScrollbarMode::Hover {
+        return (shell, mode);
+    }
+    let hover_state =
+        window
+            .use_keyed_state((id.clone(), "viewport-hover"), cx, |_, _| false);
+    let hovered = window.is_window_active() && *hover_state.read(cx);
+    let view_id = window.current_view();
+    let shell = shell.on_hover(move |is_hovered, window, cx| {
+        let mut changed = false;
+        hover_state.update(cx, |slot, cx| {
+            if *slot != *is_hovered {
+                *slot = *is_hovered;
+                changed = true;
+                cx.notify();
+            }
+        });
+        if changed {
+            cx.notify(view_id);
+            window.refresh();
+        }
+    });
+    let effective = if hovered {
+        ScrollbarMode::Always
+    } else {
+        ScrollbarMode::Scrolling
+    };
+    (shell, effective)
+}
+
 /// Element returned by [`scroll_list_host`] combining a `gpui::list` host,
 /// themed vertical scrollbar overlay, and AccessKit scroll exposure.
+#[must_use]
 #[derive(IntoElement)]
 pub struct ScrollListHost<E: Element + 'static> {
     id: ElementId,
     list_state: gpui::ListState,
     theme: ResolvedTheme,
+    mode: ScrollbarMode,
     a11y_label: SharedString,
     list_element: E,
 }
@@ -936,13 +1007,24 @@ impl<E: Element + 'static> fmt::Debug for ScrollListHost<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScrollListHost")
             .field("id", &self.id)
+            .field("mode", &self.mode)
             .field("a11y_label", &self.a11y_label)
             .finish_non_exhaustive()
     }
 }
 
 impl<E: Element + 'static> RenderOnce for ScrollListHost<E> {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shell = div()
+            .id((self.id.clone(), "shell"))
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .size_full();
+        let (shell, effective_mode) =
+            bind_hover_scrollbar_mode(shell, &self.id, self.mode, window, cx);
         let container = attach_parent_scroll_actions(
             div()
                 .id(self.id.clone())
@@ -968,18 +1050,10 @@ impl<E: Element + 'static> RenderOnce for ScrollListHost<E> {
             &self.list_state,
             ScrollbarAxis::Vertical,
             self.theme,
-            ScrollbarMode::Always,
+            effective_mode,
             px(0.),
         );
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .size_full()
-            .child(host)
-            .child(scrollbar)
+        shell.child(host).child(scrollbar)
     }
 }
 
@@ -996,6 +1070,7 @@ pub fn scroll_list_host<E: Element + 'static>(
         id: id.into(),
         list_state: list_state.clone(),
         theme: *theme,
+        mode: ScrollbarMode::Hover,
         a11y_label: a11y_label.into(),
         list_element,
     }
@@ -1432,5 +1507,37 @@ mod tests {
             max_offset.x > px(300.0),
             "horizontal ScrollArea must expose horizontal overflow; got {max_offset:?}",
         );
+    }
+
+    #[gpui::test]
+    fn install_scrollbar_motion_respects_motion_policy(cx: &TestAppContext) {
+        cx.update(|cx| {
+            install_scrollbar_motion(cx, MotionPolicy::Full);
+            let motion = BaseTheme::global(cx).scrollbar.motion();
+            assert_eq!(motion.enter(), crate::motion::FAST);
+            assert_eq!(motion.exit(), crate::motion::FAST);
+            assert_eq!(motion.expand(), crate::motion::FAST);
+
+            install_scrollbar_motion(cx, MotionPolicy::Reduced);
+            let reduced = BaseTheme::global(cx).scrollbar.motion();
+            assert_eq!(reduced.enter(), Duration::ZERO);
+            assert_eq!(reduced.exit(), Duration::ZERO);
+            assert_eq!(reduced.expand(), Duration::ZERO);
+        });
+    }
+
+    #[test]
+    fn scroll_area_defaults_to_hover_and_accepts_overrides() {
+        let theme = ResolvedTheme::default();
+        let default_area = scroll_area("default-vis", &theme);
+        assert_eq!(default_area.mode, ScrollbarMode::Hover);
+
+        let always_area = scroll_area("always-vis", &theme)
+            .scrollbar_mode(ScrollbarMode::Always);
+        assert_eq!(always_area.mode, ScrollbarMode::Always);
+
+        let scrolling_area = scroll_area("scrolling-vis", &theme)
+            .scrollbar_mode(ScrollbarMode::Scrolling);
+        assert_eq!(scrolling_area.mode, ScrollbarMode::Scrolling);
     }
 }

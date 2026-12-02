@@ -183,10 +183,18 @@ impl ResolvedTheme {
         rgb(if self.dark { 0x0030_302e } else { 0x00e9_e9e9 })
     }
     pub fn account_menu_surface(self) -> Rgba {
-        rgb(if self.dark { 0x0034_3432 } else { 0x00f7_f7f7 })
+        rgb(if self.dark { 0x0033_3331 } else { 0x00f7_f7f7 })
     }
     pub fn account_menu_hover(self) -> Rgba {
-        rgb(if self.dark { 0x003a_3a38 } else { 0x00e9_e9e9 })
+        rgb(if self.dark { 0x003b_3b38 } else { 0x00e9_e9e9 })
+    }
+    /// Restrained notification unread badge surface (`>= 4.5:1` against [`Self::notification_badge_fg`]).
+    pub fn notification_badge_bg(self) -> Rgba {
+        rgb(if self.dark { 0x00cc_3d3d } else { 0x00c8_3737 })
+    }
+    /// Warm-ivory foreground for unread counter badges on [`Self::notification_badge_bg`].
+    pub fn notification_badge_fg(self) -> Rgba {
+        rgb(0x00fa_faf8)
     }
     pub fn card(self) -> Rgba {
         rgb(if self.dark { 0x002c_2c2a } else { 0x00fc_fcfb })
@@ -664,6 +672,13 @@ mod tests {
                     assert!(contrast(t.file_kind_markdown(), bg) >= 4.5);
                 }
                 assert!(contrast(t.composer_muted(), t.composer()) >= 4.5);
+                assert!(
+                    contrast(
+                        t.notification_badge_fg(),
+                        t.notification_badge_bg()
+                    ) >= 4.5,
+                    "notification badge dark={dark} must meet WCAG AA"
+                );
             }
         }
     }
