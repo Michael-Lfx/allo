@@ -62,7 +62,7 @@ pub use deep_link::{
 pub use notify::{
     NotifyKind, show_task_notification, show_update_notification,
 };
-pub use wake::{WakeSignal, signal_wake, take_wake};
+pub use wake::{WakeSignal, drain_legacy_wake_once, signal_wake, take_wake};
 
 pub fn brand() -> Brand {
     *BRAND

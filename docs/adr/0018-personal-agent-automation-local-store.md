@@ -1,8 +1,10 @@
 # ADR-0018: Personal Agent 自动化：本机两表数据集与共享服务
 
-Status: Accepted
+Status: Accepted（第 3、8 条已于 2026-11-30 由对话绑定方案更新）
 
 Date: 2026-11-27
+
+> **演进注记（2026-11-30）**：本 ADR Decision 第 3 条（“错过多次只补跑一次”）与第 8 条（“每次运行是一个用户可以打开的普通会话；结束时发系统通知，通知深链到对应 run”）已被 [`flowy18_wip/docs/plans/scheduled-task-conversation-binding.zh.md`](../../flowy18_wip/docs/plans/scheduled-task-conversation-binding.zh.md) 取代：错过周期的触发直接记为 `Missed` 不再补跑；`AgentTask` 以隔离的 `automation-run-*` Worker 执行并在结束后整块写回所属对话，不创建侧栏独立普通会话，也不单独发送 OS 通知深链。以下保留 2026-11-27 原始决议全文备查。
 
 ## Context
 

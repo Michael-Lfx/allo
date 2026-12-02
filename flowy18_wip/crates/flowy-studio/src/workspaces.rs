@@ -2,8 +2,9 @@
 //!
 //! Replaces heavy named project containers with a lightweight MRU list stored in
 //! `recent_workspaces.json`. When absent on first boot, entries from a legacy
-//! `projects.json` are migrated read-only so existing users keep their frequent
-//! folders automatically.
+//! `projects.json` are migrated and persisted best-effort to
+//! `recent_workspaces.json` (leaving `projects.json` untouched) so existing
+//! users keep their frequent folders automatically.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -193,9 +194,20 @@ fn load_legacy_projects(root: &Path) -> io::Result<Vec<LegacyProjectRecord>> {
     Ok(file.projects)
 }
 
-/// Load `recent_workspaces.json`, migrating entries read-only from legacy
-/// `projects.json` when `recent_workspaces.json` does not exist yet.
+/// Load `recent_workspaces.json`, migrating entries from legacy `projects.json`
+/// when `recent_workspaces.json` does not exist yet.
+///
+/// When `projects.json` yields non-empty entries, the migrated list is
+/// persisted to `recent_workspaces.json` on a best-effort basis while leaving
+/// `projects.json` intact; a persistence error does not fail the load.
 pub fn load_or_migrate(root: &Path) -> io::Result<Vec<RecentWorkspace>> {
+    load_or_migrate_with_save(root, save)
+}
+
+fn load_or_migrate_with_save(
+    root: &Path,
+    persist: impl FnOnce(&Path, &[RecentWorkspace]) -> io::Result<()>,
+) -> io::Result<Vec<RecentWorkspace>> {
     if path(root).exists() {
         return load(root);
     }
@@ -222,6 +234,9 @@ pub fn load_or_migrate(root: &Path) -> io::Result<Vec<RecentWorkspace>> {
         });
     }
     sort_and_trim(&mut migrated);
+    if !migrated.is_empty() {
+        let _ = persist(root, &migrated);
+    }
     Ok(migrated)
 }
 
@@ -356,9 +371,9 @@ mod tests {
     use super::{
         LEGACY_PROJECTS_FILE_NAME, LEGACY_PROJECTS_FORMAT,
         LEGACY_PROJECTS_VERSION, RecentWorkspace, compact_workspace_path,
-        folder_basename, load, load_or_migrate, normalize_bound_folder, path,
-        paths_equal, paths_equal_lexical, record_recent, remove_recent,
-        root_available, toggle_pinned,
+        folder_basename, load, load_or_migrate, load_or_migrate_with_save,
+        normalize_bound_folder, path, paths_equal, paths_equal_lexical,
+        record_recent, remove_recent, root_available, save, toggle_pinned,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -424,7 +439,8 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_projects_json_read_only_when_recent_file_absent() {
+    fn migrates_legacy_projects_json_writes_recent_file_and_prefers_it_on_restart()
+     {
         let scratch = Scratch::new("migrate");
         let folder = scratch.0.join("legacy-repo");
         fs::create_dir_all(&folder).unwrap();
@@ -447,8 +463,97 @@ mod tests {
         assert!(migrated[0].pinned);
         assert_eq!(folder_basename(&migrated[0].root), "legacy-repo");
         assert!(
+            path(&scratch.0).is_file(),
+            "first import must persist recent_workspaces.json"
+        );
+        assert!(
             legacy_path.is_file(),
-            "read-only migration must leave legacy projects.json intact"
+            "first import must leave legacy projects.json intact"
+        );
+
+        let persisted = load(&scratch.0).unwrap();
+        assert_eq!(persisted, migrated);
+
+        // Even if legacy projects.json changes or disappears later, restart
+        // reads recent_workspaces.json preferentially.
+        fs::remove_file(&legacy_path).unwrap();
+        let reloaded = load_or_migrate(&scratch.0).unwrap();
+        assert_eq!(reloaded, migrated);
+    }
+
+    #[test]
+    fn load_or_migrate_prefers_existing_recent_file_without_overwriting() {
+        let scratch = Scratch::new("existing-recent");
+        let current_folder = scratch.0.join("current-repo");
+        let legacy_folder = scratch.0.join("legacy-repo");
+        fs::create_dir_all(&current_folder).unwrap();
+        fs::create_dir_all(&legacy_folder).unwrap();
+
+        let existing = vec![RecentWorkspace {
+            root: current_folder,
+            last_used_at: 42,
+            pinned: false,
+        }];
+        save(&scratch.0, &existing).unwrap();
+        let before_bytes = fs::read(path(&scratch.0)).unwrap();
+
+        let legacy_path = scratch.0.join(LEGACY_PROJECTS_FILE_NAME);
+        let payload = serde_json::json!({
+            "format": LEGACY_PROJECTS_FORMAT,
+            "version": LEGACY_PROJECTS_VERSION,
+            "projects": [{
+                "id": "proj-legacy",
+                "name": "Legacy",
+                "root": legacy_folder,
+                "pinned": true
+            }]
+        });
+        fs::write(&legacy_path, serde_json::to_vec_pretty(&payload).unwrap())
+            .unwrap();
+
+        let loaded = load_or_migrate(&scratch.0).unwrap();
+        assert_eq!(loaded, existing);
+        assert_eq!(fs::read(path(&scratch.0)).unwrap(), before_bytes);
+        assert!(legacy_path.is_file());
+    }
+
+    #[test]
+    fn first_import_returns_migrated_list_when_persist_fails() {
+        let scratch = Scratch::new("migrate-write-fail");
+        let folder = scratch.0.join("legacy-repo");
+        fs::create_dir_all(&folder).unwrap();
+        let legacy_path = scratch.0.join(LEGACY_PROJECTS_FILE_NAME);
+        let payload = serde_json::json!({
+            "format": LEGACY_PROJECTS_FORMAT,
+            "version": LEGACY_PROJECTS_VERSION,
+            "projects": [{
+                "id": "proj-1",
+                "name": "Legacy",
+                "root": folder,
+                "pinned": true
+            }]
+        });
+        fs::write(&legacy_path, serde_json::to_vec_pretty(&payload).unwrap())
+            .unwrap();
+
+        let migrated = load_or_migrate_with_save(&scratch.0, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated read-only store",
+            ))
+        })
+        .expect("persist failure must not fail load_or_migrate");
+
+        assert_eq!(migrated.len(), 1);
+        assert!(migrated[0].pinned);
+        assert_eq!(folder_basename(&migrated[0].root), "legacy-repo");
+        assert!(
+            !path(&scratch.0).exists(),
+            "failed persist must not create recent_workspaces.json"
+        );
+        assert!(
+            legacy_path.is_file(),
+            "persist failure must leave legacy projects.json intact"
         );
     }
 

@@ -183,10 +183,10 @@ sequenceDiagram
     D->>S: 记录 delivered_at_ms
 ~~~
 
-要点：
-- 到点即启动，不排队。同一任务上次仍在运行时，本次记 `Skipped`。
+要点（按实际实现同步）：
+- **触发去重 vs 宿主持久队列**：`flowy-automation` 的 `Worker::start_due` 若发现**同一任务**上次仍在运行，则本次记 `Skipped`；实际派发时（`AgentTask` 经 `dispatch_run` → `dispatch_work_from_router`，带 `automation-run-<run_id>` 标识）仍进入宿主 `AcceptanceQueue` 持久队列，受全局并发池上限与 `WorkspaceLockTable` 目录锁调度，在隔离的 Worker 上下文中运行（不读取原对话历史，不触发 Router `[WorkEventBatch]` 播报，并在 `submit.rs` 抑制常规单题写回）。
 - 运行期间对话里不出现任何内容，只有任务列表显示“运行中”。
-- 写回的消息按完成时间排序，卡片上同时写开始时间和耗时。
+- 写回的消息按完成时间排序，卡片上同时写开始时间和耗时；待当前轮（如有）结束后由 `deliver_run` 整块写回原对话。
 - 失败也写回一条失败消息，带重试按钮。
 
 ### 3.4 结果消息
@@ -236,7 +236,7 @@ sequenceDiagram
 | --- | --- |
 | `crates/flowy-automation/src/model.rs` | 增加 `PausedReason`、`Grant`、`Skipped`、`Missed`、`Run.output`、`Run.delivered_at_ms` |
 | `crates/flowy-automation/src/store.rs` | `user_version` 由 2 升到 3，增加列并迁移旧数据（旧任务视为已确认，`paused_reason` 按 `enabled` 回填） |
-| `crates/flowy-automation/src/executor.rs` | `RunReport` 增加 `output`；`AgentTask` 改为独立运行，不再在原对话 Router 下派发 Worker |
+| `crates/flowy-automation/src/executor.rs` & `crates/flowy-agent/src/handle/automation.rs` | `RunReport` 增加 `output`；实际采用 `dispatch_run` → `dispatch_work_from_router` 进入宿主 `AcceptanceQueue` 持久队列并受并发池与目录锁调度，以隔离的 Worker 空历史上下文运行（`automation-run-*` 前缀抑制 Router 播报，由 `deliver_run` 在当前轮结束后整块写回） |
 | `crates/flowy-automation/src/worker.rs` | `start_due` 对错过的触发记 `Missed` 而不是补一次；同任务重叠记 `Skipped`；检查对话是否归档；启动时把遗留的 `Running` 标为 `Interrupted` |
 | `crates/flowy-automation/src/service.rs` | `archive_conversation` / `unarchive_conversation`；`update` 在 prompt 或 access 变化时使 `Grant` 失效 |
 | `crates/flowy-app` | 实现独立运行的 `RunExecutor`，实现结果投递器（含“等当前轮结束再写回”） |
