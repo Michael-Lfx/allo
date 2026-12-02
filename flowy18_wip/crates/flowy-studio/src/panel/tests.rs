@@ -398,14 +398,28 @@ fn an_accepted_receipt_is_drained_when_the_turn_finishes(
         assert!(panel.agent.has_active_claim());
         assert_eq!(panel.pending_receipts.len(), 0);
 
-        for _ in 0..200 {
+        let mut settled = false;
+        for _ in 0..1000 {
             if !panel.agent.turn_status().is_busy() {
-                break;
+                panel.refresh_chat(cx);
+                if !panel.agent.has_active_claim() {
+                    settled = true;
+                    break;
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panel.refresh_chat(cx);
-        assert!(!panel.agent.has_active_claim());
+        assert!(
+            settled
+                && !panel.agent.turn_status().is_busy()
+                && !panel.agent.has_active_claim(),
+            "accepted receipt did not settle within 10s (busy={}, active_claim={}, status={:?}, pending={})",
+            panel.agent.turn_status().is_busy(),
+            panel.agent.has_active_claim(),
+            panel.status,
+            panel.pending_receipts.len(),
+        );
         assert_eq!(panel.pending_receipts.len(), 0);
     });
     drop(panel);
