@@ -262,6 +262,19 @@ async fn a_slow_meta_refresh_is_not_followed() {
 }
 
 #[tokio::test]
+async fn a_fractional_meta_refresh_over_five_seconds_is_not_followed() {
+    let forward = "<html><head><meta http-equiv=\"refresh\" content=\"5.9;url=/n\">\
+                   </head><body><p>Moved</p></body></html>";
+    let server = serve(vec![
+        ("/fractional", html(forward), 0),
+        ("/n", html(&article()), 0),
+    ]);
+    let outcome = get(&service(), &server.request("s", "/fractional")).await;
+    assert_eq!(page(&outcome).final_url.path(), "/fractional");
+    assert_eq!(server.count("/n"), 0);
+}
+
+#[tokio::test]
 async fn a_javascript_shell_asks_for_rendering() {
     let shell = "<html><body><div id=\"root\"></div>\
                  <noscript>Please enable JavaScript.</noscript></body></html>";
@@ -328,6 +341,17 @@ async fn a_missing_or_forbidden_robots_file_allows() {
 }
 
 #[tokio::test]
+async fn an_unhandled_redirect_status_on_robots_denies_conservatively() {
+    let server = serve(vec![
+        ("/robots.txt", status("300 Multiple Choices"), 0),
+        ("/a", html(&article()), 0),
+    ]);
+    let outcome = get(&service(), &server.request("s", "/a")).await;
+    assert_eq!(failure(&outcome).status, FetchStatus::RobotsDisallowed);
+    assert_eq!(server.count("/a"), 0);
+}
+
+#[tokio::test]
 async fn a_server_error_on_robots_denies_and_is_cached() {
     let server = serve(vec![
         ("/robots.txt", status("503 Service Unavailable"), 0),
@@ -369,6 +393,36 @@ async fn a_robots_redirect_loop_denies_after_five_hops() {
     let outcome = get(&service(), &server.request("s", "/a")).await;
     assert_eq!(failure(&outcome).status, FetchStatus::RobotsDisallowed);
     assert_eq!(server.count("/robots.txt"), 6);
+}
+
+#[tokio::test]
+async fn robots_requests_share_the_per_host_limit_with_pages() {
+    let routes: Vec<(&str, String, u64)> = ["/a", "/b", "/c", "/d"]
+        .into_iter()
+        .map(|path| (path, html(&article()), 0))
+        .chain(std::iter::once((
+            "/robots.txt",
+            text("User-agent: *\nAllow: /"),
+            150,
+        )))
+        .collect();
+    let server = serve(routes);
+    let service = Arc::new(service_with(FetchConfig {
+        max_per_host: 1,
+        ..FetchConfig::default()
+    }));
+    let mut tasks = Vec::new();
+    for path in ["/a", "/b", "/c", "/d"] {
+        let service = Arc::clone(&service);
+        let request = server.request("s", path);
+        tasks.push(tokio::spawn(async move {
+            service.fetch(&request, &CancelToken::new()).await.status()
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.expect("task joins"), FetchStatus::Ok);
+    }
+    assert!(server.peak.load(Ordering::SeqCst) <= 1);
 }
 
 // ---- cache, cancellation, deadline, limits -----------------------------
@@ -437,6 +491,44 @@ async fn the_total_deadline_covers_the_whole_call() {
     });
     let outcome = get(&service, &server.request("s", "/slow")).await;
     assert_eq!(failure(&outcome).status, FetchStatus::Timeout);
+}
+
+#[tokio::test]
+async fn a_deadline_returns_without_waiting_for_blocking_extraction() {
+    let large = format!(
+        "<html><body>{}</body></html>",
+        "<p>bounded parser work</p>".repeat(100_000),
+    );
+    let server = serve(vec![
+        ("/large", html(&large), 0),
+        ("/small", html(&article()), 0),
+    ]);
+    let service = service_with(FetchConfig {
+        total_deadline: Duration::from_millis(100),
+        max_parsing: 1,
+        limits: super::ExtractLimits {
+            max_elements: 120_000,
+            ..super::ExtractLimits::default()
+        },
+        ..FetchConfig::default()
+    });
+    let started = std::time::Instant::now();
+    let first_request = server.request("s", "/large");
+    let first_cancel = CancelToken::new();
+    let first = service.fetch(&first_request, &first_cancel);
+    assert_eq!(first.await.status(), FetchStatus::Timeout);
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let second_request = server.request("s", "/small");
+    let second_cancel = CancelToken::new();
+    let second = tokio::time::timeout(
+        Duration::from_millis(500),
+        service.fetch(&second_request, &second_cancel),
+    )
+    .await
+    .expect("the detached parser eventually released its permit");
+    assert_eq!(second.status(), FetchStatus::Ok);
 }
 
 #[tokio::test]

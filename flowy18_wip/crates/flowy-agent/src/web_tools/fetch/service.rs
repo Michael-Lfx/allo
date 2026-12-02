@@ -9,20 +9,21 @@
 //! for the blocking parser, one total deadline for the whole chain, and a
 //! per-session result cache. Nothing here can print a URL or page text.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flowy_agent_core::CancelToken;
 use flowy_net::safe_http::{
     HopOutcome, SafeHttpClient, SafeHttpError, SafeHttpResponse, Url,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 use super::cache::TtlCache;
 use super::extract::{ExtractInput, ExtractLimits, extract_page};
-use super::robots::{RobotsChecker, RobotsVerdict};
+use super::robots::{
+    HostLimiter, HostPermitError, RobotsChecker, RobotsVerdict,
+};
 use super::shell_detect::{SHELL_TEXT_CHARS, ShellReason, count_visible_chars};
 use super::types::{
     BlockReason, ExtractError, ExtractedPage, Extractor, FetchStatus,
@@ -32,8 +33,6 @@ use super::types::{
 pub const MAX_HOPS: usize = 5;
 /// Longest meta refresh delay that is followed.
 pub const MAX_REFRESH_DELAY_SECS: u64 = 5;
-
-const MAX_TRACKED_HOSTS: usize = 256;
 
 /// Tunables of [`FetchService`].
 #[derive(Debug, Clone)]
@@ -180,7 +179,7 @@ pub struct FetchService {
     config: FetchConfig,
     global: Arc<Semaphore>,
     parsing: Arc<Semaphore>,
-    hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
+    hosts: Arc<HostLimiter>,
     cache: TtlCache<(String, String), Arc<FetchedPage>>,
 }
 
@@ -193,11 +192,12 @@ impl fmt::Debug for FetchService {
 impl FetchService {
     #[must_use]
     pub fn new(client: SafeHttpClient, config: FetchConfig) -> Self {
+        let hosts = Arc::new(HostLimiter::new(config.max_per_host));
         Self {
-            robots: RobotsChecker::new(client.clone()),
+            robots: RobotsChecker::new(client.clone(), Arc::clone(&hosts)),
             global: Arc::new(Semaphore::new(config.max_concurrent.max(1))),
             parsing: Arc::new(Semaphore::new(config.max_parsing.max(1))),
-            hosts: Mutex::new(HashMap::new()),
+            hosts,
             cache: TtlCache::new(config.cache_capacity, config.cache_ttl),
             client,
             config,
@@ -222,14 +222,22 @@ impl FetchService {
             Ok(permit) => permit,
             Err(failure) => return FetchOutcome::Failed(failure),
         };
-        let outcome = tokio::time::timeout(
-            self.config.total_deadline,
-            self.run(request, cancel),
-        )
-        .await
-        .unwrap_or(FetchOutcome::Failed(FetchFailure::with_status(
-            FetchStatus::Timeout,
-        )));
+        let deadline_cancel = cancel.child_token();
+        let run = self.run(request, &deadline_cancel);
+        tokio::pin!(run);
+        let outcome = tokio::select! {
+            biased;
+            result = &mut run => result,
+            () = tokio::time::sleep(self.config.total_deadline) => {
+                // The extraction task has its own drainer and releases its
+                // parsing permit after observing cancellation. Return at the
+                // deadline instead of waiting for a blocking task to finish.
+                deadline_cancel.cancel();
+                FetchOutcome::Failed(FetchFailure::with_status(
+                    FetchStatus::Timeout,
+                ))
+            }
+        };
         if let FetchOutcome::Page(page) = &outcome {
             self.cache.insert(cache_key, Arc::clone(page));
         }
@@ -309,17 +317,15 @@ impl FetchService {
         url: &Url,
         cancel: &CancelToken,
     ) -> Result<OwnedSemaphorePermit, FetchFailure> {
-        let semaphore = {
-            let mut hosts =
-                self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
-            if hosts.len() > MAX_TRACKED_HOSTS {
-                hosts.retain(|_, slots| Arc::strong_count(slots) > 1);
-            }
-            Arc::clone(hosts.entry(host_key(url)).or_insert_with(|| {
-                Arc::new(Semaphore::new(self.config.max_per_host.max(1)))
-            }))
-        };
-        acquire(&semaphore, cancel).await
+        self.hosts
+            .acquire(url, cancel)
+            .await
+            .map_err(|error| match error {
+                HostPermitError::Cancelled => {
+                    FetchFailure::with_status(FetchStatus::Cancelled)
+                }
+                HostPermitError::Closed => FetchFailure::transport("closed"),
+            })
     }
 
     /// Decode, sanitize and convert on the blocking pool.
@@ -333,25 +339,39 @@ impl FetchService {
         let url = url.clone();
         let limits = self.config.limits;
         let token = cancel.inner();
-        let joined = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let charset = response
-                .content_type
-                .as_ref()
-                .and_then(|parsed| parsed.charset.clone());
-            let input = ExtractInput {
-                body: &response.body,
-                kind: response.kind,
-                charset: charset.as_deref(),
-                final_url: &url,
+        let (result_tx, result_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let joined = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let charset = response
+                    .content_type
+                    .as_ref()
+                    .and_then(|parsed| parsed.charset.clone());
+                let input = ExtractInput {
+                    body: &response.body,
+                    kind: response.kind,
+                    charset: charset.as_deref(),
+                    final_url: &url,
+                };
+                extract_page(&input, &limits, &|| token.is_cancelled())
+            })
+            .await;
+            let result = match joined {
+                Ok(Ok(page)) => Ok(page),
+                Ok(Err(error)) => Err(extract_failure(error)),
+                Err(_) => Err(FetchFailure::transport("extract")),
             };
-            extract_page(&input, &limits, &|| token.is_cancelled())
-        })
-        .await;
-        match joined {
-            Ok(Ok(page)) => Ok(page),
-            Ok(Err(error)) => Err(extract_failure(error)),
-            Err(_) => Err(FetchFailure::transport("extract")),
+            let _ = result_tx.send(result);
+        });
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                Err(FetchFailure::with_status(FetchStatus::Cancelled))
+            }
+            result = result_rx => match result {
+                Ok(result) => result,
+                Err(_) => Err(FetchFailure::transport("extract")),
+            },
         }
     }
 }
@@ -395,7 +415,9 @@ fn finish(
 /// A short, near-empty page that only forwards the visitor elsewhere.
 fn meta_refresh_target(page: &ExtractedPage) -> Option<Url> {
     let refresh = page.stats.meta_refresh.as_ref()?;
-    (refresh.delay_secs <= MAX_REFRESH_DELAY_SECS
+    ((refresh.delay_secs < MAX_REFRESH_DELAY_SECS
+        || (refresh.delay_secs == MAX_REFRESH_DELAY_SECS
+            && refresh.delay_nanos == 0))
         && count_visible_chars(&page.markdown) < SHELL_TEXT_CHARS)
         .then(|| refresh.target.clone())
 }
@@ -447,12 +469,4 @@ fn normalize_url(url: &Url) -> String {
     let mut url = url.clone();
     url.set_fragment(None);
     url.to_string()
-}
-
-fn host_key(url: &Url) -> String {
-    format!(
-        "{}:{}",
-        url.host_str().unwrap_or_default().to_ascii_lowercase(),
-        url.port_or_known_default().unwrap_or_default()
-    )
 }
