@@ -1086,17 +1086,17 @@ impl ChatComposer {
         let btn_bg = if needs_setup {
             self.theme.status_attention()
         } else {
-            self.theme.accent()
+            self.theme.fill()
         };
         let btn_fg = if needs_setup {
             self.theme.on_ink()
         } else {
-            self.theme.on_accent()
+            self.theme.on_fill()
         };
         let btn_hover = if needs_setup {
             self.theme.status_attention().opacity(0.88)
         } else {
-            self.theme.accent().opacity(0.9)
+            self.theme.fill().opacity(0.88)
         };
         row.child(
             theme::button(

@@ -1,6 +1,6 @@
 ---
 name: Flowy 1.8
-description: Restrained, warm-ink native GPUI desktop workspace with a unified Teal signal accent.
+description: Restrained, warm-ink monochrome native GPUI desktop workspace with outline-first controls.
 colors:
   canvas-light: "#f8f8f7"
   dock-light: "#f1f1f1"
@@ -8,7 +8,7 @@ colors:
   soft-light: "#efeee9"
   ink-light: "#1c1c1c"
   muted-light: "#6b6861"
-  accent-light: "#0f766e"
+  accent-light: "#1c1c1c"
   on-accent-light: "#fafaf8"
   canvas-dark: "#1c1c1a"
   dock-dark: "#242422"
@@ -16,14 +16,14 @@ colors:
   soft-dark: "#343432"
   ink-dark: "#f4f3ef"
   muted-dark: "#a8a49c"
-  accent-dark: "#2dd4bf"
-  on-accent-dark: "#122724"
+  accent-dark: "#f4f3ef"
+  on-accent-dark: "#1c1c1a"
   success-light: "#15803d"
   success-dark: "#34d399"
   warning-light: "#b45309"
   warning-dark: "#fbbf24"
   danger-light: "#9f2d2d"
-  danger-dark: "#e07070"
+  danger-dark: "#f67e7e"
 typography:
   hero:
     fontFamily: "Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
@@ -80,8 +80,14 @@ components:
     height: "32px"
     padding: "0 12px"
   button-secondary:
-    backgroundColor: "{colors.soft-light}"
+    backgroundColor: "transparent"
     textColor: "{colors.ink-light}"
+    rounded: "{rounded.control}"
+    height: "32px"
+    padding: "0 12px"
+  button-danger:
+    backgroundColor: "transparent"
+    textColor: "{colors.danger-light}"
     rounded: "{rounded.control}"
     height: "32px"
     padding: "0 12px"
@@ -133,23 +139,24 @@ Flowy 1.8 is a native local-first desktop workspace where users alternate betwee
 **Product Register and Structural Posture**
 
 - **Register**: `product` (task-first desktop utility; earned familiarity and cross-screen consistency over novelty).
-- **Color posture**: **Restrained** warm-ink neutral ladder plus a single **Teal** primary signal accent (`<= 10%` surface budget).
+- **Color posture**: **Restrained Monochrome & Outline-First** warm-ink neutral ladder (`fill()`/`on_fill()` monochrome inversion reserved for `Primary`, transparent unfilled outline for `Secondary` & `Danger`, zero default cyan/teal AI-template accent).
 - **Geometry discipline**: unified 5-tier radius scale (`8 / 10 / 12 / 16 / 20px` plus `999px` pills), unified 3-tier stroke scale (`hairline` / `control_border` / `modal_border`), and pixel-isomorphic `32px`/`36px` form controls.
-- **Explicit rejections**: no pure `#000000` or `#ffffff`, no blue/teal dual-accent clash, no gray cards wrapping every setting row, no `.border_l_2()` colored side-stripes, no fake CSS blur comments, no bounce or overshoot curves, and no browser layout assumptions.
+- **Explicit rejections**: no pure `#000000` or `#ffffff`, no saturated default cyan/blue accents, no gray cards wrapping every setting row, no `.border_l_2()` colored side-stripes, no fake CSS blur comments, no bounce or overshoot curves, and no browser layout assumptions.
 
 ## Colors
 
 All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/theme.rs) and are read from the window-scoped theme snapshot passed into each render. Calling `rgb()` / `rgba()` directly in `flowy-app` or `flowy-studio` (outside the explicitly named `authoredColors` artwork allowlist in [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)) or calling legacy global `theme::*()` helpers is forbidden.
 
-### Primary Signal Accent and Selection Discipline
+### Monochrome Restraint and Outline-First Discipline
 
-- **Single Primary Accent (Teal)**:
-  - **Light primary**: `#0f766e` (`on_accent`: `#fafaf8`, contrast `5.24:1`).
-  - **Dark primary**: `#2dd4bf` (`on_accent`: `#122724`, contrast `8.41:1`).
-  - `ControlVariant::Primary` resolves directly to `accent()` + `on_accent()` (with `accent().opacity(0.9)` hover), rendering Teal under `Accent::Default` and following the active preference swatch when the user picks another `Accent`.
-- **Zero Blue/Teal Clash**: Legacy blue defaults (`#174bb8`, `#a4c2ff`) are retired from default UI. `Accent::Default` and `focus_ring()` both resolve to the unified Teal signal token (`#0f766e` Light / `#2dd4bf` Dark). User-selectable theme `Accent` overrides (including unified `Accent::Blue` `#2e68f5`, `4.55:1` with `#fafaf8`) remain preference swatches only and must preserve `>= 4.5:1` contrast.
-- **Manus-Style Calm Neutral Selection**: Routine sidebar navigation (`dock_selected`, `dock_hover`), list selection (`library_selected`), and filter tabs (`tab_selected_bg`) use subtle neutral luminance elevation steps rather than saturated fills. Teal is strictly reserved for `Primary` actions, keyboard `focus_ring()`, subtle active-tint pills (`8%-12%` opacity), live status dots, links, and the active send button.
-- **Zero Pure `#000` or `#fff`**: Surfaces, foregrounds, icons, and scrim bases always carry a warm-ink or deep-teal tint so high contrast never flashes harsh pure black or stark pure white.
+- **Monochrome `Primary` Fill Inversion**:
+  - Under `Accent::Default`, `fill()` / `accent()` resolve to `ink()` (`#1c1c1c` Light / `#f4f3ef` Dark) and `on_fill()` / `on_accent()` resolve to `on_ink()` (`#fafaf8` Light / `#1c1c1a` Dark), giving high-contrast monochrome inversion (`16.31:1` Light, `15.37:1` Dark).
+  - `ControlVariant::Primary` resolves to `fill()` + `on_fill()` (hover `fill().opacity(0.88)` under `Accent::Default`, contrast-preserving shift under user swatches), honoring user-picked `Accent::Blue|Green|Orange|Red|Purple` when explicitly selected.
+- **Unfilled Outline-First `Secondary` & `Danger`**:
+  - `ControlVariant::Secondary` rests transparent (`card().opacity(0.)`) with `1px control_border()` and `ink()` foreground; hovering lifts to translucent `ink` (`5%` Light / `6%` Dark) + `control_border_hover()`, compositing cleanly over `card()`, `canvas()`, `dock()`, and `soft()`.
+  - `ControlVariant::Danger` rests transparent (`card().opacity(0.)`) with `danger()` foreground and outline (`62%` Light `#9f2d2d` / `72%` Dark `#f67e7e`), hovering to translucent `danger()` fill (`8%` Light / `10%` Dark) + full `danger()` border (`>= 4.5:1` composited contrast in both resting and hover states).
+- **Calm Neutral Focus, Status, and Selection**: Routine sidebar navigation (`dock_selected`, `dock_hover`), list selection (`library_selected`), filter tabs (`tab_selected_bg`), `focus_ring()` (`#4a4843` Light / `#c8c6be` Dark), `starter_ink()` (`ink()`), and `status_active()` (`#3f434a` Light / `#c8cacf` Dark) stay calm and neutral. Semantic status hues remain strictly reserved for `status_verified` (green), `status_attention` (amber), `danger` (red), and `file_kind_*` identity badges.
+- **Zero Pure `#000` or `#fff`**: Surfaces, foregrounds, icons, and scrim bases always carry a warm-ink tint so high contrast never flashes harsh pure black or stark pure white.
 
 ### Surface, Ink, Status, and Identity Tokens
 
@@ -160,7 +167,7 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/theme.rs) and are re
 | `dock_hover()` | `#e9e9e9` | `#30302e` | Neutral hover elevation in sidebar / rail rows |
 | `dock_selected()` | `#e3e3e3` | `#363632` | Calm neutral active row in sidebar / rail |
 | `card()` | `#fcfcfb` | `#2c2c2a` | Modal shells, popovers, selects, object cards (never `#ffffff`) |
-| `soft()` | `#efeee9` | `#343432` | Default input wells, secondary button fills, notices |
+| `soft()` | `#efeee9` | `#343432` | Default input wells, subtle chip surfaces, notices |
 | `pill_surface()` | `#fcfcfb` | `#282826` | Floating status capsules above composer |
 | `ink()` | `#1c1c1c` | `#f4f3ef` | Primary readable text and primary icons |
 | `on_ink()` | `#fafaf8` | `#1c1c1a` | Foreground when placed on `ink()` fill |
@@ -168,13 +175,15 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/theme.rs) and are re
 | `toolbar_icon()` | `#5c5c5c` | `#b0b0ac` | Unselected toolbar icons and search magnifier |
 | `tab_idle()` / `tab_selected()` | `#8e8e8e` / `#363636` | `#a6a6a2` / `#d6d6d2` | Filter tab text steps |
 | `tab_selected_bg()` | `#ececea` | `#343432` | Neutral selected filter chip surface |
-| `accent()` / `focus_ring()` / `starter_ink()` | `#0f766e` | `#2dd4bf` | Primary CTA, keyboard focus border, active links, starter chip ink |
-| `on_accent()` | `#fafaf8` | `#122724` | Text/icon on `accent()` fill (never `#ffffff` or `#000000`) |
-| `status_active()` / `_bg()` | `#0f766e` (`11%`) | `#2dd4bf` (`16%`) | Running task indicator, active pulse dot |
+| `accent()` / `fill()` / `auth_accent()` | `#1c1c1c` (`ink()`) | `#f4f3ef` (`ink()`) | Monochrome `Primary` CTA & auth accent under `Accent::Default` (swatches follow preference) |
+| `on_accent()` / `on_fill()` | `#fafaf8` (`on_ink()`) | `#1c1c1a` (`on_ink()`) | Text/icon on `fill()` / `accent()` (never `#ffffff` or `#000000`) |
+| `focus_ring()` | `#4a4843` | `#c8c6be` | Restrained high-contrast neutral keyboard focus border (`>= 3.0:1`) |
+| `starter_ink()` | `#1c1c1c` (`ink()`) | `#f4f3ef` (`ink()`) | Starter chip hover label & icon color (`muted()` at rest) |
+| `status_active()` / `_bg()` | `#3f434a` (`11%`) | `#c8cacf` (`16%`) | Restrained neutral-slate running task indicator & pulse dot (`>= 4.5:1`) |
 | `status_verified()` / `_bg()` | `#15803d` (`11%`) | `#34d399` (`16%`) | Verified receipt / completed check |
 | `status_attention()` / `_bg()` | `#b45309` (`12%`) | `#fbbf24` (`18%`) | Pending approval, warning, override notice |
-| `danger()` / `_bg()` | `#9f2d2d` (`11%`, fg `#fafaf8`) | `#e07070` (`18%`, fg `#0a0a09`) | Destructive button, error border, alert copy |
-| `scrim()` | `#0a0a09` at `0.24` | `#0a0a09` at `0.58` | Modal overlay backdrop (warm near-black alpha, never `rgb(0)`) |
+| `danger()` / `_bg()` | `#9f2d2d` (`11%`) | `#f67e7e` (`18%`) | Outlined destructive button (`8%/10%` hover fill), error border, alert copy (`>= 4.5:1`) |
+| `scrim()` | `#0a0a09` at `0.30` | `#0a0a09` at `0.68` | Modal overlay backdrop (warm near-black alpha, never `rgb(0)`) |
 
 - **File-Type Identity Marks**: `file_kind_sheet` (`#15803d` / `#34d399`), `file_kind_slides` (`#b45309` / `#fbbf24`), `file_kind_doc` (`#2563eb` / `#60a5fa`), `file_kind_pdf` (`#b91c1c` / `#f87171`), `file_kind_markdown` (`#0e7490` / `#22d3ee`), `file_kind_code` (`#6d28d9` / `#a78bfa`), `file_kind_other` (`muted()`), plus Library badge fills `library_image` (`#ffab0f`), `library_document` (`#2563eb`), `library_website` (`#0e7490`), `library_app` (`#333333` / `#656561`), and `library_on_file` (`#fafaf8`, `>= 4.5:1` on `library_document` and `library_website`). These identify file kinds only and never signify interactive state.
 - **Accessibility Contrast Floor**: All body text, captions, and button foreground pairs must satisfy `>= 4.5:1` contrast; focus rings and control outlines must satisfy `>= 3.0:1`. Status must always pair color with text, icon, or badge shape.
@@ -243,7 +252,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 
 ### Modal Scrim and Honest Blur Engineering Boundary
 
-- **Active Presentation**: `modal_layer` paints `theme.scrim()` (`#0a0a09` at `0.58` Dark / `0.24` Light), paired with `.border_1().border_color(theme.modal_border())` and layered warm `#0a0a09` elevation shadows (`modal_shadow` / `popover_shadow`). This guarantees crisp separation between dark `#2c2c2a` modals and `#1c1c1a` background content.
+- **Active Presentation**: `modal_layer` paints `theme.scrim()` (`#0a0a09` at `0.68` Dark / `0.30` Light), paired with `.border_1().border_color(theme.modal_border())` and layered warm `#0a0a09` elevation shadows (`modal_shadow` / `popover_shadow`). This guarantees crisp separation between dark `#2c2c2a` modals and `#1c1c1a` background content.
 - **Honest `gpui-pre` Capability Boundary**: `gpui-pre =0.3.14` does **not** support native element-level `backdrop-filter: blur`. Do not re-introduce dead `scrim_blur()` tokens or comments claiming frosted glass blur. True backdrop blur is tracked separately as an isolated renderer feasibility investigation (Slice 7); if supported in a future GPUI upgrade or patch, it mounts in one single site inside `modal_layer`.
 
 ### Motion Rules (`flowy-ui/src/motion.rs`)
@@ -303,10 +312,10 @@ Built in [`crates/flowy-ui/src/button.rs`](crates/flowy-ui/src/button.rs):
 
 - **Geometry**: `radius_control()` (`8px`), height locked to `theme.control_height(size)` (`Small = 28px`, `Medium = 32px`, `Large = 36px`), horizontal padding via `theme.control_padding(size)` (`Small = 10px`, `Medium = 12px`, `Large = 16px` at `Compact`, scaling `+2px` / `+4px` with `Density`), explicit `theme.body_size()` + `FontWeight::MEDIUM`, leading/trailing icon `gap(px(6.))`, single-line centered non-wrapping label.
 - **Variants (`ControlVariant`)**:
-  - `Primary`: at most one per visible toolbar, card, or footer (`accent()` fill + `on_accent()` foreground; Teal `#0f766e` / `#fafaf8` in Light and `#2dd4bf` / `#122724` in Dark under `Accent::Default`).
-  - `Secondary`: default safe action (`soft()` fill + `control_border()`). When multiple action buttons share a horizontal settings/action row, apply a consistent minimum width (e.g. `px(72.)`) so right edges align cleanly.
-  - `Ghost`: supporting toolbar tools, close triggers, copy/expand actions (`IconButton` always carries a localized `a11y_label`).
-  - `Danger`: irreversible deletion only (stopping a task or closing a modal is `Secondary` or `Ghost`, not `Danger`).
+  - `Primary`: at most one per visible toolbar, card, or footer (`fill()` + `on_fill()`, `0.88` hover under `Accent::Default`; warm `#1c1c1c` / `#fafaf8` in Light and `#f4f3ef` / `#1c1c1a` in Dark, honoring user-selected preference swatches).
+  - `Secondary`: default safe outline action (`card().opacity(0.)` unfilled surface + `1px control_border()`, hovering to `ink` `5%`/`6%` + `control_border_hover()`). When multiple action buttons share a horizontal settings/action row, apply a consistent minimum width (e.g. `px(72.)`) so right edges align cleanly.
+  - `Ghost`: supporting toolbar tools, close triggers, copy/expand actions (`card().opacity(0.)` + transparent border, `ink` `5%`/`6%` hover; `IconButton` always carries a localized `a11y_label`).
+  - `Danger`: irreversible deletion only — unfilled red outline (`card().opacity(0.)` + `danger()` foreground + `62%`/`72%` `danger()` border, hovering to `8%`/`10%` `danger()` tint + full `danger()` border; stopping a task or closing a modal is `Secondary` or `Ghost`, not `Danger`).
 - **State Continuity**: Keep `Primary` variant visible while disabled or loading. Disabled controls leave the Tab path; loading controls preserve Tab focus, spin `loader_circle` via `MotionPolicy`, and ignore repeat clicks. Place alternative actions before `Primary` in reading order. Use `interactive()` (never bare `div().on_click()`) for navigation rows, chips, and custom cards.
 
 ### Text Inputs (`TextField`, `TextAreaField`, `SearchField`)
@@ -375,7 +384,7 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
 **Don't**
 
 - Don't reference or copy tokens from root `DESIGN.md` or root `PRODUCT.md`.
-- Don't use pure `#000000`, pure `#ffffff`, legacy default blue `#174bb8` / `#a4c2ff` (blue `#2e68f5` is an explicit `Accent::Blue` user preference swatch only), or `.border_l_2()` colored side-stripes.
+- Don't use pure `#000000`, pure `#ffffff`, default saturated cyan/blue accents (`#174bb8` / `#a4c2ff` / `#0f766e` / `#2dd4bf`; `Accent::Blue|Green|Orange|Red|Purple` are explicit user preference swatches only), or `.border_l_2()` colored side-stripes.
 - Don't wrap every setting row or list item in equal gray cards, and don't hand-build `modal_layer` + `dialog` or raw `text_input` / `text_area` outside `flowy-ui`.
 - Don't add `.aria_expanded(...)` or `Role::MenuItemRadio` to clickable UI controls, and don't call `.unwrap()` or unapproved wildcard `use ...::*;` in production Rust code.
 - Don't hardcode `cx.set_reduce_motion(true)`, inline `Duration::from_millis(...)` in UI crates, bounce/overshoot curves (`damped_pop`), or fake `scrim_blur()` comments.

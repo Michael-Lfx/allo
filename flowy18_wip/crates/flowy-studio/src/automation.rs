@@ -359,7 +359,7 @@ impl StudioPanel {
             .child(
                 icon.size(px(15.))
                     .flex_shrink_0()
-                    .text_color(self.theme.focus_ring()),
+                    .text_color(self.theme.ink()),
             )
             .child(div().min_w_0().text_sm().child(self.t(label)))
     }
@@ -561,12 +561,13 @@ impl StudioPanel {
                 self.theme.soft()
             })
             .hover(move |s| s.bg(card_bg).border_color(hover_border))
-            .child(
-                mode.icon()
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .text_color(self.theme.focus_ring()),
-            )
+            .child(mode.icon().size(px(16.)).flex_shrink_0().text_color(
+                if selected {
+                    self.theme.accent()
+                } else {
+                    self.theme.muted()
+                },
+            ))
             .child(
                 div()
                     .flex_1()
@@ -579,7 +580,7 @@ impl StudioPanel {
                 row.child(
                     icons::check()
                         .size(px(14.))
-                        .text_color(self.theme.focus_ring()),
+                        .text_color(self.theme.accent()),
                 )
             })
             .on_click(cx.listener(move |panel, _, window, cx| {
@@ -641,7 +642,7 @@ impl StudioPanel {
                         (example.icon)()
                             .size(px(14.))
                             .flex_shrink_0()
-                            .text_color(self.theme.focus_ring()),
+                            .text_color(self.theme.ink()),
                     )
                     .child(div().min_w_0().child(self.t(example.source))),
             )

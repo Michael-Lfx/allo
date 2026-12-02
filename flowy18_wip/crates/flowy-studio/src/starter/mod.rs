@@ -51,6 +51,9 @@ impl StudioPanel {
         let soft = self.theme.soft();
         let hover_border = self.theme.control_border_hover();
         let starter_ink = self.theme.starter_ink();
+        let icon_muted = self.theme.muted();
+        let hover_group =
+            SharedString::from(format!("home-starter-pill-{index}"));
         let helper_size = self.theme.helper_size();
         // Constant `FontWeight::MEDIUM` at rest and on hover avoids horizontal
         // text-width reflow jitter when the pointer crosses chips.
@@ -59,6 +62,7 @@ impl StudioPanel {
             SharedString::from(title.clone()),
             &self.theme,
         )
+        .group(hover_group.clone())
         .px(self.theme.space(12.))
         .py(self.theme.space(8.))
         .rounded(self.theme.radius_card())
@@ -84,7 +88,10 @@ impl StudioPanel {
             theme::icons::sparkles()
                 .size(px(12.))
                 .flex_none()
-                .text_color(starter_ink),
+                .text_color(icon_muted)
+                .group_hover(hover_group, move |style| {
+                    style.text_color(starter_ink)
+                }),
         )
         .child(title)
         .on_click(cx.listener(move |panel, _, _, cx| {

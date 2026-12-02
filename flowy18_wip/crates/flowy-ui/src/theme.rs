@@ -74,6 +74,16 @@ pub struct ControlColors {
     pub foreground: Rgba,
     pub border: Rgba,
     pub hover: Rgba,
+    pub hover_border: Rgba,
+}
+
+fn mix_rgb(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    Rgba {
+        r: (to.r - from.r).mul_add(amount, from.r),
+        g: (to.g - from.g).mul_add(amount, from.g),
+        b: (to.b - from.b).mul_add(amount, from.b),
+        a: from.a,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,24 +280,20 @@ impl ResolvedTheme {
         rgb(0x00a8_a49c)
     }
     pub fn danger(self) -> Rgba {
-        rgb(if self.dark { 0x00e0_7070 } else { 0x009f_2d2d })
+        rgb(if self.dark { 0x00f6_7e7e } else { 0x009f_2d2d })
     }
     pub fn on_ink(self) -> Rgba {
         rgb(if self.dark { 0x001c_1c1a } else { 0x00fa_faf8 })
     }
     pub fn accent(self) -> Rgba {
         match self.options.accent {
-            Accent::Default => {
-                rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
-            }
+            Accent::Default => self.ink(),
             other => self.swatch(other),
         }
     }
     pub fn on_accent(self) -> Rgba {
         match self.options.accent {
-            Accent::Default => {
-                rgb(if self.dark { 0x0012_2724 } else { 0x00fa_faf8 })
-            }
+            Accent::Default => self.on_ink(),
             Accent::Green | Accent::Orange => rgb(0x000a_0a09),
             _ => rgb(0x00fa_faf8),
         }
@@ -305,9 +311,9 @@ impl ResolvedTheme {
             _ => rgb(0x00fa_faf8),
         }
     }
-    /// Focus is a high-contrast teal interaction color, aligned with the default accent.
+    /// High-contrast warm neutral ring for keyboard focus states.
     pub fn focus_ring(self) -> Rgba {
-        rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
+        rgb(if self.dark { 0x00c8_c6be } else { 0x004a_4843 })
     }
     pub fn swatch(self, accent: Accent) -> Rgba {
         match accent {
@@ -319,10 +325,9 @@ impl ResolvedTheme {
             Accent::Purple => rgb(0x006b_46c1),
         }
     }
-    /// Teal used as ink for selected starter chips (tinting the label instead of
-    /// filling the box). Light mode uses the darker teal to stay readable on `soft()`.
+    /// Warm-ink foreground used when starter chips highlight on hover.
     pub fn starter_ink(self) -> Rgba {
-        rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
+        self.ink()
     }
     /// Discrete spacing recipe. Arbitrary values are snapped to the nearest defined step.
     pub fn space(self, base: f32) -> Pixels {
@@ -368,7 +373,7 @@ impl ResolvedTheme {
     }
     /// Backdrop scrim behind centered modal shells.
     pub fn scrim(self) -> Rgba {
-        rgb(0x000a_0a09).opacity(if self.dark { 0.58 } else { 0.24 })
+        rgb(0x000a_0a09).opacity(if self.dark { 0.68 } else { 0.30 })
     }
     /// Corner radius for single-line inputs, selects, buttons, and menu rows (`8px`).
     pub const fn radius_control(self) -> Pixels {
@@ -396,41 +401,63 @@ impl ResolvedTheme {
     }
     pub fn control_colors(self, variant: ControlVariant) -> ControlColors {
         match variant {
-            ControlVariant::Primary => ControlColors {
-                background: self.accent(),
-                foreground: self.on_accent(),
-                border: self.accent(),
-                hover: self.accent().opacity(0.9),
-            },
+            ControlVariant::Primary => {
+                let background = self.fill();
+                let hover = if self.options.accent == Accent::Default {
+                    background.opacity(0.88)
+                } else {
+                    // Shift colored preference swatches toward higher contrast on
+                    // hover rather than fading toward `card()`, keeping >= 4.5:1.
+                    let target = match self.options.accent {
+                        Accent::Green | Accent::Orange => rgb(0x00fa_faf8),
+                        _ => rgb(0x000a_0a09),
+                    };
+                    mix_rgb(background, target, 0.12)
+                };
+                ControlColors {
+                    background,
+                    foreground: self.on_fill(),
+                    border: background,
+                    hover,
+                    hover_border: hover,
+                }
+            }
             ControlVariant::Secondary => ControlColors {
-                background: self.soft(),
+                background: self.card().opacity(0.),
                 foreground: self.ink(),
                 border: self.control_border(),
-                hover: self.line(),
+                hover: self.ink().opacity(if self.dark { 0.06 } else { 0.05 }),
+                hover_border: self.control_border_hover(),
             },
             ControlVariant::Ghost => ControlColors {
                 background: self.card().opacity(0.),
                 foreground: self.ink(),
                 border: self.line().opacity(0.),
-                hover: self.soft(),
+                hover: self.ink().opacity(if self.dark { 0.06 } else { 0.05 }),
+                hover_border: self.line().opacity(0.),
             },
             ControlVariant::Danger => ControlColors {
-                background: self.danger(),
-                foreground: rgb(if self.dark {
-                    0x000a_0a09
+                background: self.card().opacity(0.),
+                foreground: self.danger(),
+                border: self.danger().opacity(if self.dark {
+                    0.72
                 } else {
-                    0x00fa_faf8
+                    0.62
                 }),
-                border: self.danger(),
-                hover: self.danger().opacity(0.9),
+                hover: self.danger().opacity(if self.dark {
+                    0.10
+                } else {
+                    0.08
+                }),
+                hover_border: self.danger(),
             },
         }
     }
     pub fn auth_accent(self) -> Rgba {
-        rgb(if self.dark { 0x0072_d8cb } else { 0x000f_766e })
+        self.fill()
     }
     pub fn auth_on_accent(self) -> Rgba {
-        rgb(if self.dark { 0x0012_2724 } else { 0x00fa_faf8 })
+        self.on_fill()
     }
     pub fn auth_brand_canvas(self) -> Rgba {
         rgb(if self.dark { 0x0024_2422 } else { 0x00e8_e6e1 })
@@ -443,9 +470,9 @@ impl ResolvedTheme {
     pub fn assistant_badge_fg(self) -> Rgba {
         rgb(if self.dark { 0x00f4_f1ea } else { 0x00f7_f5f0 })
     }
-    /// Calm live/running accent dot and indicator tint.
+    /// Restrained neutral-slate indicator tint for live/running states.
     pub fn status_active(self) -> Rgba {
-        rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
+        rgb(if self.dark { 0x00c8_cacf } else { 0x003f_434a })
     }
     /// Soft translucent fill paired with [`Self::status_active`].
     pub fn status_active_bg(self) -> Rgba {
@@ -566,6 +593,16 @@ mod tests {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
+    fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
+        let a = fg.a.clamp(0.0, 1.0);
+        let inv = 1.0 - a;
+        Rgba {
+            r: fg.r.mul_add(a, bg.r * inv),
+            g: fg.g.mul_add(a, bg.g * inv),
+            b: fg.b.mul_add(a, bg.b * inv),
+            a: 1.0,
+        }
+    }
     #[test]
     fn actual_color_pairs_are_readable_in_all_modes_and_accents() {
         for dark in [false, true] {
@@ -584,15 +621,20 @@ mod tests {
                     ControlVariant::Danger,
                 ] {
                     let c = t.control_colors(v);
-                    let bg = if v == ControlVariant::Ghost {
-                        t.card()
-                    } else {
-                        c.background
-                    };
-                    assert!(
-                        contrast(c.foreground, bg) >= 4.5,
-                        "{v:?} {accent:?} dark={dark}"
-                    );
+                    for (surface_name, surface) in
+                        [("card", t.card()), ("canvas", t.canvas())]
+                    {
+                        let resting_bg = composite_over(c.background, surface);
+                        assert!(
+                            contrast(c.foreground, resting_bg) >= 4.5,
+                            "resting {v:?} {accent:?} dark={dark} on {surface_name}"
+                        );
+                        let hover_bg = composite_over(c.hover, surface);
+                        assert!(
+                            contrast(c.foreground, hover_bg) >= 4.5,
+                            "hover {v:?} {accent:?} dark={dark} on {surface_name}"
+                        );
+                    }
                 }
                 assert!(
                     contrast(t.accent(), t.on_accent()) >= 4.5,
@@ -600,6 +642,13 @@ mod tests {
                 );
                 for bg in [t.card(), t.canvas(), t.dock(), t.soft()] {
                     assert!(contrast(t.muted(), bg) >= 4.5);
+                    assert!(contrast(t.status_active(), bg) >= 4.5);
+                    assert!(
+                        contrast(
+                            t.status_active(),
+                            composite_over(t.status_active_bg(), bg),
+                        ) >= 4.5
+                    );
                     assert!(contrast(t.focus_ring(), bg) >= 3.);
                     assert!(contrast(t.border_strong(), bg) >= 3.);
                     assert!(contrast(t.file_kind_pdf(), bg) >= 4.5);
@@ -613,15 +662,25 @@ mod tests {
     fn primary_and_danger_controls_have_visible_hover_feedback() {
         for dark in [false, true] {
             let theme = ResolvedTheme::resolve(ThemeOptions::default(), dark);
-            for variant in [ControlVariant::Primary, ControlVariant::Danger] {
+            for variant in [
+                ControlVariant::Primary,
+                ControlVariant::Secondary,
+                ControlVariant::Ghost,
+                ControlVariant::Danger,
+            ] {
                 let colors = theme.control_colors(variant);
                 assert_ne!(colors.hover, colors.background);
+            }
+            for variant in [ControlVariant::Secondary, ControlVariant::Danger] {
+                let colors = theme.control_colors(variant);
+                assert_ne!(colors.hover_border, colors.border);
             }
         }
     }
 
     #[test]
-    fn primary_button_uses_teal_accent_and_meets_wcag_aa_in_both_themes() {
+    fn primary_and_outline_controls_follow_monochrome_contract_in_both_themes()
+    {
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -640,24 +699,37 @@ mod tests {
         );
 
         let light_primary = light.control_colors(ControlVariant::Primary);
-        assert_eq!(light_primary.background, rgb(0x000f_766e));
+        assert_eq!(light_primary.background, rgb(0x001c_1c1c));
         assert_eq!(light_primary.foreground, rgb(0x00fa_faf8));
-        assert_eq!(light_primary.border, rgb(0x000f_766e));
-        assert_ne!(light_primary.hover, light_primary.background);
-        assert!(
-            contrast(light_primary.foreground, light_primary.background) >= 4.5,
-            "light Primary (#fafaf8 on #0f766e) must meet WCAG AA >= 4.5:1"
-        );
+        assert_eq!(light_primary.border, rgb(0x001c_1c1c));
+        assert_eq!(light_primary.hover, rgb(0x001c_1c1c).opacity(0.88));
+        assert_eq!(light_primary.hover_border, rgb(0x001c_1c1c).opacity(0.88));
 
         let dark_primary = dark.control_colors(ControlVariant::Primary);
-        assert_eq!(dark_primary.background, rgb(0x002d_d4bf));
-        assert_eq!(dark_primary.foreground, rgb(0x0012_2724));
-        assert_eq!(dark_primary.border, rgb(0x002d_d4bf));
-        assert_ne!(dark_primary.hover, dark_primary.background);
-        assert!(
-            contrast(dark_primary.foreground, dark_primary.background) >= 4.5,
-            "dark Primary (#122724 on #2dd4bf) must meet WCAG AA >= 4.5:1"
-        );
+        assert_eq!(dark_primary.background, rgb(0x00f4_f3ef));
+        assert_eq!(dark_primary.foreground, rgb(0x001c_1c1a));
+        assert_eq!(dark_primary.border, rgb(0x00f4_f3ef));
+        assert_eq!(dark_primary.hover, rgb(0x00f4_f3ef).opacity(0.88));
+        assert_eq!(dark_primary.hover_border, rgb(0x00f4_f3ef).opacity(0.88));
+
+        for theme in [light, dark] {
+            let secondary = theme.control_colors(ControlVariant::Secondary);
+            assert!(secondary.background.a.abs() < f32::EPSILON);
+            assert_eq!(secondary.foreground, theme.ink());
+            assert_eq!(secondary.border, theme.control_border());
+            assert_eq!(secondary.hover_border, theme.control_border_hover());
+
+            let danger = theme.control_colors(ControlVariant::Danger);
+            assert!(danger.background.a.abs() < f32::EPSILON);
+            assert_eq!(danger.foreground, theme.danger());
+            assert_eq!(danger.hover_border, theme.danger());
+
+            let ghost = theme.control_colors(ControlVariant::Ghost);
+            assert!(ghost.background.a.abs() < f32::EPSILON);
+            assert_eq!(ghost.foreground, theme.ink());
+            assert!(ghost.border.a.abs() < f32::EPSILON);
+            assert!(ghost.hover_border.a.abs() < f32::EPSILON);
+        }
 
         for is_dark in [false, true] {
             for accent in Accent::ALL {
@@ -669,9 +741,9 @@ mod tests {
                     is_dark,
                 );
                 let primary = theme.control_colors(ControlVariant::Primary);
-                assert_eq!(primary.background, theme.accent());
-                assert_eq!(primary.foreground, theme.on_accent());
-                assert_eq!(primary.border, theme.accent());
+                assert_eq!(primary.background, theme.fill());
+                assert_eq!(primary.foreground, theme.on_fill());
+                assert_eq!(primary.border, theme.fill());
                 assert!(
                     contrast(primary.foreground, primary.background) >= 4.5,
                     "Primary {accent:?} dark={is_dark} must meet WCAG AA"
@@ -1009,7 +1081,7 @@ mod reference_tests {
     }
 
     #[test]
-    fn unified_tokens_radii_strokes_type_scale_and_teal_accent() {
+    fn unified_tokens_radii_strokes_type_scale_and_monochrome_palette() {
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -1025,10 +1097,22 @@ mod reference_tests {
             false,
         );
 
-        assert_eq!(light.accent(), rgb(0x000f_766e));
-        assert_eq!(dark.accent(), rgb(0x002d_d4bf));
-        assert_eq!(light.focus_ring(), rgb(0x000f_766e));
-        assert_eq!(dark.focus_ring(), rgb(0x002d_d4bf));
+        assert_eq!(light.accent(), light.ink());
+        assert_eq!(dark.accent(), dark.ink());
+        assert_eq!(light.on_accent(), light.on_ink());
+        assert_eq!(dark.on_accent(), dark.on_ink());
+        assert_eq!(light.auth_accent(), light.fill());
+        assert_eq!(dark.auth_accent(), dark.fill());
+        assert_eq!(light.auth_on_accent(), light.on_fill());
+        assert_eq!(dark.auth_on_accent(), dark.on_fill());
+        assert_eq!(light.starter_ink(), light.ink());
+        assert_eq!(dark.starter_ink(), dark.ink());
+        assert_eq!(light.focus_ring(), rgb(0x004a_4843));
+        assert_eq!(dark.focus_ring(), rgb(0x00c8_c6be));
+        assert_eq!(light.status_active(), rgb(0x003f_434a));
+        assert_eq!(dark.status_active(), rgb(0x00c8_cacf));
+        assert_eq!(light.danger(), rgb(0x009f_2d2d));
+        assert_eq!(dark.danger(), rgb(0x00f6_7e7e));
 
         for theme in [light, dark] {
             assert_eq!(theme.radius_control(), px(8.));
@@ -1069,7 +1153,7 @@ mod reference_tests {
             }
         }
 
-        assert!((dark.scrim().a - 0.58).abs() < 0.001);
-        assert!((light.scrim().a - 0.24).abs() < 0.001);
+        assert!((dark.scrim().a - 0.68).abs() < 0.001);
+        assert!((light.scrim().a - 0.30).abs() < 0.001);
     }
 }

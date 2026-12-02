@@ -21,7 +21,7 @@ Flowy 1.8 should feel like a calm, high-craft native desktop tool rather than a 
 ## Anti-references
 
 - Consumer chat styling that hides tools, workspace directories, permissions, and deliverables.
-- Loud blue/teal accent clashes, raw `#000000` or `#ffffff` contrast shocks, or decorative colored side-stripes.
+- Loud saturated default accents, raw `#000000` or `#ffffff` contrast shocks, or decorative colored side-stripes.
 - Walls of identical gray cards wrapping every setting row, message, or list item.
 - Fake glassmorphism or blur claims where the native renderer provides opaque scrims and crisp hairlines.
 - Bouncy, overshooting, or choreographed page-load animations that delay task entry.
@@ -32,7 +32,7 @@ Flowy 1.8 should feel like a calm, high-craft native desktop tool rather than a 
 - Put the active task, composer, and next decision ahead of chrome.
 - Keep component geometry, spacing, and typography uniform across every modal, drawer, and workspace page.
 - Separate layers through warm-ink tonal contrast and disciplined three-tier strokes rather than nested cards.
-- Reserve the single Teal signal color for primary commitment, keyboard focus, and live status; keep routine selection neutral.
+- Reserve solid monochrome fill inversion (`ink()` / `on_ink()`) for primary commitment, use unfilled outlined controls (`Secondary` / `Danger`) for secondary and destructive actions, keep routine selection, focus rings, and live status calm neutral, and honor explicit user accent swatches.
 - Keep motion short, interruptible, directional, and subordinate to reduced-motion preferences.
 
 ## Accessibility & Inclusion

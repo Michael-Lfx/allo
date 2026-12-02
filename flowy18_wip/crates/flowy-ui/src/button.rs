@@ -166,6 +166,11 @@ impl Button {
         } else {
             colors.hover
         };
+        let hover_border = if self.framed {
+            theme.control_border_hover()
+        } else {
+            colors.hover_border
+        };
         let horizontal_padding = theme.control_padding(self.size);
         let loading = self.loading;
         let label = self.label.clone();
@@ -211,7 +216,7 @@ impl Button {
         .when(self.framed, |el| toolbar_frame(el, *theme))
         .when(self.disabled, |el| el.opacity(0.5))
         .when(!self.disabled && !loading, move |el| {
-            el.hover(move |s| s.bg(hover))
+            el.hover(move |s| s.bg(hover).border_color(hover_border))
         })
         .when(loading, Styled::cursor_default)
         .children(leading.map(|icon| div().id(leading_id).child(icon)))
@@ -324,6 +329,16 @@ impl IconButton {
         let icon_id: ElementId = (self.button.id.clone(), "icon").into();
         let label = self.button.label.clone();
         let colors = theme.control_colors(self.button.variant);
+        let hover = if self.framed {
+            theme.soft()
+        } else {
+            colors.hover
+        };
+        let hover_border = if self.framed {
+            theme.control_border_hover()
+        } else {
+            colors.hover_border
+        };
         let loading = self.button.loading;
         let disabled = self.button.disabled;
         let leading = if loading {
@@ -356,7 +371,7 @@ impl IconButton {
         .text_color(colors.foreground)
         .when(disabled, |el| el.opacity(0.5))
         .when(!disabled && !loading, move |el| {
-            el.hover(move |style| style.bg(colors.hover))
+            el.hover(move |style| style.bg(hover).border_color(hover_border))
         })
         .when(loading, Styled::cursor_default)
         .when(self.framed, |element| {
