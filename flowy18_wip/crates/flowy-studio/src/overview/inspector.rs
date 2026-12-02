@@ -6,7 +6,7 @@
 //!    script changes, assistant answer summary, and a sticky non-scrolling
 //!    approval footer so primary actions never clip on 900x640 / 1080x720.
 //! 2. `Timeline` (步骤时间线): clickable Router -> Worker delegation strip plus
-//!    reused `drawer::steps` structured_steps_view.
+//!    reused `drawer::steps` `structured_steps_view`.
 //! 3. `Trace`: reused redacted `trace_panel::modal_trace_panel`.
 
 use flowy_agent::{ChatLine, ReceiptState, VerificationIssue};

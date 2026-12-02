@@ -115,12 +115,12 @@ const fn default_drawer_width() -> f32 {
 }
 
 #[must_use]
-pub fn clamp_dock_width(width: f32) -> f32 {
+pub const fn clamp_dock_width(width: f32) -> f32 {
     width.clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH)
 }
 
 #[must_use]
-pub fn clamp_drawer_width(width: f32) -> f32 {
+pub const fn clamp_drawer_width(width: f32) -> f32 {
     width.clamp(DRAWER_WIDTH_MIN, DRAWER_WIDTH_MAX)
 }
 
