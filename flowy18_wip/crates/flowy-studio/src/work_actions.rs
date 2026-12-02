@@ -136,9 +136,9 @@ impl StudioPanel {
         self.tiers.clear();
         self.plan = flowy_agent::Plan::Free;
         self.credits = crate::CreditsViewState::Unavailable;
+        self.board_credits
+            .reset_for_mode(crate::BillingMode::SignedOut);
         self.selected_skill = None;
-        self.board_day_filter = None;
-        self.board_format_filter = None;
         self.retrying_receipts.clear();
         self.pending_card_selected.clear();
         self.resolving_cards.clear();
@@ -151,9 +151,8 @@ impl StudioPanel {
         self.retrying_delivery = None;
         self.revision_target = None;
         self.close_all_popovers();
-        self.board_inspector.reset();
+        self.board_state.reset_for_sign_out();
         self.reset_drawer();
-        self.cached_board_lines = None;
         self.cached_trace = None;
         // Apply disconnected config first so autonomous drain cannot claim new
         // receipts while we synchronously cancel in-flight work.
@@ -218,18 +217,21 @@ impl StudioPanel {
     }
 
     /// Resolves whichever session (or synthetic unassigned bucket) is currently
-    /// displaying the Trace tab across the Board Inspector or Chat Right Drawer.
+    /// displaying the Trace tab across the Progress Board or Chat Right Drawer.
     #[must_use]
     pub(crate) fn active_trace_session_id(&self) -> Option<String> {
         if self.surface == StudioSurface::Board
-            && self.board_inspector.tab
-                == crate::overview::BoardInspectorTab::Trace
+            && self.board_state.show_trace_panel
         {
             return self
-                .board_inspector
-                .worker_session
-                .clone()
-                .or_else(|| self.board_inspector.session.clone());
+                .board_state
+                .action_drawer_agent_id
+                .as_deref()
+                .filter(|id| *id != crate::board::state::ROUTER_AGENT_ID)
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.board_state.selected_session_id().map(str::to_owned)
+                });
         }
         if self.drawer_open
             && self.drawer_tab == crate::drawer::DrawerTab::Trace
@@ -252,32 +254,14 @@ impl StudioPanel {
         None
     }
 
-    /// Recomputes the dirty-cached structured chat lines for the currently
-    /// inspected Board session/worker so `Render::render` stays lock-free.
-    /// Skips cloning `Vec<ChatLine>` unless the Board `Timeline` tab is active.
-    pub(crate) fn refresh_board_lines_cache(&mut self) {
-        if self.surface != StudioSurface::Board
-            || self.board_inspector.tab
-                != crate::overview::BoardInspectorTab::Timeline
-        {
-            self.cached_board_lines = None;
-            return;
-        }
-        let Some(target_sid) = self
-            .board_inspector
-            .worker_session
-            .as_deref()
-            .or(self.board_inspector.session.as_deref())
-        else {
-            self.cached_board_lines = None;
-            return;
-        };
-        if target_sid == crate::ports::UNASSIGNED_QUEUE_SESSION_ID {
-            self.cached_board_lines = None;
-            return;
-        }
-        let lines = self.agent.session_lines(target_sid);
-        self.cached_board_lines = Some((target_sid.to_owned(), lines));
+    /// Recomputes the dirty-cached redacted Trace rows for an explicit session.
+    pub(crate) fn refresh_trace_cache_for(&mut self, session_id: &str) {
+        let entries = crate::ports::collect_session_traces(
+            &self.agent,
+            session_id,
+            &self.visible_receipts,
+        );
+        self.cached_trace = Some((session_id.to_owned(), entries));
     }
 
     /// Recomputes the dirty-cached redacted Trace rows for the open Trace tab
@@ -287,12 +271,7 @@ impl StudioPanel {
             self.cached_trace = None;
             return;
         };
-        let entries = crate::ports::collect_session_traces(
-            &self.agent,
-            &session_id,
-            &self.visible_receipts,
-        );
-        self.cached_trace = Some((session_id, entries));
+        self.refresh_trace_cache_for(&session_id);
     }
 
     /// Overlay scope identifier of the currently open Studio popover, if any.
@@ -663,7 +642,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_all_popovers();
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.stale_attention_notice = None;
         let resolution = self.agent.lookup_attention_target(
             &target.root_session_id,
@@ -960,70 +939,43 @@ impl StudioPanel {
         );
         self.all_attentions_map =
             self.board_snapshot.session_attentions.clone();
-        if let Some(selected_day) = self.board_day_filter
-            && !self
-                .board_snapshot
-                .daily_7d
-                .iter()
-                .any(|bucket| bucket.date_key == selected_day)
-        {
-            self.board_day_filter = None;
-        }
-        if let Some(selected_sid) = self.board_inspector.session.as_deref() {
+        if let Some(selected_sid) = self.board_state.selected_session_id() {
             match self
                 .board_snapshot
                 .sessions
                 .iter()
                 .find(|group| group.session_id == selected_sid)
             {
-                None => self.board_inspector.reset(),
+                None => self.board_state.enter_global(),
                 Some(group) => {
-                    if let Some(bid) = self.board_inspector.branch.as_deref()
-                        && !group.branches.iter().any(|b| b.id == bid)
-                        && !group.workspace_changes.iter().any(|b| b.id == bid)
-                    {
-                        self.board_inspector.branch = None;
-                    }
-                    if let Some(wid) =
-                        self.board_inspector.worker_session.as_deref()
+                    let selected_agent =
+                        self.board_state.selected_agent_id.as_str();
+                    if selected_agent != crate::board::state::ROUTER_AGENT_ID
                         && !group
                             .child_workers
                             .iter()
-                            .any(|w| w.session_id == wid)
+                            .any(|w| w.session_id == selected_agent)
                     {
-                        self.board_inspector.worker_session = None;
+                        self.board_state.select_agent(
+                            crate::board::state::ROUTER_AGENT_ID.to_owned(),
+                        );
+                    }
+                    if let Some(drawer_agent) =
+                        self.board_state.action_drawer_agent_id.as_deref()
+                        && drawer_agent != crate::board::state::ROUTER_AGENT_ID
+                        && !group
+                            .child_workers
+                            .iter()
+                            .any(|w| w.session_id == drawer_agent)
+                    {
+                        self.board_state.close_action_drawer();
                     }
                 }
             }
         }
-        if self.surface == StudioSurface::Board {
-            self.ensure_board_selection();
-        }
         self.refresh_popover_snapshot();
-        if self.surface == StudioSurface::Board {
-            self.refresh_board_lines_cache();
-        }
         self.refresh_trace_cache();
         self.last_board_refresh = Some(std::time::Instant::now());
-    }
-
-    fn ensure_board_selection(&mut self) {
-        if let Some(sid) = self.board_inspector.session.as_deref()
-            && self
-                .board_snapshot
-                .sessions
-                .iter()
-                .any(|g| g.session_id == sid)
-        {
-            return;
-        }
-        let next = pick_default_board_session(&self.board_snapshot.sessions)
-            .map(str::to_owned);
-        self.board_inspector.session = next;
-        self.board_inspector.branch = None;
-        self.board_inspector.worker_session = None;
-        self.board_inspector.override_ack_key = None;
-        self.board_inspector.workspace_changes_expanded = false;
     }
 
     /// Rebuilds the cached local environment health snapshot (never called per
@@ -1049,165 +1001,33 @@ impl StudioPanel {
 
     /// Opens the Global Visual Board (`StudioSurface::Board`).
     pub fn open_board(&mut self, cx: &mut Context<'_, Self>) {
-        self.board_day_filter = None;
-        self.board_format_filter = None;
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.preview_state.clear();
         self.reset_drawer();
         self.close_all_popovers();
         self.surface = StudioSurface::Board;
         self.refresh_board_snapshot();
-        self.ensure_board_selection();
-        self.refresh_board_lines_cache();
+        self.board_state.scroll_to_top();
         self.refresh_trace_cache();
         cx.notify();
     }
 
-    /// Selects a session inside the Master-Detail Board Inspector (and opens
-    /// the narrow slide drawer when `open_drawer` is true).
-    pub(crate) fn select_board_session(
-        &mut self,
-        session_id: String,
-        branch_id: Option<String>,
-        open_drawer: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.close_all_popovers();
-        if !self
-            .board_snapshot
-            .sessions
-            .iter()
-            .any(|g| g.session_id == session_id)
-        {
-            self.refresh_board_snapshot();
-        }
-        let exists = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .any(|g| g.session_id == session_id);
-        if !exists {
-            self.board_inspector.reset();
-            self.preview_state.clear();
-            self.cached_board_lines = None;
-            self.refresh_trace_cache();
-            cx.notify();
-            return;
-        }
-        let changed_session = self.board_inspector.session.as_deref()
-            != Some(session_id.as_str());
-        if changed_session {
-            self.preview_state.clear();
-            self.board_inspector.worker_session = None;
-            self.board_inspector.override_ack_key = None;
-            self.board_inspector.workspace_changes_expanded = false;
-        }
-        self.board_inspector.session = Some(session_id);
-        self.board_inspector.branch = branch_id;
-        if open_drawer {
-            self.board_inspector.drawer_open = true;
-        }
-        self.refresh_board_lines_cache();
-        self.refresh_trace_cache();
-        cx.notify();
-    }
-
-    pub(crate) fn select_board_tab(
-        &mut self,
-        tab: crate::overview::BoardInspectorTab,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.board_inspector.tab != tab {
-            self.board_inspector.tab = tab;
-            if tab != crate::overview::BoardInspectorTab::Overview {
-                self.preview_state.clear();
-            }
-            self.refresh_board_lines_cache();
-            self.refresh_trace_cache();
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn select_board_worker(
-        &mut self,
-        worker_session: Option<String>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.board_inspector.worker_session != worker_session {
-            self.board_inspector.worker_session = worker_session;
-            self.refresh_board_lines_cache();
-            self.refresh_trace_cache();
-            cx.notify();
-        }
-    }
-
-    /// Closes the narrow-width Board slide drawer cleanly.
+    /// Closes any expanded Board agent action drawer cleanly.
     pub fn close_board_drawer(&mut self, cx: &mut Context<'_, Self>) {
-        if self.board_inspector.drawer_open {
-            self.board_inspector.close_drawer();
+        if self.board_state.action_drawer_agent_id.is_some()
+            || self.board_state.show_trace_panel
+        {
+            self.board_state.close_action_drawer();
             self.refresh_trace_cache();
             cx.notify();
         }
     }
 
-    /// Resolves the currently selected session group for the Board Inspector.
+    /// The refactored Progress Board routes in-place and never mounts a
+    /// canvas-replacing modal slide drawer.
     #[must_use]
-    pub(crate) fn resolve_board_inspector(
-        &self,
-    ) -> Option<&crate::ports::SessionBoardGroup> {
-        let session_id = self.board_inspector.session.as_deref()?;
-        self.board_snapshot
-            .sessions
-            .iter()
-            .find(|g| g.session_id == session_id)
-    }
-
-    /// Whether the Board narrow-screen slide drawer is currently visible.
-    #[must_use]
-    pub fn has_board_drawer(&self) -> bool {
-        self.surface == StudioSurface::Board
-            && self.board_width_px < crate::overview::BOARD_SPLIT_MIN_W
-            && self.board_inspector.has_drawer()
-            && self.resolve_board_inspector().is_some()
-    }
-
-    /// Jumps straight to the first session waiting on user approval, delivery
-    /// retry, or dead/quarantined receipt recovery.
-    pub(crate) fn jump_to_first_blocker(
-        &mut self,
-        open_drawer: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let found = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .filter(|group| !group.archived && group.has_blocker)
-            .map(|group| {
-                let bid = group
-                    .branches
-                    .iter()
-                    .find(|branch| branch.phase.is_blocker())
-                    .map(|branch| branch.id.clone());
-                let wid = self
-                    .board_snapshot
-                    .session_attentions
-                    .get(&group.session_id)
-                    .and_then(|list| list.first())
-                    .map(|item| item.owner_session_id.clone());
-                (group.session_id.clone(), bid, wid)
-            })
-            .next();
-        if let Some((sid, bid, wid)) = found {
-            self.board_inspector.tab =
-                crate::overview::BoardInspectorTab::Overview;
-            self.select_board_session(sid, bid, open_drawer, cx);
-            if wid.is_some() {
-                self.board_inspector.worker_session = wid;
-            }
-        } else {
-            self.emit_notice(Some("board.no_blockers"), cx);
-        }
+    pub const fn has_board_drawer(&self) -> bool {
+        false
     }
 
     /// Retries a failed durable delivery commit for `session_id` on a
@@ -1298,72 +1118,5 @@ impl StudioPanel {
         self.agent.set_semantic_verify_enabled(next);
         self.refresh_local_env();
         cx.notify();
-    }
-}
-
-/// Picks the default selected session in the Board Master-Detail Inspector,
-/// preferring the first non-synthetic blocker at the top of the action queue.
-fn pick_default_board_session(
-    sessions: &[crate::ports::SessionBoardGroup],
-) -> Option<&str> {
-    let matches_scope = |g: &&crate::ports::SessionBoardGroup| !g.archived;
-    let preds: [fn(&crate::ports::SessionBoardGroup) -> bool; 4] = [
-        |g| !g.is_synthetic() && g.has_blocker,
-        |g| g.has_blocker,
-        |g| g.is_running,
-        |_| true,
-    ];
-    preds
-        .into_iter()
-        .find_map(|pred| {
-            sessions.iter().filter(matches_scope).find(|g| pred(g))
-        })
-        .or_else(|| sessions.first())
-        .map(|g| g.session_id.as_str())
-}
-
-#[cfg(test)]
-mod board_selection_tests {
-    use super::pick_default_board_session;
-    use crate::ports::{
-        BoardKpiSummary, SessionBoardGroup, UNASSIGNED_QUEUE_SESSION_ID,
-    };
-
-    fn group(id: &str, blocker: bool, running: bool) -> SessionBoardGroup {
-        SessionBoardGroup {
-            session_id: id.into(),
-            title: id.into(),
-            workspace_name: None,
-            workspace_display: String::new(),
-            updated_at: 1_700_000_000_000,
-            pinned: false,
-            archived: false,
-            preview: None,
-            assistant_summary: None,
-            branches: Vec::new(),
-            workspace_changes: Vec::new(),
-            child_workers: Vec::new(),
-            total_branch_count: 0,
-            total_file_count: 0,
-            session_contract: None,
-            has_blocker: blocker,
-            has_delivered: false,
-            is_running: running,
-            is_active: blocker || running,
-            group_kpi: BoardKpiSummary::default(),
-        }
-    }
-
-    #[test]
-    fn default_board_selection_prefers_first_real_blocker_over_queue() {
-        let sessions = vec![
-            group("s-first-blocker", true, false),
-            group(UNASSIGNED_QUEUE_SESSION_ID, true, true),
-            group("s-second-blocker", true, false),
-        ];
-        assert_eq!(
-            pick_default_board_session(&sessions),
-            Some("s-first-blocker")
-        );
     }
 }

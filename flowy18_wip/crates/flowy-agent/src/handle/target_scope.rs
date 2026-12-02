@@ -772,6 +772,7 @@ mod tests {
                 content: vec![ContentBlock::text("old")],
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             Message {
                 id: "m-old-call".into(),
@@ -788,6 +789,7 @@ mod tests {
                 }],
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             Message {
                 id: "sub-new".into(),
@@ -796,6 +798,7 @@ mod tests {
                 content: vec![ContentBlock::text("new")],
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             Message {
                 id: "m-glob-call".into(),
@@ -812,6 +815,7 @@ mod tests {
                 }],
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             Message {
                 id: "m-glob-res".into(),
@@ -832,6 +836,7 @@ mod tests {
                 }],
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ];
 

@@ -40,10 +40,10 @@ pub use session::{
     ObjectVerifyState, PendingCard, PendingCardResolution,
     PendingRouterFollowup, QuestionResultRecord, RequiredDeliverable,
     ScopedFileEditLock, SessionIndex, SessionOrigin, SessionRecord,
-    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
-    WorkAccessMode, WorkContract, WorkDependencySpec, WorkspaceTargetCandidate,
-    is_scratch_deliverable_name,
+    SessionRole, SessionTurnTracking, SessionTurnUsageIndex, SessionWorkspace,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode, WorkContract,
+    WorkDependencySpec, WorkspaceTargetCandidate, is_scratch_deliverable_name,
 };
 pub use tools::{
     ActivatedToolSet, MAX_ACTIVATED_TOOLS_PER_TURN, SearchableToolEntry,
@@ -51,7 +51,8 @@ pub use tools::{
     ToolProvider, ToolProviderContext, ToolRegistry, ToolSource,
 };
 pub use transport::{
-    echo_stream_fn, openai_stream_fn, openai_structured_stream_fn,
+    echo_stream_fn, generate_turn_id, is_trusted_flowy_origin,
+    openai_stream_fn, openai_structured_stream_fn,
 };
 
 pub use types::{

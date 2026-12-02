@@ -5,6 +5,7 @@ mod automation_page;
 pub use automation_page::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
+mod board;
 mod chat;
 mod composer;
 mod composer_add_menu;
@@ -18,7 +19,6 @@ pub mod library;
 mod markdown;
 mod menus;
 mod motion;
-mod overview;
 mod panel;
 mod pending_card;
 pub mod ports;
@@ -37,7 +37,13 @@ pub use ports::{SkillChip, WorkBoardSnapshot};
 pub use work_actions::{AttentionNavTarget, open_safe_local_file};
 pub use workspaces::{RecentWorkspace, WorkspaceError};
 
-pub use credits::{CreditsViewState, grouped as grouped_credits};
+pub use credits::{
+    AutoCheckinState, BillingMode, BoardCreditsSnapshot, CheckinDayEntry,
+    ConsumptionDim, ConsumptionPoint, ConsumptionSeries, CreditsViewState,
+    LedgerEntry, LedgerSnapshot, ModelCallEntry, ModelCallsSnapshot,
+    RemoteLoadState, TurnCallEntry, TurnCreditsUsage, UsageBucketSummary,
+    UsageByTypeSnapshot, UsageTypeSummary, grouped as grouped_credits,
+};
 pub use feed::{sanitize_user_facing_bubble, sanitize_user_facing_summary};
 
 /// Shared maximum stage width for the Home hero, composer, starters, and chat stream.

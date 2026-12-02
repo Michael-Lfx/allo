@@ -5,6 +5,7 @@
 //! events are forwarded into the loop's consumer stream. Failures stay encoded
 //! as terminal stream events, never as a panic.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -18,6 +19,153 @@ use rpi_ai::types::{
 };
 
 use crate::loop_runner::ModelRoute;
+
+/// `FlowyClaw` per-turn billing attribution header (`tb_user_chat.turn_id`).
+const HEADER_FLOWY_TURN_ID: &str = "X-Flowy-Turn-Id";
+/// `FlowyClaw` per-session attribution header (`tb_user_chat.session_id`).
+const HEADER_FLOWY_SESSION_ID: &str = "X-Flowy-Session-Id";
+/// Maximum byte length accepted by `FlowyClaw` for `X-Flowy-Turn-Id`.
+pub(crate) const MAX_FLOWY_TURN_ID_LEN: usize = 64;
+/// Maximum byte length accepted by `FlowyClaw` for `X-Flowy-Session-Id`.
+const MAX_FLOWY_SESSION_ID_LEN: usize = 128;
+
+/// Generates a unique, time-ordered `UUIDv7` turn identifier (`<= 64` bytes).
+#[must_use]
+pub fn generate_turn_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+/// Validates and normalizes a client `X-Flowy-Turn-Id` value.
+#[must_use]
+pub(crate) fn normalize_turn_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_FLOWY_TURN_ID_LEN
+        || !trimmed.bytes().all(|b| (0x21..=0x7E).contains(&b))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Validates and normalizes a client `X-Flowy-Session-Id` value.
+#[must_use]
+fn normalize_session_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_FLOWY_SESSION_ID_LEN
+        || !trimmed.bytes().all(|b| (0x20..=0x7E).contains(&b))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn is_loopback_http_origin(origin: &reqwest::Url) -> bool {
+    origin.scheme() == "http"
+        && match origin.host_str() {
+            Some("127.0.0.1" | "localhost" | "[::1]") => true,
+            Some(host) => host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_loopback()),
+            None => false,
+        }
+}
+
+fn path_matches_prefix(candidate_path: &str, base_path: &str) -> bool {
+    let base = base_path.trim_end_matches('/');
+    if base.is_empty() {
+        return true;
+    }
+    candidate_path == base
+        || candidate_path
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Returns `true` only when `base_url` points to a trusted Flowy origin.
+///
+/// Accepts official `https://*.flowyaipc.{com,cn}` hosts or the exact origin
+/// (and path-segment prefix when non-root) of `configured_api_base`
+/// (`FLOWY_API_BASE_URL`, allowing loopback plain HTTP only when
+/// `configured_api_base` itself uses that loopback origin).
+#[must_use]
+pub fn is_trusted_flowy_origin(
+    base_url: &str,
+    configured_api_base: Option<&str>,
+) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    if let Some(configured) = configured_api_base
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && let Ok(origin) = reqwest::Url::parse(configured)
+    {
+        let scheme_ok =
+            url.scheme() == "https" || is_loopback_http_origin(&origin);
+        if scheme_ok
+            && url.origin() == origin.origin()
+            && path_matches_prefix(url.path(), origin.path())
+        {
+            return true;
+        }
+    }
+    if url.scheme() != "https" {
+        return false;
+    }
+    url.host_str().is_some_and(|host| {
+        let lower = host.to_ascii_lowercase();
+        lower == "flowyaipc.com"
+            || lower == "flowyaipc.cn"
+            || lower.ends_with(".flowyaipc.com")
+            || lower.ends_with(".flowyaipc.cn")
+    })
+}
+
+/// Attaches `X-Flowy-Turn-Id` / `X-Flowy-Session-Id` on trusted Flowy routes.
+///
+/// Always strips all existing `X-Flowy-*` headers (including
+/// `X-Flowy-Stream-Debug` and case variants) first, then attaches normalized
+/// turn/session headers ONLY when `route.provider == "flowy"` and
+/// `route.base_url` is a trusted Flowy origin.
+pub(crate) fn apply_flowy_tracing_headers(
+    model: &mut rpi_ai::Model,
+    route: &ModelRoute,
+    configured_api_base: Option<&str>,
+) {
+    if let Some(headers) = model.headers.as_mut() {
+        headers.retain(|name, _| {
+            !name.to_ascii_lowercase().starts_with("x-flowy-")
+        });
+    }
+    let trusted_flowy = route.provider == "flowy"
+        && is_trusted_flowy_origin(&route.base_url, configured_api_base);
+    if trusted_flowy {
+        let turn_id = route.turn_id.as_deref().and_then(normalize_turn_id);
+        let session_id =
+            route.session_id.as_deref().and_then(normalize_session_id);
+        if turn_id.is_some() || session_id.is_some() {
+            let headers = model.headers.get_or_insert_with(BTreeMap::new);
+            if let Some(turn_id) = turn_id {
+                headers.insert(HEADER_FLOWY_TURN_ID.to_owned(), turn_id);
+            }
+            if let Some(session_id) = session_id {
+                headers.insert(HEADER_FLOWY_SESSION_ID.to_owned(), session_id);
+            }
+        }
+    }
+    if model.headers.as_ref().is_some_and(BTreeMap::is_empty) {
+        model.headers = None;
+    }
+}
 
 /// Stream function for local echo mode (no account credential configured).
 ///
@@ -56,9 +204,12 @@ pub fn echo_stream_fn(text: String) -> StreamFn {
 fn http_client() -> reqwest::Client {
     // pi's provider already applies its own request timeout (600s) and stream
     // idle timeout (300s); do not add a shorter blanket timeout here or long
-    // streaming turns get cut off.
+    // streaming turns get cut off. Disable automatic HTTP redirects so a
+    // 301/302/307/308 response from a gateway or proxy can never forward
+    // custom `X-Flowy-*` headers to an untrusted cross-origin or HTTP target.
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("build flowy HTTP client")
 }
@@ -111,10 +262,16 @@ fn sanitize_http_host(raw: &str) -> String {
 
 /// Build an OpenAI-compatible [`StreamFn`] scoped to one model route and credential.
 pub(crate) fn openai_stream_fn_with_model(
-    model: rpi_ai::Model,
+    mut model: rpi_ai::Model,
     route: &ModelRoute,
     api_key: Option<String>,
 ) -> StreamFn {
+    let configured_api_base = std::env::var("FLOWY_API_BASE_URL").ok();
+    apply_flowy_tracing_headers(
+        &mut model,
+        route,
+        configured_api_base.as_deref(),
+    );
     tracing::debug!(
         target: "flowy.prompt",
         stage = "openai_stream_fn::build",
@@ -250,5 +407,354 @@ mod tests {
         assert_eq!(provider.id(), "flowy");
         assert_eq!(provider.models().len(), 1);
         assert_eq!(provider.models()[0].base_url, model.base_url);
+    }
+
+    #[test]
+    fn flowy_trusted_route_attaches_turn_and_session_headers_and_never_stream_debug()
+     {
+        let route = ModelRoute {
+            provider: "flowy".into(),
+            model: "AIPC-deepseek-v4-flash".into(),
+            base_url: "https://server.flowyaipc.com/claw/v1".into(),
+            turn_id: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+            session_id: Some("sess-42".into()),
+            ..ModelRoute::default()
+        };
+        let mut model = route.rpi_model();
+        model.headers = Some(std::collections::BTreeMap::from([
+            ("X-Flowy-Stream-Debug".to_owned(), "1".to_owned()),
+            ("x-flowy-turn-id".to_owned(), "stale-lowercase".to_owned()),
+            ("x-flowy-session-id".to_owned(), "stale-sess".to_owned()),
+        ]));
+        super::apply_flowy_tracing_headers(&mut model, &route, None);
+        let headers = model.headers.expect("flowy headers attached");
+        assert_eq!(headers.len(), 2, "lowercase duplicates must be stripped");
+        assert_eq!(
+            headers.get(super::HEADER_FLOWY_TURN_ID).map(String::as_str),
+            Some("550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert_eq!(
+            headers
+                .get(super::HEADER_FLOWY_SESSION_ID)
+                .map(String::as_str),
+            Some("sess-42")
+        );
+        assert!(
+            !headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-flowy-stream-debug")),
+            "X-Flowy-Stream-Debug must never be enabled"
+        );
+
+        // Trusted Flowy route with turn_id == None must still strip pre-existing lowercase headers.
+        let empty_trace_route = ModelRoute {
+            turn_id: None,
+            session_id: None,
+            ..route
+        };
+        let mut model2 = empty_trace_route.rpi_model();
+        model2.headers = Some(std::collections::BTreeMap::from([(
+            "x-flowy-turn-id".to_owned(),
+            "stale".to_owned(),
+        )]));
+        super::apply_flowy_tracing_headers(
+            &mut model2,
+            &empty_trace_route,
+            None,
+        );
+        assert!(model2.headers.is_none());
+
+        // Configured reverse-proxy subpath must allow matching segment prefix and reject sibling paths.
+        assert!(super::is_trusted_flowy_origin(
+            "https://proxy.corp.example/claw/v1",
+            Some("https://proxy.corp.example/claw"),
+        ));
+        assert!(!super::is_trusted_flowy_origin(
+            "https://proxy.corp.example/openai/v1",
+            Some("https://proxy.corp.example/claw"),
+        ));
+        assert!(!super::is_trusted_flowy_origin(
+            "https://proxy.corp.example/claw-evil/v1",
+            Some("https://proxy.corp.example/claw"),
+        ));
+    }
+
+    #[test]
+    fn third_party_byok_and_untrusted_origins_receive_zero_flowy_headers() {
+        let hostile_cases = [
+            // Non-flowy / BYOK providers even if pointed at Flowy domain.
+            ("openai", "https://api.openai.com/v1", None),
+            ("anthropic", "https://api.anthropic.com/v1", None),
+            ("deepseek", "https://server.flowyaipc.com/claw/v1", None),
+            ("", "https://server.flowyaipc.com/claw/v1", None),
+            // Provider claims "flowy" but targets untrusted / spoofed / plain-HTTP origins.
+            ("flowy", "https://api.openai.com/v1", None),
+            ("flowy", "https://flowyaipc.com.evil.example/claw/v1", None),
+            ("flowy", "http://server.flowyaipc.com/claw/v1", None),
+            (
+                "flowy",
+                "https://user:pass@server.flowyaipc.com/claw/v1",
+                None,
+            ),
+            ("flowy", "http://127.0.0.1:19999/claw/v1", None),
+            (
+                "flowy",
+                "http://127.0.0.1:19999/claw/v1",
+                Some("http://127.0.0.1:18765/claw"),
+            ),
+        ];
+        for (provider, base_url, configured) in hostile_cases {
+            let route = ModelRoute {
+                provider: provider.into(),
+                model: "m".into(),
+                base_url: base_url.into(),
+                turn_id: Some("turn-secret-1".into()),
+                session_id: Some("sess-secret-1".into()),
+                ..ModelRoute::default()
+            };
+            let mut model = route.rpi_model();
+            model.headers = Some(std::collections::BTreeMap::from([
+                ("X-Flowy-Stream-Debug".to_owned(), "1".to_owned()),
+                ("X-Flowy-Turn-Id".to_owned(), "stale".to_owned()),
+            ]));
+            super::apply_flowy_tracing_headers(&mut model, &route, configured);
+            let has_any_flowy = model.headers.as_ref().is_some_and(|map| {
+                map.keys()
+                    .any(|k| k.to_ascii_lowercase().starts_with("x-flowy-"))
+            });
+            assert!(
+                !has_any_flowy,
+                "provider={provider} base_url={base_url} must carry ZERO X-Flowy-* headers: {:?}",
+                model.headers
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wire_http_request_sends_flowy_headers_only_for_trusted_flowy_route()
+     {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured_server = Arc::clone(&captured);
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0_u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                captured_server.lock().expect("lock").push(raw);
+                let body = "data: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let origin = format!("http://{addr}/claw");
+        let base_url = format!("{origin}/v1");
+
+        // 1. Trusted Flowy route -> both X-Flowy-Turn-Id and X-Flowy-Session-Id on wire, never X-Flowy-Stream-Debug.
+        let flowy_route = ModelRoute {
+            provider: "flowy".into(),
+            model: "AIPC-test".into(),
+            base_url: base_url.clone(),
+            turn_id: Some("turn-wire-123".into()),
+            session_id: Some("sess-wire-456".into()),
+            ..ModelRoute::default()
+        };
+        let mut flowy_model = flowy_route.rpi_model();
+        super::apply_flowy_tracing_headers(
+            &mut flowy_model,
+            &flowy_route,
+            Some(&origin),
+        );
+        let provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
+            "flowy",
+            Some("jwt-token".into()),
+            super::http_client(),
+            vec![flowy_model.clone()],
+        );
+        let ctx = rpi_ai::types::Context {
+            system_prompt: None,
+            messages: vec![],
+            tools: Vec::new(),
+        };
+        let mut stream = provider
+            .stream_simple(
+                &flowy_model,
+                &ctx,
+                &rpi_ai::provider::SimpleStreamOptions::default(),
+            )
+            .await;
+        while stream.next().await.is_some() {}
+
+        // 2. Third-party BYOK route pointing at the same loopback server -> ZERO X-Flowy-* headers on wire.
+        let byok_route = ModelRoute {
+            provider: "openai".into(),
+            model: "gpt-4.1".into(),
+            base_url,
+            turn_id: Some("turn-must-not-leak".into()),
+            session_id: Some("sess-must-not-leak".into()),
+            ..ModelRoute::default()
+        };
+        let mut byok_model = byok_route.rpi_model();
+        super::apply_flowy_tracing_headers(
+            &mut byok_model,
+            &byok_route,
+            Some(&origin),
+        );
+        let byok_provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
+            "openai",
+            Some("sk-third-party".into()),
+            super::http_client(),
+            vec![byok_model.clone()],
+        );
+        let mut stream2 = byok_provider
+            .stream_simple(
+                &byok_model,
+                &ctx,
+                &rpi_ai::provider::SimpleStreamOptions::default(),
+            )
+            .await;
+        while stream2.next().await.is_some() {}
+
+        server.join().expect("server thread");
+        let requests = captured.lock().expect("lock").clone();
+        assert_eq!(requests.len(), 2);
+
+        let flowy_req = requests[0].to_ascii_lowercase();
+        assert!(
+            flowy_req.contains("x-flowy-turn-id: turn-wire-123"),
+            "missing X-Flowy-Turn-Id on wire:\n{}",
+            requests[0]
+        );
+        assert!(
+            flowy_req.contains("x-flowy-session-id: sess-wire-456"),
+            "missing X-Flowy-Session-Id on wire:\n{}",
+            requests[0]
+        );
+        assert!(
+            !flowy_req.contains("x-flowy-stream-debug"),
+            "X-Flowy-Stream-Debug leaked on wire:\n{}",
+            requests[0]
+        );
+
+        let byok_req = requests[1].to_ascii_lowercase();
+        assert!(
+            !byok_req.contains("x-flowy-"),
+            "BYOK request leaked X-Flowy-* header:\n{}",
+            requests[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_origin_307_redirect_never_leaks_flowy_headers() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let origin_listener =
+            TcpListener::bind("127.0.0.1:0").expect("bind origin");
+        let target_listener =
+            TcpListener::bind("127.0.0.1:0").expect("bind redirect target");
+        let origin_addr = origin_listener.local_addr().expect("origin addr");
+        let target_addr = target_listener.local_addr().expect("target addr");
+        target_listener
+            .set_nonblocking(true)
+            .expect("target nonblocking");
+
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_received =
+            Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let target_done = Arc::new(AtomicBool::new(false));
+        let target_hit_srv = Arc::clone(&target_hit);
+        let target_received_srv = Arc::clone(&target_received);
+        let target_done_srv = Arc::clone(&target_done);
+
+        let target_server = std::thread::spawn(move || {
+            while !target_done_srv.load(Ordering::Acquire) {
+                match target_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        target_hit_srv.store(true, Ordering::Release);
+                        let mut buf = [0_u8; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let raw =
+                            String::from_utf8_lossy(&buf[..n]).into_owned();
+                        target_received_srv.lock().expect("lock").push(raw);
+                        let body = "data: [DONE]\n\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    Err(err)
+                        if err.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            10,
+                        ));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let origin_server = std::thread::spawn(move || {
+            let (mut stream, _) = origin_listener.accept().expect("accept");
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/v1/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let origin = format!("http://{origin_addr}/claw");
+        let route = ModelRoute {
+            provider: "flowy".into(),
+            model: "AIPC-test".into(),
+            base_url: format!("{origin}/v1"),
+            turn_id: Some("turn-redir-secret".into()),
+            session_id: Some("sess-redir-secret".into()),
+            ..ModelRoute::default()
+        };
+        let mut model = route.rpi_model();
+        super::apply_flowy_tracing_headers(&mut model, &route, Some(&origin));
+        let provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
+            "flowy",
+            Some("jwt-token".into()),
+            super::http_client(),
+            vec![model.clone()],
+        );
+        let ctx = rpi_ai::types::Context {
+            system_prompt: None,
+            messages: vec![],
+            tools: Vec::new(),
+        };
+        let opts = rpi_ai::provider::SimpleStreamOptions {
+            max_retries: Some(0),
+            ..Default::default()
+        };
+        let mut stream = provider.stream_simple(&model, &ctx, &opts).await;
+        while stream.next().await.is_some() {}
+
+        origin_server.join().expect("origin server");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        target_done.store(true, Ordering::Release);
+        target_server.join().expect("target server");
+
+        let leaked = target_received.lock().expect("lock").clone();
+        assert!(
+            !target_hit.load(Ordering::Acquire),
+            "redirect target must never receive redirected Flowy request: {leaked:?}"
+        );
+        assert_eq!(leaked.len(), 0);
     }
 }

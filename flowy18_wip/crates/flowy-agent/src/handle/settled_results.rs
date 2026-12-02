@@ -534,6 +534,7 @@ mod tests {
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }
     }
 
@@ -548,6 +549,7 @@ mod tests {
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }
     }
 
@@ -702,6 +704,7 @@ mod tests {
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         });
         router.updated_at = 2_200;
         assert!(

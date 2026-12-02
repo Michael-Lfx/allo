@@ -206,6 +206,7 @@ fn a_run_does_not_inherit_the_conversation_history() {
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         )
         .unwrap();

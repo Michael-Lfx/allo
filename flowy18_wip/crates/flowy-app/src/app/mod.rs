@@ -134,6 +134,14 @@ pub struct FlowyApp {
     credits_task: Option<Task<()>>,
     credits_generation: u64,
     credits_poll: Option<Task<()>>,
+    board_credits_task: Option<Task<()>>,
+    board_credits_generation: u64,
+    board_credits_dim: flowy_studio::ConsumptionDim,
+    checkin_task: Option<Task<()>>,
+    checkin_generation: u64,
+    checkin_completed_day: Option<(i32, u32, u32)>,
+    turn_usage_generation: u64,
+    turn_usage_tasks: std::collections::HashMap<String, Task<()>>,
     locale_watch: Option<Task<()>>,
     automations: automation::AutomationState,
     shell_watch: Option<Task<()>>,
@@ -661,6 +669,14 @@ impl FlowyApp {
             credits_task: None,
             credits_generation: 0,
             credits_poll: None,
+            board_credits_task: None,
+            board_credits_generation: 0,
+            board_credits_dim: flowy_studio::ConsumptionDim::Day,
+            checkin_task: None,
+            checkin_generation: 0,
+            checkin_completed_day: None,
+            turn_usage_generation: 0,
+            turn_usage_tasks: std::collections::HashMap::new(),
             locale_watch: None,
             automations: automation::AutomationState::default(),
             shell_watch: None,
@@ -672,8 +688,10 @@ impl FlowyApp {
             stage = "FlowyApp::new",
             "→ refresh_models / refresh_credits"
         );
+        app.sync_billing_mode(cx);
         app.refresh_models(cx);
         app.refresh_credits(cx);
+        app.trigger_daily_checkin(false, cx);
         app.start_credits_poll(cx);
         app.start_automation(cx);
         app.load_account_notifications(cx);
@@ -835,6 +853,11 @@ impl FlowyApp {
                     panel.open_board(cx);
                     panel.set_notice(notice, cx);
                 });
+                self.refresh_board_credits(
+                    self.board_credits_dim,
+                    cloud_sync::current_local_year_month(),
+                    cx,
+                );
             }
             Section::Automation => {
                 self.studio.update(cx, |panel, cx| {
@@ -991,6 +1014,15 @@ impl FlowyApp {
                     crate::prefs::clamp_drawer_width(*width);
                 self.prefs.save(self.store.root());
                 cx.notify();
+            }
+            StudioEvent::RefreshBoardCredits { dim, month } => {
+                self.refresh_board_credits(*dim, month.clone(), cx);
+            }
+            StudioEvent::RetryDailyCheckin => {
+                self.trigger_daily_checkin(true, cx);
+            }
+            StudioEvent::FetchTurnUsage { turn_id } => {
+                self.fetch_turn_usage(turn_id.clone(), cx);
             }
         }
         if section_synced {

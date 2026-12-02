@@ -785,6 +785,7 @@ fn automation_result(id: &str, text: &str) -> crate::types::Message {
         },
         display_text: None,
         dispatch_receipt_id: None,
+        turn_id: None,
     }
 }
 
@@ -2126,4 +2127,94 @@ fn pre_activated_tools_exposes_deferred_tool_immediately_at_step_one() {
         *step0_tools.lock().unwrap(),
         vec!["deferred_job", "tool_search"]
     );
+}
+
+#[tokio::test]
+async fn legacy_history_without_turn_id_loads_cleanly_and_new_turns_roundtrip_turn_id()
+ {
+    let scratch = Scratch::new("turn-id-roundtrip");
+    // Write a legacy history.json that predates `turn_id` completely.
+    let legacy_json = r#"{
+  "version": 1,
+  "active": "s-legacy",
+  "sessions": [
+    {
+      "id": "s-legacy",
+      "title": "Legacy",
+      "titled": true,
+      "updated_at": 10,
+      "status": { "kind": "completed" },
+      "messages": [
+        {
+          "id": "u-old",
+          "role": "user",
+          "content": [{ "type": "text", "text": "old question" }],
+          "source": { "kind": "user" }
+        },
+        {
+          "id": "a-old",
+          "role": "assistant",
+          "content": [{ "type": "text", "text": "old answer" }],
+          "source": { "kind": "model", "provider": "flowy", "model": "m" }
+        }
+      ]
+    }
+  ]
+}"#;
+    let history_path = crate::session::SessionIndex::path(&scratch.0);
+    std::fs::create_dir_all(history_path.parent().unwrap()).unwrap();
+    std::fs::write(&history_path, legacy_json).unwrap();
+
+    let engine = Arc::new(
+        Engine::open(
+            scratch.0.clone(),
+            config(),
+            Arc::new(Recorder::default()),
+        )
+        .unwrap(),
+    );
+    let legacy = engine.session("s-legacy").unwrap();
+    assert_eq!(legacy.messages.len(), 2);
+    assert_eq!(legacy.messages[0].turn_id, None);
+    assert_eq!(legacy.messages[1].turn_id, None);
+    assert_eq!(
+        legacy.turn_usage_index().tracking,
+        crate::session::SessionTurnTracking::UntrackedLegacy
+    );
+
+    // Run a new tracked turn on the legacy session and verify persistence across reload.
+    let outcome = engine
+        .run_with_stream(
+            "s-legacy",
+            "new question",
+            crate::transport::echo_stream_fn("new answer".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome, LoopOutcome::Completed);
+
+    drop(engine);
+    let reopened = Engine::open(
+        scratch.0.clone(),
+        config(),
+        Arc::new(Recorder::default()),
+    )
+    .unwrap();
+    let reloaded = reopened.session("s-legacy").unwrap();
+    assert_eq!(reloaded.messages[0].turn_id, None);
+    let new_turn_id = reloaded.messages[2]
+        .turn_id
+        .clone()
+        .expect("new user message persists turn_id");
+    assert_ne!(new_turn_id, "");
+    assert!(new_turn_id.len() <= crate::transport::MAX_FLOWY_TURN_ID_LEN);
+    assert_eq!(
+        reloaded.messages[3].turn_id.as_deref(),
+        Some(new_turn_id.as_str())
+    );
+    let idx = reloaded.turn_usage_index();
+    assert_eq!(idx.tracking, crate::session::SessionTurnTracking::Partial);
+    assert_eq!(idx.total_turns, 2);
+    assert_eq!(idx.untracked_turn_count, 1);
+    assert_eq!(idx.tracked_turn_ids, vec![new_turn_id]);
 }

@@ -82,6 +82,7 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
                     content: vec![ContentBlock::Text { text: text.clone() }],
                     display_text: None,
                     dispatch_receipt_id: None,
+                    turn_id: None,
                 }],
                 pending_cards: vec![PendingCard::Disambiguation {
                     card_id: "choice-1".into(),

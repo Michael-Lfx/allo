@@ -355,6 +355,7 @@ fn round2_review_disambiguation_preserves_other_results_in_the_batch() {
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         });
     }
     engine.insert_session(record).unwrap();
@@ -4785,6 +4786,7 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             })
             .collect()
     };
@@ -5490,6 +5492,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: Some("rcpt-1".into()),
+            turn_id: None,
         },
         Message {
             id: "t1".into(),
@@ -5509,6 +5512,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         },
         Message {
             id: "resume-1".into(),
@@ -5517,6 +5521,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             source: MessageSource::CardResume,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         },
         Message {
             id: "t2".into(),
@@ -5548,6 +5553,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         },
         Message {
             id: "u2".into(),
@@ -5556,6 +5562,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: Some("rcpt-2".into()),
+            turn_id: None,
         },
         Message {
             id: "sys-1".into(),
@@ -5566,6 +5573,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             },
             display_text: Some(String::new()),
             dispatch_receipt_id: None,
+            turn_id: None,
         },
         Message {
             id: "internal-empty-1".into(),
@@ -5574,6 +5582,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             source: MessageSource::User,
             display_text: Some(String::new()),
             dispatch_receipt_id: None,
+            turn_id: None,
         },
         Message {
             id: "t3".into(),
@@ -5593,6 +5602,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         },
         Message {
             id: "u3-unclaimed".into(),
@@ -5601,6 +5611,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         },
         Message {
             id: "t4".into(),
@@ -5620,6 +5631,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         },
     ];
 
@@ -5754,6 +5766,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: Some("rcpt-1".into()),
+                turn_id: None,
             },
             Message {
                 id: "submission-2".into(),
@@ -5762,6 +5775,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             Message {
                 id: "tool-2".into(),
@@ -5780,6 +5794,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..SessionRecord::default()
@@ -5813,6 +5828,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: Some("rcpt-2".into()),
+                turn_id: None,
             },
             Message {
                 id: "tool-b1".into(),
@@ -5831,6 +5847,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..SessionRecord::default()
@@ -5867,6 +5884,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             Message {
                 id: "tool-b2".into(),
@@ -5885,6 +5903,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..SessionRecord::default()
@@ -7695,6 +7714,7 @@ fn stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_deliver
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         });
         rec.delivery_commits.push(flowy_agent_core::DeliveryCommit {
             session_id: sid.clone(),
@@ -8525,6 +8545,7 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
                 source: flowy_agent_core::MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "submission-00000000000000000000000000000002".into(),
@@ -8533,6 +8554,7 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
                 source: flowy_agent_core::MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         question_results: vec![flowy_agent_core::QuestionResultRecord {
@@ -10485,6 +10507,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-legacy-ok".into(),
@@ -10498,6 +10521,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         receipt_attributions: BTreeMap::from([(
@@ -10786,6 +10810,7 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
         source: MessageSource::User,
         display_text: None,
         dispatch_receipt_id: None,
+        turn_id: None,
     });
     r_rec.messages.push(flowy_agent_core::Message {
         id: o2.clone(),
@@ -10794,6 +10819,7 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
         source: MessageSource::User,
         display_text: None,
         dispatch_receipt_id: None,
+        turn_id: None,
     });
     for c in [&c_r_docs, &c_r_arch, &c_b_docs, &c_b_arch] {
         r_rec
@@ -15309,6 +15335,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-a-q1-ack".into(),
@@ -15322,6 +15349,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: q2_id.into(),
@@ -15332,6 +15360,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-a-q2-reply".into(),
@@ -15345,6 +15374,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..Default::default()
@@ -15369,6 +15399,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-w-ok-ans".into(),
@@ -15382,6 +15413,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..Default::default()
@@ -15405,6 +15437,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }],
         ..Default::default()
     };
@@ -15676,6 +15709,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-b-q1-ack".into(),
@@ -15689,6 +15723,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: q2_id.into(),
@@ -15699,6 +15734,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-b-q2-reply".into(),
@@ -15712,6 +15748,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..Default::default()
@@ -15748,6 +15785,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-b-w1-ans".into(),
@@ -15761,6 +15799,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..Default::default()
@@ -15785,6 +15824,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }],
         ..Default::default()
     };
@@ -16044,6 +16084,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-tool".into(),
@@ -16059,6 +16100,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-tr".into(),
@@ -16076,6 +16118,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-ack".into(),
@@ -16089,6 +16132,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-batch".into(),
@@ -16101,6 +16145,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: Some(String::new()),
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-query".into(),
@@ -16116,6 +16161,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-query-result".into(),
@@ -16133,6 +16179,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-final".into(),
@@ -16146,6 +16193,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "submission-00000000000000000000000000000cff".into(),
@@ -16156,6 +16204,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-modern-direct".into(),
@@ -16169,6 +16218,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         question_results: vec![flowy_agent_core::QuestionResultRecord {
@@ -16226,6 +16276,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-new-tool".into(),
@@ -16241,6 +16292,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-new-tr".into(),
@@ -16258,6 +16310,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-new-ack".into(),
@@ -16271,6 +16324,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         ..Default::default()
@@ -16306,6 +16360,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "submission-00000000000000000000000000000c12".into(),
@@ -16316,6 +16371,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-direct-after-legacy-error".into(),
@@ -16329,6 +16385,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         question_results: vec![
@@ -16526,6 +16583,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-tc".into(),
@@ -16548,6 +16606,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-tr1".into(),
@@ -16565,6 +16624,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-tr2".into(),
@@ -16582,6 +16642,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-ack".into(),
@@ -16595,6 +16656,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             // Turn 2: direct-answer turn (zero workers; NOT in `covered`).
             flowy_agent_core::Message {
@@ -16606,6 +16668,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q2-reply".into(),
@@ -16617,6 +16680,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             // Turn 1's post-S2 stage-synthesis `[WorkEventBatch]` finishes
             // chronologically AFTER Turn 2 (`delivered_via_router_message: false`).
@@ -16631,6 +16695,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 },
                 display_text: Some(String::new()),
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-batch-reply".into(),
@@ -16644,6 +16709,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         question_results: vec![
@@ -16842,6 +16908,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             // Turn 2 intentionally carries edit intent matching `report.md` to
             // prove ReadOnly disambiguation never falls back to latest user turn.
@@ -16854,6 +16921,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                 source: MessageSource::User,
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
             flowy_agent_core::Message {
                 id: "msg-e-q2-reply".into(),
@@ -16867,6 +16935,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             },
         ],
         question_results: vec![flowy_agent_core::QuestionResultRecord {
@@ -16938,6 +17007,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }],
         ..Default::default()
     };

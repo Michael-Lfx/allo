@@ -549,6 +549,7 @@ mod tests {
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }
     }
 
@@ -567,6 +568,7 @@ mod tests {
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }
     }
 
@@ -583,6 +585,7 @@ mod tests {
             source: MessageSource::Tool { tool: tool.into() },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         }
     }
 

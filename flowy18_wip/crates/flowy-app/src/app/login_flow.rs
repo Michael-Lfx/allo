@@ -169,8 +169,10 @@ impl FlowyApp {
                             app.auth.cooldown_left = 0;
                             app.notice = None;
                             app.screen = Screen::Main;
+                            app.sync_billing_mode(cx);
                             app.refresh_models(cx);
                             app.refresh_credits(cx);
+                            app.trigger_daily_checkin(false, cx);
                             app.studio.update(cx, |panel, cx| {
                                 panel.dismiss_overlay("model-info", cx);
                             });
@@ -335,6 +337,15 @@ impl FlowyApp {
         self.applied_tier = None;
         self.credits_generation = self.credits_generation.wrapping_add(1);
         self.credits_task = None;
+        self.board_credits_generation =
+            self.board_credits_generation.wrapping_add(1);
+        self.board_credits_task = None;
+        self.board_credits_dim = flowy_studio::ConsumptionDim::Day;
+        self.checkin_generation = self.checkin_generation.wrapping_add(1);
+        self.checkin_task = None;
+        self.checkin_completed_day = None;
+        self.turn_usage_generation = self.turn_usage_generation.wrapping_add(1);
+        self.turn_usage_tasks.clear();
         self.studio.update(cx, |panel, cx| {
             panel.prepare_for_sign_out(Self::disconnected_config(), cx);
         });

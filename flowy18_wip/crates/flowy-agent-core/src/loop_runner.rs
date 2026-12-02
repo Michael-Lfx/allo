@@ -47,6 +47,12 @@ pub struct ModelRoute {
     pub context_window: u64,
     /// Catalog-declared visible output allowance; 0 means "provider default".
     pub max_tokens: u64,
+    /// Optional Flowy turn correlation id (`X-Flowy-Turn-Id`). Only sent when
+    /// `provider == "flowy"` and `base_url` is a trusted Flowy origin.
+    pub turn_id: Option<String>,
+    /// Optional Flowy session correlation id (`X-Flowy-Session-Id`). Only sent
+    /// when `provider == "flowy"` and `base_url` is a trusted Flowy origin.
+    pub session_id: Option<String>,
 }
 
 impl ModelRoute {
@@ -1377,6 +1383,7 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
                     source: MessageSource::User,
                     display_text: None,
                     dispatch_receipt_id: None,
+                    turn_id: None,
                 });
             }
             AgentMessage::Assistant(assistant) => {
@@ -1412,6 +1419,7 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
                     },
                     display_text: None,
                     dispatch_receipt_id: None,
+                    turn_id: None,
                 });
             }
             AgentMessage::ToolResult(result) => {
@@ -1444,6 +1452,7 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
                     },
                     display_text: None,
                     dispatch_receipt_id: None,
+                    turn_id: None,
                 });
             }
             AgentMessage::Custom(_) => {}

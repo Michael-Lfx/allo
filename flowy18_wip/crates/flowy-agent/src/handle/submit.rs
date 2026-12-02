@@ -411,6 +411,7 @@ impl Harness {
                     source: prompt_source.clone(),
                     dispatch_receipt_id: None,
                     attribution: None,
+                    turn_id: None,
                 },
             };
         } else {
@@ -452,7 +453,10 @@ impl Harness {
                 .receipt_id
                 .clone_from(&turn_dispatch_receipt_id);
         }
-        prompt = prompt.with_attribution(turn_attribution.clone());
+        let turn_id = flowy_agent_core::generate_turn_id();
+        prompt = prompt
+            .with_attribution(turn_attribution.clone())
+            .with_turn_id(&turn_id);
         let is_background_announcement = is_router_announcement
             || matches!(prompt.source, MessageSource::SystemEvent { .. });
         let is_internal_event_turn = is_background_announcement
@@ -671,9 +675,12 @@ impl Harness {
                     .load(Ordering::Acquire)
                     .then(|| {
                         config.api_key.as_ref().map(|api_key| {
+                            let mut route = model_route(&config);
+                            route.turn_id = Some(turn_id.clone());
+                            route.session_id = Some(id.clone());
                             crate::semantic_verify::SemanticContext {
                                 brief: semantic_brief.clone(),
-                                route: model_route(&config),
+                                route,
                                 api_key: api_key.clone(),
                             }
                         })

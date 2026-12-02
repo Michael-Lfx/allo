@@ -14,9 +14,9 @@ use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, BranchHeartbeat, DeliveryCommit, Engine,
     EngineConfig, LoopOutcome, ModelRoute, PendingCard, PendingRouterFollowup,
     PromptTurn, ReceiptState, RequiredDeliverable, ScopedFileEditLock,
-    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
-    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
-    ToolProvider, TurnObserver, TurnState, WorkAccessMode,
+    SessionOrigin, SessionRecord, SessionRole, SessionTurnUsageIndex,
+    SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, ToolProvider, TurnObserver, TurnState, WorkAccessMode,
     WorkspaceTargetCandidate, complete_text,
     tools::{
         ToolGuard, ToolRegistry, pi_shell_definition_for_host,
@@ -894,6 +894,13 @@ impl AgentHandle {
         Ok(())
     }
 
+    /// Snapshot of the currently active LLM configuration (provider, endpoint,
+    /// credential presence) for honest billing-mode detection.
+    #[must_use]
+    pub fn current_config(&self) -> LlmConfig {
+        lock(&self.inner.config).clone()
+    }
+
     /// Honest OS sandbox availability status for the host shell layer.
     #[must_use]
     pub fn sandbox_availability(
@@ -1055,6 +1062,40 @@ impl AgentHandle {
         lock(&self.inner.state.live)
             .get(session_id)
             .and_then(|session| session.heartbeat.clone())
+    }
+
+    /// Returns persisted `turn_id` coverage for `session_id` (aggregating
+    /// owned child Worker sessions when `session_id` is a `Router`) so the
+    /// Single-Session Board can query `/credits/usageByTurn` honestly.
+    #[must_use]
+    pub fn session_turn_usage_index(
+        &self,
+        session_id: &str,
+    ) -> SessionTurnUsageIndex {
+        let engine = lock(&self.inner.engine).clone();
+        let Some(engine) = engine else {
+            return SessionTurnUsageIndex::default();
+        };
+        engine.with_sessions(|sessions| {
+            let Some(root) = sessions.iter().find(|rec| rec.id == session_id)
+            else {
+                return SessionTurnUsageIndex::default();
+            };
+            if root.role != SessionRole::Router {
+                return root.turn_usage_index();
+            }
+            let mut records: Vec<&SessionRecord> = vec![root];
+            let mut children: Vec<&SessionRecord> = sessions
+                .iter()
+                .filter(|rec| {
+                    rec.role == SessionRole::Worker
+                        && rec.root_session_id.as_deref() == Some(session_id)
+                })
+                .collect();
+            children.sort_by_key(|rec| (rec.updated_at, rec.id.as_str()));
+            records.extend(children);
+            SessionTurnUsageIndex::merge_records(records)
+        })
     }
 
     /// Memory-only selection revision, including empty Home/Project contexts.
@@ -3706,6 +3747,8 @@ fn model_route(config: &LlmConfig) -> ModelRoute {
         base_url: config.base_url.clone(),
         context_window: config.context_window,
         max_tokens: config.max_tokens,
+        turn_id: None,
+        session_id: None,
     }
 }
 

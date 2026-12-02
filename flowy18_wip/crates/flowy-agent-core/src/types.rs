@@ -188,6 +188,11 @@ pub struct Message {
     /// revisions and cold index rebuilds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_receipt_id: Option<String>,
+    /// Client-generated Flowy turn identifier (`X-Flowy-Turn-Id`) persisted
+    /// per turn so Board views can query `/credits/usageByTurn` honestly
+    /// without guessing on legacy pre-tracking histories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 impl Message {
@@ -208,6 +213,7 @@ pub struct PromptTurn {
     pub source: MessageSource,
     pub dispatch_receipt_id: Option<String>,
     pub attribution: Option<SubmissionAttribution>,
+    pub turn_id: Option<String>,
 }
 
 impl PromptTurn {
@@ -219,6 +225,7 @@ impl PromptTurn {
             source: MessageSource::User,
             dispatch_receipt_id: None,
             attribution: None,
+            turn_id: None,
         }
     }
 
@@ -233,6 +240,7 @@ impl PromptTurn {
             source: MessageSource::User,
             dispatch_receipt_id: None,
             attribution: None,
+            turn_id: None,
         }
     }
 
@@ -247,6 +255,7 @@ impl PromptTurn {
             source: MessageSource::CardResume,
             dispatch_receipt_id: None,
             attribution: None,
+            turn_id: None,
         }
     }
 
@@ -263,6 +272,7 @@ impl PromptTurn {
             },
             dispatch_receipt_id: None,
             attribution: None,
+            turn_id: None,
         }
     }
 
@@ -273,6 +283,15 @@ impl PromptTurn {
     ) -> Self {
         if !attribution.is_empty() {
             self.attribution = Some(attribution);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_turn_id(mut self, turn_id: impl Into<String>) -> Self {
+        let trimmed = turn_id.into().trim().to_owned();
+        if !trimmed.is_empty() {
+            self.turn_id = Some(trimmed);
         }
         self
     }

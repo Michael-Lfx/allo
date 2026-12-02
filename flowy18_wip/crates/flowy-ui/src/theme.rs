@@ -88,6 +88,21 @@ fn mix_rgb(from: Rgba, to: Rgba, amount: f32) -> Rgba {
     }
 }
 
+fn relative_luminance(color: Rgba) -> f32 {
+    fn linear(channel: f32) -> f32 {
+        let v = channel.clamp(0.0, 1.0);
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.0722f32.mul_add(
+        linear(color.b),
+        0.7152f32.mul_add(linear(color.g), 0.2126 * linear(color.r)),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedTheme {
     pub options: ThemeOptions,
@@ -551,6 +566,146 @@ impl ResolvedTheme {
     pub fn file_kind_other(self) -> Rgba {
         self.muted()
     }
+    /// Primary botanical chart series (`Bluebell`) for running Work nodes and trend lines.
+    pub fn viz_blue(self) -> Rgba {
+        rgb(if self.dark { 0x007e_a2d9 } else { 0x0069_8cc7 })
+    }
+    /// Readable label ink paired with [`Self::viz_blue`].
+    pub fn viz_blue_ink(self) -> Rgba {
+        rgb(if self.dark { 0x008f_b0e3 } else { 0x003d_629c })
+    }
+    /// Soft translucent fill paired with [`Self::viz_blue`].
+    pub fn viz_blue_bg(self) -> Rgba {
+        self.viz_blue().opacity(if self.dark { 0.13 } else { 0.11 })
+    }
+    /// Secondary botanical series (`Rain`) for child Work dispatch, packs, and dependency edges.
+    pub fn viz_teal(self) -> Rgba {
+        rgb(if self.dark { 0x006c_b4ba } else { 0x004e_9ba2 })
+    }
+    /// Readable label ink paired with [`Self::viz_teal`].
+    pub fn viz_teal_ink(self) -> Rgba {
+        rgb(if self.dark { 0x0073_bcc2 } else { 0x002c_5b60 })
+    }
+    /// Soft translucent fill paired with [`Self::viz_teal`].
+    pub fn viz_teal_bg(self) -> Rgba {
+        self.viz_teal().opacity(if self.dark { 0.13 } else { 0.10 })
+    }
+    /// Botanical verification series (`Grass`) for verified deliverables, completed Works, and grants.
+    pub fn viz_green(self) -> Rgba {
+        rgb(if self.dark { 0x0074_b078 } else { 0x005e_9662 })
+    }
+    /// Readable label ink paired with [`Self::viz_green`].
+    pub fn viz_green_ink(self) -> Rgba {
+        rgb(if self.dark { 0x007e_c082 } else { 0x0039_603c })
+    }
+    /// Soft translucent fill paired with [`Self::viz_green`].
+    pub fn viz_green_bg(self) -> Rgba {
+        self.viz_green()
+            .opacity(if self.dark { 0.13 } else { 0.10 })
+    }
+    /// Tertiary categorical series (`Lavender`) for secondary model tiers and tool definitions.
+    pub fn viz_purple(self) -> Rgba {
+        rgb(if self.dark { 0x00b8_96cc } else { 0x00a1_7cb9 })
+    }
+    /// Readable label ink paired with [`Self::viz_purple`].
+    pub fn viz_purple_ink(self) -> Rgba {
+        rgb(if self.dark { 0x00bd_a0d1 } else { 0x0065_417b })
+    }
+    /// Botanical warning series (`Acorn`) for pending approvals and `60%-79%` context pressure.
+    pub fn viz_warn(self) -> Rgba {
+        rgb(if self.dark { 0x00d4_a24c } else { 0x00b8_8022 })
+    }
+    /// Readable label ink paired with [`Self::viz_warn`].
+    pub fn viz_warn_ink(self) -> Rgba {
+        rgb(if self.dark { 0x00d8_aa54 } else { 0x007e_5612 })
+    }
+    /// Soft translucent fill paired with [`Self::viz_warn`].
+    pub fn viz_warn_bg(self) -> Rgba {
+        self.viz_warn().opacity(if self.dark { 0.13 } else { 0.10 })
+    }
+    /// Botanical danger series (`Sun`) for failed Work interrupts and `>= 80%` context pressure.
+    pub fn viz_danger(self) -> Rgba {
+        rgb(if self.dark { 0x00df_7a5e } else { 0x00cf_5e3a })
+    }
+    /// Readable label ink paired with [`Self::viz_danger`].
+    pub fn viz_danger_ink(self) -> Rgba {
+        rgb(if self.dark { 0x00e2_846a } else { 0x00a2_3514 })
+    }
+    /// Soft translucent fill paired with [`Self::viz_danger`].
+    pub fn viz_danger_bg(self) -> Rgba {
+        self.viz_danger()
+            .opacity(if self.dark { 0.13 } else { 0.08 })
+    }
+    /// Soft warm categorical slice (`Fawn`), e.g. conversation history token breakdown.
+    pub fn viz_fawn(self) -> Rgba {
+        rgb(if self.dark { 0x00c9_9b93 } else { 0x00b0_7f77 })
+    }
+    /// Calm neutral fill for normal `< 60%` capacity and context bars.
+    pub fn viz_ctx_normal(self) -> Rgba {
+        rgb(if self.dark { 0x00a8_a49b } else { 0x0052_5048 })
+    }
+    /// Ranked neutral luminance ramp (`0..=4`, clamped) for single-metric ordered bars.
+    pub fn viz_neutral_ramp(self, rank: usize) -> Rgba {
+        const LIGHT: [u32; 5] = [
+            0x002f_2e29,
+            0x0052_5048,
+            0x0074_7167,
+            0x0096_9287,
+            0x00b8_b4a8,
+        ];
+        const DARK: [u32; 5] = [
+            0x00df_dcd4,
+            0x00b9_b5ab,
+            0x0095_9187,
+            0x0074_7169,
+            0x0057_554e,
+        ];
+        let steps = if self.dark { DARK } else { LIGHT };
+        rgb(steps[rank.min(4)])
+    }
+    fn heatmap_step(self, level: u8, light: [u32; 5], dark_tint: Rgba) -> Rgba {
+        const DARK_ALPHAS: [f32; 4] = [0.22, 0.44, 0.68, 1.0];
+        let idx = usize::from(level.min(4));
+        if self.dark {
+            if idx == 0 {
+                rgb(0x00f4_f3ef).opacity(0.055)
+            } else {
+                dark_tint.opacity(DARK_ALPHAS[idx - 1])
+            }
+        } else {
+            rgb(light[idx])
+        }
+    }
+    /// Activity and credit-burn heatmap scale (`0..=4`, clamped).
+    pub fn heatmap_blue(self, level: u8) -> Rgba {
+        const LIGHT: [u32; 5] = [
+            0x00ef_efea,
+            0x00db_e5f3,
+            0x00b6_cae6,
+            0x008c_aad7,
+            0x005f_82bc,
+        ];
+        self.heatmap_step(level, LIGHT, self.viz_blue())
+    }
+    /// Deliverable verification heatmap scale (`0..=4`, clamped).
+    pub fn heatmap_green(self, level: u8) -> Rgba {
+        const LIGHT: [u32; 5] = [
+            0x00ef_efea,
+            0x00dc_ead9,
+            0x00b4_d2b2,
+            0x0086_b385,
+            0x0055_8858,
+        ];
+        self.heatmap_step(level, LIGHT, self.viz_green())
+    }
+    /// Select dark ink or warm ivory foreground using WCAG relative luminance (`> 0.179`).
+    pub fn readable_on_fill(fill: Rgba) -> Rgba {
+        rgb(if relative_luminance(fill) > 0.179 {
+            0x001c_1c1c
+        } else {
+            0x00fa_faf8
+        })
+    }
     /// Active motion policy for animations. Respects `FLOWY_REDUCED_MOTION=1`.
     pub fn motion_policy(self) -> MotionPolicy {
         if std::env::var_os("FLOWY_REDUCED_MOTION")
@@ -594,20 +749,7 @@ impl ThemeState {
 mod tests {
     use super::*;
     fn contrast(a: Rgba, b: Rgba) -> f32 {
-        fn luminance(color: Rgba) -> f32 {
-            fn linear(v: f32) -> f32 {
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            }
-            0.0722f32.mul_add(
-                linear(color.b),
-                0.7152f32.mul_add(linear(color.g), 0.2126 * linear(color.r)),
-            )
-        }
-        let (a, b) = (luminance(a), luminance(b));
+        let (a, b) = (relative_luminance(a), relative_luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
     fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
@@ -863,6 +1005,235 @@ mod tests {
                 .dark
             );
         }
+    }
+
+    #[test]
+    fn botanical_viz_ink_tokens_meet_wcag_aa_on_card_and_canvas() {
+        for dark in [false, true] {
+            let t = ResolvedTheme::resolve(ThemeOptions::default(), dark);
+            let ink_pairs = [
+                ("viz_blue_ink", t.viz_blue_ink()),
+                ("viz_teal_ink", t.viz_teal_ink()),
+                ("viz_green_ink", t.viz_green_ink()),
+                ("viz_purple_ink", t.viz_purple_ink()),
+                ("viz_warn_ink", t.viz_warn_ink()),
+                ("viz_danger_ink", t.viz_danger_ink()),
+            ];
+            for (name, ink) in ink_pairs {
+                for (surface_name, surface) in
+                    [("card", t.card()), ("canvas", t.canvas())]
+                {
+                    let ratio = contrast(ink, surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} dark={dark} on {surface_name} contrast={ratio:.2} < 4.5"
+                    );
+                }
+            }
+            assert!(contrast(t.viz_ctx_normal(), t.card()) >= 4.5);
+            assert!(contrast(t.viz_ctx_normal(), t.canvas()) >= 4.5);
+        }
+
+        let light = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Light,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        assert_eq!(light.viz_blue(), rgb(0x0069_8cc7));
+        assert_eq!(dark.viz_blue(), rgb(0x007e_a2d9));
+        assert_eq!(light.viz_teal(), rgb(0x004e_9ba2));
+        assert_eq!(dark.viz_teal(), rgb(0x006c_b4ba));
+        assert_eq!(light.viz_green(), rgb(0x005e_9662));
+        assert_eq!(dark.viz_green(), rgb(0x0074_b078));
+        assert_eq!(light.viz_purple(), rgb(0x00a1_7cb9));
+        assert_eq!(dark.viz_purple(), rgb(0x00b8_96cc));
+        assert_eq!(light.viz_warn(), rgb(0x00b8_8022));
+        assert_eq!(dark.viz_warn(), rgb(0x00d4_a24c));
+        assert_eq!(light.viz_danger(), rgb(0x00cf_5e3a));
+        assert_eq!(dark.viz_danger(), rgb(0x00df_7a5e));
+        assert_eq!(light.viz_fawn(), rgb(0x00b0_7f77));
+        assert_eq!(dark.viz_fawn(), rgb(0x00c9_9b93));
+
+        assert!((light.viz_blue_bg().a - 0.11).abs() < 0.001);
+        assert!((dark.viz_blue_bg().a - 0.13).abs() < 0.001);
+        assert!((light.viz_teal_bg().a - 0.10).abs() < 0.001);
+        assert!((dark.viz_teal_bg().a - 0.13).abs() < 0.001);
+        assert!((light.viz_green_bg().a - 0.10).abs() < 0.001);
+        assert!((dark.viz_green_bg().a - 0.13).abs() < 0.001);
+        assert!((light.viz_warn_bg().a - 0.10).abs() < 0.001);
+        assert!((dark.viz_warn_bg().a - 0.13).abs() < 0.001);
+        assert!((light.viz_danger_bg().a - 0.08).abs() < 0.001);
+        assert!((dark.viz_danger_bg().a - 0.13).abs() < 0.001);
+    }
+
+    #[test]
+    fn viz_neutral_ramp_and_heatmaps_match_steps_and_clamp_bounds() {
+        let light = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Light,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        let expected_light_ramp = [
+            rgb(0x002f_2e29),
+            rgb(0x0052_5048),
+            rgb(0x0074_7167),
+            rgb(0x0096_9287),
+            rgb(0x00b8_b4a8),
+        ];
+        let expected_dark_ramp = [
+            rgb(0x00df_dcd4),
+            rgb(0x00b9_b5ab),
+            rgb(0x0095_9187),
+            rgb(0x0074_7169),
+            rgb(0x0057_554e),
+        ];
+        for (rank, expected) in expected_light_ramp.into_iter().enumerate() {
+            assert_eq!(light.viz_neutral_ramp(rank), expected);
+        }
+        for (rank, expected) in expected_dark_ramp.into_iter().enumerate() {
+            assert_eq!(dark.viz_neutral_ramp(rank), expected);
+        }
+        assert_eq!(light.viz_neutral_ramp(5), light.viz_neutral_ramp(4));
+        assert_eq!(light.viz_neutral_ramp(99), light.viz_neutral_ramp(4));
+        assert_eq!(
+            light.viz_neutral_ramp(usize::MAX),
+            light.viz_neutral_ramp(4)
+        );
+        assert_eq!(dark.viz_neutral_ramp(5), dark.viz_neutral_ramp(4));
+        assert_eq!(dark.viz_neutral_ramp(99), dark.viz_neutral_ramp(4));
+        assert_eq!(dark.viz_neutral_ramp(usize::MAX), dark.viz_neutral_ramp(4));
+
+        let expected_light_blue = [
+            rgb(0x00ef_efea),
+            rgb(0x00db_e5f3),
+            rgb(0x00b6_cae6),
+            rgb(0x008c_aad7),
+            rgb(0x005f_82bc),
+        ];
+        let expected_light_green = [
+            rgb(0x00ef_efea),
+            rgb(0x00dc_ead9),
+            rgb(0x00b4_d2b2),
+            rgb(0x0086_b385),
+            rgb(0x0055_8858),
+        ];
+        for (level, (blue, green)) in expected_light_blue
+            .into_iter()
+            .zip(expected_light_green)
+            .enumerate()
+        {
+            let lvl = level as u8;
+            assert_eq!(light.heatmap_blue(lvl), blue);
+            assert_eq!(light.heatmap_green(lvl), green);
+        }
+        assert_eq!(light.heatmap_blue(5), light.heatmap_blue(4));
+        assert_eq!(light.heatmap_blue(99), light.heatmap_blue(4));
+        assert_eq!(light.heatmap_green(5), light.heatmap_green(4));
+        assert_eq!(light.heatmap_green(99), light.heatmap_green(4));
+
+        assert_eq!(dark.heatmap_blue(0), rgb(0x00f4_f3ef).opacity(0.055));
+        assert_eq!(dark.heatmap_green(0), rgb(0x00f4_f3ef).opacity(0.055));
+        for (level, alpha) in [(1_u8, 0.22), (2, 0.44), (3, 0.68), (4, 1.0)] {
+            assert_eq!(
+                dark.heatmap_blue(level),
+                dark.viz_blue().opacity(alpha)
+            );
+            assert_eq!(
+                dark.heatmap_green(level),
+                dark.viz_green().opacity(alpha)
+            );
+        }
+        assert_eq!(dark.heatmap_blue(4), dark.viz_blue());
+        assert_eq!(dark.heatmap_green(4), dark.viz_green());
+        assert_eq!(dark.heatmap_blue(99), dark.heatmap_blue(4));
+        assert_eq!(dark.heatmap_blue(u8::MAX), dark.heatmap_blue(4));
+        assert_eq!(dark.heatmap_green(99), dark.heatmap_green(4));
+        assert_eq!(dark.heatmap_green(u8::MAX), dark.heatmap_green(4));
+    }
+
+    #[test]
+    fn readable_on_fill_switches_at_wcag_luminance_threshold() {
+        let dark_ink = rgb(0x001c_1c1c);
+        let warm_ivory = rgb(0x00fa_faf8);
+        let light = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Light,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        for light_surface in [
+            light.card(),
+            light.canvas(),
+            light.viz_blue(),
+            light.viz_green(),
+            rgb(0x00ff_ffff),
+            rgb(0x0076_7676),
+        ] {
+            assert_eq!(
+                ResolvedTheme::readable_on_fill(light_surface),
+                dark_ink
+            );
+        }
+
+        for dark_fill in [
+            dark.card(),
+            dark.canvas(),
+            light.ink(),
+            light.viz_purple_ink(),
+            rgb(0x0000_0000),
+            rgb(0x0075_7575),
+        ] {
+            assert_eq!(ResolvedTheme::readable_on_fill(dark_fill), warm_ivory);
+        }
+
+        // Out-of-range channel floats clamp safely without NaN flip.
+        assert_eq!(
+            ResolvedTheme::readable_on_fill(Rgba {
+                r: -0.5,
+                g: -0.5,
+                b: -0.5,
+                a: 1.0,
+            }),
+            warm_ivory
+        );
+        assert_eq!(
+            ResolvedTheme::readable_on_fill(Rgba {
+                r: 1.5,
+                g: 1.5,
+                b: 1.5,
+                a: 1.0,
+            }),
+            dark_ink
+        );
     }
 }
 
