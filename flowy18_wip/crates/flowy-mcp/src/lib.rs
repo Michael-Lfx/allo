@@ -8,6 +8,7 @@ pub mod connection;
 pub mod hub;
 pub mod mapping;
 pub mod provider;
+pub mod remote;
 pub mod stdio;
 
 pub use config::{
@@ -18,6 +19,10 @@ pub use connection::{
 };
 pub use hub::{ConnectorFactory, McpHub, ProviderSink, default_connectors};
 pub use provider::McpServerProvider;
+pub use remote::{
+    CallToolOutput, Handshake, RemoteError, RemoteMcpClient, RemoteProfile,
+    RemoteTool,
+};
 
 #[cfg(test)]
 mod tests;

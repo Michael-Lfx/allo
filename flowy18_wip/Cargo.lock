@@ -2357,7 +2357,9 @@ version = "1.8.0"
 dependencies = [
  "flowy-agent-core",
  "flowy-core",
+ "flowy-net",
  "process-wrap",
+ "reqwest",
  "rmcp",
  "serde",
  "serde_json",
@@ -2374,6 +2376,7 @@ name = "flowy-net"
 version = "1.8.0"
 dependencies = [
  "reqwest",
+ "tokio",
  "windows-registry 0.6.1",
 ]
 

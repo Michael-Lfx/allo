@@ -11,12 +11,14 @@ publish = false
 [dependencies]
 flowy-agent-core = { workspace = true }
 flowy-core = { workspace = true }
+flowy-net = { workspace = true }
 rmcp = { version = "3.12", default-features = false, features = [
     "client",
     "transport-child-process",
     "which-command",
 ] }
 process-wrap = { version = "10.0", features = ["tokio1"] }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -41,7 +43,13 @@ rmcp = { version = "3.12", default-features = false, features = [
     "server",
     "transport-async-rw",
 ] }
-tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
 
 [lints]
 workspace = true

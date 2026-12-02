@@ -14,5 +14,8 @@ reqwest = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
 [lints]
 workspace = true
