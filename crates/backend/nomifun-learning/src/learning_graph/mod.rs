@@ -43,6 +43,9 @@ pub mod mint_evidence;
 pub mod mounting;
 pub mod name_adjudication;
 pub mod provenance;
+/// 评审草稿内核（la1 探针）：同上下文评审循环的草稿工具词汇 + 机械核 +
+/// finish 门。纯内存零 DB 零生产路径改动（票面不变量）。
+pub mod review_draft;
 pub mod scope_findings;
 pub mod structure_contract;
 pub mod structure_gen;

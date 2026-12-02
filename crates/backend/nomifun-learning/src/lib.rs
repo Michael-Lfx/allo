@@ -118,6 +118,16 @@ pub use learning_graph::{
     FragmentsCheck, ProvenanceCheck, StagedReviewStage, fragments_check, provenance_table_check,
     staged_review_system,
 };
+/// la1 评审循环探针缝（R-a）：评审草稿内核 + draft 工具词汇 + 循环 system
+/// 常量——同上下文多轮回放（`nomifun-ai-agent::replay_review_loop`）与 smoke
+/// 臂的共用面。纯内存零 DB，生产评审路径零改动。`ReviewProblem` 随行导出
+/// （DraftFinal.problems 的跨 crate 消费面）。
+pub use learning_graph::review_draft::{
+    DRAFT_OP_FINISH, DRAFT_OP_PATCH_FRAGMENTS, DRAFT_OP_PATCH_PROVENANCE, DRAFT_OP_SET_VERDICT,
+    DraftFinal, DraftFinding, DraftKernel, DraftOp, DraftOpResult, DraftReuse, REVIEW_LOOP_SYSTEM,
+    ReviewDraft,
+};
+pub use learning_graph::ReviewProblem;
 /// rs10 探针聚合轮的输出契约核（与生产评审主路同款 `validate_review` 薄导出
 /// ——聚合轮回包过同一形状门，读数不另立标准。ContractViolation 的正主在
 /// structure_contract；growth_contract 里的是私有借用，不可直接再导）。
