@@ -9,7 +9,7 @@ use flowy_agent_core::{
     AcceptanceQueue, BranchHeartbeat, Engine, EnqueueOutcome, LoopOutcome,
     PendingCard, PendingRouterFollowup, PromptTurn, ReceiptState, RunError,
     SessionOrigin, SessionRecord, SessionRole, ToolProviderContext, TurnState,
-    WorkAccessMode, echo_stream_fn, log_preview,
+    WorkAccessMode, echo_stream_fn,
     types::{CancelToken, MessageSource, Role},
 };
 
@@ -1125,7 +1125,7 @@ impl Harness {
                         session = %id,
                         ok = false,
                         ?loop_outcome,
-                        prompt_preview = %log_preview(&prompt.model, 200),
+                        prompt_chars = prompt.model.chars().count(),
                         "turn finished"
                     );
                 }
@@ -1136,7 +1136,7 @@ impl Harness {
                         session = %id,
                         ok = false,
                         error = %error,
-                        prompt_preview = %log_preview(&prompt.model, 200),
+                        prompt_chars = prompt.model.chars().count(),
                         "turn finished"
                     );
                 }

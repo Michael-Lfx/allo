@@ -241,7 +241,8 @@ pub async fn run_turn(
         chars = request.prompt.chars().count(),
         "→ run_agent_loop"
     );
-    let prompt_preview = log_preview(&request.prompt, 200);
+    // Length only: the prompt may carry user content such as search topics.
+    let prompt_chars = request.prompt.chars().count();
     let prompts = vec![AgentMessage::User(UserMessage::new(
         UserContent::Text(request.prompt),
         now_ms(),
@@ -542,7 +543,7 @@ pub async fn run_turn(
             ?outcome,
             new_messages = messages.len(),
             error = error.as_deref().unwrap_or(""),
-            prompt_preview = %prompt_preview,
+            prompt_chars,
             "done"
         );
     } else {
