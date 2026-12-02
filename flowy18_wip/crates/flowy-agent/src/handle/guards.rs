@@ -31,6 +31,8 @@ const RESERVED_HOST_TOOLS: &[&str] = &[
     "verify_deck",
     "verify_artifact",
     "publish_file",
+    "web_search",
+    "web_fetch",
     flowy_agent_core::TOOL_SEARCH_NAME,
     "dispatch_work",
     "query_work_status",

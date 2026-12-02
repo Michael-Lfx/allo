@@ -36,6 +36,7 @@ fn review_attention_blocks_existing_worker_continuation_and_revision() {
         request_id: None,
         call_id: None,
         caller_submission_id: None,
+        web_access: false,
         dependency: None,
     };
     let first = handle
@@ -1589,6 +1590,100 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
     }
 }
 
+// =========================================================================
+// Test 3b: `web_access` adds exactly `web_search` to a ReadOnly Worker, a
+// plain ReadOnly Worker is unchanged, and ReadWrite + `web_access` is refused.
+// =========================================================================
+#[test]
+fn web_access_adds_only_web_search_to_a_read_only_worker() {
+    let root = temp_dir("ro-web-access");
+    let project = root.join("web-proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _| {
+            if is_router_req(req) {
+                if req.last_user.contains("dispatch-web")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![
+                        (
+                            "c-web".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "web-task", "mode": "read_only", "web_access": true, "request_id": "web-1"}),
+                        ),
+                        (
+                            "c-plain".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "plain-task", "mode": "read_only", "request_id": "plain-1"}),
+                        ),
+                        (
+                            "c-bad".into(),
+                            "dispatch_work".into(),
+                            json!({"brief": "bad-task", "mode": "read_write", "web_access": true, "request_id": "bad-1"}),
+                        ),
+                    ]);
+                }
+                return MockReply::Text("dispatched".into());
+            }
+            MockReply::Text("done".into())
+        }),
+    );
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "p-web".into(),
+            root: project,
+        })
+        .unwrap();
+    handle
+        .submit_router_message(&router, 3101, "dispatch-web")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            let works = handle.child_works(&router);
+            works.len() == 2 && works.iter().all(|w| w.state == "completed")
+        },
+        "both read_only workers completed",
+    );
+    assert!(
+        handle
+            .child_works(&router)
+            .iter()
+            .all(|w| w.access_mode == WorkAccessMode::ReadOnly),
+        "web_access must never create a non-read-only Worker"
+    );
+    let recorded = server.recorded();
+    let tools_of = |key: &str| {
+        let req = recorded
+            .iter()
+            .find(|r| r.last_user == key)
+            .unwrap_or_else(|| panic!("missing recorded request for {key}"));
+        let mut names = req.tool_names.clone();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        tools_of("web-task"),
+        vec![
+            "glob".to_owned(),
+            "grep".to_owned(),
+            "read_file".to_owned(),
+            "web_search".to_owned()
+        ]
+    );
+    assert_eq!(
+        tools_of("plain-task"),
+        vec!["glob".to_owned(), "grep".to_owned(), "read_file".to_owned()]
+    );
+    assert!(
+        recorded.iter().all(|r| r.last_user != "bad-task"),
+        "read_write + web_access must be rejected before any Worker runs"
+    );
+}
 // =========================================================================
 // Test 4: P1-2 AWS Idempotent dispatch_work retry & payload conflict rejection.
 // =========================================================================
@@ -11736,6 +11831,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             request_id: None,
             call_id: None,
             caller_submission_id: None,
+            web_access: false,
             dependency: Some(WorkDependencySpec {
                 depends_on_work_id: w_a.clone(),
                 mode: DependencyMode::CurrentValid,
@@ -11758,6 +11854,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             request_id: None,
             call_id: None,
             caller_submission_id: None,
+            web_access: false,
             dependency: Some(WorkDependencySpec {
                 depends_on_work_id: w_a.clone(),
                 mode: DependencyMode::PinnedVersion,

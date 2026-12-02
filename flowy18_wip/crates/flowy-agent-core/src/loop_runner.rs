@@ -451,7 +451,7 @@ pub async fn run_turn(
                     stage = "run_turn",
                     assistant_turns,
                     tool = %trip.tool_name,
-                    target = %log_preview(&trip.target_sig, 80),
+                    target = %log_preview(breaker_log_target(trip), 80),
                     error_sig = %log_preview(&trip.error_sig, 120),
                     streak = trip.streak,
                     transient = trip.transient,
@@ -872,6 +872,17 @@ struct SameErrorTrip {
     error_sig: String,
     streak: usize,
     transient: bool,
+}
+
+/// Target text that is safe to put in the circuit-breaker log.
+///
+/// Search terms and fetched URLs are user content, so for the web tools we
+/// never log them.
+fn breaker_log_target(trip: &SameErrorTrip) -> &str {
+    if matches!(trip.tool_name.as_str(), "web_search" | "web_fetch") {
+        return "";
+    }
+    &trip.target_sig
 }
 
 fn is_readonly_idempotent_tool(tool_name: &str) -> bool {

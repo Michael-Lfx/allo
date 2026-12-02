@@ -1,6 +1,7 @@
 use super::{
-    LoopOutcome, ModelRoute, TurnRequest, log_preview,
-    repair_tool_call_history, run_turn, to_agent_message, to_host_messages,
+    LoopOutcome, ModelRoute, SameErrorTrip, TurnRequest, breaker_log_target,
+    log_preview, repair_tool_call_history, run_turn, to_agent_message,
+    to_host_messages,
 };
 use crate::types::{CancelToken, ContentBlock, Message, MessageSource, Role};
 use rpi_agent::{AgentMessage, CollectorEmitter};
@@ -1932,4 +1933,28 @@ async fn s2_t2a_turn_24_cancel_approval_and_provider_error_preserve_semantics()
     let err_msg = r_err.error.as_deref().unwrap_or("");
     assert!(err_msg.contains("upstream 502"), "got {err_msg:?}");
     assert!(!err_msg.contains("MAX_TOOL_TURNS_REACHED"));
+}
+
+fn trip_for(tool_name: &str, target_sig: &str) -> SameErrorTrip {
+    SameErrorTrip {
+        tool_name: tool_name.to_owned(),
+        target_sig: target_sig.to_owned(),
+        error_sig: "upstream 502".to_owned(),
+        streak: 3,
+        transient: false,
+    }
+}
+
+#[test]
+fn breaker_log_target_never_exposes_web_tool_targets() {
+    for tool in ["web_search", "web_fetch"] {
+        let trip = trip_for(tool, "{\"query\":\"my private search\"}");
+        assert_eq!(breaker_log_target(&trip), "", "tool {tool} leaked");
+    }
+}
+
+#[test]
+fn breaker_log_target_keeps_targets_of_other_tools() {
+    let trip = trip_for("read_file", "src/main.rs");
+    assert_eq!(breaker_log_target(&trip), "src/main.rs");
 }

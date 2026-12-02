@@ -491,6 +491,10 @@ struct UiState {
     initializing: Mutex<bool>,
     context_generation: AtomicU64,
     semantic_verify_enabled: AtomicBool,
+    /// Network master switch for the built-in web tools (default on).
+    web_tools_enabled: Arc<AtomicBool>,
+    /// Built on first use so constructing the host never builds HTTP clients.
+    web_search_router: OnceLock<Arc<crate::web_tools::SearchRouter>>,
     updates: Mutex<VecDeque<AgentUpdate>>,
     notified_quarantined: Mutex<BTreeSet<String>>,
     load_failed: Mutex<bool>,
@@ -513,6 +517,19 @@ fn env_semantic_verify_enabled() -> bool {
 }
 
 impl UiState {
+    /// `web_search` bound to the network master switch and a router that is
+    /// built on first use.
+    pub(super) fn web_search_tool(
+        &self,
+    ) -> Arc<flowy_agent_core::tools::ToolDefinition> {
+        let router = self.web_search_router.get_or_init(|| {
+            Arc::new(crate::web_tools::default_search_router())
+        });
+        Arc::new(crate::web_tools::web_search_definition(
+            Arc::clone(&self.web_tools_enabled),
+            Arc::clone(router),
+        ))
+    }
     fn new(root: PathBuf, artifact_store: Option<ArtifactStore>) -> Self {
         let store_slot = OnceLock::new();
         if let Some(store) = artifact_store {
@@ -569,6 +586,8 @@ impl UiState {
             semantic_verify_enabled: AtomicBool::new(
                 env_semantic_verify_enabled(),
             ),
+            web_tools_enabled: Arc::new(AtomicBool::new(true)),
+            web_search_router: OnceLock::new(),
             updates: Mutex::new(VecDeque::new()),
             notified_quarantined: Mutex::new(BTreeSet::new()),
             load_failed: Mutex::new(false),
@@ -2761,6 +2780,20 @@ impl AgentHandle {
             .state
             .semantic_verify_enabled
             .load(Ordering::Acquire)
+    }
+
+    /// Network master switch for `web_search`. Read on every call, so a
+    /// change applies to turns already running.
+    pub fn set_web_tools_enabled(&self, enabled: bool) {
+        self.inner
+            .state
+            .web_tools_enabled
+            .store(enabled, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn web_tools_enabled(&self) -> bool {
+        self.inner.state.web_tools_enabled.load(Ordering::Acquire)
     }
 
     /// Whether the configured provider requires the cloud catalog before running.
