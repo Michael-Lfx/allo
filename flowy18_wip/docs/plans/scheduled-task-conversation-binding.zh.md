@@ -24,7 +24,7 @@
 | P6 | `RunStatus` 只有 `Running / Succeeded / Failed / Interrupted / Cancelled` | 需要“已跳过”“已错过”两个状态 |
 | P7 | `Access` 为 `Read / Write`，创建时没有确认快照 | 需要保存确认快照，prompt 或能力变化后重新确认 |
 | P8 | `delete_conversation` 已存在，按 `conversation_id` 逐个删除并取消运行 | 基本符合：界面里唯一的删除入口已调用它（§3.9 V6），缺确认框里的任务数 |
-| P9 | 全局自动化页 `automation_manager` 已存在 | 保留，增加“跳转到对话”；对话内增加入口和列表 |
+| P9 | 全局自动化页 `automation_manager`（`flowy-studio/src/automation_page.rs`）与空态欢迎画布（`flowy-studio/src/automation.rs`）已存在 | 保留，增加“跳转到对话”；对话内增加入口和列表 |
 | P10 | `RunStatus::Interrupted` 已存在，文档注释写明“不重试” | 符合已确认规则，沿用 |
 
 ### 1.3 能力对比矩阵
@@ -52,10 +52,10 @@ flowchart LR
         Msg["折叠的定时结果消息"]
         Page["全局自动化页"]
     end
-    subgraph Host["宿主 flowy-app"]
-        Svc["AutomationService"]
-        Worker["Worker 调度"]
-        Deliver["结果投递器"]
+    subgraph Host["宿主 flowy-app / flowy-agent"]
+        Svc["AutomationService · flowy-app"]
+        Worker["Worker 调度 · flowy-automation"]
+        Deliver["AgentRunExecutor / deliver_run · flowy-agent"]
     end
     subgraph Run["独立运行"]
         Agent["独立 agent<br/>只读任务 prompt"]
@@ -236,11 +236,11 @@ sequenceDiagram
 | --- | --- |
 | `crates/flowy-automation/src/model.rs` | 增加 `PausedReason`、`Grant`、`Skipped`、`Missed`、`Run.output`、`Run.delivered_at_ms` |
 | `crates/flowy-automation/src/store.rs` | `user_version` 由 2 升到 3，增加列并迁移旧数据（旧任务视为已确认，`paused_reason` 按 `enabled` 回填） |
-| `crates/flowy-automation/src/executor.rs` & `crates/flowy-agent/src/handle/automation.rs` | `RunReport` 增加 `output`；实际采用 `dispatch_run` → `dispatch_work_from_router` 进入宿主 `AcceptanceQueue` 持久队列并受并发池与目录锁调度，以隔离的 Worker 空历史上下文运行（`automation-run-*` 前缀抑制 Router 播报，由 `deliver_run` 在当前轮结束后整块写回） |
+| `crates/flowy-automation/src/executor.rs` & `crates/flowy-agent/src/handle/automation.rs` | `RunReport` 增加 `output`；在 `flowy-agent/src/handle/automation.rs` 实现独立运行的 `AgentRunExecutor`（`impl RunExecutor`）与结果投递 `deliver_run`（含“等当前轮结束再写回”），实际采用 `dispatch_run` → `dispatch_work_from_router` 进入宿主 `AcceptanceQueue` 持久队列并受并发池与目录锁调度，以隔离的 Worker 空历史上下文运行（`automation-run-*` 前缀抑制 Router 播报） |
 | `crates/flowy-automation/src/worker.rs` | `start_due` 对错过的触发记 `Missed` 而不是补一次；同任务重叠记 `Skipped`；检查对话是否归档；启动时把遗留的 `Running` 标为 `Interrupted` |
 | `crates/flowy-automation/src/service.rs` | `archive_conversation` / `unarchive_conversation`；`update` 在 prompt 或 access 变化时使 `Grant` 失效 |
-| `crates/flowy-app` | 实现独立运行的 `RunExecutor`，实现结果投递器（含“等当前轮结束再写回”） |
-| `crates/flowy-studio` | 对话内卡片、入口、任务列表、结果消息；自动化页增加跳转 |
+| `crates/flowy-app/src/app/automation.rs` | 装配 `AutomationStore`、`Worker::start(..., agent.automation_executor(), ...)` 与 `AutomationService`，并在删除/归档对话与全局页交互时联动生命周期 |
+| `crates/flowy-studio` | 对话内卡片、入口、任务列表、结果消息；全局自动化页（`automation_page.rs` + `automation.rs`）增加跳转 |
 | `flowy-i18n` | 所有新增文案同时提供 `zh-CN` 与 `en-US` |
 
 **实施前核实项**：已在 §3.9 核实，结论见下。`Reminder` 动作保持直接写回对话，不受独立运行影响。
