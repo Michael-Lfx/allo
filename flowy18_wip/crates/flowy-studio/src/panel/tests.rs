@@ -391,19 +391,29 @@ fn an_accepted_receipt_is_drained_when_the_turn_finishes(
         panel.fill_prompt("queued work", cx);
         panel.send_prompt(cx);
         assert_eq!(panel.pending_receipts.len(), 1);
+        let receipt_id = panel.pending_receipts[0].id.clone();
 
         // The running turn ends: the refresh drains the receipt and starts
         // it in its hinted session.
         panel.refresh_chat(cx);
-        assert!(panel.agent.has_active_claim());
+        assert!(
+            panel.agent.has_active_claim()
+                || panel.agent.receipt_state(&receipt_id)
+                    == Some(flowy_agent::ReceiptState::Completed),
+            "receipt should be running or already completed"
+        );
         assert_eq!(panel.pending_receipts.len(), 0);
 
-        let mut settled = false;
+        let mut settled = !panel.agent.has_active_claim()
+            && panel.agent.receipt_state(&receipt_id)
+                == Some(flowy_agent::ReceiptState::Completed);
         for _ in 0..1000 {
             if !panel.agent.turn_status().is_busy() {
                 panel.refresh_chat(cx);
-                if !panel.agent.has_active_claim() {
-                    settled = true;
+                settled = !panel.agent.has_active_claim()
+                    && panel.agent.receipt_state(&receipt_id)
+                        == Some(flowy_agent::ReceiptState::Completed);
+                if settled {
                     break;
                 }
             }
@@ -413,7 +423,9 @@ fn an_accepted_receipt_is_drained_when_the_turn_finishes(
         assert!(
             settled
                 && !panel.agent.turn_status().is_busy()
-                && !panel.agent.has_active_claim(),
+                && !panel.agent.has_active_claim()
+                && panel.agent.receipt_state(&receipt_id)
+                    == Some(flowy_agent::ReceiptState::Completed),
             "accepted receipt did not settle within 10s (busy={}, active_claim={}, status={:?}, pending={})",
             panel.agent.turn_status().is_busy(),
             panel.agent.has_active_claim(),

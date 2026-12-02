@@ -994,11 +994,7 @@ impl StudioPanel {
             }
         }
         if !self.agent.autonomous_drain() {
-            let background_claim_settled = self.agent.has_active_claim()
-                && self
-                    .agent
-                    .claimed_session_status()
-                    .is_none_or(|status| !status.is_busy());
+            let background_claim_settled = self.has_settled_claim();
             if initialized || background_claim_settled {
                 // Startup is a level, not an edge: a receipt accepted by the
                 // previous process must start without a second submit, and a
@@ -1008,6 +1004,14 @@ impl StudioPanel {
         } else if initialized {
             cx.notify();
         }
+    }
+
+    fn has_settled_claim(&self) -> bool {
+        self.agent.has_active_claim()
+            && self
+                .agent
+                .claimed_session_status()
+                .is_none_or(|status| !status.is_busy())
     }
 
     pub(crate) fn refresh_chat(&mut self, cx: &mut Context<'_, Self>) {
@@ -1081,6 +1085,11 @@ impl StudioPanel {
                 }
                 cx.emit(StudioEvent::TurnFinished);
             }
+        }
+        if !self.agent.autonomous_drain() && self.has_settled_claim() {
+            // Re-check the settled level as well as the busy-to-idle edge above:
+            // the edge can be observed before the receipt claim itself settles.
+            self.refresh_pending_receipts(cx);
         }
     }
 
