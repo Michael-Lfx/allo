@@ -2660,7 +2660,7 @@ impl Engine {
                             stage = "Engine::run_prepared",
                             session = %session_id,
                             error = %crate::loop_runner::log_preview(error, 500),
-                            prompt_preview = %crate::loop_runner::log_preview(prompt, 200),
+                            prompt_chars = prompt.chars().count(),
                             new_messages = result.messages.len(),
                             "turn failed"
                         );
@@ -2810,7 +2810,7 @@ impl Engine {
                         stage = "Engine::run_prepared",
                         session = %session_id,
                         error = %crate::loop_runner::log_preview(&message, 500),
-                        prompt_preview = %crate::loop_runner::log_preview(prompt, 200),
+                        prompt_chars = prompt.chars().count(),
                         "turn failed"
                     );
                     record.status = TurnState::Error {

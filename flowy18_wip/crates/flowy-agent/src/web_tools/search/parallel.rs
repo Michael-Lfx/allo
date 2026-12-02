@@ -7,8 +7,8 @@
 //! `send_feedback`; this adapter never calls them.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use flowy_agent_core::CancelToken;
@@ -18,6 +18,7 @@ use flowy_mcp::remote::{
 };
 use serde_json::{Value, json};
 
+use super::common::{ReadyCache, unparsed};
 use super::host::RemoteToolHost;
 use crate::web_tools::types::{
     ProviderError, ProviderOutcome, SearchProvider, SearchRequest, SearchResult,
@@ -30,13 +31,11 @@ const PROVIDER_ID: &str = "parallel";
 const TOOL_NAME: &str = "web_search";
 const ARG_OBJECTIVE: &str = "objective";
 const ARG_QUERIES: &str = "search_queries";
-/// How long a successful `tools/list` check stays valid.
-const READY_TTL: Duration = Duration::from_secs(600);
 
 /// Parallel search backend.
 pub struct ParallelProvider {
     host: Arc<dyn RemoteToolHost>,
-    ready_until: Mutex<Option<Instant>>,
+    ready: ReadyCache,
 }
 
 impl fmt::Debug for ParallelProvider {
@@ -62,22 +61,8 @@ impl ParallelProvider {
     pub fn with_host(host: Arc<dyn RemoteToolHost>) -> Self {
         Self {
             host,
-            ready_until: Mutex::new(None),
+            ready: ReadyCache::default(),
         }
-    }
-
-    fn is_ready(&self) -> bool {
-        self.ready_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some_and(|until| until > Instant::now())
-    }
-
-    fn set_ready(&self, until: Option<Instant>) {
-        *self
-            .ready_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = until;
     }
 }
 
@@ -92,7 +77,7 @@ impl SearchProvider for ParallelProvider {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<(), ProviderError> {
-        if self.is_ready() {
+        if self.ready.is_ready() {
             return Ok(());
         }
         let tools = self
@@ -101,7 +86,7 @@ impl SearchProvider for ParallelProvider {
             .await
             .map_err(|error| ProviderError::from(&error))?;
         validate_tools(&tools)?;
-        self.set_ready(Some(Instant::now() + READY_TTL));
+        self.ready.mark_ready();
         Ok(())
     }
 
@@ -127,7 +112,7 @@ impl SearchProvider for ParallelProvider {
                     error,
                     RemoteError::Protocol(_) | RemoteError::Rpc { .. }
                 ) {
-                    self.set_ready(None);
+                    self.ready.invalidate();
                 }
                 ProviderOutcome::TransportError(ProviderError::from(&error))
             }
@@ -268,19 +253,11 @@ fn parse_item(item: &Value) -> Option<SearchResult> {
     })
 }
 
-/// The reply had no usable `results`. Keep the raw text (it is limited and
-/// wrapped later) or report a parse failure when there is none.
-fn unparsed(text: &[String]) -> ProviderOutcome {
-    if text.is_empty() {
-        ProviderOutcome::TransportError(ProviderError::new("parse"))
-    } else {
-        ProviderOutcome::UnparsedText(text.join("\n"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use super::*;
 
