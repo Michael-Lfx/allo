@@ -1,9 +1,5 @@
 use flowy_ui::{self as ui, icons};
-use gpui::{
-    Context, Entity, Focusable, FontWeight, Subscription, Window, div,
-    prelude::*, px,
-};
-use gpui_kit::base::input::{InputEvent, TextareaState};
+use gpui::{FontWeight, Window, div, prelude::*, px};
 
 use crate::panel::StudioPanel;
 
@@ -14,13 +10,6 @@ enum LaunchMode {
 }
 
 impl LaunchMode {
-    fn icon(self) -> icons::Icon {
-        match self {
-            Self::Schedule => icons::clock(),
-            Self::Trigger => icons::workflow(),
-        }
-    }
-
     const fn title(self) -> &'static str {
         match self {
             Self::Schedule => "auto.schedule_title",
@@ -36,138 +25,46 @@ impl LaunchMode {
     }
 }
 
-pub struct AutomationDraft {
-    prompt: Entity<TextareaState>,
-    _input_subscription: Subscription,
-    pub(crate) started: bool,
-    show_modes: bool,
-    launch_mode: Option<LaunchMode>,
-}
-
-impl AutomationDraft {
-    pub(crate) fn new(
-        window: &mut Window,
-        cx: &mut Context<'_, StudioPanel>,
-    ) -> Self {
-        let prompt = cx.new(|cx| TextareaState::new(window, cx));
-        let input_subscription =
-            cx.subscribe(&prompt, |_, _, _: &InputEvent, cx| cx.notify());
-        Self {
-            prompt,
-            _input_subscription: input_subscription,
-            started: false,
-            show_modes: true,
-            launch_mode: None,
-        }
-    }
-
-    fn focus_prompt(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, StudioPanel>,
-    ) {
-        self.prompt.read(cx).focus_handle(cx).focus(window, cx);
-    }
-
-    fn is_empty(&self, cx: &Context<'_, StudioPanel>) -> bool {
-        self.prompt.read(cx).value().trim().is_empty()
-    }
-}
-
-struct Suggestion {
-    mode: LaunchMode,
-    icon: fn() -> icons::Icon,
-    source: &'static str,
-    title: &'static str,
-    body: &'static str,
-}
-
-const SUGGESTIONS: &[Suggestion] = &[
-    Suggestion {
-        mode: LaunchMode::Schedule,
-        icon: icons::clock,
-        source: "auto.schedule_title",
-        title: "auto.suggest_growth_title",
-        body: "auto.suggest_growth_body",
-    },
-    Suggestion {
-        mode: LaunchMode::Trigger,
-        icon: icons::mail,
-        source: "auto.mail_saved",
-        title: "auto.suggest_return_title",
-        body: "auto.suggest_return_body",
-    },
-    Suggestion {
-        mode: LaunchMode::Schedule,
-        icon: icons::clock,
-        source: "auto.schedule_title",
-        title: "auto.suggest_ads_title",
-        body: "auto.suggest_ads_body",
-    },
-];
-
 impl StudioPanel {
     pub(crate) fn automation_canvas(
         &self,
         window: &Window,
-        cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let started = self.automation.started;
         div()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
-            .when(!started, |page| {
-                page.child(
-                    ui::PageHeader::new(self.t("dock.automation"))
-                        .render(&self.theme, window),
-                )
-            })
             .child(
-                ui::scroll_area(
-                    if started {
-                        "automation-workflow"
-                    } else {
-                        "automation-welcome"
-                    },
-                    &self.theme,
-                )
-                .a11y_label(self.t("a11y.scroll_automation_canvas"))
-                .debug_selector(move || {
-                    if started {
-                        "automation-workflow"
-                    } else {
-                        "automation-welcome"
-                    }
-                    .to_owned()
-                })
-                .flex_1()
-                .min_h_0()
-                .viewport_style({
-                    let pad_x = self.theme.space(28.);
-                    move |s| s.px(pad_x)
-                })
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(if started { 708. } else { 920. }))
-                        .mx_auto()
-                        .pt(self.theme.space(if started { 28. } else { 48. }))
-                        .pb(self.theme.space(48.))
-                        .flex()
-                        .flex_col()
-                        .child(if started {
-                            self.automation_workflow(cx).into_any_element()
-                        } else {
-                            self.automation_welcome(cx).into_any_element()
-                        }),
-                ),
+                ui::PageHeader::new(self.t("dock.automation"))
+                    .render(&self.theme, window),
+            )
+            .child(
+                ui::scroll_area("automation-welcome", &self.theme)
+                    .a11y_label(self.t("a11y.scroll_automation_canvas"))
+                    .debug_selector(|| "automation-welcome".to_owned())
+                    .flex_1()
+                    .min_h_0()
+                    .viewport_style({
+                        let pad_x = self.theme.space(28.);
+                        move |s| s.px(pad_x)
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(920.))
+                            .mx_auto()
+                            .pt(self.theme.space(48.))
+                            .pb(self.theme.space(48.))
+                            .flex()
+                            .flex_col()
+                            .child(self.automation_welcome()),
+                    ),
             )
     }
 
-    fn automation_welcome(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn automation_welcome(&self) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -197,19 +94,15 @@ impl StudioPanel {
                     ),
             )
             .child(
-                div().mt(self.theme.space(28.)).flex().child(
-                    ui::Button::new("automation-start", self.t("auto.start"))
-                        .variant(ui::ControlVariant::Primary)
-                        .size(ui::ControlSize::Large)
-                        .trailing_icon(icons::arrow_right())
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, window, cx| {
-                                panel.automation.started = true;
-                                panel.automation.focus_prompt(window, cx);
-                                cx.notify();
-                            }),
-                        ),
+                div().mt(self.theme.space(24.)).child(
+                    ui::notice(
+                        "automation-welcome-note",
+                        self.t("auto.later"),
+                        ui::NoticeKind::Info,
+                        &self.theme,
+                    )
+                    .border_1()
+                    .border_color(self.theme.hairline()),
                 ),
             )
     }
@@ -362,329 +255,5 @@ impl StudioPanel {
                     .text_color(self.theme.ink()),
             )
             .child(div().min_w_0().text_sm().child(self.t(label)))
-    }
-
-    fn automation_workflow(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div().flex().child(
-                    ui::Button::new(
-                        "automation-back",
-                        self.t("dock.automation"),
-                    )
-                    .variant(ui::ControlVariant::Ghost)
-                    .size(ui::ControlSize::Small)
-                    .icon(icons::arrow_left())
-                    .render(
-                        &self.theme,
-                        cx.listener(|panel, _, _, cx| {
-                            panel.automation.started = false;
-                            cx.notify();
-                        }),
-                    ),
-                ),
-            )
-            .child(
-                div()
-                    .mt(self.theme.space(34.))
-                    .text_center()
-                    .text_size(px(28.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("auto.workflow_title")),
-            )
-            .child(
-                div()
-                    .mt(self.theme.space(28.))
-                    .child(self.automation_composer(cx)),
-            )
-            .when(self.automation.show_modes, |column| {
-                column.child(self.automation_launch_panel(cx))
-            })
-            .when(self.automation.is_empty(cx), |column| {
-                column.child(self.automation_suggestions(cx))
-            })
-    }
-
-    fn automation_composer(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let mode = self.automation.launch_mode;
-        let placeholder = self.t("auto.prompt_placeholder");
-        div()
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .px(self.theme.space(16.))
-            .py(self.theme.space(12.))
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
-                ui::TextAreaField::new(
-                    "automation-draft",
-                    placeholder.clone(),
-                    self.automation.prompt.clone(),
-                )
-                .placeholder(placeholder)
-                .quiet()
-                .height(px(92.))
-                .render(&self.theme, cx),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(self.theme.space(8.))
-                    .child(
-                        ui::Button::new(
-                            "automation-mode-toggle",
-                            self.t(mode
-                                .map_or("dock.automation", LaunchMode::title)),
-                        )
-                        .variant(ui::ControlVariant::Ghost)
-                        .framed()
-                        .size(ui::ControlSize::Small)
-                        .icon(
-                            mode.map_or_else(icons::workflow, LaunchMode::icon),
-                        )
-                        .trailing_icon(if self.automation.show_modes {
-                            icons::chevron_up()
-                        } else {
-                            icons::chevron_down()
-                        })
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, _, cx| {
-                                panel.automation.show_modes =
-                                    !panel.automation.show_modes;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        ui::IconButton::new(
-                            "automation-send",
-                            self.t("studio.send"),
-                            icons::send(),
-                        )
-                        .variant(ui::ControlVariant::Primary)
-                        .disabled(true)
-                        .render(&self.theme, |_, _, _| {}),
-                    ),
-            )
-            .child(ui::h_divider(&self.theme))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(self.theme.muted())
-                    .child(self.t("auto.later")),
-            )
-    }
-
-    fn automation_launch_panel(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .mt(self.theme.space(16.))
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(6.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t("auto.mode_label")),
-                    )
-                    .child(
-                        ui::IconButton::new(
-                            "automation-mode-close",
-                            self.t("ui.close"),
-                            icons::x(),
-                        )
-                        .size(ui::ControlSize::Small)
-                        .variant(ui::ControlVariant::Ghost)
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, window, cx| {
-                                panel.automation.show_modes = false;
-                                panel.automation.focus_prompt(window, cx);
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            )
-            .child(
-                div().flex().flex_wrap().gap(self.theme.space(8.)).children(
-                    [LaunchMode::Schedule, LaunchMode::Trigger]
-                        .map(|mode| self.automation_mode_option(mode, cx)),
-                ),
-            )
-    }
-
-    fn automation_mode_option(
-        &self,
-        mode: LaunchMode,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let selected = self.automation.launch_mode == Some(mode);
-        let card_bg = self.theme.card();
-        let hover_border = self.theme.control_border_hover();
-        ui::interactive(mode.title(), self.t(mode.title()), &self.theme)
-            .flex_1()
-            .flex_basis(px(160.))
-            .min_w_0()
-            .min_h(px(46.))
-            .flex()
-            .items_center()
-            .gap(self.theme.space(9.))
-            .px(self.theme.space(12.))
-            .py(self.theme.space(6.))
-            .rounded(self.theme.radius_control())
-            .border_1()
-            .border_color(if selected {
-                self.theme.accent()
-            } else {
-                self.theme.control_border()
-            })
-            .bg(if selected {
-                self.theme.card()
-            } else {
-                self.theme.soft()
-            })
-            .hover(move |s| s.bg(card_bg).border_color(hover_border))
-            .child(mode.icon().size(px(16.)).flex_shrink_0().text_color(
-                if selected {
-                    self.theme.accent()
-                } else {
-                    self.theme.muted()
-                },
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.t(mode.title())),
-            )
-            .when(selected, |row| {
-                row.child(
-                    icons::check()
-                        .size(px(14.))
-                        .text_color(self.theme.accent()),
-                )
-            })
-            .on_click(cx.listener(move |panel, _, window, cx| {
-                panel.automation.launch_mode = Some(mode);
-                panel.automation.focus_prompt(window, cx);
-                cx.notify();
-            }))
-    }
-
-    fn automation_suggestions(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .mt(self.theme.space(30.))
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("auto.suggestions")),
-            )
-            .child(ui::h_divider(&self.theme))
-            .child(
-                div().flex().flex_wrap().gap(self.theme.space(8.)).children(
-                    SUGGESTIONS
-                        .iter()
-                        .map(|example| self.automation_suggestion(example, cx)),
-                ),
-            )
-    }
-
-    fn automation_suggestion(
-        &self,
-        example: &'static Suggestion,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        ui::interactive(example.title, self.t(example.title), &self.theme)
-            .flex_1()
-            .flex_basis(px(182.))
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(6.))
-            .rounded(self.theme.radius_control())
-            .px(self.theme.space(10.))
-            .py(self.theme.space(12.))
-            .hover(|d| d.bg(self.theme.card()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(self.theme.space(6.))
-                    .text_xs()
-                    .text_color(self.theme.muted())
-                    .child(
-                        (example.icon)()
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .text_color(self.theme.ink()),
-                    )
-                    .child(div().min_w_0().child(self.t(example.source))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(self.theme.space(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t(example.title)),
-                    )
-                    .child(
-                        icons::arrow_right()
-                            .mt(px(3.))
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .text_color(self.theme.muted()),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(self.theme.muted())
-                    .child(self.t(example.body)),
-            )
-            .on_click(cx.listener(move |panel, _, window, cx| {
-                if panel.automation.is_empty(cx) {
-                    let text = panel.t(example.body);
-                    panel.automation.launch_mode = Some(example.mode);
-                    panel.automation.prompt.update(cx, |state, cx| {
-                        state.set_value(text, window, cx);
-                        let end = state.value().len();
-                        state.set_selected_range(end..end, cx);
-                    });
-                }
-                panel.automation.focus_prompt(window, cx);
-                cx.notify();
-            }))
     }
 }

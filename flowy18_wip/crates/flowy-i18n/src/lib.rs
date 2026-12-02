@@ -383,6 +383,33 @@ mod tests {
     }
 
     #[test]
+    fn personalization_local_only_notice_is_localized() {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::ZhCn);
+        let zh = i18n.t("more.local_only_notice");
+        assert!(zh.contains("profile.json"));
+        assert!(zh.contains("暂未"));
+        i18n.set_locale(Locale::En);
+        let en = i18n.t("more.local_only_notice");
+        assert!(en.contains("profile.json"));
+        assert!(en.contains("not yet"));
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            let text = i18n.t("more.local_only_notice");
+            assert!(!text.trim().is_empty(), "{}: empty", locale.code());
+            assert_ne!(text, "more.local_only_notice", "{}", locale.code());
+            if locale != Locale::En {
+                assert_ne!(
+                    text,
+                    i18n.messages[&Locale::En]["more.local_only_notice"],
+                    "{}: fell back to English",
+                    locale.code()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn library_preview_controls_have_chinese_and_english_copy() {
         let mut i18n = I18n::embedded("Flowy");
         i18n.set_locale(Locale::ZhCn);

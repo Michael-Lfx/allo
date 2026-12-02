@@ -1815,3 +1815,80 @@ fn activate_dialog_clears_skills_create_menu_and_library_popup(
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
+    cx: &mut TestAppContext,
+) {
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    fn window_has_no_button(cx: &mut VisualTestContext, label: &str) -> bool {
+        cx.update(|window, _| {
+            window.find_all_by_label(label).iter().all(|node| {
+                node.role() != Some(accesskit::Role::Button) || !node.visible()
+            })
+        })
+    }
+
+    let root = test_root();
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app =
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.screen = Screen::Main;
+        app.section = Section::More;
+        app.ota.checked = true;
+        app
+    });
+    draw(cx);
+
+    let personal = cx.read_entity(&app, |app, _| app.t("more.personal"));
+    cx.update(|window, _| {
+        assert_eq!(
+            window
+                .find_all_by_label(&personal)
+                .iter()
+                .filter(|node| {
+                    node.role() == Some(accesskit::Role::Button)
+                        && node.visible()
+                })
+                .count(),
+            1,
+            "personalization dock button must remain visible"
+        );
+    });
+
+    let notice_bounds = cx
+        .debug_bounds("personalization-local-only-notice")
+        .expect("personalization local-only notice bounds");
+    assert!(notice_bounds.size.width > px(100.));
+    assert!(notice_bounds.size.height > px(20.));
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let presentation = app.persona.nickname.read(cx).presentation();
+            assert!(!presentation.is_disabled());
+            assert!(!presentation.is_readonly());
+            app.persona.nickname.update(cx, |state, cx| {
+                state.set_value("Ada", window, cx);
+            });
+            app.touch_profile(cx);
+        });
+    });
+    assert_eq!(crate::persona::load(&root).nickname, "Ada");
+    assert!(
+        window_has_no_button(cx, "Create") && window_has_no_button(cx, "创作"),
+        "retired Create placeholder dock entry must not render"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

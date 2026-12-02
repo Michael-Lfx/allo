@@ -38,6 +38,17 @@ impl FlowyApp {
                 .child(self.knowledge_pane(cx)),
         };
 
+        let local_notice = ui::notice(
+            "personalization-local-only-notice",
+            self.t("more.local_only_notice"),
+            ui::NoticeKind::Info,
+            &self.theme,
+        )
+        .aria_label(self.t("more.local_only_notice"))
+        .debug_selector(|| "personalization-local-only-notice".to_owned())
+        .border_1()
+        .border_color(self.theme.hairline());
+
         div()
             .flex_1()
             .min_h_0()
@@ -53,7 +64,13 @@ impl FlowyApp {
                     .a11y_label(self.t("a11y.scroll_personalization"))
                     .flex_1()
                     .min_h_0()
-                    .child(content_column().pb_6().child(tabs).child(panel)),
+                    .child(
+                        content_column()
+                            .pb_6()
+                            .child(div().pb_4().child(local_notice))
+                            .child(tabs)
+                            .child(panel),
+                    ),
             )
             .when(selected == Tab::Profile, |page| {
                 page.child(

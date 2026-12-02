@@ -3472,8 +3472,8 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
         source_bounds.size
     );
 
-    // 4. Automation welcome, workflow, and manager (`automation-welcome`,
-    // `automation-workflow`, `automation-manager-scroll`)
+    // 4. Automation welcome and manager (`automation-welcome`,
+    // `automation-manager-scroll`)
     panel.update(vcx, |panel, cx| {
         panel.drawer_open = false;
         panel.set_preview_file(None, cx);
@@ -3488,21 +3488,6 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
             && welcome_bounds.size.width >= gpui::px(300.),
         "automation-welcome collapsed: {:?}",
         welcome_bounds.size
-    );
-
-    panel.update(vcx, |panel, cx| {
-        panel.automation.started = true;
-        cx.notify();
-    });
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
-    let workflow_bounds = vcx
-        .debug_bounds("automation-workflow")
-        .expect("automation-workflow bounds");
-    assert!(
-        workflow_bounds.size.height >= gpui::px(200.)
-            && workflow_bounds.size.width >= gpui::px(300.),
-        "automation-workflow collapsed: {:?}",
-        workflow_bounds.size
     );
 
     panel.update(vcx, |panel, cx| {

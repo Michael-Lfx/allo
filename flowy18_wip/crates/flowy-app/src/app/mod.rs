@@ -68,7 +68,6 @@ pub enum Section {
     // Computer,
     // Agent,
     Library,
-    Create,
     Automation,
     More,
     Skills,
@@ -806,20 +805,6 @@ impl FlowyApp {
                 self.studio.update(cx, |panel, cx| {
                     panel.close_all_popovers();
                     panel.close_board_drawer(cx);
-                    panel.set_notice(notice, cx);
-                });
-            }
-            Section::Create => {
-                self.studio.update(cx, |panel, cx| {
-                    panel.close_all_popovers();
-                    panel.close_board_drawer(cx);
-                    panel.set_surface(
-                        StudioSurface::Placeholder {
-                            title_key: "dock.create",
-                            detail_key: "section.create",
-                        },
-                        cx,
-                    );
                     panel.set_notice(notice, cx);
                 });
             }
