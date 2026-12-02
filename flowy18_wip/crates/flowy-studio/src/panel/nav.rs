@@ -699,21 +699,12 @@ impl StudioPanel {
         self.session_opened_by_user
     }
 
-    pub fn open_thread(&mut self, title: String, cx: &mut Context<'_, Self>) {
-        self.set_prompt_text(title, cx);
-        self.send_prompt(cx);
-    }
-
     pub fn clear_thread(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(sid) = self.agent.active_session_id() {
             self.draft_quotes.remove(&sid);
         }
         self.active_quote = None;
         self.quote_session = None;
-        self.new_task(cx);
-    }
-
-    pub fn new_conversation(&mut self, cx: &mut Context<'_, Self>) {
         self.new_task(cx);
     }
 }

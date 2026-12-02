@@ -2229,7 +2229,6 @@ pub(super) fn schedule_router_inbox_flush(
                 &followup.text,
                 submission,
                 None,
-                None,
                 followup.reply_to_object_id.as_deref(),
                 Some(ResumedSubmission {
                     skip_contract_evolve: true,
@@ -2363,7 +2362,6 @@ pub(super) fn schedule_router_inbox_flush(
             Some(&router_id),
             &batch_text,
             submission,
-            None,
             None,
             None,
             Some(ResumedSubmission {

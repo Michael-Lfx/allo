@@ -11,12 +11,8 @@ publish = false
 [dependencies]
 gpui = { workspace = true }
 gpui-kit = { workspace = true }
-derive_more = { version = "2", default-features = false, features = ["deref", "deref_mut"] }
 image = { version = "0.25", default-features = false }
-phf = { version = "0.11", features = ["macros"] }
 smallvec = "1"
-web-time = "1"
-unicode-segmentation = "1"
 log = "0.4"
 serde = { workspace = true }
 
