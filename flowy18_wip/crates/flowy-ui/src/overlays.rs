@@ -4,17 +4,20 @@
 //! the application owns the business state and confirms closure by rendering
 //! the next scope (or `None`). Popovers use measured window coordinates.
 
-use crate::{InteractiveDiv, ResolvedTheme, UiContext};
+use crate::backdrop_blur::{BackdropBlurCache, supports_backdrop_capture};
+use crate::{InteractiveDiv, ResolvedTheme, ThemeState, UiContext};
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, Div, ElementId, Entity,
     EventEmitter, FocusHandle, InputPreference, IntoElement, KeyDownEvent,
-    KeystrokeEvent, ParentElement, Pixels, Point, Role, SharedString, Stateful,
-    Subscription, WeakEntity, WeakFocusHandle, Window, WindowId, accesskit,
-    anchored, deferred, div, point, prelude::*, px, size,
+    KeystrokeEvent, ObjectFit, ParentElement, Pixels, Point, RenderImage, Role,
+    SharedString, Stateful, Subscription, WeakEntity, WeakFocusHandle, Window,
+    WindowId, accesskit, anchored, deferred, div, img, point, prelude::*, px,
+    size,
 };
 use gpui_kit::base::TestSupportExt as _;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 type TooltipDismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 type ModalCloseHandler =
@@ -144,6 +147,8 @@ pub struct OverlayHost {
     frame: u64,
     key_subscription: Option<Subscription>,
     tooltip_dismiss: Option<(u64, TooltipDismiss)>,
+    theme: Option<WeakEntity<ThemeState>>,
+    backdrop: BackdropBlurCache,
 }
 
 impl std::fmt::Debug for OverlayHost {
@@ -152,6 +157,7 @@ impl std::fmt::Debug for OverlayHost {
             .field("window", &self.window)
             .field("modal", &self.modal)
             .field("popup", &self.popup)
+            .field("backdrop_pending", &self.backdrop.is_capture_pending())
             .finish_non_exhaustive()
     }
 }
@@ -169,7 +175,55 @@ impl OverlayHost {
             frame: 0,
             key_subscription: None,
             tooltip_dismiss: None,
+            theme: None,
+            backdrop: BackdropBlurCache::new(),
         }
+    }
+
+    pub(crate) fn attach_theme(&mut self, theme: WeakEntity<ThemeState>) {
+        self.theme = Some(theme);
+    }
+
+    fn current_dark(&self, cx: &App) -> bool {
+        self.theme
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|theme| theme.read(cx).resolved().dark)
+    }
+
+    /// Returns the cached blurred modal backdrop snapshot if valid for `dark`
+    /// and no clean-frame capture is currently pending.
+    pub(crate) fn modal_backdrop(
+        &self,
+        dark: bool,
+    ) -> Option<Arc<RenderImage>> {
+        self.backdrop.snapshot_for_theme(dark)
+    }
+
+    /// Returns `true` during the single clean frame between dismissing a popup
+    /// and capturing the unobstructed background for a modal.
+    pub(crate) const fn modal_backdrop_pending(&self) -> bool {
+        self.backdrop.is_capture_pending()
+    }
+
+    fn complete_pending_backdrop_capture(
+        &mut self,
+        expected_gen: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.backdrop.is_pending_generation(expected_gen) {
+            return;
+        }
+        if self.modal.is_none() {
+            self.backdrop.clear(window, cx);
+            return;
+        }
+        let dark = self.current_dark(cx);
+        self.backdrop
+            .complete_pending_capture(expected_gen, dark, window, cx);
+        window.refresh();
+        cx.notify();
     }
 
     pub fn install(entity: &Entity<Self>, cx: &mut App) {
@@ -230,19 +284,45 @@ impl OverlayHost {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.set_modal_with_options(scope, restore_focus, true, window, cx);
+    }
+
+    /// Synchronizes confirmed modal/drawer state with explicit focus
+    /// restoration and backdrop capture control.
+    ///
+    /// Pass `capture_backdrop = false` for inline drawers that use focus
+    /// trapping without a full-window [`ModalShell`] backdrop (e.g.
+    /// `board-inspector-drawer`), avoiding redundant desktop capture and GPU
+    /// atlas uploads while clearing any prior backdrop snapshot.
+    pub fn set_modal_with_options(
+        &mut self,
+        scope: Option<SharedString>,
+        restore_focus: Option<&FocusHandle>,
+        capture_backdrop: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.window = Some(window.window_handle().window_id());
+        let dark = self.current_dark(cx);
         if self.modal.as_ref().map(|s| &s.id) == scope.as_ref() {
             if let (Some(modal), Some(focus)) =
                 (self.modal.as_mut(), restore_focus)
             {
                 modal.restore = Some(focus.downgrade());
             }
+            if !capture_backdrop {
+                self.backdrop.clear(window, cx);
+            } else if self.modal.is_some() {
+                self.backdrop.invalidate_if_stale(dark, window, cx);
+            }
             return;
         }
+        let had_popup = self.popup.is_some();
         self.popup = None;
         self.anchors.retain(|_, anchor| !anchor.sticky);
         let old = self.modal.take();
         if let Some(id) = scope {
+            let was_modal_open = old.is_some();
             let restore = restore_focus
                 .map(FocusHandle::downgrade)
                 .or_else(|| old.and_then(|old| old.restore))
@@ -253,8 +333,40 @@ impl OverlayHost {
                 root: root.clone(),
                 restore,
             });
+            if !capture_backdrop {
+                self.backdrop.clear(window, cx);
+            } else if was_modal_open {
+                // Switching directly between modals retains the cached blur
+                // while viewport & theme still match, and drops stale GPU
+                // atlas textures cleanly otherwise.
+                self.backdrop.invalidate_if_stale(dark, window, cx);
+            } else if had_popup && supports_backdrop_capture(window) {
+                // Hostile popup-to-modal transition (e.g. Avatar Menu ->
+                // Settings): keep Frame N+1 visually clear so the OS window
+                // presents a popup-free, modal-free frame, then capture clean
+                // Frame N+1 on Frame N+2 before revealing the modal and blur.
+                let expected_gen =
+                    self.backdrop.begin_pending_capture(window, cx);
+                let weak = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = weak.update(cx, |host, cx| {
+                        host.complete_pending_backdrop_capture(
+                            expected_gen,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            } else if supports_backdrop_capture(window) {
+                // Direct modal open (`None -> Some` with no active popup):
+                // DWM still holds clean Frame N before Frame N+1 paints.
+                self.backdrop.capture_now(dark, false, window, cx);
+            } else {
+                self.backdrop.clear(window, cx);
+            }
             focus_after_paint(root, cx.weak_entity(), window, cx);
         } else if let Some(old) = old {
+            self.backdrop.clear(window, cx);
             let restore = restore_focus
                 .map(FocusHandle::downgrade)
                 .or(old.restore)
@@ -266,6 +378,8 @@ impl OverlayHost {
                 window,
                 cx,
             );
+        } else {
+            self.backdrop.clear(window, cx);
         }
         cx.notify();
     }
@@ -287,6 +401,12 @@ impl OverlayHost {
         cx: &mut Context<'_, Self>,
     ) {
         self.window = Some(window.window_handle().window_id());
+        if scope.is_some() && self.backdrop.is_capture_pending() {
+            log::debug!(
+                "overlays: ignoring popup open while backdrop clean-frame capture is pending"
+            );
+            return;
+        }
         if self.popup.as_ref().map(|s| &s.id) == scope.as_ref() {
             return;
         }
@@ -569,6 +689,40 @@ fn cycle_within(
     root.focus(window, cx);
 }
 
+fn modal_layer_chrome(
+    id: impl Into<ElementId>,
+    ui: &UiContext,
+) -> Stateful<Div> {
+    let host = ui.overlays.downgrade();
+    div()
+        .id(id)
+        .occlude()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let _ = host.update(cx, |host, cx| {
+                    host.request_close(CloseReason::Outside, cx);
+                });
+                cx.stop_propagation();
+            },
+        )
+}
+
+fn modal_center_slot(content: impl IntoElement) -> Div {
+    div()
+        .relative()
+        .size_full()
+        .p(MODAL_VIEWPORT_INSET)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(content)
+}
+
 /// Full-window modal presentation with scrim, `24px` inset, and centering.
 ///
 /// Handles outside-click dismissal while the dialog panel owns focus and stops
@@ -579,29 +733,9 @@ pub fn modal_layer(
     ui: &UiContext,
     content: impl IntoElement,
 ) -> Stateful<Div> {
-    let host = ui.overlays.downgrade();
-    div()
-        .id(id)
-        .occlude()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .p(MODAL_VIEWPORT_INSET)
-        .flex()
-        .items_center()
-        .justify_center()
+    modal_layer_chrome(id, ui)
         .bg(theme.scrim())
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
-                let _ = host.update(cx, |host, cx| {
-                    host.request_close(CloseReason::Outside, cx);
-                });
-                cx.stop_propagation();
-            },
-        )
-        .child(content)
+        .child(modal_center_slot(content))
 }
 
 /// Base panel; callers supply header, scroll body and actions as children.
@@ -637,46 +771,128 @@ pub fn dialog(
         )
 }
 
+fn fade_in_element<E: gpui::Element + Sized>(
+    element: E,
+    id: ElementId,
+    animate: bool,
+    animator: impl Fn(E, f32) -> E + 'static,
+) -> AnyElement {
+    if animate {
+        gpui::AnimationExt::with_animation(
+            element,
+            id,
+            gpui::Animation::new(crate::motion::FAST)
+                .with_easing(crate::motion::entrance()),
+            animator,
+        )
+        .into_any_element()
+    } else {
+        element.into_any_element()
+    }
+}
+
+fn resolved_modal_backdrop(
+    host: &OverlayHost,
+    theme: ResolvedTheme,
+    stacked: bool,
+) -> (Option<Arc<RenderImage>>, bool, gpui::Rgba) {
+    let backdrop = if stacked {
+        None
+    } else {
+        host.modal_backdrop(theme.dark)
+    };
+    let pending_capture = !stacked && host.modal_backdrop_pending();
+    let scrim_color = if backdrop.is_some() {
+        theme.scrim_over_blur()
+    } else {
+        theme.scrim()
+    };
+    (backdrop, pending_capture, scrim_color)
+}
+
 fn animate_modal_layer(
     layer_id: ElementId,
     panel_id: ElementId,
     panel: Stateful<Div>,
     theme: ResolvedTheme,
+    stacked: bool,
     ui: &UiContext,
+    cx: &App,
 ) -> AnyElement {
-    let animated_panel =
-        if crate::motion::travel_scale(theme.motion_policy()) > 0.0 {
-            gpui::AnimationExt::with_spring(
-                panel,
-                (panel_id, "spring"),
-                gpui::SpringAnimation::new(crate::motion::spring_sheet())
-                    .to(1.0_f32)
-                    .from(0.0_f32),
-                |el, phase| {
-                    el.opacity(phase.clamp(0.0, 1.0))
-                        .relative()
-                        .top(px(16.0 * (1.0 - phase)))
-                },
-            )
-            .into_any_element()
-        } else {
-            panel.into_any_element()
-        };
+    let (backdrop, pending_capture, scrim_color) =
+        resolved_modal_backdrop(ui.overlays.read(cx), theme, stacked);
 
-    let layer = modal_layer(layer_id.clone(), &theme, ui, animated_panel);
-    if crate::motion::travel_scale(theme.motion_policy()) > 0.0 {
-        let scrim = theme.scrim();
-        gpui::AnimationExt::with_animation(
-            layer,
-            (layer_id, "scrim"),
-            gpui::Animation::new(crate::motion::FAST)
-                .with_easing(crate::motion::entrance()),
-            move |el, delta| el.bg(scrim.opacity(delta)),
+    if pending_capture {
+        // Hold the entire modal layer visually transparent for Frame N+1 so
+        // the OS window presents a popup-free & modal-free surface before
+        // Frame N+2 captures the blurred backdrop. Keep `panel` mounted so
+        // focus registration (`focus_after_paint`) stays deterministic.
+        return modal_layer_chrome(layer_id, ui)
+            .opacity(0.0)
+            .child(modal_center_slot(panel))
+            .into_any_element();
+    }
+
+    let animate = crate::motion::travel_scale(theme.motion_policy()) > 0.0;
+    let animated_panel = if animate {
+        gpui::AnimationExt::with_spring(
+            panel,
+            (panel_id, "spring"),
+            gpui::SpringAnimation::new(crate::motion::spring_sheet())
+                .to(1.0_f32)
+                .from(0.0_f32),
+            |el, phase| {
+                el.opacity(phase.clamp(0.0, 1.0))
+                    .relative()
+                    .top(px(16.0 * (1.0 - phase)))
+            },
         )
         .into_any_element()
     } else {
-        layer.into_any_element()
-    }
+        panel.into_any_element()
+    };
+
+    // Keep the child slot structure identical (`blur-slot` -> `scrim` ->
+    // `modal_center_slot`) whether a blurred snapshot is active or we fall
+    // back to solid `theme.scrim()` so live resize / theme toggles never shift
+    // `(layer_id, "scrim")`'s element path and replay its 150ms fade-in.
+    let blur_slot = div()
+        .id((layer_id.clone(), "blur-slot"))
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .when_some(backdrop, |slot, snapshot| {
+            let backdrop_img = img(snapshot)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .object_fit(ObjectFit::Fill);
+            slot.child(fade_in_element(
+                backdrop_img,
+                (layer_id.clone(), "blur").into(),
+                animate,
+                gpui::Styled::opacity,
+            ))
+        });
+    let veil_el = fade_in_element(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(scrim_color),
+        (layer_id.clone(), "scrim").into(),
+        animate,
+        move |el, delta| el.bg(scrim_color.opacity(delta)),
+    );
+
+    modal_layer_chrome(layer_id, ui)
+        .child(blur_slot)
+        .child(veil_el)
+        .child(modal_center_slot(animated_panel))
+        .into_any_element()
 }
 
 fn render_modal_header(
@@ -830,6 +1046,7 @@ pub struct ModalShell {
     scroll_a11y_label: Option<SharedString>,
     footer_leading: Option<AnyElement>,
     footer: Option<AnyElement>,
+    stacked: bool,
     debug_selector: Option<SharedString>,
 }
 
@@ -858,6 +1075,7 @@ impl ModalShell {
             scroll_a11y_label: None,
             footer_leading: None,
             footer: None,
+            stacked: false,
             debug_selector: None,
         }
     }
@@ -938,6 +1156,14 @@ impl ModalShell {
 
     pub fn footer(mut self, content: impl IntoElement) -> Self {
         self.footer = Some(content.into_any_element());
+        self
+    }
+
+    /// Marks a secondary modal stacked over another active modal so its
+    /// backdrop paints translucent [`ResolvedTheme::scrim`] instead of covering
+    /// the lower modal with an opaque workspace blur snapshot.
+    pub const fn stacked(mut self, stacked: bool) -> Self {
+        self.stacked = stacked;
         self
     }
 
@@ -1037,7 +1263,15 @@ impl ModalShell {
             panel = panel.debug_selector(move || key.to_string());
         }
 
-        animate_modal_layer(self.layer_id, self.panel_id, panel, *theme, ui)
+        animate_modal_layer(
+            self.layer_id,
+            self.panel_id,
+            panel,
+            *theme,
+            self.stacked,
+            ui,
+            cx,
+        )
     }
 }
 
@@ -1051,6 +1285,7 @@ impl std::fmt::Debug for ModalShell {
             .field("max_width", &self.max_width)
             .field("height", &self.height)
             .field("scrollable", &self.scrollable)
+            .field("stacked", &self.stacked)
             .finish_non_exhaustive()
     }
 }
@@ -1376,7 +1611,15 @@ impl SplitModalShell {
             panel = panel.debug_selector(move || key.to_string());
         }
 
-        animate_modal_layer(self.layer_id, self.panel_id, panel, *theme, ui)
+        animate_modal_layer(
+            self.layer_id,
+            self.panel_id,
+            panel,
+            *theme,
+            false,
+            ui,
+            cx,
+        )
     }
 }
 
@@ -2383,5 +2626,203 @@ mod tests {
             cx.update(|window, _| explicit_target.is_focused(window)),
             "set_modal_with_restore on close must restore the explicit target"
         );
+    }
+
+    #[gpui::test]
+    fn modal_backdrop_cache_lifecycle_in_overlay_host(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| LayerHarness {
+            ui: UiContext::new(crate::ThemeOptions::default(), true, cx),
+        });
+        let overlays =
+            cx.read_entity(&view, |view, _| view.ui.overlays.clone());
+        let theme = cx.read_entity(&view, |view, _| view.ui.theme.clone());
+
+        // Popup -> modal on headless TestWindow degrades cleanly without
+        // lingering in `pending_clean_capture`.
+        cx.update(|window, cx| {
+            overlays.update(cx, |host, cx| {
+                host.set_modal(None, window, cx);
+                host.set_popup(Some("user-menu".into()), window, cx);
+                host.set_modal(Some("settings".into()), window, cx);
+                assert!(!host.modal_backdrop_pending());
+                assert!(host.modal_backdrop(true).is_none());
+            });
+        });
+
+        // Injecting a synthetic blurred snapshot exposes it only for the
+        // matching theme polarity, drops it when closing, and invalidates it on
+        // live theme switch.
+        cx.update(|window, cx| {
+            let img = crate::backdrop_blur::build_render_image(
+                16,
+                16,
+                vec![28u8; 16 * 16 * 4],
+            )
+            .expect("synthetic blur image");
+            let size = crate::backdrop_blur::ClientPixelSize {
+                width: 1280,
+                height: 820,
+            };
+            overlays.update(cx, |host, cx| {
+                host.backdrop.store(img, size, true, window, cx);
+                assert!(host.modal_backdrop(true).is_some());
+                assert!(host.modal_backdrop(false).is_none());
+            });
+            // Live theme switch Dark -> Light invalidates stale dark snapshot.
+            theme.update(cx, |state, cx| {
+                state.update(crate::ThemeOptions::default(), false, cx);
+            });
+            overlays.update(cx, |host, cx| {
+                host.set_modal(Some("settings".into()), window, cx);
+                assert!(host.modal_backdrop(true).is_none());
+                assert!(host.modal_backdrop(false).is_none());
+            });
+
+            // Re-store and verify closing the modal drops the snapshot.
+            let img2 = crate::backdrop_blur::build_render_image(
+                16,
+                16,
+                vec![240u8; 16 * 16 * 4],
+            )
+            .expect("synthetic light blur image");
+            overlays.update(cx, |host, cx| {
+                host.backdrop.store(img2, size, false, window, cx);
+                assert!(host.modal_backdrop(false).is_some());
+                host.set_modal(None, window, cx);
+                assert!(host.modal_backdrop(false).is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn backdrop_generation_guards_stale_callbacks_and_blocks_popups_and_drawers(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| LayerHarness {
+            ui: UiContext::new(crate::ThemeOptions::default(), true, cx),
+        });
+        let overlays =
+            cx.read_entity(&view, |view, _| view.ui.overlays.clone());
+
+        cx.update(|window, cx| {
+            let img = crate::backdrop_blur::build_render_image(
+                16,
+                16,
+                vec![28u8; 16 * 16 * 4],
+            )
+            .expect("synthetic blur image");
+            let size = crate::backdrop_blur::ClientPixelSize {
+                width: 1280,
+                height: 820,
+            };
+            overlays.update(cx, |host, cx| {
+                // 1) Stale generation token must no-op when completed out of order.
+                host.backdrop
+                    .store(Arc::clone(&img), size, true, window, cx);
+                let stale_gen = host.backdrop.begin_pending_capture(window, cx);
+                assert!(host.modal_backdrop_pending());
+                assert!(host.modal_backdrop(true).is_none());
+
+                // 2) `set_popup(Some(...))` must not sneak a popup in during pending capture.
+                host.set_popup(Some("late-menu".into()), window, cx);
+                assert!(host.popup_focus().is_none());
+
+                // 3) Superseding via close/reopen invalidates `stale_gen`.
+                host.set_modal(None, window, cx);
+                assert!(!host.modal_backdrop_pending());
+                host.set_modal(Some("settings".into()), window, cx);
+                let fresh_gen = host.backdrop.begin_pending_capture(window, cx);
+                assert_ne!(stale_gen, fresh_gen);
+                host.complete_pending_backdrop_capture(stale_gen, window, cx);
+                assert!(host.modal_backdrop_pending());
+
+                // 4) `capture_backdrop = false` clears prior cache and skips capture.
+                host.backdrop.store(img, size, true, window, cx);
+                assert!(host.modal_backdrop(true).is_some());
+                host.set_modal_with_options(
+                    Some("board-inspector-drawer".into()),
+                    None,
+                    false,
+                    window,
+                    cx,
+                );
+                assert!(host.modal_active());
+                assert!(host.modal_backdrop(true).is_none());
+                assert!(!host.modal_backdrop_pending());
+            });
+        });
+    }
+
+    struct StackedShellHarness {
+        ui: UiContext,
+    }
+
+    impl Render for StackedShellHarness {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            self.ui.overlays.update(cx, |host, _| {
+                host.begin_frame(window);
+            });
+            let theme = self.ui.snapshot(cx);
+            div().size_full().relative().child(
+                ModalShell::new("stacked-modal", "Stacked modal")
+                    .stacked(true)
+                    .title("Unlock")
+                    .body(div().child("Secondary confirmation"))
+                    .render(&theme, &self.ui, cx),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn stacked_modal_skips_cached_blur_image_and_renders_scrim_only(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| StackedShellHarness {
+            ui: UiContext::new(crate::ThemeOptions::default(), true, cx),
+        });
+        let overlays =
+            cx.read_entity(&view, |view, _| view.ui.overlays.clone());
+        let theme = cx.read_entity(&view, |view, cx| view.ui.snapshot(cx));
+        cx.update(|window, cx| {
+            let img = crate::backdrop_blur::build_render_image(
+                16,
+                16,
+                vec![28u8; 16 * 16 * 4],
+            )
+            .expect("synthetic blur image");
+            let size = crate::backdrop_blur::ClientPixelSize {
+                width: 1280,
+                height: 820,
+            };
+            overlays.update(cx, |host, cx| {
+                host.set_modal(Some("lower-modal".into()), window, cx);
+                host.backdrop.store(img, size, true, window, cx);
+                assert!(host.modal_backdrop(true).is_some());
+
+                let (primary_img, primary_pending, primary_scrim) =
+                    resolved_modal_backdrop(host, theme, false);
+                assert!(primary_img.is_some());
+                assert!(!primary_pending);
+                assert_eq!(primary_scrim, theme.scrim_over_blur());
+
+                let (stacked_img, stacked_pending, stacked_scrim) =
+                    resolved_modal_backdrop(host, theme, true);
+                assert!(stacked_img.is_none());
+                assert!(!stacked_pending);
+                assert_eq!(stacked_scrim, theme.scrim());
+            });
+        });
+        // Drawing the stacked shell must succeed cleanly while `OverlayHost` still
+        // retains the lower modal's cached backdrop without covering it.
+        draw(cx);
+        cx.read_entity(&view, |view, cx| {
+            let host = view.ui.overlays.read(cx);
+            assert!(host.modal_backdrop(true).is_some());
+            assert!(!host.modal_backdrop_pending());
+        });
     }
 }

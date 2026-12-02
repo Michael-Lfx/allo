@@ -171,6 +171,12 @@ function inspect(path, source, prepared) {
           `direct ${name}() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}`,
         );
       }
+      for (const match of code.matchAll(/\.\s*(scrim|scrim_over_blur)\s*\(/g)) {
+        add(
+          match.index,
+          `direct .${match[1]}() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}`,
+        );
+      }
       const ranges = functions(code);
       for (const match of code.matchAll(/\b(?:rgb|rgba)\s*\(/g)) {
         const name = ranges.find(range => range.start <= match.index && range.end >= match.index)?.name;
@@ -345,11 +351,13 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { Textarea::new(&s); }"), ["flowy-studio/src/composer.rs:1: direct Textarea::new() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "#[cfg(test)]\nfn test_form() { text_input(\"a\", &s, &t); Input::new(&s); }"), []));
 
-  // Direct modal_layer() / dialog() forbidden outside flowy-ui
+  // Direct modal_layer() / dialog() / .scrim() / .scrim_over_blur() forbidden outside flowy-ui
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn m() { theme::modal_layer(\"id\", content, &t); }"), ["flowy-app/src/example.rs:1: direct modal_layer() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn m() { dialog(\"id\", \"title\", &t); }"), ["flowy-studio/src/example.rs:1: direct dialog() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn dialog() {} fn m(s: &S) { s.dialog(); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/overlays.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim()); }"), ["flowy-app/src/example.rs:1: direct .scrim() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim_over_blur()); }"), ["flowy-studio/src/example.rs:1: direct .scrim_over_blur() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/overlays.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); div().bg(t.scrim()).bg(t.scrim_over_blur()); }"), []));
 
   // .border_l_2() forbidden outside flowy-studio/src/markdown.rs
   check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "fn q() { div().border_l_2(); }"), ["flowy-studio/src/feed/bubbles.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-studio/src/markdown.rs)"]));

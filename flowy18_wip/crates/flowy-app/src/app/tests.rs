@@ -1764,3 +1764,54 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn activate_dialog_clears_skills_create_menu_and_library_popup(
+    cx: &mut TestAppContext,
+) {
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    let root = test_root();
+    std::fs::create_dir_all(&root).unwrap();
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app =
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.screen = Screen::Main;
+        app.section = Section::Skills;
+        app.ota.checked = true;
+        app.skills.create_menu = true;
+        app
+    });
+    draw(cx);
+    app.read_with(cx, |app, cx| {
+        assert!(app.skills.create_menu);
+        assert_eq!(
+            app.ui.overlays.read(cx).active_scope(),
+            Some("skills-create-menu".into())
+        );
+    });
+
+    app.update(cx, |app, cx| {
+        app.activate_dialog(state::ActiveDialog::QuickSearch, cx);
+    });
+    draw(cx);
+    app.read_with(cx, |app, cx| {
+        assert!(!app.skills.create_menu);
+        assert_eq!(
+            app.ui.overlays.read(cx).active_scope(),
+            Some("quick-search".into())
+        );
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

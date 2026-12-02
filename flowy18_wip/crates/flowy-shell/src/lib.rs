@@ -4,9 +4,9 @@
 
 mod autostart;
 mod deep_link;
+mod notify;
 #[cfg(target_os = "macos")]
 mod open_panel_warm;
-mod notify;
 // `gpui-tray` bridges several GPUI type graphs behind cargo features; the workspace
 // selects `gpui-kit`, whose real package is `gpui-pre`, so the tray types match.
 mod tray;

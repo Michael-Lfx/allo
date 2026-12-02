@@ -12,12 +12,23 @@ publish = false
 gpui = { workspace = true }
 gpui-kit = { workspace = true }
 derive_more = { version = "2", default-features = false, features = ["deref", "deref_mut"] }
+image = { version = "0.25", default-features = false }
 phf = { version = "0.11", features = ["macros"] }
 smallvec = "1"
 web-time = "1"
 unicode-segmentation = "1"
 log = "0.4"
 serde = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 gpui_platform = { workspace = true }

@@ -363,6 +363,7 @@ impl LibraryPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.close_popup(cx);
         if !self.internal_previews {
             cx.emit(LibraryEvent::PreviewRequested(id.to_owned()));
             return;
@@ -455,8 +456,16 @@ impl LibraryPanel {
                 preview.request_bytes(request_id, cx);
             });
         }
-        self.popup = None;
         cx.notify();
+    }
+
+    pub fn close_popup(&mut self, cx: &mut Context<'_, Self>) {
+        if self.popup.take().is_some() {
+            self.ui
+                .overlays
+                .update(cx, theme::OverlayHost::clear_point_anchors);
+            cx.notify();
+        }
     }
 
     pub fn modal_scope(&self) -> Option<SharedString> {
@@ -1600,6 +1609,9 @@ impl LibraryPanel {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> Option<gpui::AnyElement> {
+        if self.preview.is_some() {
+            return None;
+        }
         let popup = self.popup.as_ref()?;
         let t = self.theme(cx);
         let metrics = t.control_metrics();
@@ -1822,7 +1834,9 @@ impl Render for LibraryPanel {
                             .render(window),
                     ),
             );
-        if let Some(popup) = self.popup(window, cx) {
+        if self.preview.is_none()
+            && let Some(popup) = self.popup(window, cx)
+        {
             root = root.child(popup);
         }
         if let Some(preview) = self.preview_layer() {
@@ -2085,14 +2099,30 @@ mod tests {
             let item = &panel.model.items[0];
             (item.id.clone(), item.title.clone())
         });
+        draw(cx);
         activate(cx, &format!("library-row-{id}"));
         assert_eq!(
             events.lock().unwrap().as_slice(),
-            &[LibraryEvent::PreviewRequested(id)]
+            &[LibraryEvent::PreviewRequested(id.clone())]
         );
+
+        // If a popup is open when production `preview_item` fires (e.g. from an
+        // item menu action), the popup must still be cleared before returning.
+        activate(cx, "library-sort");
+        assert!(painted(cx, "library-sort-newest"));
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.preview_item(&id, window, cx));
+        });
+        draw(cx);
+        assert_eq!(events.lock().unwrap().len(), 2);
         cx.read_entity(&panel, |panel, _| {
             assert!(panel.preview.is_none());
             assert!(panel.preview_view.is_none());
+            assert!(
+                panel.popup.is_none(),
+                "production preview_item must clear active popup before early return"
+            );
+            assert!(panel.popup_scope().is_none());
         });
     }
 

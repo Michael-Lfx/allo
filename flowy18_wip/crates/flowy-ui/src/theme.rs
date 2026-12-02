@@ -373,9 +373,16 @@ impl ResolvedTheme {
         };
         px(base + adjustment)
     }
-    /// Backdrop scrim behind centered modal shells.
+    /// Backdrop scrim behind centered modal shells when no blurred snapshot is
+    /// available (headless tests, non-Windows platforms, or after live resize /
+    /// theme switches).
     pub fn scrim(self) -> Rgba {
         rgb(0x000a_0a09).opacity(if self.dark { 0.68 } else { 0.30 })
+    }
+    /// Lighter backdrop veil composited above a live blurred modal snapshot so
+    /// the softly blurred workspace remains perceptible behind centered modals.
+    pub fn scrim_over_blur(self) -> Rgba {
+        rgb(0x000a_0a09).opacity(if self.dark { 0.46 } else { 0.20 })
     }
     /// Corner radius for single-line inputs, selects, buttons, and menu rows (`8px`).
     pub const fn radius_control(self) -> Pixels {
@@ -1157,5 +1164,8 @@ mod reference_tests {
 
         assert!((dark.scrim().a - 0.68).abs() < 0.001);
         assert!((light.scrim().a - 0.30).abs() < 0.001);
+        assert!((dark.scrim_over_blur().a - 0.46).abs() < 0.001);
+        assert!((light.scrim_over_blur().a - 0.20).abs() < 0.001);
+        assert_ne!(dark.scrim_over_blur().opacity(1.0), rgb(0x0000_0000));
     }
 }
