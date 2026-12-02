@@ -1428,7 +1428,6 @@ impl StudioPanel {
             drawer_open,
             router_attn_pip,
             ROUTER_AGENT_ID.to_owned(),
-            group.session_id.clone(),
             cx,
         );
 
@@ -1781,7 +1780,6 @@ impl StudioPanel {
             drawer_open,
             attn_pip,
             worker.session_id.clone(),
-            worker.session_id.clone(),
             cx,
         );
 
@@ -1828,7 +1826,6 @@ impl StudioPanel {
         open: bool,
         pip_color: Option<Rgba>,
         agent_id: String,
-        _trace_sid: String,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let icon_btn = theme::IconButton::new(

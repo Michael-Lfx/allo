@@ -799,6 +799,8 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
                     bad.extend(
                         window.find_all_by_label("chat.no_full_text_available"),
                     );
+                    bad.extend(window.find_all_by_label("{count}"));
+                    bad.extend(window.find_all_by_label("{"));
                     bad
                 });
                 assert!(

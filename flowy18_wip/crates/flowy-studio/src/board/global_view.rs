@@ -216,6 +216,7 @@ impl StudioPanel {
             return None;
         }
 
+        let item_count = items.len();
         let mut chips = div()
             .flex_1()
             .min_w_0()
@@ -314,7 +315,10 @@ impl StudioPanel {
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(self.theme.muted())
-                        .child(self.t("board.task_filter_attention")),
+                        .child(self.tf(
+                            "board.task_filter_attention",
+                            &[("count", &item_count.to_string())],
+                        )),
                 )
                 .child(chips)
                 .into_any_element(),
