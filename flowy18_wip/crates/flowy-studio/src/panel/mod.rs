@@ -79,6 +79,7 @@ pub enum StudioEvent {
     /// Requests the host to open the OS folder picker and bind the selected
     /// local directory to the current Home draft task.
     PickDraftWorkspace,
+    DrawerWidthChanged(f32),
     /// Requests the host's unified session context menu at an explicit pointer
     /// position (right-click on Progress Board session rows).
     OpenSessionMenu {
@@ -103,6 +104,7 @@ pub struct StudioConfig {
     pub model_info_open: bool,
     pub store_root: PathBuf,
     pub llm: LlmConfig,
+    pub drawer_width: f32,
 }
 
 impl std::fmt::Debug for StudioConfig {
@@ -341,8 +343,8 @@ pub struct StudioPanel {
     /// Scope filter for Workspace Files inside the Deliverables tab (`Latest` vs `All`).
     pub(crate) deliverables_view_scope:
         crate::deliverables::DeliverablesViewScope,
-    /// Whether the user expanded the right drawer into its wide workbench width.
-    pub(crate) drawer_wide: bool,
+    pub(crate) drawer_width: f32,
+    pub(crate) drawer_resize: Option<flowy_ui::PanelResizeDrag>,
     /// Background-probed local file sizes keyed by canonical path.
     pub(crate) deliverable_sizes:
         std::collections::HashMap<String, Option<u64>>,
@@ -434,6 +436,7 @@ impl StudioPanel {
             model_info_open,
             store_root,
             llm,
+            drawer_width,
         } = config;
         // The placeholder has to be set through the generic setter: the
         // builder form only exists on the single-line state. Without it the
@@ -747,7 +750,8 @@ impl StudioPanel {
             drawer_preview: DrawerPreviewState::default(),
             deliverables_view_scope:
                 crate::deliverables::DeliverablesViewScope::Latest,
-            drawer_wide: false,
+            drawer_width,
+            drawer_resize: None,
             deliverable_sizes: std::collections::HashMap::new(),
             drawer_meta_generation: 0,
             drawer_meta_task: None,

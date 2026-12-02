@@ -1,12 +1,17 @@
 pub use flowy_agent::{FlexProvider, LlmConfig, Model, Plan};
 use flowy_i18n::Locale;
-pub use flowy_ui::{Accent, Density, ThemeMode};
+pub use flowy_ui::{
+    Accent, DOCK_MAX_WIDTH, DOCK_MIN_WIDTH, DOCK_WIDTH, Density, ThemeMode,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
 const VERSION: u32 = 2;
 const MIN_SUPPORTED_VERSION: u32 = 1;
+const DRAWER_WIDTH_DEFAULT: f32 = 360.0;
+const DRAWER_WIDTH_MIN: f32 = 280.0;
+const DRAWER_WIDTH_MAX: f32 = 620.0;
 
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
@@ -19,7 +24,7 @@ pub enum SendMode {
     Interrupt,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
     pub locale: Locale,
     pub send_mode: SendMode,
@@ -41,6 +46,8 @@ pub struct Preferences {
     pub flex_provider: Option<FlexProvider>,
     pub flex_api_key: String,
     pub skills: Vec<String>,
+    pub dock_width: f32,
+    pub drawer_width: f32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,6 +92,10 @@ struct File {
     flex_api_key: String,
     #[serde(default)]
     skills: Vec<String>,
+    #[serde(default = "default_dock_width")]
+    dock_width: f32,
+    #[serde(default = "default_drawer_width")]
+    drawer_width: f32,
 }
 
 const fn default_true() -> bool {
@@ -93,6 +104,24 @@ const fn default_true() -> bool {
 
 const fn default_font_size() -> u8 {
     14
+}
+
+const fn default_dock_width() -> f32 {
+    DOCK_WIDTH
+}
+
+const fn default_drawer_width() -> f32 {
+    DRAWER_WIDTH_DEFAULT
+}
+
+#[must_use]
+pub fn clamp_dock_width(width: f32) -> f32 {
+    width.clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH)
+}
+
+#[must_use]
+pub fn clamp_drawer_width(width: f32) -> f32 {
+    width.clamp(DRAWER_WIDTH_MIN, DRAWER_WIDTH_MAX)
 }
 
 const fn clamp_font_size(size: u8) -> u8 {
@@ -128,6 +157,8 @@ impl Default for Preferences {
             flex_provider: None,
             flex_api_key: String::new(),
             skills: Vec::new(),
+            dock_width: DOCK_WIDTH,
+            drawer_width: DRAWER_WIDTH_DEFAULT,
         }
     }
 }
@@ -180,6 +211,8 @@ impl Preferences {
             flex_provider: None,
             flex_api_key: String::new(),
             skills: Vec::new(),
+            dock_width: default_dock_width(),
+            drawer_width: default_drawer_width(),
         });
         if !(MIN_SUPPORTED_VERSION..=VERSION).contains(&file.version) {
             return Self::default();
@@ -216,6 +249,8 @@ impl Preferences {
             flex_provider: file.flex_provider,
             flex_api_key: file.flex_api_key,
             skills: file.skills,
+            dock_width: clamp_dock_width(file.dock_width),
+            drawer_width: clamp_drawer_width(file.drawer_width),
         }
     }
 
@@ -257,6 +292,8 @@ impl Preferences {
             flex_provider: self.flex_provider,
             flex_api_key: self.flex_api_key.clone(),
             skills: self.skills.clone(),
+            dock_width: self.dock_width,
+            drawer_width: self.drawer_width,
         };
         let bytes =
             serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
@@ -419,6 +456,40 @@ mod tests {
         assert_eq!(minimal.locale, Locale::En);
         assert!(minimal.notify_browser);
         assert_eq!(minimal.send_mode, super::SendMode::Quiet);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn panel_width_defaults_and_clamp_on_load() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-panel-width-{nanos}-{id}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        fs::write(
+            &path,
+            r#"{"version":2,"locale":"en","dock_width":900,"drawer_width":50}"#,
+        )
+        .unwrap();
+        let prefs = Preferences::load(&dir);
+        assert_eq!(prefs.dock_width, flowy_ui::DOCK_MAX_WIDTH);
+        assert_eq!(prefs.drawer_width, 280.0);
+        fs::write(&path, r#"{"version":2,"locale":"en"}"#).unwrap();
+        let legacy = Preferences::load(&dir);
+        assert_eq!(legacy.dock_width, flowy_ui::DOCK_WIDTH);
+        assert_eq!(legacy.drawer_width, 360.0);
+        let mut saved = legacy;
+        saved.dock_width = 300.0;
+        saved.drawer_width = 500.0;
+        saved.save(&dir);
+        let reloaded = Preferences::load(&dir);
+        assert_eq!(reloaded.dock_width, 300.0);
+        assert_eq!(reloaded.drawer_width, 500.0);
         let _ = fs::remove_dir_all(dir);
     }
 }

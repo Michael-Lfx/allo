@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "No usable report or final answer was produced, and no deliverable file is available.",
   "chat.no_full_text_available": "No usable brief was generated in this run, so there is no full text to paste.",
   "chat.full_text_truncated_open_file": "The original content is too large or non-text; open the file directly: {name}",
-  "chat.choose_file_preview_prompt": "Multiple deliverable snapshots are available; choose one to inspect:"
+  "chat.choose_file_preview_prompt": "Multiple deliverable snapshots are available; choose one to inspect:",
+  "a11y.resize_dock": "Resize sidebar",
+  "a11y.resize_drawer": "Resize drawer"
 }

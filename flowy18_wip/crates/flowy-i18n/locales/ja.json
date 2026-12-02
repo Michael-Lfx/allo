@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "利用可能なレポートまたは最終回答が生成されず、納品可能な成果物ファイルもありません。",
   "chat.no_full_text_available": "今回は利用可能なレポートが生成されなかったため、貼り付けられる全文はありません。",
   "chat.full_text_truncated_open_file": "元の内容が大きいかプレーンテキストではないため、ファイルを直接開いて確認してください：{name}",
-  "chat.choose_file_preview_prompt": "複数の結果ファイルスナップショットが利用可能です。開くものを選択してください："
+  "chat.choose_file_preview_prompt": "複数の結果ファイルスナップショットが利用可能です。開くものを選択してください：",
+  "a11y.resize_dock": "サイドバーの幅を変更",
+  "a11y.resize_drawer": "ドロワーの幅を変更"
 }

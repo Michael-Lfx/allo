@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Nenhum relatório utilizável ou resposta final foi gerado, e nenhum arquivo entregável está disponível.",
   "chat.no_full_text_available": "Não foi gerado nenhum relatório utilizável desta vez, portanto não há texto completo para colar.",
   "chat.full_text_truncated_open_file": "O conteúdo original é muito longo ou não é texto simples; abra o arquivo diretamente: {name}",
-  "chat.choose_file_preview_prompt": "Há vários instantâneos de arquivos de resultado disponíveis; escolha um para visualizar:"
+  "chat.choose_file_preview_prompt": "Há vários instantâneos de arquivos de resultado disponíveis; escolha um para visualizar:",
+  "a11y.resize_dock": "Redimensionar barra lateral",
+  "a11y.resize_drawer": "Redimensionar gaveta"
 }

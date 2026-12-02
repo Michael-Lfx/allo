@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Kullanılabilir bir özet veya nihai yanıt üretilmedi ve teslim edilebilir bir dosya bulunmuyor.",
   "chat.no_full_text_available": "Bu sefer kullanılabilir bir özet üretilmediğinden şu anda yapıştırılabilecek tam metin yok.",
   "chat.full_text_truncated_open_file": "Özgün içerik çok uzun veya düz metin değil; lütfen dosyayı doğrudan açın: {name}",
-  "chat.choose_file_preview_prompt": "Açılabilir birden fazla sonuç dosyası anlık görüntüsü var; incelemek için birini seçin:"
+  "chat.choose_file_preview_prompt": "Açılabilir birden fazla sonuç dosyası anlık görüntüsü var; incelemek için birini seçin:",
+  "a11y.resize_dock": "Kenar çubuğu genişliğini ayarla",
+  "a11y.resize_drawer": "Çekmece genişliğini ayarla"
 }

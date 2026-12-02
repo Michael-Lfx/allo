@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "No se generó un informe útil ni una respuesta final, y no hay ningún archivo entregable disponible.",
   "chat.no_full_text_available": "Esta vez no se generó un informe útil, así que no hay texto completo para pegar.",
   "chat.full_text_truncated_open_file": "El contenido original es demasiado largo o no es texto plano; abre directamente el archivo: {name}",
-  "chat.choose_file_preview_prompt": "Hay varias instantáneas de archivos de resultado disponibles; elige una para inspeccionar:"
+  "chat.choose_file_preview_prompt": "Hay varias instantáneas de archivos de resultado disponibles; elige una para inspeccionar:",
+  "a11y.resize_dock": "Cambiar ancho del panel lateral",
+  "a11y.resize_drawer": "Cambiar ancho del cajón"
 }

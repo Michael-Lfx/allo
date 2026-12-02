@@ -119,6 +119,7 @@ pub struct FlowyApp {
     pub(crate) flex: FlexState,
     pub user_menu: bool,
     pub prefs: Preferences,
+    pub(crate) dock_resize: Option<flowy_ui::PanelResizeDrag>,
     pub i18n: I18n,
     catalog_task: Option<Task<()>>,
     catalog_generation: u64,
@@ -311,6 +312,7 @@ impl FlowyApp {
             // The cloud model catalog owns the live LLM config. Never fall back
             // to environment/BYOK configuration here.
             let llm = Self::disconnected_config();
+            let drawer_width = prefs.drawer_width;
             let ui = ui.clone();
             cx.new(move |cx| {
                 let config = flowy_studio::StudioConfig {
@@ -322,6 +324,7 @@ impl FlowyApp {
                     model_info_open,
                     store_root,
                     llm,
+                    drawer_width,
                 };
                 if cfg!(test) {
                     // The deterministic GPUI harness uses the synchronous
@@ -626,6 +629,7 @@ impl FlowyApp {
             },
             user_menu: false,
             prefs,
+            dock_resize: None,
             i18n,
             catalog_task: None,
             catalog_generation: 0,
@@ -965,6 +969,12 @@ impl FlowyApp {
             StudioEvent::PickDraftWorkspace => {
                 self.pick_draft_workspace_folder(cx);
             }
+            StudioEvent::DrawerWidthChanged(width) => {
+                self.prefs.drawer_width =
+                    crate::prefs::clamp_drawer_width(*width);
+                self.prefs.save(self.store.root());
+                cx.notify();
+            }
         }
         if section_synced {
             cx.notify();
@@ -1034,6 +1044,55 @@ impl FlowyApp {
         .detach();
     }
 
+    fn dock_display_width(&self) -> f32 {
+        self.dock_resize
+            .map(|drag| drag.current_width)
+            .unwrap_or(self.prefs.dock_width)
+    }
+
+    pub(super) fn begin_dock_resize(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.dock_resize = Some(flowy_ui::PanelResizeDrag::new(
+            position,
+            self.prefs.dock_width,
+            flowy_ui::PanelResizeEdge::Trailing,
+            flowy_ui::DOCK_MIN_WIDTH,
+            flowy_ui::DOCK_MAX_WIDTH,
+            flowy_ui::DOCK_WIDTH,
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn update_dock_resize(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(drag) = self.dock_resize.as_mut() {
+            drag.width_at(event.position);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_dock_resize(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(drag) = self.dock_resize.take() {
+            self.prefs.dock_width =
+                crate::prefs::clamp_dock_width(drag.current_width);
+            self.prefs.save(self.store.root());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_dock_width(&mut self, cx: &mut Context<'_, Self>) {
+        self.dock_resize = None;
+        self.prefs.dock_width = flowy_ui::DOCK_WIDTH;
+        self.prefs.save(self.store.root());
+        cx.notify();
+    }
+
     fn main_canvas(
         &self,
         window: &mut Window,
@@ -1060,6 +1119,16 @@ impl FlowyApp {
         } else {
             canvas.child(self.studio.clone())
         };
+        if self.dock_resize.is_some() {
+            canvas = canvas.child(flowy_ui::panel_resize_capture(
+                cx.listener(|app, event, _, cx| {
+                    app.update_dock_resize(event, cx);
+                }),
+                cx.listener(|app, _event, _, cx| {
+                    app.finish_dock_resize(cx);
+                }),
+            ));
+        }
         canvas
     }
 

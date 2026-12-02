@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Không tạo được bản tóm tắt khả dụng hoặc câu trả lời cuối cùng, và không có tệp kết quả có thể bàn giao.",
   "chat.no_full_text_available": "Lần này chưa tạo được bản tóm tắt khả dụng nên hiện không có toàn văn để dán.",
   "chat.full_text_truncated_open_file": "Nội dung gốc quá dài hoặc không phải văn bản thuần; vui lòng mở trực tiếp tệp: {name}",
-  "chat.choose_file_preview_prompt": "Phát hiện nhiều ảnh chụp tệp kết quả có thể mở; vui lòng chọn một tệp để xem:"
+  "chat.choose_file_preview_prompt": "Phát hiện nhiều ảnh chụp tệp kết quả có thể mở; vui lòng chọn một tệp để xem:",
+  "a11y.resize_dock": "Điều chỉnh độ rộng thanh bên",
+  "a11y.resize_drawer": "Điều chỉnh độ rộng ngăn"
 }

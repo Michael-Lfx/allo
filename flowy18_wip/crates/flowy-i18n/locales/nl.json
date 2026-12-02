@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Er is geen bruikbaar rapport of definitief antwoord geproduceerd, en er is geen opleverbestand beschikbaar.",
   "chat.no_full_text_available": "Er is deze keer geen bruikbaar rapport gegenereerd, dus er is momenteel geen volledige tekst om te plakken.",
   "chat.full_text_truncated_open_file": "De oorspronkelijke inhoud is te lang of geen platte tekst; open het bestand rechtstreeks: {name}",
-  "chat.choose_file_preview_prompt": "Er zijn meerdere momentopnamen van resultaatbestanden beschikbaar; kies er een om te openen:"
+  "chat.choose_file_preview_prompt": "Er zijn meerdere momentopnamen van resultaatbestanden beschikbaar; kies er een om te openen:",
+  "a11y.resize_dock": "Zijbalk breedte aanpassen",
+  "a11y.resize_drawer": "Lade breedte aanpassen"
 }

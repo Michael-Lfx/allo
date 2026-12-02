@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "这次没有生成可用的简报或答复内容，也没有可交付的结果文件。",
   "chat.no_full_text_available": "这次没有生成可用的简报，目前没有全文可贴。",
   "chat.full_text_truncated_open_file": "原文较长或为非纯文本格式，请直接打开原文件查看：{name}",
-  "chat.choose_file_preview_prompt": "检测到多份可打开的结果文件，请选择要查看的快照："
+  "chat.choose_file_preview_prompt": "检测到多份可打开的结果文件，请选择要查看的快照：",
+  "a11y.resize_dock": "调整侧边栏宽度",
+  "a11y.resize_drawer": "调整抽屉宽度"
 }

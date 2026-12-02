@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Es wurden weder ein verwertbarer Bericht noch eine finale Antwort noch eine lieferbare Ergebnisdatei erzeugt.",
   "chat.no_full_text_available": "Diesmal wurde kein verwertbarer Bericht erstellt, daher ist aktuell kein Volltext zum Einfügen vorhanden.",
   "chat.full_text_truncated_open_file": "Der Originalinhalt ist zu umfangreich oder kein reiner Text; bitte öffnen Sie die Datei direkt: {name}",
-  "chat.choose_file_preview_prompt": "Es sind mehrere Ergebnisdatei-Schnappschüsse verfügbar; wählen Sie einen zur Ansicht:"
+  "chat.choose_file_preview_prompt": "Es sind mehrere Ergebnisdatei-Schnappschüsse verfügbar; wählen Sie einen zur Ansicht:",
+  "a11y.resize_dock": "Seitenleiste verbreitern",
+  "a11y.resize_drawer": "Panel verbreitern"
 }

@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Non è stato prodotto alcun riepilogo utilizzabile né una risposta finale, e non è disponibile alcun file consegnabile.",
   "chat.no_full_text_available": "Questa volta non è stato generato alcun riepilogo utilizzabile, quindi non c'è testo completo da incollare.",
   "chat.full_text_truncated_open_file": "Il contenuto originale è troppo lungo o non è testo semplice; apri direttamente il file: {name}",
-  "chat.choose_file_preview_prompt": "Sono disponibili più snapshot di file risultato; scegline uno da aprire:"
+  "chat.choose_file_preview_prompt": "Sono disponibili più snapshot di file risultato; scegline uno da aprire:",
+  "a11y.resize_dock": "Ridimensiona barra laterale",
+  "a11y.resize_drawer": "Ridimensiona cassetto"
 }

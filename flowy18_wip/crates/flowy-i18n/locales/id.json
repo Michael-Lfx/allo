@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Tidak ada laporan yang dapat digunakan atau jawaban akhir yang dihasilkan, dan tidak ada file hasil yang tersedia.",
   "chat.no_full_text_available": "Tidak ada laporan yang dapat digunakan pada proses ini, sehingga belum ada teks lengkap untuk ditempel.",
   "chat.full_text_truncated_open_file": "Konten asli terlalu panjang atau bukan teks biasa; buka file secara langsung: {name}",
-  "chat.choose_file_preview_prompt": "Tersedia beberapa snapshot file hasil; pilih satu untuk dilihat:"
+  "chat.choose_file_preview_prompt": "Tersedia beberapa snapshot file hasil; pilih satu untuk dilihat:",
+  "a11y.resize_dock": "Ubah lebar bilah samping",
+  "a11y.resize_drawer": "Ubah lebar laci"
 }

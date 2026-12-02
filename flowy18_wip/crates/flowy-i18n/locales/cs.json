@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Nebyl vytvořen žádný použitelný souhrn ani konečná odpověď a není dostupný žádný výstupní soubor.",
   "chat.no_full_text_available": "Tentokrát nebyl vygenerován žádný použitelný souhrn, takže není k dispozici žádný celý text ke vložení.",
   "chat.full_text_truncated_open_file": "Původní obsah je příliš dlouhý nebo není prostým textem; otevřete přímo soubor: {name}",
-  "chat.choose_file_preview_prompt": "Bylo nalezeno více snímků výstupních souborů; vyberte ten, který chcete otevřít:"
+  "chat.choose_file_preview_prompt": "Bylo nalezeno více snímků výstupních souborů; vyberte ten, který chcete otevřít:",
+  "a11y.resize_dock": "Změnit šířku postranního panelu",
+  "a11y.resize_drawer": "Změnit šířku zásuvky"
 }

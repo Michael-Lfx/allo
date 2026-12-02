@@ -1101,5 +1101,7 @@
   "chat.result_missing_deliverable": "Aucun rapport exploitable ni réponse finale n'a été produit, et aucun fichier livrable n'est disponible.",
   "chat.no_full_text_available": "Aucun rapport exploitable n'a été généré cette fois-ci ; aucun texte complet n'est disponible à coller.",
   "chat.full_text_truncated_open_file": "Le contenu d'origine est trop volumineux ou n'est pas en texte brut ; ouvrez directement le fichier : {name}",
-  "chat.choose_file_preview_prompt": "Plusieurs instantanés de fichiers livrables sont disponibles ; sélectionnez-en un à consulter :"
+  "chat.choose_file_preview_prompt": "Plusieurs instantanés de fichiers livrables sont disponibles ; sélectionnez-en un à consulter :",
+  "a11y.resize_dock": "Redimensionner le panneau latéral",
+  "a11y.resize_drawer": "Redimensionner le tiroir"
 }
