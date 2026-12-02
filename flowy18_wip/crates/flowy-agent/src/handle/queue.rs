@@ -2240,21 +2240,44 @@ mod tests {
             }
             assert_eq!(first.session_status(&legacy_id), TurnStatus::Completed);
 
-            // Simulate crash while a legacy receipt targeting `legacy_id` was
-            // queued and `index.json` still recorded `Running`.
+            // Simulate crash while a later legacy turn targeting `legacy_id`
+            // was Running and a legacy receipt remained queued.
+            let engine_updated_at = lock(&first.inner.engine)
+                .as_ref()
+                .and_then(|eng| eng.session(&legacy_id))
+                .map_or(0, |rec| rec.updated_at);
             let queue = AcceptanceQueue::new(root.clone());
             let r = queue
                 .accept(Some(&legacy_id), "queued before crash", 2_000)
                 .expect("seed legacy queued receipt");
             receipt_id = r.id;
-            if let Some(live) =
-                lock(&first.inner.state.live).get_mut(&legacy_id)
-            {
-                live.status = TurnStatus::Running;
-            }
-            super::super::observer::persist_index(&first.inner.state)
-                .expect("persist crashed running index");
             drop(first);
+
+            let mut crashed_index =
+                super::super::SessionIndex::load(&root).expect("load index");
+            let entry = crashed_index
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == legacy_id)
+                .expect("legacy session in index");
+            entry.status = TurnStatus::Running;
+            // Ensure the crashed UI index timestamp strictly succeeds the
+            // earlier settled Turn 1 in `history.json` so boot keeps Stopped.
+            entry.updated_at =
+                entry.updated_at.max(engine_updated_at).saturating_add(1);
+            crashed_index
+                .save(&root)
+                .expect("persist crashed running index");
+            let verify_index = super::super::SessionIndex::load(&root)
+                .expect("reload crashed index");
+            assert_eq!(
+                verify_index
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == legacy_id)
+                    .map(|s| &s.status),
+                Some(&TurnStatus::Running)
+            );
         }
 
         // Cold startup replay over the same root.

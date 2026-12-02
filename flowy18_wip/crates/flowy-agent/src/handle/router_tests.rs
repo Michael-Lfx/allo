@@ -2690,6 +2690,7 @@ fn control_work_cancel_queued_running_finalizing_and_idempotent_revise_never_dup
         || {
             handle.receipt_state(&rev1.receipt_id)
                 == Some(ReceiptState::Completed)
+                && !handle.session_status(&w_running).is_busy()
         },
         "revised brief v2 completed",
     );
