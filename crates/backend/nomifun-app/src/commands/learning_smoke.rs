@@ -207,6 +207,29 @@ pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Res
             )
             .await
         }
+        LearningSmokeCommand::LoopReplay {
+            replay_archive,
+            rows,
+            runs,
+            max_turns,
+            db,
+            provider,
+            model,
+        } => {
+            run_loop_replay(
+                cli,
+                LoopReplayArgs {
+                    archive: replay_archive,
+                    rows,
+                    runs,
+                    max_turns,
+                    db,
+                    provider,
+                    model,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -225,6 +248,12 @@ struct SmokeWiring {
     lesson_flaky_remaining: Arc<std::sync::atomic::AtomicUsize>,
     /// 保持临时目录存活到命令结束（缺省从零临时库时非空）。
     _temp: Option<tempfile::TempDir>,
+    /// provider 仓库 + 加密键（la1 loop-replay 臂的 LlmProvider 解析面：
+    /// `resolve_loop_provider` 的 OneShotDeps 同三件——与 outline/lesson 引擎
+    /// 接线共用同一装配，不再各自重算）。
+    provider_repo: Arc<dyn nomifun_db::IProviderRepository>,
+    provider_model_repo: Arc<dyn nomifun_db::IProviderModelRepository>,
+    encryption_key: [u8; 32],
 }
 
 /// 与应用相同的组合根接线：开库（临时或 --db）→ provider 仓库 + 加密键 →
@@ -354,7 +383,7 @@ async fn wire(
             service: service.clone(),
             deps: nomifun_ai_agent::OneShotDeps {
                 provider_repo: provider_repo.clone() as Arc<dyn nomifun_db::IProviderRepository>,
-                provider_model_repo,
+                provider_model_repo: provider_model_repo.clone(),
                 encryption_key,
                 workspace: cli.data_dir.clone(),
             },
@@ -402,6 +431,9 @@ async fn wire(
             task_finishes,
             lesson_flaky_remaining,
             _temp,
+            provider_repo: provider_repo.clone() as Arc<dyn nomifun_db::IProviderRepository>,
+            provider_model_repo,
+            encryption_key,
         },
         archiving,
         live,
@@ -7846,8 +7878,7 @@ async fn run_staged_replay_rows(
 
 /// EXIT（沿回放臂「全灭才 2」）：只要有一个采样的聚合轮拿到评审结论就成功。
 fn staged_replay_exit_code(readouts: &[StagedSampleReadout]) -> ExitCode {
-    review_replay_exit_code(!readouts.iter().any(|readout| readout.concluded))
-}
+    review_replay_exit_code(!readouts.iter().any(|readout| readout.concluded))}
 
 /// `learning-smoke staged-replay`（rs10 分块冻结探针）。参数校验与抽取全部在
 /// 开库、调模型之前；接线同回放臂（临时库 / --db + Archiving 挂载——原始回
@@ -7916,6 +7947,401 @@ async fn run_staged_replay(cli: &Cli, args: StagedReplayArgs) -> Result<ExitCode
         "OK staged-replay arm={arm} rows={} runs={} samples={} concluded={concluded}/{}",
         plan.rows.len(),
         args.runs,
+        readouts.len(),
+        readouts.len()
+    );
+    Ok(exit)
+}
+
+// ── la1：同上下文评审循环探针 `learning-smoke loop-replay` ──────────────────
+//
+// 单回合基线（rs10 口径）× 循环臂：模型经 draft 工具操作一台内存评审草稿
+// （nomifun-learning 的 review_draft 内核），每 op 机械核、finish 门整份审计
+// （含缺失×pass）。编排落在本臂：单发走 ArchivingCompleter 管线（rs10 同
+// 缝），循环走 nomifun-ai-agent 的 `replay_review_loop_with_raw_user`（档案
+// user 原样重发 + provider 直驱手工穿线），LlmProvider 经
+// [`nomifun_ai_agent::learning_review_loop::LoopReplayProbeProvider`] 装饰
+// ——逐轮采样标记（rs10 防缓存回放纪律）+ 逐轮回包落同一 calls.jsonl。
+// 读数：每采样一行 + TOTAL、行尾 CONSERVATION（守恒率）/ LEAK（打回命中率）。
+// 生产评审路径零改动。
+
+/// `loop-replay` 的参数（cli.rs 解析结果的转储）。
+#[derive(Debug, Clone)]
+struct LoopReplayArgs {
+    archive: PathBuf,
+    rows: Vec<usize>,
+    runs: usize,
+    max_turns: u32,
+    db: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+/// 一次循环探针的发问计划（参数校验与抽取全部落定——开库之前）。行形状与
+/// staged 臂同源（[`staged_replay_row`]：批 JSON + 点名清单 + 已知面）。
+struct LoopReplayPlan {
+    runs: usize,
+    max_turns: u32,
+    rows: Vec<StagedReplayRow>,
+    /// 预解析的批（循环臂的机械核输入面；抽取期已验形状）。
+    batches: Vec<nomifun_learning::ProposedBatch>,
+}
+
+impl LoopReplayArgs {
+    /// 开库、调模型之前的全部准备（纯文件面；staged 臂 plan 同律）。
+    fn plan(&self) -> Result<LoopReplayPlan> {
+        if self.provider.is_some() != self.model.is_some() {
+            anyhow::bail!("--provider and --model must be provided together");
+        }
+        if self.runs == 0 {
+            anyhow::bail!("--runs must be at least 1（零采样没有读数可言）");
+        }
+        if self.rows.is_empty() {
+            anyhow::bail!("--rows 没有选中任何行（--rows 是 0 基行号）");
+        }
+        let base = nomifun_learning::lexicon::parse_base().map_err(anyhow::Error::msg)?;
+        let course = nomifun_learning::lexicon::course_lexicon_from_snapshot(None)
+            .map_err(anyhow::Error::msg)?;
+        let grounded = nomifun_learning::lexicon::grounded_words(&base, &course);
+        let archived = load_archive_rows(&self.archive, &self.rows)?;
+        let mut rows = Vec::with_capacity(archived.len());
+        let mut batches = Vec::with_capacity(archived.len());
+        for entry in archived {
+            let row = staged_replay_row(entry.row, &entry.user, &grounded)?;
+            let batch = serde_json::from_str::<nomifun_learning::ProposedBatch>(&row.batch_json)
+                .with_context(|| format!("档案第 {} 行的【待审批次】JSON 不是合法生长批", row.row))?;
+            rows.push(row);
+            batches.push(batch);
+        }
+        Ok(LoopReplayPlan { runs: self.runs, max_turns: self.max_turns, rows, batches })
+    }
+}
+
+/// 首行读数（staged 臂同款）：臂名、行号、采样数、轮预算、评审通道正式
+/// system 提示词读取的全部进程开关取值（sf24 R-d 同款回印面）、模型名。
+fn loop_replay_first_line(rows: &[usize], runs: usize, max_turns: u32, model: &str) -> String {
+    let switches = nomifun_learning::RawCallChannel::Review
+        .system_switch_envs()
+        .iter()
+        .map(|env| format!("{env}={}", switch_shown(env)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "[loop-replay] arm=loop rows=[{}] runs={runs} max_turns={max_turns} ({switches}) model={model}",
+        rows.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
+    )
+}
+
+/// 一行采样读数（la1 票面形状单源——打印与测试断言共用）：
+/// `[loop-replay] arm=loop rows=[N] run i/K: turns=… calls_ok=x/y elapsed_ms=…
+/// in=… out=… reasoning=… verdict=… problems=… versions=…`。
+#[allow(clippy::too_many_arguments)]
+fn loop_sample_line(
+    row: usize,
+    run: usize,
+    runs: usize,
+    readout: &nomifun_ai_agent::learning_review_loop::LoopReplayReadout,
+) -> String {
+    let calls_ok = readout.turns.iter().filter(|turn| turn.op_ok).count();
+    format!(
+        "[loop-replay] arm=loop rows=[{row}] run {run}/{runs}: turns={} calls_ok={calls_ok}/{} \
+         elapsed_ms={} in={} out={} reasoning={} verdict={} problems={} versions={}",
+        readout.turns.len(),
+        readout.total.calls,
+        readout.total.elapsed_ms,
+        readout.total.input_tokens,
+        readout.total.output_tokens,
+        readout.total.reasoning_tokens,
+        if readout.final_verdict.is_empty() { "absent" } else { &readout.final_verdict },
+        readout
+            .final_draft
+            .as_ref()
+            .map_or("absent".to_owned(), |draft| draft.problems.len().to_string()),
+        readout.final_version,
+    )
+}
+
+/// TOTAL 行（la1 票面）：循环臂逐采样合计；`last_turn_in` = 末轮输入 tokens
+/// （同上下文累积观测项，map §四.3）。
+fn loop_total_line(
+    readout: &nomifun_ai_agent::learning_review_loop::LoopReplayReadout,
+) -> String {
+    format!(
+        "[loop-replay] TOTAL calls={} elapsed_ms={} reasoning={} last_turn_in={}",
+        readout.total.calls,
+        readout.total.elapsed_ms,
+        readout.total.reasoning_tokens,
+        readout.total.last_turn_in,
+    )
+}
+
+/// CONSERVATION 行（la1 票面 + archive_row 行标）：single = 单回合基线两两
+/// 一致率（rs10 同款口径）；draft = 循环臂守恒改写率（草稿内核结构性期望 0
+/// ——已核行不回模型手里；accepted=0 时如实 absent）。
+fn loop_conservation_line(row: usize, single: Option<f64>, draft: Option<f64>) -> String {
+    format!(
+        "[loop-replay] CONSERVATION archive_row={row} single={} draft={}",
+        ratio_shown(single),
+        ratio_shown(draft),
+    )
+}
+
+/// LEAK 行（la1 票面 + archive_row 行标）：单回合臂 vs 循环臂的打回命中率
+/// （循环臂只计过门结论——degraded 收尾的 verdict 词不算命中）。
+fn loop_leak_line(row: usize, single_hits: usize, loop_hits: usize, runs: usize) -> String {
+    format!("[loop-replay] LEAK archive_row={row} single={single_hits}/{runs} loop={loop_hits}/{runs}")
+}
+
+/// 一次循环采样的读数（编排的返回面；行文本在函数内直印）。
+#[derive(Debug, Clone)]
+struct LoopSampleReadout {
+    row: usize,
+    run: usize,
+    /// 循环臂拿到过门结论（finish 门审计通过）。
+    concluded: bool,
+    /// 过门结论 verdict == reject（LEAK loop 命中）。
+    loop_reject: bool,
+    /// 单回合基线 verdict == reject（LEAK single 命中）。
+    single_reject: bool,
+    /// 单回合基线挂号表四元组（CONSERVATION single 面的输入）。
+    single_table: Option<Vec<ProvenanceTuple>>,
+    /// 单回合基线拿到回包。
+    single_ok: bool,
+    /// 循环臂守恒改写率（draft=0 期望；accepted=0 = None）。
+    draft_rewrite: Option<f64>,
+}
+
+/// 单循环采样（la1 R-c）：单回合基线（现行 system 单发）+ 循环臂（draft
+/// 工具循环，provider 直驱）。
+#[allow(clippy::too_many_arguments)]
+async fn run_loop_sample(
+    completer: std::sync::Arc<dyn nomifun_learning::LearningCompleter>,
+    loop_provider: std::sync::Arc<dyn nomifun_ai_agent::LlmProvider>,
+    loop_archive_path: Option<&Path>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    row: &StagedReplayRow,
+    batch: &nomifun_learning::ProposedBatch,
+    sample_base: u32,
+    run: usize,
+    runs: usize,
+    max_turns: u32,
+) -> LoopSampleReadout {
+    // ── 单回合基线（CONSERVATION single 面 + LEAK single 面）：现行
+    // concept_review_system()（进程开关）单发，rs10 同缝。
+    let (single_result, _stat) = staged_call_once(
+        &completer,
+        sample_base,
+        model_override,
+        None,
+        &row.user,
+        usage_log,
+    )
+    .await;
+    let (single_verdict, single_table) = parse_single_reply(single_result.as_deref().ok());
+
+    // ── 循环臂：档案 user 原样重发，draft 工具循环（逐轮采样标记 + 逐轮回
+    // 包落观测档案都在 LoopReplayProbeProvider 内；档案句柄每采样新开——
+    // File 不 Clone，追加写互不干扰）。
+    let loop_archive = loop_archive_path.and_then(|path| {
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    });
+    let probe = nomifun_ai_agent::learning_review_loop::LoopReplayProbeProvider::new(
+        loop_provider,
+        replay_run_prefix(),
+        sample_base,
+        loop_archive,
+    );
+    let loop_readout =
+        nomifun_ai_agent::learning_review_loop::replay_review_loop_with_raw_user(
+            probe.as_ref(),
+            model_override,
+            batch,
+            &row.user,
+            &row.known,
+            max_turns,
+        )
+        .await;
+    let loop_readout = match loop_readout {
+        Ok(readout) => readout,
+        Err(error) => {
+            println!(
+                "{}",
+                loop_sample_line(
+                    row.row,
+                    run,
+                    runs,
+                    &nomifun_ai_agent::learning_review_loop::LoopReplayReadout::default(),
+                )
+            );
+            eprintln!("[loop-replay] archive_row={} run {run}/{runs}: 循环装配失败：{error}", row.row);
+            return LoopSampleReadout {
+                row: row.row,
+                run,
+                concluded: false,
+                loop_reject: false,
+                single_reject: single_verdict == "reject",
+                single_table,
+                single_ok: single_result.is_ok(),
+                draft_rewrite: None,
+            };
+        }
+    };
+    println!("{}", loop_sample_line(row.row, run, runs, &loop_readout));
+    println!("{}", loop_total_line(&loop_readout));
+
+    // 守恒改写率（draft 面）：改写次数 / 首次接受键数（0 键 = absent）。
+    let (accepted_keys, rewrites) = loop_readout.draft_conservation;
+    let draft_rewrite =
+        (accepted_keys > 0).then(|| rewrites as f64 / accepted_keys as f64);
+
+    LoopSampleReadout {
+        row: row.row,
+        run,
+        concluded: loop_readout.final_draft.is_some(),
+        loop_reject: loop_readout.final_draft.is_some() && loop_readout.final_verdict == "reject",
+        single_reject: single_verdict == "reject",
+        single_table,
+        single_ok: single_result.is_ok(),
+        draft_rewrite,
+    }
+}
+
+/// 循环探针的采样循环（la1 R-c）：逐行 × 逐采样各一个采样读数块；行尾各一
+/// 行 CONSERVATION（守恒率）与 LEAK（打回命中率）。
+async fn run_loop_replay_rows(
+    completer: std::sync::Arc<dyn nomifun_learning::LearningCompleter>,
+    loop_provider: std::sync::Arc<dyn nomifun_ai_agent::LlmProvider>,
+    loop_archive_path: Option<&Path>,
+    model_override: Option<(&nomifun_common::ProviderId, &str)>,
+    usage_log: Option<&Path>,
+    plan: &LoopReplayPlan,
+) -> Vec<LoopSampleReadout> {
+    let runs = plan.runs;
+    let mut readouts = Vec::new();
+    for (position, row) in plan.rows.iter().enumerate() {
+        let batch = &plan.batches[position];
+        let mut row_readouts = Vec::with_capacity(runs);
+        for run in 0..runs {
+            // 采样标记基数（行序 × 每行采样数 + 采样序）——单发与循环臂同号
+            // （标记面各自独立：单发在 SampleMarker，循环在 ProbeProvider 的
+            // 逐轮递增标记）。
+            let sample_base = (position * runs + run) as u32;
+            let readout = run_loop_sample(
+                completer.clone(),
+                loop_provider.clone(),
+                loop_archive_path,
+                model_override,
+                usage_log,
+                row,
+                batch,
+                sample_base,
+                run + 1,
+                runs,
+                plan.max_turns,
+            )
+            .await;
+            row_readouts.push(readout);
+        }
+        // 行级守恒率：single = 单回合基线两两一致率（rs10 口径）；draft =
+        // 循环臂守恒改写率逐采样均值（结构性期望 0）。
+        let single_tables: Vec<Vec<ProvenanceTuple>> = row_readouts
+            .iter()
+            .filter_map(|readout| readout.single_table.clone())
+            .collect();
+        let single = conservation_single(&single_tables);
+        let draft = mean_ratio(row_readouts.iter().filter_map(|readout| readout.draft_rewrite));
+        let single_rejects = row_readouts.iter().filter(|readout| readout.single_reject).count();
+        let loop_rejects = row_readouts.iter().filter(|readout| readout.loop_reject).count();
+        println!("{}", loop_conservation_line(row.row, single, (runs > 0).then_some(draft)));
+        println!("{}", loop_leak_line(row.row, single_rejects, loop_rejects, runs));
+        readouts.extend(row_readouts);
+    }
+    readouts
+}
+
+/// EXIT（沿回放臂「全灭才 2」）：只要有一个循环采样拿到过门结论就成功。
+fn loop_replay_exit_code(readouts: &[LoopSampleReadout]) -> ExitCode {
+    review_replay_exit_code(!readouts.iter().any(|readout| readout.concluded))
+}
+
+/// `learning-smoke loop-replay`（la1 同上下文评审循环探针）。接线同 staged
+/// 臂（临时库 / --db + Archiving 挂载——单发基线回包照常落 calls.jsonl）；
+/// 循环臂的 LlmProvider 从库行凭据解析（`resolve_loop_provider`），逐轮回包
+/// 经 ProbeProvider 落同一 calls.jsonl。EXIT 沿「全灭才 2」。
+async fn run_loop_replay(cli: &Cli, args: LoopReplayArgs) -> Result<ExitCode> {
+    let plan = args.plan()?;
+    let (wiring, archiving, live) =
+        wire(cli, args.db.as_deref(), args.provider.as_deref(), args.model.as_deref(), true)
+            .await?;
+    let model_override = args
+        .provider
+        .as_deref()
+        .zip(args.model.as_deref())
+        .map(|(provider, model)| {
+            (
+                nomifun_common::ProviderId::parse(provider).expect("provider id"),
+                model.to_owned(),
+            )
+        });
+    // 循环臂的 LlmProvider：显式 --provider/--model 或缺省模型（与读数行
+    // model_shown 同一解析）。解不出 = 报错退出（不静默空跑）。
+    let (provider_id, resolved_model) = match (args.provider.as_deref(), args.model.as_deref()) {
+        (Some(provider), Some(model)) => (provider.to_owned(), model.to_owned()),
+        _ => {
+            nomifun_ai_agent::resolve_default_model(
+                &wiring.provider_repo,
+                &wiring.provider_model_repo,
+            )
+            .await
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "loop-replay 需要可用的 provider/model：库内没有已启用的缺省模型，\
+                     请给 --provider/--model 或先配置凭据"
+                )
+            })?
+        }
+    };
+    let loop_provider = nomifun_ai_agent::learning_review_loop::resolve_loop_provider(
+        &wiring.provider_repo,
+        &wiring.provider_model_repo,
+        wiring.encryption_key,
+        &cli.data_dir,
+        &provider_id,
+        &resolved_model,
+    )
+    .await?;
+    let usage_log = archiving
+        .as_ref()
+        .map(|archiving| archiving.run_dir().join("calls.jsonl"));
+    // 读数行的模型名（staged 臂同款）：显式给的照写，缺省解析同名落列。
+    let model_shown = args.model.clone().unwrap_or(resolved_model);
+    println!("{}", loop_replay_first_line(&args.rows, plan.runs, plan.max_turns, &model_shown));
+    let readouts = run_loop_replay_rows(
+        live,
+        loop_provider,
+        usage_log.as_deref(),
+        model_override
+            .as_ref()
+            .map(|(provider, model)| (provider, model.as_str())),
+        usage_log.as_deref(),
+        &plan,
+    )
+    .await;
+    let exit = loop_replay_exit_code(&readouts);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "loop-replay: arm=loop 全部循环采样都没有过门结论（0/{}）\
+             ——凭据 / 模型可用性先查；逐轮读数见上行",
+            readouts.len()
+        );
+        return Ok(exit);
+    }
+    let concluded = readouts.iter().filter(|readout| readout.concluded).count();
+    println!(
+        "OK loop-replay arm=loop rows={} runs={} samples={} concluded={concluded}/{}",
+        plan.rows.len(),
+        plan.runs,
         readouts.len(),
         readouts.len()
     );
@@ -10462,5 +10888,228 @@ mod review_replay_tests {
             [1, 0, 0, 0, 0],
             "problems 行数取自回包（合法 reject 那一次为 1）"
         );
+    }
+}
+
+#[cfg(test)]
+mod loop_replay_tests {
+    use super::*;
+
+    /// la1 采样读数行的票面形状（打印与断言共用单源 [`loop_sample_line`]）：
+    /// turns / calls_ok=x/y / 三类 token / verdict / problems / versions 全落列；
+    /// 缺席 verdict 如实写 absent。
+    #[test]
+    fn loop_sample_line_carries_the_ticket_shape() {
+        let readout = nomifun_ai_agent::learning_review_loop::LoopReplayReadout {
+            turns: vec![
+                nomifun_ai_agent::learning_review_loop::TurnStat {
+                    elapsed_ms: 10,
+                    input_tokens: 100,
+                    output_tokens: 10,
+                    reasoning_tokens: 5,
+                    op: "draft_patch_provenance".into(),
+                    op_ok: true,
+                },
+                nomifun_ai_agent::learning_review_loop::TurnStat {
+                    elapsed_ms: 5,
+                    input_tokens: 200,
+                    output_tokens: 20,
+                    reasoning_tokens: 6,
+                    op: "nonjson".into(),
+                    op_ok: false,
+                },
+            ],
+            total: nomifun_ai_agent::learning_review_loop::TotalStat {
+                calls: 2,
+                elapsed_ms: 15,
+                input_tokens: 300,
+                output_tokens: 30,
+                reasoning_tokens: 11,
+                last_turn_in: 200,
+            },
+            final_verdict: "reject".into(),
+            degraded: true,
+            final_draft: None,
+            final_version: 2,
+            draft_conservation: (2, 0),
+        };
+        let line = loop_sample_line(3, 2, 5, &readout);
+        assert!(line.contains("[loop-replay] arm=loop rows=[3] run 2/5:"), "{line}");
+        assert!(line.contains("turns=2 calls_ok=1/2"), "{line}");
+        assert!(line.contains("elapsed_ms=15 in=300 out=30 reasoning=11"), "{line}");
+        assert!(line.contains("verdict=reject problems=absent versions=2"), "{line}");
+
+        let total = loop_total_line(&readout);
+        assert_eq!(
+            total,
+            "[loop-replay] TOTAL calls=2 elapsed_ms=15 reasoning=11 last_turn_in=200",
+            "TOTAL 行票面字段（末轮输入 tokens 单列）"
+        );
+        // verdict 缺席（无过门结论）如实 absent。
+        let empty = nomifun_ai_agent::learning_review_loop::LoopReplayReadout::default();
+        assert!(loop_sample_line(1, 1, 1, &empty).contains("verdict=absent"),);
+    }
+
+    /// CONSERVATION / LEAK / 首行读数（票面 + archive_row 行标）。
+    #[test]
+    fn loop_row_lines_and_first_line_carry_the_gate_shape() {
+        assert_eq!(
+            loop_conservation_line(7, Some(0.3333333), Some(0.0)),
+            "[loop-replay] CONSERVATION archive_row=7 single=0.333 draft=0.000",
+        );
+        assert_eq!(
+            loop_conservation_line(7, None, None),
+            "[loop-replay] CONSERVATION archive_row=7 single=absent draft=absent",
+        );
+        assert_eq!(
+            loop_leak_line(7, 4, 5, 5),
+            "[loop-replay] LEAK archive_row=7 single=4/5 loop=5/5",
+        );
+        let first = loop_replay_first_line(&[1, 7], 3, 12, "probe-model");
+        assert!(
+            first.starts_with("[loop-replay] arm=loop rows=[1,7] runs=3 max_turns=12 (")
+                && first.ends_with("model=probe-model"),
+            "{first}"
+        );
+        assert!(first.contains("NOMI_LEARNING_REVIEW_PROVENANCE="), "开关回印面：{first}");
+    }
+
+    /// EXIT 判定：全部循环采样都没拿到过门结论才非零。
+    #[test]
+    fn loop_replay_exit_code_gates_on_gate_conclusions() {
+        let concluded = LoopSampleReadout {
+            row: 1,
+            run: 1,
+            concluded: true,
+            loop_reject: true,
+            single_reject: true,
+            single_table: None,
+            single_ok: true,
+            draft_rewrite: Some(0.0),
+        };
+        let silent = LoopSampleReadout {
+            concluded: false,
+            loop_reject: false,
+            single_reject: false,
+            single_ok: false,
+            single_table: None,
+            ..concluded.clone()
+        };
+        assert_eq!(loop_replay_exit_code(&[silent.clone(), concluded.clone()]), ExitCode::SUCCESS);
+        assert_eq!(loop_replay_exit_code(&[silent]), ExitCode::from(2), "全灭才 2");
+    }
+
+    /// 档案行夹具（staged 臂同款渲染形状；单铸名滤杯）。
+    const LOOP_USER: &str = "【学习目标】\n系统学习「手冲咖啡」\n\n\
+【已教概念账（跨课程全局：含学习者在其他课程所学）】\n水温@apply（尾部无 @ 档位者为学习者已会声明：视为已掌握，等同已知，不要再为其安排教学）\n\n\
+【待审批次】\n{\"nodes\":[],\"mints\":[{\"canonical\":\"滤杯\",\"aliases\":[],\"definition\":\"承接咖啡粉、让热水穿过粉层萃取的器具。\"}],\"new_aliases\":[]}\n\n\
+【机械点名清单（缺口碎片；逐条裁决，输出硬约束）】\n1. 滤杯 [definition]";
+
+    /// 循环臂 Scripted completer：单回合基线回一个带表的 reject（S 面 +
+    /// LEAK single 命中面）。
+    struct ScriptedSingle;
+
+    #[async_trait::async_trait]
+    impl nomifun_learning::LearningCompleter for ScriptedSingle {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("loop-replay 单发基线只走 json+thinking 缝")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            Ok(r#"{"verdict":"reject","problems":[{"node":"","field":"mints","issue":"萃取无出处","advice":"补挂号"}],"term_provenance":[{"concept":"滤杯","term":"器具","source":"常识"}]}"#.into())
+        }
+    }
+
+    /// 循环臂端到端（Scripted provider，test-support 面跨 crate 取用）：起草
+    /// → 碎片 → 结论 → finish 过门；读数 concluded/loop_reject/draft_rewrite
+    /// 全部落位。
+    #[tokio::test]
+    async fn loop_sample_walks_the_full_draft_chain_with_a_scripted_provider() {
+        let row = staged_replay_row(3, LOOP_USER, &[]).unwrap();
+        let batch: nomifun_learning::ProposedBatch =
+            serde_json::from_str(&row.batch_json).unwrap();
+        // 循环臂脚本（与 ai-agent 单测同一 fixture 形状）：干净行 + 全量噪声
+        // 碎片 + reject 结论 + finish。
+        let kernel = nomifun_learning::DraftKernel::assemble(
+            &batch,
+            &nomifun_learning::CoachContext::default(),
+            &row.known,
+        )
+        .unwrap();
+        let clean_rows = r#"[{"concept":"滤杯","term":"器具","source":"常识"},{"concept":"滤杯","term":"水温","source":"已教","ref":"水温"}]"#;
+        let fragments: Vec<serde_json::Value> = kernel
+            .naming_terms()
+            .iter()
+            .map(|term| {
+                serde_json::json!({"term": term, "verdict": "噪声", "source": "definition", "note": "铸名核心词"})
+            })
+            .collect();
+        let provider = nomifun_ai_agent::learning_review_loop::scripted::ScriptedLoopProvider::new(
+            vec![
+                loop_script_entry(&format!(
+                    r#"{{"op":"draft_patch_provenance","term_provenance":{clean_rows}}}"#
+                )),
+                loop_script_entry(
+                    &serde_json::json!({"op": "draft_patch_fragments", "fragments": fragments, "problems": []})
+                        .to_string(),
+                ),
+                loop_script_entry(&serde_json::json!({
+                    "op": "draft_set_verdict",
+                    "verdict": "reject",
+                    "problems": [{"node": "", "field": "mints", "issue": "萃取无出处", "advice": "补挂号"}],
+                }).to_string()),
+                loop_script_entry(r#"{"op":"draft_finish"}"#),
+            ],
+        );
+
+        let readout = run_loop_sample(
+            std::sync::Arc::new(ScriptedSingle),
+            provider,
+            None,
+            None,
+            None,
+            &row,
+            &batch,
+            0,
+            1,
+            1,
+            12,
+        )
+        .await;
+
+        assert!(readout.concluded, "过门结论在列");
+        assert!(readout.loop_reject, "LEAK loop 命中面");
+        assert!(readout.single_reject, "LEAK single 命中面");
+        assert!(readout.single_ok);
+        assert_eq!(
+            readout.single_table.as_ref().map(|table| table.len()),
+            Some(1),
+            "单发基线表四元组进入 CONSERVATION 面"
+        );
+        assert_eq!(readout.draft_rewrite, Some(0.0), "守恒改写率结构性 0");
+    }
+
+    /// 一条循环脚本项：模型回包 = TextDelta(指令) + Done（usage 缺席如实零值
+    /// ——provider 不回传时不造数）。
+    fn loop_script_entry(payload: &str) -> Vec<nomifun_ai_agent::nomi_types::llm::LlmEvent> {
+        use nomifun_ai_agent::nomi_types::llm::LlmEvent;
+        use nomifun_ai_agent::nomi_types::message::{StopReason, TokenUsage};
+        vec![
+            LlmEvent::TextDelta(payload.to_owned()),
+            LlmEvent::Done { stop_reason: StopReason::EndTurn, usage: TokenUsage::default() },
+        ]
     }
 }

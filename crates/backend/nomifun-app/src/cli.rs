@@ -738,6 +738,39 @@ pub enum LearningSmokeCommand {
         #[arg(long)]
         model: Option<String>,
     },
+    /// 同上下文评审循环探针（la1）：把调用档案（calls.jsonl）里选中的评审行
+    /// 做**同上下文多轮循环**——单回合基线（现行 system 单发，rs10 口径）×
+    /// 循环臂（模型经 draft 工具操作一台内存评审草稿，每轮机械核、finish 门
+    /// 整份审计），量守恒率（CONSERVATION）/ 泄漏率（LEAK）/ 成本（TOTAL）。
+    /// 每轮带独立采样标记（防缓存回放）；单发与循环的逐轮回包都落观测档案
+    /// （calls.jsonl）。读数面非门禁，唯一硬判据 = 全部循环采样都没拿到过门
+    /// 结论才非零退出。生产评审路径零改动（la2 的开工闸门探针）。
+    LoopReplay {
+        /// 调用档案路径（calls.jsonl，行形状同 `staged-replay
+        /// --replay-archive`；行内须含【待审批次】JSON 与【机械点名清单】块
+        /// ——评审 user 的渲染形状）。
+        #[arg(long)]
+        replay_archive: PathBuf,
+        /// 重放哪些行（0 基行号，逗号分隔）。越界或不可解析的行报错退出。
+        #[arg(long, value_delimiter = ',', required = true)]
+        rows: Vec<usize>,
+        /// 每行采样数（单回合基线与循环臂各 K 次）。
+        #[arg(long, default_value_t = 5)]
+        runs: usize,
+        /// 循环臂的轮次预算（map §四.2 初值 12，常量可调，防无界尾巴）。
+        #[arg(long, default_value_t = 12)]
+        max_turns: u32,
+        /// SQLite 库路径（缺省从零临时库，没有 provider 凭据；指开发库的
+        /// 快照副本时可解出已配置的 provider）。
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Provider id（与 --model 成对）。
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名（与 --provider 成对）。
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 #[cfg(test)]
@@ -1312,6 +1345,123 @@ mod tests {
             ]),
             ErrorKind::InvalidValue,
             "--table-blocks 只认 by-nomination | whole"
+        );
+    }
+
+    /// la1 同上下文评审循环探针子命令 `loop-replay`：全旗标形态解析——档案 +
+    /// 行号 + 采样数 + 轮预算 + 库 / provider / model。
+    #[test]
+    fn learning_smoke_loop_replay_parses_the_full_probe_shape() {
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "loop-replay",
+            "--replay-archive",
+            "/obs/learning-live/2026-12-01/calls.jsonl",
+            "--rows",
+            "1,7",
+            "--runs",
+            "3",
+            "--max-turns",
+            "16",
+            "--db",
+            "/snap/smoke.sqlite",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-5",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::LoopReplay {
+            replay_archive,
+            rows,
+            runs,
+            max_turns,
+            db,
+            provider,
+            model,
+        } = command
+        else {
+            panic!("expected loop-replay");
+        };
+        assert_eq!(
+            replay_archive,
+            PathBuf::from("/obs/learning-live/2026-12-01/calls.jsonl")
+        );
+        assert_eq!(rows, [1, 7], "--rows 逗号分隔");
+        assert_eq!(runs, 3);
+        assert_eq!(max_turns, 16, "--max-turns 轮预算");
+        assert_eq!(db, Some(PathBuf::from("/snap/smoke.sqlite")));
+        assert_eq!(provider.as_deref(), Some("openai"));
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+    }
+
+    /// 最小形态：只有档案 + 行号也合法——采样数缺省 5、轮预算缺省 12、库与
+    /// 模型缺省。
+    #[test]
+    fn learning_smoke_loop_replay_defaults_to_five_runs_twelve_turns() {
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "loop-replay",
+            "--replay-archive",
+            "/obs/calls.jsonl",
+            "--rows",
+            "2",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::LoopReplay {
+            replay_archive,
+            rows,
+            runs,
+            max_turns,
+            db,
+            provider,
+            model,
+        } = command
+        else {
+            panic!("expected loop-replay");
+        };
+        assert_eq!(replay_archive, PathBuf::from("/obs/calls.jsonl"));
+        assert_eq!(rows, [2]);
+        assert_eq!(runs, 5, "采样数缺省 5");
+        assert_eq!(max_turns, 12, "轮预算缺省 12（map §四.2）");
+        assert_eq!(db, None);
+        assert_eq!(provider, None);
+        assert_eq!(model, None);
+    }
+
+    /// 用法错误在解析期就拦下：`--replay-archive` 与 `--rows` 必填。
+    #[test]
+    fn learning_smoke_loop_replay_rejects_usage_errors_at_parse_time() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["nomicore", "learning-smoke", "loop-replay"]
+                    .iter()
+                    .copied()
+                    .chain(args.iter().copied()),
+            )
+        };
+        let kind = |args: &[&str]| match parse(args) {
+            Ok(_) => panic!("must be a usage error: {args:?}"),
+            Err(error) => error.kind(),
+        };
+
+        assert_eq!(
+            kind(&["--replay-archive", "/obs/calls.jsonl"]),
+            ErrorKind::MissingRequiredArgument,
+            "--rows 必填"
+        );
+        assert_eq!(
+            kind(&["--rows", "1"]),
+            ErrorKind::MissingRequiredArgument,
+            "--replay-archive 必填"
         );
     }
 
