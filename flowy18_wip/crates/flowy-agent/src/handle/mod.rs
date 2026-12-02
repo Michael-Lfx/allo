@@ -62,6 +62,9 @@ mod attention;
 mod automation;
 mod boot;
 mod guards;
+mod mcp;
+#[cfg(test)]
+mod mcp_tests;
 mod observer;
 #[cfg(test)]
 mod provider_tests;
@@ -141,6 +144,11 @@ pub enum AgentUpdate {
     },
     /// The session index could not be loaded or saved.
     StorageError,
+    /// An MCP server changed its connection lifecycle state.
+    McpStatus {
+        server: String,
+        status: flowy_mcp::McpServerStatus,
+    },
 }
 
 /// Explicit target for host-level task cancellation, decoupled from UI focus.
@@ -688,6 +696,7 @@ struct Harness {
     skills: Mutex<Vec<InstalledSkill>>,
     process_nonce: String,
     next_provider_registration_id: AtomicU64,
+    mcp: OnceLock<flowy_mcp::McpHub>,
     providers: Mutex<Vec<RegisteredProvider>>,
 }
 
@@ -798,6 +807,7 @@ impl AgentHandle {
                 process_nonce,
                 next_provider_registration_id: AtomicU64::new(1),
                 providers: Mutex::new(Vec::new()),
+                mcp: OnceLock::new(),
             }),
             _runtime: owner,
         }
@@ -816,69 +826,14 @@ impl AgentHandle {
     /// perform zero provider callbacks), and invalidates any pending approvals
     /// belonging to a replaced provider instance.
     pub fn register_tool_provider(&self, provider: Arc<dyn ToolProvider>) {
-        let id = provider.id().trim().to_owned();
-        if id.is_empty() {
-            return;
-        }
-        let cached_router_hint = router::normalize_router_provider_hint(
-            provider.router_capability_hint(),
-        );
-        let registration_id = self
-            .inner
-            .next_provider_registration_id
-            .fetch_add(1, Ordering::Relaxed);
-        let entry = RegisteredProvider {
-            registration_id,
-            provider,
-            cached_router_hint,
-        };
-        let replaced_reg_id = {
-            let mut guard = lock(&self.inner.providers);
-            if let Some(existing) = guard
-                .iter_mut()
-                .find(|item| item.provider.id().trim() == id)
-            {
-                let old_id = existing.registration_id;
-                *existing = entry;
-                Some(old_id)
-            } else {
-                guard.push(entry);
-                None
-            }
-        };
-        if let Some(old_id) = replaced_reg_id {
-            lock(&self.inner.state.pending_provider_approvals)
-                .retain(|_, binding| binding.registration_id != old_id);
-        }
+        self.inner.register_tool_provider(provider);
     }
 
     /// Unregister a previously registered [`ToolProvider`] by ID. Returns
     /// `true` if a matching provider was removed.
     #[must_use]
     pub fn unregister_tool_provider(&self, provider_id: &str) -> bool {
-        let trimmed = provider_id.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let mut removed_ids = Vec::new();
-        {
-            let mut guard = lock(&self.inner.providers);
-            guard.retain(|item| {
-                if item.provider.id().trim() == trimmed {
-                    removed_ids.push(item.registration_id);
-                    false
-                } else {
-                    true
-                }
-            });
-        }
-        if removed_ids.is_empty() {
-            return false;
-        }
-        lock(&self.inner.state.pending_provider_approvals).retain(
-            |_, binding| !removed_ids.contains(&binding.registration_id),
-        );
-        true
+        self.inner.unregister_tool_provider(provider_id)
     }
 
     /// Snapshot IDs of currently registered [`ToolProvider`]s in order.
@@ -2682,6 +2637,71 @@ impl AgentHandle {
 }
 
 impl Harness {
+    pub(super) fn register_tool_provider(
+        &self,
+        provider: Arc<dyn ToolProvider>,
+    ) {
+        let id = provider.id().trim().to_owned();
+        if id.is_empty() {
+            return;
+        }
+        let cached_router_hint = router::normalize_router_provider_hint(
+            provider.router_capability_hint(),
+        );
+        let registration_id = self
+            .next_provider_registration_id
+            .fetch_add(1, Ordering::Relaxed);
+        let entry = RegisteredProvider {
+            registration_id,
+            provider,
+            cached_router_hint,
+        };
+        let replaced_reg_id = {
+            let mut guard = lock(&self.providers);
+            if let Some(existing) = guard
+                .iter_mut()
+                .find(|item| item.provider.id().trim() == id)
+            {
+                let old_id = existing.registration_id;
+                *existing = entry;
+                Some(old_id)
+            } else {
+                guard.push(entry);
+                None
+            }
+        };
+        if let Some(old_id) = replaced_reg_id {
+            lock(&self.state.pending_provider_approvals)
+                .retain(|_, binding| binding.registration_id != old_id);
+        }
+    }
+
+    pub(super) fn unregister_tool_provider(&self, provider_id: &str) -> bool {
+        let trimmed = provider_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut removed_ids = Vec::new();
+        {
+            let mut guard = lock(&self.providers);
+            guard.retain(|item| {
+                if item.provider.id().trim() == trimmed {
+                    removed_ids.push(item.registration_id);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if removed_ids.is_empty() {
+            return false;
+        }
+        lock(&self.state.pending_provider_approvals).retain(|_, binding| {
+            !removed_ids.contains(&binding.registration_id)
+        });
+        true
+    }
+
     pub(super) fn session_role(&self, id: &str) -> SessionRole {
         let live_role =
             lock(&self.state.live).get(id).map(|session| session.role);

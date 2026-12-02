@@ -17,6 +17,7 @@ mod more;
 mod ota;
 mod quick_search;
 mod settings;
+mod settings_mcp;
 mod skills;
 mod skills_jobs;
 mod state;
@@ -275,6 +276,10 @@ impl FlowyApp {
         let email = input_field(window, cx);
         let code = input_field(window, cx);
         let settings_query = input_field(window, cx);
+        let mcp_name = input_field(window, cx);
+        let mcp_command = input_field(window, cx);
+        let mcp_args = input_field(window, cx);
+        let mcp_auto_approve = input_field(window, cx);
         let invite_email = input_field(window, cx);
         let invite_book = invite::load(store.root());
         let saved = crate::persona::load(store.root());
@@ -590,6 +595,13 @@ impl FlowyApp {
                 page: settings::Page::General,
                 picker: settings::Picker::None,
                 query: settings_query,
+                mcp_config: None,
+                mcp_error: None,
+                mcp_name,
+                mcp_command,
+                mcp_args,
+                mcp_auto_approve,
+                mcp_editing_name: None,
             },
             invite: InviteState {
                 panel: invite::Panel::Share,
@@ -950,6 +962,7 @@ impl FlowyApp {
                 self.sync_studio_skills(cx);
                 cx.notify();
             }
+            StudioEvent::McpStatusChanged => cx.notify(),
             StudioEvent::OpenSessionMenu {
                 session_id,
                 position,

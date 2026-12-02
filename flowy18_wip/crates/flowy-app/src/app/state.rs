@@ -109,6 +109,14 @@ pub struct SettingsState {
     pub(super) page: settings::Page,
     pub(super) picker: settings::Picker,
     pub(super) query: Entity<InputState>,
+    /// `None` until loaded, or while `mcp.json` is broken (read-only then).
+    pub(super) mcp_config: Option<flowy_agent::McpConfig>,
+    pub(super) mcp_error: Option<String>,
+    pub(super) mcp_name: Entity<InputState>,
+    pub(super) mcp_command: Entity<InputState>,
+    pub(super) mcp_args: Entity<InputState>,
+    pub(super) mcp_auto_approve: Entity<InputState>,
+    pub(super) mcp_editing_name: Option<String>,
 }
 
 pub struct InviteState {
