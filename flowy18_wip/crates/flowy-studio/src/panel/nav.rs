@@ -1,6 +1,5 @@
 use super::{ActivePopover, StudioEvent, StudioPanel, StudioSurface};
 use flowy_agent::{CardAction, ReceiptState};
-use flowy_core::DocumentSession;
 use gpui::Context;
 
 impl StudioPanel {
@@ -36,7 +35,6 @@ impl StudioPanel {
         self.close_all_popovers();
         self.board_inspector.close_drawer();
         self.reset_drawer();
-        self.document = DocumentSession::new(self.product);
         let _ = self.agent.clear_active();
         self.apply_draft_workspace(None);
         self.surface = StudioSurface::Home;
@@ -203,7 +201,6 @@ impl StudioPanel {
         self.board_inspector.close_drawer();
         self.reset_drawer();
         self.draft_workspace = None;
-        self.document = DocumentSession::new(self.product);
         self.submission = None;
         self.surface = StudioSurface::Home;
         self.set_prompt_text("", cx);
@@ -590,7 +587,6 @@ impl StudioPanel {
             self.invalidate_submission(cx);
             self.reset_drawer();
             self.surface = StudioSurface::Home;
-            self.document = DocumentSession::new(self.product);
             self.apply_draft_workspace(None);
             self.set_prompt_text("", cx);
         } else if let Some(crate::drawer::InspectedWork::Session {

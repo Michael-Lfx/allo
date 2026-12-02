@@ -61,23 +61,23 @@ impl crate::panel::StudioPanel {
                     .child(message),
             );
         }
-        let is_board = self.surface == crate::panel::StudioSurface::Board;
         // The drawer sits only beside Home and Chat, never on the Global Visual
-        // Board, Automation, or placeholder surfaces.
-        let content = if self.surface == crate::panel::StudioSurface::Home {
-            self.studio(window, cx).into_any_element()
-        } else if self.surface == crate::panel::StudioSurface::Chat {
-            self.chat_canvas(cx).into_any_element()
-        } else if is_board {
-            self.board_canvas(window, cx)
-        } else if self.surface == crate::panel::StudioSurface::Automation {
-            if let Some(page) = &self.automation_page {
-                self.automation_manager(page, window, cx).into_any_element()
-            } else {
-                self.automation_canvas(window, cx).into_any_element()
+        // Board or Automation surfaces.
+        let content = match self.surface {
+            crate::panel::StudioSurface::Home => {
+                self.studio(window, cx).into_any_element()
             }
-        } else {
-            self.section_page().into_any_element()
+            crate::panel::StudioSurface::Chat => {
+                self.chat_canvas(cx).into_any_element()
+            }
+            crate::panel::StudioSurface::Board => self.board_canvas(window, cx),
+            crate::panel::StudioSurface::Automation => {
+                if let Some(page) = &self.automation_page {
+                    self.automation_manager(page, window, cx).into_any_element()
+                } else {
+                    self.automation_canvas(window).into_any_element()
+                }
+            }
         };
         let drawer = (surface_supports_drawer(self.surface)
             && self.drawer_open)
@@ -907,35 +907,6 @@ impl crate::panel::StudioPanel {
         card
     }
 
-    fn section_page(&self) -> impl IntoElement {
-        div().flex_1().flex().items_center().justify_center().child(
-            div()
-                .w(px(460.))
-                .bg(self.theme.card())
-                .border_1()
-                .border_color(self.theme.hairline())
-                .rounded(self.theme.radius_card())
-                .p(self.theme.space(32.))
-                .flex()
-                .flex_col()
-                .gap(self.theme.space(12.))
-                .child(
-                    div()
-                        .font(theme::ui_font())
-                        .text_size(self.theme.page_title_size())
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(self.placeholder_title()),
-                )
-                .child(
-                    div()
-                        .font(theme::ui_font())
-                        .text_size(self.theme.body_size())
-                        .text_color(self.theme.muted())
-                        .child(self.placeholder_detail()),
-                ),
-        )
-    }
-
     fn credit_row(
         &self,
         mark: theme::icons::Icon,
@@ -1021,9 +992,5 @@ mod tests {
         assert!(surface_supports_drawer(StudioSurface::Chat));
         assert!(!surface_supports_drawer(StudioSurface::Board));
         assert!(!surface_supports_drawer(StudioSurface::Automation));
-        assert!(!surface_supports_drawer(StudioSurface::Placeholder {
-            title_key: "dock.create",
-            detail_key: "section.create",
-        }));
     }
 }

@@ -7,7 +7,6 @@ pub(super) fn form(
     app: &FlowyApp,
     cx: &Context<'_, FlowyApp>,
 ) -> impl IntoElement {
-    let helper_size = app.theme.helper_size();
     let identity = div()
         .w_full()
         .min_w_0()
@@ -47,15 +46,6 @@ pub(super) fn form(
             "more.about_placeholder",
             &app.persona.about,
         ))
-        .child(
-            div()
-                .font(ui::ui_font())
-                .text_size(helper_size)
-                .line_height(helper_size * 1.5)
-                .text_color(app.theme.muted())
-                .whitespace_normal()
-                .child(app.t("more.about_hint")),
-        )
         .child(ui::h_divider(&app.theme))
         .child(div().pt(px(4.)).child(area(
             app,

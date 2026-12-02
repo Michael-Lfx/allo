@@ -1,4 +1,4 @@
-pub use flowy_agent::{FlexProvider, LlmConfig, Model, Plan};
+pub use flowy_agent::{FlexProvider, Model, Plan};
 use flowy_i18n::Locale;
 pub use flowy_ui::{
     Accent, DOCK_MAX_WIDTH, DOCK_MIN_WIDTH, DOCK_WIDTH, Density, ThemeMode,
@@ -164,25 +164,6 @@ impl Default for Preferences {
 }
 
 impl Preferences {
-    #[must_use]
-    pub fn flex_ready(&self) -> bool {
-        self.flex_provider.is_some() && !self.flex_api_key.trim().is_empty()
-    }
-
-    #[must_use]
-    pub fn llm_config(&self) -> LlmConfig {
-        if self.model == Model::Flex
-            && let Some(provider) = self.flex_provider
-        {
-            let config =
-                LlmConfig::from_flex(provider, self.flex_api_key.clone());
-            if config.uses_live() {
-                return config;
-            }
-        }
-        LlmConfig::from_env()
-    }
-
     #[must_use]
     pub fn load(root: &Path) -> Self {
         let text = fs::read_to_string(root.join("preferences.json")).ok();
@@ -411,7 +392,10 @@ mod tests {
         assert_eq!(flex.model, Model::Lite);
         assert_eq!(flex.flex_provider, Some(FlexProvider::DeepSeek));
         assert_eq!(flex.flex_api_key, "sk-test");
-        assert!(flex.flex_ready());
+        flex.save_checked(&dir).unwrap();
+        let reloaded = Preferences::load(&dir);
+        assert_eq!(reloaded.flex_provider, Some(FlexProvider::DeepSeek));
+        assert_eq!(reloaded.flex_api_key, "sk-test");
         fs::write(
             &path,
             r#"{"version":1,"locale":"zh-CN","send_mode":"quiet","notify_browser":true,"sound":true,"early_access":true,"plan":"free","model":"flex"}"#,

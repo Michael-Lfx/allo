@@ -12,7 +12,6 @@ use flowy_agent::{
     AgentHandle, LlmConfig, Model, Plan, ProviderCatalog, ReceiptState,
     SessionOrigin,
 };
-use flowy_core::DocumentSession;
 use flowy_i18n::I18n;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{
@@ -30,10 +29,6 @@ pub enum StudioSurface {
     Chat,
     Board,
     Automation,
-    Placeholder {
-        title_key: &'static str,
-        detail_key: &'static str,
-    },
 }
 
 /// One rendered tier row.
@@ -60,10 +55,8 @@ pub enum StudioEvent {
         plan: Plan,
         model_info_version: String,
     },
-    OpenFlex,
     TierSelected(Model),
     RefreshModels,
-    OpenIdeas,
     SessionsChanged,
     SkillsChanged,
     McpStatusChanged,
@@ -278,7 +271,6 @@ pub struct StudioPanel {
     recent_workspace_store_failed: bool,
     pub(crate) active_workspace_status: Option<(String, bool)>,
     pub(crate) recent_workspace_unavailable: std::collections::HashSet<String>,
-    pub document: DocumentSession,
     pub agent: AgentHandle,
     pub credits: crate::CreditsViewState,
     pub(crate) popover: ActivePopover,
@@ -323,7 +315,6 @@ pub struct StudioPanel {
     pub store_root: PathBuf,
     pub product: &'static str,
     pub surface: StudioSurface,
-    pub(crate) automation: crate::automation::AutomationDraft,
     pub(crate) automation_page: Option<crate::AutomationPage>,
     pub(crate) automation_editor:
         Option<crate::automation_page::DefinitionEditor>,
@@ -648,7 +639,6 @@ impl StudioPanel {
         let pending_receipts = agent.pending_acceptances();
         let visible_receipts = agent.visible_acceptances();
         let dismissed_receipt_ids = agent.dismissed_receipt_ids();
-        let automation = crate::automation::AutomationDraft::new(window, cx);
         let mut panel = Self {
             ui,
             theme,
@@ -696,7 +686,6 @@ impl StudioPanel {
             recent_workspace_store_failed,
             active_workspace_status: None,
             recent_workspace_unavailable: std::collections::HashSet::new(),
-            document: DocumentSession::new(product),
             agent,
             credits: crate::CreditsViewState::Unavailable,
             popover: if model_info_open {
@@ -738,7 +727,6 @@ impl StudioPanel {
             store_root,
             product,
             surface,
-            automation,
             automation_page: None,
             automation_editor: None,
             automation_confirm: None,
@@ -1254,20 +1242,6 @@ impl StudioPanel {
 
     pub fn note(&mut self, key: &'static str, cx: &mut Context<'_, Self>) {
         self.emit_notice(Some(key), cx);
-    }
-
-    pub(crate) fn placeholder_title(&self) -> String {
-        match self.surface {
-            StudioSurface::Placeholder { title_key, .. } => self.t(title_key),
-            _ => self.t("studio.brand"),
-        }
-    }
-
-    pub(crate) fn placeholder_detail(&self) -> String {
-        match self.surface {
-            StudioSurface::Placeholder { detail_key, .. } => self.t(detail_key),
-            _ => String::new(),
-        }
     }
 }
 

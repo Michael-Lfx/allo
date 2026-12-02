@@ -484,7 +484,7 @@ pub fn compute_daily_7d_in_tz(
     buckets
 }
 
-/// Pre-aggregated KPI metrics painted by `flowy-ui::charts::donut_chart` and bars.
+/// Pre-aggregated KPI metrics for Board summary cards and breakdown bars.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BoardKpiSummary {
     pub total_branches: usize,

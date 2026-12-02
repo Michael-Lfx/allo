@@ -9,7 +9,6 @@ enum DockIcon {
     NewTask,
     Board,
     Library,
-    Create,
     Skills,
     Personalization,
     Task,
@@ -21,7 +20,6 @@ impl DockIcon {
             Self::NewTask => theme::icons::square_pen(),
             Self::Board => theme::icons::layout_grid(),
             Self::Library => theme::icons::library(),
-            Self::Create => theme::icons::plus(),
             Self::Skills => theme::icons::sparkles(),
             Self::Personalization => theme::icons::sliders_horizontal(),
             Self::Task => theme::icons::list_check(),
@@ -30,16 +28,6 @@ impl DockIcon {
 }
 
 const USER_MENU_WIDTH: f32 = 288.0;
-
-const NAV: &[(&str, &str, Section, DockIcon)] = &[
-    (
-        "library",
-        "dock.library",
-        Section::Library,
-        DockIcon::Library,
-    ),
-    ("create", "dock.create", Section::Create, DockIcon::Create),
-];
 
 /// Single-frame read snapshot sampled once per `dock_scroll` render so sidebar
 /// sections never re-scan `AgentHandle::list_sessions()` multiple times per frame.
@@ -244,21 +232,6 @@ impl FlowyApp {
             .flex_col()
             .gap(px(2.))
             .child(div().my_1().child(theme::h_divider(&self.theme)));
-        for (id, key, section, icon) in NAV {
-            if *id == "library" {
-                continue;
-            }
-            let selected = self.section == *section;
-            secondary = secondary.child(Self::quiet_nav_item(
-                &self.theme,
-                id,
-                self.t(key),
-                selected,
-                *section,
-                *icon,
-                cx,
-            ));
-        }
         secondary = secondary.child(Self::quiet_nav_item(
             &self.theme,
             "personalization",
