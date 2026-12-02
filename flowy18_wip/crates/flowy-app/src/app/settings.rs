@@ -145,7 +145,7 @@ impl FlowyApp {
         match self.settings.page {
             Page::Appearance => Some(self.t("a11y.scroll_appearance")),
             Page::Account => Some(self.t("a11y.scroll_settings_account")),
-            Page::General | Page::Data | Page::About => None,
+            Page::General | Page::Data | Page::Mcp | Page::About => None,
         }
     }
 
