@@ -14,9 +14,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::{
-    InstanceLock, MARKER, PENDING, STAGE_OWNER, STAGING, Stage, VERSION,
-    VERSION_1, begin_cutover, lock_override, open_legacy, prepare,
-    retire_legacy,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    IO_REPARSE_TAG_APPEXECLINK, IO_REPARSE_TAG_MOUNT_POINT, InstanceLock,
+    MARKER, PENDING, ReparseKind, STAGE_OWNER, STAGING, Stage, VERSION,
+    VERSION_1, begin_cutover, classify_reparse_tag, lock_override, open_legacy,
+    prepare, retire_legacy, validate_junction_target,
 };
 
 struct Fixture {
@@ -571,5 +573,819 @@ fn uses_the_real_session_decoder_and_leaves_a_rebuildable_index() {
     assert_eq!(
         fs::read(fixture.new.join("sessions/index.json")).unwrap(),
         b"{"
+    );
+}
+
+struct JunctionGuard(PathBuf);
+
+impl Drop for JunctionGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+struct ReadonlyReset(PathBuf);
+
+impl Drop for ReadonlyReset {
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows test fixtures must clear readonly locks before cleanup"
+    )]
+    fn drop(&mut self) {
+        if let Ok(meta) = fs::metadata(&self.0) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+}
+
+fn create_junction(link: &Path, target: &Path) -> JunctionGuard {
+    if let Some(parent) = link.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let link_win = link.to_string_lossy().replace('/', "\\");
+    let target_win = target.to_string_lossy().replace('/', "\\");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J", &link_win, &target_win])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "mklink /J {link_win} -> {target_win} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    JunctionGuard(link.to_path_buf())
+}
+
+#[test]
+fn migrates_through_ancestor_junction_and_rebases_logical_and_canonical_paths()
+{
+    let real_appdata = Stage::new(&std::env::temp_dir()).unwrap();
+    let temp = Stage::new(&std::env::temp_dir()).unwrap();
+    let real_data = real_appdata.0.join("Flowy/data");
+    fs::create_dir_all(&real_data).unwrap();
+    let _unlock = ReadonlyReset(real_data.join("instance.lock"));
+    let _junction = create_junction(&temp.0.join("Flowy"), &real_appdata.0);
+
+    let old = temp.0.join("Flowy/Flowy/data");
+    let new = temp.0.join("FlowyStudio/data");
+    let canonical_data =
+        super::strip_verbatim_prefix(&fs::canonicalize(&real_data).unwrap());
+    let logical_ws = old.join("sessions/workspaces/s-logical");
+    let canonical_ws = canonical_data.join("sessions/workspaces/s-canonical");
+    let verbatim_canonical_ws =
+        PathBuf::from(format!(r"\\?\{}", canonical_ws.display()));
+    let new_logical_ws = new.join("sessions/workspaces/s-logical");
+    let new_canonical_ws = new.join("sessions/workspaces/s-canonical");
+    let external = real_appdata.0.join("external-workspace/repo");
+    let payload_sha = format!("{:x}", Sha256::digest(b"junction-payload"));
+
+    SessionIndex {
+        active: Some("s-logical".into()),
+        sessions: vec![
+            SessionRecord {
+                id: "s-logical".into(),
+                workspace: Some(SessionWorkspace {
+                    root: logical_ws.clone(),
+                }),
+                scoped_target_lock: Some(ScopedFileEditLock {
+                    rel_path: "report-a.md".into(),
+                    expected_sha256: payload_sha.clone(),
+                    workspace_root: logical_ws.clone(),
+                    card_id: None,
+                    origin_message_id: None,
+                }),
+                ..SessionRecord::default()
+            },
+            SessionRecord {
+                id: "s-canonical".into(),
+                workspace: Some(SessionWorkspace {
+                    root: canonical_ws.clone(),
+                }),
+                scoped_target_lock: Some(ScopedFileEditLock {
+                    rel_path: "report-b.md".into(),
+                    expected_sha256: payload_sha.clone(),
+                    workspace_root: verbatim_canonical_ws,
+                    card_id: None,
+                    origin_message_id: None,
+                }),
+                ..SessionRecord::default()
+            },
+            SessionRecord {
+                id: "s-external".into(),
+                workspace: Some(SessionWorkspace {
+                    root: external.clone(),
+                }),
+                ..SessionRecord::default()
+            },
+        ],
+    }
+    .save(&real_data)
+    .unwrap();
+
+    write(
+        &real_data,
+        "sessions/index.json",
+        &serde_json::to_vec(&json!({
+            "active": "s-logical",
+            "sessions": [
+                {
+                    "id": "s-logical",
+                    "title": "Logical",
+                    "updated_at": 1,
+                    "workspace": { "project_id": "", "root": logical_ws },
+                    "session_workspace": { "root": logical_ws }
+                },
+                {
+                    "id": "s-canonical",
+                    "title": "Canonical",
+                    "updated_at": 2,
+                    "workspace": { "project_id": "", "root": canonical_ws },
+                    "session_workspace": { "root": canonical_ws }
+                },
+                {
+                    "id": "s-external",
+                    "title": "External",
+                    "updated_at": 3,
+                    "workspace": { "project_id": "", "root": external }
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    write(
+        &real_data,
+        "sessions/workspaces/s-logical/report-a.md",
+        b"junction-payload",
+    );
+    write(
+        &real_data,
+        "sessions/workspaces/s-canonical/report-b.md",
+        b"junction-payload",
+    );
+    write(&real_data, "preferences.json", br#"{"theme":"dark"}"#);
+    write(&real_data, "profile.json", br#"{"version":1}"#);
+    let auth = Session {
+        access_token: "junction-token".into(),
+        email: "junction@example.test".into(),
+        display_name: "Junction User".into(),
+        user_id: Some(7),
+    };
+    SessionStore::new(real_data.clone()).save(&auth).unwrap();
+    write(&real_data, "telemetry/telemetry_opt_out", b"1");
+    write(
+        &real_data,
+        "artifacts/items/art-j1/manifest.json",
+        &serde_json::to_vec(&json!({
+            "publication_state": "committed",
+            "payload_relative_path": "items/art-j1/payload",
+            "receipt": { "sha256": payload_sha }
+        }))
+        .unwrap(),
+    );
+    write(
+        &real_data,
+        "artifacts/items/art-j1/payload",
+        b"junction-payload",
+    );
+
+    let delivery = DeliveryStore::new(real_data.join("delivery"));
+    let report_logical = delivery
+        .record_report_bytes(
+            &logical_ws.join("report-a.md"),
+            b"junction-payload",
+            vec![],
+            10,
+        )
+        .unwrap();
+    let report_canonical = delivery
+        .record_report_bytes(
+            &canonical_ws.join("report-b.md"),
+            b"junction-payload",
+            vec![],
+            20,
+        )
+        .unwrap();
+    let report_external = delivery
+        .record_report_bytes(
+            &external.join("outside.md"),
+            b"outside",
+            vec![],
+            30,
+        )
+        .unwrap();
+
+    drop(prepare(&new, &old).unwrap());
+    assert!(new.join(MARKER).is_file());
+
+    let history = SessionIndex::load(&new).unwrap();
+    assert_eq!(
+        history.sessions[0].workspace.as_ref().unwrap().root,
+        new_logical_ws
+    );
+    assert_eq!(
+        history.sessions[0]
+            .scoped_target_lock
+            .as_ref()
+            .unwrap()
+            .workspace_root,
+        new_logical_ws
+    );
+    assert_eq!(
+        history.sessions[1].workspace.as_ref().unwrap().root,
+        new_canonical_ws
+    );
+    assert_eq!(
+        history.sessions[1]
+            .scoped_target_lock
+            .as_ref()
+            .unwrap()
+            .workspace_root,
+        new_canonical_ws
+    );
+    assert_eq!(
+        history.sessions[2].workspace.as_ref().unwrap().root,
+        external
+    );
+
+    flowy_agent::validate_session_index(&new).unwrap();
+    let projected: serde_json::Value = serde_json::from_slice(
+        &fs::read(new.join("sessions/index.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        projected["sessions"][0]["workspace"]["root"].as_str(),
+        Some(new_logical_ws.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        projected["sessions"][0]["session_workspace"]["root"].as_str(),
+        Some(new_logical_ws.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        projected["sessions"][1]["workspace"]["root"].as_str(),
+        Some(new_canonical_ws.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        projected["sessions"][1]["session_workspace"]["root"].as_str(),
+        Some(new_canonical_ws.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        projected["sessions"][2]["workspace"]["root"].as_str(),
+        Some(external.to_string_lossy().as_ref())
+    );
+
+    let migrated_delivery = DeliveryStore::new(new.join("delivery"));
+    assert_eq!(
+        migrated_delivery
+            .latest_report(&new_logical_ws.join("report-a.md"))
+            .unwrap()
+            .unwrap()
+            .id,
+        report_logical.id
+    );
+    assert_eq!(
+        migrated_delivery
+            .latest_report(&new_canonical_ws.join("report-b.md"))
+            .unwrap()
+            .unwrap()
+            .id,
+        report_canonical.id
+    );
+    assert_eq!(
+        migrated_delivery
+            .latest_report(&external.join("outside.md"))
+            .unwrap()
+            .unwrap()
+            .id,
+        report_external.id
+    );
+
+    let events_text =
+        fs::read_to_string(new.join("delivery/events.jsonl")).unwrap();
+    let event_paths: Vec<String> = events_text
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()
+                ["artifact_path"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        event_paths,
+        vec![
+            new_logical_ws
+                .join("report-a.md")
+                .to_string_lossy()
+                .into_owned(),
+            new_canonical_ws
+                .join("report-b.md")
+                .to_string_lossy()
+                .into_owned(),
+            external.join("outside.md").to_string_lossy().into_owned(),
+        ]
+    );
+
+    assert_eq!(SessionStore::new(new.clone()).load(), Some(auth));
+    assert_eq!(
+        fs::read(new.join("preferences.json")).unwrap(),
+        br#"{"theme":"dark"}"#
+    );
+    assert_eq!(
+        fs::read(new.join("profile.json")).unwrap(),
+        br#"{"version":1}"#
+    );
+    assert_eq!(
+        fs::read(new.join("artifacts/items/art-j1/payload")).unwrap(),
+        b"junction-payload"
+    );
+    assert!(
+        Telemetry::open(TelemetryConfig {
+            data_dir: new.clone(),
+            opt_out: false,
+        })
+        .is_opted_out()
+    );
+
+    assert_eq!(
+        InstanceLock::acquire(&real_data).err().unwrap().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        InstanceLock::acquire(&old).err().unwrap().kind(),
+        ErrorKind::PermissionDenied
+    );
+
+    // Second prepare() must be idempotent and leave post-migration changes intact.
+    write(&new, "preferences.json", br#"{"theme":"light"}"#);
+    assert!(prepare(&new, &old).unwrap().is_none());
+    assert_eq!(
+        fs::read(new.join("preferences.json")).unwrap(),
+        br#"{"theme":"light"}"#
+    );
+}
+
+#[test]
+fn migrates_when_legacy_data_leaf_itself_is_a_chained_junction() {
+    let external = Stage::new(&std::env::temp_dir()).unwrap();
+    let temp = Stage::new(&std::env::temp_dir()).unwrap();
+    let real_data = external.0.join("real-data");
+    fs::create_dir_all(&real_data).unwrap();
+    let _unlock = ReadonlyReset(real_data.join("instance.lock"));
+    let hop = external.0.join("hop-link");
+    let _hop_guard = create_junction(&hop, &real_data);
+    let old = temp.0.join("Flowy/Flowy/data");
+    let _data_guard = create_junction(&old, &hop);
+    let new = temp.0.join("FlowyStudio/data");
+
+    let canonical_ws =
+        super::strip_verbatim_prefix(&fs::canonicalize(&real_data).unwrap())
+            .join("sessions/workspaces/s-leaf");
+    let logical_ws = old.join("sessions/workspaces/s-leaf-2");
+    SessionIndex {
+        active: Some("s-leaf".into()),
+        sessions: vec![
+            SessionRecord {
+                id: "s-leaf".into(),
+                workspace: Some(SessionWorkspace { root: canonical_ws }),
+                ..SessionRecord::default()
+            },
+            SessionRecord {
+                id: "s-leaf-2".into(),
+                workspace: Some(SessionWorkspace { root: logical_ws }),
+                ..SessionRecord::default()
+            },
+        ],
+    }
+    .save(&real_data)
+    .unwrap();
+    write(&real_data, "preferences.json", br#"{"theme":"system"}"#);
+
+    drop(prepare(&new, &old).unwrap());
+    let index = SessionIndex::load(&new).unwrap();
+    assert_eq!(
+        index.sessions[0].workspace.as_ref().unwrap().root,
+        new.join("sessions/workspaces/s-leaf")
+    );
+    assert_eq!(
+        index.sessions[1].workspace.as_ref().unwrap().root,
+        new.join("sessions/workspaces/s-leaf-2")
+    );
+    assert_eq!(
+        InstanceLock::acquire(&real_data).err().unwrap().kind(),
+        ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn rejects_junctions_inside_legacy_data_directory() {
+    let real_appdata = Stage::new(&std::env::temp_dir()).unwrap();
+    let escape = Stage::new(&std::env::temp_dir()).unwrap();
+    let temp = Stage::new(&std::env::temp_dir()).unwrap();
+    let real_data = real_appdata.0.join("Flowy/data");
+    fs::create_dir_all(&real_data).unwrap();
+    write(&escape.0, "secret.txt", b"outside");
+    let _junction_root =
+        create_junction(&temp.0.join("Flowy"), &real_appdata.0);
+
+    let old = temp.0.join("Flowy/Flowy/data");
+    let new = temp.0.join("FlowyStudio/data");
+
+    // Case 1: internal junction under `sessions/` (also hits `has_state`).
+    let sessions_link = real_data.join("sessions/link-out");
+    let sessions_guard = create_junction(&sessions_link, &escape.0);
+    let error = prepare(&new, &old).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("reparse point"));
+    assert!(!new.exists());
+    assert!(InstanceLock::acquire(&real_data).is_ok());
+    drop(sessions_guard);
+
+    // Case 2: `preferences.json` makes `has_state` return early; `copy_contents`
+    // must still reject a junction inside `artifacts/`.
+    write(&real_data, "preferences.json", b"{}");
+    let artifacts_link = real_data.join("artifacts/link-out");
+    let _artifacts_guard = create_junction(&artifacts_link, &escape.0);
+    let error = prepare(&new, &old).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("reparse point"));
+    assert!(!new.exists());
+    assert!(InstanceLock::acquire(&real_data).is_ok());
+}
+
+#[test]
+fn rejects_target_or_target_parent_being_a_junction() {
+    let escape = Stage::new(&std::env::temp_dir()).unwrap();
+
+    // Case 1: target parent `%APPDATA%\FlowyStudio` is a Junction.
+    let fixture = Fixture::new();
+    write(&fixture.old, "preferences.json", b"{}");
+    let parent = fixture.new.parent().unwrap();
+    let parent_guard = create_junction(parent, &escape.0);
+    let error = prepare(&fixture.new, &fixture.old).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("reparse point"));
+    assert_eq!(
+        lock_override(&fixture.new, &fixture.new, &fixture.old)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+    drop(parent_guard);
+
+    // Case 2: target `%APPDATA%\FlowyStudio\data` is a Junction.
+    let fixture2 = Fixture::new();
+    write(&fixture2.old, "preferences.json", b"{}");
+    let target_guard = create_junction(&fixture2.new, &escape.0);
+    let error = prepare(&fixture2.new, &fixture2.old).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("reparse point"));
+    assert_eq!(
+        lock_override(&fixture2.new, &fixture2.new, &fixture2.old)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::InvalidData
+    );
+    drop(target_guard);
+
+    // Case 3: staging directory `%APPDATA%\FlowyStudio\.flowystudio-migration-stage` is a Junction.
+    let fixture3 = Fixture::new();
+    write(&fixture3.old, "preferences.json", b"{}");
+    write(&escape.0, "keep.txt", b"precious");
+    let staging = fixture3.new.parent().unwrap().join(STAGING);
+    let _stage_guard = create_junction(&staging, &escape.0);
+    let error = prepare(&fixture3.new, &fixture3.old).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("reparse point"));
+    assert_eq!(fs::read(escape.0.join("keep.txt")).unwrap(), b"precious");
+}
+
+#[test]
+fn rejects_legacy_junction_cycles_overlaps_and_dangling_targets() {
+    // Case 1: `Flowy` junction points directly to `FlowyStudio` (parent).
+    {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let parent = temp.0.join("FlowyStudio");
+        let new = parent.join("data");
+        let old = temp.0.join("Flowy/Flowy/data");
+        fs::create_dir_all(&parent).unwrap();
+        let _guard = create_junction(&temp.0.join("Flowy"), &parent);
+        let error = prepare(&new, &old).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!new.join(MARKER).exists());
+    }
+
+    // Case 2: `Flowy/Flowy/data` junction points directly to `FlowyStudio/data` (target).
+    {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let new = temp.0.join("FlowyStudio/data");
+        let old = temp.0.join("Flowy/Flowy/data");
+        fs::create_dir_all(&new).unwrap();
+        let _guard = create_junction(&old, &new);
+        let error = prepare(&new, &old).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!new.join(MARKER).exists());
+    }
+
+    // Case 3: `Flowy/Flowy/data` junction points upward to `Flowy` (self-ancestor).
+    {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let new = temp.0.join("FlowyStudio/data");
+        let flowy = temp.0.join("Flowy");
+        let old = flowy.join("Flowy/data");
+        fs::create_dir_all(flowy.join("Flowy")).unwrap();
+        let _guard = create_junction(&old, &flowy);
+        let error = prepare(&new, &old).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!new.join(MARKER).exists());
+    }
+
+    // Case 4: mutual junction cycle (`Flowy -> peer`, `peer -> Flowy`).
+    {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let new = temp.0.join("FlowyStudio/data");
+        let flowy = temp.0.join("Flowy");
+        let peer = temp.0.join("peer");
+        let old = flowy.join("Flowy/data");
+        // Make both link targets exist at construction time. Windows builds
+        // differ in whether mklink accepts an absent target for a junction.
+        fs::create_dir(&flowy).unwrap();
+        let _peer_guard = create_junction(&peer, &flowy);
+        let temporary_link = temp.0.join("cycle-entry");
+        let _temporary_guard = create_junction(&temporary_link, &peer);
+        fs::rename(&flowy, temp.0.join("original-flowy")).unwrap();
+        fs::rename(&temporary_link, &flowy).unwrap();
+        let _flowy_guard = JunctionGuard(flowy);
+        let error = prepare(&new, &old).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!new.join(MARKER).exists());
+    }
+
+    // Case 5: dangling junction target fails closed instead of silently marking v2.
+    {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let new = temp.0.join("FlowyStudio/data");
+        let missing = temp.0.join("does-not-exist");
+        let old = temp.0.join("Flowy/Flowy/data");
+        fs::create_dir(&missing).unwrap();
+        let _guard = create_junction(&temp.0.join("Flowy"), &missing);
+        fs::rename(&missing, temp.0.join("formerly-present")).unwrap();
+        let error = prepare(&new, &old).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!new.join(MARKER).exists());
+    }
+}
+
+#[test]
+fn lock_override_handles_junction_redirected_legacy_safely() {
+    let real_appdata = Stage::new(&std::env::temp_dir()).unwrap();
+    let temp = Stage::new(&std::env::temp_dir()).unwrap();
+    let real_data = real_appdata.0.join("Flowy/data");
+    fs::create_dir_all(&real_data).unwrap();
+    let _unlock = ReadonlyReset(real_data.join("instance.lock"));
+    let _junction = create_junction(&temp.0.join("Flowy"), &real_appdata.0);
+    write(&real_data, "preferences.json", br#"{"theme":"dark"}"#);
+
+    let old = temp.0.join("Flowy/Flowy/data");
+    let new = temp.0.join("FlowyStudio/data");
+
+    // Unsealed Junction legacy: override serializes with prepare() via the gate.
+    let gate = lock_override(&new, &new, &old).unwrap().unwrap();
+    assert_eq!(
+        prepare(&new, &old).err().unwrap().kind(),
+        ErrorKind::AlreadyExists
+    );
+    drop(gate);
+
+    // Sealed Junction legacy (even without PENDING): override must block with WouldBlock.
+    let legacy_lock = open_legacy(&real_data).unwrap();
+    retire_legacy(&legacy_lock).unwrap();
+    drop(legacy_lock);
+    assert_eq!(
+        lock_override(&new, &new, &old).err().unwrap().kind(),
+        ErrorKind::WouldBlock
+    );
+
+    // Starting with the default root still resumes and completes migration.
+    drop(prepare(&new, &old).unwrap());
+    assert!(new.join(MARKER).is_file());
+    assert!(lock_override(&new, &new, &old).unwrap().is_none());
+}
+
+#[test]
+fn reparse_tag_classification_and_junction_target_validation() {
+    assert_eq!(
+        classify_reparse_tag(FILE_ATTRIBUTE_DIRECTORY, 0),
+        ReparseKind::None
+    );
+    assert_eq!(
+        classify_reparse_tag(
+            FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT,
+            IO_REPARSE_TAG_MOUNT_POINT,
+        ),
+        ReparseKind::MountPoint
+    );
+    for disallowed in [0, 0xA000_000C, 0xA000_001D, IO_REPARSE_TAG_APPEXECLINK]
+    {
+        assert_eq!(
+            classify_reparse_tag(FILE_ATTRIBUTE_REPARSE_POINT, disallowed),
+            ReparseKind::Disallowed,
+            "expected disallowed for tag {disallowed:#x}"
+        );
+    }
+    for non_surrogate in [0x9000_001A, 0x9000_101A, 0x8000_0017, 0x8000_0013] {
+        assert_eq!(
+            classify_reparse_tag(FILE_ATTRIBUTE_REPARSE_POINT, non_surrogate),
+            ReparseKind::NonSurrogate,
+            "expected non-surrogate for tag {non_surrogate:#x}"
+        );
+    }
+
+    for good in [
+        r"D:\storage\flowy-appdata",
+        r"\??\D:\storage\flowy-appdata",
+        r"\??\Global\D:\storage\flowy-appdata",
+        r"\\?\D:\storage\flowy-appdata",
+    ] {
+        assert_eq!(
+            validate_junction_target(Path::new(good)).unwrap(),
+            PathBuf::from(r"D:\storage\flowy-appdata"),
+            "expected valid local junction target for {good}"
+        );
+    }
+    for bad in [
+        "",
+        r"\??\UNC\attacker\share",
+        r"\\?\UNC\attacker\share",
+        r"\??\Global\UNC\example\share",
+        r"\\attacker\share",
+        r"\\.\PIPE\flowy",
+        r"\??\PIPE\flowy",
+        r"\??\Volume{12345678-1234-1234-1234-1234567890ab}\",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1\flowy",
+        r"D:relative",
+        r"relative\path",
+        r"D:\storage\..\escape",
+        r"D:\storage\CON\flowy",
+    ] {
+        assert!(
+            validate_junction_target(Path::new(bad)).is_err(),
+            "expected junction target rejection for {bad}"
+        );
+    }
+}
+
+#[test]
+fn pinned_migration_source_checks_identity_before_copying() {
+    let fixture = Fixture::new();
+    let file = fixture.old.join("source.txt");
+    let other = fixture.old.join("other.txt");
+    let output = fixture.temp.0.join("copied.txt");
+    fs::write(&file, b"original").unwrap();
+    fs::write(&other, b"other").unwrap();
+    let handle = super::open_reparse_probe(&file, false).unwrap().unwrap();
+    assert!(fs::rename(&file, fixture.old.join("moved.txt")).is_err());
+    assert!(
+        super::copy_file(&other, &output, &handle, super::ReparseKind::None)
+            .is_err()
+    );
+    assert!(!output.exists());
+    super::copy_file(&file, &output, &handle, super::ReparseKind::None)
+        .unwrap();
+    assert_eq!(fs::read(&output).unwrap(), b"original");
+}
+
+#[test]
+fn junction_canonical_path_must_remain_a_local_disk_path() {
+    assert!(
+        super::ensure_local_disk_path(Path::new(r"C:\profiles\data")).is_ok()
+    );
+    for path in [r"\\server\share\data", r"\\.\C:\data", r"C:data"] {
+        assert!(
+            super::ensure_local_disk_path(Path::new(path)).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn rejects_junction_chains_exceeding_max_hops() {
+    let chain = Stage::new(&std::env::temp_dir()).unwrap();
+    let temp = Stage::new(&std::env::temp_dir()).unwrap();
+    let real_data = chain.0.join("real-data");
+    fs::create_dir_all(&real_data).unwrap();
+    write(&real_data, "preferences.json", br#"{"theme":"dark"}"#);
+
+    let mut guards = Vec::new();
+    let mut target = real_data;
+    for hop in 0..super::MAX_JUNCTION_HOPS {
+        let link = chain.0.join(format!("hop-{hop}"));
+        guards.push(create_junction(&link, &target));
+        target = link;
+    }
+    let old = temp.0.join("Flowy/Flowy/data");
+    let new = temp.0.join("FlowyStudio/data");
+    guards.push(create_junction(&old, &target));
+    assert_eq!(guards.len(), super::MAX_JUNCTION_HOPS + 1);
+
+    let error = prepare(&new, &old).err().unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("too many junction redirects"));
+    assert!(!new.join(MARKER).exists());
+}
+
+#[test]
+fn migrates_through_non_cyclic_diamond_junctions() {
+    let external = Stage::new(&std::env::temp_dir()).unwrap();
+    let temp = Stage::new(&std::env::temp_dir()).unwrap();
+    let real_store = external.0.join("real-store");
+    let real_inner = real_store.join("inner");
+    let real_data = real_inner.join("data");
+    fs::create_dir_all(&real_data).unwrap();
+    let _unlock = ReadonlyReset(real_data.join("instance.lock"));
+    write(&real_data, "preferences.json", br#"{"theme":"diamond"}"#);
+
+    // Traverse `shared` twice along two distinct path components without a cycle:
+    // `temp/Flowy -> shared -> real-store`, then
+    // `real-store/Flowy -> shared/inner -> real-store/inner`.
+    let shared = external.0.join("shared");
+    let _shared_guard = create_junction(&shared, &real_store);
+    let _inner_guard =
+        create_junction(&real_store.join("Flowy"), &shared.join("inner"));
+    let _root_guard = create_junction(&temp.0.join("Flowy"), &shared);
+
+    let old = temp.0.join("Flowy/Flowy/data");
+    let new = temp.0.join("FlowyStudio/data");
+    drop(prepare(&new, &old).unwrap());
+    assert!(new.join(MARKER).is_file());
+    assert_eq!(
+        fs::read(new.join("preferences.json")).unwrap(),
+        br#"{"theme":"diamond"}"#
+    );
+    assert_eq!(
+        InstanceLock::acquire(&real_data).err().unwrap().kind(),
+        ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn records_relocate_prefers_longest_prefix_and_matches_unicode_case() {
+    let stage = Stage::new(&std::env::temp_dir()).unwrap();
+    let short_root = Path::new(r"D:\Üser\appdata");
+    let long_root = Path::new(r"\\?\D:\Üser\appdata\Flowy\data");
+    let new_root =
+        Path::new(r"C:\Users\alice\AppData\Roaming\FlowyStudio\data");
+
+    SessionIndex {
+        active: Some("s-longest".into()),
+        sessions: vec![
+            SessionRecord {
+                id: "s-longest".into(),
+                workspace: Some(SessionWorkspace {
+                    root: PathBuf::from(
+                        r"d:\üser\APPDATA\flowy\DATA\sessions\workspaces\s-longest",
+                    ),
+                }),
+                ..SessionRecord::default()
+            },
+            SessionRecord {
+                id: "s-short".into(),
+                workspace: Some(SessionWorkspace {
+                    root: PathBuf::from(
+                        r"D:\üser\appdata\sessions\workspaces\s-short",
+                    ),
+                }),
+                ..SessionRecord::default()
+            },
+        ],
+    }
+    .save(&stage.0)
+    .unwrap();
+
+    // Pass shorter prefix before longer prefix; `relocate_and_validate` must
+    // sort descending by normalized component count so `long_root` wins.
+    super::records::relocate_and_validate(
+        &stage.0,
+        &[short_root, long_root],
+        new_root,
+    )
+    .unwrap();
+
+    let index = SessionIndex::load(&stage.0).unwrap();
+    assert_eq!(
+        index.sessions[0].workspace.as_ref().unwrap().root,
+        new_root.join(r"sessions\workspaces\s-longest")
+    );
+    assert_eq!(
+        index.sessions[1].workspace.as_ref().unwrap().root,
+        new_root.join(r"sessions\workspaces\s-short")
     );
 }
