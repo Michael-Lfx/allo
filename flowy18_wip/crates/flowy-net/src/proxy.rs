@@ -67,6 +67,29 @@ pub fn apply_proxy_async(
         .fold(builder, reqwest::ClientBuilder::proxy)
 }
 
+/// Whether a client built with [`apply_proxy_async`] would send requests
+/// through a proxy (process env vars or the OS setting).
+#[must_use]
+pub fn has_effective_proxy() -> bool {
+    process_has_proxy_env() || !system_proxies().is_empty()
+}
+
+/// Source of the "is a proxy active" answer, injectable so tests do not depend
+/// on the developer machine's environment.
+pub trait ProxyDetector: Send + Sync + std::fmt::Debug {
+    fn has_effective_proxy(&self) -> bool;
+}
+
+/// Detector backed by [`has_effective_proxy`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemProxyDetector;
+
+impl ProxyDetector for SystemProxyDetector {
+    fn has_effective_proxy(&self) -> bool {
+        has_effective_proxy()
+    }
+}
+
 /// Proxies to install on a builder. Empty when the process already has proxy
 /// env vars (reqwest reads those itself) or the OS has no proxy configured.
 fn system_proxies() -> Vec<reqwest::Proxy> {
