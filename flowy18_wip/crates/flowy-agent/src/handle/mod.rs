@@ -714,6 +714,7 @@ struct Harness {
     providers: Mutex<Vec<RegisteredProvider>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct SubmissionSelection<'a> {
     active: Option<&'a str>,
     generation: u64,
@@ -1084,7 +1085,12 @@ impl AgentHandle {
             .fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Create a new global-home session with an isolated, durable workspace.
+    /// Create a new global-home legacy `Standard` session with an isolated,
+    /// durable workspace.
+    ///
+    /// Exists solely for legacy `Standard` replay fixtures and single-session
+    /// engine unit tests; never callable from production builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create_home_session(&self) -> Result<String, &'static str> {
         *lock(&self.inner.state.workspace_for_new_sessions) = None;
         self.set_origin_for_new_sessions(SessionOrigin::Home);
@@ -1152,7 +1158,6 @@ impl AgentHandle {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -1217,7 +1222,6 @@ impl AgentHandle {
                 None,
                 None,
                 None,
-                None,
             );
         }
         let origin = match &expected_workspace {
@@ -1247,7 +1251,6 @@ impl AgentHandle {
             Some(&router_id),
             text,
             Some(submission),
-            None,
             None,
             None,
             None,
@@ -2563,6 +2566,12 @@ impl AgentHandle {
             .unwrap_or_default()
     }
 
+    /// Create a legacy `Standard` session using the configured draft origin and
+    /// workspace.
+    ///
+    /// Exists solely for legacy `Standard` replay fixtures and single-session
+    /// engine unit tests; never callable from production builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create_session(&self) -> Result<String, &'static str> {
         let workspace =
             lock(&self.inner.state.workspace_for_new_sessions).clone();
@@ -2656,6 +2665,11 @@ impl AgentHandle {
         Ok(())
     }
 
+    /// Submit a prompt directly to the active legacy `Standard` session.
+    ///
+    /// Exists solely for legacy `Standard` replay fixtures and single-session
+    /// engine unit tests; never callable from production builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn send(&self, text: &str) -> Result<(), &'static str> {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| "notice.agent_failed")?;
@@ -2663,7 +2677,12 @@ impl AgentHandle {
             .map(|_| ())
     }
 
-    /// Return this submission's existing session when its receipt is retried.
+    /// Return this submission's existing legacy `Standard` session when its
+    /// receipt is retried.
+    ///
+    /// Exists solely for legacy `Standard` replay fixtures and single-session
+    /// engine unit tests; never callable from production builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit_chat(
         &self,
         submission: u128,
@@ -2672,8 +2691,13 @@ impl AgentHandle {
         self.submit_message(text, Some(submission), None)
     }
 
-    /// Submit the captured UI request only while its original selection is
-    /// still current. Retried durable submission IDs keep their original receipt.
+    /// Submit the captured UI request to a legacy `Standard` session only while
+    /// its original selection is still current. Retried durable submission IDs
+    /// keep their original receipt.
+    ///
+    /// Exists solely for legacy `Standard` replay fixtures and single-session
+    /// engine unit tests; never callable from production builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn submit_chat_if_active(
         &self,
         submission: u128,
@@ -2738,15 +2762,15 @@ impl AgentHandle {
         self.inner.has_busy_session()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn submit_message(
         &self,
         text: &str,
         submission: Option<u128>,
         selection: Option<SubmissionSelection<'_>>,
     ) -> Result<String, &'static str> {
-        self.inner.submit_message_targeted(
-            None, text, submission, selection, None, None, None,
-        )
+        self.inner
+            .submit_message_with_selection(text, submission, selection)
     }
 }
 

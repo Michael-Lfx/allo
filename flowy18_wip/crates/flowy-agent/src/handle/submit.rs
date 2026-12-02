@@ -13,6 +13,8 @@ use flowy_agent_core::{
     types::{CancelToken, MessageSource, Role},
 };
 
+#[cfg(any(test, feature = "test-support"))]
+use super::SubmissionSelection;
 use super::guards::{
     PreStagedWorkerProviders, PreToolHookSpec, build_pre_tool_hook,
     merge_staged_providers, mount_tool_providers, normalize_cwd_key,
@@ -25,10 +27,10 @@ use super::observer::{
 use super::{
     AcceptedClaim, AgentUpdate, BASE_BEHAVIOR_PROMPT, ChatLine, Harness,
     MAX_AUTO_TITLE_ATTEMPTS, RECEIPT_SUPERSEDED_ERR, ResumedSubmission,
-    SubmissionSelection, TITLE_MAX_CHARS, TurnStatus, append_skill_listing,
-    compose_semantic_brief, engine_config, lock, log_storage_io_error,
-    model_route, now_ms, prepare_skill_prompt, router, take_session_claims,
-    title, work_events, workspace_has_user_files,
+    TITLE_MAX_CHARS, TurnStatus, append_skill_listing, compose_semantic_brief,
+    engine_config, lock, log_storage_io_error, model_route, now_ms,
+    prepare_skill_prompt, router, take_session_claims, title, work_events,
+    workspace_has_user_files,
 };
 
 impl Harness {
@@ -92,16 +94,25 @@ impl Harness {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "thin lock wrapper forwarding all dispatch arguments to submit_message_targeted_with_staged"
-    )]
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn submit_message_with_selection(
+        self: &Arc<Self>,
+        text: &str,
+        submission: Option<u128>,
+        selection: Option<SubmissionSelection<'_>>,
+    ) -> Result<String, &'static str> {
+        let pre_staged = self.pre_stage_worker_providers(None);
+        let _dispatch = lock(&self.state.dispatch);
+        self.submit_message_targeted_with_staged(
+            None, text, submission, selection, None, None, None, pre_staged,
+        )
+    }
+
     pub(super) fn submit_message_targeted(
         self: &Arc<Self>,
         explicit_session_id: Option<&str>,
         text: &str,
         submission: Option<u128>,
-        selection: Option<SubmissionSelection<'_>>,
         pending_claim: Option<AcceptedClaim>,
         reply_to_object_id: Option<&str>,
         resumed: Option<ResumedSubmission>,
@@ -112,7 +123,8 @@ impl Harness {
             explicit_session_id,
             text,
             submission,
-            selection,
+            #[cfg(any(test, feature = "test-support"))]
+            None,
             pending_claim,
             reply_to_object_id,
             resumed,
@@ -120,16 +132,11 @@ impl Harness {
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal dispatch entrypoint shares one lock-validated path across direct chat, receipts, and card resume"
-    )]
     pub(super) fn submit_message_targeted_locked(
         self: &Arc<Self>,
         explicit_session_id: Option<&str>,
         text: &str,
         submission: Option<u128>,
-        selection: Option<SubmissionSelection<'_>>,
         pending_claim: Option<AcceptedClaim>,
         reply_to_object_id: Option<&str>,
         mut resumed: Option<ResumedSubmission>,
@@ -140,7 +147,8 @@ impl Harness {
             explicit_session_id,
             text,
             submission,
-            selection,
+            #[cfg(any(test, feature = "test-support"))]
+            None,
             pending_claim,
             reply_to_object_id,
             resumed,
@@ -157,7 +165,9 @@ impl Harness {
         explicit_session_id: Option<&str>,
         text: &str,
         submission: Option<u128>,
-        selection: Option<SubmissionSelection<'_>>,
+        #[cfg(any(test, feature = "test-support"))] selection: Option<
+            SubmissionSelection<'_>,
+        >,
         pending_claim: Option<AcceptedClaim>,
         reply_to_object_id: Option<&str>,
         mut resumed: Option<ResumedSubmission>,
@@ -239,6 +249,7 @@ impl Harness {
                 return Ok(existing_sid);
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
         if selection.is_some_and(|selection| {
             self.state.context_generation.load(Ordering::Acquire)
                 != selection.generation

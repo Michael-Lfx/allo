@@ -926,7 +926,6 @@ impl Harness {
             Some(&session),
             &claimed.text,
             Some(submission),
-            None,
             Some(pending_claim),
             None,
             None,

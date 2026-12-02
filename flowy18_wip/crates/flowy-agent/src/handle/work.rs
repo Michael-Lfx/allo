@@ -1664,7 +1664,6 @@ impl Harness {
                 Some(submission),
                 None,
                 None,
-                None,
                 Some(resumed),
             )?;
             Ok(())
