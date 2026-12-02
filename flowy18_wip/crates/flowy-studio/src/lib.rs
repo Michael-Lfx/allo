@@ -5,6 +5,7 @@ mod automation_page;
 pub use automation_page::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
+mod board;
 mod chat;
 mod composer;
 mod composer_add_menu;
@@ -18,7 +19,6 @@ pub mod library;
 mod markdown;
 mod menus;
 mod motion;
-mod overview;
 mod panel;
 mod pending_card;
 pub mod ports;

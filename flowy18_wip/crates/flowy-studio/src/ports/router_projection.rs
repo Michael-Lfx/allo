@@ -12,7 +12,8 @@ use flowy_agent::{
 
 use super::board::{
     BranchPhase, ChildWorkDelegation, DeliverableFormat, SkillLabel,
-    WorkBranchSummary, WorkContractProgress, project_session_branches,
+    WorkBranchSummary, WorkContractProgress, extract_agent_context_stats,
+    project_session_branches,
 };
 use super::{clip_label, redact_trace_text, short_id};
 
@@ -123,6 +124,33 @@ where
             child_branches.iter().any(|b| b.phase.is_blocker())
                 || !work.pending_cards.is_empty()
                 || work.state == "awaiting_approval";
+        let worker_has_error = work.state == "failed"
+            || matches!(
+                work.turn_status,
+                TurnStatus::Error { .. } | TurnStatus::DeliveryFailed
+            )
+            || child_branches.iter().any(|b| {
+                matches!(
+                    b.phase,
+                    BranchPhase::DeliveryFailed
+                        | BranchPhase::Queued {
+                            state: ReceiptState::Dead
+                                | ReceiptState::Quarantined,
+                            ..
+                        }
+                )
+            });
+        let primary_error_code = match &work.turn_status {
+            TurnStatus::Error { message } if !message.trim().is_empty() => {
+                Some(clip_label(&redact_trace_text(message), 64))
+            }
+            TurnStatus::DeliveryFailed => Some("DELIVERY_FAILED".to_owned()),
+            _ if work.state == "failed" => Some("WORK_FAILED".to_owned()),
+            _ => None,
+        };
+        let primary_deliverable = child_branches
+            .iter()
+            .find(|b| !b.is_workspace_change && b.deliverable_path.is_some());
         let branch_deliverables = child_branches
             .iter()
             .filter(|b| {
@@ -146,13 +174,29 @@ where
             deliverable_count,
             localize,
         );
+        let worker_contract = contract_for(&work.work_id)
+            .as_ref()
+            .and_then(WorkContractProgress::from_status);
+        let context_stats =
+            extract_agent_context_stats(&lines, worker_contract.as_ref());
         delegations.push(ChildWorkDelegation {
             session_id: work.work_id.clone(),
             title: worker_title,
+            access_mode: work.access_mode,
+            state: work.state.clone(),
             is_running: worker_is_running,
             has_blocker: worker_has_blocker,
+            has_error: worker_has_error,
+            updated_at: work.updated_at,
             deliverable_count,
             status_hint,
+            contract: worker_contract,
+            primary_deliverable_name: primary_deliverable
+                .map(|b| b.deliverable_name.clone()),
+            primary_deliverable_path: primary_deliverable
+                .and_then(|b| b.deliverable_path.clone()),
+            primary_error_code,
+            context_stats,
         });
 
         // Prefix branch IDs with `work:<worker_id>:` so sibling Workers never

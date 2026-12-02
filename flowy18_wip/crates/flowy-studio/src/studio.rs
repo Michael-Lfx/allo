@@ -194,6 +194,17 @@ impl crate::panel::StudioPanel {
                         rtl,
                     ));
                 }
+                ActivePopover::BoardScope => {
+                    column = column.child(theme::popover(
+                        "board-scope-menu",
+                        "board-scope-trigger",
+                        self.board_scope_popover(cx),
+                        &self.ui,
+                        window,
+                        cx,
+                        rtl,
+                    ));
+                }
             }
         }
         if self.drawer_resize.is_some() {

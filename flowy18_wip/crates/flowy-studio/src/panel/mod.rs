@@ -158,6 +158,8 @@ pub enum ActivePopover {
     StopTasks,
     /// The scheduled-task list of the open conversation.
     Automations,
+    /// Progress Board scope selector dropdown (`全部总览` / per-session).
+    BoardScope,
 }
 
 impl ActivePopover {
@@ -175,37 +177,8 @@ impl ActivePopover {
             Self::BgTasks => Some("bg-tasks-popover"),
             Self::StopTasks => Some("stop-tasks-popover"),
             Self::Automations => Some("conversation-automations-popover"),
+            Self::BoardScope => Some("board-scope-menu"),
         }
-    }
-}
-
-/// Self-contained UI state for the Master-Detail Board Inspector / narrow slide drawer.
-#[derive(Clone, Debug, Default)]
-pub struct BoardInspectorState {
-    pub session: Option<String>,
-    pub branch: Option<String>,
-    pub worker_session: Option<String>,
-    pub tab: crate::overview::BoardInspectorTab,
-    pub drawer_open: bool,
-    pub workspace_changes_expanded: bool,
-    /// Bound to `"{report_id}:{artifact_path}"` so background snapshot refreshes
-    /// that switch branches never carry an override acknowledgement onto another
-    /// artifact (§8.3).
-    pub override_ack_key: Option<String>,
-}
-
-impl BoardInspectorState {
-    pub const fn close_drawer(&mut self) {
-        self.drawer_open = false;
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    #[must_use]
-    pub const fn has_drawer(&self) -> bool {
-        self.drawer_open && self.session.is_some()
     }
 }
 
@@ -299,17 +272,9 @@ pub struct StudioPanel {
     /// `Render::render` never scans `AgentHandle` locks per frame.
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,
     pub(crate) local_env: crate::ports::LocalEnvSnapshot,
-    pub(crate) board_filter: crate::overview::BoardFilter,
-    pub(crate) board_day_filter: Option<crate::ports::LocalDateKey>,
-    pub(crate) board_format_filter: Option<crate::ports::DeliverableFormat>,
-    pub(crate) board_older_expanded: bool,
-    pub(crate) board_width_px: f32,
     pub(crate) workspace_width_px: f32,
-    pub(crate) board_inspector: BoardInspectorState,
-    pub(crate) trace_filter: crate::overview::TraceFilter,
-    /// Dirty-cached structured chat lines for the currently inspected Board
-    /// session/worker so `Render::render` never scans `AgentHandle` locks.
-    pub(crate) cached_board_lines: Option<(String, Vec<flowy_agent::ChatLine>)>,
+    pub(crate) board_state: crate::board::BoardState,
+    pub(crate) trace_filter: crate::board::TraceFilter,
     /// Dirty-cached redacted traces for the currently open Trace tab so
     /// `Render::render` never touches kernel journal files on disk.
     pub(crate) cached_trace:
@@ -720,15 +685,9 @@ impl StudioPanel {
             board_snapshot: crate::ports::WorkBoardSnapshot::default(),
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
             local_env: crate::ports::LocalEnvSnapshot::default(),
-            board_filter: crate::overview::BoardFilter::All,
-            board_day_filter: None,
-            board_format_filter: None,
-            board_older_expanded: false,
-            board_width_px: 1040.0,
             workspace_width_px: 0.0,
-            board_inspector: BoardInspectorState::default(),
-            trace_filter: crate::overview::TraceFilter::All,
-            cached_board_lines: None,
+            board_state: crate::board::BoardState::default(),
+            trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,
             drawer_tab: crate::drawer::DrawerTab::Deliverables,
             drawer_open: false,

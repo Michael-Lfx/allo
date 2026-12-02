@@ -222,7 +222,7 @@ impl StudioPanel {
         self.pending_card_focus_target = None;
         self.stale_attention_notice = None;
         self.close_all_popovers();
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.reset_drawer();
         self.invalidate_submission(cx);
         self.draft_workspace = None;

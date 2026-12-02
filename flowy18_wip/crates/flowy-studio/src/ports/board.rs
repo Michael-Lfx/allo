@@ -1,13 +1,15 @@
 //! Dirty-cached Visual Board snapshots and work-contract branch projections.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use chrono::{Datelike, Duration, FixedOffset, Local, NaiveDate, TimeZone};
+use chrono::{
+    Datelike, Duration, FixedOffset, Local, NaiveDate, TimeZone, Timelike,
+};
 use flowy_agent::{
     AcceptedMessage, AgentHandle, ChatLine, ReceiptState, RequiredDeliverable,
-    SessionSummary, SubmissionOutcome, TurnStatus, VerificationIssue,
-    WorkStatus,
+    SessionSummary, SessionTurnUsageIndex, SubmissionOutcome, TurnStatus,
+    VerificationIssue, WorkAccessMode, WorkStatus,
 };
 
 use super::{
@@ -324,15 +326,169 @@ impl WorkContractProgress {
     }
 }
 
+/// Lightweight local context statistics extracted from one agent's `ChatLine`s
+/// so multi-agent context reports render lock-free without cloning raw histories.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentContextStats {
+    pub message_count: usize,
+    pub user_chars: usize,
+    pub assistant_chars: usize,
+    pub tool_chars: usize,
+    pub tool_call_count: usize,
+    pub snapshot_chars: usize,
+    pub verification_count: usize,
+    pub contract_item_count: usize,
+    pub skill_mentions: Vec<String>,
+    pub mcp_tools: Vec<String>,
+}
+
+/// Extracts honest local context usage stats from one agent's chat lines.
+#[must_use]
+pub fn extract_agent_context_stats(
+    lines: &[ChatLine],
+    contract: Option<&WorkContractProgress>,
+) -> AgentContextStats {
+    let mut stats = AgentContextStats {
+        contract_item_count: contract.map_or(0, |c| {
+            c.required_labels
+                .len()
+                .max(c.delivered_count + c.missing_items.len())
+        }),
+        ..AgentContextStats::default()
+    };
+    let mut skills = BTreeSet::new();
+    let mut mcp_tools = BTreeSet::new();
+
+    for line in lines {
+        match line {
+            ChatLine::User { text } => {
+                stats.message_count += 1;
+                stats.user_chars += text.chars().count();
+                for token in text.split_whitespace() {
+                    if let Some(raw) = token.strip_prefix("/skill:") {
+                        let cleaned = raw
+                            .trim_matches(|c: char| {
+                                !c.is_alphanumeric()
+                                    && c != '/'
+                                    && c != '-'
+                                    && c != '_'
+                            })
+                            .trim();
+                        if !cleaned.is_empty() {
+                            skills.insert(cleaned.to_owned());
+                        }
+                    }
+                }
+            }
+            ChatLine::Assistant { text }
+            | ChatLine::ArtifactText { text }
+            | ChatLine::AutomationResult { text } => {
+                stats.message_count += 1;
+                stats.assistant_chars += text.chars().count();
+            }
+            ChatLine::Reasoning { text, .. } => {
+                stats.assistant_chars += text.chars().count();
+            }
+            ChatLine::ToolCall { name, target, .. } => {
+                stats.tool_call_count += 1;
+                stats.tool_chars +=
+                    name.chars().count() + target.chars().count();
+                let trimmed_name = name.trim();
+                if trimmed_name.starts_with("mcp__")
+                    || trimmed_name.contains(':')
+                {
+                    mcp_tools.insert(trimmed_name.to_owned());
+                } else if trimmed_name.to_ascii_lowercase().contains("skill") {
+                    let t = target.trim();
+                    if !t.is_empty() {
+                        skills.insert(clip_label(t, 40));
+                    }
+                }
+            }
+            ChatLine::ToolResult { text, .. } | ChatLine::Tool { text } => {
+                stats.tool_chars += text.chars().count();
+            }
+            ChatLine::Verification {
+                artifact_path,
+                semantic_hint,
+                ..
+            } => {
+                stats.verification_count += 1;
+                stats.snapshot_chars += artifact_path.chars().count()
+                    + semantic_hint
+                        .as_deref()
+                        .map_or(0, |hint| hint.chars().count());
+            }
+            ChatLine::TaskReceipt { goal, .. } => {
+                stats.snapshot_chars += goal.chars().count();
+            }
+            ChatLine::FileChange { path, .. } => {
+                stats.snapshot_chars += path.chars().count();
+            }
+            ChatLine::FileChanges { files } => {
+                stats.snapshot_chars += files
+                    .iter()
+                    .map(|file| file.path.chars().count())
+                    .sum::<usize>();
+            }
+            ChatLine::Reminder { title, text } => {
+                stats.assistant_chars +=
+                    title.chars().count() + text.chars().count();
+            }
+            ChatLine::Status { text } => {
+                stats.snapshot_chars += text.chars().count();
+            }
+            ChatLine::Artifact { artifact_id } => {
+                stats.snapshot_chars += artifact_id.chars().count();
+            }
+        }
+    }
+
+    stats.skill_mentions = skills.into_iter().collect();
+    stats.mcp_tools = mcp_tools.into_iter().collect();
+    stats
+}
+
+/// One local calendar day bucket for the Board responsive heatmap and sparklines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalActivityDay {
+    pub date_key: LocalDateKey,
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub tasks: usize,
+    pub dispatched_works: usize,
+    pub deliverables: usize,
+}
+
+/// One aggregated week or month bucket for Board period bar charts and sparklines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalActivityPeriod {
+    pub label: String,
+    pub range: String,
+    pub tasks: usize,
+    pub dispatched_works: usize,
+    pub deliverables: usize,
+}
+
 /// Concise delegation summary for one child Worker owned by a Router session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChildWorkDelegation {
     pub session_id: String,
     pub title: String,
+    pub access_mode: WorkAccessMode,
+    pub state: String,
     pub is_running: bool,
     pub has_blocker: bool,
+    pub has_error: bool,
+    pub updated_at: u64,
     pub deliverable_count: usize,
     pub status_hint: String,
+    pub contract: Option<WorkContractProgress>,
+    pub primary_deliverable_name: Option<String>,
+    pub primary_deliverable_path: Option<String>,
+    pub primary_error_code: Option<String>,
+    pub context_stats: AgentContextStats,
 }
 
 /// One visual flow branch inside a session swimlane / modal flowchart.
@@ -356,7 +512,7 @@ pub struct WorkBranchSummary {
 }
 
 /// Session-layered aggregation displayed on the Global Visual Board.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionBoardGroup {
     pub session_id: String,
     pub title: String,
@@ -376,12 +532,17 @@ pub struct SessionBoardGroup {
     pub total_file_count: usize,
     pub session_contract: Option<WorkContractProgress>,
     pub has_blocker: bool,
+    pub has_error: bool,
     pub has_delivered: bool,
     pub is_running: bool,
     pub is_active: bool,
     /// Pre-truncation KPI contribution of this group so project-filtered views
     /// compute exact KPIs without re-reading kernel state.
     pub group_kpi: BoardKpiSummary,
+    /// Local context estimation stats for the Router / root conversation itself.
+    pub router_context_stats: AgentContextStats,
+    /// Persisted `turn_id` coverage across the root session and its child Works.
+    pub turn_usage_index: SessionTurnUsageIndex,
 }
 
 impl SessionBoardGroup {
@@ -588,6 +749,19 @@ pub struct WorkBoardSnapshot {
     pub kpi: BoardKpiSummary,
     pub sessions: Vec<SessionBoardGroup>,
     pub daily_7d: Vec<DailyActivityBucket>,
+    /// Up to 294 local calendar days (42 weeks) ending on today for heatmap & sparklines.
+    pub daily_history: Vec<LocalActivityDay>,
+    /// 12 local calendar weeks ending with the current week.
+    pub weekly_12w: Vec<LocalActivityPeriod>,
+    /// 12 local calendar months ending with the current month.
+    pub monthly_12m: Vec<LocalActivityPeriod>,
+    /// Ranked local skill & MCP invocation counts (`(name, count)`).
+    pub skill_usage: Vec<(String, usize)>,
+    /// 24-hour local activity histogram (`0..24`).
+    pub rhythm_24h: [usize; 24],
+    /// Local child Work permission breakdown (`ReadOnly` vs `ReadWrite`).
+    pub readonly_works: usize,
+    pub readwrite_works: usize,
     pub generated_at_ms: u64,
     pub tz_offset_secs: i32,
     pub generation: u64,
@@ -707,6 +881,16 @@ fn finalize_session_group(
     }
 
     let has_blocker = branches.iter().any(|branch| branch.phase.is_blocker());
+    let has_error = branches.iter().any(|branch| {
+        matches!(
+            branch.phase,
+            BranchPhase::DeliveryFailed
+                | BranchPhase::Queued {
+                    state: ReceiptState::Dead | ReceiptState::Quarantined,
+                    ..
+                }
+        )
+    }) || child_workers.iter().any(|worker| worker.has_error);
     let has_delivered = branches
         .iter()
         .any(|branch| matches!(branch.phase, BranchPhase::Delivered { .. }));
@@ -752,6 +936,8 @@ fn finalize_session_group(
         .map_or_else(|| default_space_label.to_owned(), display_path);
     let latest_updated_at =
         fold_group_updated_at(summary.updated_at, child_works);
+    let router_context_stats =
+        extract_agent_context_stats(lines, session_contract.as_ref());
 
     SessionBoardGroup {
         session_id: summary.id.clone(),
@@ -770,10 +956,13 @@ fn finalize_session_group(
         total_file_count,
         session_contract,
         has_blocker,
+        has_error,
         has_delivered,
         is_running,
         is_active,
         group_kpi,
+        router_context_stats,
+        turn_usage_index: SessionTurnUsageIndex::default(),
     }
 }
 
@@ -905,6 +1094,10 @@ impl BoardDataSource for AgentHandle {
                 raw_preview,
                 default_space_label,
             );
+            group.turn_usage_index = self.session_turn_usage_index(&summary.id);
+            if matches!(status, TurnStatus::Error { .. }) {
+                group.has_error = true;
+            }
             let active_attns = session_attentions
                 .get(&summary.id)
                 .map_or(&[][..], Vec::as_slice);
@@ -966,6 +1159,15 @@ impl BoardDataSource for AgentHandle {
             }
             branches.sort_by_key(|branch| branch_sort_rank(&branch.phase));
             let total_branch_count = branches.len();
+            let has_error = branches.iter().any(|b| {
+                matches!(
+                    b.phase,
+                    BranchPhase::Queued {
+                        state: ReceiptState::Dead | ReceiptState::Quarantined,
+                        ..
+                    }
+                )
+            });
             groups.insert(
                 0,
                 SessionBoardGroup {
@@ -989,10 +1191,13 @@ impl BoardDataSource for AgentHandle {
                     total_file_count: total_branch_count,
                     session_contract: None,
                     has_blocker,
+                    has_error,
                     has_delivered: false,
                     is_running,
                     is_active,
                     group_kpi,
+                    router_context_stats: AgentContextStats::default(),
+                    turn_usage_index: SessionTurnUsageIndex::default(),
                 },
             );
         }
@@ -1019,16 +1224,236 @@ impl BoardDataSource for AgentHandle {
             generated_at_ms,
             tz_offset_secs,
         );
+        let local_analytics = compute_local_analytics_in_tz(
+            &groups,
+            generated_at_ms,
+            tz_offset_secs,
+        );
 
         WorkBoardSnapshot {
             kpi,
             sessions: groups,
             daily_7d,
+            daily_history: local_analytics.daily_history,
+            weekly_12w: local_analytics.weekly_12w,
+            monthly_12m: local_analytics.monthly_12m,
+            skill_usage: local_analytics.skill_usage,
+            rhythm_24h: local_analytics.rhythm_24h,
+            readonly_works: local_analytics.readonly_works,
+            readwrite_works: local_analytics.readwrite_works,
             generated_at_ms,
             tz_offset_secs,
             generation,
             session_attentions,
         }
+    }
+}
+
+struct LocalBoardAnalytics {
+    daily_history: Vec<LocalActivityDay>,
+    weekly_12w: Vec<LocalActivityPeriod>,
+    monthly_12m: Vec<LocalActivityPeriod>,
+    skill_usage: Vec<(String, usize)>,
+    rhythm_24h: [usize; 24],
+    readonly_works: usize,
+    readwrite_works: usize,
+}
+
+fn local_hour(ts_ms: u64, tz_offset_secs: i32) -> Option<usize> {
+    let ts = normalize_epoch_ms(ts_ms);
+    if ts == 0 {
+        return None;
+    }
+    let millis = i64::try_from(ts).ok()?;
+    let offset = FixedOffset::east_opt(tz_offset_secs)
+        .or_else(|| FixedOffset::east_opt(0))?;
+    offset
+        .timestamp_millis_opt(millis)
+        .single()
+        .map(|dt| dt.hour() as usize)
+}
+
+const fn shift_year_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
+    let total = year * 12 + (month.cast_signed() - 1) + delta;
+    let next_year = total.div_euclid(12);
+    let next_month = (total.rem_euclid(12) + 1) as u32;
+    (next_year, next_month)
+}
+
+/// Computes dirty-cached local activity series (294 days, 12 weeks, 12 months),
+/// 24-hour rhythm, top skills/MCP counts, and child Work permission breakdown.
+fn compute_local_analytics_in_tz(
+    groups: &[SessionBoardGroup],
+    now_ms: u64,
+    tz_offset_secs: i32,
+) -> LocalBoardAnalytics {
+    const HISTORY_DAYS: usize = 294;
+    let today = local_naive_date(now_ms, tz_offset_secs);
+
+    let mut day_map: BTreeMap<LocalDateKey, (usize, usize, usize)> =
+        BTreeMap::new();
+    let mut month_map: BTreeMap<(i32, u32), (usize, usize, usize)> =
+        BTreeMap::new();
+    let mut skill_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut rhythm_24h = [0_usize; 24];
+    let mut readonly_works = 0_usize;
+    let mut readwrite_works = 0_usize;
+
+    for group in groups {
+        if group.archived {
+            continue;
+        }
+        if let Some(date_key) =
+            bucket_date_for_session(group.updated_at, now_ms, tz_offset_secs)
+        {
+            let entry = day_map.entry(date_key).or_default();
+            entry.0 += 1;
+            entry.2 += group.group_kpi.formal_deliverable_count;
+            let m_entry = month_map
+                .entry((date_key.0, u32::from(date_key.1)))
+                .or_default();
+            m_entry.0 += 1;
+            m_entry.2 += group.group_kpi.formal_deliverable_count;
+        }
+        if let Some(hour) = local_hour(group.updated_at, tz_offset_secs)
+            && hour < 24
+        {
+            rhythm_24h[hour] += 1;
+        }
+        for skill in &group.router_context_stats.skill_mentions {
+            *skill_counts.entry(skill.clone()).or_default() += 1;
+        }
+        for mcp in &group.router_context_stats.mcp_tools {
+            *skill_counts.entry(mcp.clone()).or_default() += 1;
+        }
+        for branch in &group.branches {
+            if let SkillLabel::Literal(name) = &branch.skill_label {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    *skill_counts.entry(trimmed.to_owned()).or_default() += 1;
+                }
+            }
+        }
+        for worker in &group.child_workers {
+            match worker.access_mode {
+                WorkAccessMode::ReadOnly => readonly_works += 1,
+                WorkAccessMode::ReadWrite => readwrite_works += 1,
+            }
+            let ts = if worker.updated_at > 0 {
+                worker.updated_at
+            } else {
+                group.updated_at
+            };
+            if let Some(date_key) =
+                bucket_date_for_session(ts, now_ms, tz_offset_secs)
+            {
+                day_map.entry(date_key).or_default().1 += 1;
+                month_map
+                    .entry((date_key.0, u32::from(date_key.1)))
+                    .or_default()
+                    .1 += 1;
+            }
+            if let Some(hour) = local_hour(ts, tz_offset_secs)
+                && hour < 24
+            {
+                rhythm_24h[hour] += 1;
+            }
+            for skill in &worker.context_stats.skill_mentions {
+                *skill_counts.entry(skill.clone()).or_default() += 1;
+            }
+            for mcp in &worker.context_stats.mcp_tools {
+                *skill_counts.entry(mcp.clone()).or_default() += 1;
+            }
+        }
+    }
+
+    let mut daily_history = Vec::with_capacity(HISTORY_DAYS);
+    if let Some(today_date) = today {
+        for back in (0..HISTORY_DAYS).rev() {
+            let date =
+                today_date - Duration::days(i64::try_from(back).unwrap_or(0));
+            let date_key = naive_date_key(date);
+            let (tasks, dispatched_works, deliverables) =
+                day_map.get(&date_key).copied().unwrap_or_default();
+            daily_history.push(LocalActivityDay {
+                date_key,
+                year: date_key.0,
+                month: date_key.1,
+                day: date_key.2,
+                tasks,
+                dispatched_works,
+                deliverables,
+            });
+        }
+    }
+
+    let mut weekly_12w = Vec::with_capacity(12);
+    if let Some(today_date) = today {
+        let monday_offset =
+            i64::from(today_date.weekday().num_days_from_monday());
+        let this_monday = today_date - Duration::days(monday_offset);
+        for back_w in (0..12_i64).rev() {
+            let week_start = this_monday - Duration::weeks(back_w);
+            let week_end = week_start + Duration::days(6);
+            let mut tasks = 0_usize;
+            let mut dispatched_works = 0_usize;
+            let mut deliverables = 0_usize;
+            for offset in 0..7_i64 {
+                let d = week_start + Duration::days(offset);
+                let key = naive_date_key(d);
+                if let Some((t, w, del)) = day_map.get(&key) {
+                    tasks += t;
+                    dispatched_works += w;
+                    deliverables += del;
+                }
+            }
+            weekly_12w.push(LocalActivityPeriod {
+                label: format!("W{:02}", week_start.iso_week().week()),
+                range: format!(
+                    "{}/{}-{}/{}",
+                    week_start.month(),
+                    week_start.day(),
+                    week_end.month(),
+                    week_end.day()
+                ),
+                tasks,
+                dispatched_works,
+                deliverables,
+            });
+        }
+    }
+
+    let mut monthly_12m = Vec::with_capacity(12);
+    if let Some(today_date) = today {
+        let cur_y = today_date.year();
+        let cur_m = today_date.month();
+        for back_m in (0..12_i32).rev() {
+            let (y, m) = shift_year_month(cur_y, cur_m, -back_m);
+            let (tasks, dispatched_works, deliverables) =
+                month_map.get(&(y, m)).copied().unwrap_or_default();
+            monthly_12m.push(LocalActivityPeriod {
+                label: format!("{y:04}-{m:02}"),
+                range: String::new(),
+                tasks,
+                dispatched_works,
+                deliverables,
+            });
+        }
+    }
+
+    let mut skill_usage: Vec<(String, usize)> =
+        skill_counts.into_iter().collect();
+    skill_usage.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    skill_usage.truncate(8);
+
+    LocalBoardAnalytics {
+        daily_history,
+        weekly_12w,
+        monthly_12m,
+        skill_usage,
+        rhythm_24h,
+        readonly_works,
+        readwrite_works,
     }
 }
 
@@ -2095,6 +2520,7 @@ mod tests {
                     is_running: active,
                     is_active: active,
                     group_kpi: BoardKpiSummary::default(),
+                    ..SessionBoardGroup::default()
                 }
             };
         let g_today = make_group("today", now_ms - 60_000, true, false);
@@ -2283,6 +2709,7 @@ mod tests {
                 is_running: active,
                 is_active: active,
                 group_kpi: BoardKpiSummary::default(),
+                ..SessionBoardGroup::default()
             };
 
         // 23:30 yesterday vs 00:30 today (1h apart) MUST land in distinct local days.
@@ -2541,6 +2968,7 @@ mod tests {
             is_running: true,
             is_active: true,
             group_kpi: kpi,
+            ..SessionBoardGroup::default()
         };
         let buckets = compute_daily_7d_in_tz(&[&group], now_ms, tz);
         let today = buckets.last().unwrap();
@@ -2944,6 +3372,7 @@ mod tests {
             is_running: false,
             is_active: false,
             group_kpi: BoardKpiSummary::default(),
+            ..SessionBoardGroup::default()
         };
 
         assert!(group.is_delivered_settled());

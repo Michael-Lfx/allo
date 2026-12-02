@@ -1656,14 +1656,14 @@ fn active_popover_enforces_mutual_exclusion_and_overlay_dismissal(
         assert!(panel.dismiss_overlay("bg-tasks-popover", cx));
         assert_eq!(panel.active_popup_scope(), None);
 
-        // Opening a missing session must not leave a ghost inspector/drawer.
-        panel.select_board_session("s-missing".into(), None, true, cx);
-        assert_eq!(panel.board_inspector.session, None);
+        // Opening a missing session falls back cleanly to Global scope without ghost drawer.
+        panel.enter_board_session("s-missing".into(), cx);
+        assert_eq!(panel.board_state.selected_session_id(), None);
         assert!(!panel.has_board_drawer());
 
-        // A resolvable session selects cleanly and narrow drawer dismisses via overlay scope.
+        // A resolvable session enters single-session scope cleanly and scope menu dismisses via overlay scope.
         panel.surface = StudioSurface::Board;
-        panel.board_width_px = 680.0;
+        panel.board_state.board_width_px = 680.0;
         panel
             .board_snapshot
             .sessions
@@ -1702,12 +1702,15 @@ fn active_popover_enforces_mutual_exclusion_and_overlay_dismissal(
                 is_running: false,
                 is_active: false,
                 group_kpi: crate::ports::BoardKpiSummary::default(),
+                ..crate::ports::SessionBoardGroup::default()
             });
-        panel.select_board_session("s-demo".into(), None, true, cx);
-        assert_eq!(panel.board_inspector.session.as_deref(), Some("s-demo"));
-        assert!(panel.has_board_drawer());
-        assert!(panel.dismiss_overlay("board-inspector-drawer", cx));
+        panel.enter_board_session("s-demo".into(), cx);
+        assert_eq!(panel.board_state.selected_session_id(), Some("s-demo"));
         assert!(!panel.has_board_drawer());
+        panel.toggle_popover(ActivePopover::BoardScope);
+        assert_eq!(panel.active_popup_scope(), Some("board-scope-menu"));
+        assert!(panel.dismiss_overlay("board-scope-menu", cx));
+        assert_eq!(panel.active_popup_scope(), None);
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
@@ -3029,27 +3032,26 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
     panel.update(cx, |panel, cx| {
         let sid = panel.agent.create_session().expect("create session");
         panel.open_board(cx);
-        assert_eq!(
-            panel.board_inspector.session.as_deref(),
-            Some(sid.as_str())
-        );
+        assert_eq!(panel.board_state.selected_session_id(), None);
         assert!(
-            panel.cached_board_lines.is_none(),
-            "Overview tab must not clone cached_board_lines"
+            panel.cached_trace.is_none(),
+            "Global Board must not load trace cache eagerly"
         );
 
-        panel
-            .select_board_tab(crate::overview::BoardInspectorTab::Timeline, cx);
+        panel.enter_board_session(sid.clone(), cx);
+        assert_eq!(panel.board_state.selected_session_id(), Some(sid.as_str()));
+        panel.board_state.show_trace_panel = true;
+        panel.refresh_trace_cache();
         assert_eq!(
-            panel.cached_board_lines.as_ref().map(|(id, _)| id.as_str()),
+            panel.cached_trace.as_ref().map(|(id, _)| id.as_str()),
             Some(sid.as_str()),
-            "Timeline tab must populate cached_board_lines"
+            "opening inline Trace must populate cached_trace"
         );
 
-        panel.select_board_tab(crate::overview::BoardInspectorTab::Trace, cx);
+        panel.close_board_drawer(cx);
         assert!(
-            panel.cached_board_lines.is_none(),
-            "leaving Timeline tab must drop cached_board_lines"
+            panel.cached_trace.is_none(),
+            "closing board action drawer must drop cached_trace"
         );
     });
 
@@ -3188,8 +3190,9 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
                 is_running: false,
                 is_active: true,
                 group_kpi: crate::ports::BoardKpiSummary::default(),
+                ..crate::ports::SessionBoardGroup::default()
             }];
-        panel.board_inspector.session = Some("s-board".into());
+        panel.board_state.enter_session("s-board".into());
 
         panel.set_preview_file(Some(chat_failed_str.clone()), cx);
         assert_eq!(
@@ -3249,13 +3252,15 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
         );
 
         panel.open_board(cx);
-        panel.board_inspector.session = Some(sid_a.clone());
-        panel.board_inspector.drawer_open = true;
+        panel.board_state.enter_session(sid_a.clone());
+        panel
+            .board_state
+            .toggle_action_drawer(crate::board::state::ROUTER_AGENT_ID.into());
         panel.preview_state.file = Some("/tmp/q.md".into());
 
         panel.quote_file_to_composer("/tmp/q.md", None, cx);
         assert_ne!(panel.surface, StudioSurface::Board);
-        assert!(!panel.board_inspector.drawer_open);
+        assert!(panel.board_state.action_drawer_agent_id.is_none());
         assert!(panel.preview_state.file.is_none());
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
@@ -6667,7 +6672,7 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
         }
         panel.open_session("r-board-leak", cx);
         panel.set_surface(StudioSurface::Board, cx);
-        panel.board_width_px = 1200.0;
+        panel.board_state.board_width_px = 1200.0;
         panel.refresh_board_snapshot();
         let group = panel
             .board_snapshot
@@ -6679,10 +6684,10 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
             group.assistant_summary.as_deref(),
             Some("chat.no_full_text_available")
         );
-        panel.select_board_session("r-board-leak".to_owned(), None, false, cx);
+        panel.enter_board_session("r-board-leak".to_owned(), cx);
         assert_eq!(
             panel
-                .resolve_board_inspector()
+                .active_board_session_group()
                 .map(|g| g.session_id.as_str()),
             Some("r-board-leak")
         );
@@ -6702,7 +6707,7 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
             let mut next = I18n::embedded("Flowy");
             next.set_locale(locale);
             panel.sync_i18n(next, cx);
-            panel.board_width_px = 1200.0;
+            panel.board_state.board_width_px = 1200.0;
             panel.refresh_board_snapshot();
             cx.notify();
         });

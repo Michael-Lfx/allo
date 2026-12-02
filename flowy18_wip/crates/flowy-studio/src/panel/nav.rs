@@ -33,7 +33,7 @@ impl StudioPanel {
         self.quote_session = None;
         self.invalidate_submission(cx);
         self.close_all_popovers();
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.reset_drawer();
         let _ = self.agent.clear_active();
         self.apply_draft_workspace(None);
@@ -73,7 +73,7 @@ impl StudioPanel {
             Ok(()) => {
                 self.invalidate_submission(cx);
                 self.close_all_popovers();
-                self.board_inspector.close_drawer();
+                self.board_state.close_action_drawer();
                 self.reset_drawer();
                 self.apply_draft_workspace(None);
                 self.surface = StudioSurface::Home;
@@ -198,7 +198,7 @@ impl StudioPanel {
     pub fn show_new_home(&mut self, cx: &mut Context<'_, Self>) {
         self.invalidate_submission(cx);
         self.close_all_popovers();
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.reset_drawer();
         self.draft_workspace = None;
         self.submission = None;
@@ -440,7 +440,7 @@ impl StudioPanel {
         match self.agent.select_session(id) {
             Ok(()) => {
                 if self.surface == StudioSurface::Board {
-                    self.board_inspector.close_drawer();
+                    self.board_state.close_action_drawer();
                     self.preview_state.clear();
                 }
                 if !same {
@@ -547,7 +547,7 @@ impl StudioPanel {
                 panel.process_agent_updates(updates, cx);
                 match result {
                     Ok(_) => {
-                        panel.board_inspector.override_ack_key = None;
+                        panel.board_state.override_ack_key = None;
                         panel.refresh_chat(cx);
                         panel.refresh_board_snapshot();
                         panel.emit_notice(None, cx);
@@ -653,7 +653,7 @@ impl StudioPanel {
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.reset_drawer();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);
@@ -679,7 +679,7 @@ impl StudioPanel {
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.reset_drawer();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);

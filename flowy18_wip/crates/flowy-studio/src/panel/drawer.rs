@@ -141,7 +141,7 @@ impl StudioPanel {
     ) -> bool {
         if self.surface == StudioSurface::Board {
             let target_key = crate::ports::canonical_path_key(path);
-            return self.resolve_board_inspector().is_some_and(|group| {
+            return self.active_board_session_group().is_some_and(|group| {
                 group.branches.iter().any(|branch| {
                     matches!(
                         &branch.phase,
@@ -411,13 +411,13 @@ impl StudioPanel {
         if self.surface != StudioSurface::Board {
             return;
         }
-        self.board_inspector.close_drawer();
+        self.board_state.close_action_drawer();
         self.preview_state.clear();
         let board_sid = self
-            .board_inspector
-            .session
-            .clone()
-            .filter(|id| id != crate::ports::UNASSIGNED_QUEUE_SESSION_ID);
+            .board_state
+            .selected_session_id()
+            .filter(|id| *id != crate::ports::UNASSIGNED_QUEUE_SESSION_ID)
+            .map(str::to_owned);
         if let Some(sid) = board_sid {
             self.open_session(&sid, cx);
         } else {

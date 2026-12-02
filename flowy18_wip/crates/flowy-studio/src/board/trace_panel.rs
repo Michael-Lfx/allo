@@ -1,5 +1,5 @@
-//! Shared redacted Trace panel, `WorkContractProgress` block, `ReceiptState`
-//! visuals, and compact status pill shared by the Board, Modal, and Right Drawer.
+//! Shared redacted Trace panel, `WorkContractProgress` block, and `ReceiptState`
+//! visuals shared by the Progress Board and Right Drawer (`drawer/workbench.rs`).
 
 use flowy_agent::{ReceiptState, SubmissionOutcome};
 use flowy_ui as theme;
@@ -13,7 +13,7 @@ use crate::ports::{
     RedactedTraceEntry, TraceLevel, WorkContractProgress, format_traces_jsonl,
 };
 
-/// Trace filter level shared between Flowchart Modal and Right Drawer.
+/// Trace filter level shared between Progress Board and Right Drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TraceFilter {
     #[default]
