@@ -87,6 +87,10 @@ pub fn init_tracing(log_dir: &Path, log_level: Option<&str>) -> LogGuards {
 
     let console_layer = fmt::layer()
         .with_target(true)
+        // enable it if human dev need to locate files
+        // .with_file(true)
+        // .with_line_number(true)
+        //
         .with_filter(build_env_filter(log_level));
 
     let file_appender =
