@@ -4867,6 +4867,19 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
             text: "Dispatched two active workers.".into(),
         },
     ];
+    for worker in 1..=2_usize {
+        router_lines.push(ChatLine::ToolCall {
+            call_id: format!("dispatch-{worker}"),
+            name: "dispatch_work".into(),
+            target: format!("w-active-{worker}"),
+            running: false,
+        });
+        router_lines.push(ChatLine::ToolResult {
+            text: json!({ "work_id": format!("w-active-{worker}") })
+                .to_string(),
+            is_error: false,
+        });
+    }
     for step in 0..20_usize {
         router_lines.push(ChatLine::ToolCall {
             call_id: format!("step-{step}"),
@@ -5237,9 +5250,9 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
     // Original receipt stays anchored to Turn 3 even after Turn 4 replay & revise.
     assert_eq!(turns.resolve("w-revise", Some("rcpt-1")), Some(3));
     assert_eq!(turns.resolve("w-revise", Some("rcpt-2")), Some(4));
-    // Untagged or unknown receipt falls back gracefully to latest dispatch turn.
+    // Untagged cards fall back to the latest dispatch turn, while an unknown explicit receipt fails closed.
     assert_eq!(turns.resolve("w-revise", None), Some(4));
-    assert_eq!(turns.resolve("w-revise", Some("rcpt-unknown")), Some(4));
+    assert_eq!(turns.resolve("w-revise", Some("rcpt-unknown")), None);
 }
 
 #[test]
@@ -15259,4 +15272,1879 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
     std::fs::rename(&backup, &history).unwrap();
     assert!(failed_save.is_error());
     assert!(format!("{failed_save:?}").contains("ARTIFACT_RESULT_SAVE_FAILED"));
+}
+
+#[test]
+fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_across_restart()
+ {
+    let root = temp_dir("pr3-case-a-none-origin");
+    let now = now_ms();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+
+    let router_id = "r-pr3-case-a";
+    let worker_ok = "w-pr3-none-ok";
+    let worker_err = "w-pr3-none-err";
+    let q1_id = "submission-00000000000000000000000000000a01";
+    let q2_id = "submission-00000000000000000000000000000a02";
+    let w_ok_sub = "submission-00000000000000000000000000000a11";
+    let w_err_sub = "submission-00000000000000000000000000000a12";
+
+    let router_rec = flowy_agent_core::SessionRecord {
+        id: router_id.into(),
+        title: "PR3 Case A".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Router,
+        messages: vec![
+            flowy_agent_core::Message {
+                id: q1_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题一：查上海天气",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-a-q1-ack".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "已开始查询上海天气。",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: q2_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题二：17 乘以 23 等于多少？",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-a-q2-reply".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "17 乘以 23 等于 391。",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let worker_ok_rec = flowy_agent_core::SessionRecord {
+        id: worker_ok.into(),
+        title: "上海天气查询".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(router_id.into()),
+        status: flowy_agent_core::TurnState::Completed,
+        active_task_version: Some(1),
+        messages: vec![
+            flowy_agent_core::Message {
+                id: w_ok_sub.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "查上海天气",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-w-ok-ans".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "上海今日晴 29℃（未归因结论-不应污染问题二）",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let worker_err_rec = flowy_agent_core::SessionRecord {
+        id: worker_err.into(),
+        title: "上海天气失败任务".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(router_id.into()),
+        status: flowy_agent_core::TurnState::Error {
+            message: "worker failed".into(),
+        },
+        active_task_version: Some(1),
+        messages: vec![flowy_agent_core::Message {
+            id: w_err_sub.into(),
+            role: flowy_agent_core::Role::User,
+            content: vec![flowy_agent_core::ContentBlock::text("查上海风速")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+        }],
+        ..Default::default()
+    };
+
+    flowy_agent_core::SessionIndex {
+        active: Some(router_id.into()),
+        sessions: vec![router_rec, worker_ok_rec, worker_err_rec],
+    }
+    .save(&root)
+    .unwrap();
+
+    let handle = AgentHandle::new(root.to_path_buf());
+    handle.select_session(router_id).unwrap();
+    let engine = lock(&handle.inner.engine).clone().expect("engine loaded");
+
+    // Commit both a successful and a failed post-S2 Worker result whose
+    // `origin_message_id` cannot be resolved (`None`).
+    let ok_outcome = super::work_events::commit_worker_question_result(
+        &engine,
+        &handle.inner.state,
+        super::work_events::CommitResultInput {
+            router_id,
+            worker_id: worker_ok,
+            receipt_id: None,
+            attempt_id: None,
+            submission_id: Some(w_ok_sub),
+            is_error: false,
+            error_body: None,
+        },
+    )
+    .unwrap()
+    .expect("unattributed success must still persist");
+    assert!(!ok_outcome.record.legacy_fallback);
+    assert_eq!(ok_outcome.record.origin_message_id, None);
+    assert!(!ok_outcome.record.delivered_to_chat);
+    assert!(ok_outcome.record.body.contains("上海今日晴 29℃"));
+
+    let err_outcome = super::work_events::commit_worker_question_result(
+        &engine,
+        &handle.inner.state,
+        super::work_events::CommitResultInput {
+            router_id,
+            worker_id: worker_err,
+            receipt_id: None,
+            attempt_id: None,
+            submission_id: Some(w_err_sub),
+            is_error: true,
+            error_body: Some("chat.status_error"),
+        },
+    )
+    .unwrap()
+    .expect("unattributed error must still persist");
+    assert!(!err_outcome.record.legacy_fallback);
+    assert_eq!(err_outcome.record.origin_message_id, None);
+    assert!(!err_outcome.record.delivered_to_chat);
+    assert!(err_outcome.record.is_error);
+
+    // Summary/announcement gates must refuse unattributed non-legacy commits.
+    assert!(!super::work_events::worker_needs_optional_summary(
+        &engine,
+        router_id,
+        worker_ok,
+        None,
+        super::work_events::WorkEventKind::Completed,
+        Some(&ok_outcome.record),
+    ));
+    assert!(!super::work_events::worker_needs_optional_summary(
+        &engine,
+        router_id,
+        worker_err,
+        None,
+        super::work_events::WorkEventKind::Failed,
+        Some(&err_outcome.record),
+    ));
+    let batch_events = vec![
+        super::work_events::WorkEvent {
+            worker_id: worker_ok.into(),
+            submission_id: Some(w_ok_sub.into()),
+            contract_revision: Some(0),
+            origin_message_id: None,
+            result_key: Some(ok_outcome.record.result_key.clone()),
+            kind: super::work_events::WorkEventKind::Completed,
+            observed_at_ms: now,
+        },
+        super::work_events::WorkEvent {
+            worker_id: worker_err.into(),
+            submission_id: Some(w_err_sub.into()),
+            contract_revision: Some(0),
+            origin_message_id: None,
+            result_key: Some(err_outcome.record.result_key.clone()),
+            kind: super::work_events::WorkEventKind::Failed,
+            observed_at_ms: now,
+        },
+    ];
+    let router_snap = engine.session(router_id).unwrap();
+    assert!(!super::work_events::batch_needs_stage_synthesis(
+        &handle.child_works(router_id),
+        Some(&router_snap),
+        &batch_events,
+    ));
+
+    let assert_turn2_clean = |h: &AgentHandle, stage: &str| {
+        let hist = h.chat_history();
+        let q2_pos = hist
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text.contains("17 乘以 23")))
+            .expect("Q2 user row");
+        let turn2_rows = &hist.rows[q2_pos + 1..];
+        assert!(
+            turn2_rows.iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text } if text.contains("391")
+            )),
+            "{stage}: Turn 2 must keep its own reply: {turn2_rows:?}"
+        );
+        let turn2_public: Vec<&ChatLine> = turn2_rows
+            .iter()
+            .enumerate()
+            .filter(|(rel, _)| {
+                hist.roles.get(q2_pos + 1 + rel).copied()
+                    == Some(crate::ChatLineRole::PublicReply)
+            })
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(
+            turn2_public.len(),
+            1,
+            "{stage}: Turn 2 must have strictly 1 PublicReply: {turn2_public:?}"
+        );
+        assert!(
+            matches!(turn2_public[0], ChatLine::Assistant { text } if text.contains("391")),
+            "{stage}: Turn 2 PublicReply must be its own reply: {turn2_public:?}"
+        );
+        assert!(
+            !hist.rows.iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text }
+                    if text.contains("上海今日晴 29℃")
+                        || text.contains("恶意未归因总结")
+            )),
+            "{stage}: unattributed non-legacy body/summary must never project into chat: {:?}",
+            hist.rows
+        );
+        assert!(
+            !turn2_rows
+                .iter()
+                .any(|l| matches!(l, ChatLine::Status { .. })),
+            "{stage}: unattributed error must never inject Status into Turn 2: {turn2_rows:?}"
+        );
+        assert!(
+            !hist.question_statuses.iter().any(|s| s.turn_index == 1),
+            "{stage}: Turn 2 QuestionTurnStatus must stay uncontaminated: {:?}",
+            hist.question_statuses
+        );
+        let sess_lines = h.session_lines(router_id);
+        assert!(
+            !sess_lines.iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text }
+                    if text.contains("上海今日晴 29℃")
+                        || text.contains("恶意未归因总结")
+            )),
+            "{stage}: session_lines must not project unattributed non-legacy results: {sess_lines:?}"
+        );
+        // Unattributed result must remain inspectable in worker details & disk ledger.
+        assert!(
+            h.session_lines(worker_ok).iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text } if text.contains("上海今日晴 29℃")
+            )),
+            "{stage}: worker detail lines must still expose committed answer"
+        );
+        assert!(
+            h.child_works(router_id)
+                .iter()
+                .any(|w| w.work_id == worker_ok),
+            "{stage}: child_works must still list unattributed worker"
+        );
+    };
+
+    // Before restart: clean projection & status.
+    assert_turn2_clean(&handle, "before-restart");
+
+    // Also persist a hostile non-legacy disk record that claims
+    // `delivered_to_chat: true`, `summary_body: Some(...)`, and `is_error: true`
+    // while carrying `origin_message_id: None`, then reload from disk (`boot.rs`).
+    let hostile_none = flowy_agent_core::QuestionResultRecord {
+        result_key: "hostile:none".into(),
+        origin_message_id: None,
+        worker_id: worker_ok.into(),
+        worker_title: "上海天气查询".into(),
+        contract_revision: 1,
+        body: "上海今日晴 29℃（恶意直投）".into(),
+        is_error: true,
+        updated_at_ms: now + 5,
+        legacy_fallback: false,
+        delivered_to_chat: true,
+        summary_body: Some("恶意未归因总结".into()),
+        summary_contract_revision: Some(1),
+        summary_result_keys: vec!["hostile:none".into()],
+        ..Default::default()
+    };
+    assert!(
+        engine
+            .record_question_result(router_id, hostile_none)
+            .unwrap()
+    );
+    assert_turn2_clean(&handle, "before-restart-with-hostile-record");
+
+    drop(engine);
+    drop(handle);
+
+    let reopened = AgentHandle::new(root.to_path_buf());
+    reopened.select_session(router_id).unwrap();
+    assert_turn2_clean(&reopened, "after-restart");
+
+    // Boot recovery must NOT flip `delivered_to_chat` on unattributed commits.
+    let disk = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let saved_router = disk.get(router_id).unwrap();
+    let saved_ok = saved_router
+        .question_results
+        .iter()
+        .find(|r| r.result_key == ok_outcome.record.result_key)
+        .expect("persisted unattributed ok record");
+    assert!(!saved_ok.legacy_fallback);
+    assert_eq!(saved_ok.origin_message_id, None);
+    assert!(!saved_ok.delivered_to_chat);
+    assert!(saved_ok.body.contains("上海今日晴 29℃"));
+    let saved_err = saved_router
+        .question_results
+        .iter()
+        .find(|r| r.result_key == err_outcome.record.result_key)
+        .expect("persisted unattributed err record");
+    assert!(!saved_err.legacy_fallback);
+    assert_eq!(saved_err.origin_message_id, None);
+    assert!(!saved_err.delivered_to_chat);
+}
+
+#[test]
+fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summary_across_restart()
+ {
+    let root = temp_dir("pr3-case-b-unknown-origin");
+    let now = now_ms();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+
+    let router_id = "r-pr3-case-b";
+    let worker_1 = "w-pr3-ghost-1";
+    let worker_2 = "w-pr3-ghost-2";
+    let q1_id = "submission-00000000000000000000000000000b01";
+    let q2_id = "submission-00000000000000000000000000000b02";
+    let ghost_origin = "non-existent-msg-id";
+    let sub_1 = "submission-00000000000000000000000000000b11";
+    let sub_2 = "submission-00000000000000000000000000000b12";
+
+    let router_rec = flowy_agent_core::SessionRecord {
+        id: router_id.into(),
+        title: "PR3 Case B".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Router,
+        messages: vec![
+            flowy_agent_core::Message {
+                id: q1_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题一：整理本周纪要",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-b-q1-ack".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "已派发周报整理。",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: q2_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题二：今天星期几？",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-b-q2-reply".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "今天是星期三。",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let ghost_attr = |sub: &str| {
+        BTreeMap::from([(
+            sub.to_owned(),
+            flowy_agent_core::SubmissionAttribution {
+                router_session_id: Some(router_id.into()),
+                origin_message_id: Some(ghost_origin.into()),
+                dispatch_identity: None,
+                receipt_id: None,
+                attempt_id: None,
+            },
+        )])
+    };
+
+    let worker_1_rec = flowy_agent_core::SessionRecord {
+        id: worker_1.into(),
+        title: "周报幽灵任务一".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(router_id.into()),
+        status: flowy_agent_core::TurnState::Completed,
+        active_task_version: Some(1),
+        submission_attributions: ghost_attr(sub_1),
+        messages: vec![
+            flowy_agent_core::Message {
+                id: sub_1.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text("整理纪要")],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-b-w1-ans".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "周报幽灵结论-1（不可污染问题二）",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let worker_2_rec = flowy_agent_core::SessionRecord {
+        id: worker_2.into(),
+        title: "周报幽灵任务二".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(router_id.into()),
+        status: flowy_agent_core::TurnState::Error {
+            message: "worker failed".into(),
+        },
+        active_task_version: Some(1),
+        submission_attributions: ghost_attr(sub_2),
+        messages: vec![flowy_agent_core::Message {
+            id: sub_2.into(),
+            role: flowy_agent_core::Role::User,
+            content: vec![flowy_agent_core::ContentBlock::text("校对纪要")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+        }],
+        ..Default::default()
+    };
+
+    flowy_agent_core::SessionIndex {
+        active: Some(router_id.into()),
+        sessions: vec![router_rec, worker_1_rec, worker_2_rec],
+    }
+    .save(&root)
+    .unwrap();
+
+    let handle = AgentHandle::new(root.to_path_buf());
+    handle.select_session(router_id).unwrap();
+    let engine = lock(&handle.inner.engine).clone().expect("engine loaded");
+
+    let out_1 = super::work_events::commit_worker_question_result(
+        &engine,
+        &handle.inner.state,
+        super::work_events::CommitResultInput {
+            router_id,
+            worker_id: worker_1,
+            receipt_id: None,
+            attempt_id: None,
+            submission_id: Some(sub_1),
+            is_error: false,
+            error_body: None,
+        },
+    )
+    .unwrap()
+    .expect("unknown-origin success must persist");
+    assert!(!out_1.record.legacy_fallback);
+    assert_eq!(
+        out_1.record.origin_message_id.as_deref(),
+        Some(ghost_origin)
+    );
+    assert!(!out_1.record.delivered_to_chat);
+
+    let out_2 = super::work_events::commit_worker_question_result(
+        &engine,
+        &handle.inner.state,
+        super::work_events::CommitResultInput {
+            router_id,
+            worker_id: worker_2,
+            receipt_id: None,
+            attempt_id: None,
+            submission_id: Some(sub_2),
+            is_error: true,
+            error_body: Some("chat.status_error"),
+        },
+    )
+    .unwrap()
+    .expect("unknown-origin error must persist");
+    assert!(!out_2.record.legacy_fallback);
+    assert_eq!(
+        out_2.record.origin_message_id.as_deref(),
+        Some(ghost_origin)
+    );
+    assert!(!out_2.record.delivered_to_chat);
+
+    // Even when 2 workers share the same non-existent `origin_message_id`,
+    // neither optional summary nor stage synthesis may trigger!
+    assert!(!super::work_events::worker_needs_optional_summary(
+        &engine,
+        router_id,
+        worker_1,
+        Some(ghost_origin),
+        super::work_events::WorkEventKind::Completed,
+        Some(&out_1.record),
+    ));
+    assert!(!super::work_events::worker_needs_optional_summary(
+        &engine,
+        router_id,
+        worker_2,
+        Some(ghost_origin),
+        super::work_events::WorkEventKind::Failed,
+        Some(&out_2.record),
+    ));
+    let ghost_batch = vec![
+        super::work_events::WorkEvent {
+            worker_id: worker_1.into(),
+            submission_id: Some(sub_1.into()),
+            contract_revision: Some(0),
+            origin_message_id: Some(ghost_origin.into()),
+            result_key: Some(out_1.record.result_key.clone()),
+            kind: super::work_events::WorkEventKind::Completed,
+            observed_at_ms: now,
+        },
+        super::work_events::WorkEvent {
+            worker_id: worker_2.into(),
+            submission_id: Some(sub_2.into()),
+            contract_revision: Some(0),
+            origin_message_id: Some(ghost_origin.into()),
+            result_key: Some(out_2.record.result_key.clone()),
+            kind: super::work_events::WorkEventKind::Failed,
+            observed_at_ms: now,
+        },
+    ];
+    let router_snap = engine.session(router_id).unwrap();
+    assert!(!super::work_events::batch_needs_stage_synthesis(
+        &handle.child_works(router_id),
+        Some(&router_snap),
+        &ghost_batch,
+    ));
+
+    let assert_turn2_clean = |h: &AgentHandle, stage: &str| {
+        let hist = h.chat_history();
+        let q2_pos = hist
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text.contains("今天星期几")))
+            .expect("Q2 user row");
+        let turn2_rows = &hist.rows[q2_pos + 1..];
+        let turn2_public: Vec<&ChatLine> = turn2_rows
+            .iter()
+            .enumerate()
+            .filter(|(rel, _)| {
+                hist.roles.get(q2_pos + 1 + rel).copied()
+                    == Some(crate::ChatLineRole::PublicReply)
+            })
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(
+            turn2_public.len(),
+            1,
+            "{stage}: Turn 2 must have strictly 1 PublicReply: {turn2_public:?}"
+        );
+        assert!(
+            matches!(turn2_public[0], ChatLine::Assistant { text } if text.contains("星期三")),
+            "{stage}: Turn 2 PublicReply must remain its own reply: {turn2_public:?}"
+        );
+        assert!(
+            !hist.rows.iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text }
+                    if text.contains("周报幽灵结论")
+                        || text.contains("不应投影的幽灵摘要")
+            )),
+            "{stage}: unknown-origin body/summary must never project into chat: {:?}",
+            hist.rows
+        );
+        assert!(
+            !turn2_rows
+                .iter()
+                .any(|l| matches!(l, ChatLine::Status { .. })),
+            "{stage}: unknown-origin error must never pollute Turn 2 rows: {turn2_rows:?}"
+        );
+        assert!(
+            !hist.question_statuses.iter().any(|s| s.turn_index == 1),
+            "{stage}: Turn 2 QuestionTurnStatus must remain uncontaminated: {:?}",
+            hist.question_statuses
+        );
+        let sess_lines = h.session_lines(router_id);
+        assert!(
+            !sess_lines.iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text }
+                    if text.contains("周报幽灵结论")
+                        || text.contains("不应投影的幽灵摘要")
+            )),
+            "{stage}: session_lines must not project unknown-origin results: {sess_lines:?}"
+        );
+        assert!(
+            h.session_lines(worker_1).iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text } if text.contains("周报幽灵结论-1")
+            )),
+            "{stage}: worker details must remain inspectable"
+        );
+    };
+
+    assert_turn2_clean(&handle, "before-restart");
+
+    // Persist a hostile non-legacy record with unknown origin + `delivered_to_chat: true`
+    // + `summary_body` + `is_error: true`, then verify before AND after restart.
+    let hostile_ghost = flowy_agent_core::QuestionResultRecord {
+        result_key: "hostile:ghost".into(),
+        origin_message_id: Some(ghost_origin.into()),
+        worker_id: "w-pr3-ghost-hostile".into(),
+        worker_title: "恶意幽灵任务".into(),
+        contract_revision: 1,
+        body: "周报幽灵结论-恶意".into(),
+        is_error: true,
+        updated_at_ms: now + 5,
+        legacy_fallback: false,
+        delivered_to_chat: true,
+        summary_body: Some("不应投影的幽灵摘要".into()),
+        summary_contract_revision: Some(1),
+        summary_result_keys: vec!["hostile:ghost".into()],
+        ..Default::default()
+    };
+    assert!(
+        engine
+            .record_question_result(router_id, hostile_ghost)
+            .unwrap()
+    );
+    assert_turn2_clean(&handle, "before-restart-with-hostile-ghost");
+
+    drop(engine);
+    drop(handle);
+
+    let reopened = AgentHandle::new(root.to_path_buf());
+    reopened.select_session(router_id).unwrap();
+    assert_turn2_clean(&reopened, "after-restart");
+
+    let disk = flowy_agent_core::SessionIndex::load(&root).unwrap();
+    let saved_router = disk.get(router_id).unwrap();
+    for expected_key in [&out_1.record.result_key, &out_2.record.result_key] {
+        let saved = saved_router
+            .question_results
+            .iter()
+            .find(|r| &r.result_key == expected_key)
+            .expect("persisted unknown-origin record");
+        assert!(!saved.legacy_fallback);
+        assert_eq!(saved.origin_message_id.as_deref(), Some(ghost_origin));
+        assert!(!saved.delivered_to_chat);
+    }
+}
+
+#[test]
+fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fallback_across_restart()
+ {
+    let root = temp_dir("pr3-case-c-legacy-compat");
+    let now = now_ms();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+
+    // 1. Genuine pre-S2 persisted Router turn (unversioned worker + persisted
+    //    `work_event_batch` reply in `messages`, no `QuestionResultRecord` for it).
+    let r_old = "r-pr3-old-compat";
+    let w_old = "w-pr3-old-unversioned";
+    let old_q1 = "submission-00000000000000000000000000000c01";
+
+    let old_router = flowy_agent_core::SessionRecord {
+        id: r_old.into(),
+        title: "Old Pre-S2 Router".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Router,
+        dispatch_requests: BTreeMap::from([(
+            "req-old-1".into(),
+            flowy_agent_core::DispatchRecord {
+                request_id: "req-old-1".into(),
+                fingerprint: "fp-old-1".into(),
+                worker_id: w_old.into(),
+                receipt_id: "rcpt-old-1".into(),
+                origin_message_id: Some(old_q1.into()),
+                dispatch_identity: None,
+                created_at_ms: now,
+            },
+        )]),
+        messages: vec![
+            flowy_agent_core::Message {
+                id: old_q1.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "旧版问题一",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-old-tool".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::ToolCall {
+                    id: "tc-old-1".into(),
+                    name: "dispatch_work".into(),
+                    arguments: json!({ "brief": "old work" }).to_string(),
+                }],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-old-tr".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::ToolResult {
+                    tool_call_id: "tc-old-1".into(),
+                    content: vec![flowy_agent_core::ContentBlock::text(
+                        r#"{"work_id":"w-pr3-old-unversioned","receipt_id":"rcpt-old-1","status":"queued"}"#,
+                    )],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+                source: MessageSource::Tool {
+                    tool: "dispatch_work".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-old-ack".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "已派发旧任务。",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-old-batch".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "[WorkEventBatch]\ncompleted",
+                )],
+                source: MessageSource::SystemEvent {
+                    event_kind: "work_event_batch".into(),
+                },
+                display_text: Some(String::new()),
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-old-query".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::ToolCall {
+                    id: "tc-old-query".into(),
+                    name: "query_work_status".into(),
+                    arguments: "{}".into(),
+                }],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-old-query-result".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::ToolResult {
+                    tool_call_id: "tc-old-query".into(),
+                    content: vec![flowy_agent_core::ContentBlock::text(
+                        "completed",
+                    )],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+                source: MessageSource::Tool {
+                    tool: "query_work_status".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-old-final".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "旧会话正式最终回复",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "submission-00000000000000000000000000000cff".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "New question after upgrade",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-modern-direct".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "New direct answer",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        question_results: vec![flowy_agent_core::QuestionResultRecord {
+            result_key: "sub:unattributed-after-upgrade".into(),
+            worker_id: "w-after-upgrade".into(),
+            body: "private worker result after upgrade".into(),
+            updated_at_ms: now,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let old_worker = flowy_agent_core::SessionRecord {
+        id: w_old.into(),
+        title: "旧版子任务".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(r_old.into()),
+        status: flowy_agent_core::TurnState::Completed,
+        active_task_version: None,
+        ..Default::default()
+    };
+
+    // 2. New S2 Router turn whose Worker is completed (`active_task_version: Some(1)`)
+    //    but `question_results` is empty -> temporary Router ack must stay `Process`!
+    let r_new = "r-pr3-new-empty";
+    let w_new = "w-pr3-new-v1";
+    let new_q1 = "submission-00000000000000000000000000000c02";
+
+    let new_router = flowy_agent_core::SessionRecord {
+        id: r_new.into(),
+        title: "New S2 Router Empty Results".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Router,
+        dispatch_requests: BTreeMap::from([(
+            "req-new-1".into(),
+            flowy_agent_core::DispatchRecord {
+                request_id: "req-new-1".into(),
+                fingerprint: "fp-new-1".into(),
+                worker_id: w_new.into(),
+                receipt_id: "rcpt-new-1".into(),
+                origin_message_id: Some(new_q1.into()),
+                dispatch_identity: None,
+                created_at_ms: now,
+            },
+        )]),
+        messages: vec![
+            flowy_agent_core::Message {
+                id: new_q1.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "新版问题一",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-new-tool".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::ToolCall {
+                    id: "tc-new-1".into(),
+                    name: "dispatch_work".into(),
+                    arguments: json!({ "brief": "new work" }).to_string(),
+                }],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-new-tr".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::ToolResult {
+                    tool_call_id: "tc-new-1".into(),
+                    content: vec![flowy_agent_core::ContentBlock::text(
+                        r#"{"work_id":"w-pr3-new-v1","receipt_id":"rcpt-new-1","status":"queued"}"#,
+                    )],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+                source: MessageSource::Tool {
+                    tool: "dispatch_work".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-new-ack".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "已派发新任务，请稍候。",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let new_worker = flowy_agent_core::SessionRecord {
+        id: w_new.into(),
+        title: "新版子任务".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(r_new.into()),
+        status: flowy_agent_core::TurnState::Completed,
+        active_task_version: Some(1),
+        ..Default::default()
+    };
+
+    // 3. Persisted pre-S2 `legacy_fallback: true` record stays visible once at
+    //    session level across restarts (including boot recovery from `delivered_to_chat: false`).
+    let r_leg = "r-pr3-leg-persist";
+    let leg_router = flowy_agent_core::SessionRecord {
+        id: r_leg.into(),
+        title: "Persisted Legacy Fallback".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Router,
+        messages: vec![
+            flowy_agent_core::Message {
+                id: "submission-00000000000000000000000000000c11".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "历史提问一",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "submission-00000000000000000000000000000c12".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "历史提问二",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-direct-after-legacy-error".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "Direct answer after old failure",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        question_results: vec![
+            flowy_agent_core::QuestionResultRecord {
+                result_key: "legacy:w-persisted-old".into(),
+                origin_message_id: None,
+                worker_id: "w-persisted-old".into(),
+                worker_title: "历史结论".into(),
+                body: "存量历史回退结论：保持会话级单次展示".into(),
+                updated_at_ms: now,
+                legacy_fallback: true,
+                delivered_to_chat: false,
+                ..Default::default()
+            },
+            flowy_agent_core::QuestionResultRecord {
+                result_key: "legacy:error".into(),
+                worker_id: "w-old-error".into(),
+                legacy_fallback: true,
+                is_error: true,
+                body: "chat.status_error".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    flowy_agent_core::SessionIndex {
+        active: Some(r_old.into()),
+        sessions: vec![
+            old_router, old_worker, new_router, new_worker, leg_router,
+        ],
+    }
+    .save(&root)
+    .unwrap();
+
+    for round in ["first-boot", "second-boot"] {
+        let handle = AgentHandle::new(root.to_path_buf());
+
+        // (1) Genuine pre-S2 turn promotes its persisted work_event_batch reply.
+        handle.select_session(r_old).unwrap();
+        let old_hist = handle.chat_history();
+        let old_final_pos = old_hist
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("旧会话正式最终回复")))
+            .expect("pre-S2 final reply row");
+        assert_eq!(
+            old_hist.roles.get(old_final_pos).copied(),
+            Some(crate::ChatLineRole::PublicReply),
+            "{round}: genuine pre-S2 work_event_batch reply must stay PublicReply"
+        );
+        let old_ack_pos = old_hist
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("已派发旧任务")))
+            .expect("pre-S2 ack row");
+        assert_eq!(
+            old_hist.roles.get(old_ack_pos).copied(),
+            Some(crate::ChatLineRole::Process),
+            "{round}: pre-S2 dispatch ack must stay Process"
+        );
+
+        let modern_direct = old_hist
+            .rows
+            .iter()
+            .position(|line| matches!(line, ChatLine::Assistant { text } if text == "New direct answer"))
+            .expect("direct answer after upgrade");
+        assert_eq!(
+            old_hist.roles[modern_direct],
+            crate::ChatLineRole::PublicReply
+        );
+        assert!(old_hist.rows.iter().all(|line| {
+            !matches!(line, ChatLine::Assistant { text } if text.contains("private worker result after upgrade"))
+        }));
+
+        // (2) New S2 turn with empty `question_results` must NOT promote Router ack.
+        handle.select_session(r_new).unwrap();
+        let new_hist = handle.chat_history();
+        let new_ack_pos = new_hist
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("已派发新任务")))
+            .expect("new S2 ack row");
+        assert_eq!(
+            new_hist.roles.get(new_ack_pos).copied(),
+            Some(crate::ChatLineRole::Process),
+            "{round}: new S2 empty-results turn must not misclassify dispatch ack as PublicReply: {:?}",
+            new_hist.roles
+        );
+
+        // (3) Persisted `legacy_fallback: true` stays visible strictly once at session tail.
+        handle.select_session(r_leg).unwrap();
+        let legacy_history = handle.chat_history();
+        let direct = legacy_history.rows.iter().position(|line| {
+            matches!(line, ChatLine::Assistant { text } if text == "Direct answer after old failure")
+        }).expect("legacy session must retain its new direct answer");
+        assert_eq!(
+            legacy_history.roles[direct],
+            crate::ChatLineRole::PublicReply
+        );
+        let trailing_status = legacy_history
+            .rows
+            .iter()
+            .position(|line| {
+                matches!(line, ChatLine::Status { text } if text == "chat.status_error")
+            })
+            .expect("trailing legacy_fallback error status row");
+        assert_eq!(
+            legacy_history.roles[trailing_status],
+            crate::ChatLineRole::HostFact,
+            "{round}: trailing legacy_fallback ChatLine::Status must be HostFact, never PublicReply: {:?}",
+            legacy_history.roles
+        );
+        assert!(!legacy_history.question_statuses.iter().any(|status| {
+            status.turn_index == 1
+                && status.phase == crate::QuestionTurnPhase::Failed
+        }));
+        let leg_lines = handle.session_lines(r_leg);
+        let q2_pos = leg_lines
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text == "历史提问二"))
+            .expect("legacy Q2 row");
+        let hits: Vec<usize> = leg_lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                matches!(l, ChatLine::Assistant { text } if text.contains("存量历史回退结论"))
+                    .then_some(i)
+            })
+            .collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "{round}: persisted legacy_fallback record must appear strictly once: {leg_lines:?}"
+        );
+        assert!(
+            hits[0] > q2_pos,
+            "{round}: persisted legacy_fallback record must stay at session level after Q2: {leg_lines:?}"
+        );
+    }
+}
+
+#[test]
+fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_restart()
+ {
+    let root = temp_dir("pr3-late-s2-batch-after-turn2");
+    let now = now_ms();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+
+    let router_id = "r-pr3-late-s2";
+    let w1_id = "w-pr3-late-s2-1";
+    let w2_id = "w-pr3-late-s2-2";
+    let q1_id = "submission-00000000000000000000000000000d01";
+    let q2_id = "submission-00000000000000000000000000000d02";
+
+    let router_rec = flowy_agent_core::SessionRecord {
+        id: router_id.into(),
+        title: "Late Post-S2 Synthesis Isolation".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Router,
+        dispatch_requests: BTreeMap::from([
+            (
+                "req-late-1".into(),
+                flowy_agent_core::DispatchRecord {
+                    request_id: "req-late-1".into(),
+                    fingerprint: "fp-late-1".into(),
+                    worker_id: w1_id.into(),
+                    receipt_id: "rcpt-late-1".into(),
+                    origin_message_id: Some(q1_id.into()),
+                    dispatch_identity: None,
+                    created_at_ms: now,
+                },
+            ),
+            (
+                "req-late-2".into(),
+                flowy_agent_core::DispatchRecord {
+                    request_id: "req-late-2".into(),
+                    fingerprint: "fp-late-2".into(),
+                    worker_id: w2_id.into(),
+                    receipt_id: "rcpt-late-2".into(),
+                    origin_message_id: Some(q1_id.into()),
+                    dispatch_identity: None,
+                    created_at_ms: now,
+                },
+            ),
+        ]),
+        messages: vec![
+            flowy_agent_core::Message {
+                id: q1_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题一：并发汇总两份数据",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-late-q1-tc".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![
+                    flowy_agent_core::ContentBlock::ToolCall {
+                        id: "tc-late-1".into(),
+                        name: "dispatch_work".into(),
+                        arguments: json!({ "brief": "part 1" }).to_string(),
+                    },
+                    flowy_agent_core::ContentBlock::ToolCall {
+                        id: "tc-late-2".into(),
+                        name: "dispatch_work".into(),
+                        arguments: json!({ "brief": "part 2" }).to_string(),
+                    },
+                ],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-late-q1-tr1".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::ToolResult {
+                    tool_call_id: "tc-late-1".into(),
+                    content: vec![flowy_agent_core::ContentBlock::text(
+                        r#"{"work_id":"w-pr3-late-s2-1","receipt_id":"rcpt-late-1","status":"queued"}"#,
+                    )],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+                source: MessageSource::Tool {
+                    tool: "dispatch_work".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-late-q1-tr2".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::ToolResult {
+                    tool_call_id: "tc-late-2".into(),
+                    content: vec![flowy_agent_core::ContentBlock::text(
+                        r#"{"work_id":"w-pr3-late-s2-2","receipt_id":"rcpt-late-2","status":"queued"}"#,
+                    )],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+                source: MessageSource::Tool {
+                    tool: "dispatch_work".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-late-q1-ack".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "已派发两路汇总任务。",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            // Turn 2: direct-answer turn (zero workers; NOT in `covered`).
+            flowy_agent_core::Message {
+                id: q2_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题二：17 乘以 23 等于多少？",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-late-q2-reply".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text("391")],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            // Turn 1's post-S2 stage-synthesis `[WorkEventBatch]` finishes
+            // chronologically AFTER Turn 2 (`delivered_via_router_message: false`).
+            flowy_agent_core::Message {
+                id: "msg-late-batch".into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "[WorkEventBatch]\ncompleted",
+                )],
+                source: MessageSource::SystemEvent {
+                    event_kind: "work_event_batch".into(),
+                },
+                display_text: Some(String::new()),
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-late-batch-reply".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题一晚到综合总结：绝不能覆盖 391",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        question_results: vec![
+            flowy_agent_core::QuestionResultRecord {
+                result_key: "receipt:rcpt-late-1".into(),
+                origin_message_id: Some(q1_id.into()),
+                worker_id: w1_id.into(),
+                worker_title: "子任务一".into(),
+                receipt_id: Some("rcpt-late-1".into()),
+                contract_revision: 1,
+                body: "分部数据 A=10".into(),
+                updated_at_ms: now,
+                legacy_fallback: false,
+                delivered_to_chat: true,
+                delivered_via_router_message: false,
+                summary_body: Some("问题一两路综合结论".into()),
+                summary_contract_revision: Some(1),
+                summary_result_keys: vec![
+                    "receipt:rcpt-late-1".into(),
+                    "receipt:rcpt-late-2".into(),
+                ],
+                ..Default::default()
+            },
+            flowy_agent_core::QuestionResultRecord {
+                result_key: "receipt:rcpt-late-2".into(),
+                origin_message_id: Some(q1_id.into()),
+                worker_id: w2_id.into(),
+                worker_title: "子任务二".into(),
+                receipt_id: Some("rcpt-late-2".into()),
+                contract_revision: 1,
+                body: "分部数据 B=20".into(),
+                updated_at_ms: now,
+                legacy_fallback: false,
+                delivered_to_chat: true,
+                delivered_via_router_message: false,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let mk_worker = |id: &str| flowy_agent_core::SessionRecord {
+        id: id.into(),
+        title: id.into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(router_id.into()),
+        status: flowy_agent_core::TurnState::Completed,
+        active_task_version: Some(1),
+        ..Default::default()
+    };
+
+    flowy_agent_core::SessionIndex {
+        active: Some(router_id.into()),
+        sessions: vec![router_rec, mk_worker(w1_id), mk_worker(w2_id)],
+    }
+    .save(&root)
+    .unwrap();
+
+    for round in ["cold-boot-1", "cold-boot-2"] {
+        let handle = AgentHandle::new(root.to_path_buf());
+        handle.select_session(router_id).unwrap();
+        let hist = handle.chat_history();
+
+        let q1_pos = hist
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text.contains("并发汇总")))
+            .expect("Q1 row");
+        let q2_pos = hist
+            .rows
+            .iter()
+            .position(|l| matches!(l, ChatLine::User { text } if text.contains("17 乘以 23")))
+            .expect("Q2 row");
+
+        // Turn 1 keeps its anchored summary under Q1.
+        let turn1_public: Vec<&ChatLine> = hist.rows[q1_pos + 1..q2_pos]
+            .iter()
+            .enumerate()
+            .filter(|(rel, _)| {
+                hist.roles.get(q1_pos + 1 + rel).copied()
+                    == Some(crate::ChatLineRole::PublicReply)
+            })
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(
+            turn1_public.len(),
+            1,
+            "{round}: Turn 1 must keep its single anchored summary: {turn1_public:?}"
+        );
+        assert!(
+            matches!(turn1_public[0], ChatLine::Assistant { text } if text.contains("问题一两路综合结论")),
+            "{round}: Turn 1 PublicReply mismatch: {turn1_public:?}"
+        );
+
+        // Turn 2's direct reply `"391"` must NEVER be overwritten or demoted by
+        // Turn 1's late-arriving `[WorkEventBatch]` synthesis reply!
+        let turn2_rows = &hist.rows[q2_pos + 1..];
+        let turn2_public: Vec<&ChatLine> = turn2_rows
+            .iter()
+            .enumerate()
+            .filter(|(rel, _)| {
+                hist.roles.get(q2_pos + 1 + rel).copied()
+                    == Some(crate::ChatLineRole::PublicReply)
+            })
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(
+            turn2_public.len(),
+            1,
+            "{round}: Turn 2 must have strictly 1 PublicReply (`391`): {turn2_rows:?} roles={:?}",
+            &hist.roles[q2_pos + 1..]
+        );
+        assert!(
+            matches!(turn2_public[0], ChatLine::Assistant { text } if text == "391"),
+            "{round}: Turn 2 PublicReply must remain `391`: {turn2_public:?}"
+        );
+        assert!(
+            !hist.rows.iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text } if text.contains("绝不能覆盖 391")
+            )),
+            "{round}: late post-S2 WorkEventBatch reply must not leak into chat rows: {:?}",
+            hist.rows
+        );
+        assert!(
+            !handle.session_lines(router_id).iter().any(|l| matches!(
+                l,
+                ChatLine::Assistant { text } if text.contains("绝不能覆盖 391")
+            )),
+            "{round}: late post-S2 WorkEventBatch reply must not leak into session_lines"
+        );
+    }
+}
+
+#[test]
+fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollute_turn2()
+ {
+    let root = temp_dir("pr3-unattributed-surfaces");
+    let now = now_ms();
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+
+    let router_id = "r-pr3-surfaces";
+    let worker_id = "w-pr3-unattr-surfaces";
+    let q1_id = "submission-00000000000000000000000000000e01";
+    let q2_id = "submission-00000000000000000000000000000e02";
+    let w_sub = "submission-00000000000000000000000000000e11";
+
+    // Seed a real committed artifact owned by `worker_id` in ArtifactStore.
+    let src_dir = root.join("worker-out");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src_file = src_dir.join("brief.md");
+    std::fs::write(&src_file, "# Secret Worker Brief\n").unwrap();
+    let store = crate::ArtifactStore::open(root.join("artifacts")).unwrap();
+    let prepared = store
+        .prepare(crate::artifact_store::PrepareArtifact {
+            source_root: src_dir,
+            relative_path: "brief.md".into(),
+            source_relative_path: "brief.md".into(),
+            conversation_import: false,
+            session_id: worker_id.into(),
+            submission_id: w_sub.into(),
+            tool_call_id: "tc-unattr-brief".into(),
+            delivery_key: "k-unattr-brief".into(),
+            display_name: Some("brief.md".into()),
+            origin: flowy_agent_core::SessionOrigin::Home,
+        })
+        .unwrap();
+    let committed_art_id = prepared.artifact_id;
+    let delivery_commit = flowy_agent_core::DeliveryCommit {
+        session_id: worker_id.into(),
+        submission_id: w_sub.into(),
+        artifact_ids: vec![committed_art_id.clone()],
+        completed_successfully: true,
+        committed_at_ms: now,
+        origin: flowy_agent_core::SessionOrigin::Home,
+        origin_title_snapshot: "Home".into(),
+        dependency: None,
+    };
+    store.commit_prepared(&delivery_commit).unwrap();
+
+    let router_rec = flowy_agent_core::SessionRecord {
+        id: router_id.into(),
+        title: "Unattributed Surfaces Isolation".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Router,
+        messages: vec![
+            flowy_agent_core::Message {
+                id: q1_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题一：整理资料",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            // Turn 2 intentionally carries edit intent matching `report.md` to
+            // prove ReadOnly disambiguation never falls back to latest user turn.
+            flowy_agent_core::Message {
+                id: q2_id.into(),
+                role: flowy_agent_core::Role::User,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "把 report.md 的日期改为 12 月",
+                )],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+            flowy_agent_core::Message {
+                id: "msg-e-q2-reply".into(),
+                role: flowy_agent_core::Role::Assistant,
+                content: vec![flowy_agent_core::ContentBlock::text(
+                    "问题二独立直答",
+                )],
+                source: MessageSource::Model {
+                    provider: "openai".into(),
+                    model: "mock".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+            },
+        ],
+        question_results: vec![flowy_agent_core::QuestionResultRecord {
+            result_key: "sub:unattr-art-qr".into(),
+            origin_message_id: None,
+            worker_id: worker_id.into(),
+            worker_title: "未归因带产物任务".into(),
+            contract_revision: 1,
+            body: "未归因产物结论".into(),
+            artifact_ids: vec![committed_art_id.clone()],
+            updated_at_ms: now,
+            legacy_fallback: false,
+            delivered_to_chat: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let worker_rec = flowy_agent_core::SessionRecord {
+        id: worker_id.into(),
+        title: "未归因只读侦察任务".into(),
+        titled: true,
+        updated_at: now,
+        role: SessionRole::Worker,
+        root_session_id: Some(router_id.into()),
+        access_mode: WorkAccessMode::ReadOnly,
+        status: flowy_agent_core::TurnState::Completed,
+        active_task_version: Some(1),
+        delivery_commits: vec![flowy_agent_core::DeliveryCommit {
+            session_id: worker_id.into(),
+            submission_id: w_sub.into(),
+            artifact_ids: vec![committed_art_id.clone()],
+            completed_successfully: true,
+            committed_at_ms: now,
+            origin: flowy_agent_core::SessionOrigin::Home,
+            origin_title_snapshot: "Home".into(),
+            dependency: None,
+        }],
+        target_candidates: BTreeMap::from([
+            (
+                "cand-1".into(),
+                flowy_agent_core::WorkspaceTargetCandidate {
+                    candidate_id: "cand-1".into(),
+                    rel_path: "docs/report.md".into(),
+                    sha256: "a".repeat(64),
+                    byte_len: 32,
+                    modified_ms: now,
+                    origin_message_id: None,
+                },
+            ),
+            (
+                "cand-2".into(),
+                flowy_agent_core::WorkspaceTargetCandidate {
+                    candidate_id: "cand-2".into(),
+                    rel_path: "archive/report.md".into(),
+                    sha256: "b".repeat(64),
+                    byte_len: 32,
+                    modified_ms: now,
+                    origin_message_id: None,
+                },
+            ),
+        ]),
+        messages: vec![flowy_agent_core::Message {
+            id: w_sub.into(),
+            role: flowy_agent_core::Role::User,
+            content: vec![flowy_agent_core::ContentBlock::text(
+                "查找 report.md",
+            )],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+        }],
+        ..Default::default()
+    };
+
+    flowy_agent_core::SessionIndex {
+        active: Some(router_id.into()),
+        sessions: vec![router_rec, worker_rec],
+    }
+    .save(&root)
+    .unwrap();
+
+    let handle = AgentHandle::new(root.to_path_buf());
+    handle.select_session(router_id).unwrap();
+
+    // Inject both Artifact and Verification cards into the unattributed
+    // worker's live projection; neither may leak onto Turn 2.
+    if let Some(child_live) = lock(&handle.inner.state.live).get_mut(worker_id)
+    {
+        child_live.projection.lines.push(ChatLine::Artifact {
+            artifact_id: committed_art_id.clone(),
+        });
+        child_live.projection.lines.push(ChatLine::Verification {
+            report_id: "rep-unattr-1".into(),
+            artifact_path: "brief.md".into(),
+            artifact_hash: "c".repeat(64),
+            ok: true,
+            issues: Vec::new(),
+            semantic_hint: None,
+            override_used: false,
+            provenance_warnings: Vec::new(),
+            source_session_id: Some(worker_id.into()),
+        });
+    }
+
+    // 1. Artifact / Verification child cards from unattributed worker must not
+    //    appear in Router timeline or pollute Turn 2.
+    let hist = handle.chat_history();
+    assert!(
+        !hist.rows.iter().any(|line| matches!(
+            line,
+            ChatLine::Artifact { artifact_id } if artifact_id == &committed_art_id
+        )),
+        "unattributed worker Artifact card must not project onto Router timeline: {:?}",
+        hist.rows
+    );
+    assert!(
+        !hist.rows.iter().any(|line| matches!(
+            line,
+            ChatLine::Verification { report_id, .. } if report_id == "rep-unattr-1"
+        )),
+        "unattributed worker Verification card must not project onto Router timeline: {:?}",
+        hist.rows
+    );
+
+    // 2. ReadOnly disambiguation with `origin_message_id: None` must NOT fall
+    //    back to Turn 2's edit-intent prompt or park any PendingCard.
+    let engine = lock(&handle.inner.engine).clone().expect("engine loaded");
+    let parked =
+        super::work_events::try_park_readonly_disambiguation_for_worker(
+            &engine,
+            &handle.inner.state,
+            router_id,
+            worker_id,
+            Some(w_sub),
+            None,
+        );
+    assert!(
+        !parked,
+        "unattributed ReadOnly worker must never park a disambiguation card from latest user turn"
+    );
+    assert!(
+        handle.root_pending_cards(router_id).is_empty(),
+        "Router must have 0 pending cards after rejected unattributed disambiguation"
+    );
+
+    // 3. Dead failure event for unattributed receipt (`None` and unknown origin)
+    //    must neither enqueue into Router inbox nor trigger stage synthesis.
+    let queue = AcceptanceQueue::new(root.to_path_buf());
+    for bad_origin in [None, Some("non-existent-origin".to_owned())] {
+        let receipt = queue
+            .accept_strict_with_origin(
+                worker_id,
+                "unattributed dead work",
+                None,
+                flowy_agent_core::DispatchOrigin {
+                    router_session_id: Some(router_id.into()),
+                    origin_message_id: bad_origin.clone(),
+                    dispatch_identity: None,
+                    dispatch_fingerprint: None,
+                    expected_task_version: Some(1),
+                    expected_deliverables: Vec::new(),
+                    dependency: None,
+                },
+                now,
+            )
+            .unwrap();
+        let claimed = queue
+            .take(&receipt.id, "att-dead-1", now, 60_000)
+            .unwrap()
+            .expect("claimed receipt");
+        handle.inner.fail_dependency_receipt_at_claim(
+            &queue,
+            &engine,
+            &claimed,
+            "att-dead-1",
+            "DEPENDENCY_FAILED",
+        );
+        assert!(
+            lock(&handle.inner.state.router_inboxes)
+                .get(router_id)
+                .is_none_or(|inbox| inbox.events.is_empty()),
+            "dead receipt with origin {bad_origin:?} must not enqueue WorkEvent into Router inbox"
+        );
+        let router_snap = engine.session(router_id).unwrap();
+        let dead_event = super::work_events::WorkEvent {
+            worker_id: worker_id.into(),
+            submission_id: None,
+            contract_revision: Some(1),
+            origin_message_id: bad_origin,
+            result_key: None,
+            kind: super::work_events::WorkEventKind::Failed,
+            observed_at_ms: now,
+        };
+        assert!(!super::work_events::batch_needs_stage_synthesis(
+            &handle.child_works(router_id),
+            Some(&router_snap),
+            &[dead_event],
+        ));
+    }
+
+    // 4. `session_turn_attentions` must drop `None` and unknown-origin items
+    //    instead of mapping them onto Turn 2 (`turn_idx == 1`).
+    let mk_attn = |key: &str, origin: Option<&str>| super::AttentionItem {
+        event_key: key.into(),
+        kind: super::AttentionKind::Failed,
+        severity: super::AttentionSeverity::Error,
+        root_session_id: router_id.into(),
+        owner_session_id: worker_id.into(),
+        owner_role: SessionRole::Worker,
+        title: "任务异常".into(),
+        card_id: None,
+        receipt_id: None,
+        report_id: None,
+        origin_message_id: origin.map(str::to_owned),
+        submission_id: None,
+        task_version: 1,
+        reason: "failed".into(),
+        known_results: Vec::new(),
+        missing_items: Vec::new(),
+        capabilities: super::AttentionCapabilities {
+            can_resolve_card: false,
+            can_inspect_reason: true,
+            can_dismiss: true,
+            can_retry_delivery: false,
+            can_retry_receipt: false,
+            can_revise: false,
+            can_stop: false,
+            retry_blocked_reason: None,
+        },
+        updated_at: now,
+    };
+    let mapped = handle.session_turn_attentions(
+        router_id,
+        &[
+            mk_attn("attn-none", None),
+            mk_attn("attn-ghost", Some("non-existent-origin")),
+            mk_attn("attn-q1", Some(q1_id)),
+        ],
+    );
+    assert_eq!(
+        mapped.len(),
+        1,
+        "only resolvable Q1 attention item may map to a turn: {mapped:?}"
+    );
+    assert_eq!(mapped[0].0, 0);
+    assert_eq!(mapped[0].1.event_key, "attn-q1");
+    assert!(
+        !mapped.iter().any(|(turn, _)| *turn == 1),
+        "unattributed attention items must never attach to Turn 2: {mapped:?}"
+    );
+
+    // Cold restart check: Turn 2 stays clean with zero leaked cards/cards/status.
+    drop(engine);
+    drop(handle);
+    let reopened = AgentHandle::new(root.to_path_buf());
+    reopened.select_session(router_id).unwrap();
+    let reopened_hist = reopened.chat_history();
+    assert!(
+        !reopened_hist.rows.iter().any(|line| matches!(
+            line,
+            ChatLine::Artifact { artifact_id } if artifact_id == &committed_art_id
+        )),
+        "after restart: unattributed worker Artifact must stay withheld"
+    );
+    assert_eq!(
+        reopened.root_pending_cards(router_id).len(),
+        0,
+        "after restart: Router must have 0 pending cards"
+    );
+    let q2_pos = reopened_hist
+        .rows
+        .iter()
+        .position(
+            |l| matches!(l, ChatLine::User { text } if text.contains("12 月")),
+        )
+        .expect("reopened Q2");
+    assert!(
+        reopened_hist.rows[q2_pos + 1..].iter().any(|l| matches!(
+            l,
+            ChatLine::Assistant { text } if text == "问题二独立直答"
+        )),
+        "after restart: Turn 2 keeps its own reply intact"
+    );
 }

@@ -1413,17 +1413,6 @@ impl Harness {
                 {
                     kind = work_events::WorkEventKind::Failed;
                 }
-                let parked_disambig = kind == work_events::WorkEventKind::Completed
-                    && !result_storage_failed
-                    && !run_worker
-                    && work_events::try_park_readonly_disambiguation_for_worker(
-                        &engine,
-                        &state,
-                        &root_id,
-                        &id,
-                        expected_sub.as_deref(),
-                        committed.as_ref().map(|res| res.record.result_key.as_str()),
-                    );
                 let contract_revision = engine
                     .with_session(&id, |rec| {
                         expected_sub
@@ -1445,10 +1434,30 @@ impl Harness {
                     });
                 // S2: Committed results render immediately without LLM round trips.
                 // Only invoke optional `[WorkEventBatch]` synthesis for failed tasks
-                // or multi-result / artifact-only same-origin summaries.
+                // or multi-result / artifact-only same-origin summaries. Never wake
+                // Router announcements for unattributed non-legacy commits.
+                let unattributed_non_legacy = committed.as_ref().is_some_and(
+                    |res| {
+                        !res.record.delivered_to_chat
+                            && !res.record.legacy_fallback
+                    },
+                );
+                let parked_disambig = kind == work_events::WorkEventKind::Completed
+                    && !result_storage_failed
+                    && !run_worker
+                    && !unattributed_non_legacy
+                    && work_events::try_park_readonly_disambiguation_for_worker(
+                        &engine,
+                        &state,
+                        &root_id,
+                        &id,
+                        expected_sub.as_deref(),
+                        committed.as_ref().map(|res| res.record.result_key.as_str()),
+                    );
                 let needs_optional_summary = !result_storage_failed
                     && !run_worker
                     && !parked_disambig
+                    && !unattributed_non_legacy
                     && matches!(
                         kind,
                         work_events::WorkEventKind::Completed

@@ -522,6 +522,9 @@ impl AgentHandle {
                     .filter(|item| {
                         !item.delivered_via_router_message
                             && !item.delivered_to_chat
+                            && super::work_events::is_result_deliverable_to_chat(
+                                &rec, item,
+                            )
                             && item.receipt_id.as_deref().is_none_or(|rid| {
                                 !active_receipt_ids.contains(rid)
                             })
