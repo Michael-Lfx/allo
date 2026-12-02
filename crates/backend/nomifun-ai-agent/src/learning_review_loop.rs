@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nomi_providers::{LlmProvider, ProviderError, create_provider};
-use nomi_types::llm::{LlmEvent, LlmRequest};
+use nomi_types::llm::{LlmEvent, LlmRequest, ThinkingConfig};
 use nomi_types::message::{ContentBlock, Message, Role, TokenUsage};
 use nomifun_common::AppError;
 use nomifun_db::{IProviderModelRepository, IProviderRepository};
@@ -174,9 +174,11 @@ async fn run_review_loop(
             messages: messages.clone(),
             tools: vec![],
             max_tokens: Some(REVIEW_LOOP_MAX_TOKENS),
-            // thinking ON（不发 Disabled——生产评审 complete_json_with_thinking
-            // 同缝）+ json 缝（json_object: true）。
-            thinking: None,
+            // thinking Disabled（la1 矩阵法证勘误：AIPC flash 对全新 draft 协议
+            // 提示词会深挖思考、把 16384 输出预算整个烧在 reasoning_content 上
+            // 且 content 零字符——15 链 7 条 degraded 的根因；side-task JSON
+            // 关 thinking 是 completer 自载先例）+ json 缝（json_object: true）。
+            thinking: Some(ThinkingConfig::Disabled),
             reasoning_effort: None,
             temperature: None,
             retain_provider_round: false,
@@ -637,7 +639,7 @@ pub mod scripted {
     use std::sync::{Arc, Mutex};
 
     use nomi_providers::{LlmProvider, ProviderError};
-    use nomi_types::llm::{LlmEvent, LlmRequest};
+    use nomi_types::llm::{LlmEvent, LlmRequest, ThinkingConfig};
     use nomi_types::message::Message;
     use tokio::sync::mpsc;
 
@@ -838,15 +840,18 @@ mod tests {
         ]);
         let readout = run(&provider, 12).await;
 
-        // 调用面：system = REVIEW_LOOP_SYSTEM、thinking ON（None = 不发
-        // Disabled）、json 缝、model 取 override。
+        // 调用面：system = REVIEW_LOOP_SYSTEM、thinking Disabled（la1 法证
+        // 勘误）、json 缝、model 取 override。
         let systems = provider.systems();
         assert_eq!(systems.len(), 4);
         assert!(systems.iter().all(|system| system == nomifun_learning::REVIEW_LOOP_SYSTEM));
         let seen_models = provider.seen_models.lock().unwrap().clone();
         assert!(seen_models.iter().all(|model| model == "probe-model"));
         let thinking = provider.seen_thinking.lock().unwrap().clone();
-        assert!(thinking.iter().all(|thinking| thinking.is_none()), "thinking ON");
+        assert!(
+            thinking.iter().all(|thinking| matches!(thinking, Some(ThinkingConfig::Disabled))),
+            "thinking Disabled",
+        );
         let json_object = provider.seen_json_object.lock().unwrap().clone();
         assert!(json_object.iter().all(|flag| *flag), "json 缝");
 

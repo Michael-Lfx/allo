@@ -2,7 +2,7 @@
 id: la1
 title: 评审循环 + 评审草稿内核探针——同上下文多轮回放缝 + draft 工具词汇 + 三闸门
 type: task
-status: closed
+status: open
 assignee: zhangyj
 blocked_by: []
 part_of: map.md
@@ -226,3 +226,17 @@ reasoning 深挖吃满 16384 输出预算、content 零字符（learning_complet
 
 **处置维持 closed**：修正记录入册为本勘误；是否按上述路径重启 = 用户裁决
 （重启即撤本票 closed、改配置、重跑矩阵）。
+
+### G. 重启（2026-12-02，用户裁决支持重试+降时间成本）
+
+撤 closed 复工。法证勘误（§F）指向的可修复缝落地：**循环轮
+`thinking: Some(ThinkingConfig::Disabled)`**（原 `None`=thinking ON——AIPC
+flash 对新协议提示词深挖思考烧满预算、content 零字符，15 链 7 条 degraded
+的根因；side-task JSON 关 thinking 为 completer 自载先例）。Scripted 断言
+同步翻转为 Disabled。
+
+**降时方案**：①thinking Disabled 本身即最大省时器（阵亡调用 5–10 分钟纯
+reasoning 燃烧消失，单轮 10–40s）；②单发基线重测保留（同窗口双臂对照，
+方法学优于复用晨间风暴窗口基线）；③K=5 全量不变（关 thinking 后矩阵
+预计 20–40 分钟）。矩阵重跑后 §A/§B 判定以新数据为准，本 Resolution
+G 节前的记录保留为历史。
