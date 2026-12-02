@@ -20,8 +20,8 @@ Windows 上 rebase / 依赖 / MSVC 编译 / 跑测试 / `dx serve` 热补丁的�
 | `flowy-agent-core` | 自有 agent 内核：类型、工具注册、结构化历史、pi loop、OpenAI 兼容传输 | `Engine` / `ToolRegistry` / `run_turn` / `TurnObserver` |
 | `flowy-automation` | 本地定时/条件自动化存储、调度与后台执行 | `AutomationStore` / `AutomationService` / `Worker` |
 | `flowy-i18n` | 23 locales + `{product}` | `I18n` / `Locale` |
-| `flowy-studio` | Home / Chat / Board / Automation Entity | `StudioPanel` / `StudioEvent`（含 `OpenFlex`）/ `StudioSurface` |
-| `flowy-app` | 域状态 + 壳装配；持有 `Entity<StudioPanel>`；登录 UI 只绑 auth ViewModel；Flex 模态 + `preferences.json` | `FlowyApp` / `app::run`；`pub use` agent/i18n |
+| `flowy-studio` | Home / Chat / Board / Automation Entity | `StudioPanel` / `StudioEvent` / `StudioSurface` |
+| `flowy-app` | 域状态 + 壳装配；持有 `Entity<StudioPanel>`；登录 UI 只绑 auth ViewModel；`preferences.json` | `FlowyApp` / `app::run`；`pub use` agent/i18n |
 | `flowy-desktop` | 二进制入口（bin 名 `flowy-app`） | `dx serve --hot-patch` / `--hotpatch` 宿主 |
 
 热补丁入口（`gpui-pre` 的 `hot-reload` feature + Dioxus `0.7.10` subsecond，Windows 已验证跑通）：

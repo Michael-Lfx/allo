@@ -7,7 +7,6 @@ mod bootstrap;
 mod cloud_sync;
 mod conversation_actions;
 mod dock;
-mod flex;
 mod invite;
 mod library_actions;
 mod login;
@@ -36,7 +35,7 @@ use gpui_kit::base::input::{
     InputBaseState, InputEvent, InputModeKind, InputState, TextareaState,
 };
 use state::{
-    AppearanceChrome, AuthState, FlexState, InviteState, LoginPhase, LoginStep,
+    AppearanceChrome, AuthState, InviteState, LoginPhase, LoginStep,
     PersonaState, SettingsState, SkillsState,
 };
 use std::sync::{Arc, OnceLock};
@@ -115,7 +114,6 @@ pub struct FlowyApp {
     pub(crate) tasks_open: bool,
     pub(crate) persona: PersonaState,
     pub(crate) appearance: AppearanceChrome,
-    pub(crate) flex: FlexState,
     pub user_menu: bool,
     pub prefs: Preferences,
     pub(crate) dock_resize: Option<flowy_ui::PanelResizeDrag>,
@@ -155,7 +153,6 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.settings.picker = settings::Picker::None;
-        self.flex.provider_menu = false;
         self.user_menu = false;
         self.task_menu = None;
         self.skills.create_menu = false;
@@ -173,9 +170,6 @@ impl FlowyApp {
         match scope {
             "language-menu" | "send-menu" | "accent-menu" | "density-menu" => {
                 self.settings.picker = settings::Picker::None;
-            }
-            "flex-provider-menu" => {
-                self.flex.provider_menu = false;
             }
             "user-menu" => {
                 self.close_user_menu(cx);
@@ -211,14 +205,9 @@ impl FlowyApp {
             {
                 return;
             }
-            "flex" if self.active_dialog == state::ActiveDialog::Flex => {
-                self.close_flex(cx);
-                return;
-            }
             _ if self.active_dialog.scope() == Some(scope) => {
                 self.active_dialog = state::ActiveDialog::None;
                 self.settings.picker = settings::Picker::None;
-                self.flex.provider_menu = false;
                 self.conversation_rename.id = None;
                 self.conversation_rename.error = None;
             }
@@ -292,7 +281,6 @@ impl FlowyApp {
         let knowledge_usage = input_field(window, cx);
         let knowledge_body = textarea_field(window, cx);
         let font_size_field = input_field(window, cx);
-        let flex_api_key = input_field(window, cx);
         let skills_query = input_field(window, cx);
         let quick_search_query = input_field(window, cx);
         let conversation_rename_input = input_field(window, cx);
@@ -392,9 +380,6 @@ impl FlowyApp {
             }),
             cx.subscribe(&settings_query, |_, _, _: &InputEvent, cx| {
                 cx.notify();
-            }),
-            cx.subscribe(&flex_api_key, |app, _, _: &InputEvent, cx| {
-                app.touch_flex_key(cx);
             }),
             cx.subscribe(&invite_email, |_, _, _: &InputEvent, cx| {
                 cx.notify();
@@ -625,14 +610,6 @@ impl FlowyApp {
                 known: false,
                 forced: None,
                 font_size_field,
-            },
-            flex: FlexState {
-                provider_menu: false,
-                draft_provider: prefs.flex_provider,
-                api_key: flex_api_key,
-                secret: String::new(),
-                key_visible: false,
-                error: None,
             },
             user_menu: false,
             prefs,
@@ -911,9 +888,6 @@ impl FlowyApp {
                 // Legacy model-info events must not restore BYOK/environment configuration.
                 cx.notify();
             }
-            StudioEvent::OpenFlex => {
-                self.open_flex(cx);
-            }
             StudioEvent::TierSelected(tier) => {
                 self.select_tier(*tier, cx);
             }
@@ -1190,9 +1164,6 @@ impl Render for FlowyApp {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
             settings::Picker::Density => Some("density-menu"),
-            settings::Picker::None if self.flex.provider_menu => {
-                Some("flex-provider-menu")
-            }
             settings::Picker::None if self.user_menu => Some("user-menu"),
             settings::Picker::None if self.task_menu.is_some() => {
                 Some("task-menu")
@@ -1363,7 +1334,6 @@ impl Render for FlowyApp {
             state::ActiveDialog::Invite => {
                 root.child(self.invite_layer(window, cx))
             }
-            state::ActiveDialog::Flex => root.child(self.flex_layer(cx)),
             state::ActiveDialog::Import | state::ActiveDialog::Knowledge => {
                 root.child(self.more_layer(window, cx))
             }
@@ -1398,11 +1368,6 @@ impl Render for FlowyApp {
                 "density-menu",
                 "density-button",
                 self.density_menu(cx).into_any_element(),
-            )),
-            settings::Picker::None if self.flex.provider_menu => Some((
-                "flex-provider-menu",
-                "flex-provider",
-                self.flex_provider_menu(cx).into_any_element(),
             )),
             settings::Picker::None if self.user_menu => Some((
                 "user-menu",

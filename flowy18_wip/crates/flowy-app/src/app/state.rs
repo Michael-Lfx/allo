@@ -2,7 +2,6 @@ use super::invite;
 use super::more;
 use super::settings;
 use super::skills;
-use crate::prefs::FlexProvider;
 use crate::session::Session;
 use gpui::{Entity, ScrollHandle, Task, WindowAppearance};
 use gpui_kit::base::input::{InputState, TextareaState};
@@ -142,17 +141,6 @@ pub struct AppearanceChrome {
     pub(super) font_size_field: Entity<InputState>,
 }
 
-pub struct FlexState {
-    pub(super) provider_menu: bool,
-    pub(super) draft_provider: Option<FlexProvider>,
-    /// Field contents (plaintext when visible, `*` mask when hidden).
-    pub(super) api_key: Entity<InputState>,
-    /// Real API key while the field shows a mask.
-    pub(super) secret: String,
-    pub(super) key_visible: bool,
-    pub(super) error: Option<&'static str>,
-}
-
 /// The sole business owner of the window's main dialog.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ActiveDialog {
@@ -169,7 +157,6 @@ pub(super) enum ActiveDialog {
     ConversationDelete,
     ConversationRename,
     QuickSearch,
-    Flex,
     Import,
     Knowledge,
     Legal(LegalDoc),
@@ -190,7 +177,6 @@ impl ActiveDialog {
             Self::ConversationDelete => Some("conversation-delete"),
             Self::ConversationRename => Some("conversation-rename"),
             Self::QuickSearch => Some("quick-search"),
-            Self::Flex => Some("flex"),
             Self::Import => Some("import"),
             Self::Knowledge => Some("knowledge"),
             Self::Legal(_) => Some("legal"),

@@ -60,7 +60,6 @@ pub enum StudioEvent {
         plan: Plan,
         model_info_version: String,
     },
-    OpenFlex,
     TierSelected(Model),
     RefreshModels,
     SessionsChanged,
