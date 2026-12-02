@@ -1673,20 +1673,12 @@ impl AgentHandle {
             return Vec::new();
         };
         let origin_index = build_origin_turn_index(&rec);
-        let user_turn_count = origin_index.turn_message_ids.len();
-        if user_turn_count == 0 {
-            return Vec::new();
-        }
-        let fallback_turn = user_turn_count - 1;
         items
             .iter()
-            .map(|item| {
-                let turn_idx = item
-                    .origin_message_id
-                    .as_deref()
-                    .and_then(|o| origin_index.origin_to_turn.get(o).copied())
-                    .unwrap_or(fallback_turn);
-                (turn_idx, item.clone())
+            .filter_map(|item| {
+                let origin = item.origin_message_id.as_deref()?;
+                let turn = origin_index.origin_to_turn.get(origin).copied()?;
+                Some((turn, item.clone()))
             })
             .collect()
     }

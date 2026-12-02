@@ -1457,7 +1457,7 @@ impl Harness {
         }
     }
 
-    fn fail_dependency_receipt_at_claim(
+    pub(super) fn fail_dependency_receipt_at_claim(
         self: &Arc<Self>,
         queue: &AcceptanceQueue,
         engine: &Engine,
@@ -1508,6 +1508,14 @@ impl Harness {
             .push_update(AgentUpdate::Session { id: sid.to_owned() });
         if let Some(root_id) = root_id
             && root_id != sid
+            && engine
+                .with_session(&root_id, |router| {
+                    super::work_events::origin_resolves_to_visible_user_turn(
+                        router,
+                        claimed.origin_message_id.as_deref(),
+                    )
+                })
+                .unwrap_or(false)
         {
             super::work_events::push_work_event(
                 &self.state,
@@ -1741,7 +1749,16 @@ pub(super) fn reconcile_committed_acceptances(
                     },
                 )
                 .and_then(|result| {
-                    if let Some(result) = result {
+                    if let Some(result) = result
+                        && engine
+                            .with_session(router_id, |router_rec| {
+                                super::work_events::is_result_deliverable_to_chat(
+                                    router_rec,
+                                    &result.record,
+                                )
+                            })
+                            .unwrap_or(false)
+                    {
                         engine.mark_question_results_delivered(
                             router_id,
                             &[result.record.result_key],

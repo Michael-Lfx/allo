@@ -1337,6 +1337,7 @@ pub(super) fn import_engine_sessions(
             .filter(|commit| commit.completed_successfully)
             .flat_map(|commit| &commit.artifact_ids)
             .any(|id| !committed.contains(id));
+        let legacy_replies = legacy_work_event_replies(Some(engine), &record);
         if let Some(existing) = live.get_mut(&record.id) {
             existing.origin = record.origin.clone();
             existing.session_workspace.clone_from(&record.workspace);
@@ -1357,24 +1358,13 @@ pub(super) fn import_engine_sessions(
                     }
                 })
                 .collect::<BTreeSet<_>>();
-            let legacy_replies: BTreeSet<String> = record
-                .question_results
-                .iter()
-                .filter(|r| r.delivered_via_router_message)
-                .filter_map(|r| r.delivered_router_message_id.clone())
-                .collect();
-            let allow_all_work_batch = record.question_results.is_empty();
             if existing_ids != allowed {
                 let mut projected = project_messages_with_legacy(
                     &record.messages,
                     &allowed,
                     override_index.as_ref(),
                     None,
-                    if allow_all_work_batch {
-                        None
-                    } else {
-                        Some(&legacy_replies)
-                    },
+                    Some(&legacy_replies),
                 );
                 append_missing_artifacts(
                     &mut projected.lines,
@@ -1431,11 +1421,12 @@ pub(super) fn import_engine_sessions(
             }
             let waiting_for_user = record.status == TurnState::WaitingForUser
                 || !record.pending_cards.is_empty();
-            restore_existing_history(
+            restore_existing_history_with_replies(
                 existing,
                 record,
                 &allowed,
                 override_index.as_ref(),
+                &legacy_replies,
             );
             if let Some(index) = &override_index {
                 sync_verification_overrides_with_index(
@@ -1461,23 +1452,12 @@ pub(super) fn import_engine_sessions(
             }
             continue;
         }
-        let legacy_replies: BTreeSet<String> = record
-            .question_results
-            .iter()
-            .filter(|r| r.delivered_via_router_message)
-            .filter_map(|r| r.delivered_router_message_id.clone())
-            .collect();
-        let allow_all_work_batch = record.question_results.is_empty();
         let mut projected = project_messages_with_legacy(
             &record.messages,
             &allowed,
             override_index.as_ref(),
             None,
-            if allow_all_work_batch {
-                None
-            } else {
-                Some(&legacy_replies)
-            },
+            Some(&legacy_replies),
         );
         append_missing_artifacts(&mut projected.lines, &override_artifacts);
         bind_override_artifact_receipts(
@@ -1607,11 +1587,29 @@ pub(super) fn is_internal_resume_message(message: &Message) -> bool {
             && message.display_text.as_deref() == Some("")))
 }
 
+#[cfg(test)]
 pub(super) fn restore_existing_history(
     existing: &mut Live,
     record: SessionRecord,
     allowed: &BTreeSet<String>,
     overrides: Option<&crate::delivery::OverrideIndex>,
+) {
+    let legacy_replies = legacy_work_event_replies(None, &record);
+    restore_existing_history_with_replies(
+        existing,
+        record,
+        allowed,
+        overrides,
+        &legacy_replies,
+    );
+}
+
+fn restore_existing_history_with_replies(
+    existing: &mut Live,
+    record: SessionRecord,
+    allowed: &BTreeSet<String>,
+    overrides: Option<&crate::delivery::OverrideIndex>,
+    legacy_replies: &BTreeSet<String>,
 ) {
     let lines = &mut existing.projection.lines;
     let mut visible = lines.iter().enumerate().filter_map(|(index, line)| {
@@ -1638,23 +1636,12 @@ pub(super) fn restore_existing_history(
                 latest = Some((row, index));
             }
             None if message.id.starts_with("submission-") => {
-                let legacy_replies: BTreeSet<String> = record
-                    .question_results
-                    .iter()
-                    .filter(|r| r.delivered_via_router_message)
-                    .filter_map(|r| r.delivered_router_message_id.clone())
-                    .collect();
-                let allow_all_work_batch = record.question_results.is_empty();
                 let recovered = project_messages_with_legacy(
                     &record.messages[index..],
                     allowed,
                     overrides,
                     None,
-                    if allow_all_work_batch {
-                        None
-                    } else {
-                        Some(&legacy_replies)
-                    },
+                    Some(legacy_replies),
                 );
                 lines.extend(recovered.lines);
                 existing.card_receipts.extend(recovered.card_receipts);
@@ -1701,23 +1688,12 @@ pub(super) fn restore_existing_history(
         .map(str::trim)
         .filter(|rid| !rid.is_empty())
         .map(str::to_owned);
-    let legacy_replies: BTreeSet<String> = record
-        .question_results
-        .iter()
-        .filter(|r| r.delivered_via_router_message)
-        .filter_map(|r| r.delivered_router_message_id.clone())
-        .collect();
-    let allow_all_work_batch = record.question_results.is_empty();
     let mut recovered = project_messages_with_legacy(
         &record.messages[index + 1..],
         allowed,
         overrides,
         initial_receipt,
-        if allow_all_work_batch {
-            None
-        } else {
-            Some(&legacy_replies)
-        },
+        Some(legacy_replies),
     );
     for line in &mut recovered.lines {
         if let ChatLine::Reasoning {
@@ -1976,6 +1952,228 @@ pub(super) fn project_messages_with_index(
     )
 }
 
+/// Whether `child` is a persisted pre-S2 unversioned Worker without Round 2
+/// versioning metadata or any `QuestionResultRecord` on `router`.
+pub(super) fn is_pre_s2_unversioned_worker(
+    router: &SessionRecord,
+    child: &SessionRecord,
+) -> bool {
+    child.active_task_version.is_none()
+        && child.revision_ledger.is_empty()
+        && !router
+            .question_results
+            .iter()
+            .any(|result| result.worker_id == child.id)
+}
+
+fn worker_is_settled_for_legacy_compat(child: &SessionRecord) -> bool {
+    child.pending_cards.is_empty()
+        && (child.status == TurnState::Completed
+            || !child.delivery_commits.is_empty()
+            || child.submission_outcomes.values().any(|outcome| {
+                matches!(
+                    outcome,
+                    SubmissionOutcome::Completed
+                        | SubmissionOutcome::Partial { .. }
+                )
+            }))
+}
+
+pub(super) struct LegacyWorkEventProjection {
+    pub(super) turns: BTreeSet<usize>,
+    pub(super) reply_ids: BTreeSet<String>,
+}
+
+/// Shared single-source-of-truth detector for persisted pre-S2 `work_event_batch`
+/// assistant replies used by both `observer.rs` hydration and `mod.rs`
+/// `legacy_empty_results_compat` classification so they never drift.
+///
+/// A turn qualifies ONLY when:
+/// 1. `record` is a Router session and the turn is not covered by any
+///    non-legacy `QuestionResultRecord` anchored to it;
+/// 2. the turn actually dispatched work (`dispatch_work`) and maps to one or
+///    more child Workers owned by `record`;
+/// 3. every child Worker mapped to that turn is a settled, pre-S2 unversioned
+///    Worker (`active_task_version.is_none() && revision_ledger.is_empty()`)
+///    with no `QuestionResultRecord` on `record`.
+///
+/// Direct-answer turns (zero child Workers) and post-S2 turns never qualify,
+/// preventing late post-S2 `[WorkEventBatch]` syntheses from leaking into a
+/// subsequent direct-answer turn across cold restart.
+pub(super) fn persisted_legacy_work_event_projection(
+    engine: Option<&Engine>,
+    record: &SessionRecord,
+) -> LegacyWorkEventProjection {
+    let mut out = LegacyWorkEventProjection {
+        turns: BTreeSet::new(),
+        reply_ids: BTreeSet::new(),
+    };
+    if record.role != SessionRole::Router {
+        return out;
+    }
+    let Some(engine) = engine else {
+        return out;
+    };
+
+    let mut turn: Option<usize> = None;
+    let mut in_batch = false;
+    let mut turn_has_dispatch: BTreeSet<usize> = BTreeSet::new();
+    let mut dispatch_call_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut message_work_turns: HashMap<String, usize> = HashMap::new();
+    let mut candidates: Vec<(usize, String)> = Vec::new();
+
+    for message in &record.messages {
+        if super::work_events::is_visible_user_prompt(message) {
+            turn = Some(turn.map_or(0, |index| index + 1));
+        }
+        if message.role == Role::User
+            && !matches!(message.source, MessageSource::Tool { .. })
+        {
+            in_batch = matches!(
+                &message.source,
+                MessageSource::SystemEvent { event_kind }
+                    if event_kind == "work_event_batch"
+            );
+        }
+        let Some(turn_idx) = turn else {
+            continue;
+        };
+        match message.role {
+            Role::Assistant => {
+                let mut has_tool_call = false;
+                let mut has_text = false;
+                for block in &message.content {
+                    match block {
+                        ContentBlock::ToolCall { id, name, .. } => {
+                            has_tool_call = true;
+                            if name == "dispatch_work" {
+                                turn_has_dispatch.insert(turn_idx);
+                                dispatch_call_ids.insert(id.as_str());
+                            }
+                        }
+                        ContentBlock::Text { text }
+                            if !text.trim().is_empty() =>
+                        {
+                            has_text = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if in_batch && !has_tool_call && has_text {
+                    candidates.push((turn_idx, message.id.clone()));
+                }
+            }
+            Role::User => {
+                let tool_is_dispatch = matches!(
+                    &message.source,
+                    MessageSource::Tool { tool } if tool == "dispatch_work"
+                );
+                for block in &message.content {
+                    if let ContentBlock::ToolResult {
+                        tool_call_id,
+                        content,
+                        is_error,
+                        ..
+                    } = block
+                        && !is_error.unwrap_or(false)
+                        && (tool_is_dispatch
+                            || dispatch_call_ids
+                                .contains(tool_call_id.as_str()))
+                    {
+                        let text = content
+                            .iter()
+                            .filter_map(ContentBlock::as_text)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if let Ok(val) =
+                            serde_json::from_str::<serde_json::Value>(&text)
+                            && let Some(work_id) = val
+                                .get("work_id")
+                                .and_then(serde_json::Value::as_str)
+                            && !work_id.is_empty()
+                        {
+                            message_work_turns
+                                .insert(work_id.to_owned(), turn_idx);
+                        }
+                    }
+                }
+            }
+            Role::System => {}
+        }
+    }
+
+    if candidates.is_empty() {
+        return out;
+    }
+
+    let origin_index = super::attention::build_origin_turn_index(record);
+    let covered_turns: BTreeSet<usize> = record
+        .question_results
+        .iter()
+        .filter(|result| !result.legacy_fallback)
+        .filter_map(|result| result.origin_message_id.as_deref())
+        .filter_map(|origin| origin_index.origin_to_turn.get(origin).copied())
+        .collect();
+
+    let children = engine.child_sessions(&record.id);
+    let mut workers_by_turn: HashMap<usize, Vec<&SessionRecord>> =
+        HashMap::new();
+    for child in &children {
+        let origin_opt = record
+            .dispatch_requests
+            .values()
+            .find(|dispatch| dispatch.worker_id == child.id)
+            .and_then(|dispatch| dispatch.origin_message_id.clone())
+            .or_else(|| super::attention::default_origin_message_id(child));
+        let turn_opt = origin_opt
+            .as_deref()
+            .and_then(|origin| origin_index.origin_to_turn.get(origin).copied())
+            .or_else(|| message_work_turns.get(&child.id).copied());
+        if let Some(t) = turn_opt {
+            workers_by_turn.entry(t).or_default().push(child);
+        }
+    }
+
+    for (turn_idx, msg_id) in candidates {
+        if covered_turns.contains(&turn_idx)
+            || !turn_has_dispatch.contains(&turn_idx)
+        {
+            continue;
+        }
+        let Some(turn_workers) = workers_by_turn.get(&turn_idx) else {
+            continue;
+        };
+        if turn_workers.is_empty()
+            || !turn_workers.iter().all(|child| {
+                is_pre_s2_unversioned_worker(record, child)
+                    && worker_is_settled_for_legacy_compat(child)
+            })
+        {
+            continue;
+        }
+        out.turns.insert(turn_idx);
+        out.reply_ids.insert(msg_id);
+    }
+
+    out
+}
+
+fn legacy_work_event_replies(
+    engine: Option<&Engine>,
+    record: &SessionRecord,
+) -> BTreeSet<String> {
+    let mut ids: BTreeSet<String> = record
+        .question_results
+        .iter()
+        .filter(|result| result.delivered_via_router_message)
+        .filter_map(|result| result.delivered_router_message_id.clone())
+        .collect();
+    ids.extend(
+        persisted_legacy_work_event_projection(engine, record).reply_ids,
+    );
+    ids
+}
+
 fn project_messages_with_legacy(
     messages: &[Message],
     allowed: &BTreeSet<String>,
@@ -1997,11 +2195,13 @@ fn project_messages_with_legacy(
         match message.role {
             Role::System => {}
             Role::User => {
-                in_work_event_batch = matches!(
-                    &message.source,
-                    MessageSource::SystemEvent { event_kind }
-                    if event_kind == "work_event_batch"
-                );
+                if !matches!(message.source, MessageSource::Tool { .. }) {
+                    in_work_event_batch = matches!(
+                        &message.source,
+                        MessageSource::SystemEvent { event_kind }
+                        if event_kind == "work_event_batch"
+                    );
+                }
                 if matches!(message.source, MessageSource::User)
                     && !is_internal_resume_message(message)
                 {

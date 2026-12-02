@@ -314,15 +314,18 @@ impl Harness {
                 continue;
             }
             if let Some(existing_key) = event.result_key.as_ref()
-                && engine
+                && let Some(deliverable) = engine
                     .with_session(router_id, |r| {
                         r.question_results
                             .iter()
-                            .any(|item| &item.result_key == existing_key)
+                            .find(|item| &item.result_key == existing_key)
+                            .map(|item| is_result_deliverable_to_chat(r, item))
                     })
-                    .unwrap_or(false)
+                    .flatten()
             {
-                keys_to_mark.push(existing_key.clone());
+                if deliverable {
+                    keys_to_mark.push(existing_key.clone());
+                }
                 continue;
             }
             let is_error = event.kind == WorkEventKind::Failed;
@@ -347,6 +350,7 @@ impl Harness {
                 },
             )
             .map_err(|_| "notice.session_storage_failed")?
+                && outcome.record.delivered_to_chat
             {
                 keys_to_mark.push(outcome.record.result_key);
             }
@@ -416,6 +420,45 @@ pub(super) fn visible_user_message_origins(
                 .unwrap_or_else(|| m.id.clone())
         })
         .collect()
+}
+
+/// Whether `origin_message_id` resolves to an existing visible user turn on
+/// `router_rec` (matching `attention::build_origin_turn_index`).
+#[must_use]
+pub(super) fn origin_resolves_to_visible_user_turn(
+    router_rec: &SessionRecord,
+    origin_message_id: Option<&str>,
+) -> bool {
+    let Some(origin) = origin_message_id.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    router_rec.messages.iter().any(|msg| {
+        is_visible_user_prompt(msg)
+            && (msg.id == origin
+                || router_rec
+                    .submission_attributions
+                    .get(&msg.id)
+                    .and_then(|a| a.origin_message_id.as_deref())
+                    == Some(origin))
+    })
+}
+
+/// Whether a persisted [`QuestionResultRecord`] may be projected into chat or
+/// marked `delivered_to_chat` on `router_rec`.
+///
+/// Persisted pre-S2 records (`legacy_fallback == true`) remain visible once at
+/// session level; post-S2 records require an `origin_message_id` that resolves
+/// to an existing visible user message on `router_rec`.
+#[must_use]
+pub(super) fn is_result_deliverable_to_chat(
+    router_rec: &SessionRecord,
+    record: &QuestionResultRecord,
+) -> bool {
+    record.legacy_fallback
+        || origin_resolves_to_visible_user_turn(
+            router_rec,
+            record.origin_message_id.as_deref(),
+        )
 }
 
 pub(super) fn has_later_visible_user(
@@ -1405,7 +1448,10 @@ pub(super) fn commit_worker_question_result(
                 })
                 .and_then(|d| d.origin_message_id.clone())
         });
-    let legacy_fallback = origin_message_id.is_none();
+    let origin_resolved = origin_resolves_to_visible_user_turn(
+        &router_rec,
+        origin_message_id.as_deref(),
+    );
     let result_key = effective_receipt_id
         .as_ref()
         .map(|rid| format!("receipt:{rid}"))
@@ -1446,10 +1492,13 @@ pub(super) fn commit_worker_question_result(
         artifact_ids,
         is_error: effective_is_error,
         updated_at_ms: now_ms(),
-        legacy_fallback,
-        // S2: Valid committed results are immediately visible under their
-        // originating question without waiting on optional LLM announcements.
-        delivered_to_chat: true,
+        // Post-S2 commits must never be tagged `legacy_fallback = true` when
+        // attribution is missing or unresolvable.
+        legacy_fallback: false,
+        // S2: Only results whose `origin_message_id` resolves to an existing
+        // visible user message in `router_rec` may project directly into chat;
+        // unattributed results stay persisted for Worker/task inspection.
+        delivered_to_chat: origin_resolved,
         delivered_via_router_message: false,
         delivered_router_message_id: None,
         summary_body: None,
@@ -1457,6 +1506,18 @@ pub(super) fn commit_worker_question_result(
         summary_result_keys: Vec::new(),
     };
     if engine.record_question_result(input.router_id, record.clone())? {
+        if !origin_resolved {
+            tracing::warn!(
+                target: "flowy.timeline",
+                event = "worker_result_unattributed",
+                work_id = %record.worker_id,
+                root_session_id = %input.router_id,
+                result_key = %record.result_key,
+                submission_id = record.submission_id.as_deref().unwrap_or(""),
+                origin_message_id = record.origin_message_id.as_deref().unwrap_or(""),
+                "persisted worker question result without resolvable router user origin; withheld from chat projection"
+            );
+        }
         tracing::info!(
             target: "flowy.timeline",
             event = "worker_committed",
@@ -1467,6 +1528,7 @@ pub(super) fn commit_worker_question_result(
             contract_revision = record.contract_revision,
             is_error = record.is_error,
             result_key = %record.result_key,
+            delivered_to_chat = record.delivered_to_chat,
             "committed worker question result directly for origin"
         );
         if record.delivered_to_chat {
@@ -1618,12 +1680,17 @@ fn reconcile_successful_announcement(
         if current_ver.is_some_and(|cur| rec.contract_revision < cur) {
             continue;
         }
+        if !is_result_deliverable_to_chat(&router_rec, rec) {
+            continue;
+        }
         keys_for_slot.push(rec.result_key.clone());
-        grouped.push((
-            rec.origin_message_id.clone(),
-            rec.result_key.clone(),
-            rec.contract_revision,
-        ));
+        if !rec.legacy_fallback {
+            grouped.push((
+                rec.origin_message_id.clone(),
+                rec.result_key.clone(),
+                rec.contract_revision,
+            ));
+        }
     }
 
     let summary_text = reply
@@ -1640,7 +1707,10 @@ fn reconcile_successful_announcement(
         .first()
         .and_then(|(origin, _, _)| origin.clone())
         .filter(|first_origin| {
-            grouped
+            origin_resolves_to_visible_user_turn(
+                &router_rec,
+                Some(first_origin.as_str()),
+            ) && grouped
                 .iter()
                 .all(|(o, _, _)| o.as_deref() == Some(first_origin.as_str()))
         });
@@ -1805,6 +1875,23 @@ pub(super) fn worker_needs_optional_summary(
     kind: WorkEventKind,
     record: Option<&QuestionResultRecord>,
 ) -> bool {
+    let Some(router_rec) = engine.session(router_id) else {
+        return false;
+    };
+    if record.is_some_and(|rec| {
+        !rec.legacy_fallback
+            && !origin_resolves_to_visible_user_turn(
+                &router_rec,
+                rec.origin_message_id.as_deref(),
+            )
+    }) {
+        return false;
+    }
+    let Some(origin) = origin_message_id
+        .filter(|o| origin_resolves_to_visible_user_turn(&router_rec, Some(o)))
+    else {
+        return false;
+    };
     if record.is_some_and(|rec| {
         !rec.is_error
             && rec.body.trim().is_empty()
@@ -1812,34 +1899,27 @@ pub(super) fn worker_needs_optional_summary(
     }) {
         return true;
     }
-    let Some(origin) = origin_message_id else {
-        return kind == WorkEventKind::Failed
-            && record.is_none_or(|r| !is_host_closed_terminal_error(r));
-    };
-    let router_rec = engine.session(router_id);
     let children = engine.child_sessions(router_id);
     let matching_workers = children
         .iter()
         .filter(|child| {
             let child_origin = router_rec
-                .as_ref()
-                .and_then(|r| {
-                    r.dispatch_requests
-                        .values()
-                        .find(|d| d.worker_id == child.id)
-                        .and_then(|d| d.origin_message_id.clone())
-                })
+                .dispatch_requests
+                .values()
+                .find(|d| d.worker_id == child.id)
+                .and_then(|d| d.origin_message_id.clone())
                 .or_else(|| super::attention::default_origin_message_id(child));
             child_origin.as_deref() == Some(origin)
                 && child.status != TurnState::Stopped
         })
         .count();
-    let matching_results = router_rec.as_ref().map_or(0, |r| {
-        r.question_results
-            .iter()
-            .filter(|q| q.origin_message_id.as_deref() == Some(origin))
-            .count()
-    });
+    let matching_results = router_rec
+        .question_results
+        .iter()
+        .filter(|q| {
+            !q.legacy_fallback && q.origin_message_id.as_deref() == Some(origin)
+        })
+        .count();
     if matching_workers >= 2 || matching_results >= 2 {
         return true;
     }
@@ -1847,13 +1927,29 @@ pub(super) fn worker_needs_optional_summary(
         && record.is_none_or(|r| !is_host_closed_terminal_error(r))
 }
 
+fn event_has_visible_origin(router: &SessionRecord, event: &WorkEvent) -> bool {
+    let origin = match result_for_event(router, event) {
+        Some(record) if record.legacy_fallback => return false,
+        Some(record) => record.origin_message_id.as_deref(),
+        None => event.origin_message_id.as_deref(),
+    };
+    origin_resolves_to_visible_user_turn(router, origin)
+}
+
 pub(super) fn batch_needs_stage_synthesis(
     works: &[super::router::ChildWorkSummary],
     router_rec: Option<&SessionRecord>,
     events: &[WorkEvent],
 ) -> bool {
+    let deliverable_event = |event: &WorkEvent| -> bool {
+        let Some(router) = router_rec else {
+            return true;
+        };
+        event_has_visible_origin(router, event)
+    };
     if events.iter().any(|event| {
-        event.kind == WorkEventKind::Failed
+        deliverable_event(event)
+            && event.kind == WorkEventKind::Failed
             && router_rec
                 .and_then(|router| result_for_event(router, event))
                 .is_none_or(|r| !is_host_closed_terminal_error(r))
@@ -1863,6 +1959,9 @@ pub(super) fn batch_needs_stage_synthesis(
     let mut origin_counts: std::collections::HashMap<&str, usize> =
         std::collections::HashMap::new();
     for event in events {
+        if !deliverable_event(event) {
+            continue;
+        }
         let rec_opt =
             router_rec.and_then(|router| result_for_event(router, event));
         if let Some(rec) = rec_opt
@@ -1874,7 +1973,12 @@ pub(super) fn batch_needs_stage_synthesis(
         let origin_opt = event
             .origin_message_id
             .as_deref()
-            .or_else(|| rec_opt.and_then(|r| r.origin_message_id.as_deref()));
+            .or_else(|| rec_opt.and_then(|r| r.origin_message_id.as_deref()))
+            .filter(|origin| {
+                router_rec.is_none_or(|router| {
+                    origin_resolves_to_visible_user_turn(router, Some(origin))
+                })
+            });
         if let Some(origin) = origin_opt {
             let count = origin_counts.entry(origin).or_insert(0);
             *count += 1;
@@ -1896,7 +2000,10 @@ pub(super) fn batch_needs_stage_synthesis(
                 let results_for_origin = router
                     .question_results
                     .iter()
-                    .filter(|r| r.origin_message_id.as_deref() == Some(origin))
+                    .filter(|r| {
+                        !r.legacy_fallback
+                            && r.origin_message_id.as_deref() == Some(origin)
+                    })
                     .count();
                 if dispatches_for_origin >= 2 || results_for_origin >= 2 {
                     return true;
@@ -2171,6 +2278,11 @@ pub(super) fn schedule_router_inbox_flush(
         let engine_opt = lock(&harness.engine).clone();
         let router_rec_opt =
             engine_opt.as_ref().and_then(|eng| eng.session(&router_id));
+        if let Some(router) = router_rec_opt.as_ref() {
+            // Never dispatch Router announcement/summary turns for committed
+            // non-legacy results that lack a resolvable visible user origin.
+            drained.retain(|ev| event_has_visible_origin(router, ev));
+        }
         let works_snapshot = harness.child_works(&router_id);
         let all_settled_current_simple = !drained.is_empty()
             && !batch_needs_stage_synthesis(
@@ -2207,7 +2319,10 @@ pub(super) fn schedule_router_inbox_flush(
                 let keys: Vec<String> = drained
                     .iter()
                     .filter_map(|ev| result_for_event(router, ev))
-                    .filter(|rec| !rec.delivered_to_chat)
+                    .filter(|rec| {
+                        !rec.delivered_to_chat
+                            && is_result_deliverable_to_chat(router, rec)
+                    })
                     .map(|rec| rec.result_key.clone())
                     .collect();
                 if !keys.is_empty() {
@@ -2304,14 +2419,16 @@ pub(super) fn try_park_readonly_disambiguation_for_worker(
     {
         return false;
     }
-    let origin_id = worker
-        .target_candidates
-        .values()
-        .find_map(|c| c.origin_message_id.clone())
+    let origin_id = submission_id
+        .and_then(|sub| worker.submission_attributions.get(sub))
+        .and_then(|entry| entry.origin_message_id.clone())
         .or_else(|| {
-            submission_id
-                .and_then(|sub| worker.submission_attributions.get(sub))
-                .and_then(|a| a.origin_message_id.clone())
+            let mut origins = worker
+                .target_candidates
+                .values()
+                .filter_map(|candidate| candidate.origin_message_id.as_ref());
+            let first = origins.next()?;
+            origins.all(|origin| origin == first).then(|| first.clone())
         });
     if let Some(ref oid) = origin_id
         && (router.resolved_target_locks.contains_key(oid)
@@ -2322,28 +2439,34 @@ pub(super) fn try_park_readonly_disambiguation_for_worker(
     {
         return false;
     }
-    let prompt_text = origin_id
-        .as_deref()
-        .and_then(|oid| router.messages.iter().find(|m| m.id == oid))
-        .map(Message::text)
-        .or_else(|| {
-            router
-                .messages
-                .iter()
-                .rev()
-                .find(|m| {
-                    m.role == Role::User
-                        && matches!(m.source, MessageSource::User)
-                })
-                .map(Message::text)
-        })
-        .unwrap_or_default();
+    let Some(origin) = origin_id.as_deref() else {
+        return false;
+    };
+    let Some(prompt_message) = router.messages.iter().find(|message| {
+        is_visible_user_prompt(message)
+            && (message.id == origin
+                || router
+                    .submission_attributions
+                    .get(&message.id)
+                    .and_then(|entry| entry.origin_message_id.as_deref())
+                    == Some(origin))
+    }) else {
+        return false;
+    };
+    let prompt_text = prompt_message.text();
     if prompt_text.trim().is_empty()
         || !super::target_scope::prompt_has_edit_intent(&prompt_text)
     {
         return false;
     }
-    let cands: Vec<_> = worker.target_candidates.values().cloned().collect();
+    let cands: Vec<_> = worker
+        .target_candidates
+        .values()
+        .filter(|candidate| {
+            candidate.origin_message_id.as_deref() == Some(origin)
+        })
+        .cloned()
+        .collect();
     let Some((_basename, group)) =
         super::target_scope::find_ambiguous_candidate_group(
             &cands,
@@ -2384,7 +2507,11 @@ pub(super) fn try_park_readonly_disambiguation_for_worker(
     {
         return false;
     }
-    if let Some(key) = result_key {
+    if let Some(key) = result_key
+        && router.question_results.iter().any(|rec| {
+            rec.result_key == key && is_result_deliverable_to_chat(&router, rec)
+        })
+    {
         let _ = engine.mark_question_results_delivered(
             router_id,
             &[key.to_owned()],

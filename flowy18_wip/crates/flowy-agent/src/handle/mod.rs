@@ -1320,6 +1320,24 @@ impl AgentHandle {
         submission_id: Option<String>,
         contract_revision: Option<u32>,
     ) {
+        let origin_message_id =
+            lock(&self.inner.engine).clone().and_then(|engine| {
+                engine
+                    .session(router_id)
+                    .and_then(|router| {
+                        router
+                            .dispatch_requests
+                            .values()
+                            .find(|d| d.worker_id == worker_id)
+                            .and_then(|d| d.origin_message_id.clone())
+                    })
+                    .or_else(|| {
+                        engine
+                            .session(worker_id)
+                            .as_ref()
+                            .and_then(attention::default_origin_message_id)
+                    })
+            });
         work_events::push_work_event(
             &self.inner.state,
             router_id,
@@ -1327,7 +1345,7 @@ impl AgentHandle {
                 worker_id: worker_id.to_owned(),
                 submission_id,
                 contract_revision,
-                origin_message_id: None,
+                origin_message_id,
                 result_key: None,
                 kind: work_events::WorkEventKind::Completed,
                 observed_at_ms: now_ms(),
@@ -1512,13 +1530,25 @@ impl AgentHandle {
             {
                 continue;
             }
-            let target_turn = if result.legacy_fallback {
+            let unanchored_sync_paste = result.result_key.starts_with("paste:")
+                && result.origin_message_id.is_none();
+            let target_turn = if result.legacy_fallback || unanchored_sync_paste
+            {
                 None
             } else {
-                result
+                let Some(turn) = result
                     .origin_message_id
                     .as_deref()
                     .and_then(|o| origin_index.origin_to_turn.get(o).copied())
+                    .filter(|&t| t < user_positions.len())
+                else {
+                    // Post-S2 records without a resolvable originating turn in
+                    // this Router session must never fall through to
+                    // `tail_inserts`, which would attach them onto the latest
+                    // user turn.
+                    continue;
+                };
+                Some(turn)
             };
             let origin_opt = (!result.legacy_fallback)
                 .then(|| result.origin_message_id.clone())
@@ -1649,7 +1679,7 @@ impl AgentHandle {
                         if let Some(t) = valid_turn {
                             turn_inserts[t].push((line, false));
                         } else {
-                            tail_inserts.push((line, false));
+                            tail_inserts.push((line, true));
                         }
                     }
                     continue;
@@ -1714,10 +1744,14 @@ impl AgentHandle {
             return;
         };
         let child_ids = engine.child_session_ids(router_id);
-        let has_qr_artifacts = engine.session(router_id).is_some_and(|rec| {
-            rec.question_results
-                .iter()
-                .any(|qr| !qr.is_error && !qr.artifact_ids.is_empty())
+        let router_record = engine.session(router_id);
+        let has_qr_artifacts = router_record.as_ref().is_some_and(|rec| {
+            rec.question_results.iter().any(|qr| {
+                !qr.is_error
+                    && !qr.legacy_fallback
+                    && qr.delivered_to_chat
+                    && !qr.artifact_ids.is_empty()
+            })
         });
         if child_ids.is_empty() && !has_qr_artifacts {
             return;
@@ -1760,6 +1794,32 @@ impl AgentHandle {
             .collect();
         let work_turns =
             Self::collect_work_dispatch_turns(rows, &user_positions);
+        let origin_index = router_record
+            .as_ref()
+            .map(attention::build_origin_turn_index);
+        let resolve_card_turn = |work_id: &str, receipt_id: Option<&str>| {
+            if let Some(turn) = work_turns.resolve(work_id, receipt_id) {
+                return Some(turn);
+            }
+            if let Some(receipt) = receipt_id
+                && let Some(record) = router_record.as_ref()
+                && let Some(origin) = record
+                    .dispatch_requests
+                    .values()
+                    .find(|request| {
+                        request.worker_id == work_id
+                            && request.receipt_id == receipt
+                    })
+                    .and_then(|request| request.origin_message_id.as_deref())
+            {
+                return origin_index
+                    .as_ref()?
+                    .origin_to_turn
+                    .get(origin)
+                    .copied();
+            }
+            None
+        };
         let mut turn_inserts: Vec<Vec<(ChatLine, bool)>> =
             vec![Vec::new(); user_positions.len()];
         let mut tail_inserts: Vec<(ChatLine, bool)> = Vec::new();
@@ -1804,8 +1864,12 @@ impl AgentHandle {
                                 artifact_path,
                             ))
                             .map(String::as_str);
-                        let target_turn =
-                            work_turns.resolve(child_id, receipt_id);
+                        let Some(target_turn) =
+                            resolve_card_turn(child_id, receipt_id)
+                                .filter(|&turn| turn < user_positions.len())
+                        else {
+                            continue;
+                        };
                         let card = ChatLine::Verification {
                             report_id: report_id.clone(),
                             artifact_path: artifact_path.clone(),
@@ -1827,7 +1891,7 @@ impl AgentHandle {
                             }
                             None => {
                                 let slot = push_to_slot(
-                                    target_turn,
+                                    Some(target_turn),
                                     card,
                                     &mut turn_inserts,
                                     &mut tail_inserts,
@@ -1836,17 +1900,22 @@ impl AgentHandle {
                             }
                         }
                     }
-                    ChatLine::Artifact { artifact_id }
-                        if seen_artifacts.insert(artifact_id.clone()) =>
-                    {
+                    ChatLine::Artifact { artifact_id } => {
                         let receipt_id = child_live
                             .card_receipts
                             .get(&artifact_receipt_key(artifact_id))
                             .map(String::as_str);
-                        let target_turn =
-                            work_turns.resolve(child_id, receipt_id);
+                        let Some(target_turn) =
+                            resolve_card_turn(child_id, receipt_id)
+                                .filter(|&turn| turn < user_positions.len())
+                        else {
+                            continue;
+                        };
+                        if !seen_artifacts.insert(artifact_id.clone()) {
+                            continue;
+                        }
                         push_to_slot(
-                            target_turn,
+                            Some(target_turn),
                             ChatLine::Artifact {
                                 artifact_id: artifact_id.clone(),
                             },
@@ -1858,22 +1927,31 @@ impl AgentHandle {
                 }
             }
         }
-        if let Some(router_rec) = engine.session(router_id)
+        if let Some(router_rec) = router_record
             && let Some(store) = self.inner.state.artifact_store.get()
         {
             let origin_index = attention::build_origin_turn_index(&router_rec);
             for qr in &router_rec.question_results {
-                if qr.is_error || qr.legacy_fallback {
+                if qr.is_error || qr.legacy_fallback || !qr.delivered_to_chat {
                     continue;
                 }
                 let is_paste = qr.result_key.starts_with("paste:");
-                let target_turn = qr
-                    .origin_message_id
-                    .as_deref()
-                    .and_then(|o| origin_index.origin_to_turn.get(o).copied())
-                    .or_else(|| {
-                        work_turns.latest_by_work.get(&qr.worker_id).copied()
-                    });
+                let target_turn = if is_paste && qr.origin_message_id.is_none()
+                {
+                    None
+                } else {
+                    let Some(turn) = qr
+                        .origin_message_id
+                        .as_deref()
+                        .and_then(|o| {
+                            origin_index.origin_to_turn.get(o).copied()
+                        })
+                        .filter(|&t| t < user_positions.len())
+                    else {
+                        continue;
+                    };
+                    Some(turn)
+                };
                 for aid in &qr.artifact_ids {
                     let already_here = if is_paste {
                         match target_turn {
@@ -1996,12 +2074,17 @@ impl AgentHandle {
                             .as_ref()
                             .and_then(attention::default_origin_message_id)
                     });
-                let turn_opt = origin_opt
-                    .as_deref()
-                    .and_then(|o| oi.origin_to_turn.get(o).copied())
-                    .or_else(|| {
+                let turn_opt = match origin_opt.as_deref() {
+                    Some(origin) => oi.origin_to_turn.get(origin).copied(),
+                    None if child_rec.as_ref().is_some_and(|child| {
+                        child.active_task_version.is_none()
+                            && child.revision_ledger.is_empty()
+                    }) =>
+                    {
                         work_turns.latest_by_work.get(&work.work_id).copied()
-                    });
+                    }
+                    None => None,
+                };
                 if let Some(t) = turn_opt
                     && t < user_positions.len()
                 {
@@ -2014,20 +2097,11 @@ impl AgentHandle {
         let mut cards_by_turn: HashMap<usize, Vec<(String, String)>> =
             HashMap::new();
         if let Some(rec) = session_rec.as_ref() {
-            let active_user_turns = user_positions
-                .iter()
-                .filter(|&&pos| pos < active_turn_end)
-                .count();
-            let fallback_turn = active_user_turns.checked_sub(1);
             for card in &rec.pending_cards {
                 let cid = card.card_id().to_owned();
-                let turn_opt = rec
-                    .card_origins
-                    .get(&cid)
-                    .and_then(|o| {
-                        origin_index.as_ref()?.origin_to_turn.get(o).copied()
-                    })
-                    .or(fallback_turn);
+                let turn_opt = rec.card_origins.get(&cid).and_then(|o| {
+                    origin_index.as_ref()?.origin_to_turn.get(o).copied()
+                });
                 if let Some(t) = turn_opt {
                     cards_by_turn.entry(t).or_default().push((
                         cid,
@@ -2039,17 +2113,20 @@ impl AgentHandle {
                 for w in works {
                     for card in &w.pending_cards {
                         let cid = card.card_id().to_owned();
-                        let t_resolved = rec
-                            .card_origins
-                            .get(&cid)
-                            .and_then(|o| {
-                                origin_index
-                                    .as_ref()?
-                                    .origin_to_turn
-                                    .get(o)
-                                    .copied()
-                            })
-                            .unwrap_or(*t);
+                        let t_resolved = if let Some(origin) =
+                            rec.card_origins.get(&cid)
+                        {
+                            let Some(turn) =
+                                origin_index.as_ref().and_then(|index| {
+                                    index.origin_to_turn.get(origin).copied()
+                                })
+                            else {
+                                continue;
+                            };
+                            turn
+                        } else {
+                            *t
+                        };
                         cards_by_turn.entry(t_resolved).or_default().push((
                             cid,
                             attention::pending_card_summary_title(card),
@@ -2069,22 +2146,17 @@ impl AgentHandle {
                 .iter()
                 .filter(|&&pos| pos < active_turn_end)
                 .count();
-            let fallback_turn = active_user_turns.checked_sub(1);
             for res in &rec.question_results {
-                let target = if res.legacy_fallback {
-                    fallback_turn
-                } else {
-                    res.origin_message_id
-                        .as_deref()
-                        .and_then(|o| {
-                            origin_index
-                                .as_ref()?
-                                .origin_to_turn
-                                .get(o)
-                                .copied()
-                        })
-                        .or(fallback_turn)
-                };
+                if res.legacy_fallback || !res.delivered_to_chat {
+                    continue;
+                }
+                let target = res
+                    .origin_message_id
+                    .as_deref()
+                    .and_then(|o| {
+                        origin_index.as_ref()?.origin_to_turn.get(o).copied()
+                    })
+                    .filter(|&t| t < active_user_turns);
                 if let Some(t) = target {
                     results_by_turn.entry(t).or_default().push(res);
                 }
@@ -2095,6 +2167,14 @@ impl AgentHandle {
             .iter()
             .filter(|&&pos| pos < active_turn_end)
             .count();
+        let legacy_work_event_turns =
+            session_rec.as_ref().map_or_default(|rec| {
+                observer::persisted_legacy_work_event_projection(
+                    engine.as_deref(),
+                    rec,
+                )
+                .turns
+            });
 
         for turn_idx in 0..user_positions.len() {
             let start = user_positions[turn_idx];
@@ -2147,19 +2227,21 @@ impl AgentHandle {
                 r.iter().any(|entry| entry.delivered_via_router_message)
             });
             let legacy_empty_results_compat = !turn_has_results
+                && legacy_work_event_turns.contains(&turn_idx)
                 && turn_works.is_some_and(|works| {
-                    works.iter().all(|w| {
-                        matches!(
-                            w.state.as_str(),
-                            "completed" | "delivered" | "partial"
-                        )
-                    })
-                })
-                && session_rec.as_ref().is_some_and(|rec| {
-                    rec.question_results.is_empty() && !rec.messages.is_empty()
+                    !works.is_empty()
+                        && works.iter().all(|w| {
+                            matches!(
+                                w.state.as_str(),
+                                "completed" | "delivered" | "partial"
+                            )
+                        })
                 });
             let turn_aborted_or_failed = matches!(
-                input.rows[start + 1..end].last(),
+                (start + 1..end)
+                    .rev()
+                    .find(|idx| !input.projected_result_rows.contains(idx))
+                    .map(|idx| &input.rows[idx]),
                 Some(ChatLine::Status { text })
                     if matches!(
                         text.as_str(),
@@ -2206,15 +2288,19 @@ impl AgentHandle {
                 })
             };
 
-            let turn_has_status = (start + 1..end)
-                .any(|idx| matches!(input.rows[idx], ChatLine::Status { .. }));
+            let turn_has_status = (start + 1..end).any(|idx| {
+                !input.projected_result_rows.contains(&idx)
+                    && matches!(input.rows[idx], ChatLine::Status { .. })
+            });
             let turn_recovered = direct_final_assistant.is_some()
                 || turn_results
                     .is_some_and(|rs| rs.iter().any(|r| !r.is_error));
 
             roles.push(ChatLineRole::User);
             for row_ix in start + 1..end {
-                let role = if input.projected_result_rows.contains(&row_ix) {
+                let role = if input.projected_result_rows.contains(&row_ix)
+                    && !matches!(input.rows[row_ix], ChatLine::Status { .. })
+                {
                     ChatLineRole::PublicReply
                 } else {
                     match &input.rows[row_ix] {
@@ -3344,11 +3430,13 @@ impl WorkDispatchTurns {
         work_id: &str,
         receipt_id: Option<&str>,
     ) -> Option<usize> {
-        receipt_id
-            .map(str::trim)
-            .filter(|rid| !rid.is_empty())
-            .and_then(|rid| self.by_receipt.get(work_id)?.get(rid).copied())
-            .or_else(|| self.latest_by_work.get(work_id).copied())
+        if let Some(receipt_id) =
+            receipt_id.map(str::trim).filter(|rid| !rid.is_empty())
+        {
+            self.by_receipt.get(work_id)?.get(receipt_id).copied()
+        } else {
+            self.latest_by_work.get(work_id).copied()
+        }
     }
 }
 
