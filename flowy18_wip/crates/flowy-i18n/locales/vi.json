@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Điều chỉnh độ rộng thanh bên",
-  "a11y.resize_drawer": "Điều chỉnh độ rộng ngăn"
+  "a11y.resize_drawer": "Điều chỉnh độ rộng ngăn",
+  "chat.continue_in_new_chat": "Tiếp tục trong cuộc trò chuyện mới",
+  "chat.legacy_session_handoff_hint": "Cuộc trò chuyện cũ này giữ nguyên lịch sử, xác nhận đang chờ và nút dừng. Hãy tiếp tục trong cuộc trò chuyện mới để gửi tin nhắn mới."
 }

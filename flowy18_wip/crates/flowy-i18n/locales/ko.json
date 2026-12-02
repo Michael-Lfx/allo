@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "사이드바 너비 조정",
-  "a11y.resize_drawer": "서랍 너비 조정"
+  "a11y.resize_drawer": "서랍 너비 조정",
+  "chat.continue_in_new_chat": "새 대화에서 계속",
+  "chat.legacy_session_handoff_hint": "이 이전 대화에서는 기록 보기, 대기 중인 확인 처리 및 중지만 지원됩니다. 새 메시지를 보내려면 새 대화에서 계속하세요."
 }

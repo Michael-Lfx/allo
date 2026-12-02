@@ -117,9 +117,10 @@ fn repeated_send_while_submitting_persists_one_user_message(
 fn a_busy_submission_shows_up_in_the_pending_strip(cx: &mut TestAppContext) {
     let (panel, root) = submission_panel(cx, "pending-strip");
     panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_home_session().unwrap();
+        let id = panel.agent.create_router_session().unwrap();
         panel.open_session(&id, cx);
         panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
         panel.refresh_working(cx);
         assert_eq!(panel.pending_receipts.len(), 0);
 
@@ -146,12 +147,13 @@ fn a_busy_submission_shows_up_in_the_pending_strip(cx: &mut TestAppContext) {
 fn a_restarted_panel_rebuilds_the_pending_strip_from_the_journal(
     cx: &mut TestAppContext,
 ) {
-    // First run: accept while busy.
+    // First run: accept while cold-start catalog loading.
     let (panel, root) = submission_panel(cx, "pending-restart");
     let first_id = panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_home_session().unwrap();
+        let id = panel.agent.create_router_session().unwrap();
         panel.open_session(&id, cx);
         panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
         panel.refresh_working(cx);
         panel.fill_prompt("survive the restart", cx);
         panel.send_prompt(cx);
@@ -200,12 +202,13 @@ fn a_restarted_panel_rebuilds_the_pending_strip_from_the_journal(
 fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
     cx: &mut TestAppContext,
 ) {
-    // First run: accept while busy, then die with the receipt still queued.
+    // First run: accept while deferred, then die with the receipt still queued.
     let (panel, root) = submission_panel(cx, "restart-drain");
     let receipt_id = panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_home_session().unwrap();
+        let id = panel.agent.create_router_session().unwrap();
         panel.open_session(&id, cx);
         panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
         panel.refresh_working(cx);
         panel.fill_prompt("drain me after restart", cx);
         panel.send_prompt(cx);
@@ -264,13 +267,15 @@ fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
 fn a_manual_submit_keeps_the_queue_waiting(cx: &mut TestAppContext) {
     let (panel, root) = submission_panel(cx, "drain-guard");
     let receipt_id = panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_home_session().unwrap();
+        let id = panel.agent.create_router_session().unwrap();
         panel.open_session(&id, cx);
         panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
         panel.refresh_working(cx);
         panel.fill_prompt("wait for the submit", cx);
         panel.send_prompt(cx);
         let receipt_id = panel.pending_receipts[0].id.clone();
+        panel.catalog_loading = false;
         panel.initialized = true;
         panel.submission_pending = true;
         panel.refresh_pending_receipts(cx);
@@ -313,9 +318,10 @@ fn a_manual_submit_keeps_the_queue_waiting(cx: &mut TestAppContext) {
 fn a_queued_receipt_names_the_session_it_belongs_to(cx: &mut TestAppContext) {
     let (panel, root) = submission_panel(cx, "pending-owner");
     panel.update(cx, |panel, cx| {
-        let first = panel.agent.create_home_session().unwrap();
+        let first = panel.agent.create_router_session().unwrap();
         panel.open_session(&first, cx);
         panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
         panel.refresh_working(cx);
         panel.fill_prompt("stay in this session", cx);
         panel.send_prompt(cx);
@@ -340,11 +346,11 @@ fn sending_while_running_is_accepted_into_the_durable_queue(
 ) {
     let (panel, root) = submission_panel(cx, "busy-accept");
     panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_home_session().unwrap();
+        let id = panel.agent.create_router_session().unwrap();
         panel.open_session(&id, cx);
-        // A turn is in flight: this is the state a user is in when the
-        // send button used to disappear.
+        // Deferred cold-start acceptance: must be accepted durably, not dropped.
         panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
         panel.refresh_working(cx);
 
         panel.fill_prompt("second prompt while the first turn runs", cx);
@@ -387,14 +393,16 @@ fn an_accepted_receipt_is_drained_when_the_turn_finishes(
 ) {
     let (panel, root) = submission_panel(cx, "accepted-drain");
     panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_home_session().unwrap();
+        let id = panel.agent.create_router_session().unwrap();
         panel.open_session(&id, cx);
         panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
         panel.refresh_working(cx);
         panel.fill_prompt("queued work", cx);
         panel.send_prompt(cx);
         assert_eq!(panel.pending_receipts.len(), 1);
         let receipt_id = panel.pending_receipts[0].id.clone();
+        panel.catalog_loading = false;
 
         // The running turn ends: the refresh drains the receipt and starts
         // it in its hinted session.
@@ -507,8 +515,8 @@ fn late_submission_does_not_clear_new_draft_or_change_selected_session(
 ) {
     let (panel, root) = submission_panel(cx, "navigation");
     let next = panel.update(cx, |panel, cx| {
-        let first = panel.agent.create_home_session().unwrap();
-        let next = panel.agent.create_home_session().unwrap();
+        let first = panel.agent.create_router_session().unwrap();
+        let next = panel.agent.create_router_session().unwrap();
         panel.open_session(&first, cx);
         panel.fill_prompt("request for first", cx);
         panel.send_prompt(cx);
@@ -1828,7 +1836,11 @@ fn pr2b_legacy_standard_session_and_router_stop_and_locate_source_coexist(
         );
         panel.open_session(&sid, cx);
         panel.fill_prompt("legacy standard prompt", cx);
+        // Live Standard send is retired: prompt stays intact and surfaces handoff hint.
         panel.send_prompt(cx);
+        assert_eq!(panel.notice, Some("chat.legacy_session_handoff_hint"));
+        assert_eq!(visible_prompt(panel, cx), "legacy standard prompt");
+        assert!(!panel.agent.has_messages());
         sid
     });
     cx.run_until_parked();
@@ -1841,8 +1853,18 @@ fn pr2b_legacy_standard_session_and_router_stop_and_locate_source_coexist(
             panel.agent.session_role(&standard_id),
             flowy_agent::SessionRole::Standard
         );
-        assert!(panel.agent.has_messages());
         panel.stop_turn(cx);
+
+        // Explicit "Continue in new chat" hands off to a new Router preserving draft.
+        let handed_off = panel
+            .continue_legacy_in_new_chat(cx)
+            .expect("continue legacy in new router chat");
+        assert_ne!(handed_off, standard_id);
+        assert_eq!(
+            panel.agent.session_role(&handed_off),
+            flowy_agent::SessionRole::Router
+        );
+        assert_eq!(visible_prompt(panel, cx), "legacy standard prompt");
 
         // Router session uses Router role and supports child card error
         // surfacing on parent Router (`resolve_pending_card`).
@@ -1910,8 +1932,7 @@ fn pr2b_cached_popover_and_home_pill_unify_child_work_attention_counts(
                     pending_cards: Vec::new(),
                 },
             )],
-            legacy_running_sessions: Vec::new(),
-            legacy_receipts: Vec::new(),
+            other_receipts: Vec::new(),
         };
         panel.surface = StudioSurface::Home;
         assert_eq!(panel.background_work_count(), 1);
@@ -6447,7 +6468,7 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
             p.popover_works
                 .current_receipts
                 .iter()
-                .chain(p.popover_works.legacy_receipts.iter())
+                .chain(p.popover_works.other_receipts.iter())
                 .all(|(r, _)| r.id != nv_rcpt.id),
             "{phase}: dismissed receipt must not appear in popover snapshot"
         );
@@ -6730,6 +6751,651 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
     }
 
     drop(vcx);
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn pr4_unavailable_workspace_blocks_continue_in_new_chat_without_losing_draft(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "pr4-unavail-handoff");
+    let bound_dir = root.join("legacy-bound-project");
+    std::fs::create_dir_all(&bound_dir).expect("create legacy bound dir");
+    let bound_dir = std::fs::canonicalize(&bound_dir).expect("canonicalize");
+    let clean_bound = crate::workspaces::strip_verbatim_prefix(&bound_dir);
+
+    let legacy_id = panel.update(cx, |panel, cx| {
+        panel
+            .agent
+            .set_workspace_for_new_sessions(Some(AgentWorkspace {
+                project_id: "proj-legacy".into(),
+                root: clean_bound.clone(),
+            }));
+        panel.agent.set_origin_for_new_sessions(
+            flowy_agent::SessionOrigin::Project {
+                project_id: Some("proj-legacy".into()),
+            },
+        );
+        let sid = panel.agent.create_session().expect("create legacy project");
+        assert_eq!(
+            panel.agent.session_role(&sid),
+            flowy_agent::SessionRole::Standard
+        );
+        panel.open_session(&sid, cx);
+        panel.fill_prompt("keep my draft when folder vanishes", cx);
+        sid
+    });
+
+    std::fs::remove_dir_all(&clean_bound).expect("remove bound dir");
+
+    panel.update(cx, |panel, cx| {
+        let count_before = panel.agent.list_sessions().len();
+        assert_eq!(
+            panel.continue_legacy_in_new_chat(cx),
+            Err("project.folder_unavailable"),
+            "handoff with deleted bound directory must fail closed"
+        );
+        assert_eq!(panel.notice, Some("project.folder_unavailable"));
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some(legacy_id.as_str()),
+            "failed handoff must stay cleanly on the legacy session"
+        );
+        assert_eq!(
+            panel.agent.list_sessions().len(),
+            count_before,
+            "failed handoff must not create a broken Router session"
+        );
+        assert_eq!(
+            visible_prompt(panel, cx),
+            "keep my draft when folder vanishes",
+            "user draft must survive failed handoff"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-pr4-legacy-handoff-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let bound_dir = root.join("legacy-workspace");
+    std::fs::create_dir_all(&bound_dir).expect("create bound dir");
+    let clean_bound = crate::workspaces::strip_verbatim_prefix(
+        &std::fs::canonicalize(&bound_dir).expect("canonicalize"),
+    );
+    let sessions_dir = root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+
+    let approval_card = flowy_agent::PendingCard::ToolApproval {
+        card_id: "legacy-card-1".into(),
+        tool_name: "powershell".into(),
+        command_preview: "Remove-Item temp.log".into(),
+        args_hash: "legacy-hash-1".into(),
+        risk_reason: "modifies local files".into(),
+        target_summary: "temp.log".into(),
+        created_at_ms: 1_760_000_000_500,
+    };
+
+    std::fs::write(
+        sessions_dir.join("history.json"),
+        serde_json::json!({
+            "version": 1,
+            "sessions": [
+                {
+                    "id": "legacy-std-1",
+                    "title": "Legacy Standard Task",
+                    "titled": true,
+                    "updated_at": 1_760_000_000_600_u64,
+                    "origin": { "kind": "project", "project_id": "proj-old" },
+                    "workspace": { "root": clean_bound },
+                    "status": { "kind": "waiting_for_user" },
+                    "pending_cards": [approval_card],
+                    "messages": [
+                        {
+                            "id": "u-legacy-1",
+                            "role": "user",
+                            "content": [{ "type": "text", "text": "旧版历史提问" }],
+                            "source": { "kind": "user" }
+                        },
+                        {
+                            "id": "a-legacy-1",
+                            "role": "assistant",
+                            "content": [{ "type": "text", "text": "旧版历史回复" }],
+                            "source": { "kind": "user" }
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write legacy history");
+
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+                drawer_width: 360.0,
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    panel.update(cx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panel.cloud_ready = true;
+        panel.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            ..Default::default()
+        }]);
+        panel.open_session("legacy-std-1", cx);
+
+        // (a) Full history restored & visible on legacy Standard session.
+        assert_eq!(
+            panel.agent.session_role("legacy-std-1"),
+            flowy_agent::SessionRole::Standard
+        );
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert!(panel.agent.session_lines("legacy-std-1").iter().any(|l| {
+            matches!(l, flowy_agent::ChatLine::User { text } if text == "旧版历史提问")
+        }));
+        assert!(panel.agent.session_lines("legacy-std-1").iter().any(|l| {
+            matches!(l, flowy_agent::ChatLine::Assistant { text } if text == "旧版历史回复")
+        }));
+
+        // (b) Pending confirmation card is visible and resolvable on legacy Standard.
+        let cards = panel.agent.root_pending_cards("legacy-std-1");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].card.card_id(), "legacy-card-1");
+        panel.resolve_pending_card(
+            "legacy-std-1".into(),
+            "legacy-std-1".into(),
+            "legacy-card-1".into(),
+            flowy_agent::CardSelection::DenyTool { reason: None },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    let inflight_rcpt = panel.update(cx, |panel, cx| {
+        assert!(
+            panel.agent.root_pending_cards("legacy-std-1").is_empty(),
+            "legacy Standard pending confirmation card must still resolve cleanly"
+        );
+
+        // (c) Stopping in-flight legacy work (including queued legacy receipt) still works.
+        let rcpt = queue
+            .accept(
+                Some("legacy-std-1"),
+                "in-flight legacy queued work",
+                1_760_000_000_700,
+            )
+            .expect("seed legacy queued receipt");
+        assert!(
+            panel
+                .agent
+                .session_stop_targets("legacy-std-1")
+                .iter()
+                .any(|t| matches!(&t.target, flowy_agent::TaskTarget::Receipt(id) if id == &rcpt.id)),
+            "legacy Standard stop targets must include queued legacy receipt"
+        );
+        panel.stop_all_conversation_tasks(cx);
+        rcpt
+    });
+    cx.run_until_parked();
+
+    let new_router_id = panel.update(cx, |panel, cx| {
+        assert_eq!(
+            panel.agent.receipt_state(&inflight_rcpt.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "stop on legacy Standard session must cancel in-flight legacy work"
+        );
+
+        // (d) New prompt on legacy Standard MUST NOT execute on Standard; draft stays intact.
+        let lines_before = panel.agent.session_lines("legacy-std-1").len();
+        panel.fill_prompt("draft carried into new router chat", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, Some("chat.legacy_session_handoff_hint"));
+        assert_eq!(
+            panel.agent.session_lines("legacy-std-1").len(),
+            lines_before,
+            "retired Standard send must not append a live turn"
+        );
+        assert_eq!(
+            visible_prompt(panel, cx),
+            "draft carried into new router chat"
+        );
+
+        // (e) "Continue in new chat" creates/switches to a Router reusing bound dir + draft,
+        // clears stale legacy draft_quotes (O-11), and is idempotent on double-click (R-13).
+        panel.draft_quotes.insert(
+            "legacy-std-1".to_owned(),
+            crate::composer::ActiveQuote {
+                role: crate::composer::QuoteRole::User,
+                excerpt: "stale quote".to_owned(),
+            },
+        );
+        let rid = panel
+            .continue_legacy_in_new_chat(cx)
+            .expect("continue in new chat");
+        let session_count = panel.agent.list_sessions().len();
+        assert_eq!(panel.continue_legacy_in_new_chat(cx), Ok(rid.clone()));
+        assert_eq!(panel.agent.list_sessions().len(), session_count);
+        assert!(!panel.draft_quotes.contains_key("legacy-std-1"));
+        assert_ne!(rid, "legacy-std-1");
+        assert_eq!(panel.notice, None);
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some(rid.as_str())
+        );
+        assert_eq!(
+            panel.agent.session_role(&rid),
+            flowy_agent::SessionRole::Router
+        );
+        assert_eq!(
+            panel.agent.session_bound_workspace(&rid),
+            Some(clean_bound.clone())
+        );
+        assert_eq!(
+            visible_prompt(panel, cx),
+            "draft carried into new router chat"
+        );
+
+        // Sending in the handed-off Router session succeeds cleanly.
+        panel.send_prompt(cx);
+        rid
+    });
+    cx.run_until_parked();
+
+    panel.update(cx, |panel, _| {
+        assert!(
+            panel.agent.session_lines(&new_router_id).iter().any(|l| {
+                matches!(l, flowy_agent::ChatLine::User { text } if text == "draft carried into new router chat")
+            }),
+            "handed-off Router session must accept and run the preserved draft"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-pr4-unified-legacy-bg-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let sessions_dir = root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+
+    let approval_card = flowy_agent::PendingCard::ToolApproval {
+        card_id: "legacy-bg-card-1".into(),
+        tool_name: "powershell".into(),
+        command_preview: "Get-ChildItem".into(),
+        args_hash: "bg-hash-1".into(),
+        risk_reason: "inspects workspace".into(),
+        target_summary: "workspace".into(),
+        created_at_ms: 1_760_000_000_500,
+    };
+
+    std::fs::write(
+        sessions_dir.join("history.json"),
+        serde_json::json!({
+            "version": 1,
+            "sessions": [
+                {
+                    "id": "r-active-1",
+                    "title": "Active Router Chat",
+                    "titled": true,
+                    "updated_at": 1_760_000_000_900_u64,
+                    "role": "router",
+                    "status": { "kind": "idle" },
+                    "messages": [{
+                        "id": "u-r-1",
+                        "role": "user",
+                        "content": [{ "type": "text", "text": "当前主对话" }],
+                        "source": { "kind": "user" }
+                    }]
+                },
+                {
+                    "id": "legacy-bg-1",
+                    "title": "Legacy In-Flight Job",
+                    "titled": true,
+                    "updated_at": 1_760_000_000_800_u64,
+                    "status": { "kind": "waiting_for_user" },
+                    "pending_cards": [approval_card],
+                    "messages": [{
+                        "id": "u-l-1",
+                        "role": "user",
+                        "content": [{ "type": "text", "text": "旧版后台任务" }],
+                        "source": { "kind": "user" }
+                    }]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+    let legacy_rcpt = queue
+        .accept(
+            Some("legacy-bg-1"),
+            "pending legacy work",
+            1_760_000_000_850,
+        )
+        .expect("seed legacy receipt");
+
+    let open_studio = |cx: &mut TestAppContext| {
+        let p = open_panel(cx, |window, cx| {
+            let ui =
+                UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+            StudioPanel::new(
+                StudioConfig {
+                    product: "Flowy",
+                    i18n: I18n::embedded("Flowy"),
+                    model: Model::Lite,
+                    plan: Plan::Free,
+                    model_info_version: String::new(),
+                    model_info_open: false,
+                    store_root: root.clone(),
+                    llm: LlmConfig {
+                        api_key: None,
+                        ..LlmConfig::default()
+                    },
+                    drawer_width: 360.0,
+                },
+                ui,
+                window,
+                cx,
+            )
+        });
+        p.update(cx, |panel, cx| {
+            while panel.agent.is_initializing() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panel.open_session("r-active-1", cx);
+            panel.sync_receipts();
+            panel.refresh_popover_works();
+        });
+        p
+    };
+
+    // 1. Before restart: active legacy work folds cleanly into the unified
+    //    `other_works` + `other_receipts` lists (no parallel legacy-only bucket).
+    let panel1 = open_studio(cx);
+    cx.read_entity(&panel1, |panel, _| {
+        let snap = &panel.popover_works;
+        assert!(
+            snap.other_works.iter().any(|(_, w)| {
+                w.work_id == "legacy-bg-1"
+                    && w.root_session_id == "legacy-bg-1"
+                    && w.state == "awaiting_approval"
+            }),
+            "legacy waiting session must fold into unified other_works: {snap:?}"
+        );
+        assert!(
+            snap.other_receipts
+                .iter()
+                .any(|(r, _)| r.id == legacy_rcpt.id),
+            "legacy receipt must fold into unified other_receipts: {snap:?}"
+        );
+        let pill = panel
+            .router_bg_pill_summary()
+            .expect("unified background pill must surface active legacy work");
+        assert_eq!(pill.tone, crate::router_works::BgPillTone::Attention);
+        assert_eq!(pill.count, 2);
+    });
+
+    // 2. Simulate crash / cold restart over the same store root.
+    drop(panel1);
+    let panel2 = open_studio(cx);
+    panel2.update(cx, |panel, cx| {
+        let snap = &panel.popover_works;
+        assert!(
+            snap.other_works
+                .iter()
+                .any(|(_, w)| w.work_id == "legacy-bg-1"),
+            "active legacy task must survive restart in unified task list: {snap:?}"
+        );
+        assert!(
+            snap.other_receipts
+                .iter()
+                .any(|(r, _)| r.id == legacy_rcpt.id),
+            "unsettled legacy receipt must survive restart in unified task list: {snap:?}"
+        );
+
+        // 3. Settle the last remaining legacy work (cancel card + cancel receipt).
+        panel.resolve_pending_card(
+            "legacy-bg-1".into(),
+            "legacy-bg-1".into(),
+            "legacy-bg-card-1".into(),
+            flowy_agent::CardSelection::DenyTool { reason: None },
+            cx,
+        );
+        panel.cancel_receipt(&legacy_rcpt.id, cx);
+    });
+    cx.run_until_parked();
+
+    panel2.update(cx, |panel, _| {
+        for _ in 0..300 {
+            panel.sync_receipts();
+            panel.refresh_popover_works();
+            if panel.popover_works.total_count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let snap = &panel.popover_works;
+        assert!(
+            snap.other_works
+                .iter()
+                .all(|(_, w)| w.work_id != "legacy-bg-1"),
+            "settled legacy task must exit unified task list: {snap:?}"
+        );
+        assert_eq!(
+            snap.total_count(),
+            0,
+            "once last legacy task settles, unified active view must be empty: {snap:?}"
+        );
+        assert!(
+            panel.router_bg_pill_summary().is_none(),
+            "background pill must disappear cleanly once last legacy task settles"
+        );
+    });
+
+    drop(panel2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_without_workspace_fails_closed(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-studio-pr4-r12-r13-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let sessions_dir = root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
+
+    let wait_card = flowy_agent::PendingCard::ToolApproval {
+        card_id: "legacy-wait-card-1".into(),
+        tool_name: "powershell".into(),
+        command_preview: "Remove-Item temp".into(),
+        args_hash: "hash-r12".into(),
+        risk_reason: "destructive command".into(),
+        target_summary: "delete temp".into(),
+        created_at_ms: 1_760_000_000_550,
+    };
+
+    // Persist two legacy Standard sessions:
+    // 1. `legacy-wait-1`: parked at PendingCard::ToolApproval (`awaiting_approval`).
+    // 2. `legacy-proj-no-ws`: Project origin with missing `workspace: None` (R-13).
+    std::fs::write(
+        sessions_dir.join("history.json"),
+        serde_json::json!({
+            "version": 1,
+            "active": "legacy-proj-no-ws",
+            "sessions": [
+                {
+                    "id": "legacy-wait-1",
+                    "title": "Legacy Waiting Approval",
+                    "titled": true,
+                    "updated_at": 1_760_000_000_500_u64,
+                    "status": { "kind": "waiting_for_user" },
+                    "origin": { "kind": "home" },
+                    "messages": [],
+                    "pending_cards": [wait_card]
+                },
+                {
+                    "id": "legacy-proj-no-ws",
+                    "title": "Legacy Project Without Workspace",
+                    "titled": true,
+                    "updated_at": 1_760_000_000_600_u64,
+                    "status": { "kind": "completed" },
+                    "origin": { "kind": "project", "project_id": "proj-missing-ws" },
+                    "messages": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history.json");
+
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                llm: LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+                drawer_width: 360.0,
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    panel.update(vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panel.open_session("legacy-proj-no-ws", cx);
+        panel.sync_receipts();
+        panel.refresh_popover_works();
+
+        // R-13: legacy Project session lacking workspace must fail closed and
+        // never silently downgrade to a Home Router session.
+        let count_before = panel.agent.list_sessions().len();
+        panel.fill_prompt("preserve draft when project workspace missing", cx);
+        assert_eq!(
+            panel.continue_legacy_in_new_chat(cx),
+            Err("project.folder_unavailable")
+        );
+        assert_eq!(panel.notice, Some("project.folder_unavailable"));
+        assert_eq!(panel.agent.list_sessions().len(), count_before);
+        assert_eq!(
+            visible_prompt(panel, cx),
+            "preserve draft when project workspace missing"
+        );
+
+        // R-12: folded `awaiting_approval` legacy row is NOT cancellable via Stop,
+        // whereas a running legacy row and an awaiting child Worker stay cancellable.
+        let (_, legacy_wait_work) = panel
+            .popover_works
+            .other_works
+            .iter()
+            .find(|(_, w)| w.work_id == "legacy-wait-1")
+            .expect("legacy awaiting row folded into unified other_works");
+        assert_eq!(legacy_wait_work.state, "awaiting_approval");
+        assert_eq!(legacy_wait_work.work_id, legacy_wait_work.root_session_id);
+        assert!(
+            !crate::router_works::is_work_row_cancellable(legacy_wait_work),
+            "folded awaiting_approval legacy row must hide Stop button"
+        );
+
+        let mut running_legacy = legacy_wait_work.clone();
+        running_legacy.state = "running".to_owned();
+        assert!(
+            crate::router_works::is_work_row_cancellable(&running_legacy),
+            "running legacy row must keep Stop button"
+        );
+
+        let mut child_waiting_worker = legacy_wait_work.clone();
+        child_waiting_worker.work_id = "w-child-1".to_owned();
+        assert!(
+            crate::router_works::is_work_row_cancellable(&child_waiting_worker),
+            "child Worker awaiting_approval row must keep Stop button"
+        );
+
+        // Open the unified background tasks popover and verify the rendered UI
+        // mounts the popover while omitting the Stop button on the folded
+        // `awaiting_approval` legacy row.
+        panel.toggle_popover(ActivePopover::BgTasks);
+        cx.notify();
+    });
+    vcx.refresh().expect("render popover");
+    assert!(
+        vcx.debug_bounds("bg-tasks-scroll").is_some(),
+        "background tasks popover must actually render before asserting button absence"
+    );
+    assert!(
+        vcx.debug_bounds("bg-other-work-stop-0").is_none(),
+        "Stop button must not render for folded awaiting_approval legacy row"
+    );
+
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

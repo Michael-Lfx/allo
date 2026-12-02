@@ -2149,6 +2149,7 @@ impl Harness {
             {
                 return Err("ROUTER_DELETING");
             }
+            self.validate_session_workspace_by_record(router_id, &parent)?;
             let expected_deliverables = resolve_dispatch_expected_deliverables(
                 &parent,
                 &live_assistant_texts,
@@ -2338,6 +2339,9 @@ impl Harness {
                 if let Some(target_id) = effective_target {
                     let worker =
                         verify_child_ownership(&engine, router_id, &target_id)?;
+                    self.validate_session_workspace_by_record(
+                        &target_id, &worker,
+                    )?;
                     super::queue::ensure_work_effects_settled(
                         &self.state.root,
                         &target_id,

@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Zijbalk breedte aanpassen",
-  "a11y.resize_drawer": "Lade breedte aanpassen"
+  "a11y.resize_drawer": "Lade breedte aanpassen",
+  "chat.continue_in_new_chat": "Doorgaan in een nieuwe chat",
+  "chat.legacy_session_handoff_hint": "Deze eerdere chat behoudt geschiedenis, openstaande goedkeuringen en stopknoppen. Ga verder in een nieuwe chat om nieuwe berichten te sturen."
 }

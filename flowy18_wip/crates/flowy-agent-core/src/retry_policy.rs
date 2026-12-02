@@ -189,12 +189,13 @@ pub fn classify_failure(raw_error: &str) -> FailureClass {
         "context_length_exceeded",
         "maximum context length",
     ];
-    const DETERMINISTIC_INTERNAL: [&str; 5] = [
+    const DETERMINISTIC_INTERNAL: [&str; 6] = [
         "object_ownership_denied",
         "idempotency_conflict",
         "same_error_circuit_breaker",
         "max_tool_turns_reached",
         "strict_target",
+        "project.folder_unavailable",
     ];
     const DETERMINISTIC_STATUS_CODES: [&str; 9] = [
         "400", "401", "402", "403", "404", "409", "410", "413", "422",
@@ -285,4 +286,17 @@ pub fn evaluate_retry_safety(
         };
     }
     RetrySafetyDecision::SafeRetry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FailureClass, classify_failure};
+
+    #[test]
+    fn unavailable_bound_workspace_classifies_as_deterministic() {
+        assert_eq!(
+            classify_failure("project.folder_unavailable"),
+            FailureClass::Deterministic
+        );
+    }
 }

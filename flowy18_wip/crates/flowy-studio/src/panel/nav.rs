@@ -396,7 +396,7 @@ impl StudioPanel {
                         let _ = self.agent.clear_active();
                     }
                     self.sync_receipts();
-                    self.refresh_chat(cx);
+                    self.refresh_chat_after_drain(cx);
                     if previous.as_deref() != Some(run.session_id.as_str()) {
                         self.emit_notice(Some("notice.accepted_ran"), cx);
                     }

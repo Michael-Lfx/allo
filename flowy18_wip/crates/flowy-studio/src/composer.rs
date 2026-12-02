@@ -153,6 +153,7 @@ pub fn split_quoted_prompt(text: &str) -> (Option<ActiveQuote>, String) {
 pub enum ComposerEvent {
     Send,
     Stop,
+    ContinueInNewChat,
     ModelMenu,
     AddMenu,
     OpenAddMenu,
@@ -172,6 +173,7 @@ pub struct ComposerViewState {
     pub model_menu_open: bool,
     pub running: bool,
     pub stopping: bool,
+    pub legacy_standard_session: bool,
     pub model_label: SharedString,
     pub cloud_ready: bool,
     pub show_workspace_picker: bool,
@@ -207,6 +209,7 @@ pub struct ChatComposer {
     model_menu_open: bool,
     pub(crate) running: bool,
     stopping: bool,
+    legacy_standard_session: bool,
     _theme_sub: Subscription,
     _prompt_sub: Subscription,
 }
@@ -261,6 +264,7 @@ impl ChatComposer {
             model_menu_open: false,
             running: false,
             stopping: false,
+            legacy_standard_session: false,
             _theme_sub: theme_sub,
             _prompt_sub: prompt_sub,
         }
@@ -275,6 +279,7 @@ impl ChatComposer {
             || self.model_menu_open != next.model_menu_open
             || self.running != next.running
             || self.stopping != next.stopping
+            || self.legacy_standard_session != next.legacy_standard_session
             || self.model_label != next.model_label
             || self.cloud_ready != next.cloud_ready
             || self.show_workspace_picker != next.show_workspace_picker
@@ -291,6 +296,7 @@ impl ChatComposer {
             self.model_menu_open = next.model_menu_open;
             self.running = next.running;
             self.stopping = next.stopping;
+            self.legacy_standard_session = next.legacy_standard_session;
             self.model_label = next.model_label;
             self.cloud_ready = next.cloud_ready;
             self.show_workspace_picker = next.show_workspace_picker;
@@ -349,6 +355,16 @@ impl ChatComposer {
                     if !draft {
                         return;
                     }
+                    if this.legacy_standard_session {
+                        tracing::debug!(
+                            target: "flowy.prompt",
+                            stage = "ui.composer.SubmitComposer",
+                            reason = "legacy_standard_retired",
+                            "handoff-notice"
+                        );
+                        cx.emit(ComposerEvent::Send);
+                        return;
+                    }
                     if !this.cloud_ready {
                         cx.emit(ComposerEvent::CloudNotReady);
                         return;
@@ -382,6 +398,9 @@ impl ChatComposer {
                     .flex()
                     .flex_col()
                     .gap(self.theme.space(8.))
+                    .when(self.legacy_standard_session, |card| {
+                        card.child(self.legacy_handoff_banner(cx))
+                    })
                     .when_some(self.revision_target.as_ref(), |card, rev| {
                         card.child(self.revision_banner(rev, cx))
                     })
@@ -538,6 +557,72 @@ impl ChatComposer {
             "composer-add-trigger",
             &self.ui,
         )
+    }
+
+    fn legacy_handoff_banner(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let hint = self.t("chat.legacy_session_handoff_hint");
+        div()
+            .id("composer-legacy-handoff-banner")
+            .debug_selector(|| "composer-legacy-handoff-banner".to_owned())
+            .role(gpui::Role::Status)
+            .aria_label(hint.clone())
+            .w_full()
+            .px(self.theme.space(12.))
+            .py(self.theme.space(8.))
+            .rounded(self.theme.radius_control())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.soft().opacity(0.65))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(self.theme.space(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(self.theme.space(8.))
+                    .child(
+                        theme::icons::circle_alert()
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(self.theme.muted()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
+                            .text_color(self.theme.muted())
+                            .whitespace_normal()
+                            .child(hint),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "composer-continue-new-chat".to_owned())
+                    .child(
+                        theme::Button::new(
+                            "composer-continue-new-chat",
+                            self.t("chat.continue_in_new_chat"),
+                        )
+                        .variant(theme::ControlVariant::Primary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(ComposerEvent::ContinueInNewChat);
+                            }),
+                        ),
+                    ),
+            )
     }
 
     fn quote_banner(
@@ -1083,6 +1168,9 @@ impl ChatComposer {
                 &self.ui,
             ));
         }
+        if self.legacy_standard_session {
+            return row;
+        }
         let btn_bg = if needs_setup {
             self.theme.status_attention()
         } else {
@@ -1325,6 +1413,7 @@ mod tests {
                             model_menu_open: false,
                             running: false,
                             stopping: false,
+                            legacy_standard_session: false,
                             model_label: gpui::SharedString::from("Lite"),
                             cloud_ready: true,
                             show_workspace_picker: true,
@@ -1448,5 +1537,64 @@ mod tests {
                 .any(|e| matches!(e, super::ComposerEvent::Send)),
             "expected Send event on SubmitComposer"
         );
+
+        // Legacy Standard session renders the calm handoff banner + CTA in
+        // Light & Dark themes, hides live chat-send, and emits ContinueInNewChat.
+        for dark in [false, true] {
+            events.borrow_mut().clear();
+            vcx.update(|window, cx| {
+                ui.theme.update(cx, |state, cx| {
+                    state.update(
+                        super::theme::ThemeOptions::default(),
+                        dark,
+                        cx,
+                    );
+                });
+                composer.update(cx, |view, cx| {
+                    view.sync_state(
+                        super::ComposerViewState {
+                            model: super::Model::Lite,
+                            model_menu_open: false,
+                            running: false,
+                            stopping: false,
+                            legacy_standard_session: true,
+                            model_label: gpui::SharedString::from("Lite"),
+                            cloud_ready: true,
+                            show_workspace_picker: false,
+                            workspace_menu_open: false,
+                            workspace_label: gpui::SharedString::default(),
+                            workspace_full_path: None,
+                            workspace_bound: false,
+                            skill_label: None,
+                            active_quote: None,
+                            revision_target: None,
+                            add_menu_open: false,
+                        },
+                        cx,
+                    );
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                vcx.debug_bounds("composer-legacy-handoff-banner").is_some(),
+                "legacy handoff banner must render (dark={dark})"
+            );
+            assert!(
+                vcx.debug_bounds("chat-send").is_none(),
+                "live send button must be retired on legacy Standard session (dark={dark})"
+            );
+            let cta = vcx
+                .debug_bounds("composer-continue-new-chat")
+                .expect("continue-in-new-chat CTA");
+            vcx.simulate_click(cta.center(), gpui::Modifiers::none());
+            vcx.run_until_parked();
+            assert!(
+                events.borrow().iter().any(|e| matches!(
+                    e,
+                    super::ComposerEvent::ContinueInNewChat
+                )),
+                "clicking Continue in new chat CTA must emit ContinueInNewChat (dark={dark})"
+            );
+        }
     }
 }

@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Kenar çubuğu genişliğini ayarla",
-  "a11y.resize_drawer": "Çekmece genişliğini ayarla"
+  "a11y.resize_drawer": "Çekmece genişliğini ayarla",
+  "chat.continue_in_new_chat": "Yeni sohbette devam et",
+  "chat.legacy_session_handoff_hint": "Bu eski sohbet geçmişi, bekleyen onayları ve durdurma kontrollerini korur. Yeni mesaj göndermek için yeni bir sohbette devam edin."
 }

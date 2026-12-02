@@ -64,6 +64,8 @@ impl Harness {
         {
             return None;
         }
+        self.validate_session_workspace_by_record(&target_id, &core_session)
+            .ok()?;
         let cwd = self.resolve_session_cwd(&target_id, &core_session);
         let cwd_key = normalize_cwd_key(&cwd);
         let providers = self.tool_providers();
@@ -262,6 +264,7 @@ impl Harness {
             state.report_storage_error();
         }
         let core_session = engine.session(&id).ok_or("notice.agent_failed")?;
+        self.validate_session_workspace_by_record(&id, &core_session)?;
         if let Some(expected_ver) =
             pending_claim.as_ref().and_then(|c| c.expected_task_version)
         {

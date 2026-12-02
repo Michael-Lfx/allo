@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Cambiar ancho del panel lateral",
-  "a11y.resize_drawer": "Cambiar ancho del cajón"
+  "a11y.resize_drawer": "Cambiar ancho del cajón",
+  "chat.continue_in_new_chat": "Continuar en un chat nuevo",
+  "chat.legacy_session_handoff_hint": "Este chat anterior conserva el historial, las aprobaciones pendientes y los controles para detener. Continúa en un chat nuevo para enviar mensajes nuevos."
 }

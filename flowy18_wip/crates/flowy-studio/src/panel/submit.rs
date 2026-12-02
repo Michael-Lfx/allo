@@ -1,5 +1,5 @@
 use super::{StudioEvent, StudioPanel, StudioSurface};
-use flowy_agent::{AgentWorkspace, SessionOrigin, TaskTarget};
+use flowy_agent::{AgentWorkspace, SessionOrigin};
 use gpui::{Context, Window};
 use std::sync::{
     Arc,
@@ -151,6 +151,95 @@ impl StudioPanel {
         cx.notify();
     }
 
+    /// Hands off from a retired legacy `Standard` session into a fresh
+    /// `Router` conversation, reusing the legacy session's bound workspace
+    /// directory (failing closed without corrupting state when that directory
+    /// is missing/unavailable) and preserving the user's typed draft text.
+    pub fn continue_legacy_in_new_chat(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<String, &'static str> {
+        if self.agent.is_initializing() {
+            self.emit_notice(Some("library.loading"), cx);
+            return Err("library.loading");
+        }
+        let legacy_id = self
+            .agent
+            .active_session_id()
+            .ok_or("notice.agent_failed")?;
+        match self.agent.session_role(&legacy_id) {
+            flowy_agent::SessionRole::Router => return Ok(legacy_id),
+            flowy_agent::SessionRole::Standard => {}
+            flowy_agent::SessionRole::Worker => {
+                return Err("notice.agent_failed");
+            }
+        }
+        let bound_root = self.agent.session_bound_workspace(&legacy_id);
+        if bound_root.is_none()
+            && matches!(
+                self.agent.session_origin(&legacy_id),
+                Some(flowy_agent::SessionOrigin::Project { .. })
+            )
+        {
+            self.emit_notice(Some("project.folder_unavailable"), cx);
+            return Err("project.folder_unavailable");
+        }
+        let draft_text = self.prompt_text(cx);
+        let active_ws = self.agent.active_workspace();
+
+        let created = if let Some(root) = bound_root {
+            let available = crate::workspaces::root_available(&root);
+            self.active_workspace_status =
+                Some((crate::workspaces::lexical_path_key(&root), available));
+            if !available {
+                self.emit_notice(Some("project.folder_unavailable"), cx);
+                return Err("project.folder_unavailable");
+            }
+            let workspace = AgentWorkspace {
+                project_id: active_ws.map_or_default(|ws| ws.project_id),
+                root,
+            };
+            self.agent.create_router_project_session(workspace)
+        } else {
+            self.agent.create_router_session()
+        };
+
+        let new_router_id = match created {
+            Ok(id) => id,
+            Err(key) => {
+                self.emit_notice(Some(key), cx);
+                return Err(key);
+            }
+        };
+
+        self.drafts.remove(&legacy_id);
+        self.draft_quotes.remove(&legacy_id);
+        self.active_quote = None;
+        self.quote_session = Some(new_router_id.clone());
+        self.revision_target = None;
+        self.pending_card_focus = None;
+        self.pending_card_scroll_target = None;
+        self.pending_card_focus_target = None;
+        self.stale_attention_notice = None;
+        self.close_all_popovers();
+        self.board_inspector.close_drawer();
+        self.reset_drawer();
+        self.invalidate_submission(cx);
+        self.draft_workspace = None;
+        self.session_opened_by_user = true;
+        self.surface = StudioSurface::Chat;
+        self.set_prompt_text(draft_text, cx);
+        self.sync_receipts();
+        self.refresh_active_workspace_availability();
+        self.refresh_chat(cx);
+        self.refresh_board_snapshot();
+        self.refresh_trace_cache();
+        self.emit_notice(None, cx);
+        cx.emit(StudioEvent::SessionsChanged);
+        cx.notify();
+        Ok(new_router_id)
+    }
+
     pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
         if self.submission_pending {
             return;
@@ -194,23 +283,21 @@ impl StudioPanel {
         let active_role = active_session
             .as_deref()
             .map(|sid| self.agent.session_role(sid));
-        let is_legacy_standard =
-            active_role == Some(flowy_agent::SessionRole::Standard);
-        let use_router_path = !is_legacy_standard;
-
-        // Legacy Standard sessions still pause the whole conversation for a
-        // pending confirmation card; Router conversations keep cards
-        // request-scoped so independent prompts and revisions proceed freely.
-        let has_own_pending_card = is_legacy_standard
-            && (matches!(self.status, flowy_agent::TurnStatus::WaitingForUser)
-                || active_session.as_deref().is_some_and(|sid| {
-                    !self.agent.session_pending_cards(sid).is_empty()
-                }));
-        if has_own_pending_card {
-            self.emit_notice(Some("notice.card_pending"), cx);
+        // The live `Standard` dual-send path is retired: legacy conversations
+        // keep full history viewing, pending-card resolution, and in-flight
+        // stop controls, while new prompts hand off explicitly via
+        // `continue_legacy_in_new_chat` ("Continue in new chat").
+        if active_role == Some(flowy_agent::SessionRole::Standard) {
+            tracing::debug!(
+                target: "flowy.prompt",
+                stage = "StudioPanel::send_prompt",
+                reason = "legacy_standard_retired",
+                "reject"
+            );
+            self.emit_notice(Some("chat.legacy_session_handoff_hint"), cx);
             return;
         }
-        if use_router_path && let Some(target) = self.revision_target.clone() {
+        if let Some(target) = self.revision_target.clone() {
             let rev_brief = text.trim().to_owned();
             if rev_brief.is_empty() {
                 self.emit_notice(Some("notice.prompt_empty"), cx);
@@ -250,25 +337,23 @@ impl StudioPanel {
             cx.notify();
             return;
         }
-        let running = self.status.is_busy();
         let waiting_for_cloud = self.catalog_loading
             || ((!self.cloud_ready || model.is_none())
                 && self.agent.requires_cloud_ready());
-        // Legacy Standard sessions defer whenever running or awaiting cloud
-        // startup; fresh drafts defer whenever awaiting cloud startup; existing
-        // Router sessions defer only during cold-start catalog load (warm busy
-        // Routers continue through `pending_router_followups`).
-        let should_defer = if is_legacy_standard {
-            running || waiting_for_cloud
-        } else {
-            waiting_for_cloud
-                && (active_session.is_none() || self.catalog_loading)
-        };
+        // Fresh drafts defer whenever awaiting cloud startup; existing Router
+        // sessions defer only during cold-start catalog load (warm busy Routers
+        // continue through `pending_router_followups`).
+        let should_defer = waiting_for_cloud
+            && (active_session.is_none() || self.catalog_loading);
         if should_defer {
             let draft_workspace = self.draft_workspace();
-            let accepted = if is_legacy_standard {
-                self.agent.accept_deferred(&text)
-            } else if let Some(router_id) = active_session.as_deref() {
+            if draft_workspace.as_ref().is_some_and(|workspace| {
+                !crate::workspaces::root_available(&workspace.root)
+            }) {
+                self.emit_notice(Some("project.folder_unavailable"), cx);
+                return;
+            }
+            let accepted = if let Some(router_id) = active_session.as_deref() {
                 self.agent.accept_deferred_router(router_id, &text)
             } else {
                 let draft_origin = match &draft_workspace {
@@ -291,7 +376,6 @@ impl StudioPanel {
                         target: "flowy.prompt",
                         stage = "StudioPanel::send_prompt",
                         receipt = %receipt.id,
-                        legacy = is_legacy_standard,
                         "accepted-deferred"
                     );
                     self.set_prompt_text("", cx);
@@ -345,7 +429,7 @@ impl StudioPanel {
                 !crate::workspaces::root_available(&workspace.root)
             }) {
                 Err("project.folder_unavailable")
-            } else if use_router_path {
+            } else {
                 worker_agent.submit_router_chat_if_active(
                     id,
                     &submitted_text,
@@ -353,23 +437,11 @@ impl StudioPanel {
                     expected_generation,
                     expected_workspace,
                 )
-            } else {
-                worker_agent.submit_chat_if_active(
-                    id,
-                    &submitted_text,
-                    expected.as_deref(),
-                    expected_generation,
-                )
             };
             let stopped = if let Ok(session_id) = &result
                 && worker_stop.load(Ordering::Acquire)
             {
-                if use_router_path {
-                    let _ = worker_agent.stop_router_reply(session_id);
-                } else {
-                    let _ = worker_agent
-                        .cancel_task(TaskTarget::Session(session_id.clone()));
-                }
+                let _ = worker_agent.stop_router_reply(session_id);
                 true
             } else {
                 false
@@ -387,12 +459,7 @@ impl StudioPanel {
                 let session_id = session_id.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        if use_router_path {
-                            let _ = agent.stop_router_reply(&session_id);
-                        } else {
-                            let _ = agent
-                                .cancel_task(TaskTarget::Session(session_id));
-                        }
+                        let _ = agent.stop_router_reply(&session_id);
                     })
                     .detach();
             }

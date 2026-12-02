@@ -32,13 +32,14 @@ pub struct BgPillSummary {
 }
 
 /// Cached active-work snapshot for the two-section popover (deduplicated by `work_id` / `receipt_id`).
+/// Remaining active legacy `Standard` sessions fold directly into `current_works` / `other_works`
+/// and naturally exit once settled.
 #[derive(Clone, Debug, Default)]
 pub struct PopoverWorksSnapshot {
     pub current_works: Vec<ChildWorkSummary>,
     pub current_receipts: Vec<(AcceptedMessage, ReceiptState)>,
     pub other_works: Vec<(String, ChildWorkSummary)>,
-    pub legacy_running_sessions: Vec<(String, String)>,
-    pub legacy_receipts: Vec<(AcceptedMessage, ReceiptState)>,
+    pub other_receipts: Vec<(AcceptedMessage, ReceiptState)>,
 }
 
 impl PopoverWorksSnapshot {
@@ -49,9 +50,7 @@ impl PopoverWorksSnapshot {
 
     #[must_use]
     pub const fn other_count(&self) -> usize {
-        self.other_works.len()
-            + self.legacy_running_sessions.len()
-            + self.legacy_receipts.len()
+        self.other_works.len() + self.other_receipts.len()
     }
 
     #[must_use]
@@ -84,6 +83,18 @@ fn is_work_cancellable(state: &str) -> bool {
         state,
         "awaiting_approval" | "running" | "verifying" | "retrying" | "queued"
     )
+}
+
+/// Whether a unified background task row should expose a Stop / Cancel action.
+///
+/// Folded root sessions (`Standard` or self-waiting `Router`) parked in
+/// `awaiting_approval` have no running turn to stop and are resolved via their
+/// open/card action instead, while running root turns and child `Worker` rows
+/// remain cancellable.
+pub fn is_work_row_cancellable(work: &ChildWorkSummary) -> bool {
+    is_work_cancellable(&work.state)
+        && !(work.work_id == work.root_session_id
+            && work.state == "awaiting_approval")
 }
 
 pub fn work_state_badge_key(state: &str) -> &'static str {
@@ -220,18 +231,22 @@ impl StudioPanel {
             .collect()
     }
 
-    /// Collect deduplicated active/attention child works for the current Router
-    /// conversation and other top-level conversations, plus any legacy/other
-    /// running sessions and non-Worker receipts.
+    /// Collect deduplicated active/attention child works for the current
+    /// conversation and other top-level conversations, folding any remaining
+    /// active/in-flight legacy `Standard` sessions and non-Worker receipts
+    /// directly into the unified task list until settled.
     pub(crate) fn collect_popover_works(&self) -> PopoverWorksSnapshot {
         let active_id = self.agent.active_session_id();
-        let active_is_router = active_id.as_deref().is_some_and(|sid| {
-            self.agent.session_role(sid) == SessionRole::Router
-        });
+        let active_role =
+            active_id.as_deref().map(|sid| self.agent.session_role(sid));
         let sessions = self.agent.list_sessions();
         let titles: HashMap<&str, &str> = sessions
             .iter()
             .map(|s| (s.id.as_str(), s.title.as_str()))
+            .collect();
+        let updated_map: HashMap<&str, u64> = sessions
+            .iter()
+            .map(|s| (s.id.as_str(), s.updated_at))
             .collect();
 
         let mut seen_work_ids: HashSet<String> = HashSet::new();
@@ -240,62 +255,61 @@ impl StudioPanel {
         let mut current_works: Vec<ChildWorkSummary> = Vec::new();
         let mut other_works: Vec<(String, ChildWorkSummary)> = Vec::new();
 
-        if let Some(router_id) = active_id.as_deref()
-            && active_is_router
-        {
-            for work in self.agent.child_works(router_id) {
-                let keep = is_work_in_flight(&work.state)
-                    || (is_work_attention(&work.state)
-                        && self.has_active_work_attention(
-                            &work.root_session_id,
-                            &work.work_id,
-                        ));
-                if keep {
-                    seen_work_ids.insert(work.work_id.clone());
-                    for expanded in self.expand_waiting_work_cards(work) {
-                        let cid = expanded
-                            .pending_cards
-                            .first()
-                            .map(|c| c.card_id().to_owned());
-                        if seen_card_entries
-                            .insert((expanded.work_id.clone(), cid))
-                        {
-                            current_works.push(expanded);
+        if let Some(active_sid) = active_id.as_deref() {
+            if active_role == Some(SessionRole::Router) {
+                for work in self.agent.child_works(active_sid) {
+                    let keep = is_work_in_flight(&work.state)
+                        || (is_work_attention(&work.state)
+                            && self.has_active_work_attention(
+                                &work.root_session_id,
+                                &work.work_id,
+                            ));
+                    if keep {
+                        seen_work_ids.insert(work.work_id.clone());
+                        for expanded in self.expand_waiting_work_cards(work) {
+                            let cid = expanded
+                                .pending_cards
+                                .first()
+                                .map(|c| c.card_id().to_owned());
+                            if seen_card_entries
+                                .insert((expanded.work_id.clone(), cid))
+                            {
+                                current_works.push(expanded);
+                            }
                         }
                     }
                 }
             }
-            for self_card in self.router_self_waiting_cards(
-                router_id,
-                titles
-                    .get(router_id)
-                    .copied()
-                    .unwrap_or_default()
-                    .to_owned(),
-                0,
-            ) {
-                let cid = self_card
-                    .pending_cards
-                    .first()
-                    .map(|c| c.card_id().to_owned());
-                seen_work_ids.insert(self_card.work_id.clone());
-                if seen_card_entries.insert((self_card.work_id.clone(), cid)) {
-                    current_works.push(self_card);
+            if active_role != Some(SessionRole::Worker) {
+                for self_card in self.session_self_waiting_cards(
+                    active_sid,
+                    titles
+                        .get(active_sid)
+                        .copied()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    updated_map.get(active_sid).copied().unwrap_or(0),
+                ) {
+                    let cid = self_card
+                        .pending_cards
+                        .first()
+                        .map(|c| c.card_id().to_owned());
+                    seen_work_ids.insert(self_card.work_id.clone());
+                    if seen_card_entries
+                        .insert((self_card.work_id.clone(), cid))
+                    {
+                        current_works.push(self_card);
+                    }
                 }
             }
-            current_works.sort_by_key(|w| {
-                (
-                    work_priority_rank(&w.state),
-                    std::cmp::Reverse(w.updated_at),
-                )
-            });
         }
 
         for s in &sessions {
-            if s.archived
-                || active_id.as_deref() == Some(s.id.as_str())
-                || self.agent.session_role(&s.id) != SessionRole::Router
-            {
+            if s.archived || active_id.as_deref() == Some(s.id.as_str()) {
+                continue;
+            }
+            let role = self.agent.session_role(&s.id);
+            if role == SessionRole::Worker {
                 continue;
             }
             let parent_title = if s.title.trim().is_empty() {
@@ -303,29 +317,32 @@ impl StudioPanel {
             } else {
                 crate::ports::redact_trace_text(&s.title)
             };
-            for work in self.agent.child_works(&s.id) {
-                let keep = is_work_in_flight(&work.state)
-                    || (is_work_attention(&work.state)
-                        && self.has_active_work_attention(
-                            &work.root_session_id,
-                            &work.work_id,
-                        ));
-                if keep {
-                    seen_work_ids.insert(work.work_id.clone());
-                    for expanded in self.expand_waiting_work_cards(work) {
-                        let cid = expanded
-                            .pending_cards
-                            .first()
-                            .map(|c| c.card_id().to_owned());
-                        if seen_card_entries
-                            .insert((expanded.work_id.clone(), cid))
-                        {
-                            other_works.push((parent_title.clone(), expanded));
+            if role == SessionRole::Router {
+                for work in self.agent.child_works(&s.id) {
+                    let keep = is_work_in_flight(&work.state)
+                        || (is_work_attention(&work.state)
+                            && self.has_active_work_attention(
+                                &work.root_session_id,
+                                &work.work_id,
+                            ));
+                    if keep {
+                        seen_work_ids.insert(work.work_id.clone());
+                        for expanded in self.expand_waiting_work_cards(work) {
+                            let cid = expanded
+                                .pending_cards
+                                .first()
+                                .map(|c| c.card_id().to_owned());
+                            if seen_card_entries
+                                .insert((expanded.work_id.clone(), cid))
+                            {
+                                other_works
+                                    .push((parent_title.clone(), expanded));
+                            }
                         }
                     }
                 }
             }
-            for self_card in self.router_self_waiting_cards(
+            for self_card in self.session_self_waiting_cards(
                 &s.id,
                 parent_title.clone(),
                 s.updated_at,
@@ -340,18 +357,10 @@ impl StudioPanel {
                 }
             }
         }
-        other_works.sort_by_key(|(_, w)| {
-            (
-                work_priority_rank(&w.state),
-                std::cmp::Reverse(w.updated_at),
-            )
-        });
 
         let known_session_ids: HashSet<&str> =
             sessions.iter().map(|s| s.id.as_str()).collect();
         let running_ids = self.background_running_session_ids();
-        let mut legacy_running_sessions = Vec::new();
-        let mut legacy_running_ids: HashSet<String> = HashSet::new();
         for sid in &running_ids {
             if seen_work_ids.contains(sid)
                 || self.agent.session_role(sid) == SessionRole::Worker
@@ -369,13 +378,48 @@ impl StudioPanel {
                         .map(|t| crate::ports::redact_trace_text(&t))
                 })
                 .unwrap_or_else(|| self.t("chat.bg_tasks_other_chats"));
-            legacy_running_ids.insert(sid.clone());
-            legacy_running_sessions.push((sid.clone(), title));
+            let updated_at =
+                updated_map.get(sid.as_str()).copied().unwrap_or(0);
+            let work = self.running_session_work_summary(
+                sid,
+                title.clone(),
+                updated_at,
+            );
+            seen_work_ids.insert(sid.clone());
+            if active_id.as_deref() == Some(sid.as_str()) {
+                current_works.push(work);
+            } else {
+                other_works.push((title, work));
+            }
         }
+        current_works.sort_by(|a, b| {
+            (
+                work_priority_rank(&a.state),
+                std::cmp::Reverse(a.updated_at),
+                a.work_id.as_str(),
+            )
+                .cmp(&(
+                    work_priority_rank(&b.state),
+                    std::cmp::Reverse(b.updated_at),
+                    b.work_id.as_str(),
+                ))
+        });
+        other_works.sort_by(|(_, a), (_, b)| {
+            (
+                work_priority_rank(&a.state),
+                std::cmp::Reverse(a.updated_at),
+                a.work_id.as_str(),
+            )
+                .cmp(&(
+                    work_priority_rank(&b.state),
+                    std::cmp::Reverse(b.updated_at),
+                    b.work_id.as_str(),
+                ))
+        });
 
         let mut current_receipts: Vec<(AcceptedMessage, ReceiptState)> =
             Vec::new();
-        let mut legacy_receipts: Vec<(AcceptedMessage, ReceiptState)> =
+        let mut other_receipts: Vec<(AcceptedMessage, ReceiptState)> =
             Vec::new();
         for (receipt, rstate) in self.popover_visible_receipts(&running_ids) {
             let bound_target = receipt
@@ -390,13 +434,14 @@ impl StudioPanel {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             });
-            let covered_by_work_or_session = bound_target.is_some_and(|sid| {
-                seen_work_ids.contains(sid) || legacy_running_ids.contains(sid)
-            }) || (bound_target.is_none()
-                && explicit_target.is_some_and(|sid| {
-                    seen_work_ids.contains(sid)
-                        && self.agent.session_role(sid) == SessionRole::Worker
-                }));
+            let covered_by_work_or_session = bound_target
+                .is_some_and(|sid| seen_work_ids.contains(sid))
+                || (bound_target.is_none()
+                    && explicit_target.is_some_and(|sid| {
+                        seen_work_ids.contains(sid)
+                            && self.agent.session_role(sid)
+                                == SessionRole::Worker
+                    }));
             if covered_by_work_or_session {
                 continue;
             }
@@ -426,20 +471,29 @@ impl StudioPanel {
             {
                 current_receipts.push((receipt.clone(), rstate));
             } else {
-                legacy_receipts.push((receipt.clone(), rstate));
+                other_receipts.push((receipt.clone(), rstate));
             }
         }
-        current_receipts
-            .sort_by_key(|(r, s)| (receipt_priority_rank(*s), r.created_at_ms));
-        legacy_receipts
-            .sort_by_key(|(r, s)| (receipt_priority_rank(*s), r.created_at_ms));
+        current_receipts.sort_by(|(a, sa), (b, sb)| {
+            (receipt_priority_rank(*sa), a.created_at_ms, a.id.as_str()).cmp(&(
+                receipt_priority_rank(*sb),
+                b.created_at_ms,
+                b.id.as_str(),
+            ))
+        });
+        other_receipts.sort_by(|(a, sa), (b, sb)| {
+            (receipt_priority_rank(*sa), a.created_at_ms, a.id.as_str()).cmp(&(
+                receipt_priority_rank(*sb),
+                b.created_at_ms,
+                b.id.as_str(),
+            ))
+        });
 
         PopoverWorksSnapshot {
             current_works,
             current_receipts,
             other_works,
-            legacy_running_sessions,
-            legacy_receipts,
+            other_receipts,
         }
     }
 
@@ -496,17 +550,20 @@ impl StudioPanel {
         }
     }
 
-    fn router_self_waiting_cards(
+    fn session_self_waiting_cards(
         &self,
-        router_id: &str,
+        session_id: &str,
         title: String,
         updated_at: u64,
     ) -> Vec<ChildWorkSummary> {
         let own_cards: Vec<flowy_agent::PendingCard> = self
             .agent
-            .root_pending_cards(router_id)
+            .root_pending_cards(session_id)
             .into_iter()
-            .filter(|routed| routed.owner_role == SessionRole::Router)
+            .filter(|routed| {
+                routed.owner_role != SessionRole::Worker
+                    && routed.owner_session_id == session_id
+            })
             .map(|routed| routed.card)
             .collect();
         if own_cards.is_empty() {
@@ -514,19 +571,25 @@ impl StudioPanel {
         }
         let fallback_title = if title.trim().is_empty() {
             let fallback_key = if self.agent.active_session_id().as_deref()
-                == Some(router_id)
+                == Some(session_id)
             {
                 "chat.bg_tasks_this_chat"
             } else {
                 "chat.bg_tasks_other_chats"
             };
             self.agent
-                .session_preview(router_id)
+                .session_preview(session_id)
                 .map(|p| crate::ports::redact_trace_text(&p))
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|| self.t(fallback_key))
         } else {
             title
+        };
+        let workspace_root = self.agent.session_bound_workspace(session_id);
+        let origin = if workspace_root.is_some() {
+            flowy_agent::SessionOrigin::Project { project_id: None }
+        } else {
+            flowy_agent::SessionOrigin::Home
         };
         own_cards
             .into_iter()
@@ -544,8 +607,8 @@ impl StudioPanel {
                 };
                 let card_title = self
                     .attention_for_work_card(
-                        router_id,
-                        router_id,
+                        session_id,
+                        session_id,
                         Some(cid.as_str()),
                     )
                     .map(|item| item.title.clone())
@@ -560,12 +623,12 @@ impl StudioPanel {
                         }
                     });
                 ChildWorkSummary {
-                    work_id: router_id.to_owned(),
-                    root_session_id: router_id.to_owned(),
+                    work_id: session_id.to_owned(),
+                    root_session_id: session_id.to_owned(),
                     title: card_title,
                     access_mode: flowy_agent::WorkAccessMode::ReadWrite,
-                    origin: flowy_agent::SessionOrigin::Home,
-                    workspace_root: None,
+                    origin: origin.clone(),
+                    workspace_root: workspace_root.clone(),
                     state: "awaiting_approval".to_owned(),
                     turn_status: flowy_agent::TurnStatus::WaitingForUser,
                     contract_revision: None,
@@ -580,6 +643,46 @@ impl StudioPanel {
                 }
             })
             .collect()
+    }
+
+    fn running_session_work_summary(
+        &self,
+        session_id: &str,
+        title: String,
+        updated_at: u64,
+    ) -> ChildWorkSummary {
+        let turn_status = self.agent.session_status(session_id);
+        let state = match turn_status {
+            flowy_agent::TurnStatus::Stopping => "stopping",
+            flowy_agent::TurnStatus::WaitingForUser => "awaiting_approval",
+            _ => "running",
+        }
+        .to_owned();
+        let workspace_root = self.agent.session_bound_workspace(session_id);
+        let origin = if workspace_root.is_some() {
+            flowy_agent::SessionOrigin::Project { project_id: None }
+        } else {
+            flowy_agent::SessionOrigin::Home
+        };
+        ChildWorkSummary {
+            work_id: session_id.to_owned(),
+            root_session_id: session_id.to_owned(),
+            title,
+            access_mode: flowy_agent::WorkAccessMode::ReadWrite,
+            origin,
+            workspace_root,
+            state,
+            turn_status,
+            contract_revision: None,
+            heartbeat: self.agent.session_heartbeat(session_id),
+            pending_cards: self.agent.session_pending_cards(session_id),
+            delivered_artifact_ids: Vec::new(),
+            verified_passed: false,
+            missing_items: Vec::new(),
+            objects: Vec::new(),
+            last_stop_handoff: None,
+            updated_at,
+        }
     }
 
     #[must_use]
@@ -713,12 +816,12 @@ impl StudioPanel {
         if total == 0 {
             return None;
         }
-        if !snap.other_works.is_empty() || !snap.legacy_receipts.is_empty() {
+        if !snap.other_works.is_empty() || !snap.other_receipts.is_empty() {
             let refs: Vec<&ChildWorkSummary> =
                 snap.other_works.iter().map(|(_, w)| w).collect();
             return Some(self.summarize_works_slice(
                 &refs,
-                &snap.legacy_receipts,
+                &snap.other_receipts,
                 total,
                 false,
                 false,
@@ -880,12 +983,7 @@ impl StudioPanel {
         for (_, w) in &snap.other_works {
             row_action_pairs.push((work_verb(w).to_owned(), work_title(w)));
         }
-        for (_, title) in &snap.legacy_running_sessions {
-            let safe =
-                self.clean_public_task_title(title, "chat.bg_task_running");
-            row_action_pairs.push((stop_verb.clone(), safe));
-        }
-        for (r, s) in &snap.legacy_receipts {
+        for (r, s) in &snap.other_receipts {
             row_action_pairs
                 .push((receipt_verb(*s).to_owned(), receipt_title(r)));
         }
@@ -942,16 +1040,7 @@ impl StudioPanel {
                     cx,
                 ));
             }
-            for (ix, (session_id, title)) in
-                snap.legacy_running_sessions.iter().enumerate()
-            {
-                let a11y = a11y_iter.next();
-                panel = panel.child(self.render_legacy_running_row(
-                    ix as u64, session_id, title, a11y, cx,
-                ));
-            }
-            for (ix, (receipt, state)) in
-                snap.legacy_receipts.iter().enumerate()
+            for (ix, (receipt, state)) in snap.other_receipts.iter().enumerate()
             {
                 let a11y = a11y_iter.next();
                 panel = panel.child(self.render_receipt_row(
@@ -1043,105 +1132,6 @@ impl StudioPanel {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.theme.muted())
             .child(label.into())
-    }
-
-    fn render_legacy_running_row(
-        &self,
-        ix: u64,
-        session_id: &str,
-        title: &str,
-        a11y_action_label: Option<String>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let open_sid = session_id.to_owned();
-        let inspect_title =
-            self.clean_public_task_title(title, "chat.bg_task_running");
-        let stop_sid = session_id.to_owned();
-        let stop_a11y = a11y_action_label.unwrap_or_else(|| {
-            self.tf(
-                "a11y.task_action_titled",
-                &[
-                    ("action", self.t("chat.bg_work_stop").as_str()),
-                    ("title", inspect_title.as_str()),
-                ],
-            )
-        });
-        div()
-            .id(("bg-legacy-row", ix))
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(self.theme.space(4.))
-            .child(
-                theme::interactive(
-                    ("bg-task-running", ix),
-                    inspect_title.clone(),
-                    &self.theme,
-                )
-                .flex_1()
-                .min_w_0()
-                .px(self.theme.space(8.))
-                .py(self.theme.space(6.))
-                .rounded(self.theme.radius_control())
-                .flex()
-                .items_center()
-                .gap(self.theme.space(8.))
-                .cursor_pointer()
-                .hover(|style| style.bg(self.theme.soft()))
-                .child(
-                    div()
-                        .size(px(6.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(self.theme.status_active()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(inspect_title.clone()),
-                )
-                .child(theme::status_pill(
-                    self.theme.status_active_bg(),
-                    self.theme.status_active(),
-                    self.t("chat.bg_task_running"),
-                    None,
-                ))
-                .on_click(cx.listener(
-                    move |panel, _, _, cx| {
-                        panel.open_work_inspector(
-                            crate::drawer::InspectedWork::Session {
-                                id: open_sid.clone(),
-                                title: inspect_title.clone(),
-                            },
-                            cx,
-                        );
-                    },
-                )),
-            )
-            .child(
-                theme::Button::new(
-                    ("bg-legacy-stop", ix),
-                    self.t("chat.bg_work_stop"),
-                )
-                .a11y_label(stop_a11y)
-                .variant(theme::ControlVariant::Ghost)
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |panel, _, _, cx| {
-                        panel.stop_session_turn(&stop_sid, cx);
-                    }),
-                ),
-            )
-            .into_any_element()
     }
 
     fn render_receipt_row(
@@ -1305,11 +1295,13 @@ impl StudioPanel {
                 self.t(key)
             })
         });
-        let safe_parent = parent_label.map(|p| {
-            crate::ports::redact_trace_text(
-                flowy_agent::sanitize_user_facing_text(p).trim(),
-            )
-        });
+        let safe_parent = parent_label
+            .map(|p| {
+                crate::ports::redact_trace_text(
+                    flowy_agent::sanitize_user_facing_text(p).trim(),
+                )
+            })
+            .filter(|p| !p.is_empty() && p != &title);
         let subtitle = match (safe_parent.as_deref(), heartbeat_detail) {
             (Some(parent), Some(hb)) if !parent.is_empty() => {
                 Some(format!("{parent} \u{00b7} {hb}"))
@@ -1350,7 +1342,9 @@ impl StudioPanel {
                 ),
             }
         };
-        let cancellable = is_work_cancellable(&work.state);
+        // A root's waiting card is resolved through its existing open action;
+        // stopping a root turn only applies while that turn is actually running.
+        let cancellable = is_work_row_cancellable(work);
         let action_text =
             if matches!(work.state.as_str(), "queued" | "retrying") {
                 self.t("chat.bg_work_cancel_queue")
@@ -1569,18 +1563,30 @@ impl StudioPanel {
                 )
             })
             .when(cancellable, |row| {
+                let stop_selector = stop_btn_id.to_string();
                 row.child(
-                    theme::Button::new(stop_btn_id, action_text)
-                        .a11y_label(action_a11y)
-                        .variant(theme::ControlVariant::Ghost)
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.cancel_child_work(
-                                    &root_stop, &wid_stop, cx,
-                                );
-                            }),
+                    div()
+                        .flex_none()
+                        .debug_selector(move || stop_selector)
+                        .child(
+                            theme::Button::new(stop_btn_id, action_text)
+                                .a11y_label(action_a11y)
+                                .variant(theme::ControlVariant::Ghost)
+                                .size(theme::ControlSize::Small)
+                                .render(
+                                    &self.theme,
+                                    cx.listener(move |panel, _, _, cx| {
+                                        if root_stop == wid_stop {
+                                            panel.stop_session_turn(
+                                                &wid_stop, cx,
+                                            );
+                                        } else {
+                                            panel.cancel_child_work(
+                                                &root_stop, &wid_stop, cx,
+                                            );
+                                        }
+                                    }),
+                                ),
                         ),
                 )
             })

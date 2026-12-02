@@ -2,7 +2,7 @@
 
 > **状态**：✅ 底座已实现并完成硬化收口（代码真源：`origin/main @ 768bbd155` PR #530 + 本轮 `fix/flowy18-provider-seam-hardening`，覆盖 `tool_search` 无环快照与 32 上限、Provider 强身份绑定防绕过审批、锁外预装配与异步 drain 隔离、单 Provider 重名 fail-closed）  
 > **适用对象**：Flowy 1.8 自动化功能开发同事、后续接入 MCP / 可执行 Skill / 插件的工程师与 Coding Agent  
-> **核心原则**：Router 只派活不干活（且零同步 Provider 回调）、`ReadOnly` 严守 3 个只读检查工具、扩展 `ToolProvider` 一律只在 `Worker (ReadWrite)` / `Standard` 经锁外预装配挂载、多工具走 `Deferred` + `tool_search` 按需激活（上限 32）、审批（绑版本/实例/cwd/nonce）与产物交付走统一宿主门禁。
+> **核心原则**：Router 只派活不干活（且零同步 Provider 回调）、`ReadOnly` 严守 3 个只读检查工具、扩展 `ToolProvider` 一律只在 `Worker (ReadWrite)`（及存量历史回放兼容 `Standard`）经锁外预装配挂载、多工具走 `Deferred` + `tool_search` 按需激活（上限 32）、审批（绑版本/实例/cwd/nonce）与产物交付走统一宿主门禁。
 
 ---
 
@@ -12,7 +12,11 @@
 
 在最新主分支（`flowy18_wip/`）上，**「只有 Work 后的 Agent 才是有完整能力清单的 Agent」这一判断完全成立**。这不是靠 System Prompt 软约束实现的，而是 `flowy-agent` 在每轮组装 `EngineConfig.registry` 时执行的**代码级物理工具隔离**（见 [submit.rs](../../crates/flowy-agent/src/handle/submit.rs#L465-L715)）：
 
-1. **交互主对话默认创建 `SessionRole::Router`**：在 [panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs#L178-L296)（PR #528 自 `panel.rs` 拆分）中，除历史遗留的 `SessionRole::Standard` 会话外，所有新会话一律走 `submit_router_chat_if_active`。
+1. **交互主对话统一走 `SessionRole::Router`（遗留 `Standard` 双发送路径已退役）**：
+   - 在 [panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs) 中，所有交互新请求一律经 `submit_router_chat_if_active`（或冷启动 `accept_deferred_router` / `accept_deferred_draft(..., SessionRole::Router)`）执行；遗留 `SessionRole::Standard` 会话不再走实时双发送通道。
+   - 存量 `Standard` 会话保留完整的历史记录查看、待确认/审批卡处理与在途任务停止（`work_actions.rs::stop_session_turn`），并在输入区提供明确的**「在新对话继续」（Continue in new chat）**交接入口：复用原会话已绑定的工作区目录（目录缺失/不可用时 fail-closed 返回 `project.folder_unavailable` 且不破坏已持久状态）并保留用户已输入的草稿文本切换至全新 `Router` 会话。
+   - 在新增延迟队列受理端（[queue.rs::accept_deferred](../../crates/flowy-agent/src/handle/queue.rs)）显式写入 `draft_target`（含 `SessionRole::Router` 与绑定工作目录）并校验目录可用性；**同时严格保留回放兜底分支中 `draft_target == None` 落回 `Standard` 的历史安全语义**，不将迁移前已落盘的历史回执静默改写为 `Router`，且完整保留 `SessionRole::Standard` 反序列化与持久化兼容。
+   - 后台任务弹窗（[router_works.rs](../../crates/flowy-studio/src/router_works.rs)）已撤销独立的 `legacy_running_sessions` / `bg-legacy-*` 并行分支，所有仍在途或待确认的遗留会话统一折叠进共享任务列表接受查看与停止控制，待最后一个遗留任务结案后自然退出活动视图。
 2. **`Router` 只有亚秒级控制工具**：`router_tool_registry` 仅注册 4 个控制工具（在后台 `WorkEventBatch` 进度播报轮甚至物理剥离到只剩 `query_work_status` 1 个），不注入 Skills 清单、**零同步调用 `ToolProvider`**（`router_capability_hint()` 在 [`register_tool_provider`](../../crates/flowy-agent/src/handle/mod.rs#L657-L692) 时预清洗缓存为 `cached_router_hint`）、不申请目录锁、不占并发池名额、非认领回合结束直跳过 `accept_drain`；Router System Prompt 自动读取缓存拼入 `[WorkerCapabilities]` 只读摘要，引导其将扩展任务派发给 `ReadWrite` Worker。
 3. **`Worker` 按不可升级的 `WorkAccessMode` 物理分档**：
    - `WorkAccessMode::ReadOnly`：仅白名单保留 `read_file` / `glob` / `grep` 3 个目录内检索工具，持目录共享读锁（允许同项目目录多读并发）；**永不调用任何扩展 `ToolProvider`**（从结构上杜绝漏判 `ReadOnly` 或误写降级代码）。
@@ -40,7 +44,7 @@
 | **`Worker (ReadOnly)`** | **仅 3 个**：`read_file`、`glob`、`grep`（物理 `unregister` 写工具，**零扩展 Provider**） | 注入 | 仅 `path_guard`（`pre_tool_hook = None`） | `Read`（允许同目录多读并发） | **是** |
 | **`Worker (ReadWrite)` · Project** | `read_file`、`write_file`、`edit_file`、`glob`、`grep`、`powershell` / `bash`、`create_deck` **+ 扩展 `ToolProvider` + `tool_search`（存在 `Deferred` 工具时自动注入，搜索激活上限 32）** | 注入 | `path_guard` + `skill_shell_guard` + `shell_policy_guard` + 通用 `build_pre_tool_hook`（含按 `ToolSource::Provider` 隔离的 `evaluate_pre_tool` 与失效审批 `force_reconfirm_tools`） | `Write`（同目录及祖先/子孙目录排他） | **是** |
 | **`Worker (ReadWrite)` · Home** | 上述全部 **+ 动态追加** `verify_deck`、`verify_artifact`、`publish_file`（优先级高于 Provider，防覆盖） | 注入 | 同上 + `WorkContract`（Revision 契约）+ `DeliveryStore` 交付门禁 | `Write`（隔离目录 `sessions/workspaces/w-*`，多 Worker 互不冲突） | **是** |
-| **`Standard`（历史存量兼容）** | 同 `Worker (ReadWrite)`（同样挂载扩展 `ToolProvider`；按 `SessionOrigin` 决定是否追加核验与交付工具） | 注入 | 同 `Worker (ReadWrite)` | `Write` | **是** |
+| **`Standard`（发送路径已退役 · 仅存量兼容）** | 仅用于存量会话回放、在途恢复与审批继续（不承接 UI 新发送，新请求经「在新对话继续」交接至 `Router`；`draft_target == None` 历史回执保持原安全回放语义） | 注入 | 同 `Worker (ReadWrite)` | `Write` | **是** |
 
 > [!NOTE]
 > 内置工具表里的 `todo_write` 目前在 [guards.rs](../../crates/flowy-agent/src/handle/guards.rs#L554) 中显式调用 `registry.unregister("todo_write")` 移除，因为前端尚未提供 Todo 展示面，只向模型暴露宿主可闭环满足的工具。

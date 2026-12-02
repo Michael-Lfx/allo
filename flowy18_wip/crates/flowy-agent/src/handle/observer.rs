@@ -2460,8 +2460,12 @@ pub(super) fn hydrate_engine(
                     config,
                 ),
                 todos: Vec::new(),
-                origin: SessionOrigin::Unknown,
-                workspace: None,
+                origin: session.origin.clone(),
+                workspace: session.session_workspace.clone().or_else(|| {
+                    session
+                        .bound_workspace_root()
+                        .map(|root| flowy_agent_core::SessionWorkspace { root })
+                }),
                 delivery_commits: Vec::new(),
                 pinned: session.pinned,
                 archived: session.archived,

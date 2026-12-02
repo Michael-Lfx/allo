@@ -825,4 +825,41 @@ mod tests {
                 .contains("no full text")
         );
     }
+
+    #[test]
+    fn legacy_standard_handoff_copy_is_localized_across_all_locales() {
+        let mut i18n = I18n::embedded("Flowy");
+        let keys = [
+            "chat.continue_in_new_chat",
+            "chat.legacy_session_handoff_hint",
+        ];
+        i18n.set_locale(Locale::ZhCn);
+        assert_eq!(i18n.t("chat.continue_in_new_chat"), "在新对话继续");
+        assert!(
+            i18n.t("chat.legacy_session_handoff_hint")
+                .contains("在新对话继续")
+        );
+        i18n.set_locale(Locale::En);
+        assert_eq!(i18n.t("chat.continue_in_new_chat"), "Continue in new chat");
+        assert!(
+            i18n.t("chat.legacy_session_handoff_hint")
+                .contains("Continue in a new chat")
+        );
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            for key in keys {
+                let text = i18n.t(key);
+                assert!(!text.trim().is_empty(), "{}: {key}", locale.code());
+                assert_ne!(text, key, "{}: {key}", locale.code());
+                if locale != Locale::En {
+                    assert_ne!(
+                        text,
+                        i18n.messages[&Locale::En][key],
+                        "{}: {key} fell back to English",
+                        locale.code()
+                    );
+                }
+            }
+        }
+    }
 }
