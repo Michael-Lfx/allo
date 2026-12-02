@@ -169,10 +169,10 @@ impl FlowyApp {
         self.settings.mcp_editing_name = Some(server.name.clone());
         self.set_input_text(&self.settings.mcp_name, &server.name, cx);
         self.set_input_text(&self.settings.mcp_command, command, cx);
-        self.set_input_text(&self.settings.mcp_args, &args.join(" "), cx);
+        self.set_input_text(&self.settings.mcp_args, args.join(" "), cx);
         self.set_input_text(
             &self.settings.mcp_auto_approve,
-            &server.auto_approve.join(", "),
+            server.auto_approve.join(", "),
             cx,
         );
         cx.notify();
