@@ -189,6 +189,29 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/theme.rs) and are re
 - **File-Type Identity Marks**: `file_kind_sheet` (`#15803d` / `#34d399`), `file_kind_slides` (`#b45309` / `#fbbf24`), `file_kind_doc` (`#2563eb` / `#60a5fa`), `file_kind_pdf` (`#b91c1c` / `#f87171`), `file_kind_markdown` (`#0e7490` / `#22d3ee`), `file_kind_code` (`#6d28d9` / `#a78bfa`), `file_kind_other` (`muted()`), plus Library badge fills `library_image` (`#ffab0f`), `library_document` (`#2563eb`), `library_website` (`#0e7490`), `library_app` (`#333333` / `#656561`), and `library_on_file` (`#fafaf8`, `>= 4.5:1` on `library_document` and `library_website`). These identify file kinds only and never signify interactive state.
 - **Accessibility Contrast Floor**: All body text, captions, and button foreground pairs must satisfy `>= 4.5:1` contrast; focus rings and control outlines must satisfy `>= 3.0:1`. Status must always pair color with text, icon, or badge shape.
 
+### Data Visualization & Botanical Chart Palette
+
+Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, orchestration graphs, Gantt timelines, and multi-agent context breakdowns) extend Flowy 1.8's warm-ink monochrome restraint with a Linger-inspired botanical/mineral palette (`500` fills paired with darkened `700` text in Light; desaturated warm-graphite equivalents in Dark). All chart colors MUST resolve through [`ResolvedTheme`](crates/flowy-ui/src/theme.rs), never hardcoded `rgb()` literals in `flowy-studio` or `flowy-app`.
+
+| Token Role | Light (`500` fill / `700` ink) | Dark (Botanical Dark) | Semantic Visualization Usage |
+| --- | --- | --- | --- |
+| `viz_blue` (`Bluebell`) | `#698cc7` / `#3d629c` | `#7ea2d9` / `#8fb0e3` | Primary trend series, running Work nodes, primary model/plan slice |
+| `viz_teal` (`Rain`) | `#4e9ba2` / `#2c5b60` | `#6cb4ba` / `#73bcc2` | Secondary series (child Work dispatch, pack credits, MCP tools, dependency edges) |
+| `viz_green` (`Grass`) | `#5e9662` / `#39603c` | `#74b078` / `#7ec082` | Verified deliverables, completed Works, daily check-in grants |
+| `viz_purple` (`Lavender`) | `#a17cb9` / `#65417b` | `#b896cc` / `#bda0d1` | Tertiary categorical slice (secondary model tier, tool definitions) |
+| `viz_warn` (`Acorn`) | `#b88022` / `#7e5612` | `#d4a24c` / `#d8aa54` | Pending decision / approval states, `60%-79%` context pressure |
+| `viz_danger` (`Sun`) | `#cf5e3a` / `#a23514` | `#df7a5e` / `#e2846a` | Failed Work / error interrupts, `>= 80%` context pressure |
+| `viz_fawn` (`Fawn`) | `#b07f77` | `#c99b93` | Soft warm categorical slice (e.g., conversation history tokens) |
+| `viz_ctx_normal` | `#525048` | `#a8a49b` | Calm neutral fill for normal `< 60%` capacity & context bars |
+| `viz_neutral_ramp(0..=4)` | `#2f2e29` -> `#525048` -> `#747167` -> `#969287` -> `#b8b4a8` | `#dfdcd4` -> `#b9b5ab` -> `#959187` -> `#747169` -> `#57554e` | Ranked single-metric bar lists (deliverable formats, top skills/MCP) |
+| `heatmap_blue(0..=4)` | `#efefea`, `#dbe5f3`, `#b6cae6`, `#8caad7`, `#5f82bc` | `5.5%` ivory, `viz_blue` at `22% / 44% / 68% / 100%` | Activity & credit-burn heatmaps |
+| `heatmap_green(0..=4)` | `#efefea`, `#dcead9`, `#b4d2b2`, `#86b385`, `#558858` | `5.5%` ivory, `viz_green` at `22% / 44% / 68% / 100%` | Deliverable verification heatmaps |
+
+- **No Glow Rule**: Charts, dots, and cards never paint colored drop-shadows, glowing dot halos, heavy opaque gradients, or `.border_l_2()` colored side-stripes. Sparkline area washes cap at `13%` opacity in Light (`18%` in Dark); donut ring strokes stay slim (`7.5px-10px`).
+- **Tonal Rank vs. Categorical Hue**: Ranked bar lists representing a single metric MUST use `viz_neutral_ramp` (value communicated by length and luminance, never rainbow hues). Distinct multi-category breakdowns and multi-Work blocks draw from the 6-hue botanical subset (`Bluebell / Rain / Grass / Lavender / Acorn / Sun`) with `10%-13%` soft fills and `>= 4.5:1` darkened `700` / Botanical Dark ink (for arbitrary badge fills, switch foreground ink via WCAG relative luminance `> 0.179`).
+- **Routine Chrome Stays Ink-First**: Routine counters, account/balance chips, running pills, and selected navigation/agent rows remain calm neutral (`soft()` / `ink()` / `hairline()`), reserving botanical hues strictly for data series and genuine intervention states (`decision`, `error`, `verified`).
+- **Zero-Global GPUI Plot Contract**: Interactive GPUI charts (hover crosshairs, snapped data points, floating X/Y tooltips) compose stateless `gpui_kit::base::plot::{scale, shape}` primitives with window-local `window.insert_hitbox` + `on_mouse_event` + `&ResolvedTheme`. Do NOT call `gpui_kit::component::chart::*` or `gpui_kit::base::plot::hover::track_hover`, which read global `Theme::global(cx)` and break window-scoped themes and headless `#[gpui::test]`.
+
 ## Typography
 
 ### Font Stack and Rendering Constraints
@@ -288,6 +311,10 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
   - **Dark-canvas visibility**: Opacity fade alone disappears on `#1c1c1a`; pair reveal animations with `ENTER_OFFSET` (`8px`) positional travel.
   - **Reduced motion**: Drive animations via `theme.motion_policy()` and `travel_scale(policy)` (returns `0.0` under `MotionPolicy::Reduced`, controlled by OS or `FLOWY_REDUCED_MOTION`). **Never** hardcode `cx.set_reduce_motion(true)` anywhere.
   - **Leaf-level attachment**: Attach `.with_spring(...)` / `.with_animation(...)` only on leaf content nodes, never wrapping outer layout frames or rounded-clipping containers. Never animate unmeasured layout bounds (`auto_height_reveal` pre-measures height with `PrepaintBounds`).
+- **Linger-Aligned Micro-Motion & Ambient Ceiling**:
+  - **Cadence parity**: Routine hover, chip, and segmented-control swaps run at `FAST` (`150ms`); collapsible height and column adjustments run at `AUTO_HEIGHT` (`220ms`) / `MODERATE` (`240ms`); list reordering uses `FLIP` (`280ms`) with `flip_glide()`; tooltip and chart crosshair reveals use `FAST_FADE` (`90ms`); inline status/counter transitions favor short vertical roll (`COUNTER_ROLL` `180ms` scaled by `travel_scale(policy)`).
+  - **Ambient loop ceiling (`<= 2px` / `>= 1.5s`)**: Any continuous liveness animation (working dot pulse, active topology edge flow, loading ring) MUST stay within `<= 2px` displacement and `>= 1500ms` period (`RING_PULSE` `1600ms`, `PULSE` `2400ms`), running ONLY while work is actively executing or awaiting decision (zero decorative idle loops).
+  - **Explicit non-adoptions**: Do not import CSS overshoot springs (`scale(1.1)` pill pops or `1.08` bounce curves) or CSS `mask-image` sweep effects (`town-response-arrive`); Flowy 1.8 preserves strict monotonic `Zero Bounce / Zero Overshoot` curves and GPUI-native transforms.
 
 ## Components
 
@@ -383,6 +410,7 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
 - Use `scripts/dev-hotpatch.ps1` (Windows) or `scripts/dev-hotpatch.sh` (macOS) for live layout iteration, and verify tests with `window.draw(cx).clear(cx)` before reading `debug_bounds()` in `#[gpui::test]`.
 - Keep all user-visible labels and `a11y.*` keys localized symmetrically in `crates/flowy-i18n/locales/`.
 - Run `bun scripts/check-ui-contracts.mjs --self-test && bun scripts/check-ui-contracts.mjs`, `bun scripts/check-docs-and-scroll.mjs`, `cargo test -p flowy-ui` (without `--lib`), and dual-theme visual verification (`Light` and `Dark`, `900x640` and `1280x820`) before finalizing UI work.
+- Use `ResolvedTheme` botanical visualization tokens and `viz_neutral_ramp` for charts, heatmaps, and multi-Work views, obeying the No Glow rule and the `<= 2px` / `>= 1.5s` ambient loop ceiling.
 
 **Don't**
 
@@ -391,3 +419,4 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
 - Don't wrap every setting row or list item in equal gray cards, and don't hand-build `modal_layer` + `dialog` or raw `text_input` / `text_area` outside `flowy-ui`.
 - Don't add `.aria_expanded(...)` or `Role::MenuItemRadio` to clickable UI controls, and don't call `.unwrap()` or unapproved wildcard `use ...::*;` in production Rust code.
 - Don't hardcode `cx.set_reduce_motion(true)`, inline `Duration::from_millis(...)` in UI crates, bounce/overshoot curves (`damped_pop`), or fake `scrim_blur()` comments.
+- Don't paint single-metric ranked bars with rainbow colors, add glowing halos around status dots, or call global `Theme::global(cx)`-backed `gpui_kit::component::chart::*` widgets directly.
