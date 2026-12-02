@@ -162,6 +162,7 @@ impl FlowyApp {
                             app.set_input_text(&app.auth.code, "", cx);
                             app.auth.session = Some(session);
                             app.set_automation_signed_in(true);
+                            app.load_account_notifications(cx);
                             app.auth.phase = LoginPhase::Success;
                             app.auth.message = Some("login.success");
                             app.auth.pending_req_no = None;
@@ -361,6 +362,7 @@ impl FlowyApp {
         self.nav_forward.clear();
         self.persona.status = None;
         self.user_menu = false;
+        self.clear_notifications_for_sign_out();
         self.archive_undo.clear();
         self.notice = None;
         self.studio.update(cx, |panel, cx| {

@@ -7,6 +7,7 @@
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::types::Type;
@@ -90,6 +91,7 @@ pub enum StoreError {
 
 pub struct AutomationStore {
     conn: Mutex<Connection>,
+    runs_revision: AtomicU64,
 }
 
 impl std::fmt::Debug for AutomationStore {
@@ -128,7 +130,19 @@ impl AutomationStore {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            runs_revision: AtomicU64::new(1),
         })
+    }
+
+    /// Monotonic counter bumped whenever any run record changes state on disk.
+    /// Allows UI pollers to skip idle SQLite reads in O(1).
+    #[must_use]
+    pub fn runs_revision(&self) -> u64 {
+        self.runs_revision.load(Ordering::Acquire)
+    }
+
+    fn bump_runs_revision(&self) {
+        self.runs_revision.fetch_add(1, Ordering::Release);
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -179,7 +193,7 @@ impl AutomationStore {
     pub fn delete(&self, id: AutomationId) -> Result<bool, StoreError> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        tx.execute(
+        let deleted_runs = tx.execute(
             "DELETE FROM runs WHERE automation_id = ?1",
             [id.to_string()],
         )?;
@@ -189,6 +203,9 @@ impl AutomationStore {
         )?;
         tx.commit()?;
         drop(conn);
+        if removed > 0 || deleted_runs > 0 {
+            self.bump_runs_revision();
+        }
         Ok(removed == 1)
     }
 
@@ -249,7 +266,11 @@ impl AutomationStore {
         next: Option<i64>,
         run: &Run,
     ) -> Result<bool, StoreError> {
-        Self::claim_in(&mut self.lock(), expected, next, run)
+        let claimed = Self::claim_in(&mut self.lock(), expected, next, run)?;
+        if claimed {
+            self.bump_runs_revision();
+        }
+        Ok(claimed)
     }
 
     fn claim_in(
@@ -281,7 +302,9 @@ impl AutomationStore {
     /// Inserts or replaces the run. A run whose automation was deleted is
     /// not written back. A delivery time already stored is never cleared.
     pub fn save_run(&self, run: &Run) -> Result<(), StoreError> {
-        Self::write_run(&self.lock(), run)
+        Self::write_run(&self.lock(), run)?;
+        self.bump_runs_revision();
+        Ok(())
     }
 
     fn write_run(conn: &Connection, run: &Run) -> Result<(), StoreError> {
@@ -321,11 +344,15 @@ impl AutomationStore {
         id: RunId,
         now_ms: i64,
     ) -> Result<bool, StoreError> {
-        Ok(self.lock().execute(
+        let updated = self.lock().execute(
             "UPDATE runs SET delivered_at_ms = ?1 \
              WHERE run_id = ?2 AND delivered_at_ms IS NULL",
             params![now_ms, id.to_string()],
-        )? == 1)
+        )? == 1;
+        if updated {
+            self.bump_runs_revision();
+        }
+        Ok(updated)
     }
 
     pub fn run(&self, id: RunId) -> Result<Option<Run>, StoreError> {
@@ -376,6 +403,9 @@ impl AutomationStore {
              WHERE status = 'running'",
             [now_ms],
         )?;
+        if !interrupted.is_empty() {
+            self.bump_runs_revision();
+        }
         Ok(interrupted
             .into_iter()
             .map(|mut run| {
@@ -389,13 +419,17 @@ impl AutomationStore {
     /// Keeps the newest `keep` runs of each automation; running runs are
     /// never removed.
     pub fn prune(&self, keep: usize) -> Result<usize, StoreError> {
-        Ok(self.lock().execute(
+        let pruned = self.lock().execute(
             "DELETE FROM runs WHERE status != 'running' \
              AND id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER ( \
              PARTITION BY automation_id ORDER BY created_at_ms DESC, id DESC \
              ) AS position FROM runs) WHERE position <= ?1)",
             [i64::try_from(keep).unwrap_or(i64::MAX)],
-        )?)
+        )?;
+        if pruned > 0 {
+            self.bump_runs_revision();
+        }
+        Ok(pruned)
     }
 }
 

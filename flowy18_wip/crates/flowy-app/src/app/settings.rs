@@ -60,6 +60,8 @@ impl FlowyApp {
         self.settings.picker = Picker::None;
         if page == Page::Mcp {
             self.reload_mcp(cx);
+        } else if page == Page::About {
+            self.mark_current_ota_notification_read(cx);
         }
         cx.notify();
     }
@@ -355,6 +357,8 @@ impl FlowyApp {
                 app.settings.picker = Picker::None;
                 if page == Page::Mcp {
                     app.reload_mcp(cx);
+                } else if page == Page::About {
+                    app.mark_current_ota_notification_read(cx);
                 }
                 cx.notify();
             }));

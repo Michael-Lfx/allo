@@ -1800,14 +1800,14 @@ pub fn popover(
     cx: &App,
     rtl: bool,
 ) -> AnyElement {
-    popover_with_direction(
+    popover_with_placement(
         id,
         anchor_id,
         content,
         ui,
         window,
         cx,
-        PopoverPlacement { rtl, above: false },
+        PopoverPlacement::Vertical { rtl, above: false },
         true,
     )
 }
@@ -1823,14 +1823,14 @@ pub fn information_popover(
     cx: &App,
     rtl: bool,
 ) -> AnyElement {
-    popover_with_direction(
+    popover_with_placement(
         id,
         anchor_id,
         content,
         ui,
         window,
         cx,
-        PopoverPlacement { rtl, above: false },
+        PopoverPlacement::Vertical { rtl, above: false },
         false,
     )
 }
@@ -1844,29 +1844,60 @@ pub fn popover_above(
     cx: &App,
     rtl: bool,
 ) -> AnyElement {
-    popover_with_direction(
+    popover_with_placement(
         id,
         anchor_id,
         content,
         ui,
         window,
         cx,
-        PopoverPlacement { rtl, above: true },
+        PopoverPlacement::Vertical { rtl, above: true },
         true,
     )
 }
 
-struct PopoverPlacement {
+/// Draws in the deferred overlay layer beside a measured trigger.
+///
+/// Opens to the right in LTR (left in RTL) by `gap` and bottom-aligns with the
+/// trigger's bottom edge, capping outer height to the viewport without
+/// attaching a redundant outer scroll container (so inner [`crate::scroll_area`]
+/// owns scrolling and UIA `ScrollPattern`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches popover/popover_above signature plus explicit horizontal gap"
+)]
+pub fn popover_beside(
+    id: impl Into<SharedString>,
+    anchor_id: impl Into<SharedString>,
+    content: impl IntoElement,
+    gap: Pixels,
+    ui: &UiContext,
+    window: &Window,
+    cx: &App,
     rtl: bool,
-    above: bool,
+) -> AnyElement {
+    popover_with_placement(
+        id,
+        anchor_id,
+        content,
+        ui,
+        window,
+        cx,
+        PopoverPlacement::Beside { rtl, gap },
+        true,
+    )
+}
+
+enum PopoverPlacement {
+    Vertical { rtl: bool, above: bool },
+    Beside { rtl: bool, gap: Pixels },
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "one call site threads the same popover geometry; grouping it \
-              would only move the fields into a struct built here"
+    reason = "shared popover overlay shell across vertical and beside placements"
 )]
-fn popover_with_direction(
+fn popover_with_placement(
     id: impl Into<SharedString>,
     anchor_id: impl Into<SharedString>,
     content: impl IntoElement,
@@ -1876,7 +1907,6 @@ fn popover_with_direction(
     placement: PopoverPlacement,
     capture_pointer: bool,
 ) -> AnyElement {
-    let PopoverPlacement { rtl, above } = placement;
     let id = id.into();
     let anchor_id = anchor_id.into();
     let host = ui.overlays.read(cx);
@@ -1899,21 +1929,61 @@ fn popover_with_direction(
         .filter(|scope| scope.id == id)
         .map(|scope| scope.root.clone());
     let viewport_h: f32 = window.viewport_size().height.into();
-    let bounds_top: f32 = bounds.top().into();
-    let bounds_bottom: f32 = bounds.bottom().into();
-    let (effective_above, avail_h) =
-        resolve_popover_vertical(bounds_top, bounds_bottom, viewport_h, above);
-    let position = if effective_above {
-        if rtl {
-            point(bounds.right(), bounds.top())
-        } else {
-            point(bounds.left(), bounds.top())
-        }
-    } else if rtl {
-        point(bounds.right(), bounds.bottom())
-    } else {
-        point(bounds.left(), bounds.bottom())
-    };
+    let (position, anchor, offset, max_h, outer_scroll, spring_xy) =
+        match placement {
+            PopoverPlacement::Vertical { rtl, above } => {
+                let bounds_top: f32 = bounds.top().into();
+                let bounds_bottom: f32 = bounds.bottom().into();
+                let (effective_above, avail_h) = resolve_popover_vertical(
+                    bounds_top,
+                    bounds_bottom,
+                    viewport_h,
+                    above,
+                );
+                let position = if effective_above {
+                    if rtl {
+                        point(bounds.right(), bounds.top())
+                    } else {
+                        point(bounds.left(), bounds.top())
+                    }
+                } else if rtl {
+                    point(bounds.right(), bounds.bottom())
+                } else {
+                    point(bounds.left(), bounds.bottom())
+                };
+                let anchor = if effective_above && rtl {
+                    Anchor::BottomRight
+                } else if effective_above {
+                    Anchor::BottomLeft
+                } else if rtl {
+                    Anchor::TopRight
+                } else {
+                    Anchor::TopLeft
+                };
+                let offset = point(
+                    px(0.),
+                    if effective_above { px(-8.) } else { px(4.) },
+                );
+                let offset_y = if effective_above { 8.0_f32 } else { -8.0_f32 };
+                (position, anchor, offset, avail_h, true, (0.0_f32, offset_y))
+            }
+            PopoverPlacement::Beside { rtl, gap } => {
+                let position = if rtl {
+                    point(bounds.left(), bounds.bottom())
+                } else {
+                    point(bounds.right(), bounds.bottom())
+                };
+                let anchor = if rtl {
+                    Anchor::BottomRight
+                } else {
+                    Anchor::BottomLeft
+                };
+                let offset = point(if rtl { -gap } else { gap }, px(0.));
+                let max_h = (viewport_h - 16.0).max(200.0);
+                let offset_x = if rtl { 6.0_f32 } else { -6.0_f32 };
+                (position, anchor, offset, max_h, false, (offset_x, 0.0_f32))
+            }
+        };
     let weak = ui.overlays.downgrade();
     let outside_scope = capture_pointer.then(|| id.clone());
     let validate_scope = id.clone();
@@ -1926,24 +1996,24 @@ fn popover_with_direction(
         });
     if let Some(outside_scope) = outside_scope {
         let outside_host = ui.overlays.downgrade();
-        panel = panel
-            .occlude()
-            .max_h(px(avail_h))
-            .overflow_y_scroll()
-            .on_mouse_down_out(move |event, _, cx| {
-                // Let the trigger perform its normal toggle rather than closing
-                // on mouse-down and reopening on its following click.
-                if bounds.contains(&event.position) {
-                    return;
-                }
-                let _ = outside_host.update(cx, |_, cx| {
-                    cx.emit(OverlayEvent::CloseRequested {
-                        scope: outside_scope.clone(),
-                        reason: CloseReason::Outside,
-                    });
+        panel = panel.occlude().max_h(px(max_h));
+        if outer_scroll {
+            panel = panel.overflow_y_scroll();
+        }
+        panel = panel.on_mouse_down_out(move |event, _, cx| {
+            // Let the trigger perform its normal toggle rather than closing
+            // on mouse-down and reopening on its following click.
+            if bounds.contains(&event.position) {
+                return;
+            }
+            let _ = outside_host.update(cx, |_, cx| {
+                cx.emit(OverlayEvent::CloseRequested {
+                    scope: outside_scope.clone(),
+                    reason: CloseReason::Outside,
                 });
-                cx.stop_propagation();
             });
+            cx.stop_propagation();
+        });
     }
     let panel = panel.child(content);
     let panel = PrepaintBounds::new(panel, move |_, cx| {
@@ -1958,9 +2028,7 @@ fn popover_with_direction(
     let panel =
         if crate::motion::travel_scale(ui.snapshot(cx).motion_policy()) > 0.0 {
             if capture_pointer {
-                // Emerge from the trigger edge: `popover_above` rises up
-                // (`+8 -> 0`), downward `popover` drops down (`-8 -> 0`).
-                let offset_y = if effective_above { 8.0_f32 } else { -8.0_f32 };
+                let (offset_x, offset_y) = spring_xy;
                 gpui::AnimationExt::with_spring(
                     panel,
                     spring_id,
@@ -1968,9 +2036,13 @@ fn popover_with_direction(
                         .to(1.0_f32)
                         .from(0.0_f32),
                     move |el, phase| {
-                        el.opacity(phase.clamp(0.0, 1.0))
-                            .relative()
-                            .top(px(offset_y * (1.0 - phase)))
+                        let el = el.opacity(phase.clamp(0.0, 1.0)).relative();
+                        let remain = 1.0 - phase;
+                        if offset_x == 0.0 {
+                            el.top(px(offset_y * remain))
+                        } else {
+                            el.left(px(offset_x * remain))
+                        }
                     },
                 )
                 .into_any_element()
@@ -1991,20 +2063,9 @@ fn popover_with_direction(
         };
     deferred(
         anchored()
-            .anchor(if effective_above && rtl {
-                Anchor::BottomRight
-            } else if effective_above {
-                Anchor::BottomLeft
-            } else if rtl {
-                Anchor::TopRight
-            } else {
-                Anchor::TopLeft
-            })
+            .anchor(anchor)
             .position(position)
-            .offset(point(
-                px(0.),
-                if effective_above { px(-4.) } else { px(4.) },
-            ))
+            .offset(offset)
             .snap_to_window_with_margin(px(8.))
             .child(panel),
     )
@@ -2021,9 +2082,11 @@ fn resolve_popover_vertical(
     prefer_above: bool,
 ) -> (bool, f32) {
     const MARGIN: f32 = 8.0;
-    const GAP: f32 = 4.0;
-    let space_above = (bounds_top - MARGIN - GAP).max(0.0);
-    let space_below = (viewport_h - bounds_bottom - MARGIN - GAP).max(0.0);
+    const GAP_ABOVE: f32 = 8.0;
+    const GAP_BELOW: f32 = 4.0;
+    let space_above = (bounds_top - MARGIN - GAP_ABOVE).max(0.0);
+    let space_below =
+        (viewport_h - bounds_bottom - MARGIN - GAP_BELOW).max(0.0);
     let effective_above = if prefer_above {
         !(space_above < 420.0 && space_below > space_above)
     } else {

@@ -1,5 +1,6 @@
 #![allow(clippy::derive_partial_eq_without_eq)]
 
+mod account_menu;
 mod appearance;
 mod artifact_preview;
 mod automation;
@@ -12,6 +13,8 @@ mod library_actions;
 mod login;
 mod login_flow;
 mod more;
+mod notification_popover;
+mod notification_sync;
 mod ota;
 mod quick_search;
 mod settings;
@@ -114,6 +117,10 @@ pub struct FlowyApp {
     pub(crate) persona: PersonaState,
     pub(crate) appearance: AppearanceChrome,
     pub user_menu: bool,
+    pub(crate) notification_popover: bool,
+    pub(crate) notification_tab: crate::notifications::NotificationTab,
+    pub(crate) notifications: crate::notifications::NotificationInbox,
+    pub(crate) last_automation_runs_rev: u64,
     pub prefs: Preferences,
     pub(crate) dock_resize: Option<flowy_ui::PanelResizeDrag>,
     pub i18n: I18n,
@@ -145,14 +152,38 @@ impl std::fmt::Debug for FlowyApp {
     }
 }
 
+/// Horizontal offset from the bell trigger's outer edge: clears the 15px dock
+/// footer inset + resize handle + sidebar divider while leaving ~7px breathing room.
+const BELL_POPOVER_GAP: gpui::Pixels = px(22.);
+
 impl FlowyApp {
+    pub(super) const fn close_dock_popovers(&mut self) {
+        self.user_menu = false;
+        self.notification_popover = false;
+    }
+
+    pub(super) fn prepare_dock_popover_toggle(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.studio.update(cx, |panel, cx| {
+            panel.close_all_popovers();
+            cx.notify();
+        });
+        self.task_menu = None;
+        self.skills.create_menu = false;
+        self.ui
+            .overlays
+            .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
+    }
+
     fn activate_dialog(
         &mut self,
         dialog: state::ActiveDialog,
         cx: &mut Context<'_, Self>,
     ) {
         self.settings.picker = settings::Picker::None;
-        self.user_menu = false;
+        self.close_dock_popovers();
         self.task_menu = None;
         self.skills.create_menu = false;
         self.library
@@ -172,6 +203,9 @@ impl FlowyApp {
             }
             "user-menu" => {
                 self.close_user_menu(cx);
+            }
+            "notification-popover" => {
+                self.close_notification_popover(cx);
             }
             "task-menu" => {
                 self.task_menu = None;
@@ -611,6 +645,10 @@ impl FlowyApp {
                 font_size_field,
             },
             user_menu: false,
+            notification_popover: false,
+            notification_tab: crate::notifications::NotificationTab::All,
+            notifications: crate::notifications::NotificationInbox::default(),
+            last_automation_runs_rev: 0,
             prefs,
             dock_resize: None,
             i18n,
@@ -638,6 +676,7 @@ impl FlowyApp {
         app.refresh_credits(cx);
         app.start_credits_poll(cx);
         app.start_automation(cx);
+        app.load_account_notifications(cx);
         app.load_library(cx);
         app.sync_studio_skills(cx);
         tracing::debug!(
@@ -769,7 +808,7 @@ impl FlowyApp {
         let notice = self.notice;
         match self.section {
             Section::Studio => {
-                self.studio.update(cx, |panel, cx| {
+                let active_chat_root = self.studio.update(cx, |panel, cx| {
                     // Enter the currently selected session when returning from
                     // another section, but never on launch: an existing
                     // history must not pull the app back into the last thread.
@@ -784,7 +823,18 @@ impl FlowyApp {
                     panel.close_board_drawer(cx);
                     panel.set_surface(surface, cx);
                     panel.set_notice(notice, cx);
+                    (surface == StudioSurface::Chat)
+                        .then(|| {
+                            panel
+                                .agent
+                                .active_session_id()
+                                .map(|id| panel.agent.root_session_id(&id))
+                        })
+                        .flatten()
                 });
+                if let Some(root_id) = active_chat_root {
+                    self.mark_session_notifications_read(&root_id, cx);
+                }
             }
             Section::Board => {
                 self.studio.update(cx, |panel, cx| {
@@ -800,6 +850,7 @@ impl FlowyApp {
                     panel.set_notice(notice, cx);
                 });
                 self.refresh_automation(cx);
+                self.mark_automation_notifications_read(cx);
             }
             Section::Library => {
                 self.studio.update(cx, |panel, cx| {
@@ -885,6 +936,12 @@ impl FlowyApp {
                 self.load_library(cx);
                 self.maybe_notify_turn_finished(cx);
             }
+            StudioEvent::SessionResultSettled(result) => {
+                self.on_session_result_settled(result, cx);
+            }
+            StudioEvent::SessionOpened(root_session_id) => {
+                self.mark_session_notifications_read(root_session_id, cx);
+            }
             StudioEvent::PreviewArtifact(id) => {
                 self.open_artifact_preview(id, cx);
             }
@@ -903,6 +960,9 @@ impl FlowyApp {
                 cx,
             ),
             StudioEvent::ArtifactsChanged => self.load_library(cx),
+            StudioEvent::Initialized => {
+                self.reconcile_notifications(cx);
+            }
             StudioEvent::SessionsChanged => {
                 self.load_library(cx);
                 cx.notify();
@@ -1149,7 +1209,14 @@ impl Render for FlowyApp {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
             settings::Picker::Density => Some("density-menu"),
-            settings::Picker::None if self.user_menu => Some("user-menu"),
+            settings::Picker::None if !modal_open && self.user_menu => {
+                Some("user-menu")
+            }
+            settings::Picker::None
+                if !modal_open && self.notification_popover =>
+            {
+                Some("notification-popover")
+            }
             settings::Picker::None if self.task_menu.is_some() => {
                 Some("task-menu")
             }
@@ -1354,11 +1421,20 @@ impl Render for FlowyApp {
                 "density-button",
                 self.density_menu(cx).into_any_element(),
             )),
-            settings::Picker::None if self.user_menu => Some((
+            settings::Picker::None if !modal_open && self.user_menu => Some((
                 "user-menu",
                 "dock-user",
                 self.user_menu_content(cx).into_any_element(),
             )),
+            settings::Picker::None
+                if !modal_open && self.notification_popover =>
+            {
+                Some((
+                    "notification-popover",
+                    "dock-bell",
+                    self.notification_popover_content(cx).into_any_element(),
+                ))
+            }
             settings::Picker::None
                 if !modal_open && self.skills.create_menu =>
             {
@@ -1376,6 +1452,17 @@ impl Render for FlowyApp {
                     id,
                     anchor,
                     content,
+                    &self.ui,
+                    window,
+                    cx,
+                    self.i18n.locale().is_rtl(),
+                )
+            } else if id == "notification-popover" {
+                flowy_ui::popover_beside(
+                    id,
+                    anchor,
+                    content,
+                    BELL_POPOVER_GAP,
                     &self.ui,
                     window,
                     cx,
@@ -1502,6 +1589,7 @@ impl FlowyApp {
             .theme
             .update(cx, |state, cx| state.update(options, dark, cx));
         self.theme = self.ui.theme.read(cx).resolved();
+        flowy_ui::install_scrollbar_motion(cx, self.theme.motion_policy());
         window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
     }
 }

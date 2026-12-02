@@ -212,7 +212,7 @@ fn clean_session_title(
     super::sanitize_user_facing_text(raw).trim().to_owned()
 }
 
-fn clip_attention_summary(raw: &str, max_chars: usize) -> String {
+pub(super) fn clip_attention_summary(raw: &str, max_chars: usize) -> String {
     let cleaned = super::sanitize_user_facing_text(raw.trim());
     let collapsed = cleaned
         .lines()

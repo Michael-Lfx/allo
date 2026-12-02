@@ -185,6 +185,10 @@ pub fn run(cx: &mut App, data_root: PathBuf) {
     // bindings for the `"Input"` key context its inputs render with. Install it
     // first so the app's own bindings win at the same context depth.
     gpui_kit::base::init(cx);
+    flowy_ui::install_scrollbar_motion(
+        cx,
+        flowy_ui::ResolvedTheme::default().motion_policy(),
+    );
     cx.bind_keys([
         KeyBinding::new("enter", SignIn, Some("Login")),
         // The composer submits on Enter; Shift+Enter reaches the editor's own

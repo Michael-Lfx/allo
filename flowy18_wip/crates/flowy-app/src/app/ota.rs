@@ -86,6 +86,7 @@ impl FlowyApp {
             return;
         };
         let version = version.clone();
+        self.mark_ota_notification_read(&version, cx);
         match self
             .ota
             .cache
@@ -96,6 +97,7 @@ impl FlowyApp {
                     version: version.clone(),
                 };
                 self.ota.error_detail = None;
+                self.sync_ota_notification(cx);
                 capture_update("update_already_ready", &version, |props| {
                     props.insert(
                         "already_ready".into(),
@@ -143,6 +145,7 @@ impl FlowyApp {
         let version = version.clone();
         match self.ota.cache.take_ready(&version) {
             Ok(package) => {
+                self.mark_ota_notification_read(&version, cx);
                 self.ota.status = UpdateStatus::Installing;
                 cx.notify();
                 self.spawn_ota(cx, OtaJob::Install { package });
@@ -225,7 +228,7 @@ impl FlowyApp {
     fn apply_ota_outcome(
         &mut self,
         outcome: OtaOutcome,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         match outcome {
             OtaOutcome::Checked(Ok(None)) => {
@@ -237,6 +240,7 @@ impl FlowyApp {
                     version: update.version,
                     notes: update.notes,
                 };
+                self.sync_ota_notification(cx);
                 self.notify_update(
                     flowy_shell::NotifyKind::Available,
                     &version,
@@ -261,6 +265,7 @@ impl FlowyApp {
                     cx,
                 );
                 self.ota.status = UpdateStatus::Ready { version };
+                self.sync_ota_notification(cx);
             }
             OtaOutcome::Installed(Ok(())) => {
                 self.ota.status = UpdateStatus::Idle;

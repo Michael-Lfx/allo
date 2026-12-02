@@ -307,6 +307,11 @@ impl StudioPanel {
             self.surface = StudioSurface::Chat;
             self.refresh_chat(cx);
             self.refresh_popover_works();
+            if let Some(active_id) = self.agent.active_session_id() {
+                cx.emit(StudioEvent::SessionOpened(
+                    self.agent.root_session_id(&active_id),
+                ));
+            }
             cx.notify();
             return;
         }
@@ -478,6 +483,9 @@ impl StudioPanel {
                     cx,
                 );
                 cx.emit(StudioEvent::SessionsChanged);
+                cx.emit(StudioEvent::SessionOpened(
+                    self.agent.root_session_id(id),
+                ));
                 cx.notify();
             }
             Err(key) => self.emit_notice(Some(key), cx),
@@ -649,6 +657,7 @@ impl StudioPanel {
         self.reset_drawer();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);
+        cx.emit(StudioEvent::SessionOpened(target_root));
         cx.emit(StudioEvent::SessionsChanged);
         cx.notify();
         Ok(())
@@ -674,6 +683,11 @@ impl StudioPanel {
         self.reset_drawer();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);
+        if let Some(active_id) = self.agent.active_session_id() {
+            cx.emit(StudioEvent::SessionOpened(
+                self.agent.root_session_id(&active_id),
+            ));
+        }
         cx.emit(StudioEvent::SessionsChanged);
         cx.notify();
         Ok(())

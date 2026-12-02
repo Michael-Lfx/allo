@@ -22,9 +22,9 @@ const REFRESH: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct AutomationState {
-    service: Option<Arc<AutomationService>>,
-    view: AutomationView,
-    feedback: Option<&'static str>,
+    pub(super) service: Option<Arc<AutomationService>>,
+    pub(super) view: AutomationView,
+    pub(super) feedback: Option<&'static str>,
     watch: Option<Task<()>>,
 }
 
@@ -156,6 +156,7 @@ impl FlowyApp {
     }
 
     pub(super) fn refresh_automation(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync_automation_notifications(cx);
         let items = self.conversation_automations(cx);
         self.studio.update(cx, |panel, cx| {
             panel.set_conversation_automations(items, cx);

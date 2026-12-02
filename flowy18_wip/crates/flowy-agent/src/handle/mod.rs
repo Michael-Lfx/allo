@@ -73,6 +73,7 @@ mod router;
 #[cfg(test)]
 mod router_tests;
 mod sessions;
+mod settled_results;
 mod submit;
 mod target_scope;
 #[cfg(test)]
@@ -94,6 +95,7 @@ use self::observer::{
 pub use self::router::{
     ChildWorkSummary, DispatchWorkResult, RoutedPendingCard, StopWorkResult,
 };
+pub use self::settled_results::SettledSessionResult;
 use self::work::{
     reconcile_partial_work_after_override, submission_committed_in_session,
 };
@@ -148,6 +150,10 @@ pub enum AgentUpdate {
     McpStatus {
         server: String,
         status: flowy_mcp::McpServerStatus,
+    },
+    /// A conversation (or one of its Workers) settled with a completed turn.
+    SessionResultSettled {
+        session_id: String,
     },
 }
 
@@ -608,6 +614,7 @@ impl UiState {
         let Some(status) = staged else {
             return;
         };
+        let completed = matches!(status, TurnStatus::Completed);
         let root_id = {
             let mut live = lock(&self.live);
             if let Some(entry) = live.get_mut(session_id) {
@@ -626,12 +633,19 @@ impl UiState {
         self.push_update(AgentUpdate::Session {
             id: session_id.to_owned(),
         });
-        if let Some(root_id) = root_id
+        if let Some(root_id) = root_id.as_ref()
             && root_id != session_id
         {
-            self.push_update(AgentUpdate::Session { id: root_id });
+            self.push_update(AgentUpdate::Session {
+                id: root_id.clone(),
+            });
         }
         self.push_update(AgentUpdate::Sessions);
+        if completed {
+            self.push_update(AgentUpdate::SessionResultSettled {
+                session_id: session_id.to_owned(),
+            });
+        }
     }
 
     fn push_update(&self, update: AgentUpdate) {

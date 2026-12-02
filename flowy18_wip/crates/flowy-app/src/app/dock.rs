@@ -27,8 +27,6 @@ impl DockIcon {
     }
 }
 
-const USER_MENU_WIDTH: f32 = 288.0;
-
 /// Single-frame read snapshot sampled once per `dock_scroll` render so sidebar
 /// sections never re-scan `AgentHandle::list_sessions()` multiple times per frame.
 struct DockSessionSnapshot {
@@ -426,7 +424,7 @@ impl FlowyApp {
                 }
             })
             .on_click(cx.listener(|app, _event, _window, cx| {
-                app.user_menu = false;
+                app.close_dock_popovers();
                 app.push_section(Section::Studio, cx);
                 app.studio.update(
                     cx,
@@ -547,7 +545,7 @@ impl FlowyApp {
         section: Section,
         cx: &mut Context<'_, Self>,
     ) {
-        self.user_menu = false;
+        self.close_dock_popovers();
         if id == "new-task" {
             self.start_library_conversation(cx);
             return;
@@ -592,6 +590,8 @@ impl FlowyApp {
             |_, _| false,
         );
         let show_menu = *hovered.read(cx) || menu_open;
+        let has_unread =
+            !busy && self.notifications.session_has_unread(&session_id);
         let open_id = session_id.clone();
         let right_id = session_id.clone();
         theme::interactive(row_id, title.clone(), &self.theme)
@@ -635,6 +635,9 @@ impl FlowyApp {
                     .whitespace_nowrap()
                     .truncate()
                     .text_size(self.theme.body_size())
+                    .when(has_unread, |el| {
+                        el.font_weight(gpui::FontWeight::BOLD)
+                    })
                     .child(title),
             )
             .when(pinned && !show_menu, |row| {
@@ -668,7 +671,7 @@ impl FlowyApp {
                 }),
             )
             .on_click(cx.listener(move |app, _event, _window, cx| {
-                app.user_menu = false;
+                app.close_dock_popovers();
                 app.push_section(Section::Studio, cx);
                 app.studio.update(cx, |panel, cx| {
                     panel.open_session_focusing_attention(&open_id, cx);
@@ -747,7 +750,7 @@ impl FlowyApp {
                         .child(label),
                 )
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.user_menu = false;
+                    app.close_dock_popovers();
                     app.push_section(Section::Studio, cx);
                     app.studio.update(cx, |panel, cx| {
                         panel.open_attention_target(nav_target.clone(), cx);
@@ -996,7 +999,7 @@ impl FlowyApp {
     }
 
     pub(super) fn toggle_tasks_section(&mut self, cx: &mut Context<'_, Self>) {
-        self.user_menu = false;
+        self.close_dock_popovers();
         self.tasks_open = !self.tasks_open;
         cx.notify();
     }
@@ -1007,373 +1010,92 @@ impl FlowyApp {
         initial: &str,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
+        let unread_count = self.notifications.unread_count();
+        let bell_color = if self.notification_popover {
+            self.theme.ink()
+        } else {
+            self.theme.toolbar_icon()
+        };
+        let user_text_size = (self.theme.body_size() - px(1.)).max(px(12.));
         div()
             .w_full()
             .flex()
             .flex_col()
             .child(theme::h_divider(&self.theme))
             .child(
-                div().px_3().py_2().child(
-                    theme::anchor_trigger(
-                        theme::interactive(
-                            "dock-user",
-                            name.to_string(),
-                            &self.theme,
-                        )
-                        .px_1()
-                        .rounded(self.theme.radius_control())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .hover(|row| row.bg(self.theme.dock_hover()))
-                        .on_click(cx.listener(
-                            |app, _event, _window, cx| {
-                                cx.stop_propagation();
-                                app.toggle_user_menu(cx);
-                            },
-                        )),
-                        "dock-user",
-                        &self.ui,
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(avatar(&self.theme, initial))
-                            .child(
-                                div()
-                                    .h(px(28.))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(self.theme.body_size())
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(name.to_string()),
-                            ),
-                    ),
-                ),
-            )
-    }
-
-    pub(super) fn toggle_user_menu(&mut self, cx: &mut Context<'_, Self>) {
-        self.studio.update(cx, |panel, cx| {
-            panel.close_all_popovers();
-            cx.notify();
-        });
-        self.task_menu = None;
-        self.ui
-            .overlays
-            .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
-        self.user_menu = !self.user_menu;
-        cx.notify();
-    }
-
-    pub(super) fn close_user_menu(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.user_menu {
-            return;
-        }
-        self.user_menu = false;
-        cx.notify();
-    }
-
-    pub fn user_menu_content(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let name = self.auth.session.as_ref().map_or_else(
-            || self.t("dock.user_fallback"),
-            |session| session.display_name.clone(),
-        );
-        let initial = name.chars().next().unwrap_or('F').to_string();
-        let credits = self.studio.read(cx).credits_label();
-        self.user_menu_card(name, initial, credits, cx)
-    }
-
-    fn user_menu_card(
-        &self,
-        name: String,
-        initial: String,
-        credits: String,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        theme::menu(
-            "user-menu",
-            self.t("dock.user_fallback"),
-            &self.theme,
-            &self.ui,
-            cx,
-        )
-        .w(px(USER_MENU_WIDTH))
-        .on_click(cx.listener(|_app, _event, _window, cx| {
-            cx.stop_propagation();
-        }))
-        .child(self.user_menu_header(&name, &initial, cx))
-        .child(self.user_menu_credits(&credits, cx))
-        .child(self.user_menu_row(
-            "user-account",
-            theme::icons::user(),
-            self.t("settings.account"),
-            false,
-            cx,
-            |app, cx| {
-                app.open_settings_page(super::settings::Page::Account, cx);
-            },
-        ))
-        .child(self.user_menu_row(
-            "user-settings",
-            theme::icons::sliders_horizontal(),
-            self.t("dock.settings"),
-            false,
-            cx,
-            |app, cx| {
-                app.open_settings_page(super::settings::Page::General, cx);
-            },
-        ))
-        .child(menu_divider(&self.theme))
-        .child(self.user_menu_row(
-            "user-home",
-            theme::icons::house(),
-            self.t("dock.home"),
-            true,
-            cx,
-            |app, cx| {
-                app.user_menu = false;
-                app.note("notice.cloud_later", cx);
-            },
-        ))
-        .child(self.user_menu_row(
-            "user-help",
-            theme::icons::circle_help(),
-            self.t("settings.about"),
-            false,
-            cx,
-            |app, cx| {
-                app.open_settings_page(super::settings::Page::About, cx);
-            },
-        ))
-        .child(self.user_menu_row(
-            "user-docs",
-            theme::icons::book(),
-            self.t("dock.docs"),
-            true,
-            cx,
-            |app, cx| {
-                app.user_menu = false;
-                app.note("notice.cloud_later", cx);
-            },
-        ))
-        .child(menu_divider(&self.theme))
-        .child(self.user_menu_sign_out(cx))
-    }
-
-    fn user_menu_header(
-        &self,
-        name: &str,
-        initial: &str,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let subtitle = self
-            .auth
-            .session
-            .as_ref()
-            .map(|s| s.email.trim())
-            .filter(|email| !email.is_empty() && *email != name.trim())
-            .map_or_else(
-                || self.t(self.studio.read(cx).plan.label_key()),
-                ToOwned::to_owned,
-            );
-        div()
-            .px_2()
-            .py_1()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(avatar(&self.theme, initial))
-            .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(self.theme.body_size())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(name.to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(self.theme.caption_size())
-                            .text_color(self.theme.muted())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(subtitle),
-                    ),
-            )
-            .child(
-                theme::icons::chevrons_up_down().text_color(self.theme.muted()),
-            )
-    }
-
-    fn user_menu_credits(
-        &self,
-        credits: &str,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .mx_1()
-            .mb_0()
-            .px_3()
-            .py_2()
-            .rounded(self.theme.radius_control())
-            .bg(self.theme.account_menu_surface())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
+                    .px_2()
+                    .py_2()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(6.))
                     .child(
-                        div()
-                            .text_size(self.theme.body_size())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(
-                                self.t(self.studio.read(cx).plan.label_key()),
-                            ),
-                    )
-                    .child(
-                        theme::Button::new(
-                            "user-upgrade",
-                            self.t("studio.upgrade"),
+                        theme::anchor_trigger(
+                            theme::interactive(
+                                "dock-user",
+                                name.to_string(),
+                                &self.theme,
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(32.))
+                            .px(px(6.))
+                            .rounded(self.theme.radius_control())
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.user_menu, |row| {
+                                row.bg(self.theme.dock_selected())
+                            })
+                            .hover(|row| row.bg(self.theme.dock_hover()))
+                            .on_click(cx.listener(
+                                |app, _event, _window, cx| {
+                                    cx.stop_propagation();
+                                    app.toggle_user_menu(cx);
+                                },
+                            )),
+                            "dock-user",
+                            &self.ui,
                         )
-                        .variant(theme::ControlVariant::Primary)
-                        .render(
+                        .child(dock_avatar(&self.theme, initial))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font(theme::ui_font())
+                                .text_size(user_text_size)
+                                .text_color(self.theme.ink())
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(name.to_string()),
+                        ),
+                    )
+                    .child(theme::anchor_trigger(
+                        theme::IconButton::new(
+                            "dock-bell-btn",
+                            self.t("a11y.open_notifications"),
+                            theme::icons::bell()
+                                .size(px(16.))
+                                .text_color(bell_color),
+                        )
+                        .extent(px(32.))
+                        .badge_count(unread_count)
+                        .render_interactive(
                             &self.theme,
                             cx.listener(|app, _event, _window, cx| {
                                 cx.stop_propagation();
-                                app.user_menu = false;
-                                app.note("notice.upgrade_later", cx);
+                                app.toggle_notification_popover(cx);
                             }),
-                        ),
-                    ),
-            )
-            .child(
-                theme::interactive(
-                    "user-credits",
-                    self.t("credits.balance"),
-                    &self.theme,
-                )
-                .px_2()
-                .py(px(1.))
-                .rounded(self.theme.radius_control())
-                .flex()
-                .items_center()
-                .justify_between()
-                .hover(|row| row.bg(self.theme.account_menu_hover()))
-                .on_click(cx.listener(|app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    app.user_menu = false;
-                    app.open_invite(cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(theme::icons::sparkles())
-                        .child(
-                            div()
-                                .text_size(self.theme.body_size())
-                                .child(self.t("credits.balance")),
                         )
-                        .child(
-                            theme::icons::info()
-                                .size(px(14.))
-                                .text_color(self.theme.muted()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(self.theme.body_size())
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(credits.to_owned()),
-                        )
-                        .child(
-                            theme::icons::chevron_right()
-                                .text_color(self.theme.muted()),
-                        ),
-                ),
+                        .when(self.notification_popover, |btn| {
+                            btn.bg(self.theme.dock_selected())
+                        }),
+                        "dock-bell",
+                        &self.ui,
+                    )),
             )
-    }
-
-    fn user_menu_row(
-        &self,
-        id: &'static str,
-        icon: impl IntoElement,
-        label: String,
-        external: bool,
-        cx: &Context<'_, Self>,
-        action: impl Fn(&mut Self, &mut Context<'_, Self>) + 'static,
-    ) -> impl IntoElement {
-        theme::interactive(id, label.clone(), &self.theme)
-            .px_2()
-            .py(px(1.))
-            .rounded(self.theme.radius_control())
-            .flex()
-            .items_center()
-            .gap_2()
-            .hover(|row| row.bg(self.theme.account_menu_hover()))
-            .on_click(cx.listener(move |app, _event, _window, cx| {
-                cx.stop_propagation();
-                action(app, cx);
-            }))
-            .child(icon)
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(self.theme.body_size())
-                    .child(label),
-            )
-            .when(external, |row| {
-                row.child(
-                    theme::icons::arrow_up_right()
-                        .text_color(self.theme.muted()),
-                )
-            })
-    }
-
-    fn user_menu_sign_out(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let label = self.t("dock.sign_out");
-        theme::interactive("user-sign-out", label.clone(), &self.theme)
-            .px_2()
-            .py(px(1.))
-            .rounded(self.theme.radius_control())
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_color(self.theme.danger())
-            .hover(|row| row.bg(self.theme.account_menu_hover()))
-            .on_click(cx.listener(|app, _event, _window, cx| {
-                cx.stop_propagation();
-                app.user_menu = false;
-                app.sign_out(cx);
-            }))
-            .child(theme::icons::log_out())
-            .child(div().text_size(self.theme.body_size()).child(label))
     }
 }
 
@@ -1457,9 +1179,13 @@ fn item_row(
         .rounded(theme.radius_control())
 }
 
-fn avatar(theme: &flowy_ui::ResolvedTheme, initial: &str) -> impl IntoElement {
+pub(super) fn dock_avatar(
+    theme: &flowy_ui::ResolvedTheme,
+    initial: &str,
+) -> impl IntoElement {
     div()
         .size(px(28.))
+        .flex_none()
         .rounded_full()
         .bg(theme.ink())
         .text_color(theme.on_ink())
@@ -1467,11 +1193,8 @@ fn avatar(theme: &flowy_ui::ResolvedTheme, initial: &str) -> impl IntoElement {
         .items_center()
         .justify_center()
         .text_size(theme.caption_size())
+        .font_weight(gpui::FontWeight::MEDIUM)
         .child(initial.to_string())
-}
-
-fn menu_divider(theme: &flowy_ui::ResolvedTheme) -> impl IntoElement {
-    div().my_1().mx_1().child(theme::h_divider(theme))
 }
 
 fn running_dot(

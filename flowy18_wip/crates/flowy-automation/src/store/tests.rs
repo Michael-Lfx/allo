@@ -286,3 +286,42 @@ fn claiming_an_occurrence_preserves_concurrent_edits_and_records_it_once() {
     assert!(!store.claim(&task, None, &run).unwrap());
     assert_eq!(store.get(task.id).unwrap(), None);
 }
+
+#[test]
+fn runs_revision_advances_across_all_run_mutations() {
+    let store = AutomationStore::open_in_memory().unwrap();
+    let mut rev = store.runs_revision();
+    let mut task = automation("rev-test", "r-1", 1);
+    task.next_run_at_ms = Some(10);
+    store.save(&task).unwrap();
+
+    let claimed_run = Run::started(task.id, 10);
+    assert!(store.claim(&task, None, &claimed_run).unwrap());
+    assert!(store.runs_revision() > rev);
+    rev = store.runs_revision();
+
+    let interrupted = store.mark_running_interrupted(15).unwrap();
+    assert_eq!(interrupted.len(), 1);
+    assert!(store.runs_revision() > rev);
+    rev = store.runs_revision();
+
+    let done1 = finished(&task, 20);
+    let done2 = finished(&task, 30);
+    store.save_run(&done1).unwrap();
+    assert!(store.runs_revision() > rev);
+    rev = store.runs_revision();
+
+    assert!(store.mark_delivered(done1.id, 25).unwrap());
+    assert!(store.runs_revision() > rev);
+    rev = store.runs_revision();
+
+    store.save_run(&done2).unwrap();
+    assert!(store.runs_revision() > rev);
+    rev = store.runs_revision();
+    assert_eq!(store.prune(1).unwrap(), 2);
+    assert!(store.runs_revision() > rev);
+    rev = store.runs_revision();
+
+    assert!(store.delete(task.id).unwrap());
+    assert!(store.runs_revision() > rev);
+}
