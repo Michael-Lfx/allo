@@ -2476,12 +2476,15 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "log",
  "phf 0.11.3",
+ "raw-window-handle",
  "serde",
  "smallvec",
  "unicode-segmentation",
  "web-time",
+ "windows 0.62.2",
 ]
 
 [[package]]

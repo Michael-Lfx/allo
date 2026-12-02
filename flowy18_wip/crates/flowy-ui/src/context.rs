@@ -14,6 +14,8 @@ impl UiContext {
         let theme = cx.new(|_| ThemeState::new(options, system_dark));
         let overlays = cx.new(OverlayHost::new);
         OverlayHost::install(&overlays, cx);
+        let theme_weak = theme.downgrade();
+        overlays.update(cx, |host, _| host.attach_theme(theme_weak));
         Self { theme, overlays }
     }
 
