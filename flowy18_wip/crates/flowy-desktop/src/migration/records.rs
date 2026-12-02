@@ -12,14 +12,21 @@ use super::invalid;
 
 pub(super) fn relocate_and_validate(
     stage: &Path,
-    old: &Path,
+    old_roots: &[&Path],
     new: &Path,
 ) -> io::Result<()> {
+    let mut sorted_roots = old_roots.to_vec();
+    sorted_roots.sort_by_key(|root| {
+        std::cmp::Reverse(normalized_component_count(root))
+    });
+    let old_roots = sorted_roots.as_slice();
     SessionIndex::load(stage)?;
-    rewrite_json(&SessionIndex::path(stage), |index| paths(index, old, new))?;
+    rewrite_json(&SessionIndex::path(stage), |index| {
+        paths(index, old_roots, new);
+    })?;
     match flowy_agent::validate_session_index(stage) {
         Ok(()) => rewrite_json(&stage.join("sessions/index.json"), |index| {
-            paths(index, old, new);
+            paths(index, old_roots, new);
         })?,
         // Boot already quarantines this derived index and rebuilds it from
         // the structured history, which has passed its own decoder above.
@@ -31,19 +38,19 @@ pub(super) fn relocate_and_validate(
         AcceptanceQueue::is_valid_journal_record,
         |entry| {
             if let Some(draft) = entry.get_mut("draft_target") {
-                paths(draft, old, new);
+                paths(draft, old_roots, new);
             }
         },
     )?;
     rewrite_journal(
         &stage.join("delivery/reports.jsonl"),
         |bytes| serde_json::from_slice::<Report>(bytes).is_ok(),
-        |entry| paths(entry, old, new),
+        |entry| paths(entry, old_roots, new),
     )?;
     rewrite_journal(
         &stage.join("delivery/events.jsonl"),
         DeliveryStore::is_valid_audit_event,
-        |entry| paths(entry, old, new),
+        |entry| paths(entry, old_roots, new),
     )?;
 
     for file in [
@@ -88,22 +95,22 @@ pub(super) fn relocate_and_validate(
     verify_artifacts(&stage.join("artifacts"))
 }
 
-fn paths(value: &mut Value, old: &Path, new: &Path) {
+fn paths(value: &mut Value, old_roots: &[&Path], new: &Path) {
     match value {
         Value::Array(items) => {
             for item in items {
-                paths(item, old, new);
+                paths(item, old_roots, new);
             }
         }
         Value::Object(fields) => {
-            if relocate(fields.get_mut("artifact_path"), old, new) {
+            if relocate(fields.get_mut("artifact_path"), old_roots, new) {
                 // The delivery store lazily derives the key from the new path.
                 fields.remove("artifact_key");
             }
-            relocate(fields.get_mut("workspace_root"), old, new);
+            relocate(fields.get_mut("workspace_root"), old_roots, new);
             if fields.get("kind").and_then(Value::as_str) == Some("file_change")
             {
-                relocate(fields.get_mut("path"), old, new);
+                relocate(fields.get_mut("path"), old_roots, new);
             }
             if fields.get("kind").and_then(Value::as_str)
                 == Some("file_changes")
@@ -111,13 +118,13 @@ fn paths(value: &mut Value, old: &Path, new: &Path) {
                     fields.get_mut("files").and_then(Value::as_array_mut)
             {
                 for file in files {
-                    relocate(file.get_mut("path"), old, new);
+                    relocate(file.get_mut("path"), old_roots, new);
                 }
             }
             for (name, child) in fields {
                 match name.as_str() {
                     "workspace" | "session_workspace" => {
-                        relocate(child.get_mut("root"), old, new);
+                        relocate(child.get_mut("root"), old_roots, new);
                     }
                     "last_stop_handoff" => {
                         if let Some(files) = child
@@ -125,13 +132,13 @@ fn paths(value: &mut Value, old: &Path, new: &Path) {
                             .and_then(Value::as_array_mut)
                         {
                             for file in files {
-                                relocate(Some(file), old, new);
+                                relocate(Some(file), old_roots, new);
                             }
                         }
                     }
                     // Historical model messages may contain arbitrary tool JSON.
                     "messages" => {}
-                    _ => paths(child, old, new),
+                    _ => paths(child, old_roots, new),
                 }
             }
         }
@@ -139,43 +146,64 @@ fn paths(value: &mut Value, old: &Path, new: &Path) {
     }
 }
 
-fn relocate(value: Option<&mut Value>, old: &Path, new: &Path) -> bool {
+fn relocate(
+    value: Option<&mut Value>,
+    old_roots: &[&Path],
+    new: &Path,
+) -> bool {
     let Some(Value::String(value)) = value else {
         return false;
     };
     let raw = normalize_windows_prefix(value);
-    let old = old.to_string_lossy();
-    let old = normalize_windows_prefix(&old);
-    let old = Path::new(old.as_ref());
     let path = Path::new(raw.as_ref());
-    let mut path_components = path.components();
-    for component in old.components() {
-        let Some(candidate) = path_components.next() else {
-            return false;
-        };
-        if !candidate
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&component.as_os_str().to_string_lossy())
-        {
-            return false;
-        }
-    }
-    if !path.is_absolute()
-        || path_components
-            .clone()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
+    if !path.is_absolute() {
         return false;
     }
-    *value = new
-        .join(path_components.as_path())
-        .to_string_lossy()
-        .into_owned();
-    true
+    for old in old_roots {
+        if let Some(rebased) = rebase_under_root(path, old, new) {
+            *value = rebased;
+            return true;
+        }
+    }
+    false
 }
 
-fn normalize_windows_prefix(value: &str) -> Cow<'_, str> {
+fn normalized_component_count(path: &Path) -> usize {
+    let raw = path.to_string_lossy();
+    let normalized = normalize_windows_prefix(&raw);
+    Path::new(normalized.as_ref()).components().count()
+}
+
+fn rebase_under_root(path: &Path, old: &Path, new: &Path) -> Option<String> {
+    let old_raw = old.to_string_lossy();
+    let old_norm = normalize_windows_prefix(&old_raw);
+    let old_path = Path::new(old_norm.as_ref());
+    if !old_path.is_absolute() {
+        return None;
+    }
+    let mut path_components = path.components();
+    for component in old_path.components() {
+        let candidate = path_components.next()?;
+        if candidate.as_os_str().to_string_lossy().to_lowercase()
+            != component.as_os_str().to_string_lossy().to_lowercase()
+        {
+            return None;
+        }
+    }
+    if path_components
+        .clone()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(
+        new.join(path_components.as_path())
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+pub(super) fn normalize_windows_prefix(value: &str) -> Cow<'_, str> {
     if let Some(rest) = value.strip_prefix(r"\\?\") {
         if rest.as_bytes().get(1) == Some(&b':') {
             return Cow::Borrowed(rest);
@@ -302,7 +330,7 @@ mod tests {
         let mut value = Value::from(
             r"\\?\UNC\SERVER\profiles\Flowy\Flowy\data\sessions\report.md",
         );
-        assert!(relocate(Some(&mut value), old, new));
+        assert!(relocate(Some(&mut value), &[old], new));
         assert_eq!(
             value,
             r"\\server\profiles\FlowyStudio\data\sessions\report.md"
@@ -313,8 +341,54 @@ mod tests {
             r"\\?\UNC\server\profiles\Flowy\Flowy\data\..\report.md",
         ] {
             let mut value = Value::from(path);
-            assert!(!relocate(Some(&mut value), old, new));
+            assert!(!relocate(Some(&mut value), &[old], new));
             assert_eq!(value, path);
+        }
+    }
+
+    #[test]
+    fn relocates_both_logical_and_junction_canonical_roots_only() {
+        let logical =
+            Path::new(r"C:\Users\alice\AppData\Roaming\Flowy\Flowy\data");
+        let canonical = Path::new(r"\\?\D:\storage\flowy-appdata\Flowy\data");
+        let new = Path::new(r"C:\Users\alice\AppData\Roaming\FlowyStudio\data");
+        let roots = [logical, canonical];
+
+        let mut logical_val = Value::from(
+            r"C:\Users\alice\AppData\Roaming\Flowy\Flowy\data\sessions\workspaces\s-1",
+        );
+        assert!(relocate(Some(&mut logical_val), &roots, new));
+        assert_eq!(
+            logical_val,
+            r"C:\Users\alice\AppData\Roaming\FlowyStudio\data\sessions\workspaces\s-1"
+        );
+
+        let mut canonical_val = Value::from(
+            r"D:\storage\flowy-appdata\Flowy\data\sessions\workspaces\s-2",
+        );
+        assert!(relocate(Some(&mut canonical_val), &roots, new));
+        assert_eq!(
+            canonical_val,
+            r"C:\Users\alice\AppData\Roaming\FlowyStudio\data\sessions\workspaces\s-2"
+        );
+
+        let mut verbatim_canonical = Value::from(
+            r"\\?\d:\STORAGE\flowy-appdata\Flowy\data\artifacts\report.md",
+        );
+        assert!(relocate(Some(&mut verbatim_canonical), &roots, new));
+        assert_eq!(
+            verbatim_canonical,
+            r"C:\Users\alice\AppData\Roaming\FlowyStudio\data\artifacts\report.md"
+        );
+
+        for external in [
+            r"D:\storage\flowy-appdata\Flowy\data-other\report.md",
+            r"D:\storage\other-project\src\main.rs",
+            r"C:\Users\alice\AppData\Roaming\Flowy\Flowy\data\..\escape.md",
+        ] {
+            let mut value = Value::from(external);
+            assert!(!relocate(Some(&mut value), &roots, new));
+            assert_eq!(value, external);
         }
     }
 }
