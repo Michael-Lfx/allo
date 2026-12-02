@@ -4,10 +4,10 @@
 //! `gpui-pre =0.3.14` does not provide native element-level `backdrop-filter`.
 //! On Windows, this module captures the live window client pixels with
 //! `PrintWindow(PW_RENDERFULLCONTENT)` in native top-down 32bpp BGRA order,
-//! downsamples to quarter logical resolution, applies a 3-pass separable box
-//! blur with clamped edge sampling (approximating a ~16px Gaussian blur with
-//! zero dark border halos), and hands the result to GPUI as a single
-//! `Arc<gpui::RenderImage>`.
+//! downsamples to half logical resolution, applies a 3-pass separable box blur
+//! with clamped edge sampling (approximating a crisp ~5px Manus-style frosted
+//! Gaussian blur with zero dark border halos), and hands the result to GPUI as
+//! a single `Arc<gpui::RenderImage>`.
 //!
 //! All failures — headless `TestWindow`, non-Windows platforms, zero/blank
 //! captures, or window/theme changes — degrade cleanly to `None` so
@@ -23,13 +23,13 @@ use std::time::Instant;
 /// client captures.
 const MIN_BLUR_DIMENSION: u32 = 16;
 
-/// Base downsample factor at 1.0x DPI (`1/4` logical resolution).
-const BASE_DOWNSAMPLE_FACTOR: f32 = 4.0;
+/// Base downsample factor at 1.0x DPI (`1/2` logical resolution).
+const BASE_DOWNSAMPLE_FACTOR: f32 = 2.0;
 
-/// Separable box-blur radius at quarter logical resolution (`3` passes at
-/// radius `4` produce `sigma ≈ 4.47` quarter-res px ≈ `16–18px` logical
-/// Gaussian blur).
-const BLUR_RADIUS: usize = 4;
+/// Separable box-blur radius at half logical resolution (`3` passes at radius
+/// `2` produce `sigma = sqrt(3 * (5^2 - 1) / 12) = sqrt(6) ≈ 2.45` half-res px
+/// ≈ `4.9px` logical Gaussian blur, matching Manus's crisp frosted silhouettes).
+const BLUR_RADIUS: usize = 2;
 
 /// Number of separable H+V box-blur passes (`3` passes closely approximate a
 /// smooth Gaussian kernel).
@@ -206,7 +206,7 @@ pub fn window_client_size(window: &Window) -> Option<ClientPixelSize> {
 
 /// Captures and blurs the live client pixels of `window` into a GPU image.
 ///
-/// Validates that the frame is non-blank, downsamples to quarter logical
+/// Validates that the frame is non-blank, downsamples to half logical
 /// resolution, runs a 3-pass separable clamped box blur, and wraps the result
 /// into `Arc<RenderImage>`.
 pub fn capture_blurred_backdrop(
@@ -300,7 +300,7 @@ fn capture_blurred_backdrop_with_options(
     Some((image, captured.size))
 }
 
-/// Computes quarter logical-resolution blur dimensions from physical client
+/// Computes half logical-resolution blur dimensions from physical client
 /// dimensions and DPI `scale_factor`, floored at `16px` (or the source size
 /// for tiny surfaces).
 pub fn target_blur_dimensions(
@@ -839,15 +839,15 @@ mod tests {
 
     #[test]
     fn target_blur_dimensions_scales_and_floors_cleanly() {
-        assert_eq!(target_blur_dimensions(1280, 820, 1.0), (320, 205));
-        assert_eq!(target_blur_dimensions(900, 640, 1.0), (225, 160));
+        assert_eq!(target_blur_dimensions(1280, 820, 1.0), (640, 410));
+        assert_eq!(target_blur_dimensions(900, 640, 1.0), (450, 320));
         // DPI-invariant blur size on 150% and 200% displays.
-        assert_eq!(target_blur_dimensions(1920, 1230, 1.5), (320, 205));
-        assert_eq!(target_blur_dimensions(2560, 1640, 2.0), (320, 205));
+        assert_eq!(target_blur_dimensions(1920, 1230, 1.5), (640, 410));
+        assert_eq!(target_blur_dimensions(2560, 1640, 2.0), (640, 410));
         // Floors at 16px when source is larger than 16px, never upscales tiny frames.
-        assert_eq!(target_blur_dimensions(40, 32, 1.0), (16, 16));
+        assert_eq!(target_blur_dimensions(40, 24, 1.0), (20, 16));
         assert_eq!(target_blur_dimensions(8, 12, 1.0), (8, 12));
-        assert_eq!(target_blur_dimensions(0, 100, 1.0), (0, 25));
+        assert_eq!(target_blur_dimensions(0, 100, 1.0), (0, 50));
     }
 
     #[test]
