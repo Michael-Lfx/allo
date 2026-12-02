@@ -91,7 +91,11 @@ fn is_work_cancellable(state: &str) -> bool {
 /// `awaiting_approval` have no running turn to stop and are resolved via their
 /// open/card action instead, while running root turns and child `Worker` rows
 /// remain cancellable.
-pub fn is_work_row_cancellable(work: &ChildWorkSummary) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "explicit crate-visible helper inside private router_works module"
+)]
+pub(crate) fn is_work_row_cancellable(work: &ChildWorkSummary) -> bool {
     is_work_cancellable(&work.state)
         && !(work.work_id == work.root_session_id
             && work.state == "awaiting_approval")
@@ -231,14 +235,66 @@ impl StudioPanel {
             .collect()
     }
 
+    fn collect_session_popover_works(
+        &self,
+        session_id: &str,
+        session_title: &str,
+        updated_at: u64,
+        seen_work_ids: &mut HashSet<String>,
+        seen_card_entries: &mut HashSet<(String, Option<String>)>,
+    ) -> Vec<ChildWorkSummary> {
+        let role = self.agent.session_role(session_id);
+        if role == SessionRole::Worker {
+            return Vec::new();
+        }
+        let mut collected = Vec::new();
+        if role == SessionRole::Router {
+            for work in self.agent.child_works(session_id) {
+                let keep = is_work_in_flight(&work.state)
+                    || (is_work_attention(&work.state)
+                        && self.has_active_work_attention(
+                            &work.root_session_id,
+                            &work.work_id,
+                        ));
+                if keep {
+                    seen_work_ids.insert(work.work_id.clone());
+                    for expanded in self.expand_waiting_work_cards(work) {
+                        let cid = expanded
+                            .pending_cards
+                            .first()
+                            .map(|c| c.card_id().to_owned());
+                        if seen_card_entries
+                            .insert((expanded.work_id.clone(), cid))
+                        {
+                            collected.push(expanded);
+                        }
+                    }
+                }
+            }
+        }
+        for self_card in self.session_self_waiting_cards(
+            session_id,
+            session_title.to_owned(),
+            updated_at,
+        ) {
+            let cid = self_card
+                .pending_cards
+                .first()
+                .map(|c| c.card_id().to_owned());
+            seen_work_ids.insert(self_card.work_id.clone());
+            if seen_card_entries.insert((self_card.work_id.clone(), cid)) {
+                collected.push(self_card);
+            }
+        }
+        collected
+    }
+
     /// Collect deduplicated active/attention child works for the current
     /// conversation and other top-level conversations, folding any remaining
     /// active/in-flight legacy `Standard` sessions and non-Worker receipts
     /// directly into the unified task list until settled.
     pub(crate) fn collect_popover_works(&self) -> PopoverWorksSnapshot {
         let active_id = self.agent.active_session_id();
-        let active_role =
-            active_id.as_deref().map(|sid| self.agent.session_role(sid));
         let sessions = self.agent.list_sessions();
         let titles: HashMap<&str, &str> = sessions
             .iter()
@@ -256,60 +312,21 @@ impl StudioPanel {
         let mut other_works: Vec<(String, ChildWorkSummary)> = Vec::new();
 
         if let Some(active_sid) = active_id.as_deref() {
-            if active_role == Some(SessionRole::Router) {
-                for work in self.agent.child_works(active_sid) {
-                    let keep = is_work_in_flight(&work.state)
-                        || (is_work_attention(&work.state)
-                            && self.has_active_work_attention(
-                                &work.root_session_id,
-                                &work.work_id,
-                            ));
-                    if keep {
-                        seen_work_ids.insert(work.work_id.clone());
-                        for expanded in self.expand_waiting_work_cards(work) {
-                            let cid = expanded
-                                .pending_cards
-                                .first()
-                                .map(|c| c.card_id().to_owned());
-                            if seen_card_entries
-                                .insert((expanded.work_id.clone(), cid))
-                            {
-                                current_works.push(expanded);
-                            }
-                        }
-                    }
-                }
-            }
-            if active_role != Some(SessionRole::Worker) {
-                for self_card in self.session_self_waiting_cards(
-                    active_sid,
-                    titles
-                        .get(active_sid)
-                        .copied()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    updated_map.get(active_sid).copied().unwrap_or(0),
-                ) {
-                    let cid = self_card
-                        .pending_cards
-                        .first()
-                        .map(|c| c.card_id().to_owned());
-                    seen_work_ids.insert(self_card.work_id.clone());
-                    if seen_card_entries
-                        .insert((self_card.work_id.clone(), cid))
-                    {
-                        current_works.push(self_card);
-                    }
-                }
-            }
+            let active_title =
+                titles.get(active_sid).copied().unwrap_or_default();
+            let active_updated =
+                updated_map.get(active_sid).copied().unwrap_or(0);
+            current_works.extend(self.collect_session_popover_works(
+                active_sid,
+                active_title,
+                active_updated,
+                &mut seen_work_ids,
+                &mut seen_card_entries,
+            ));
         }
 
         for s in &sessions {
             if s.archived || active_id.as_deref() == Some(s.id.as_str()) {
-                continue;
-            }
-            let role = self.agent.session_role(&s.id);
-            if role == SessionRole::Worker {
                 continue;
             }
             let parent_title = if s.title.trim().is_empty() {
@@ -317,45 +334,16 @@ impl StudioPanel {
             } else {
                 crate::ports::redact_trace_text(&s.title)
             };
-            if role == SessionRole::Router {
-                for work in self.agent.child_works(&s.id) {
-                    let keep = is_work_in_flight(&work.state)
-                        || (is_work_attention(&work.state)
-                            && self.has_active_work_attention(
-                                &work.root_session_id,
-                                &work.work_id,
-                            ));
-                    if keep {
-                        seen_work_ids.insert(work.work_id.clone());
-                        for expanded in self.expand_waiting_work_cards(work) {
-                            let cid = expanded
-                                .pending_cards
-                                .first()
-                                .map(|c| c.card_id().to_owned());
-                            if seen_card_entries
-                                .insert((expanded.work_id.clone(), cid))
-                            {
-                                other_works
-                                    .push((parent_title.clone(), expanded));
-                            }
-                        }
-                    }
-                }
-            }
-            for self_card in self.session_self_waiting_cards(
+            let works = self.collect_session_popover_works(
                 &s.id,
-                parent_title.clone(),
+                &parent_title,
                 s.updated_at,
-            ) {
-                let cid = self_card
-                    .pending_cards
-                    .first()
-                    .map(|c| c.card_id().to_owned());
-                seen_work_ids.insert(self_card.work_id.clone());
-                if seen_card_entries.insert((self_card.work_id.clone(), cid)) {
-                    other_works.push((parent_title.clone(), self_card));
-                }
-            }
+                &mut seen_work_ids,
+                &mut seen_card_entries,
+            );
+            other_works.extend(
+                works.into_iter().map(|work| (parent_title.clone(), work)),
+            );
         }
 
         let known_session_ids: HashSet<&str> =

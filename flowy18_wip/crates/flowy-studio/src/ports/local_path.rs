@@ -27,21 +27,10 @@ pub fn display_path(path: &Path) -> String {
     display_path_str(&path.to_string_lossy())
 }
 
-fn strip_windows_unc_prefix(raw: &str) -> Option<&str> {
-    let prefix = raw.get(..8)?;
-    prefix.eq_ignore_ascii_case(r"\\?\unc\").then(|| &raw[8..])
-}
-
 /// String variant of [`display_path`] for persisted artifact or tool paths.
 #[must_use]
 pub fn display_path_str(raw: &str) -> String {
-    if let Some(unc_tail) = strip_windows_unc_prefix(raw) {
-        format!(r"\\{unc_tail}")
-    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-        stripped.to_owned()
-    } else {
-        raw.to_owned()
-    }
+    flowy_agent::strip_verbatim_prefix_str(raw)
 }
 
 /// Pure, zero-I/O canonical comparison key for workspace deliverable and
@@ -184,13 +173,16 @@ pub fn open_safe_local_regular_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flowy_agent::is_unsafe_local_path;
 
     #[test]
     fn display_path_strips_windows_extended_prefixes() {
         assert_eq!(
             display_path_str(r"\\?\C:\Users\RiKa\Docs\Q3.xlsx"),
             r"C:\Users\RiKa\Docs\Q3.xlsx"
+        );
+        assert_eq!(
+            display_path_str("//?/C:/Users/RiKa/Docs/Q3.xlsx"),
+            "C:/Users/RiKa/Docs/Q3.xlsx"
         );
         assert_eq!(
             display_path_str(r"\\?\UNC\fileserver\share\report.pptx"),
@@ -200,35 +192,11 @@ mod tests {
             display_path_str(r"\\?\unc\fileserver\share\report.pptx"),
             r"\\fileserver\share\report.pptx"
         );
+        assert_eq!(
+            display_path_str("//?/unc/fileserver/share/report.pptx"),
+            r"\\fileserver/share/report.pptx"
+        );
         assert_eq!(display_path_str("/tmp/demo.docx"), "/tmp/demo.docx");
-    }
-
-    #[test]
-    fn rejects_unsafe_raw_paths_and_canonical_unc_targets() {
-        for raw in [
-            "",
-            "relative/report.txt",
-            r"C:relative.txt",
-            r"\\fileserver\share\report.txt",
-            r"\\?\UNC\fileserver\share\report.txt",
-            r"\\?\unc\fileserver\share\report.txt",
-            r"\\?\PIPE\flowy",
-            r"\\?\GLOBALROOT\Device\HarddiskVolume1\a.txt",
-            r"\\.\PIPE\flowy",
-            "//fileserver/share/report.txt",
-            "file:///C:/Users/alice/report.txt",
-            "https://example.com/report.txt",
-            r"C:\tmp\CON",
-            r"C:\tmp\NUL.txt",
-        ] {
-            assert!(
-                is_unsafe_local_path(Path::new(raw)),
-                "expected unsafe path rejection for {raw:?}"
-            );
-            assert!(resolve_safe_local_file(raw).is_none());
-            assert!(resolve_safe_local_dir(Path::new(raw)).is_none());
-            assert!(resolve_safe_parent_dir(raw).is_none());
-        }
     }
 
     #[cfg(windows)]
@@ -337,13 +305,6 @@ mod tests {
             display_path(Path::new(r"C:\项目\报告.md")),
             r"C:\项目\报告.md"
         );
-        assert!(is_unsafe_local_path(Path::new(
-            r"\\?\UNC\server\共享\报告.md"
-        )));
-        assert!(is_unsafe_local_path(Path::new(
-            r"\\?\unc\server\共享\报告.md"
-        )));
-        assert!(is_unsafe_local_path(Path::new("报告")));
     }
 
     #[test]

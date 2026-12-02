@@ -2788,9 +2788,14 @@ fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalat
         },
         "initial ro worker completed",
     );
+    let expected_project =
+        crate::resolve_safe_local_dir(&project).expect("resolve project dir");
     let w = handle.child_works(&router_id)[0].clone();
     assert_eq!(w.access_mode, WorkAccessMode::ReadOnly);
-    assert_eq!(w.workspace_root.as_deref(), Some(project.as_path()));
+    assert_eq!(
+        w.workspace_root.as_deref(),
+        Some(expected_project.as_path())
+    );
     *worker_id_slot.lock().unwrap() = w.work_id;
 
     // Attempt escalation ReadOnly -> ReadWrite: MUST be denied!
@@ -2835,7 +2840,7 @@ fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalat
     );
     assert_eq!(
         handle.child_works(&router_id)[0].workspace_root.as_deref(),
-        Some(project.as_path())
+        Some(expected_project.as_path())
     );
 }
 
@@ -17208,7 +17213,12 @@ fn pr4_r14_bound_workspace_rejects_unsafe_paths_and_leaf_link_while_allowing_saf
         Err("project.folder_unavailable"),
         "regular file must not pass as workspace directory"
     );
-    assert_eq!(super::validate_bound_workspace_dir(&nested), Ok(()));
+    let expected_nested =
+        crate::resolve_safe_local_dir(&nested).expect("resolve nested");
+    assert_eq!(
+        super::validate_bound_workspace_dir(&nested),
+        Ok(expected_nested.clone())
+    );
 
     #[cfg(windows)]
     {
@@ -17239,7 +17249,10 @@ fn pr4_r14_bound_workspace_rejects_unsafe_paths_and_leaf_link_while_allowing_saf
         // Bounded safe local ancestor NTFS junction is allowed (unified with
         // flowy-studio `resolve_safe_local_dir`).
         let via_ancestor = junction.join("nested");
-        assert_eq!(super::validate_bound_workspace_dir(&via_ancestor), Ok(()));
+        assert_eq!(
+            super::validate_bound_workspace_dir(&via_ancestor),
+            Ok(expected_nested.clone())
+        );
 
         let store = temp_dir("pr4-r14-junction-store");
         let handle = AgentHandle::new(store.to_path_buf());
@@ -17250,13 +17263,16 @@ fn pr4_r14_bound_workspace_rejects_unsafe_paths_and_leaf_link_while_allowing_saf
             }),
             Err("project.folder_unavailable")
         );
-        assert!(
-            handle
-                .create_router_project_session(AgentWorkspace {
-                    project_id: "p-anc-j".into(),
-                    root: via_ancestor,
-                })
-                .is_ok()
+        let anc_sid = handle
+            .create_router_project_session(AgentWorkspace {
+                project_id: "p-anc-j".into(),
+                root: via_ancestor,
+            })
+            .expect("ancestor junction session should succeed");
+        assert_eq!(
+            handle.session_bound_workspace(&anc_sid),
+            Some(expected_nested),
+            "persisted session workspace must store the clean canonicalized directory"
         );
         let _ = std::fs::remove_dir(&junction);
     }
@@ -17271,7 +17287,7 @@ fn pr4_r14_bound_workspace_rejects_unsafe_paths_and_leaf_link_while_allowing_saf
         );
         assert_eq!(
             super::validate_bound_workspace_dir(&link.join("nested")),
-            Ok(())
+            Ok(expected_nested)
         );
     }
 }

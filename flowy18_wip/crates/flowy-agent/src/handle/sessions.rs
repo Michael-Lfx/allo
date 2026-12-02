@@ -429,8 +429,7 @@ impl AgentHandle {
                 45,
             );
             if let Some(root) = workspace_root.as_deref() {
-                let clean_root =
-                    crate::conversation_artifacts::strip_verbatim_prefix(root);
+                let clean_root = crate::local_path::strip_verbatim_prefix(root);
                 let ws_path_lower = clean_root
                     .to_string_lossy()
                     .replace('\\', "/")
