@@ -86,6 +86,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",
     "socks",
+    "stream",
 ] }
 directories = "6"
 getrandom = "0.3"
@@ -119,6 +120,9 @@ sha2 = "0.10"
 rustix = { version = "1.1.6", features = ["fs"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip", "zlib", "brotli"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 # Lint gates follow omatrack's policy: the checks that catch real defects are
 # errors, and every deliberate omission is written down instead of silently
