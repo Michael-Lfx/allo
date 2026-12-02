@@ -70,7 +70,7 @@ flowchart LR
 | resources / prompts / sampling / elicitation | 不做 | 无实际需求 |
 | OAuth、token 存储 | 不做 | 凭据存储在 `BLOCKED.md` §5 硬阻塞 |
 | 旧 HTTP+SSE 传输 | 不做 | 已被 Streamable HTTP 取代 |
-| Streamable HTTP（无鉴权） | 📋 第二版 | 见 D5 |
+| Streamable HTTP（无鉴权） | 📋 第二版（用户 `mcp.json` 的远程 server）；内置联网搜索例外，见 D5 | 见 D5 |
 | 设置页 | ✅ 已实现 | 见 §3.6 |
 | 图片 / 音频结果 | 丢弃并留说明 | `ContentBlock` 无 `Image` 变体（`router-work-and-tool-extension.md` D6） |
 
@@ -172,7 +172,7 @@ sequenceDiagram
 | **D2** | pi 侧接入 | **不用 `rpi-mcp-adapter`** | ❌ 需要 pi 扩展宿主，且只有 `mcp_call` 一个入口，逐工具审批与 `tool_search` 失效 |
 | **D3** | Provider 粒度 | **一个 server 一个 Provider，id `mcp:<server>`** | ❌ 单个总 Provider：一个 server 变更会作废所有 server 的审批，也无法独立注销 |
 | **D4** | 审批默认值 | **默认 `Ask`，`auto_approve` 白名单放行** | ❌ 信任 `readOnlyHint`：由 server 自报，不可验证 |
-| **D5** | Streamable HTTP | **延后到第二版，只做无鉴权** | ❌ 首版就做：多数远程 server 需 OAuth，依赖被阻塞的凭据存储；且 `rmcp` HTTP feature 引入 `reqwest` 0.13，与工作区 0.12 并存 |
+| **D5** | Streamable HTTP | **延后到第二版，只做无鉴权**（例外：[内置联网搜索](web-tools.md)在 `flowy-mcp::remote` 内置最小 Streamable HTTP 客户端，只连无需鉴权的固定端点，不读 `mcp.json`、不经过 Hub，不改变本决策对用户自配 server 的范围） | ❌ 首版就做：多数远程 server 需 OAuth，依赖被阻塞的凭据存储；且 `rmcp` HTTP feature 引入 `reqwest` 0.13，与工作区 0.12 并存 |
 | **D6** | 进程回收 | **`process-wrap` 的 `JobObject` / `ProcessGroup` ＋ `KillOnDrop`** | ❌ 只杀直接子进程：`npx` 等启动器的孙进程会泄漏 |
 
 ## 5. 验收标准与验证矩阵
