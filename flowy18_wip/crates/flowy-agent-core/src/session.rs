@@ -668,6 +668,11 @@ pub struct SessionRecord {
     /// Workspace access mode (`read_only` or `read_write`); immutable across worker resumes.
     #[serde(default, skip_serializing_if = "WorkAccessMode::is_default")]
     pub access_mode: WorkAccessMode,
+    /// Whether this `ReadOnly` Worker may use the built-in web tools
+    /// (`web_search`). Orthogonal to `access_mode`: it never widens
+    /// workspace access, and is immutable across worker resumes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub web_access: bool,
     /// Durable FIFO user follow-ups accepted while this Router session was streaming.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_router_followups: Vec<PendingRouterFollowup>,

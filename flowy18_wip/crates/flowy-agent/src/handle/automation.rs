@@ -141,6 +141,7 @@ impl Harness {
                 request_id: Some(format!("{RUN_REQUEST_PREFIX}{run_id}")),
                 call_id: None,
                 caller_submission_id: None,
+                web_access: false,
                 dependency: None,
             },
         )

@@ -2668,6 +2668,11 @@ fn redact_tool_target(
         }
         return "shell_local".to_owned();
     }
+    // Search terms and fetched URLs are user content; keep them out of the
+    // timeline log entirely.
+    if matches!(name, "web_search" | "web_fetch") {
+        return String::new();
+    }
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -2679,4 +2684,42 @@ fn redact_tool_target(
         return format!("{scheme}://{host_only}");
     }
     flowy_agent_core::log_preview(trimmed, 64)
+}
+
+#[cfg(test)]
+mod redact_tool_target_tests {
+    use super::redact_tool_target;
+    use serde_json::json;
+
+    #[test]
+    fn web_tools_never_log_search_terms_or_urls() {
+        let search = json!({ "query": "my private search" });
+        assert_eq!(
+            redact_tool_target("web_search", "my private search", &search),
+            ""
+        );
+        let fetch = json!({ "url": "https://example.com/a?token=secret" });
+        assert_eq!(
+            redact_tool_target(
+                "web_fetch",
+                "https://example.com/a?token=secret",
+                &fetch
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn other_tools_keep_their_redacted_targets() {
+        let args = json!({ "path": "src/main.rs" });
+        assert_eq!(
+            redact_tool_target("read_file", "src/main.rs", &args),
+            "src/main.rs"
+        );
+        let url = json!({});
+        assert_eq!(
+            redact_tool_target("curl", "https://example.com/a?x=1", &url),
+            "https://example.com"
+        );
+    }
 }

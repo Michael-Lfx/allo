@@ -101,6 +101,9 @@ pub(super) struct DispatchWorkRequest {
     pub(super) call_id: Option<String>,
     pub(super) caller_submission_id: Option<String>,
     pub(super) dependency: Option<WorkDependencySpec>,
+    /// `ReadOnly` Worker may also use `web_search`. Never widens workspace
+    /// access.
+    pub(super) web_access: bool,
 }
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
@@ -612,6 +615,7 @@ pub(super) fn dispatch_work_tool(
             "properties": {
                 "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker." },
                 "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. `read_only` ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Tasks needing shell commands, network/curl calls, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
+                "web_access": { "type": "boolean", "description": "Only with `mode` = `read_only`: also expose `web_search` (queries go to third-party search services). Still no shell, no file writes, no extensions." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
                 "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit deliverables promised to the user (e.g. `news_brief.md` or `.md`) to bind to this task's contract." },
@@ -650,6 +654,24 @@ pub(super) fn dispatch_work_tool(
                         );
                     }
                 };
+                let web_access = match args.arguments.get("web_access") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(flag)) => *flag,
+                    Some(_) => {
+                        return ToolExecutionResult::error(
+                            "INVALID_ARGS",
+                            "`web_access` must be a boolean",
+                        );
+                    }
+                };
+                if web_access
+                    && requested_mode != Some(WorkAccessMode::ReadOnly)
+                {
+                    return ToolExecutionResult::error(
+                        "INVALID_ARGS",
+                        "`web_access` requires `mode` = `read_only`",
+                    );
+                }
                 let target_work_id =
                     arg_opt_str(&args.arguments, "target_work_id");
                 let target_object_ids: Vec<String> = args
@@ -760,6 +782,7 @@ pub(super) fn dispatch_work_tool(
                     request_id,
                     call_id,
                     caller_submission_id: ctx.submission_id,
+                    web_access,
                     dependency,
                 };
                 let caller_sub_for_err = req.caller_submission_id.clone();
@@ -2155,7 +2178,7 @@ impl Harness {
                 &live_assistant_texts,
                 &req,
             );
-            let fingerprint = dispatch_fingerprint_with_dependency(
+            let base_fingerprint = dispatch_fingerprint_with_dependency(
                 "dispatch",
                 req.target_work_id.as_deref(),
                 req.requested_mode,
@@ -2164,6 +2187,15 @@ impl Harness {
                 req.dependency.as_ref(),
                 &expected_deliverables,
             );
+            // Only mixed in when set, so existing idempotency records keep
+            // matching.
+            let fingerprint = if req.web_access {
+                crate::delivery::hash_bytes(
+                    format!("{base_fingerprint}:web_access").as_bytes(),
+                )
+            } else {
+                base_fingerprint
+            };
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 router_id,
@@ -2354,6 +2386,9 @@ impl Harness {
                     {
                         return Err("ACCESS_MODE_ESCALATION_DENIED");
                     }
+                    if req.web_access && !worker.web_access {
+                        return Err("WEB_ACCESS_ESCALATION_DENIED");
+                    }
                     (target_id, worker.access_mode, false, None)
                 } else {
                     let mode =
@@ -2410,6 +2445,15 @@ impl Harness {
                         )
                         .is_err()
                     {
+                        if let Some(dir) = home_dir.as_deref() {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                        return Err("STORAGE_ERROR");
+                    }
+                    if req.web_access
+                        && engine.set_web_access(&worker_id, true).is_err()
+                    {
+                        let _ = engine.remove_session(&worker_id);
                         if let Some(dir) = home_dir.as_deref() {
                             let _ = std::fs::remove_dir_all(dir);
                         }
