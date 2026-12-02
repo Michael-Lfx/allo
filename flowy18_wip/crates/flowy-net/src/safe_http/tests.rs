@@ -12,16 +12,6 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::ProxyDetector;
-
-#[derive(Debug)]
-struct FixedProxy(bool);
-
-impl ProxyDetector for FixedProxy {
-    fn has_effective_proxy(&self) -> bool {
-        self.0
-    }
-}
 
 fn ip(text: &str) -> IpAddr {
     text.parse().expect("ip literal")
@@ -31,13 +21,12 @@ fn url(text: &str) -> Url {
     Url::parse(text).expect("url")
 }
 
-/// Loopback allowed, no proxy, OS lookup.
+/// Loopback allowed, OS lookup.
 fn local_client(policy: SafeHttpPolicy) -> SafeHttpClient {
     SafeHttpClient::with_parts(
         policy,
         Arc::new(AllowLoopbackIpPolicy),
         Arc::new(SystemLookup),
-        Arc::new(FixedProxy(false)),
     )
 }
 
@@ -245,11 +234,6 @@ fn ip_policy_classifies_every_documented_range() {
             Err(BlockReason::PrivateAddress),
             "{text}"
         );
-        assert_eq!(
-            AllowFakeIpPolicy.check(ip(text)),
-            Err(BlockReason::PrivateAddress),
-            "{text}"
-        );
     }
     for text in ["198.18.0.1", "198.19.255.255", "::ffff:198.18.0.1"] {
         assert_eq!(
@@ -257,7 +241,6 @@ fn ip_policy_classifies_every_documented_range() {
             Err(BlockReason::FakeIpDetected),
             "{text}"
         );
-        assert_eq!(AllowFakeIpPolicy.check(ip(text)), Ok(()), "{text}");
     }
 }
 
@@ -363,22 +346,14 @@ async fn rebinding_answer_is_caught_on_the_second_lookup() {
 }
 
 #[tokio::test]
-async fn fake_ip_range_is_reported_and_can_be_allowed() {
-    let strict = SafeDnsResolver::new(
+async fn fake_ip_range_is_reported() {
+    let resolver = SafeDnsResolver::new(
         fake_lookup(vec![vec!["198.18.0.5"]]),
         Arc::new(StrictPublicIpPolicy),
     );
     assert_eq!(
-        strict.resolve_checked("a.test").await,
+        resolver.resolve_checked("a.test").await,
         Err(SafeHttpError::Blocked(BlockReason::FakeIpDetected))
-    );
-    let relaxed = SafeDnsResolver::new(
-        fake_lookup(vec![vec!["198.18.0.5"]]),
-        Arc::new(AllowFakeIpPolicy),
-    );
-    assert_eq!(
-        relaxed.resolve_checked("a.test").await,
-        Ok(vec![ip("198.18.0.5")])
     );
 }
 
@@ -391,63 +366,10 @@ async fn connection_is_pinned_to_the_validated_address() {
         SafeHttpPolicy::default(),
         Arc::new(AllowLoopbackIpPolicy),
         fake_lookup(vec![vec!["127.0.0.1"], vec!["10.0.0.1"]]),
-        Arc::new(FixedProxy(false)),
     );
     let target = url(&format!("http://pinned.test:{}/", server.addr.port()));
     let outcome = fetch(&client, &target, &page_options()).await;
     assert_eq!(body_of(outcome), b"pinned");
-}
-
-// --- Proxy modes ---------------------------------------------------------
-
-#[tokio::test]
-async fn deny_when_proxied_blocks_only_while_a_proxy_is_active() {
-    let server = serve(ok_html(b"hi"), false).await;
-    let policy = SafeHttpPolicy {
-        proxy_mode: ProxyMode::DenyWhenProxied,
-        ..SafeHttpPolicy::default()
-    };
-    let proxied = SafeHttpClient::with_parts(
-        policy.clone(),
-        Arc::new(AllowLoopbackIpPolicy),
-        Arc::new(SystemLookup),
-        Arc::new(FixedProxy(true)),
-    );
-    assert_eq!(
-        fetch(&proxied, &server.url("/"), &page_options())
-            .await
-            .err(),
-        Some(SafeHttpError::Blocked(BlockReason::ProxyPolicy))
-    );
-    let direct = SafeHttpClient::with_parts(
-        policy,
-        Arc::new(AllowLoopbackIpPolicy),
-        Arc::new(SystemLookup),
-        Arc::new(FixedProxy(false)),
-    );
-    assert_eq!(
-        body_of(fetch(&direct, &server.url("/"), &page_options()).await),
-        b"hi"
-    );
-}
-
-#[tokio::test]
-async fn system_proxy_mode_still_refuses_hosts_that_resolve_privately() {
-    let client = SafeHttpClient::with_parts(
-        SafeHttpPolicy {
-            proxy_mode: ProxyMode::SystemProxyHostChecked,
-            ..SafeHttpPolicy::default()
-        },
-        Arc::new(StrictPublicIpPolicy),
-        fake_lookup(vec![vec!["10.0.0.1"]]),
-        Arc::new(FixedProxy(true)),
-    );
-    assert_eq!(
-        fetch(&client, &url("http://intranet.example/"), &page_options())
-            .await
-            .err(),
-        Some(SafeHttpError::Blocked(BlockReason::PrivateAddress))
-    );
 }
 
 // --- Bodies, limits and encodings ---------------------------------------

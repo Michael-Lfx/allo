@@ -11,10 +11,7 @@
 mod proxy;
 pub mod safe_http;
 
-pub use proxy::{
-    ProxyDetector, SystemProxyDetector, apply_proxy, apply_proxy_async,
-    has_effective_proxy,
-};
+pub use proxy::{apply_proxy, apply_proxy_async};
 
 use reqwest::blocking::{Client, ClientBuilder};
 

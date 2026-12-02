@@ -503,6 +503,8 @@ struct UiState {
     web_tools_enabled: Arc<AtomicBool>,
     /// Built on first use so constructing the host never builds HTTP clients.
     web_search_router: OnceLock<Arc<crate::web_tools::SearchRouter>>,
+    /// Fetch service and per-session trusted URLs for `web_fetch`.
+    web_fetch_host: crate::web_tools::fetch::host::FetchHost,
     updates: Mutex<VecDeque<AgentUpdate>>,
     notified_quarantined: Mutex<BTreeSet<String>>,
     load_failed: Mutex<bool>,
@@ -529,13 +531,38 @@ impl UiState {
     /// built on first use.
     pub(super) fn web_search_tool(
         &self,
+        session_id: &str,
     ) -> Arc<flowy_agent_core::tools::ToolDefinition> {
         let router = self.web_search_router.get_or_init(|| {
             Arc::new(crate::web_tools::default_search_router())
         });
-        Arc::new(crate::web_tools::web_search_definition(
+        Arc::new(crate::web_tools::web_search_definition_with_trust(
             Arc::clone(&self.web_tools_enabled),
             Arc::clone(router),
+            Some(self.web_fetch_host.trust_for(session_id)),
+        ))
+    }
+
+    /// `web_fetch` for one Worker. URLs the user typed in `router_id` are
+    /// trusted from the start; `web_search` results and same-site links of
+    /// fetched pages are added under `session_id` as the turn goes on.
+    pub(super) fn web_fetch_tool(
+        &self,
+        engine: &Arc<flowy_agent_core::Engine>,
+        session_id: &str,
+        router_id: &str,
+    ) -> Arc<flowy_agent_core::tools::ToolDefinition> {
+        use crate::web_tools::fetch::host::router_user_trust;
+        use crate::web_tools::fetch::{TrustContext, web_fetch_definition};
+        let trust = TrustContext::new(
+            router_user_trust(Arc::clone(engine), router_id.to_owned()),
+            self.web_fetch_host.trust_for(session_id),
+        );
+        Arc::new(web_fetch_definition(
+            Arc::clone(&self.web_tools_enabled),
+            self.web_fetch_host.service(),
+            session_id.to_owned(),
+            trust,
         ))
     }
     fn new(root: PathBuf, artifact_store: Option<ArtifactStore>) -> Self {
@@ -596,6 +623,7 @@ impl UiState {
             ),
             web_tools_enabled: Arc::new(AtomicBool::new(true)),
             web_search_router: OnceLock::new(),
+            web_fetch_host: crate::web_tools::fetch::host::FetchHost::default(),
             updates: Mutex::new(VecDeque::new()),
             notified_quarantined: Mutex::new(BTreeSet::new()),
             load_failed: Mutex::new(false),

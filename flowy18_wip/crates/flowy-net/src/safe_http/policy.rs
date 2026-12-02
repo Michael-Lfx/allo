@@ -1,4 +1,4 @@
-//! Limits, proxy modes and content rules for the safe HTTP transport.
+//! Limits and content rules for the safe HTTP transport.
 
 use std::time::Duration;
 
@@ -16,24 +16,10 @@ pub(super) const ACCEPT_ENCODING_VALUE: &str = "gzip, br, deflate";
 
 const MAX_ENCODING_LAYERS: usize = 2;
 
-/// How the transport treats proxies and fake-ip answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ProxyMode {
-    /// Always direct, full local DNS and IP validation. Default.
-    #[default]
-    DirectOnly,
-    /// Direct, but accepts `198.18.0.0/15` answers (TUN fake-ip users).
-    DirectAllowFakeIp,
-    /// Use the system proxy; only host-level checks are possible locally.
-    SystemProxyHostChecked,
-    /// Refuse every request while a system proxy is active.
-    DenyWhenProxied,
-}
-
-/// Limits applied to every hop.
+/// Limits applied to every hop. Requests are always direct (no proxy), with
+/// full local DNS and IP validation.
 #[derive(Debug, Clone)]
 pub struct SafeHttpPolicy {
-    pub proxy_mode: ProxyMode,
     pub connect_timeout: Duration,
     /// Whole-hop budget: DNS, connect, headers and body.
     pub hop_timeout: Duration,
@@ -49,7 +35,6 @@ pub struct SafeHttpPolicy {
 impl Default for SafeHttpPolicy {
     fn default() -> Self {
         Self {
-            proxy_mode: ProxyMode::default(),
             connect_timeout: Duration::from_secs(5),
             hop_timeout: Duration::from_secs(15),
             max_compressed_bytes: 2 * 1024 * 1024,

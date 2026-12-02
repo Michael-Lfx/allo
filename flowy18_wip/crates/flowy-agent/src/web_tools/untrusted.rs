@@ -151,7 +151,7 @@ fn sanitize_results(
 
 /// Zero-width and bidirectional control characters are invisible to a human
 /// reviewer but can hide instructions or reorder text.
-const fn is_invisible(c: char) -> bool {
+pub(crate) const fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{200B}'..='\u{200F}'

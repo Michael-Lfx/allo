@@ -14,8 +14,6 @@ pub enum BlockReason {
     PrivateAddress,
     /// Resolved into `198.18.0.0/15`, typical for TUN fake-ip modes.
     FakeIpDetected,
-    /// A system proxy is active and the policy forbids proxied requests.
-    ProxyPolicy,
     /// Scheme other than `http` or `https`.
     InvalidScheme,
     /// URL carries `user:password@`.
@@ -33,7 +31,6 @@ impl BlockReason {
         match self {
             Self::PrivateAddress => "private_address",
             Self::FakeIpDetected => "fake_ip_detected",
-            Self::ProxyPolicy => "proxy_policy",
             Self::InvalidScheme => "invalid_scheme",
             Self::UserinfoNotAllowed => "userinfo_not_allowed",
             Self::UrlTooLong => "url_too_long",

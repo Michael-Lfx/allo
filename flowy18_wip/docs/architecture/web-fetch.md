@@ -1,6 +1,6 @@
 # 联网工具 `web_fetch` · 技术方案
 
-> **状态**:📋 计划(Phase 0 定稿 v3,尚未实现)
+> **状态**:📋 计划(Phase 0 定稿 v4 精简版,Phase 1 已实现;v4 删除 fake-ip 代理模式、代理设置页与白名单、审批卡片,见 §10)
 > **核心原则**:纯本地安全抓取,不引入 Firecrawl 或任何云端抓取兜底;模型只看到内置工具 `web_fetch`;SSRF 防护、数据外传防线、体积硬上限、隐藏元素纵深清洗、`robots.txt` 合规与全链路脱敏同时成立。
 
 > 本文是 [web-tools.md](web-tools.md) 里程碑 M3 的展开。`web_fetch` 相关内容与 `web-tools.md` 冲突时以本文为准;`web-tools.md` 的附录 §5 与状态表在 Phase 5 回写。
@@ -32,7 +32,7 @@
 
 1. **没有读取页面的能力**:只靠搜索摘要,模型无法核对原文。
 2. **抓取天然危险**:SSRF、压缩炸弹、隐藏提示注入、通过 URL 外传本地数据,每一项都会让本地优先的应用变成攻击跳板。
-3. **国内 Windows 环境特殊**:Clash 等工具的 TUN fake-ip 模式会把所有域名解析到 `198.18.0.0/15`,朴素的私网拦截会让这批用户完全不可用。
+3. **国内 Windows 环境特殊**:Clash 等工具的 TUN fake-ip 模式会把域名解析到 `198.18.0.0/15`。v4 决定不为此增加模式与设置页:默认直连并拒绝该网段,返回 `blocked (fake_ip_detected)` 并提示用户关闭 TUN 或改用系统代理。
 
 ## 2. 方案全景与架构设计
 
@@ -42,7 +42,7 @@
 flowchart LR
     W["Worker ReadOnly<br/>web_access"] --> T["web_fetch 工具入口"]
     T --> G{"总开关与来源校验"}
-    G -->|"拒绝"| B["disabled 或 blocked 或审批"]
+    G -->|"拒绝"| B["disabled 或 blocked"]
     G -->|"放行"| S["FetchService<br/>重定向循环与限流"]
     S --> R["robots 缓存"]
     S --> H["SafeHttpClient fetch_once<br/>单跳安全传输"]
@@ -78,7 +78,7 @@ flowchart LR
 | --- | --- | --- |
 | 工具入口 | `web_tools/tool.rs` | 总开关、入参校验、URL 来源校验(防外传)、调用 `FetchService`、按 `start_index` 与 `max_chars` 切片、经 `untrusted.rs` 包装 |
 | 编排 | `web_tools/fetch/service.rs` | 全局与每主机并发限流、总 deadline、取消适配、会话级结果缓存、`for hop in 0..=5` 循环 |
-| 单跳传输 | `flowy-net/src/safe_http.rs` | IP 字面量预检、DNS 解析即校验、代理模式、响应头校验、流式解压与双级体积上限 |
+| 单跳传输 | `flowy-net/src/safe_http.rs` | IP 字面量预检、DNS 解析即校验、固定直连、响应头校验、流式解压与双级体积上限 |
 | 净化 | `web_tools/fetch/{extract,shell_detect}.rs` | 带信号量的 `spawn_blocking` 内按固定顺序解码、清洗、提取、检测空壳 |
 
 ```mermaid
@@ -107,7 +107,7 @@ sequenceDiagram
     T-->>M: 不可信信封
 ```
 
-### 3.2 SSRF 防护与代理模式
+### 3.2 SSRF 防护与代理策略
 
 **IP 校验(`IpPolicy`,默认 `StrictPublicIpPolicy`)**
 
@@ -117,18 +117,12 @@ sequenceDiagram
 - `reqwest` 对 IP 字面量主机不会调用自定义 `Resolve`。因此每一跳先检查 `Url::host()`,是 `Host::Ipv4` 或 `Host::Ipv6` 就直接走 `IpPolicy`。十进制、十六进制写法会被 `url` 规范化成 `Host::Ipv4`,同样覆盖。
 - 域名由 `SafeDnsResolver`(`tokio::net::lookup_host`)解析全部 A 与 AAAA,过滤后只把通过校验的 `SocketAddr` 交给连接器。
 
-**代理模式(`ProxyMode`)**
+**代理策略**
 
-| 模式 | 行为 | 适用 |
-| --- | --- | --- |
-| `DirectOnly`(默认) | 固定 `.no_proxy()` 直连,完整本地 DNS 与 IP 校验。解析命中 `198.18.0.0/15` 返回 `blocked (fake_ip_detected)`,并提示可开启 `DirectAllowFakeIp` | 无代理或不依赖代理的用户 |
-| `DirectAllowFakeIp` | 仍直连,但允许解析到 `198.18.0.0/15`;其余私网段照常拒绝;IP 字面量仍按严格策略;主机名黑名单、scheme、userinfo、URL 来源校验全部保留 | Clash TUN 等 fake-ip 用户 |
-| `SystemProxyHostChecked` | 复用系统代理;本地校验 scheme、userinfo、主机名黑名单、URL 来源;仍做一次本地 `lookup_host`,解析到私网(`198.18.0.0/15` 除外)则拒绝;本地解析失败不拒绝 | 必须走代理才能出网的用户 |
-| `DenyWhenProxied` | 检测到系统代理即 `blocked (proxy_policy)` | 高安全策略 |
-
-- `DirectAllowFakeIp` 与 `SystemProxyHostChecked` 下,最终出口 IP 由 TUN 或代理在外部解析,本地无法证明它不是内网。这两个模式默认关闭,设置页必须披露这一点。
+- v4 起没有代理模式:`flowy-net::safe_http` 固定 `.no_proxy()` 直连,完整做本地 DNS 与 IP 校验,不读取系统代理,不提供代理设置页与白名单。`ProxyMode`、`ProxyDetector`、`AllowFakeIpPolicy`、`BlockReason::ProxyPolicy` 均已从代码中删除。
+- 解析命中 `198.18.0.0/15` 返回 `blocked (fake_ip_detected)`,提示用户关闭 TUN 后重试。
+- 不开放代理的原因:走代理时最终出口 IP 由代理解析,本地无法证明它不是内网,SSRF 防线会退化成只校验主机名。
 - 主机名黑名单:`localhost`、`*.localhost`、`*.local`、`*.localdomain`、`*.internal`。
-- 默认的 `DirectOnly` 不读取系统代理。直连失败且检测到系统代理时,错误里提示切换到 `SystemProxyHostChecked`。
 
 **重定向与 URL 规则**
 
@@ -200,14 +194,14 @@ sequenceDiagram
 
 `ReadOnly` Worker 同时拥有私有本地数据(`read_file`、`glob`、`grep`)、不可信输入和对外通信(`web_fetch`)。被注入的网页可诱导模型把本地内容拼进 `https://evil.com/?q=...`。
 
-1. **URL 来源校验(核心防线)**:宿主维护受信任 URL 集合,目标 URL 规范化后命中集合才自动放行,否则返回 `blocked (exfil_approval_required)` 或走 `PendingCard::ToolApproval`。集合包含:
+1. **URL 来源校验(核心防线)**:宿主维护受信任 URL 集合,目标 URL 解析后命中集合才放行,否则直接返回 `blocked (url_not_trusted)`,**不做审批卡片**。集合包含:
    - 本会话内所有用户消息里的 URL;
    - 本会话 `web_search` 返回的 URL;
    - 本会话已成功抓取页面中的链接,且与该页面同 origin(scheme、host、port 精确相同)。
 2. **Worker 的受信集合来自 Router 会话里的用户消息**,由宿主在派发时写入 Worker 会话,**不从 `dispatch_work` 的 brief 文本提取**(brief 由模型生成,可被注入)。
-3. **规范化规则(仅用于比较)**:scheme 与 host 转小写,host 转 IDNA,去默认端口,去 fragment;path 与 query 原样保留。从用户消息提取 URL 时处理 Markdown 链接、`<url>` 包裹,并剥掉尾随标点。
+3. **规范化规则(仅用于比较)**:按解析后的字段比较(scheme、host 小写、去默认端口、去 fragment),禁止用字符串前缀匹配(`trusted.com.evil.com` 类绕过)。从用户消息提取 URL 时处理 Markdown 链接、`<url>` 包裹,并剥掉尾随标点。不预置任何受信域名。
 4. **重定向目标沿用原请求的授权**,但每一跳的 query 仍受 `512` 字节上限约束。
-5. **UI 展示完整 URL**:工具调用卡片与审批卡片展示将访问的完整 URL。日志与遥测脱敏边界不变,聊天投影与会话历史保留。
+5. **UI 展示完整 URL**:工具调用卡片展示将访问的完整 URL。日志与遥测脱敏边界不变,聊天投影与会话历史保留。
 
 ### 3.7 对模型的接口
 
@@ -243,7 +237,7 @@ sequenceDiagram
 | `cancelled` | 无 | 用户取消 |
 | `transport_error` | `error_kind` | DNS、TLS、断连等 |
 
-`blocked.reason` 取值:`private_address`、`fake_ip_detected`、`proxy_policy`、`redirect_limit`、`invalid_scheme`、`userinfo_not_allowed`、`url_too_long`、`host_not_allowed`、`exfil_approval_required`。Rust 枚举为 `BlockReason`,序列化为 snake_case。
+`blocked.reason` 取值:`private_address`、`fake_ip_detected`、`redirect_limit`、`invalid_scheme`、`userinfo_not_allowed`、`url_too_long`、`host_not_allowed`、`url_not_trusted`。Rust 枚举为 `BlockReason`,序列化为 snake_case。
 
 结果缓存:键为 `(session_id, normalized_url)`,严格按会话隔离;缓存对象是净化后的完整 Markdown 加元信息;TTL `10min`,容量 `64`。`start_index` 续读直接命中缓存。
 
@@ -263,11 +257,11 @@ sequenceDiagram
 
 | 编号 | 决策点 | 选定方案 | 放弃的替代方案与理由 |
 | --- | --- | --- | --- |
-| **D1** | fake-ip 用户 | **新增 `DirectAllowFakeIp`,用户显式开启,默认关** | ❌ 一律放行 `198.18.0.0/15`:对所有用户削弱 SSRF 防护;❌ 一律拒绝:Clash TUN 用户几乎完全不可用;❌ 引导用户改用系统代理模式:TUN 用户没有系统代理可复用 |
+| **D1** | fake-ip 用户 | **不新增模式**:`DirectOnly` 拒绝 `198.18.0.0/15` 并给出明确提示 | ❌ `DirectAllowFakeIp` 加设置页与白名单:对一个特定环境增加大量代码、文案与披露;❌ 一律放行该网段:削弱所有用户的 SSRF 防护 |
 | **D2** | robots.txt 重定向 | **最多 5 跳,每跳做 IP 校验,跳转本身不再查 robots,超限按保守拒绝** | ❌ robots 只走单跳:`example.com` 到 `www.example.com` 的 301 很常见,会被误判;❌ 递归查 robots:可能死循环 |
 | **D3** | DOM 元素上限 | **`50_000`,深度 `128`** | ❌ 保留 `10_000`:实测 5 个页面中,最大一个的 `<tag` 计数是 27,757,会被误杀;❌ 提到 `100_000` 以上:没有实测依据,阻塞线程风险变大 |
 | **D4** | identity 响应体积 | **`identity` 按 `4 MiB` 限制,只对 gzip、br、deflate 用 `2 MiB`** | ❌ 一律 `2 MiB`:实测最大页面原文约 1.76 MiB,余量不足 |
-| **D5** | 来源校验放行范围 | **用户消息 + `web_search` 结果 + 已抓页面的同 origin 链接** | ❌ 仅用户消息与搜索结果:模型顺着正文链接读下去每次都要审批,调研不可用;❌ 放行所有页面内链接:跨 origin 链接就是外传通道 |
+| **D5** | 来源校验放行范围 | **用户消息 + `web_search` 结果 + 已抓页面的同 origin 链接** | ❌ 仅用户消息与搜索结果:模型顺着正文链接读下去每次都被拒绝,调研不可用;❌ 放行所有页面内链接:跨 origin 链接就是外传通道 |
 | **D6** | Worker 受信集合来源 | **来自 Router 会话的用户消息,派发时由宿主写入** | ❌ 从 `brief` 提取:brief 由模型生成,可被注入 |
 | **D7** | 默认代理行为 | **`DirectOnly` 永远直连,不读系统代理** | ❌ 默认跟随系统代理:本地无法证明出口 IP,削弱 SSRF 防护 |
 | **D8** | `<meta refresh>` | **按重定向处理,限延迟与正文长度,排除 `<noscript>`** | ❌ 一律返回 `needs_render`:它本质是重定向;❌ 无条件跟随:可构成循环并绕过上限 |
@@ -303,7 +297,7 @@ sequenceDiagram
 | TC-WF-03 | IP 字面量拦截 | `127.0.0.1`、`[::1]`、`169.254.169.254`、`2130706433`、`0x7f000001`、`[::ffff:127.0.0.1]` 在请求前返回 `blocked (private_address)` |
 | TC-WF-04 | DNS rebinding | `FakeDnsResolver` 首次公网、二次内网;连接只用已校验 IP |
 | TC-WF-05 | 特殊与内嵌段 | TEST-NET、`192.88.99.1`、CGNAT、NAT64、6to4、Teredo、ULA、链路本地全部拦截 |
-| TC-WF-06 | fake-ip 与四种代理模式 | `DirectOnly` 命中 `198.18.0.1` 返回 `fake_ip_detected`;`DirectAllowFakeIp` 放行 `198.18.x.x` 但仍拒 `10.x`;`SystemProxyHostChecked` 本地解析到私网被拒;`DenyWhenProxied` 返回 `proxy_policy` |
+| TC-WF-06 | fake-ip | 直连下解析命中 `198.18.0.1` 返回 `fake_ip_detected`(仅 `flowy-net` 层测试) |
 | TC-WF-07 | URL 合法性 | `userinfo`、非 http(s)、超长 URL、超长 query、`localhost` 类主机名均 `blocked` |
 | TC-WF-08 | 重定向上限 | 超过 5 跳返回 `redirect_limit`;重定向到内网或不同端口会重新校验 |
 | TC-WF-09 | `limit + 1` | 恰好 `max_decompressed_bytes + 1` 字节与压缩炸弹都返回 `too_large`,不静默截断 |
@@ -320,7 +314,7 @@ sequenceDiagram
 | TC-WF-20 | JS 空壳 | 空 `#root`、`<noscript>` 提示页返回 `needs_render`;普通短文章返回 `ok`;`<noscript>` 内的 refresh 被忽略 |
 | TC-WF-21 | meta refresh | 延迟 ≤ 5s 且正文少时按重定向跟随并计跳数;延迟过长或正文充足时不跟随 |
 | TC-WF-22 | 截断、续读与缓存隔离 | 中文按 `char_indices` 截断无 panic;`start_index` 命中缓存;不同 `session_id` 不共享 |
-| TC-WF-23 | 来源校验与规范化 | 用户消息与搜索结果中的 URL 放行;同 origin 链接放行;跨 origin 与模型拼造的 URL 被拦;大小写、默认端口、fragment、尾随标点规范化后命中 |
+| TC-WF-23 | 来源校验与规范化 | 用户消息与搜索结果中的 URL 放行;同 origin 链接放行;跨 origin 与模型拼造的 URL 直接 `url_not_trusted`;`trusted.com.evil.com` 不被前缀匹配放行;大小写、默认端口、fragment、尾随标点规范化后命中 |
 | TC-WF-24 | Worker 受信集合来源 | `brief` 里出现的 URL 不会进入受信集合;Router 会话用户消息里的 URL 会 |
 | TC-WF-25 | 权限与总开关 | 总开关关时零网络调用;`ReadOnly` 加 `web_access` 同时挂载 `web_search` 与 `web_fetch`;普通 `ReadOnly` 不可见;`ReadWrite` 加 `web_access` 被拒 |
 | TC-WF-26 | 并发限流 | 超过全局与每主机上限的请求排队,不打爆连接与 `spawn_blocking` |
@@ -338,8 +332,8 @@ sequenceDiagram
 | Phase 2 | `fetch/{types,extract,shell_detect}.rs` 与 fixture | `web_tools::fetch::extract` 与 `shell_detect` 测试全绿 |
 | Phase 3 | `fetch/{cache,robots,service}.rs` | `cargo test -p flowy-agent --lib web_tools::fetch -- --test-threads=1` 全绿 |
 | Phase 4a(前置) | M1 遗留项:总开关设置页与持久化,披露“查询词与 URL 会发给第三方” | 独立 PR |
-| Phase 4 | `tool.rs`、`untrusted.rs`、来源校验、`submit.rs` 与 `router.rs` 的挂载与提示词、`router_tests.rs` 断言、代理模式设置、23 个 locale | `cargo test -p flowy-agent -- --test-threads=1`、`cargo check -p flowy-desktop`、`bun scripts/check-ui-contracts.mjs` 全绿 |
-| Phase 5 | 补齐 TC-WF-01~28、全量门禁、手动验收(真实站点、系统代理、fake-ip)、回写 `web-tools.md` | 全部通过 |
+| Phase 4 | `tool.rs`、`untrusted.rs`、来源校验(直接拒绝)、`submit.rs` 与 `router.rs` 的挂载与提示词、`router_tests.rs` 断言;不做代理设置、不做审批卡片、不补 locale(沿用 M1 总开关文案) | `cargo test -p flowy-agent -- --test-threads=1`、`cargo check -p flowy-desktop` 全绿 |
+| Phase 5 | 补齐 TC-WF-01~28、全量门禁、手动验收(真实站点、GBK 页面、长页面)、回写 `web-tools.md` | 全部通过 |
 
 **实现时需实测的点**
 
@@ -361,7 +355,7 @@ sequenceDiagram
 
 1. **钉住 IP 的方式**:没有实现 `reqwest::dns::Resolve`。每一跳新建一个 `reqwest::Client`,域名由 `SafeDnsResolver` 解析一次、过滤非公网地址,再用 `resolve_to_addrs` 把连接钉住到过滤后的地址。这样不依赖 `reqwest` 内部怎样包装自定义解析器的错误,也没有第二次解析。代价是每一跳不复用连接池。
 2. **`deflate` 用 zlib 解码器**:HTTP 的 `deflate` 实际是 zlib 封装,不是裸 deflate。`async-compression` 开启的 feature 是 `tokio`、`gzip`、`zlib`、`brotli`。
-3. **错误类型**:`SafeHttpError`、`BlockReason`、`TransportKind` 都是 `Copy` 的纯类别枚举,不含任何字符串,`Display` 与 `Debug` 无法带出 URL。`BlockReason` 现在定义在 `flowy-net`,只含传输层原因;`redirect_limit` 与 `exfil_approval_required` 留给 Phase 2 的 `fetch` 层补充。
+3. **错误类型**:`SafeHttpError`、`BlockReason`、`TransportKind` 都是 `Copy` 的纯类别枚举,不含任何字符串,`Display` 与 `Debug` 无法带出 URL。`BlockReason` 现在定义在 `flowy-net`,只含传输层原因;`redirect_limit` 与 `url_not_trusted`(v4 取代 `exfil_approval_required`)留给 Phase 2 的 `fetch` 层补充。
 4. **`FetchOptions`**:`fetch_once` 的每次调用带自己的超时、是否强制 `Content-Type`、压缩上限与解压上限。页面与 `robots.txt` 用 `SafeHttpPolicy` 提供的两组预设,`identity` 响应按解压上限限制(D4)。
 5. **`BoundedReader`**:超限时返回错误前回退缓冲区,满足 `AsyncRead` 出错时不得改动缓冲区的约定;同时置共享标志位,调用方据此区分“超限”和其他读失败。
 6. **依赖**:`async-compression`、`futures-util`、`tokio-util`(`io` feature)提升到 workspace 根;`reqwest` 增开 `stream`。
@@ -371,5 +365,30 @@ sequenceDiagram
 **尚未验证,留到 Phase 5 手动验收**:
 
 - 钉住 IP 后的真实 HTTPS 请求(SNI 与证书校验按域名)。现有测试只覆盖明文 HTTP。
-- `SystemProxyHostChecked` 在真实系统代理下的行为。
-- Clash TUN fake-ip 环境下 `DirectOnly` 的报错与 `DirectAllowFakeIp` 的放行。
+- Clash TUN fake-ip 环境下 `DirectOnly` 的报错与提示文案。
+
+## 10. v4 精简版实施清单(2026-12-02)
+
+**已确定删除**:
+
+- `DirectAllowFakeIp` 模式(代码已删,`flowy-net` check 通过)。
+- `web_fetch_proxy_mode`、`web_fetch_proxy_allowlist`、设置页的代理与 fake-ip 提示。
+- `PendingCard::ToolApproval` 外传审批路径与审批弹窗文案;`exfil_approval_required` 改为直接拒绝的 `url_not_trusted`。
+- 为上述功能新增的 locale 文案(23 个 locale 不再补代理与审批文案)。
+
+**必须保留**:scheme 限制、IP 字面量与 DNS 解析后校验并钉住连接、逐跳重定向校验、解压后体积上限(`limit + 1`)、总超时与取消、不可信内容信封、`RESERVED_HOST_TOOLS`、`redact_tool_target` 与脱敏 `Debug`、`web_tools_enabled` 总开关、URL 来源校验(直接拒绝)。
+
+**与主流方案的对照结论**:Anthropic `web_fetch` 同样只允许抓取对话中出现过的 URL,所以来源校验保留;白名单类比较必须用解析后的 host 做精确匹配。Claude Code 用小模型中转页面内容,Flowy 暂不做,记入风险。
+
+**实施清单**:
+
+- [x] Phase 0:定稿文档、许可证核对、分支基线。
+- [x] Phase 1:`flowy-net` 单跳传输层(33 项测试通过);已删除第四种代理模式。
+- [x] Phase 2:`fetch/{types,extract,shell_detect}.rs` 与 fixture;`BlockReason` 增加 `redirect_limit`、`url_not_trusted`(22 项测试)。
+- [x] Phase 3:`cache.rs`、`robots.rs`、`service.rs`;robots 重定向最多 5 跳(含 `service_tests.rs` 的端到端用例)。
+- [x] Phase 4:`fetch/{trust,envelope,tool,host}.rs`、来源校验(未受信 URL 直接拒绝)、`handle/{mod,submit}.rs` 挂载与提示词、`router_tests.rs` 断言;`prefs.rs` 与设置页没有新增字段。`RESERVED_HOST_TOOLS` 与 `redact_tool_target` 原本就含 `web_fetch`,无需改动。
+- [~] Phase 5:自动化部分完成(`flowy-net` 31 项、`flowy-agent` 524 项、`clippy -D warnings`、`fmt --check`、`cargo check -p flowy-desktop --locked`、`check-ui-contracts` 均通过)。**手动验收尚未做**:真实 HTTPS 站点(SNI 与证书按域名)、GBK 真实页面、长页面、Clash TUN fake-ip 提示。
+
+**已决定**:`SystemProxyHostChecked`、`DenyWhenProxied`、`ProxyMode`、`ProxyDetector`、`AllowFakeIpPolicy`、`BlockReason::ProxyPolicy` 已从 `flowy-net` 删除,传输层固定直连。
+
+**待你决定**:robots.txt 与 DOM 限额可进一步简化,当前仍按原设计实现。
