@@ -2368,6 +2368,7 @@ dependencies = [
  "flowy-skills",
  "getrandom 0.3.4",
  "htmd",
+ "html5ever 0.40.1",
  "roxmltree 0.21.2",
  "rpptx",
  "rustix",

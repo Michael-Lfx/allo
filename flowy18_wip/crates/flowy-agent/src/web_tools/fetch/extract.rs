@@ -17,6 +17,13 @@ use dom_smoothie::dom_query::Document;
 use dom_smoothie::{Config, Readability};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use flowy_net::safe_http::ContentKind;
+use html5ever::tendril::StrTendril;
+use html5ever::tokenizer::states::RawKind;
+use html5ever::tokenizer::{
+    BufferQueue, EndTag, StartTag, Token, TokenSink, TokenSinkResult,
+    Tokenizer, TokenizerOpts,
+};
+use std::cell::{Cell, RefCell};
 use url::Url;
 
 use super::shell_detect::{count_visible_chars, detect_js_shell};
@@ -122,6 +129,8 @@ fn extract_html(
 ) -> Result<ExtractedPage, ExtractError> {
     let text =
         decode(input.body, input.charset, true, limits.max_decoded_bytes)?;
+    checkpoint(cancelled)?;
+    preflight_html_limits(&text, limits)?;
     checkpoint(cancelled)?;
     let doc = Document::from(text.as_str());
     drop(text);
@@ -305,7 +314,7 @@ fn inside_noscript(node: &dom_smoothie::dom_query::NodeRef<'_>) -> bool {
 /// with a non-http target, are ignored.
 fn parse_refresh(content: &str, base: &Url) -> Option<MetaRefresh> {
     let (delay, rest) = content.split_once([';', ','])?;
-    let delay_secs = delay.trim().split('.').next()?.parse::<u64>().ok()?;
+    let (delay_secs, delay_nanos) = parse_delay(delay.trim())?;
     let rest = rest.trim();
     let at = rest.to_ascii_lowercase().find("url")? + "url".len();
     let target = rest[at..]
@@ -314,7 +323,201 @@ fn parse_refresh(content: &str, base: &Url) -> Option<MetaRefresh> {
         .trim()
         .trim_matches(['"', '\'']);
     let target = resolve_http(base, target)?;
-    Some(MetaRefresh { delay_secs, target })
+    Some(MetaRefresh {
+        delay_secs,
+        delay_nanos,
+        target,
+    })
+}
+
+/// Parse a non-negative decimal delay without truncating its fractional part.
+///
+/// HTML refresh delays are normally short, so nanosecond precision is more than
+/// sufficient. Extra non-zero digits are rounded up, which is conservative for
+/// the five-second follow policy.
+fn parse_delay(value: &str) -> Option<(u64, u32)> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let seconds = whole.parse::<u64>().ok()?;
+    if !fraction.is_empty()
+        && !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut nanos = 0_u32;
+    let mut rounded_up = false;
+    for (index, byte) in fraction.bytes().enumerate() {
+        if index < 9 {
+            nanos = nanos
+                .saturating_mul(10)
+                .saturating_add(u32::from(byte - b'0'));
+        } else if byte != b'0' {
+            rounded_up = true;
+        }
+    }
+    for _ in fraction.len()..9 {
+        nanos = nanos.saturating_mul(10);
+    }
+    if rounded_up {
+        nanos = nanos.saturating_add(1);
+    }
+    Some((seconds, nanos))
+}
+
+fn is_void_element(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+/// Tokenizes with the same HTML5 tokenizer family as the DOM parser before
+/// allocating a tree. The stack is intentionally conservative for optional end
+/// tags: common HTML implied closures are modeled, and explicit end tags only
+/// close a matching open element. The full DOM walk remains the final check.
+fn preflight_html_limits(
+    html: &str,
+    limits: &ExtractLimits,
+) -> Result<(), ExtractError> {
+    let sink = LimitSink::new(limits);
+    let queue = BufferQueue::default();
+    queue.push_back(StrTendril::from_slice(html));
+    let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
+    let _ = tokenizer.feed(&queue);
+    tokenizer.end();
+    match tokenizer.sink.result.get() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+struct LimitSink<'a> {
+    limits: &'a ExtractLimits,
+    elements: Cell<usize>,
+    open: RefCell<Vec<String>>,
+    result: Cell<Option<ExtractError>>,
+}
+
+impl<'a> LimitSink<'a> {
+    const fn new(limits: &'a ExtractLimits) -> Self {
+        Self {
+            limits,
+            elements: Cell::new(0),
+            open: RefCell::new(Vec::new()),
+            result: Cell::new(None),
+        }
+    }
+
+    fn start(&self, name: &str, self_closing: bool) -> bool {
+        let mut open = self.open.borrow_mut();
+        close_implied_before_start(&mut open, name);
+        let elements = self.elements.get().saturating_add(1);
+        self.elements.set(elements);
+        if elements > self.limits.max_elements
+            || open.len().saturating_add(1) > self.limits.max_depth
+        {
+            self.result.set(Some(ExtractError::TooLarge));
+            return false;
+        }
+        if !self_closing && !is_void_element(name) {
+            open.push(name.to_owned());
+        }
+        true
+    }
+
+    fn end(&self, name: &str) {
+        let mut open = self.open.borrow_mut();
+        if let Some(index) =
+            open.iter().rposition(|candidate| candidate == name)
+        {
+            open.truncate(index);
+        }
+    }
+}
+
+impl TokenSink for LimitSink<'_> {
+    type Handle = ();
+
+    fn process_token(
+        &self,
+        token: Token,
+        _line_number: u64,
+    ) -> TokenSinkResult<()> {
+        let Token::TagToken(tag) = token else {
+            return TokenSinkResult::Continue;
+        };
+        let name = tag.name.as_ref();
+        match tag.kind {
+            StartTag => {
+                if !self.start(name, tag.self_closing) {
+                    return TokenSinkResult::Plaintext;
+                }
+                if tag.self_closing {
+                    return TokenSinkResult::Continue;
+                }
+                match name {
+                    "script" => TokenSinkResult::RawData(RawKind::ScriptData),
+                    "style" | "xmp" | "iframe" | "noembed" | "noframes" => {
+                        TokenSinkResult::RawData(RawKind::Rawtext)
+                    }
+                    "title" | "textarea" => {
+                        TokenSinkResult::RawData(RawKind::Rcdata)
+                    }
+                    "plaintext" => TokenSinkResult::Plaintext,
+                    _ => TokenSinkResult::Continue,
+                }
+            }
+            EndTag => {
+                self.end(name);
+                TokenSinkResult::Continue
+            }
+        }
+    }
+}
+
+fn close_implied_before_start(open: &mut Vec<String>, incoming: &str) {
+    let close = match incoming {
+        "address" | "article" | "aside" | "blockquote" | "div" | "dl"
+        | "fieldset" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5"
+        | "h6" | "header" | "hr" | "main" | "menu" | "nav" | "ol" | "p"
+        | "pre" | "section" | "table" | "ul" => {
+            close_topmost(open, &["p"]);
+            None
+        }
+        "li" => Some(&["li"][..]),
+        "dd" | "dt" => Some(&["dd", "dt"][..]),
+        "rt" | "rp" => Some(&["rt", "rp"][..]),
+        "option" => Some(&["option"][..]),
+        "optgroup" => Some(&["option", "optgroup"][..]),
+        "thead" | "tbody" | "tfoot" => Some(&["thead", "tbody", "tfoot"][..]),
+        "tr" => Some(&["td", "th", "tr"][..]),
+        "td" | "th" => Some(&["td", "th"][..]),
+        _ => None,
+    };
+    if let Some(candidates) = close {
+        close_topmost(open, candidates);
+    }
+}
+
+fn close_topmost(open: &mut Vec<String>, candidates: &[&str]) {
+    if let Some(index) = open
+        .iter()
+        .rposition(|name| candidates.contains(&name.as_str()))
+    {
+        open.truncate(index);
+    }
 }
 
 // ---- stage 4: hidden nodes ---------------------------------------------

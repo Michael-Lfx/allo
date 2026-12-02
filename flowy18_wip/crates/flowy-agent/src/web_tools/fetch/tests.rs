@@ -167,6 +167,80 @@ fn very_deep_documents_are_too_large() {
 }
 
 #[test]
+fn unmatched_end_tags_cannot_reset_the_preflight_depth() {
+    let source = format!(
+        "<html><body>{}</body></html>",
+        "<div>".repeat(40) + &"</x>".repeat(40),
+    );
+    let limits = ExtractLimits {
+        max_depth: 16,
+        ..ExtractLimits::default()
+    };
+    let error =
+        run(source.as_bytes(), ContentKind::Html, None, &limits, &|| {
+            false
+        })
+        .expect_err("unmatched closes must not reduce open nesting");
+    assert_eq!(error, ExtractError::TooLarge);
+}
+
+#[test]
+fn fake_markup_in_script_and_style_text_does_not_count_as_elements() {
+    let source = format!(
+        "<html><body><script>const sample = '{}';</script>\
+         <style>.fake {{ content: '{}'; }}</style><p>visible</p></body></html>",
+        "<div>".repeat(100),
+        "<section>".repeat(100),
+    );
+    let limits = ExtractLimits {
+        max_depth: 8,
+        ..ExtractLimits::default()
+    };
+    let page =
+        run(source.as_bytes(), ContentKind::Html, None, &limits, &|| {
+            false
+        })
+        .expect("raw-text content is not parsed as nested markup");
+    assert!(page.markdown.contains("visible"));
+}
+
+#[test]
+fn markup_inside_noscript_counts_when_the_dom_parser_parses_it() {
+    let source = format!(
+        "<html><body><noscript>{}</noscript></body></html>",
+        "<div>nested".repeat(20),
+    );
+    let limits = ExtractLimits {
+        max_depth: 8,
+        ..ExtractLimits::default()
+    };
+    let error =
+        run(source.as_bytes(), ContentKind::Html, None, &limits, &|| {
+            false
+        })
+        .expect_err("noscript is markup with scripting disabled");
+    assert_eq!(error, ExtractError::TooLarge);
+}
+
+#[test]
+fn implied_paragraph_and_list_item_closures_do_not_inflate_depth() {
+    let source = format!(
+        "<html><body><ul>{}</ul><div>{}</div></body></html>",
+        "<li>item".repeat(100),
+        "<p>paragraph".repeat(100),
+    );
+    let limits = ExtractLimits {
+        max_depth: 8,
+        ..ExtractLimits::default()
+    };
+    let _page =
+        run(source.as_bytes(), ContentKind::Html, None, &limits, &|| {
+            false
+        })
+        .expect("implied p/li end tags keep normal markup within its depth");
+}
+
+#[test]
 fn too_many_elements_are_too_large() {
     let source =
         format!("<html><body>{}</body></html>", "<p>x</p>".repeat(200));
@@ -180,6 +254,20 @@ fn too_many_elements_are_too_large() {
         })
         .expect_err("element limit");
     assert_eq!(error, ExtractError::TooLarge);
+}
+
+#[test]
+fn self_closing_elements_do_not_count_as_nested_depth() {
+    let source = format!("<html><body>{}</body></html>", "<p/>".repeat(200));
+    let limits = ExtractLimits {
+        max_depth: 4,
+        ..ExtractLimits::default()
+    };
+    let _page =
+        run(source.as_bytes(), ContentKind::Html, None, &limits, &|| {
+            false
+        })
+        .expect("self-closing elements are not nested");
 }
 
 #[test]
@@ -230,7 +318,19 @@ fn meta_refresh_target_is_collected() {
     );
     let refresh = page.stats.meta_refresh.expect("refresh found");
     assert_eq!(refresh.delay_secs, 0);
+    assert_eq!(refresh.delay_nanos, 0);
     assert_eq!(refresh.target.as_str(), "https://example.com/next");
+}
+
+#[test]
+fn fractional_meta_refresh_delay_is_preserved() {
+    let page = html(
+        "<html><head><meta http-equiv=\"refresh\" content=\"5.9;url=/next\"></head>\
+         <body><p>Moved</p></body></html>",
+    );
+    let refresh = page.stats.meta_refresh.expect("refresh found");
+    assert_eq!(refresh.delay_secs, 5);
+    assert_eq!(refresh.delay_nanos, 900_000_000);
 }
 
 #[test]

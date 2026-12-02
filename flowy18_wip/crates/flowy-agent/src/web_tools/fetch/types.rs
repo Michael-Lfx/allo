@@ -140,6 +140,12 @@ impl Extractor {
 #[derive(Clone, PartialEq, Eq)]
 pub struct MetaRefresh {
     pub delay_secs: u64,
+    /// Fractional seconds, rounded up to nanosecond precision.
+    ///
+    /// Keeping the integral and fractional parts separate preserves the
+    /// existing public field while allowing the redirect policy to reject
+    /// values such as `5.9` instead of truncating them to `5`.
+    pub delay_nanos: u32,
     pub target: Url,
 }
 
@@ -147,6 +153,7 @@ impl fmt::Debug for MetaRefresh {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MetaRefresh")
             .field("delay_secs", &self.delay_secs)
+            .field("delay_nanos", &self.delay_nanos)
             .finish_non_exhaustive()
     }
 }
