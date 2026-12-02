@@ -3131,7 +3131,7 @@ impl Harness {
     fn create_session_with_role_inner(
         &self,
         origin: SessionOrigin,
-        workspace: Option<AgentWorkspace>,
+        mut workspace: Option<AgentWorkspace>,
         make_active: bool,
         role: SessionRole,
         root_session_id: Option<String>,
@@ -3165,15 +3165,14 @@ impl Harness {
             }
             SessionOrigin::Project { .. } => {
                 let ws =
-                    workspace.as_ref().ok_or("project.folder_unavailable")?;
-                validate_bound_workspace_dir(&ws.root)?;
-                Some(SessionWorkspace {
-                    root: ws.root.clone(),
-                })
+                    workspace.as_mut().ok_or("project.folder_unavailable")?;
+                let safe = validate_bound_workspace_dir(&ws.root)?;
+                ws.root.clone_from(&safe);
+                Some(SessionWorkspace { root: safe })
             }
             SessionOrigin::Unknown => {
-                if let Some(ws) = workspace.as_ref() {
-                    validate_bound_workspace_dir(&ws.root)?;
+                if let Some(ws) = workspace.as_mut() {
+                    ws.root = validate_bound_workspace_dir(&ws.root)?;
                 }
                 None
             }
@@ -3244,7 +3243,7 @@ impl Harness {
                 (session.origin.clone(), session.bound_workspace_root())
             })
             .unzip();
-        validate_session_project_workspace(
+        validate_session_bound_workspace(
             record,
             live_origin.as_ref(),
             bound_root.flatten().as_deref(),
@@ -3262,7 +3261,7 @@ impl Harness {
 ///   or `bound_root` is validated identically (no origin-based bypass).
 /// - Managed `SessionOrigin::Home` sandboxes stay allowed unless an external
 ///   `bound_root` is unexpectedly attached.
-fn validate_session_project_workspace(
+fn validate_session_bound_workspace(
     record: &SessionRecord,
     live_origin: Option<&SessionOrigin>,
     bound_root: Option<&std::path::Path>,
@@ -3296,11 +3295,11 @@ fn validate_session_project_workspace(
 /// device names, and relative/drive-relative paths).
 fn validate_bound_workspace_dir(
     root: &std::path::Path,
-) -> Result<(), &'static str> {
+) -> Result<PathBuf, &'static str> {
     let safe = crate::resolve_safe_local_dir(root)
         .ok_or("project.folder_unavailable")?;
     std::fs::read_dir(&safe).map_err(|_| "project.folder_unavailable")?;
-    Ok(())
+    Ok(safe)
 }
 
 fn splice_turn_inserts(

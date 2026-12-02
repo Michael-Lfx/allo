@@ -466,7 +466,7 @@ fn slash_path(path: &Path) -> Option<String> {
 }
 
 fn normalize_path(path: &Path) -> Option<PathBuf> {
-    let path = strip_verbatim_prefix(path);
+    let path = crate::local_path::strip_verbatim_prefix(path);
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
@@ -482,24 +482,6 @@ fn normalize_path(path: &Path) -> Option<PathBuf> {
         }
     }
     (!normalized.as_os_str().is_empty()).then_some(normalized)
-}
-
-pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let raw = path.as_os_str().to_string_lossy();
-        for prefix in [r"\\?\UNC\", r"//?/UNC/"] {
-            if let Some(rest) = raw.strip_prefix(prefix) {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-        }
-        for prefix in [r"\\?\", r"//?/"] {
-            if let Some(rest) = raw.strip_prefix(prefix) {
-                return PathBuf::from(rest);
-            }
-        }
-    }
-    path.to_path_buf()
 }
 
 fn submission_id() -> io::Result<String> {

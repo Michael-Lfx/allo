@@ -60,27 +60,7 @@ pub fn root_available(root: &Path) -> bool {
         .is_some_and(|safe| fs::read_dir(&safe).is_ok())
 }
 
-/// Strip Windows verbatim extended prefixes (`\\?\` / `\\?\UNC\`) returned by
-/// `std::fs::canonicalize` so stored paths stay clean and compatible with
-/// Win32 APIs and `artifact_source::open`.
-#[must_use]
-pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let raw = path.as_os_str().to_string_lossy();
-        for prefix in [r"\\?\UNC\", r"//?/UNC/"] {
-            if let Some(rest) = raw.strip_prefix(prefix) {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-        }
-        for prefix in [r"\\?\", r"//?/"] {
-            if let Some(rest) = raw.strip_prefix(prefix) {
-                return PathBuf::from(rest);
-            }
-        }
-    }
-    path.to_path_buf()
-}
+pub(crate) use flowy_agent::strip_verbatim_prefix;
 
 /// Validate and normalize a user-selected directory for session binding,
 /// rejecting unsafe paths, UNC shares, device namespaces, and leaf symlinks /
@@ -88,9 +68,8 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 #[must_use]
 pub fn normalize_bound_folder(folder: &Path) -> Option<PathBuf> {
     let safe = crate::ports::resolve_safe_local_dir(folder)?;
-    let clean = strip_verbatim_prefix(&safe);
-    fs::read_dir(&clean).ok()?;
-    Some(clean)
+    fs::read_dir(&safe).ok()?;
+    Some(safe)
 }
 
 /// Pure in-memory lexical key for path comparison inside UI render paths
@@ -330,13 +309,11 @@ pub fn toggle_pinned(
 /// Short leaf directory name for composer pills and badges.
 #[must_use]
 pub fn folder_basename(root: &Path) -> String {
-    let clean = strip_verbatim_prefix(root);
-    clean
-        .file_name()
+    root.file_name()
         .and_then(|name| name.to_str())
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map_or_else(|| crate::ports::display_path(&clean), str::to_owned)
+        .map_or_else(|| crate::ports::display_path(root), str::to_owned)
 }
 
 /// Compact path label for the chat header pill (e.g. `.../parent/leaf` or
@@ -344,8 +321,7 @@ pub fn folder_basename(root: &Path) -> String {
 /// the chat title legible.
 #[must_use]
 pub fn compact_workspace_path(root: &Path) -> String {
-    let clean = strip_verbatim_prefix(root);
-    let display = crate::ports::display_path(&clean);
+    let display = crate::ports::display_path(root);
     let normalized = display.replace('\\', "/");
     let trimmed = normalized.trim_end_matches('/');
     if trimmed.is_empty() {
@@ -358,8 +334,10 @@ pub fn compact_workspace_path(root: &Path) -> String {
     }
     let parent = segments[segments.len() - 2];
     let leaf = segments[segments.len() - 1];
-    let has_drive =
-        matches!(clean.components().next(), Some(Component::Prefix(_)));
+    let has_drive = matches!(
+        Path::new(&display).components().next(),
+        Some(Component::Prefix(_))
+    );
     if has_drive && segments.len() == 3 {
         return trimmed.to_owned();
     }
@@ -567,6 +545,18 @@ mod tests {
         let short = Path::new("/tmp/demo");
         assert_eq!(compact_workspace_path(short), "/tmp/demo");
         assert_eq!(folder_basename(deep), "allo");
+        assert_eq!(
+            super::strip_verbatim_prefix(Path::new(r"\\?\unc\server\share")),
+            PathBuf::from(r"\\server\share")
+        );
+        assert_eq!(
+            super::strip_verbatim_prefix(Path::new("//?/unc/server/share")),
+            PathBuf::from(r"\\server/share")
+        );
+        assert_eq!(
+            super::strip_verbatim_prefix(Path::new(r"\\?\C:\Work\Alpha")),
+            PathBuf::from(r"C:\Work\Alpha")
+        );
     }
 
     #[test]

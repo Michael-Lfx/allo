@@ -628,7 +628,7 @@ impl AgentHandle {
         } else {
             session_workspace.root.join(artifact_path)
         };
-        let source_root = crate::conversation_artifacts::strip_verbatim_prefix(
+        let source_root = crate::local_path::strip_verbatim_prefix(
             full_path.parent().ok_or("chat.publish.failed")?,
         );
         let file_name = full_path

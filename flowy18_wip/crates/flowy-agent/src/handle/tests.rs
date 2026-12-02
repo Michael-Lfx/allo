@@ -3799,6 +3799,7 @@ mod session_workspace_tests {
         let folder = root.join("my-repo-alpha");
         std::fs::create_dir_all(&folder).unwrap();
         let folder = std::fs::canonicalize(&folder).unwrap();
+        let clean_folder = crate::strip_verbatim_prefix(&folder);
 
         let handle =
             AgentHandle::with_config(root.clone(), LlmConfig::default());
@@ -3818,8 +3819,11 @@ mod session_workspace_tests {
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(handle.active_bound_workspace(), Some(folder.clone()));
-        assert_eq!(handle.session_bound_workspace(&sid), Some(folder.clone()));
+        assert_eq!(handle.active_bound_workspace(), Some(clean_folder.clone()));
+        assert_eq!(
+            handle.session_bound_workspace(&sid),
+            Some(clean_folder.clone())
+        );
 
         let home_id = handle
             .create_router_session()
@@ -3832,7 +3836,7 @@ mod session_workspace_tests {
             .find(|item| item.id == sid)
             .expect("bound session listed");
         assert_eq!(bound_summary.project_id, None);
-        assert_eq!(bound_summary.workspace_root, Some(folder.clone()));
+        assert_eq!(bound_summary.workspace_root, Some(clean_folder.clone()));
         let home_summary = summaries
             .iter()
             .find(|item| item.id == home_id)
@@ -3855,13 +3859,13 @@ mod session_workspace_tests {
         assert_eq!(rebuilt_bound.project_id, None);
         assert_eq!(
             rebuilt_bound.workspace_root,
-            Some(folder.clone()),
+            Some(clean_folder.clone()),
             "cold index rebuild must restore external workspace_root even when project_id is None"
         );
         reopened
             .select_session(&sid)
             .expect("select rebuilt session");
-        assert_eq!(reopened.active_bound_workspace(), Some(folder.clone()));
+        assert_eq!(reopened.active_bound_workspace(), Some(clean_folder));
         assert_eq!(reopened.session_bound_workspace(&home_id), None);
 
         // Deleting the session must never delete the user's local directory.
@@ -3883,6 +3887,7 @@ mod session_workspace_tests {
         let folder = root.join("deferred-folder-beta");
         std::fs::create_dir_all(&folder).unwrap();
         let folder = std::fs::canonicalize(&folder).unwrap();
+        let clean_folder = crate::strip_verbatim_prefix(&folder);
 
         let offline = AgentHandle::with_config(
             root.clone(),
@@ -3895,7 +3900,7 @@ mod session_workspace_tests {
             .accept_deferred_draft(
                 "Run deferred task in folder",
                 SessionOrigin::Project { project_id: None },
-                Some(AgentWorkspace::for_root(folder.clone())),
+                Some(AgentWorkspace::for_root(folder)),
                 SessionRole::Router,
             )
             .expect("accept deferred folder draft");
@@ -3921,10 +3926,10 @@ mod session_workspace_tests {
             .find(|item| item.id == run.session_id)
             .expect("created deferred session listed");
         assert_eq!(summary.project_id, None);
-        assert_eq!(summary.workspace_root, Some(folder.clone()));
+        assert_eq!(summary.workspace_root, Some(clean_folder.clone()));
         assert_eq!(
             online.session_bound_workspace(&run.session_id),
-            Some(folder)
+            Some(clean_folder)
         );
 
         drop(online);
@@ -3939,13 +3944,12 @@ mod session_workspace_tests {
         let folder = root.join("apollo-billing-service");
         std::fs::create_dir_all(&folder).unwrap();
         let folder = std::fs::canonicalize(&folder).unwrap();
+        let clean_folder = crate::strip_verbatim_prefix(&folder);
 
         let handle =
             AgentHandle::with_config(root.clone(), LlmConfig::default());
         let bound_id = handle
-            .create_router_project_session(AgentWorkspace::for_root(
-                folder.clone(),
-            ))
+            .create_router_project_session(AgentWorkspace::for_root(folder))
             .expect("create folder-bound router session");
         handle
             .rename_session(&bound_id, "Daily check")
@@ -3962,7 +3966,7 @@ mod session_workspace_tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session_id, bound_id);
         assert_eq!(hits[0].project_id, None);
-        assert_eq!(hits[0].workspace_root, Some(folder));
+        assert_eq!(hits[0].workspace_root, Some(clean_folder));
 
         let sandbox_hits = handle.search_sessions("workspaces", 10);
         assert!(
@@ -4033,13 +4037,12 @@ mod session_workspace_tests {
         let folder = root.join("repos").join("acme-ledger");
         std::fs::create_dir_all(&folder).unwrap();
         let folder = std::fs::canonicalize(&folder).unwrap();
+        let clean_folder = crate::strip_verbatim_prefix(&folder);
 
         let handle =
             AgentHandle::with_config(root.clone(), LlmConfig::default());
         let bound_id = handle
-            .create_router_project_session(AgentWorkspace::for_root(
-                folder.clone(),
-            ))
+            .create_router_project_session(AgentWorkspace::for_root(folder))
             .expect("create folder-bound router session");
         handle
             .rename_session(&bound_id, "Quarterly review")
@@ -4050,7 +4053,7 @@ mod session_workspace_tests {
             let hits = handle.search_sessions(query, 10);
             assert_eq!(hits.len(), 1, "expected 1 hit for query `{query}`");
             assert_eq!(hits[0].session_id, bound_id);
-            assert_eq!(hits[0].workspace_root, Some(folder.clone()));
+            assert_eq!(hits[0].workspace_root, Some(clean_folder.clone()));
         }
 
         drop(handle);

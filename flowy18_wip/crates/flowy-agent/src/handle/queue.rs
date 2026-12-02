@@ -273,29 +273,7 @@ impl AgentHandle {
             }
         }
         if let Some(sid) = session_hint {
-            let engine = lock(&self.inner.engine).clone();
-            if let Some(record) = engine.as_ref().and_then(|e| e.session(sid)) {
-                self.inner
-                    .validate_session_workspace_by_record(sid, &record)?;
-            } else {
-                let workspace =
-                    lock(&self.inner.state.live).get(sid).map(|session| {
-                        (
-                            session.bound_workspace_root(),
-                            matches!(
-                                session.origin,
-                                SessionOrigin::Project { .. }
-                            ),
-                        )
-                    });
-                if let Some((root, is_project)) = workspace {
-                    if let Some(root) = root {
-                        super::validate_bound_workspace_dir(&root)?;
-                    } else if is_project {
-                        return Err("project.folder_unavailable");
-                    }
-                }
-            }
+            self.inner.validate_session_bound_workspace(sid)?;
         }
         let receipt = AcceptanceQueue::new(self.inner.state.root.clone())
             .accept_with_target(
@@ -573,6 +551,35 @@ impl Harness {
             .is_some_and(|cur| expected < cur)
     }
 
+    /// Validate a session's bound workspace by consulting the engine
+    /// `SessionRecord` when hydrated, falling back to in-memory `Live` state
+    /// while the engine is unavailable.
+    fn validate_session_bound_workspace(
+        &self,
+        session_id: &str,
+    ) -> Result<(), &'static str> {
+        let engine = lock(&self.engine).clone();
+        if let Some(record) =
+            engine.as_ref().and_then(|e| e.session(session_id))
+        {
+            return self
+                .validate_session_workspace_by_record(session_id, &record);
+        }
+        let workspace = lock(&self.state.live).get(session_id).map(|session| {
+            (
+                session.bound_workspace_root(),
+                matches!(session.origin, SessionOrigin::Project { .. }),
+            )
+        });
+        match workspace {
+            Some((Some(root), _)) => {
+                super::validate_bound_workspace_dir(&root).map(|_| ())
+            }
+            Some((None, true)) => Err("project.folder_unavailable"),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn run_accepted_once(
         self: &Arc<Self>,
     ) -> Result<Option<AcceptedRun>, &'static str> {
@@ -771,30 +778,9 @@ impl Harness {
                     }
                     return Ok(None);
                 }
-                let validation = if let Some(record) =
-                    engine.as_ref().and_then(|e| e.session(target))
+                if let Err(error) =
+                    self.validate_session_bound_workspace(target)
                 {
-                    self.validate_session_workspace_by_record(target, &record)
-                } else {
-                    let workspace =
-                        lock(&state.live).get(target).map(|session| {
-                            (
-                                session.bound_workspace_root(),
-                                matches!(
-                                    session.origin,
-                                    SessionOrigin::Project { .. }
-                                ),
-                            )
-                        });
-                    match workspace {
-                        Some((Some(root), _)) => {
-                            super::validate_bound_workspace_dir(&root)
-                        }
-                        Some((None, true)) => Err("project.folder_unavailable"),
-                        _ => Ok(()),
-                    }
-                };
-                if let Err(error) = validation {
                     settle_and_notify_failed_attempt_with_error(
                         state,
                         &queue,
@@ -2201,7 +2187,7 @@ mod tests {
         );
         assert_eq!(
             handle.session_bound_workspace(&new_run.session_id),
-            Some(proj_dir)
+            Some(crate::strip_verbatim_prefix(&proj_dir))
         );
 
         drop(handle);

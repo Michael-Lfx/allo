@@ -70,8 +70,8 @@ pub use handle::{
 pub use index::validate_session_index;
 pub use local_path::{
     LocalReparseKind, classify_local_reparse, is_link_or_unsafe_reparse,
-    is_unsafe_local_path, resolve_safe_local_dir, resolve_safe_local_file,
-    resolve_safe_parent_dir,
+    resolve_safe_local_dir, resolve_safe_local_file, resolve_safe_parent_dir,
+    strip_verbatim_prefix, strip_verbatim_prefix_str,
 };
 pub use model::{Model, Plan};
 pub use model_directory::{
@@ -154,12 +154,20 @@ mod tests {
         };
         std::fs::create_dir_all(&project_a.root).unwrap();
         std::fs::create_dir_all(&project_b.root).unwrap();
+        let expected_a = AgentWorkspace {
+            project_id: "project-a".into(),
+            root: resolve_safe_local_dir(&project_a.root).unwrap(),
+        };
+        let expected_b = AgentWorkspace {
+            project_id: "project-b".into(),
+            root: resolve_safe_local_dir(&project_b.root).unwrap(),
+        };
 
         let handle = mock_handle(&root.0);
-        handle.set_workspace_for_new_sessions(Some(project_a.clone()));
+        handle.set_workspace_for_new_sessions(Some(project_a));
         let session_a = handle.create_session().unwrap();
         handle.clear_active().unwrap();
-        handle.set_workspace_for_new_sessions(Some(project_b.clone()));
+        handle.set_workspace_for_new_sessions(Some(project_b));
         let session_b = handle.create_session().unwrap();
 
         assert!(handle.list_sessions().iter().any(|session| {
@@ -168,9 +176,9 @@ mod tests {
         }));
 
         handle.select_session(&session_a).unwrap();
-        assert_eq!(handle.active_workspace(), Some(project_a.clone()));
+        assert_eq!(handle.active_workspace(), Some(expected_a.clone()));
         handle.select_session(&session_b).unwrap();
-        assert_eq!(handle.active_workspace(), Some(project_b.clone()));
+        assert_eq!(handle.active_workspace(), Some(expected_b.clone()));
         let index = crate::index::SessionIndex::load(&root.0).unwrap();
         assert_eq!(
             index
@@ -179,7 +187,7 @@ mod tests {
                 .find(|session| session.id == session_a)
                 .unwrap()
                 .workspace,
-            Some(project_a.clone()),
+            Some(expected_a.clone()),
         );
         assert_eq!(
             index
@@ -188,14 +196,14 @@ mod tests {
                 .find(|session| session.id == session_b)
                 .unwrap()
                 .workspace,
-            Some(project_b.clone()),
+            Some(expected_b.clone()),
         );
         drop(handle);
 
         let reopened = mock_handle(&root.0);
-        assert_eq!(reopened.active_workspace(), Some(project_b));
+        assert_eq!(reopened.active_workspace(), Some(expected_b));
         reopened.select_session(&session_a).unwrap();
-        assert_eq!(reopened.active_workspace(), Some(project_a));
+        assert_eq!(reopened.active_workspace(), Some(expected_a));
     }
 
     struct ScratchRoot(std::path::PathBuf);

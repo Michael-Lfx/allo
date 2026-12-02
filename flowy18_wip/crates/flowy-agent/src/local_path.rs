@@ -29,7 +29,36 @@ pub enum LocalReparseKind {
 
 fn strip_windows_unc_prefix(raw: &str) -> Option<&str> {
     let prefix = raw.get(..8)?;
-    prefix.eq_ignore_ascii_case(r"\\?\unc\").then(|| &raw[8..])
+    (prefix.eq_ignore_ascii_case(r"\\?\unc\")
+        || prefix.eq_ignore_ascii_case("//?/unc/"))
+    .then(|| &raw[8..])
+}
+
+fn strip_verbatim_parts(raw: &str) -> Option<String> {
+    if let Some(unc_tail) = strip_windows_unc_prefix(raw) {
+        Some(format!(r"\\{unc_tail}"))
+    } else {
+        raw.strip_prefix(r"\\?\")
+            .or_else(|| raw.strip_prefix("//?/"))
+            .map(str::to_owned)
+    }
+}
+
+/// Strips Windows extended-length verbatim prefixes (`\\?\`, `//?/`,
+/// `\\?\UNC\`, `//?/UNC/`, matching `UNC` case-insensitively) from a path
+/// string for clean display and comparison.
+#[must_use]
+pub fn strip_verbatim_prefix_str(raw: &str) -> String {
+    strip_verbatim_parts(raw).unwrap_or_else(|| raw.to_owned())
+}
+
+/// Strips Windows extended-length verbatim prefixes (`\\?\`, `//?/`,
+/// `\\?\UNC\`, `//?/UNC/`, matching `UNC` case-insensitively) from a path
+/// while leaving non-verbatim paths (including non-UTF-8 Unix paths) intact.
+#[must_use]
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    strip_verbatim_parts(&path.to_string_lossy())
+        .map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
 const fn has_disk_drive_root(raw: &str) -> bool {
@@ -46,7 +75,7 @@ const fn has_disk_drive_root(raw: &str) -> bool {
 /// bytes, URI schemes, UNC/verbatim-UNC/device/non-disk verbatim namespace
 /// prefixes, and Windows reserved device names.
 #[must_use]
-pub fn is_unsafe_local_path(path: &Path) -> bool {
+fn is_unsafe_local_path(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     if raw.trim().is_empty() || raw.contains('\0') || raw.contains("://") {
         return true;
@@ -109,7 +138,12 @@ fn classify_reparse_result(
     match read_link_result {
         Some(Ok(target)) => LocalReparseKind::Link(target),
         Some(Err(err)) => {
-            if is_symlink || err.kind() == std::io::ErrorKind::PermissionDenied
+            if is_symlink
+                || matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied
+                        | std::io::ErrorKind::NotFound
+                )
             {
                 LocalReparseKind::Unsafe
             } else {
@@ -168,6 +202,7 @@ fn normalize_reparse_target(
         || lower.starts_with(r"\??\unc\")
         || lower.starts_with(r"\\?\unc\")
         || lower.starts_with(r"\\.\")
+        || lower.starts_with(r"\device\")
         || raw.starts_with("//")
     {
         return None;
@@ -205,17 +240,14 @@ fn normalize_reparse_target(
 
 fn strip_windows_verbatim_local(path: &Path) -> Option<PathBuf> {
     let raw = path.to_string_lossy();
-    if strip_windows_unc_prefix(&raw).is_some() {
+    if raw.starts_with(r"\\?\") && !has_disk_drive_root(&raw[4..]) {
         return None;
     }
-    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-        let local = PathBuf::from(stripped);
-        (!is_unsafe_local_path(&local)).then_some(local)
-    } else if !is_unsafe_local_path(path) {
-        Some(path.to_path_buf())
-    } else {
-        None
+    if raw.starts_with("//?/") {
+        return None;
     }
+    let local = strip_verbatim_prefix(path);
+    (!is_unsafe_local_path(&local)).then_some(local)
 }
 
 /// Walks `path` strictly top-down (root -> leaf) on all platforms, following
@@ -291,6 +323,8 @@ fn resolve_safe_local(path: &Path, expect_dir: bool) -> Option<PathBuf> {
                     if !expect_dir && !meta.is_file() {
                         return None;
                     }
+                } else if !meta.is_dir() {
+                    return None;
                 }
             }
         }
@@ -379,7 +413,8 @@ mod tests {
             ),
             LocalReparseKind::CloudPlaceholder
         );
-        // Permission-denied reparse points or unreadable symlinks fail closed.
+        // Permission-denied, disappeared (NotFound), or unreadable symlink
+        // reparse points fail closed.
         assert_eq!(
             classify_reparse_result(
                 false,
@@ -387,6 +422,17 @@ mod tests {
                 Some(Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "access denied"
+                )))
+            ),
+            LocalReparseKind::Unsafe
+        );
+        assert_eq!(
+            classify_reparse_result(
+                false,
+                true,
+                Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "reparse point disappeared"
                 )))
             ),
             LocalReparseKind::Unsafe
@@ -417,11 +463,14 @@ mod tests {
         for raw in [
             "",
             "relative/dir",
+            "报告",
             "C:",
             r"C:relative.txt",
             r"\\fileserver\share\workspace",
             r"\\?\UNC\fileserver\share\workspace",
             r"\\?\unc\fileserver\share\workspace",
+            r"\\?\UNC\server\共享\报告.md",
+            r"\\?\unc\server\共享\报告.md",
             r"\\?\PIPE\flowy",
             r"\\?\GLOBALROOT\Device\HarddiskVolume1\a",
             r"\\.\PIPE\flowy",
@@ -456,6 +505,12 @@ mod tests {
             ))
             .is_none()
         );
+        assert!(
+            strip_windows_verbatim_local(Path::new(
+                "//?/unc/fileserver/share/report.txt"
+            ))
+            .is_none()
+        );
         #[cfg(windows)]
         assert_eq!(
             strip_windows_verbatim_local(Path::new(r"\\?\C:\项目\报告.md")),
@@ -482,6 +537,130 @@ mod tests {
         );
     }
 
+    #[test]
+    fn strip_verbatim_prefix_handles_case_insensitive_unc_and_slashes() {
+        assert_eq!(
+            strip_verbatim_prefix_str(r"\\?\C:\Users\alice\repo"),
+            r"C:\Users\alice\repo"
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str("//?/C:/Users/alice/repo"),
+            "C:/Users/alice/repo"
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str(r"\\?\UNC\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str(r"\\?\unc\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str("//?/UNC/server/share/dir"),
+            r"\\server/share/dir"
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str("//?/unc/server/share/dir"),
+            r"\\server/share/dir"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\unc\server\共享\报告.md")),
+            PathBuf::from(r"\\server\共享\报告.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("报告")),
+            PathBuf::from("报告")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("/tmp/flowy/demo")),
+            PathBuf::from("/tmp/flowy/demo")
+        );
+    }
+
+    #[test]
+    fn rejects_parent_traversal_through_regular_file_and_allows_real_subdir() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "flowy-regular-file-parent-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let subdir = base.join("subdir");
+        let regular_file = base.join("regular_file");
+        let sibling = base.join("sibling.txt");
+        std::fs::create_dir_all(&subdir).expect("create test dirs");
+        std::fs::write(&regular_file, b"regular").expect("write regular_file");
+        std::fs::write(&sibling, b"sibling").expect("write sibling");
+
+        let expected_base =
+            resolve_safe_local_dir(&base).expect("resolve base dir");
+        let expected_sibling =
+            resolve_safe_local_file(&sibling.to_string_lossy())
+                .expect("resolve sibling file");
+
+        // Hostile: traversing `..` through a regular file must fail closed.
+        let file_dotdot = regular_file.join("..");
+        let file_dotdot_sibling = file_dotdot.join("sibling.txt");
+        assert!(resolve_safe_local_dir(&file_dotdot).is_none());
+        assert!(
+            resolve_safe_local_file(&file_dotdot.to_string_lossy()).is_none()
+        );
+        assert!(
+            resolve_safe_local_file(&file_dotdot_sibling.to_string_lossy())
+                .is_none()
+        );
+        assert!(
+            resolve_safe_parent_dir(&file_dotdot_sibling.to_string_lossy())
+                .is_none()
+        );
+
+        // Positive: traversing `..` through an actual subdirectory stays valid.
+        let dir_dotdot = subdir.join("..");
+        let dir_dotdot_sibling = dir_dotdot.join("sibling.txt");
+        assert_eq!(
+            resolve_safe_local_dir(&dir_dotdot),
+            Some(expected_base.clone())
+        );
+        assert_eq!(
+            resolve_safe_local_file(&dir_dotdot_sibling.to_string_lossy()),
+            Some(expected_sibling)
+        );
+        assert_eq!(
+            resolve_safe_parent_dir(&dir_dotdot_sibling.to_string_lossy()),
+            Some(expected_base)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reparse_target_rejects_nt_device_prefix_and_allows_local_relative() {
+        #[cfg(windows)]
+        let (dummy, expected_sibling) = (
+            Path::new(r"C:\base\link"),
+            PathBuf::from(r"C:\base\sibling"),
+        );
+        #[cfg(not(windows))]
+        let (dummy, expected_sibling) =
+            (Path::new("/base/link"), PathBuf::from("/base/sibling"));
+
+        for bad in [
+            r"\device\Mup\share",
+            r"\Device\Mup\share",
+            r"\Device\HarddiskVolume1\Users",
+        ] {
+            assert!(
+                normalize_reparse_target(dummy, Path::new(bad)).is_none(),
+                "expected NT device target rejection for {bad:?}"
+            );
+        }
+        assert_eq!(
+            normalize_reparse_target(dummy, Path::new("sibling")),
+            Some(expected_sibling)
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_reparse_target_guard_blocks_unc_device_and_drive_relative() {
@@ -492,6 +671,8 @@ mod tests {
             r"\\fileserver\share",
             r"\\.\PIPE\flowy",
             r"\??\PIPE\flowy",
+            r"\device\Mup\share",
+            r"\Device\Mup\share",
             r"\\?\GLOBALROOT\Device\HarddiskVolume1",
             r"C:\tmp\CON",
             r"C:relative_dir",
