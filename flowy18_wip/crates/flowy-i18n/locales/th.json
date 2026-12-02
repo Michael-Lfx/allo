@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "ผลลัพธ์",
   "drawer.fix_in_chat": "แก้ไขในแชท",
   "drawer.locate_card": "ไปยังการ์ด",
-  "drawer.width_wide": "ขยายความกว้างแถบ",
-  "drawer.width_compact": "ย่อความกว้างแถบ",
   "drawer.scope_latest": "ล่าสุด",
   "drawer.scope_all": "ทั้งหมด ({count})",
   "drawer.section_workspace": "ไฟล์ในพื้นที่ทำงาน",

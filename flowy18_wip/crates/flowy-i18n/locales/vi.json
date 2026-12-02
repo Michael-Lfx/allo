@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Kết quả",
   "drawer.fix_in_chat": "Sửa trong chat",
   "drawer.locate_card": "Tới thẻ",
-  "drawer.width_wide": "Mở rộng ngăn",
-  "drawer.width_compact": "Thu gọn ngăn",
   "drawer.scope_latest": "Mới nhất",
   "drawer.scope_all": "Tất cả ({count})",
   "drawer.section_workspace": "Tệp không gian làm việc",

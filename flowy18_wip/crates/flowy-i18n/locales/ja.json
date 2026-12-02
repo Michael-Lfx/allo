@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "実行結果",
   "drawer.fix_in_chat": "チャットで修正",
   "drawer.locate_card": "カードへ移動",
-  "drawer.width_wide": "ドロワーを広げる",
-  "drawer.width_compact": "ドロワーを狭める",
   "drawer.scope_latest": "最新",
   "drawer.scope_all": "すべて ({count})",
   "drawer.section_workspace": "ワークスペースファイル",

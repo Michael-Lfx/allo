@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Результат",
   "drawer.fix_in_chat": "Виправити в чаті",
   "drawer.locate_card": "Перейти до картки",
-  "drawer.width_wide": "Розширити панель",
-  "drawer.width_compact": "Звузити панель",
   "drawer.scope_latest": "Останні",
   "drawer.scope_all": "Усі ({count})",
   "drawer.section_workspace": "Файли робочої області",

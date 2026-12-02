@@ -33,7 +33,7 @@
 
 1. **P1 · 单任务标题悖论与侧栏列表冗余**：当前左侧边栏（`crates/flowy-app/src/app/dock.rs`）沿用「每次新提问生成一条会话标题」的传统模式，每行均挂着静态打勾图标。但在 Super Agent 模式下，同一个总控会话（Router）可同时并行受理「差旅汇总 + 周会汇报 + 拜访模板」多件独立事项，单一任务标题根本无法概括常驻助理会话；若同时暴露「会话列表」与「任务列表」又会造成严重概念重复。
 2. **P2 · 主对话流被机器过程噪音淹没**：当前 `crates/flowy-studio/src/history.rs` 仅在整轮 `complete` 后才折叠成功工具行，**运行期间**的思考链（`Reasoning`）与工具调用（`ToolCall` / `ToolResult`）全部摊开在主时间线上；加之顶部横幅式排队提示，打断了人与总助理（Router）之间干净的高层沟通与总结阅读。
-3. **P3 · 交付物与待人拍板呈现失焦**：右侧交付物抽屉（`crates/flowy-studio/src/deliverables.rs`）仍显示面向程序员的 `+added -removed` 行数统计（二进制 `.pptx` 仅显示 `—`）；已处理完毕的确认卡片长期占屏，缺少「通过即单行凭证、结案即坍缩留痕」的克制秩序。
+3. **P3 · 交付物与待人拍板呈现失焦**：右侧成果抽屉（`crates/flowy-studio/src/drawer/workbench.rs`）仍显示面向程序员的 `+added -removed` 行数统计（二进制 `.pptx` 仅显示 `—`）；已处理完毕的确认卡片长期占屏，缺少「通过即单行凭证、结案即坍缩留痕」的克制秩序。
 4. **P4 · GPUI 动效底座未激活，缺少原生丝滑生命感**：`crates/flowy-studio/src/motion.rs` 虽已内置 IBM Carbon 精确三次贝塞尔采样器与错峰函数 `stagger()`，但全仓仅两处调用；展开折叠、队列计数变化、侧栏置顶重排、卡片结案切换均为生硬跳变，尚未发挥 GPU 原生渲染在微交互上的丝滑优势。
 
 ### 1.3 能力对比矩阵
@@ -129,7 +129,7 @@ flowchart TD
 
 ### 3.2 对话时间线与渐进式收纳（`flowy-studio`）
 
-重构 `history.rs`、`feed.rs`、`composer.rs` 与 `deliverables.rs`，实现四级渐进式信息披露：
+重构 `history.rs`、`feed.rs`、`composer.rs` 与 `drawer/workbench.rs`，实现四级渐进式信息披露：
 
 1. **全程实时折叠（Live Collapse）**：
    - 修改 `Projection::build`（`history.rs`）：不再等待 `complete == true` 才折叠，从工具调用或 `Reasoning` 产生的**第 1 帧起**，即将同一轮次内连续的 `Reasoning`、`ToolCall`、非阻塞 `ToolResult` 聚合为**单行可展开状态胶囊**（运行中显示 `✳ 正在生成并核验 · 第 N 步 ▸`，完成后静默沉淀为 `已完成 N 步操作 · 4.2s ▸`）。
@@ -243,7 +243,7 @@ pub enum ApprovalCardPhase {
 flowchart LR
   Base["Stage 0 · 接缝预切基线<br/>rebase 到 feat-flowy-local-receipt 完成态<br/>拆出 home.rs + 扩展 motion.rs 原语 + 一次性预埋 23 语言键"]
   WT1["Worktree A: feat/flowy-ui-spaces<br/>负责侧栏常驻助理卡 + 项目空间 FLIP + 收纳台面起点<br/>独占: dock.rs, projects.rs, home.rs, starter/*"]
-  WT2["Worktree B: feat/flowy-ui-timeline<br/>负责全程实时折叠 + 悬浮任务胶囊 + 单行回执与卡片坍缩<br/>独占: history.rs, feed.rs, composer.rs, deliverables.rs, chat.rs"]
+  WT2["Worktree B: feat/flowy-ui-timeline<br/>负责全程实时折叠 + 悬浮任务胶囊 + 单行回执与卡片坍缩<br/>独占: history.rs, feed.rs, composer.rs, drawer/, chat.rs"]
   Gate["Stage 2 · 合流与串行真机门禁<br/>串行 cargo test / pedantic clippy / check-ui-contracts<br/>编译 flowy-app.exe 双主题截图与动效帧率实测"]
 
   Base --> WT1

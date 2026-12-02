@@ -79,9 +79,9 @@ impl crate::panel::StudioPanel {
         } else {
             self.section_page().into_any_element()
         };
-        let drawer = (surface_supports_right_drawer(self.surface)
-            && self.right_drawer_open)
-            .then(|| self.right_sheet_drawer(window, cx).into_any_element());
+        let drawer = (surface_supports_drawer(self.surface)
+            && self.drawer_open)
+            .then(|| self.render_drawer(window, cx).into_any_element());
         column = column.child(
             div()
                 .flex()
@@ -614,7 +614,7 @@ impl crate::panel::StudioPanel {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let in_chat = self.surface == crate::panel::StudioSurface::Chat;
-        let supports_drawer = surface_supports_right_drawer(self.surface);
+        let supports_drawer = surface_supports_drawer(self.surface);
         let is_blank_home = self.surface == crate::panel::StudioSurface::Home;
         let can_return_to_chat = self.surface
             == crate::panel::StudioSurface::Home
@@ -626,7 +626,7 @@ impl crate::panel::StudioPanel {
         } else {
             self.t("chat.deliverables")
         };
-        let drawer_open = self.right_drawer_open;
+        let drawer_open = self.drawer_open;
         let env_needs_attention =
             !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready);
         let rtl = self.i18n.locale().is_rtl();
@@ -994,9 +994,7 @@ impl crate::panel::StudioPanel {
     }
 }
 
-const fn surface_supports_right_drawer(
-    surface: crate::panel::StudioSurface,
-) -> bool {
+const fn surface_supports_drawer(surface: crate::panel::StudioSurface) -> bool {
     matches!(
         surface,
         crate::panel::StudioSurface::Home | crate::panel::StudioSurface::Chat
@@ -1014,16 +1012,16 @@ const fn tier_key(tier: flowy_agent::Model) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::surface_supports_right_drawer;
+    use super::surface_supports_drawer;
     use crate::panel::StudioSurface;
 
     #[test]
-    fn right_drawer_only_renders_on_home_and_chat_surfaces() {
-        assert!(surface_supports_right_drawer(StudioSurface::Home));
-        assert!(surface_supports_right_drawer(StudioSurface::Chat));
-        assert!(!surface_supports_right_drawer(StudioSurface::Board));
-        assert!(!surface_supports_right_drawer(StudioSurface::Automation));
-        assert!(!surface_supports_right_drawer(StudioSurface::Placeholder {
+    fn drawer_only_renders_on_home_and_chat_surfaces() {
+        assert!(surface_supports_drawer(StudioSurface::Home));
+        assert!(surface_supports_drawer(StudioSurface::Chat));
+        assert!(!surface_supports_drawer(StudioSurface::Board));
+        assert!(!surface_supports_drawer(StudioSurface::Automation));
+        assert!(!surface_supports_drawer(StudioSurface::Placeholder {
             title_key: "dock.create",
             detail_key: "section.create",
         }));

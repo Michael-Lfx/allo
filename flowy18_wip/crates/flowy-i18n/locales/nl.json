@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Uitvoer",
   "drawer.fix_in_chat": "Herstellen in chat",
   "drawer.locate_card": "Ga naar kaart",
-  "drawer.width_wide": "Paneel verbreden",
-  "drawer.width_compact": "Paneel versmallen",
   "drawer.scope_latest": "Laatste",
   "drawer.scope_all": "Alle ({count})",
   "drawer.section_workspace": "Werkruimtebestanden",

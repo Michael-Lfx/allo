@@ -1,6 +1,6 @@
 use super::submit::format_skill_prompt;
 use super::*;
-use crate::drawer_preview::DrawerPreviewBody;
+use crate::drawer::PreviewBody;
 use flowy_agent::{AgentWorkspace, FileEntry};
 use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::test::TestQueryExt;
@@ -58,7 +58,7 @@ fn submission_panel(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -172,7 +172,7 @@ fn a_restarted_panel_rebuilds_the_pending_strip_from_the_journal(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -225,7 +225,7 @@ fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -543,7 +543,7 @@ fn background_initialized_event_keeps_home_and_preserves_unsent_draft(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -652,7 +652,7 @@ fn startup_home_with_existing_history_protects_early_draft_bind_and_caches_missi
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -744,7 +744,7 @@ fn binding_a_draft_workspace_persists_recent_list_and_binds_new_sessions(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -824,7 +824,7 @@ fn persisted_error_is_visible_on_the_first_frame(cx: &TestAppContext) {
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -879,7 +879,7 @@ fn chat_surface_enter_submits_through_the_chat_composer(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -949,7 +949,7 @@ fn enter_submits_the_draft_and_shift_enter_inserts_a_newline(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1050,7 +1050,7 @@ fn background_session_updates_do_not_change_selected_surface(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1131,7 +1131,7 @@ fn theme_changes_preserve_draft_and_do_not_leak_between_panels(
         model_info_version: String::new(),
         model_info_open: false,
         store_root: root.clone(),
-        drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+        drawer_width: crate::drawer::DRAWER_DEFAULT_W,
         llm: LlmConfig {
             api_key: None,
             base_url: String::new(),
@@ -1202,7 +1202,7 @@ fn catalog_loading_holds_queued_receipts_and_queues_new_prompts(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1369,7 +1369,7 @@ fn override_delivery_writes_audit_chain_and_persists_badge_across_reopen(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -1447,7 +1447,7 @@ fn autonomous_drain_apply_config_and_notify_cloud_ready_syncs_queue(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1941,7 +1941,7 @@ fn open_cold_panel(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -2146,7 +2146,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -2308,7 +2308,7 @@ fn quote_session_sync_covers_home_project_and_artifact_transitions(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -2437,7 +2437,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -2507,12 +2507,12 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        assert!(panel.right_drawer_open);
+        assert!(panel.drawer_open);
         assert_eq!(
             panel
                 .deliverables
                 .as_ref()
-                .map(crate::deliverables::DeliverableScope::files),
+                .map(crate::drawer::DeliverableScope::files),
             Some(&[entry_a.clone()][..])
         );
 
@@ -2546,10 +2546,10 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                 cx,
             );
         });
-        panel.sync_right_drawer_deliverables(cx);
+        panel.sync_drawer_files(cx);
         assert_eq!(
             panel.deliverables,
-            Some(crate::deliverables::DeliverableScope::TurnSnapshot(vec![
+            Some(crate::drawer::DeliverableScope::TurnSnapshot(vec![
                 entry_a.clone(),
             ])),
             "live sync must not overwrite pinned historical turn snapshot"
@@ -2558,13 +2558,13 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
 
         // Start previewing A, then Turn 3 fails verification on A via variant path.
         panel.set_preview_file(Some(a_str.clone()), cx);
-        assert_eq!(panel.drawer_preview.file.as_deref(), Some(a_str.as_str()));
+        assert_eq!(panel.preview_state.file.as_deref(), Some(a_str.as_str()));
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
         assert!(matches!(
-            panel.drawer_preview.body,
-            Some(DrawerPreviewBody::Markdown(_))
+            panel.preview_state.body,
+            Some(PreviewBody::Markdown(_))
         ));
 
         let sid = panel.agent.active_session_id().unwrap();
@@ -2600,25 +2600,25 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                 cx,
             );
         });
-        panel.sync_right_drawer_deliverables(cx);
+        panel.sync_drawer_files(cx);
         assert!(
-            panel.drawer_preview.file.is_none()
-                && panel.drawer_preview.body.is_none(),
+            panel.preview_state.file.is_none()
+                && panel.preview_state.body.is_none(),
             "active preview must be evicted when later turn fails verification"
         );
         assert!(panel.deliverables.is_none());
         assert_eq!(panel.notice, Some("verify.card.failed"));
 
         // Attempting to re-open historical FileChanges([A]) or preview A is blocked.
-        panel.close_right_sheet(cx);
+        panel.close_drawer(cx);
         panel.emit_notice(None, cx);
         panel.open_deliverables(vec![entry_a.clone()], cx);
-        assert!(!panel.right_drawer_open);
+        assert!(!panel.drawer_open);
         assert_eq!(panel.notice, Some("verify.card.failed"));
 
         panel.emit_notice(None, cx);
         panel.set_preview_file(Some(a_str.clone()), cx);
-        assert!(panel.drawer_preview.file.is_none());
+        assert!(panel.preview_state.file.is_none());
         assert_eq!(panel.notice, Some("verify.card.failed"));
     });
 
@@ -2656,7 +2656,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -2736,7 +2736,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
 
         // Toggle drawer captures both failed banner & latest workspace items.
         panel.toggle_deliverables(cx);
-        assert!(panel.right_drawer_open);
+        assert!(panel.drawer_open);
         assert!(panel.feed.read(cx).has_trace_attention());
         assert_eq!(panel.feed.read(cx).failed_verifications().len(), 1);
         assert_eq!(
@@ -2747,7 +2747,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
 
         // Switch to All scope -> surfaces alpha.md + beta.csv.
         panel.set_deliverables_view_scope(
-            crate::deliverables::DeliverablesViewScope::All,
+            crate::drawer::DeliverablesViewScope::All,
             cx,
         );
         assert_eq!(panel.visible_workspace_deliverables(cx).len(), 2);
@@ -2755,18 +2755,18 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
         // Rapid async preview switch A -> B cancels stale A load.
         panel.set_preview_file(Some(a_str.clone()), cx);
         panel.set_preview_file(Some(b_str.clone()), cx);
-        assert_eq!(panel.drawer_preview.file.as_deref(), Some(b_str.as_str()));
+        assert_eq!(panel.preview_state.file.as_deref(), Some(b_str.as_str()));
         assert!(matches!(
-            panel.drawer_preview.body,
-            Some(DrawerPreviewBody::Loading)
+            panel.preview_state.body,
+            Some(PreviewBody::Loading)
         ));
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        assert_eq!(panel.drawer_preview.file.as_deref(), Some(b_str.as_str()));
+        assert_eq!(panel.preview_state.file.as_deref(), Some(b_str.as_str()));
         assert!(matches!(
-            panel.drawer_preview.body,
-            Some(DrawerPreviewBody::Table { .. })
+            panel.preview_state.body,
+            Some(PreviewBody::Table { .. })
         ));
         assert!(
             !panel.deliverable_sizes.is_empty(),
@@ -2822,7 +2822,7 @@ fn open_chief_assistant_reset_preserves_collapsed_dock_visible(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -2872,7 +2872,7 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -2908,7 +2908,7 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
             );
         });
         panel.toggle_deliverables(cx);
-        assert!(panel.right_drawer_open);
+        assert!(panel.drawer_open);
         assert_eq!(panel.visible_workspace_deliverables(cx).len(), 0);
     });
     cx.run_until_parked();
@@ -2977,7 +2977,7 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3046,7 +3046,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3153,14 +3153,14 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
 
         panel.set_preview_file(Some(chat_failed_str.clone()), cx);
         assert_eq!(
-            panel.drawer_preview.file.as_deref(),
+            panel.preview_state.file.as_deref(),
             Some(chat_failed_str.as_str()),
             "unrelated chat failure must not block previewing passed board deliverable"
         );
 
         panel.set_preview_file(Some(board_failed_str), cx);
         assert!(
-            panel.drawer_preview.file.is_none(),
+            panel.preview_state.file.is_none(),
             "NeedsApproval deliverable on inspected board session must be blocked"
         );
         assert_eq!(panel.notice, Some("verify.card.failed"));
@@ -3190,7 +3190,7 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3211,12 +3211,12 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
         panel.open_board(cx);
         panel.board_inspector.session = Some(sid_a.clone());
         panel.board_inspector.drawer_open = true;
-        panel.drawer_preview.file = Some("/tmp/q.md".into());
+        panel.preview_state.file = Some("/tmp/q.md".into());
 
         panel.quote_file_to_composer("/tmp/q.md", None, cx);
         assert_ne!(panel.surface, StudioSurface::Board);
         assert!(!panel.board_inspector.drawer_open);
-        assert!(panel.drawer_preview.file.is_none());
+        assert!(panel.preview_state.file.is_none());
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
             Some(sid_a.as_str()),
@@ -3261,7 +3261,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3419,7 +3419,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     panel.update(vcx, |panel, cx| {
         panel.close_all_popovers();
         panel.popover_works.current_works.clear();
-        panel.right_drawer_open = true;
+        panel.drawer_open = true;
         panel.set_preview_file(
             Some(csv_path.to_string_lossy().into_owned()),
             cx,
@@ -3456,7 +3456,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     // 4. Automation welcome, workflow, and manager (`automation-welcome`,
     // `automation-workflow`, `automation-manager-scroll`)
     panel.update(vcx, |panel, cx| {
-        panel.right_drawer_open = false;
+        panel.drawer_open = false;
         panel.set_preview_file(None, cx);
         panel.set_surface(StudioSurface::Automation, cx);
     });
@@ -3608,7 +3608,7 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -3689,7 +3689,7 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
         assert_eq!(panel.agent.active_session_id().as_deref(), Some("r2"));
         assert_eq!(panel.surface, StudioSurface::Chat);
         assert!(
-            !panel.right_drawer_open,
+            !panel.drawer_open,
             "focusing a waiting confirmation card must not open/leave right drawer blocking the chat card"
         );
         assert_eq!(
@@ -3808,7 +3808,7 @@ fn stage3_composer_stop_control_stays_reachable_when_bg_workers_active_or_retryi
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -4041,7 +4041,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -4197,7 +4197,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     );
     assert_eq!(
         StudioPanel::session_inspector_badge_spec_key(
-            crate::deliverables::InspectorBadgeInput {
+            crate::drawer::workbench::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
                 needs_attention: false,
@@ -4211,7 +4211,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     );
     assert_eq!(
         StudioPanel::session_inspector_badge_spec_key(
-            crate::deliverables::InspectorBadgeInput {
+            crate::drawer::workbench::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
                 needs_attention: false,
@@ -4225,7 +4225,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     );
     assert_eq!(
         StudioPanel::session_inspector_badge_spec_key(
-            crate::deliverables::InspectorBadgeInput {
+            crate::drawer::workbench::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
                 needs_attention: false,
@@ -4316,7 +4316,7 @@ fn round2_t01_f2_studio_send_unblocked_for_independent_b_while_card_waits(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -4423,7 +4423,7 @@ fn round2_t02_studio_task_row_revise_entry_arms_and_clears_target(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -4614,7 +4614,7 @@ fn unfocused_prompt_accepts_replace_all_and_submits_via_send_button(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -4812,7 +4812,7 @@ fn s0_repro_cardless_needs_verification_and_cross_session_failure_attention(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -4997,7 +4997,7 @@ fn s0_repro_two_pending_cards_targets_second_card_and_scrolls_into_view(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -5271,7 +5271,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
-                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -5681,8 +5681,7 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
                                 model_info_version: String::new(),
                                 model_info_open: false,
                                 store_root: root_panel,
-                                drawer_width:
-                                    crate::deliverables::DRAWER_DEFAULT_W,
+                                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                                 llm: LlmConfig::default(),
                             },
                             ui,
@@ -5747,11 +5746,11 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
         panel.open_task_target("w-done-m", cx);
         assert!(matches!(
             panel.inspected_work.as_ref(),
-            Some(crate::deliverables::InspectedWork::Session { id, .. })
+            Some(crate::drawer::InspectedWork::Session { id, .. })
                 if id == "w-done-m"
         ));
         assert!(panel.stale_attention_notice.is_none());
-        panel.close_right_sheet(cx);
+        panel.close_drawer(cx);
         cx.notify();
     });
     draw(&mut vcx);
@@ -6005,8 +6004,7 @@ fn router_dual_cards_surface_per_card_counts_distinct_labels_and_target_second_c
                                 model_info_version: String::new(),
                                 model_info_open: false,
                                 store_root: root_panel,
-                                drawer_width:
-                                    crate::deliverables::DRAWER_DEFAULT_W,
+                                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                                 llm: LlmConfig::default(),
                             },
                             ui,
@@ -6366,7 +6364,7 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
                                     model_info_open: false,
                                     store_root: root_panel,
                                     drawer_width:
-                                        crate::deliverables::DRAWER_DEFAULT_W,
+                                        crate::drawer::DRAWER_DEFAULT_W,
                                     llm: LlmConfig::default(),
                                 },
                                 ui,
@@ -6606,8 +6604,7 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
                                 model_info_version: String::new(),
                                 model_info_open: false,
                                 store_root: root_panel,
-                                drawer_width:
-                                    crate::deliverables::DRAWER_DEFAULT_W,
+                                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                                 llm: LlmConfig::default(),
                             },
                             ui,

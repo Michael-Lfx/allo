@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Wynik",
   "drawer.fix_in_chat": "Napraw na czacie",
   "drawer.locate_card": "Pokaż kartę",
-  "drawer.width_wide": "Poszerz panel",
-  "drawer.width_compact": "Zwęź panel",
   "drawer.scope_latest": "Ostatnie",
   "drawer.scope_all": "Wszystkie ({count})",
   "drawer.section_workspace": "Pliki robocze",

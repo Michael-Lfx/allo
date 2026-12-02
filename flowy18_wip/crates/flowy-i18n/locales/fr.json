@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Sortie",
   "drawer.fix_in_chat": "Corriger dans le chat",
   "drawer.locate_card": "Aller à la carte",
-  "drawer.width_wide": "Élargir le panneau",
-  "drawer.width_compact": "Réduire le panneau",
   "drawer.scope_latest": "Dernier",
   "drawer.scope_all": "Tout ({count})",
   "drawer.section_workspace": "Fichiers de l’espace",

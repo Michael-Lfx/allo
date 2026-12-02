@@ -35,7 +35,7 @@ impl StudioPanel {
         self.invalidate_submission(cx);
         self.close_all_popovers();
         self.board_inspector.close_drawer();
-        self.clear_right_sheet();
+        self.reset_drawer();
         self.document = DocumentSession::new(self.product);
         let _ = self.agent.clear_active();
         self.apply_draft_workspace(None);
@@ -76,7 +76,7 @@ impl StudioPanel {
                 self.invalidate_submission(cx);
                 self.close_all_popovers();
                 self.board_inspector.close_drawer();
-                self.clear_right_sheet();
+                self.reset_drawer();
                 self.apply_draft_workspace(None);
                 self.surface = StudioSurface::Home;
                 self.refresh_chat(cx);
@@ -119,7 +119,7 @@ impl StudioPanel {
             self.sync_quote_session();
             self.invalidate_submission(cx);
             self.revision_target = None;
-            self.clear_right_sheet();
+            self.reset_drawer();
         }
         self.apply_draft_workspace(Some(entry.root.clone()));
         self.surface = StudioSurface::Home;
@@ -201,7 +201,7 @@ impl StudioPanel {
         self.invalidate_submission(cx);
         self.close_all_popovers();
         self.board_inspector.close_drawer();
-        self.clear_right_sheet();
+        self.reset_drawer();
         self.draft_workspace = None;
         self.document = DocumentSession::new(self.product);
         self.submission = None;
@@ -439,7 +439,7 @@ impl StudioPanel {
             Ok(()) => {
                 if self.surface == StudioSurface::Board {
                     self.board_inspector.close_drawer();
-                    self.drawer_preview.clear();
+                    self.preview_state.clear();
                 }
                 if !same {
                     self.sync_quote_session();
@@ -453,7 +453,7 @@ impl StudioPanel {
                     let draft =
                         self.drafts.get(id).cloned().unwrap_or_default();
                     self.fill_prompt(&draft, cx);
-                    self.clear_right_sheet();
+                    self.reset_drawer();
                 }
                 self.invalidate_submission(cx);
                 // The journal is global, but re-read it on every open so the
@@ -496,7 +496,7 @@ impl StudioPanel {
     ) {
         self.feed
             .update(cx, |feed, cx| feed.set_artifacts(artifacts, cx));
-        if self.right_drawer_open {
+        if self.drawer_open {
             self.refresh_drawer_metadata(cx);
             cx.notify();
         }
@@ -588,14 +588,13 @@ impl StudioPanel {
             self.active_quote = None;
             self.quote_session = None;
             self.invalidate_submission(cx);
-            self.clear_right_sheet();
+            self.reset_drawer();
             self.surface = StudioSurface::Home;
             self.document = DocumentSession::new(self.product);
             self.apply_draft_workspace(None);
             self.set_prompt_text("", cx);
-        } else if let Some(crate::deliverables::InspectedWork::Session {
-            id,
-            ..
+        } else if let Some(crate::drawer::InspectedWork::Session {
+            id, ..
         }) = &self.inspected_work
         {
             let still_exists = sessions.iter().any(|session| {
@@ -609,7 +608,7 @@ impl StudioPanel {
                             .any(|work| work.work_id == *id))
             });
             if !still_exists {
-                self.clear_right_sheet();
+                self.reset_drawer();
             }
         }
         self.refresh_chat(cx);
@@ -651,7 +650,7 @@ impl StudioPanel {
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();
         self.board_inspector.close_drawer();
-        self.clear_right_sheet();
+        self.reset_drawer();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
@@ -676,7 +675,7 @@ impl StudioPanel {
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();
         self.board_inspector.close_drawer();
-        self.clear_right_sheet();
+        self.reset_drawer();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);

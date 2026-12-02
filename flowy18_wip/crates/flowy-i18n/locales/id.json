@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Keluaran",
   "drawer.fix_in_chat": "Perbaiki di obrolan",
   "drawer.locate_card": "Lihat kartu",
-  "drawer.width_wide": "Perlebar panel",
-  "drawer.width_compact": "Rapatkan panel",
   "drawer.scope_latest": "Terbaru",
   "drawer.scope_all": "Semua ({count})",
   "drawer.section_workspace": "Berkas ruang kerja",

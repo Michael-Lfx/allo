@@ -1,14 +1,14 @@
 use super::{StudioEvent, StudioPanel, StudioSurface};
-use crate::drawer_preview::{DrawerPreviewBody, PreviewMode};
+use crate::drawer::{PreviewBody, PreviewMode, load_file_preview};
 use flowy_agent::FileEntry;
 use gpui::{Context, Focusable, Window};
 
 impl StudioPanel {
-    pub(crate) fn clear_right_sheet(&mut self) {
-        self.right_drawer_open = false;
+    pub(crate) fn reset_drawer(&mut self) {
+        self.drawer_open = false;
         self.deliverables = None;
         self.inspected_work = None;
-        self.drawer_preview.clear();
+        self.preview_state.clear();
         self.drawer_meta_generation =
             self.drawer_meta_generation.wrapping_add(1);
         self.drawer_meta_task = None;
@@ -25,12 +25,12 @@ impl StudioPanel {
         let filtered = self.feed.read(cx).filter_settled_deliverables(files);
         if had_input && filtered.is_empty() {
             if self
-                .drawer_preview
+                .preview_state
                 .file
                 .as_deref()
                 .is_some_and(|path| self.feed.read(cx).is_path_failed(path))
             {
-                self.drawer_preview.clear();
+                self.preview_state.clear();
             }
             self.emit_notice(Some("verify.card.failed"), cx);
             return;
@@ -39,14 +39,13 @@ impl StudioPanel {
             && self.feed.read(cx).failed_verifications().is_empty()
             && self.feed.read(cx).session_artifacts().is_empty())
         .then(|| filtered[0].path.clone());
-        self.clear_right_sheet();
-        self.right_drawer_open = true;
-        self.deliverables = Some(
-            crate::deliverables::DeliverableScope::TurnSnapshot(filtered),
-        );
+        self.reset_drawer();
+        self.drawer_open = true;
+        self.deliverables =
+            Some(crate::drawer::DeliverableScope::TurnSnapshot(filtered));
         self.deliverables_view_scope =
-            crate::deliverables::DeliverablesViewScope::Latest;
-        self.drawer_tab = crate::deliverables::RightDrawerTab::Deliverables;
+            crate::drawer::DeliverablesViewScope::Latest;
+        self.drawer_tab = crate::drawer::DrawerTab::Deliverables;
         self.close_all_popovers();
         self.refresh_drawer_metadata(cx);
         if let Some(single_path) = quick_single {
@@ -60,13 +59,13 @@ impl StudioPanel {
     /// receipt without interrupting the user's current conversation.
     pub(crate) fn open_work_inspector(
         &mut self,
-        work: crate::deliverables::InspectedWork,
+        work: crate::drawer::InspectedWork,
         cx: &mut Context<'_, Self>,
     ) {
-        self.clear_right_sheet();
-        self.right_drawer_open = true;
+        self.reset_drawer();
+        self.drawer_open = true;
         self.inspected_work = Some(work);
-        self.drawer_tab = crate::deliverables::RightDrawerTab::Steps;
+        self.drawer_tab = crate::drawer::DrawerTab::Steps;
         self.close_all_popovers();
         cx.notify();
     }
@@ -74,8 +73,8 @@ impl StudioPanel {
     /// Toggles the unified right-hand 3-mode drawer (Deliverables / Steps / Trace),
     /// even before the turn has produced files so Steps and Trace stay reachable.
     pub(crate) fn toggle_deliverables(&mut self, cx: &mut Context<'_, Self>) {
-        if self.right_drawer_open {
-            self.close_right_sheet(cx);
+        if self.drawer_open {
+            self.close_drawer(cx);
             return;
         }
         let (latest_files, has_all, has_failures, has_artifacts) = {
@@ -87,23 +86,23 @@ impl StudioPanel {
                 !feed.session_artifacts().is_empty(),
             )
         };
-        self.clear_right_sheet();
-        self.right_drawer_open = true;
+        self.reset_drawer();
+        self.drawer_open = true;
         if let Some(files) = latest_files {
             self.deliverables =
-                Some(crate::deliverables::DeliverableScope::Latest(files));
+                Some(crate::drawer::DeliverableScope::Latest(files));
             self.deliverables_view_scope =
-                crate::deliverables::DeliverablesViewScope::Latest;
-            self.drawer_tab = crate::deliverables::RightDrawerTab::Deliverables;
+                crate::drawer::DeliverablesViewScope::Latest;
+            self.drawer_tab = crate::drawer::DrawerTab::Deliverables;
         } else if has_all || has_failures || has_artifacts {
             self.deliverables_view_scope = if has_all {
-                crate::deliverables::DeliverablesViewScope::All
+                crate::drawer::DeliverablesViewScope::All
             } else {
-                crate::deliverables::DeliverablesViewScope::Latest
+                crate::drawer::DeliverablesViewScope::Latest
             };
-            self.drawer_tab = crate::deliverables::RightDrawerTab::Deliverables;
+            self.drawer_tab = crate::drawer::DrawerTab::Deliverables;
         } else {
-            self.drawer_tab = crate::deliverables::RightDrawerTab::Steps;
+            self.drawer_tab = crate::drawer::DrawerTab::Steps;
         }
         self.refresh_drawer_metadata(cx);
         self.close_all_popovers();
@@ -112,8 +111,8 @@ impl StudioPanel {
 
     /// Closes whichever right-hand sheet is open (deliverables or single-work
     /// step inspector).
-    pub(crate) fn close_right_sheet(&mut self, cx: &mut Context<'_, Self>) {
-        self.clear_right_sheet();
+    pub(crate) fn close_drawer(&mut self, cx: &mut Context<'_, Self>) {
+        self.reset_drawer();
         cx.notify();
     }
 
@@ -175,83 +174,80 @@ impl StudioPanel {
         if let Some(target) = path.as_deref()
             && self.is_preview_path_failed(target, cx)
         {
-            self.drawer_preview.clear();
+            self.preview_state.clear();
             self.emit_notice(Some("verify.card.failed"), cx);
             return;
         }
-        self.drawer_preview.clear();
+        self.preview_state.clear();
         let Some(target) = path else {
             cx.notify();
             return;
         };
-        let generation = self.drawer_preview.generation;
-        self.drawer_preview.file = Some(target.clone());
-        self.drawer_preview.mode = PreviewMode::Rendered;
-        self.drawer_preview.body = Some(DrawerPreviewBody::Loading);
+        let generation = self.preview_state.generation;
+        self.preview_state.file = Some(target.clone());
+        self.preview_state.mode = PreviewMode::Rendered;
+        self.preview_state.body = Some(PreviewBody::Loading);
         let load_path = target;
-        let job = cx.background_executor().spawn(async move {
-            crate::drawer_preview::load_drawer_preview(&load_path)
-        });
-        self.drawer_preview.task =
+        let job = cx
+            .background_executor()
+            .spawn(async move { load_file_preview(&load_path) });
+        self.preview_state.task =
             Some(cx.spawn(async move |weak, cx| {
                 let loaded = job.await;
                 let _ =
                     weak.update(cx, |panel, cx| {
-                        if panel.drawer_preview.generation != generation {
+                        if panel.preview_state.generation != generation {
                             return;
                         }
-                        if panel.drawer_preview.file.as_deref().is_some_and(
+                        if panel.preview_state.file.as_deref().is_some_and(
                             |p| panel.is_preview_path_failed(p, cx),
                         ) {
-                            panel.drawer_preview.clear();
+                            panel.preview_state.clear();
                             panel.emit_notice(Some("verify.card.failed"), cx);
                             return;
                         }
-                        panel.drawer_preview.body = Some(loaded);
-                        panel.drawer_preview.task = None;
+                        panel.preview_state.body = Some(loaded);
+                        panel.preview_state.task = None;
                         cx.notify();
                     });
             }));
         cx.notify();
     }
 
-    pub(crate) fn toggle_drawer_preview_mode(
+    pub(crate) fn toggle_preview_state_mode(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        self.drawer_preview.mode = match self.drawer_preview.mode {
+        self.preview_state.mode = match self.preview_state.mode {
             PreviewMode::Rendered => PreviewMode::Source,
             PreviewMode::Source => PreviewMode::Rendered,
         };
         cx.notify();
     }
 
-    pub(crate) fn copy_drawer_preview(
+    pub(crate) fn copy_preview_state(
         &mut self,
         generation: u64,
         text: String,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.drawer_preview.generation != generation {
+        if self.preview_state.generation != generation {
             return;
         }
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.drawer_preview.copied_generation = Some(generation);
-        self.drawer_preview.copy_task =
-            Some(cx.spawn(async move |weak, cx| {
-                cx.background_executor()
-                    .timer(crate::motion::DRAWER_COPY_FEEDBACK)
-                    .await;
-                let _ = weak.update(cx, |panel, cx| {
-                    if panel.drawer_preview.copied_generation
-                        == Some(generation)
-                    {
-                        panel.drawer_preview.copied_generation = None;
-                        panel.drawer_preview.copy_task = None;
-                        cx.notify();
-                    }
-                });
-            }));
+        self.preview_state.copied_generation = Some(generation);
+        self.preview_state.copy_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(crate::motion::DRAWER_COPY_FEEDBACK)
+                .await;
+            let _ = weak.update(cx, |panel, cx| {
+                if panel.preview_state.copied_generation == Some(generation) {
+                    panel.preview_state.copied_generation = None;
+                    panel.preview_state.copy_task = None;
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 
@@ -264,9 +260,9 @@ impl StudioPanel {
             position,
             self.drawer_width,
             flowy_ui::PanelResizeEdge::Leading,
-            crate::deliverables::DRAWER_MIN_W,
-            crate::deliverables::DRAWER_MAX_W,
-            crate::deliverables::DRAWER_DEFAULT_W,
+            crate::drawer::DRAWER_MIN_W,
+            crate::drawer::DRAWER_MAX_W,
+            crate::drawer::DRAWER_DEFAULT_W,
         ));
         cx.notify();
     }
@@ -285,7 +281,7 @@ impl StudioPanel {
     pub(crate) fn finish_drawer_resize(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(drag) = self.drawer_resize.take() {
             self.drawer_width =
-                crate::deliverables::clamp_drawer_preferred(drag.current_width);
+                crate::drawer::clamp_drawer_preferred(drag.current_width);
             cx.emit(StudioEvent::DrawerWidthChanged(self.drawer_width));
             cx.notify();
         }
@@ -293,26 +289,26 @@ impl StudioPanel {
 
     pub(crate) fn reset_drawer_width(&mut self, cx: &mut Context<'_, Self>) {
         self.drawer_resize = None;
-        self.drawer_width = crate::deliverables::DRAWER_DEFAULT_W;
+        self.drawer_width = crate::drawer::DRAWER_DEFAULT_W;
         cx.emit(StudioEvent::DrawerWidthChanged(self.drawer_width));
         cx.notify();
     }
 
     pub(crate) fn set_deliverables_view_scope(
         &mut self,
-        scope: crate::deliverables::DeliverablesViewScope,
+        scope: crate::drawer::DeliverablesViewScope,
         cx: &mut Context<'_, Self>,
     ) {
         self.deliverables_view_scope = scope;
         if matches!(
             self.deliverables,
-            Some(crate::deliverables::DeliverableScope::TurnSnapshot(_))
+            Some(crate::drawer::DeliverableScope::TurnSnapshot(_))
         ) {
             self.deliverables = self
                 .feed
                 .read(cx)
                 .latest_deliverables()
-                .map(crate::deliverables::DeliverableScope::Latest);
+                .map(crate::drawer::DeliverableScope::Latest);
         }
         self.refresh_drawer_metadata(cx);
         cx.notify();
@@ -376,17 +372,17 @@ impl StudioPanel {
         path: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.drawer_tab = crate::deliverables::RightDrawerTab::Deliverables;
+        self.drawer_tab = crate::drawer::DrawerTab::Deliverables;
         self.inspected_work = None;
         if self.deliverables.is_none() {
             self.deliverables = self
                 .feed
                 .read(cx)
                 .latest_deliverables()
-                .map(crate::deliverables::DeliverableScope::Latest);
+                .map(crate::drawer::DeliverableScope::Latest);
         }
         if self.feed.read(cx).is_path_failed(path) {
-            self.drawer_preview.clear();
+            self.preview_state.clear();
             self.emit_notice(Some("verify.card.failed"), cx);
             return;
         }
@@ -402,7 +398,7 @@ impl StudioPanel {
             );
         if !in_latest {
             self.deliverables_view_scope =
-                crate::deliverables::DeliverablesViewScope::All;
+                crate::drawer::DeliverablesViewScope::All;
         }
         self.refresh_drawer_metadata(cx);
         self.set_preview_file(Some(path.to_owned()), cx);
@@ -416,7 +412,7 @@ impl StudioPanel {
             return;
         }
         self.board_inspector.close_drawer();
-        self.drawer_preview.clear();
+        self.preview_state.clear();
         let board_sid = self
             .board_inspector
             .session
@@ -509,15 +505,15 @@ impl StudioPanel {
     ) -> Vec<crate::feed::DeliverableItem> {
         let feed = self.feed.read(cx);
         match &self.deliverables {
-            Some(crate::deliverables::DeliverableScope::TurnSnapshot(
-                files,
-            )) => feed.filter_settled_deliverable_items(files.clone()),
+            Some(crate::drawer::DeliverableScope::TurnSnapshot(files)) => {
+                feed.filter_settled_deliverable_items(files.clone())
+            }
             _ => match self.deliverables_view_scope {
-                crate::deliverables::DeliverablesViewScope::Latest => feed
+                crate::drawer::DeliverablesViewScope::Latest => feed
                     .latest_deliverable_items()
                     .or_else(|| feed.all_deliverable_items())
                     .unwrap_or_default(),
-                crate::deliverables::DeliverablesViewScope::All => {
+                crate::drawer::DeliverablesViewScope::All => {
                     feed.all_deliverable_items().unwrap_or_default()
                 }
             },
@@ -569,34 +565,26 @@ impl StudioPanel {
         }));
     }
 
-    pub(super) fn sync_right_drawer_deliverables(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if !self.right_drawer_open {
+    pub(super) fn sync_drawer_files(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.drawer_open {
             return;
         }
         let mut changed = false;
         let next = match &self.deliverables {
-            Some(crate::deliverables::DeliverableScope::TurnSnapshot(
-                existing,
-            )) => {
+            Some(crate::drawer::DeliverableScope::TurnSnapshot(existing)) => {
                 let filtered = self
                     .feed
                     .read(cx)
                     .filter_settled_deliverables(existing.clone());
                 (!filtered.is_empty()).then_some(
-                    crate::deliverables::DeliverableScope::TurnSnapshot(
-                        filtered,
-                    ),
+                    crate::drawer::DeliverableScope::TurnSnapshot(filtered),
                 )
             }
-            Some(crate::deliverables::DeliverableScope::Latest(_)) | None => {
-                self.feed
-                    .read(cx)
-                    .latest_deliverables()
-                    .map(crate::deliverables::DeliverableScope::Latest)
-            }
+            Some(crate::drawer::DeliverableScope::Latest(_)) | None => self
+                .feed
+                .read(cx)
+                .latest_deliverables()
+                .map(crate::drawer::DeliverableScope::Latest),
         };
         if next != self.deliverables {
             self.deliverables = next;
@@ -604,12 +592,12 @@ impl StudioPanel {
             changed = true;
         }
         if self
-            .drawer_preview
+            .preview_state
             .file
             .as_deref()
             .is_some_and(|path| self.feed.read(cx).is_path_failed(path))
         {
-            self.drawer_preview.clear();
+            self.preview_state.clear();
             self.emit_notice(Some("verify.card.failed"), cx);
             changed = false;
         }

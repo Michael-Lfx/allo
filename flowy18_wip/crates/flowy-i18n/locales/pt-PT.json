@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Resultado",
   "drawer.fix_in_chat": "Corrigir no chat",
   "drawer.locate_card": "Localizar cartão",
-  "drawer.width_wide": "Alargar painel",
-  "drawer.width_compact": "Compactar painel",
   "drawer.scope_latest": "Mais recente",
   "drawer.scope_all": "Todos ({count})",
   "drawer.section_workspace": "Ficheiros da área",

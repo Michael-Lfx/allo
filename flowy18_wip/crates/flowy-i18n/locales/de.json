@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Ausgabe",
   "drawer.fix_in_chat": "Im Chat beheben",
   "drawer.locate_card": "Zur Karte",
-  "drawer.width_wide": "Bereich verbreitern",
-  "drawer.width_compact": "Bereich verschmälern",
   "drawer.scope_latest": "Aktuell",
   "drawer.scope_all": "Alle ({count})",
   "drawer.section_workspace": "Arbeitsbereichsdateien",

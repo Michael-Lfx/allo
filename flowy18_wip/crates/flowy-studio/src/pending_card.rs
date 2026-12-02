@@ -488,7 +488,7 @@ impl StudioPanel {
                                                 cx.listener(
                                                     move |panel, _, _, cx| {
                                                         panel.open_work_inspector(
-                                                            crate::deliverables::InspectedWork::Session {
+                                                            crate::drawer::InspectedWork::Session {
                                                                 id: sid.clone(),
                                                                 title: owner_title.clone(),
                                                             },
@@ -842,7 +842,7 @@ impl StudioPanel {
                             &self.theme,
                             cx.listener(move |panel, _, _, cx| {
                                 panel.open_work_inspector(
-                                    crate::deliverables::InspectedWork::Session {
+                                    crate::drawer::InspectedWork::Session {
                                         id: inspect_sid.clone(),
                                         title: inspect_title.clone(),
                                     },
@@ -1898,7 +1898,7 @@ mod tests {
                     model_info_version: String::new(),
                     model_info_open: false,
                     store_root: root.clone(),
-                    drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                     llm: flowy_agent::LlmConfig::default(),
                 },
                 ui,

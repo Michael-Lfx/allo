@@ -2,11 +2,11 @@
 //!
 //! Replaces the retired `FlowModal` popup with three high-signal tabs:
 //! 1. `Overview` (审批与成果): blocker / active controls, inline rich preview via
-//!    `drawer_preview`, full uncapped formal deliverables, collapsible workspace
+//!    `preview_state`, full uncapped formal deliverables, collapsible workspace
 //!    script changes, assistant answer summary, and a sticky non-scrolling
 //!    approval footer so primary actions never clip on 900x640 / 1080x720.
 //! 2. `Timeline` (步骤时间线): clickable Router -> Worker delegation strip plus
-//!    reused `drawer_steps::structured_steps_view`.
+//!    reused `drawer::steps` structured_steps_view.
 //! 3. `Trace`: reused redacted `trace_panel::modal_trace_panel`.
 
 use flowy_agent::{ChatLine, ReceiptState, VerificationIssue};
@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 
-use crate::deliverables::short_parent_path;
+use crate::drawer::short_parent_path;
 use crate::panel::StudioPanel;
 use crate::ports::{
     BranchPhase, SessionBoardGroup, WorkBranchSummary, display_path_str,
@@ -533,7 +533,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         if let (Some(path), Some(body)) =
-            (&self.drawer_preview.file, &self.drawer_preview.body)
+            (&self.preview_state.file, &self.preview_state.body)
         {
             return theme::scroll_area(
                 "board-inspector-preview-scroll",
@@ -555,11 +555,7 @@ impl StudioPanel {
                             .border_color(self.theme.hairline())
                             .bg(self.theme.canvas())
                             .overflow_hidden()
-                            .child(
-                                self.drawer_preview_view(
-                                    path, body, window, cx,
-                                ),
-                            ),
+                            .child(self.preview_view(path, body, window, cx)),
                     ),
             )
             .into_any_element();
@@ -1260,7 +1256,7 @@ impl StudioPanel {
         let can_preview =
             !matches!(branch.phase, BranchPhase::NeedsApproval { .. });
         let is_previewing =
-            self.drawer_preview.file.as_deref() == Some(path.as_str());
+            self.preview_state.file.as_deref() == Some(path.as_str());
 
         let (status_bg, status_fg, status_text) = match &branch.phase {
             BranchPhase::NeedsApproval { .. } => (

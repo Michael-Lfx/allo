@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Output",
   "drawer.fix_in_chat": "Fix in chat",
   "drawer.locate_card": "Locate card",
-  "drawer.width_wide": "Wider drawer",
-  "drawer.width_compact": "Compact drawer",
   "drawer.scope_latest": "Latest",
   "drawer.scope_all": "All ({count})",
   "drawer.section_workspace": "Workspace files",

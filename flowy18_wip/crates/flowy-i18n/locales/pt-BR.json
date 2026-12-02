@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Saída",
   "drawer.fix_in_chat": "Corrigir no chat",
   "drawer.locate_card": "Ir ao cartão",
-  "drawer.width_wide": "Ampliar painel",
-  "drawer.width_compact": "Compactar painel",
   "drawer.scope_latest": "Recentes",
   "drawer.scope_all": "Todos ({count})",
   "drawer.section_workspace": "Arquivos do espaço",

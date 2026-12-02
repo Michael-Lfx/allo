@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "執行輸出",
   "drawer.fix_in_chat": "在對話中修復",
   "drawer.locate_card": "定位到卡片",
-  "drawer.width_wide": "加寬抽屜",
-  "drawer.width_compact": "收窄抽屜",
   "drawer.scope_latest": "本輪",
   "drawer.scope_all": "全部 ({count})",
   "drawer.section_workspace": "工作區檔案",

@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "출력 결과",
   "drawer.fix_in_chat": "대화에서 수정",
   "drawer.locate_card": "카드로 이동",
-  "drawer.width_wide": "드로어 넓히기",
-  "drawer.width_compact": "드로어 좁히기",
   "drawer.scope_latest": "최신",
   "drawer.scope_all": "전체 ({count})",
   "drawer.section_workspace": "작업 공간 파일",

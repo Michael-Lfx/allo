@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "आउटपुट",
   "drawer.fix_in_chat": "चैट में ठीक करें",
   "drawer.locate_card": "कार्ड पर जाएँ",
-  "drawer.width_wide": "पैनल चौड़ा करें",
-  "drawer.width_compact": "पैनल संकरा करें",
   "drawer.scope_latest": "नवीनतम",
   "drawer.scope_all": "सभी ({count})",
   "drawer.section_workspace": "वर्कस्पेस फ़ाइलें",

@@ -15,7 +15,7 @@ use gpui::{
     Window, div, img, prelude::*, px,
 };
 
-use crate::deliverables::short_parent_path;
+use crate::drawer::short_parent_path;
 use crate::panel::{StudioEvent, StudioPanel};
 
 pub const MAX_DRAWER_TEXT_BYTES: u64 = 1024 * 1024;
@@ -45,7 +45,7 @@ impl DocumentKind {
     }
 }
 
-pub enum DrawerPreviewBody {
+pub enum PreviewBody {
     Loading,
     Markdown(String),
     Table {
@@ -73,16 +73,16 @@ pub enum DrawerPreviewBody {
     Notice(&'static str),
 }
 
-impl std::fmt::Debug for DrawerPreviewBody {
+impl std::fmt::Debug for PreviewBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Loading => f.write_str("DrawerPreviewBody::Loading"),
+            Self::Loading => f.write_str("PreviewBody::Loading"),
             Self::Markdown(s) => f
-                .debug_tuple("DrawerPreviewBody::Markdown")
+                .debug_tuple("PreviewBody::Markdown")
                 .field(&s.len())
                 .finish(),
             Self::Table { headers, rows, .. } => f
-                .debug_struct("DrawerPreviewBody::Table")
+                .debug_struct("PreviewBody::Table")
                 .field("cols", &headers.len())
                 .field("rows", &rows.len())
                 .finish(),
@@ -91,44 +91,43 @@ impl std::fmt::Debug for DrawerPreviewBody {
                 line_count,
                 ..
             } => f
-                .debug_struct("DrawerPreviewBody::Code")
+                .debug_struct("PreviewBody::Code")
                 .field("language", language)
                 .field("line_count", line_count)
                 .finish(),
             Self::PlainText(s) => f
-                .debug_tuple("DrawerPreviewBody::PlainText")
+                .debug_tuple("PreviewBody::PlainText")
                 .field(&s.len())
                 .finish(),
             Self::Image { ext, bytes, .. } => f
-                .debug_struct("DrawerPreviewBody::Image")
+                .debug_struct("PreviewBody::Image")
                 .field("ext", ext)
                 .field("bytes", bytes)
                 .finish(),
             Self::DocumentCard { kind, bytes } => f
-                .debug_struct("DrawerPreviewBody::DocumentCard")
+                .debug_struct("PreviewBody::DocumentCard")
                 .field("kind", kind)
                 .field("bytes", bytes)
                 .finish(),
-            Self::Notice(key) => f
-                .debug_tuple("DrawerPreviewBody::Notice")
-                .field(key)
-                .finish(),
+            Self::Notice(key) => {
+                f.debug_tuple("PreviewBody::Notice").field(key).finish()
+            }
         }
     }
 }
 
 #[derive(Default)]
-pub struct DrawerPreviewState {
+pub struct PreviewState {
     pub file: Option<String>,
     pub mode: PreviewMode,
-    pub body: Option<DrawerPreviewBody>,
+    pub body: Option<PreviewBody>,
     pub generation: u64,
     pub task: Option<Task<()>>,
     pub copied_generation: Option<u64>,
     pub copy_task: Option<Task<()>>,
 }
 
-impl DrawerPreviewState {
+impl PreviewState {
     pub fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.file = None;
@@ -152,12 +151,12 @@ pub fn format_file_size(bytes: u64) -> String {
 }
 
 #[must_use]
-pub const fn supports_mode_toggle(body: &DrawerPreviewBody) -> bool {
+pub const fn supports_mode_toggle(body: &PreviewBody) -> bool {
     matches!(
         body,
-        DrawerPreviewBody::Markdown(_)
-            | DrawerPreviewBody::Table { .. }
-            | DrawerPreviewBody::Code { .. }
+        PreviewBody::Markdown(_)
+            | PreviewBody::Table { .. }
+            | PreviewBody::Code { .. }
     )
 }
 
@@ -227,11 +226,11 @@ fn read_bounded_bytes(
     Ok(bytes)
 }
 
-pub fn load_drawer_preview(path: &str) -> DrawerPreviewBody {
+pub fn load_file_preview(path: &str) -> PreviewBody {
     let Ok((safe_path, file, meta)) =
         crate::ports::open_safe_local_regular_file(Path::new(path))
     else {
-        return DrawerPreviewBody::Notice("chat.preview_missing");
+        return PreviewBody::Notice("chat.preview_missing");
     };
 
     let extension = safe_path
@@ -247,7 +246,7 @@ pub fn load_drawer_preview(path: &str) -> DrawerPreviewBody {
                 MAX_DRAWER_IMAGE_BYTES,
             ) {
                 Ok(bytes) => bytes,
-                Err(notice) => return DrawerPreviewBody::Notice(notice),
+                Err(notice) => return PreviewBody::Notice(notice),
             };
             let byte_len = bytes.len() as u64;
             let format = match extension.as_str() {
@@ -255,17 +254,17 @@ pub fn load_drawer_preview(path: &str) -> DrawerPreviewBody {
                 "webp" => ImageFormat::Webp,
                 _ => ImageFormat::Jpeg,
             };
-            DrawerPreviewBody::Image {
+            PreviewBody::Image {
                 image: Arc::new(Image::from_bytes(format, bytes)),
                 ext: extension,
                 bytes: byte_len,
             }
         }
-        "pdf" => DrawerPreviewBody::DocumentCard {
+        "pdf" => PreviewBody::DocumentCard {
             kind: DocumentKind::Pdf,
             bytes: meta.len(),
         },
-        "pptx" => DrawerPreviewBody::DocumentCard {
+        "pptx" => PreviewBody::DocumentCard {
             kind: DocumentKind::Pptx,
             bytes: meta.len(),
         },
@@ -276,19 +275,19 @@ pub fn load_drawer_preview(path: &str) -> DrawerPreviewBody {
                 MAX_DRAWER_TEXT_BYTES,
             ) {
                 Ok(bytes) => bytes,
-                Err(notice) => return DrawerPreviewBody::Notice(notice),
+                Err(notice) => return PreviewBody::Notice(notice),
             };
             if bytes.contains(&0) {
-                return DrawerPreviewBody::Notice("chat.preview_binary");
+                return PreviewBody::Notice("chat.preview_binary");
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
             match extension.as_str() {
-                "md" | "markdown" => DrawerPreviewBody::Markdown(text),
+                "md" | "markdown" => PreviewBody::Markdown(text),
                 "csv" | "tsv" => {
                     let delimiter = if extension == "tsv" { '\t' } else { ',' };
                     let (headers, rows, truncated_rows) =
                         crate::library::parse_delimited_table(&text, delimiter);
-                    DrawerPreviewBody::Table {
+                    PreviewBody::Table {
                         headers,
                         rows,
                         truncated_rows,
@@ -306,25 +305,26 @@ pub fn load_drawer_preview(path: &str) -> DrawerPreviewBody {
                         .lines()
                         .count()
                         .max(usize::from(!formatted.is_empty()));
-                    DrawerPreviewBody::Code {
+                    PreviewBody::Code {
                         language: extension,
                         formatted,
                         raw: text,
                         line_count,
                     }
                 }
-                _ => DrawerPreviewBody::PlainText(text),
+                _ => PreviewBody::PlainText(text),
             }
         }
     }
 }
 
-fn copyable_text(body: &DrawerPreviewBody, mode: PreviewMode) -> Option<&str> {
+fn copyable_text(body: &PreviewBody, mode: PreviewMode) -> Option<&str> {
     match body {
-        DrawerPreviewBody::Markdown(text)
-        | DrawerPreviewBody::PlainText(text) => Some(text.as_str()),
-        DrawerPreviewBody::Table { raw, .. } => Some(raw.as_str()),
-        DrawerPreviewBody::Code { formatted, raw, .. } => {
+        PreviewBody::Markdown(text) | PreviewBody::PlainText(text) => {
+            Some(text.as_str())
+        }
+        PreviewBody::Table { raw, .. } => Some(raw.as_str()),
+        PreviewBody::Code { formatted, raw, .. } => {
             Some(if mode == PreviewMode::Source {
                 raw.as_str()
             } else {
@@ -336,18 +336,18 @@ fn copyable_text(body: &DrawerPreviewBody, mode: PreviewMode) -> Option<&str> {
 }
 
 impl StudioPanel {
-    pub fn drawer_preview_view(
+    pub fn preview_view(
         &self,
         path: &str,
-        body: &DrawerPreviewBody,
+        body: &PreviewBody,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let name = crate::ports::basename(path);
         let parent = short_parent_path(path);
-        let mode = self.drawer_preview.mode;
-        let generation = self.drawer_preview.generation;
-        let copied = self.drawer_preview.copied_generation == Some(generation);
+        let mode = self.preview_state.mode;
+        let generation = self.preview_state.generation;
+        let copied = self.preview_state.copied_generation == Some(generation);
 
         let back_button = self.icon_tooltip_button(
             "preview-back",
@@ -384,7 +384,7 @@ impl StudioPanel {
                     theme::ControlVariant::Ghost
                 },
                 |panel, _, cx| {
-                    panel.toggle_drawer_preview_mode(cx);
+                    panel.toggle_preview_state_mode(cx);
                 },
                 window,
                 cx,
@@ -405,7 +405,7 @@ impl StudioPanel {
                 icon,
                 theme::ControlVariant::Ghost,
                 move |panel, _, cx| {
-                    panel.copy_drawer_preview(generation, text.clone(), cx);
+                    panel.copy_preview_state(generation, text.clone(), cx);
                 },
                 window,
                 cx,
@@ -459,10 +459,8 @@ impl StudioPanel {
 
         let fullscreen_path = path.to_owned();
         let fullscreen_button =
-            (!matches!(
-                body,
-                DrawerPreviewBody::Loading | DrawerPreviewBody::Notice(_)
-            ) && extension_supports_fullscreen(&fullscreen_path))
+            (!matches!(body, PreviewBody::Loading | PreviewBody::Notice(_))
+                && extension_supports_fullscreen(&fullscreen_path))
             .then(|| {
                 self.icon_tooltip_button(
                     "preview-fullscreen",
@@ -481,7 +479,7 @@ impl StudioPanel {
             });
 
         let rendered_body =
-            self.render_drawer_preview_body(path, body, mode, cx);
+            self.render_preview_state_body(path, body, mode, cx);
 
         div()
             .w_full()
@@ -544,15 +542,15 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    fn render_drawer_preview_body(
+    fn render_preview_state_body(
         &self,
         path: &str,
-        body: &DrawerPreviewBody,
+        body: &PreviewBody,
         mode: PreviewMode,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         match body {
-            DrawerPreviewBody::Loading => div()
+            PreviewBody::Loading => div()
                 .w_full()
                 .p(self.theme.space(16.))
                 .flex()
@@ -567,7 +565,7 @@ impl StudioPanel {
                 )
                 .child(self.t("library.preview.loading"))
                 .into_any_element(),
-            DrawerPreviewBody::Notice(key) => {
+            PreviewBody::Notice(key) => {
                 let reveal_path = path.to_owned();
                 div()
                     .w_full()
@@ -623,7 +621,7 @@ impl StudioPanel {
                     )
                     .into_any_element()
             }
-            DrawerPreviewBody::Markdown(text) => {
+            PreviewBody::Markdown(text) => {
                 if mode == PreviewMode::Source {
                     self.render_source_code_block(None, None, text)
                 } else {
@@ -643,7 +641,7 @@ impl StudioPanel {
                         .into_any_element()
                 }
             }
-            DrawerPreviewBody::Table {
+            PreviewBody::Table {
                 headers,
                 rows,
                 truncated_rows,
@@ -678,7 +676,7 @@ impl StudioPanel {
                         .into_any_element()
                 }
             }
-            DrawerPreviewBody::Code {
+            PreviewBody::Code {
                 language,
                 formatted,
                 raw,
@@ -695,10 +693,10 @@ impl StudioPanel {
                     text,
                 )
             }
-            DrawerPreviewBody::PlainText(text) => {
+            PreviewBody::PlainText(text) => {
                 self.render_source_code_block(None, None, text)
             }
-            DrawerPreviewBody::Image { image, ext, bytes } => {
+            PreviewBody::Image { image, ext, bytes } => {
                 let full_path = path.to_owned();
                 div()
                     .w_full()
@@ -753,7 +751,7 @@ impl StudioPanel {
                     )
                     .into_any_element()
             }
-            DrawerPreviewBody::DocumentCard { kind, bytes } => {
+            PreviewBody::DocumentCard { kind, bytes } => {
                 let full_path = path.to_owned();
                 let ext_path = path.to_owned();
                 let name = crate::ports::basename(path);
@@ -978,8 +976,7 @@ impl StudioPanel {
 #[cfg(test)]
 mod tests {
     use super::{
-        DocumentKind, DrawerPreviewBody, MAX_DRAWER_TEXT_BYTES,
-        load_drawer_preview,
+        DocumentKind, MAX_DRAWER_TEXT_BYTES, PreviewBody, load_file_preview,
     };
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -992,15 +989,15 @@ mod tests {
     #[test]
     fn missing_and_binary_and_oversized_files_report_expected_notices() {
         assert!(matches!(
-            load_drawer_preview("flowy-definitely-absent-98765.txt"),
-            DrawerPreviewBody::Notice("chat.preview_missing")
+            load_file_preview("flowy-definitely-absent-98765.txt"),
+            PreviewBody::Notice("chat.preview_missing")
         ));
 
         let bin_path = scratch("binary.dat");
         std::fs::write(&bin_path, [0u8, 1, 2, 3]).unwrap();
         assert!(matches!(
-            load_drawer_preview(bin_path.to_str().unwrap()),
-            DrawerPreviewBody::Notice("chat.preview_binary")
+            load_file_preview(bin_path.to_str().unwrap()),
+            PreviewBody::Notice("chat.preview_binary")
         ));
         let _ = std::fs::remove_file(bin_path);
 
@@ -1008,8 +1005,8 @@ mod tests {
         let data = vec![b'a'; (MAX_DRAWER_TEXT_BYTES + 1) as usize];
         std::fs::write(&big_path, data).unwrap();
         assert!(matches!(
-            load_drawer_preview(big_path.to_str().unwrap()),
-            DrawerPreviewBody::Notice("chat.preview_too_large")
+            load_file_preview(big_path.to_str().unwrap()),
+            PreviewBody::Notice("chat.preview_too_large")
         ));
         let _ = std::fs::remove_file(big_path);
     }
@@ -1019,15 +1016,15 @@ mod tests {
         let md_path = scratch("report.md");
         std::fs::write(&md_path, "# Title\n- item").unwrap();
         assert!(matches!(
-            load_drawer_preview(md_path.to_str().unwrap()),
-            DrawerPreviewBody::Markdown(ref s) if s.contains("# Title")
+            load_file_preview(md_path.to_str().unwrap()),
+            PreviewBody::Markdown(ref s) if s.contains("# Title")
         ));
         let _ = std::fs::remove_file(md_path);
 
         let csv_path = scratch("metrics.csv");
         std::fs::write(&csv_path, "name,score\nalpha,99\n").unwrap();
-        match load_drawer_preview(csv_path.to_str().unwrap()) {
-            DrawerPreviewBody::Table { headers, rows, .. } => {
+        match load_file_preview(csv_path.to_str().unwrap()) {
+            PreviewBody::Table { headers, rows, .. } => {
                 assert_eq!(headers, vec!["name", "score"]);
                 assert_eq!(rows, vec![vec!["alpha", "99"]]);
             }
@@ -1037,8 +1034,8 @@ mod tests {
 
         let json_path = scratch("config.json");
         std::fs::write(&json_path, r#"{"a":1,"b":"ok"}"#).unwrap();
-        match load_drawer_preview(json_path.to_str().unwrap()) {
-            DrawerPreviewBody::Code {
+        match load_file_preview(json_path.to_str().unwrap()) {
+            PreviewBody::Code {
                 language,
                 formatted,
                 ..
@@ -1053,8 +1050,8 @@ mod tests {
         let pdf_path = scratch("deck.pdf");
         std::fs::write(&pdf_path, b"%PDF-1.4\n1 0 obj\n").unwrap();
         assert!(matches!(
-            load_drawer_preview(pdf_path.to_str().unwrap()),
-            DrawerPreviewBody::DocumentCard {
+            load_file_preview(pdf_path.to_str().unwrap()),
+            PreviewBody::DocumentCard {
                 kind: DocumentKind::Pdf,
                 ..
             }

@@ -3,7 +3,7 @@ mod nav;
 mod submit;
 
 use crate::composer::{ChatComposer, ComposerEvent};
-use crate::drawer_preview::DrawerPreviewState;
+use crate::drawer::PreviewState;
 use crate::feed::{
     ArtifactAction, ChatFeed, OpenAttention, OpenDeliverables, OpenTask,
     QuoteMessage, RevealFile, WorkingIndicator, WorkingIndicatorEvent,
@@ -302,8 +302,8 @@ pub struct StudioPanel {
     /// `Render::render` never touches kernel journal files on disk.
     pub(crate) cached_trace:
         Option<(String, Vec<crate::ports::RedactedTraceEntry>)>,
-    pub(crate) drawer_tab: crate::deliverables::RightDrawerTab,
-    pub(crate) right_drawer_open: bool,
+    pub(crate) drawer_tab: crate::drawer::DrawerTab,
+    pub(crate) drawer_open: bool,
     pub(crate) selected_skill: Option<crate::ports::SkillChip>,
     pub(crate) installed_skills: Vec<crate::ports::SkillChip>,
     pub(crate) board_generation: u64,
@@ -335,14 +335,13 @@ pub struct StudioPanel {
     /// because the user asked for it should land on Chat.
     pub(crate) session_opened_by_user: bool,
     /// Files the deliverables drawer lists; `None` keeps it empty or closed.
-    pub(crate) deliverables: Option<crate::deliverables::DeliverableScope>,
+    pub(crate) deliverables: Option<crate::drawer::DeliverableScope>,
     /// Single background work or queued receipt inspected in the right sheet.
-    pub(crate) inspected_work: Option<crate::deliverables::InspectedWork>,
+    pub(crate) inspected_work: Option<crate::drawer::InspectedWork>,
     /// Asynchronous rich preview state for the right-hand deliverables drawer.
-    pub(crate) drawer_preview: DrawerPreviewState,
+    pub(crate) preview_state: PreviewState,
     /// Scope filter for Workspace Files inside the Deliverables tab (`Latest` vs `All`).
-    pub(crate) deliverables_view_scope:
-        crate::deliverables::DeliverablesViewScope,
+    pub(crate) deliverables_view_scope: crate::drawer::DeliverablesViewScope,
     pub(crate) drawer_width: f32,
     pub(crate) drawer_resize: Option<flowy_ui::PanelResizeDrag>,
     /// Background-probed local file sizes keyed by canonical path.
@@ -718,8 +717,8 @@ impl StudioPanel {
             trace_filter: crate::overview::TraceFilter::All,
             cached_board_lines: None,
             cached_trace: None,
-            drawer_tab: crate::deliverables::RightDrawerTab::Deliverables,
-            right_drawer_open: false,
+            drawer_tab: crate::drawer::DrawerTab::Deliverables,
+            drawer_open: false,
             selected_skill: None,
             installed_skills: Vec::new(),
             board_generation: 0,
@@ -747,9 +746,9 @@ impl StudioPanel {
             session_opened_by_user: false,
             deliverables: None,
             inspected_work: None,
-            drawer_preview: DrawerPreviewState::default(),
+            preview_state: PreviewState::default(),
             deliverables_view_scope:
-                crate::deliverables::DeliverablesViewScope::Latest,
+                crate::drawer::DeliverablesViewScope::Latest,
             drawer_width,
             drawer_resize: None,
             deliverable_sizes: std::collections::HashMap::new(),
@@ -1064,7 +1063,7 @@ impl StudioPanel {
             }
             feed.sync_history(session, history, cx);
         });
-        self.sync_right_drawer_deliverables(cx);
+        self.sync_drawer_files(cx);
         if status != self.status {
             let was_busy = self.status.is_busy();
             self.status = status;

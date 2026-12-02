@@ -1117,7 +1117,7 @@ impl StudioPanel {
                 .on_click(cx.listener(
                     move |panel, _, _, cx| {
                         panel.open_work_inspector(
-                            crate::deliverables::InspectedWork::Session {
+                            crate::drawer::InspectedWork::Session {
                                 id: open_sid.clone(),
                                 title: inspect_title.clone(),
                             },
@@ -1252,9 +1252,9 @@ impl StudioPanel {
                     ))
                     .on_click(cx.listener(move |panel, _, _, cx| {
                         panel.open_work_inspector(
-                            crate::deliverables::InspectedWork::Receipt(
-                                Box::new(inspect_receipt.clone()),
-                            ),
+                            crate::drawer::InspectedWork::Receipt(Box::new(
+                                inspect_receipt.clone(),
+                            )),
                             cx,
                         );
                     })),

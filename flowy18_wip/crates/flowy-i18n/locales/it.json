@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "Output",
   "drawer.fix_in_chat": "Correggi in chat",
   "drawer.locate_card": "Vai alla scheda",
-  "drawer.width_wide": "Allarga pannello",
-  "drawer.width_compact": "Riduci pannello",
   "drawer.scope_latest": "Ultimo",
   "drawer.scope_all": "Tutti ({count})",
   "drawer.section_workspace": "File area di lavoro",

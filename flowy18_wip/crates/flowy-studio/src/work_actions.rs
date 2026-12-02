@@ -152,7 +152,7 @@ impl StudioPanel {
         self.revision_target = None;
         self.close_all_popovers();
         self.board_inspector.reset();
-        self.clear_right_sheet();
+        self.reset_drawer();
         self.cached_board_lines = None;
         self.cached_trace = None;
         // Apply disconnected config first so autonomous drain cannot claim new
@@ -204,7 +204,7 @@ impl StudioPanel {
         };
         self.invalidate_submission(cx);
         self.revision_target = None;
-        self.clear_right_sheet();
+        self.reset_drawer();
         self.apply_draft_workspace(None);
         if self.surface == StudioSurface::Chat {
             self.surface = StudioSurface::Home;
@@ -231,15 +231,14 @@ impl StudioPanel {
                 .clone()
                 .or_else(|| self.board_inspector.session.clone());
         }
-        if self.right_drawer_open
-            && self.drawer_tab == crate::deliverables::RightDrawerTab::Trace
+        if self.drawer_open
+            && self.drawer_tab == crate::drawer::DrawerTab::Trace
         {
             return match &self.inspected_work {
-                Some(crate::deliverables::InspectedWork::Session {
-                    id,
-                    ..
-                }) => Some(id.clone()),
-                Some(crate::deliverables::InspectedWork::Receipt(r)) => Some(
+                Some(crate::drawer::InspectedWork::Session { id, .. }) => {
+                    Some(id.clone())
+                }
+                Some(crate::drawer::InspectedWork::Receipt(r)) => Some(
                     r.target_session_id
                         .clone()
                         .or_else(|| r.session_hint.clone())
@@ -697,7 +696,7 @@ impl StudioPanel {
                         cx,
                     );
                 }
-                self.clear_right_sheet();
+                self.reset_drawer();
                 self.surface = StudioSurface::Chat;
                 // Strictly refuse to fall back to card #1 when target card disappeared.
                 self.pending_card_focus = None;
@@ -728,7 +727,7 @@ impl StudioPanel {
                         cx,
                     );
                 }
-                self.clear_right_sheet();
+                self.reset_drawer();
                 if self.agent.has_messages()
                     || !self
                         .agent
@@ -875,7 +874,7 @@ impl StudioPanel {
             self.open_session(root_session_id, cx);
         }
         self.open_work_inspector(
-            crate::deliverables::InspectedWork::Session {
+            crate::drawer::InspectedWork::Session {
                 id: worker_id.to_owned(),
                 title,
             },
@@ -1053,8 +1052,8 @@ impl StudioPanel {
         self.board_day_filter = None;
         self.board_format_filter = None;
         self.board_inspector.close_drawer();
-        self.drawer_preview.clear();
-        self.clear_right_sheet();
+        self.preview_state.clear();
+        self.reset_drawer();
         self.close_all_popovers();
         self.surface = StudioSurface::Board;
         self.refresh_board_snapshot();
@@ -1089,7 +1088,7 @@ impl StudioPanel {
             .any(|g| g.session_id == session_id);
         if !exists {
             self.board_inspector.reset();
-            self.drawer_preview.clear();
+            self.preview_state.clear();
             self.cached_board_lines = None;
             self.refresh_trace_cache();
             cx.notify();
@@ -1098,7 +1097,7 @@ impl StudioPanel {
         let changed_session = self.board_inspector.session.as_deref()
             != Some(session_id.as_str());
         if changed_session {
-            self.drawer_preview.clear();
+            self.preview_state.clear();
             self.board_inspector.worker_session = None;
             self.board_inspector.override_ack_key = None;
             self.board_inspector.workspace_changes_expanded = false;
@@ -1121,7 +1120,7 @@ impl StudioPanel {
         if self.board_inspector.tab != tab {
             self.board_inspector.tab = tab;
             if tab != crate::overview::BoardInspectorTab::Overview {
-                self.drawer_preview.clear();
+                self.preview_state.clear();
             }
             self.refresh_board_lines_cache();
             self.refresh_trace_cache();

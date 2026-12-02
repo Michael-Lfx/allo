@@ -11,7 +11,7 @@ use gpui::{
     SpringAnimation, Window, div, prelude::*, px,
 };
 
-use crate::drawer_preview::format_file_size;
+use crate::drawer::format_file_size;
 use crate::feed::{
     DeliverableItem, DeliverableVerifyBadge, FailedVerificationItem,
 };
@@ -26,7 +26,7 @@ const MIN_CHAT_W: f32 = 420.0;
 
 /// Active tab inside the unified right-hand sheet drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RightDrawerTab {
+pub enum DrawerTab {
     #[default]
     Deliverables,
     Steps,
@@ -144,7 +144,7 @@ impl StudioPanel {
     }
 
     fn switch_to_deliverables_tab(&mut self, cx: &Context<'_, Self>) {
-        self.drawer_tab = RightDrawerTab::Deliverables;
+        self.drawer_tab = DrawerTab::Deliverables;
         self.inspected_work = None;
         if self.deliverables.is_none() {
             self.deliverables = self
@@ -158,7 +158,7 @@ impl StudioPanel {
 
     /// Unified right-hand workbench drawer: Deliverables, structured Steps, and
     /// quiet Trace debug toggle.
-    pub(crate) fn right_sheet_drawer(
+    pub(crate) fn render_drawer(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -177,7 +177,7 @@ impl StudioPanel {
 
         let body = if let Some(work) = &self.inspected_work {
             match self.drawer_tab {
-                RightDrawerTab::Trace => match work {
+                DrawerTab::Trace => match work {
                     InspectedWork::Session { id, .. } => div()
                         .p(self.theme.space(12.))
                         .child(self.modal_trace_panel(id, cx))
@@ -200,16 +200,15 @@ impl StudioPanel {
             }
         } else {
             match self.drawer_tab {
-                RightDrawerTab::Deliverables => {
-                    match (&self.drawer_preview.file, &self.drawer_preview.body)
-                    {
+                DrawerTab::Deliverables => {
+                    match (&self.preview_state.file, &self.preview_state.body) {
                         (Some(path), Some(preview)) => {
-                            self.drawer_preview_view(path, preview, window, cx)
+                            self.preview_view(path, preview, window, cx)
                         }
                         _ => self.deliverables_list_view(window, cx),
                     }
                 }
-                RightDrawerTab::Steps => {
+                DrawerTab::Steps => {
                     if let Some(sid) = &active_session {
                         let child_works = if self.agent.session_role(sid)
                             == flowy_agent::SessionRole::Router
@@ -275,7 +274,7 @@ impl StudioPanel {
                             .into_any_element()
                     }
                 }
-                RightDrawerTab::Trace => {
+                DrawerTab::Trace => {
                     if let Some(sid) = &active_session {
                         div()
                             .p(self.theme.space(12.))
@@ -293,7 +292,7 @@ impl StudioPanel {
             }
         };
 
-        let trace_active = self.drawer_tab == RightDrawerTab::Trace;
+        let trace_active = self.drawer_tab == DrawerTab::Trace;
         let trace_attention =
             !trace_active && self.feed.read(cx).has_trace_attention();
         let trace_label = if trace_attention {
@@ -312,10 +311,10 @@ impl StudioPanel {
                 theme::ControlVariant::Ghost
             },
             |panel, _, cx| {
-                if panel.drawer_tab == RightDrawerTab::Trace {
+                if panel.drawer_tab == DrawerTab::Trace {
                     panel.switch_to_deliverables_tab(cx);
                 } else {
-                    panel.drawer_tab = RightDrawerTab::Trace;
+                    panel.drawer_tab = DrawerTab::Trace;
                 }
                 panel.refresh_trace_cache();
                 cx.notify();
@@ -346,13 +345,13 @@ impl StudioPanel {
             theme::icons::x().size(px(14.)),
             theme::ControlVariant::Ghost,
             |panel, _, cx| {
-                panel.close_right_sheet(cx);
+                panel.close_drawer(cx);
             },
             window,
             cx,
         );
 
-        let tab_pill = |tab: RightDrawerTab,
+        let tab_pill = |tab: DrawerTab,
                         key: &'static str,
                         id: &'static str,
                         badge: Option<usize>| {
@@ -393,7 +392,7 @@ impl StudioPanel {
                     )
                 })
                 .on_click(cx.listener(move |panel, _, _, cx| {
-                    if matches!(tab, RightDrawerTab::Deliverables) {
+                    if matches!(tab, DrawerTab::Deliverables) {
                         panel.switch_to_deliverables_tab(cx);
                     } else {
                         panel.drawer_tab = tab;
@@ -404,8 +403,8 @@ impl StudioPanel {
         };
 
         let sheet = div()
-            .id("deliverables-drawer")
-            .debug_selector(|| "deliverables-drawer".to_owned())
+            .id("drawer-workbench")
+            .debug_selector(|| "drawer-workbench".to_owned())
             .w(px(drawer_w))
             .h_full()
             .flex()
@@ -451,13 +450,13 @@ impl StudioPanel {
                                     .items_center()
                                     .gap(px(2.))
                                     .child(tab_pill(
-                                        RightDrawerTab::Deliverables,
+                                        DrawerTab::Deliverables,
                                         "chat.deliverables",
                                         "drawer-tab-deliverables",
                                         Some(deliverable_badge_count),
                                     ))
                                     .child(tab_pill(
-                                        RightDrawerTab::Steps,
+                                        DrawerTab::Steps,
                                         "drawer.tab_steps",
                                         "drawer-tab-steps",
                                         None,
@@ -474,7 +473,7 @@ impl StudioPanel {
                     )
                     .child(theme::h_divider(&self.theme))
                     .child(
-                        theme::scroll_area("deliverables-scroll", &self.theme)
+                        theme::scroll_area("drawer-scroll", &self.theme)
                             .a11y_label(
                                 self.t("a11y.scroll_deliverables_drawer"),
                             )
@@ -490,7 +489,7 @@ impl StudioPanel {
         } else {
             sheet
                 .with_spring(
-                    "deliverables-drawer",
+                    "drawer-workbench",
                     SpringAnimation::new(crate::motion::spring_sheet())
                         .to(1.0_f32)
                         .from(0.0_f32),
@@ -505,7 +504,7 @@ impl StudioPanel {
         };
 
         div()
-            .id("deliverables-drawer-host")
+            .id("drawer-workbench-host")
             .h_full()
             .flex_none()
             .child(animated)
@@ -815,7 +814,7 @@ impl StudioPanel {
                                                         panel.open_session(
                                                             &root_id, cx,
                                                         );
-                                                        panel.close_right_sheet(cx);
+                                                        panel.close_drawer(cx);
                                                     },
                                                 ),
                                             ),
@@ -1258,7 +1257,7 @@ impl StudioPanel {
                                         &self.theme,
                                         cx.listener(move |panel, _, _, cx| {
                                             panel.open_session(&session_id, cx);
-                                            panel.close_right_sheet(cx);
+                                            panel.close_drawer(cx);
                                         }),
                                     ),
                                 )
@@ -1931,7 +1930,7 @@ mod tests {
                 .when(self.dock_visible, |row| {
                     row.child(
                         gpui::div()
-                            .w(gpui::px(crate::deliverables::theme::DOCK_WIDTH))
+                            .w(gpui::px(flowy_ui::DOCK_WIDTH))
                             .h_full()
                             .flex_none(),
                     )
@@ -1959,8 +1958,8 @@ mod tests {
         ));
         let store_root = root.clone();
         let (harness, cx) = cx.add_window_view(move |window, cx| {
-            let ui = crate::deliverables::theme::UiContext::new(
-                crate::deliverables::theme::ThemeOptions::default(),
+            let ui = flowy_ui::UiContext::new(
+                flowy_ui::ThemeOptions::default(),
                 false,
                 cx,
             );
@@ -1974,7 +1973,7 @@ mod tests {
                         model_info_version: String::new(),
                         model_info_open: false,
                         store_root,
-                        drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
+                        drawer_width: crate::drawer::DRAWER_DEFAULT_W,
                         llm: flowy_agent::LlmConfig {
                             api_key: None,
                             ..flowy_agent::LlmConfig::default()
@@ -2030,7 +2029,7 @@ mod tests {
         // Unmeasured fallback (`0.0`) uses default drawer width
         assert_eq!(
             compute_drawer_width(0.0, 620.0),
-            crate::deliverables::DRAWER_DEFAULT_W
+            crate::drawer::DRAWER_DEFAULT_W
         );
     }
 
@@ -2061,7 +2060,7 @@ mod tests {
     ) {
         let (panel, root, cx) = build_harness(cx, "resize", true);
         panel.update(cx, |panel, cx| {
-            panel.right_drawer_open = true;
+            panel.drawer_open = true;
             panel.dock_visible = true;
             panel.drawer_width = 620.0;
             cx.notify();
@@ -2070,8 +2069,8 @@ mod tests {
         cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
         draw_settled(cx);
         let wide_bounds = cx
-            .debug_bounds("deliverables-drawer")
-            .expect("deliverables-drawer bounds at 1280");
+            .debug_bounds("drawer-workbench")
+            .expect("drawer-workbench bounds at 1280");
         assert!(
             (f32::from(wide_bounds.size.width) - 612.0).abs() < 2.0,
             "expected drawer ~612px at 1280px with dock, got {:?}",
@@ -2081,8 +2080,8 @@ mod tests {
         cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(720.)));
         draw_settled(cx);
         let narrow_bounds = cx
-            .debug_bounds("deliverables-drawer")
-            .expect("deliverables-drawer bounds at 960");
+            .debug_bounds("drawer-workbench")
+            .expect("drawer-workbench bounds at 960");
         assert!(
             (f32::from(narrow_bounds.size.width) - 292.0).abs() < 2.0,
             "expected clamped drawer ~292px at 960px with dock, got {:?}",
@@ -2092,8 +2091,8 @@ mod tests {
         cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
         draw_settled(cx);
         let restored_bounds = cx
-            .debug_bounds("deliverables-drawer")
-            .expect("deliverables-drawer bounds restored to 1280");
+            .debug_bounds("drawer-workbench")
+            .expect("drawer-workbench bounds restored to 1280");
         assert!(
             (f32::from(restored_bounds.size.width) - 612.0).abs() < 2.0,
             "expected drawer to restore ~612px at 1280px with dock, got {:?}",
@@ -2113,7 +2112,7 @@ mod tests {
             panel.surface = StudioSurface::Chat;
             panel.dock_visible = true;
             panel.drawer_width = 620.0;
-            panel.right_drawer_open = false;
+            panel.drawer_open = false;
             panel.feed.update(cx, |feed, cx| {
                 feed.sync_history(
                     Some("narrow-900".to_owned()),
@@ -2146,13 +2145,13 @@ mod tests {
         // Open the drawer with a wide preference and inspect frame 1
         // immediately: it must clamp to ~280px on this narrow workspace.
         panel.update(cx, |panel, cx| {
-            panel.right_drawer_open = true;
+            panel.drawer_open = true;
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let frame1_bounds = cx
-            .debug_bounds("deliverables-drawer")
-            .expect("deliverables-drawer bounds on frame 1");
+            .debug_bounds("drawer-workbench")
+            .expect("drawer-workbench bounds on frame 1");
         assert!(
             (f32::from(frame1_bounds.size.width) - 280.0).abs() < 2.0,
             "frame 1 at 900x640 must open at compact ~280px (no 520px flash), got {:?}",
@@ -2163,8 +2162,8 @@ mod tests {
         // inside the 900px viewport.
         draw_settled(cx);
         let settled_bounds = cx
-            .debug_bounds("deliverables-drawer")
-            .expect("deliverables-drawer settled bounds at 900x640");
+            .debug_bounds("drawer-workbench")
+            .expect("drawer-workbench settled bounds at 900x640");
         assert!(
             (f32::from(settled_bounds.size.width) - 280.0).abs() < 2.0,
             "drawer width must remain stably ~280px without feedback inflation, got {:?}",

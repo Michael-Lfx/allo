@@ -919,8 +919,6 @@
   "drawer.step_tool_output": "المخرجات",
   "drawer.fix_in_chat": "إصلاح في المحادثة",
   "drawer.locate_card": "الانتقال للبطاقة",
-  "drawer.width_wide": "توسيع اللوحة",
-  "drawer.width_compact": "تضييق اللوحة",
   "drawer.scope_latest": "الأحدث",
   "drawer.scope_all": "الكل ({count})",
   "drawer.section_workspace": "ملفات مساحة العمل",
