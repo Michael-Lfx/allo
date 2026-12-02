@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Zmień szerokość panelu bocznego",
-  "a11y.resize_drawer": "Zmień szerokość szuflady"
+  "a11y.resize_drawer": "Zmień szerokość szuflady",
+  "chat.continue_in_new_chat": "Kontynuuj na nowym czacie",
+  "chat.legacy_session_handoff_hint": "Ten starszy czat zachowuje historię, oczekujące potwierdzenia i zatrzymywanie zadań. Kontynuuj na nowym czacie, aby wysyłać nowe wiadomości."
 }

@@ -1192,6 +1192,9 @@ impl AgentHandle {
             if self.inner.session_role(router_id) != SessionRole::Router {
                 return Err("notice.agent_failed");
             }
+            if let Some(bound_root) = self.session_bound_workspace(router_id) {
+                validate_bound_workspace_dir(&bound_root)?;
+            }
             return self.inner.submit_message_targeted_locked(
                 Some(router_id),
                 text,
@@ -1390,6 +1393,16 @@ impl AgentHandle {
         lock(&self.inner.state.live)
             .get(session_id)
             .and_then(Live::bound_workspace_root)
+    }
+
+    /// Return the persisted origin of `session_id` (`Home`, `Project`, or
+    /// `Unknown`) so handoff paths can fail closed when a `Project` session
+    /// lacks a bound workspace directory.
+    #[must_use]
+    pub fn session_origin(&self, session_id: &str) -> Option<SessionOrigin> {
+        lock(&self.inner.state.live)
+            .get(session_id)
+            .map(|session| session.origin.clone())
     }
 
     pub fn has_messages(&self) -> bool {
@@ -3151,11 +3164,19 @@ impl Harness {
                 Some(SessionWorkspace { root })
             }
             SessionOrigin::Project { .. } => {
-                workspace.as_ref().map(|workspace| SessionWorkspace {
-                    root: workspace.root.clone(),
+                let ws =
+                    workspace.as_ref().ok_or("project.folder_unavailable")?;
+                validate_bound_workspace_dir(&ws.root)?;
+                Some(SessionWorkspace {
+                    root: ws.root.clone(),
                 })
             }
-            SessionOrigin::Unknown => None,
+            SessionOrigin::Unknown => {
+                if let Some(ws) = workspace.as_ref() {
+                    validate_bound_workspace_dir(&ws.root)?;
+                }
+                None
+            }
         };
         let engine = lock(&self.engine).clone().ok_or("notice.agent_failed")?;
         engine
@@ -3207,6 +3228,79 @@ impl Harness {
         self.state.push_update(AgentUpdate::Sessions);
         Ok(id)
     }
+
+    /// Validate a session's bound workspace across both engine `SessionRecord`
+    /// and in-memory `Live` state (covering restored `Project` sessions,
+    /// `SessionOrigin::Unknown` sessions carrying an explicit `bound_root`, and
+    /// `hydrate_engine`-rebuilt sessions).
+    fn validate_session_workspace_by_record(
+        &self,
+        session_id: &str,
+        record: &SessionRecord,
+    ) -> Result<(), &'static str> {
+        let (live_origin, bound_root) = lock(&self.state.live)
+            .get(session_id)
+            .map(|session| {
+                (session.origin.clone(), session.bound_workspace_root())
+            })
+            .unzip();
+        validate_session_project_workspace(
+            record,
+            live_origin.as_ref(),
+            bound_root.flatten().as_deref(),
+        )
+    }
+}
+
+/// Validate a session's bound external workspace directory immediately before
+/// dispatch, staging, or revision.
+///
+/// - Any `Project` session (in either `record.origin` or `live_origin`) MUST
+///   have an existing, safe, readable local directory; missing workspace fails
+///   closed with `"project.folder_unavailable"`.
+/// - Any `SessionOrigin::Unknown` session carrying an explicit `record.workspace`
+///   or `bound_root` is validated identically (no origin-based bypass).
+/// - Managed `SessionOrigin::Home` sandboxes stay allowed unless an external
+///   `bound_root` is unexpectedly attached.
+fn validate_session_project_workspace(
+    record: &SessionRecord,
+    live_origin: Option<&SessionOrigin>,
+    bound_root: Option<&std::path::Path>,
+) -> Result<(), &'static str> {
+    let is_project = matches!(record.origin, SessionOrigin::Project { .. })
+        || live_origin
+            .is_some_and(|o| matches!(o, SessionOrigin::Project { .. }));
+    let is_home = matches!(record.origin, SessionOrigin::Home) && !is_project;
+    let external_root = if is_home {
+        bound_root
+    } else {
+        record
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root.as_path())
+            .or(bound_root)
+    };
+    if let Some(root) = external_root {
+        validate_bound_workspace_dir(root)?;
+    } else if is_project {
+        return Err("project.folder_unavailable");
+    }
+    Ok(())
+}
+
+/// Validate that a bound external workspace directory resolves to a safe,
+/// readable local directory using the authoritative `local_path` semantics
+/// shared with `flowy-studio` (allowing Windows `OneDrive` cloud placeholders
+/// and bounded safe local ancestor junctions while strictly rejecting leaf
+/// symlinks/junctions, UNC/SMB shares, device namespaces, reserved Windows
+/// device names, and relative/drive-relative paths).
+fn validate_bound_workspace_dir(
+    root: &std::path::Path,
+) -> Result<(), &'static str> {
+    let safe = crate::resolve_safe_local_dir(root)
+        .ok_or("project.folder_unavailable")?;
+    std::fs::read_dir(&safe).map_err(|_| "project.folder_unavailable")?;
+    Ok(())
 }
 
 fn splice_turn_inserts(

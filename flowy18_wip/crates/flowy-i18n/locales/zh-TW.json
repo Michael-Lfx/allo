@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "調整側邊欄寬度",
-  "a11y.resize_drawer": "調整抽屜寬度"
+  "a11y.resize_drawer": "調整抽屜寬度",
+  "chat.continue_in_new_chat": "在新對話繼續",
+  "chat.legacy_session_handoff_hint": "舊版對話僅保留歷史檢視、待確認處理與停止；傳送新訊息請在新對話繼續。"
 }

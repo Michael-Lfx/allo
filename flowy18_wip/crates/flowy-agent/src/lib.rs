@@ -15,6 +15,7 @@ pub mod delivery;
 mod flex;
 mod handle;
 mod index;
+mod local_path;
 mod model;
 mod model_directory;
 mod pptx;
@@ -67,6 +68,11 @@ pub use handle::{
     WorkStatus, pending_card_summary_title, sanitize_user_facing_text,
 };
 pub use index::validate_session_index;
+pub use local_path::{
+    LocalReparseKind, classify_local_reparse, is_link_or_unsafe_reparse,
+    is_unsafe_local_path, resolve_safe_local_dir, resolve_safe_local_file,
+    resolve_safe_parent_dir,
+};
 pub use model::{Model, Plan};
 pub use model_directory::{
     CLOUD_TIERS, TierResolution, TierSpec, is_locked, required_level,

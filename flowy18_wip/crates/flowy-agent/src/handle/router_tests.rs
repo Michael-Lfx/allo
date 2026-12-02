@@ -17148,3 +17148,343 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
         "after restart: Turn 2 keeps its own reply intact"
     );
 }
+
+#[test]
+fn pr4_r15_project_origin_without_workspace_never_creates_home_receipt_and_o12_role_guard()
+ {
+    let root = temp_dir("pr4-r15-missing-project-root");
+    let handle = AgentHandle::new(root.to_path_buf());
+    handle.set_origin_for_new_sessions(SessionOrigin::Project {
+        project_id: Some("incomplete-project".into()),
+    });
+    assert!(matches!(
+        handle.accept_deferred("keep the project scope"),
+        Err("project.folder_unavailable")
+    ));
+    assert!(handle.list_sessions().is_empty());
+
+    // O-12: `accept_deferred_router` must reject non-Router sessions.
+    handle.set_origin_for_new_sessions(SessionOrigin::Home);
+    let legacy_std = handle.create_home_session().unwrap();
+    assert!(matches!(
+        handle.accept_deferred_router(&legacy_std, "must reject standard"),
+        Err("notice.agent_failed")
+    ));
+    assert_eq!(handle.pending_acceptances().len(), 0);
+}
+
+#[test]
+fn pr4_r14_bound_workspace_rejects_unsafe_paths_and_leaf_link_while_allowing_safe_ancestor()
+ {
+    let base = temp_dir("pr4-r14-bound-paths");
+    let real_root = base.join("real_root");
+    let nested = real_root.join("nested");
+    let regular_file = base.join("not_a_dir.txt");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(&regular_file, b"file").unwrap();
+
+    for bad in [
+        "relative",
+        "C:",
+        r"C:relative_dir",
+        "https://example.invalid/path",
+        "//server/share",
+        r"\\server\share\dir",
+        r"\\?\UNC\server\share\dir",
+        r"\\.\PIPE\flowy",
+        r"C:\tmp\CON",
+        r"C:\tmp\NUL",
+        r"C:\tmp\COM1",
+    ] {
+        assert_eq!(
+            super::validate_bound_workspace_dir(std::path::Path::new(bad)),
+            Err("project.folder_unavailable"),
+            "must reject unsafe path {bad:?}"
+        );
+    }
+    assert_eq!(
+        super::validate_bound_workspace_dir(&regular_file),
+        Err("project.folder_unavailable"),
+        "regular file must not pass as workspace directory"
+    );
+    assert_eq!(super::validate_bound_workspace_dir(&nested), Ok(()));
+
+    #[cfg(windows)]
+    {
+        let junction = base.join("safe_junction");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&real_root)
+            .output()
+            .expect("invoke mklink /J");
+        assert!(
+            status.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        // Leaf NTFS junction (with or without trailing slash) fails closed.
+        assert_eq!(
+            super::validate_bound_workspace_dir(&junction),
+            Err("project.folder_unavailable")
+        );
+        assert_eq!(
+            super::validate_bound_workspace_dir(&PathBuf::from(format!(
+                "{}\\",
+                junction.display()
+            ))),
+            Err("project.folder_unavailable")
+        );
+        // Bounded safe local ancestor NTFS junction is allowed (unified with
+        // flowy-studio `resolve_safe_local_dir`).
+        let via_ancestor = junction.join("nested");
+        assert_eq!(super::validate_bound_workspace_dir(&via_ancestor), Ok(()));
+
+        let store = temp_dir("pr4-r14-junction-store");
+        let handle = AgentHandle::new(store.to_path_buf());
+        assert_eq!(
+            handle.create_router_project_session(AgentWorkspace {
+                project_id: "p-leaf-j".into(),
+                root: junction.clone(),
+            }),
+            Err("project.folder_unavailable")
+        );
+        assert!(
+            handle
+                .create_router_project_session(AgentWorkspace {
+                    project_id: "p-anc-j".into(),
+                    root: via_ancestor,
+                })
+                .is_ok()
+        );
+        let _ = std::fs::remove_dir(&junction);
+    }
+
+    #[cfg(unix)]
+    {
+        let link = base.join("safe_symlink");
+        std::os::unix::fs::symlink(&real_root, &link).unwrap();
+        assert_eq!(
+            super::validate_bound_workspace_dir(&link),
+            Err("project.folder_unavailable")
+        );
+        assert_eq!(
+            super::validate_bound_workspace_dir(&link.join("nested")),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
+{
+    // 1. Restored Project session with missing workspace fails closed on every path.
+    let root = temp_dir("pr4-r14-restored-missing");
+    let id = "r-pr4-missing-directory";
+    flowy_agent_core::SessionIndex {
+        active: Some(id.into()),
+        sessions: vec![flowy_agent_core::SessionRecord {
+            id: id.into(),
+            origin: SessionOrigin::Project { project_id: None },
+            role: SessionRole::Router,
+            ..Default::default()
+        }],
+    }
+    .save(&root)
+    .unwrap();
+    let handle = AgentHandle::new(root.to_path_buf());
+    handle.select_session(id).unwrap();
+    assert_eq!(
+        handle.submit_router_message(id, 104, "stay in project"),
+        Err("project.folder_unavailable")
+    );
+    assert!(matches!(
+        handle.accept_deferred_router(id, "stay in project"),
+        Err("project.folder_unavailable")
+    ));
+    assert!(matches!(
+        handle.accept_deferred("stay in project"),
+        Err("project.folder_unavailable")
+    ));
+    assert_eq!(handle.session_lines(id), Vec::<ChatLine>::new());
+
+    // 2. Legacy SessionOrigin::Unknown carrying an unavailable bound_root MUST
+    //    NOT bypass workspace validation.
+    let root_unknown = temp_dir("pr4-r14-unknown-bound");
+    let missing_dir = root_unknown.join("deleted-project-dir");
+    let unknown_id = "r-pr4-unknown-bound";
+    flowy_agent_core::SessionIndex {
+        active: Some(unknown_id.into()),
+        sessions: vec![flowy_agent_core::SessionRecord {
+            id: unknown_id.into(),
+            origin: SessionOrigin::Unknown,
+            workspace: Some(SessionWorkspace { root: missing_dir }),
+            role: SessionRole::Router,
+            ..Default::default()
+        }],
+    }
+    .save(&root_unknown)
+    .unwrap();
+    let handle_unknown = AgentHandle::new(root_unknown.to_path_buf());
+    handle_unknown.select_session(unknown_id).unwrap();
+    assert_eq!(
+        handle_unknown.submit_router_message(unknown_id, 105, "no bypass"),
+        Err("project.folder_unavailable")
+    );
+    assert!(matches!(
+        handle_unknown.accept_deferred_router(unknown_id, "no bypass"),
+        Err("project.folder_unavailable")
+    ));
+    assert!(matches!(
+        handle_unknown.accept_deferred("no bypass"),
+        Err("project.folder_unavailable")
+    ));
+
+    // 3. `hydrate_engine` rebuild (sessions/index.json present, history.json absent)
+    //    preserves Project origin & bound workspace and fails closed on deleted dir.
+    let root_hydrate = temp_dir("pr4-r14-hydrate-engine");
+    let deleted_dir = root_hydrate.join("gone-before-restart");
+    let hydrated_id = "r-pr4-hydrated-project";
+    crate::index::SessionIndex {
+        active: Some(hydrated_id.into()),
+        sessions: vec![crate::index::SessionRecord {
+            id: hydrated_id.into(),
+            title: "Hydrated Project Router".into(),
+            updated_at: 1_760_000_000_900,
+            lines: Vec::new(),
+            status: TurnStatus::Idle,
+            titled: true,
+            workspace: Some(AgentWorkspace {
+                project_id: "proj-hyd".into(),
+                root: deleted_dir.clone(),
+            }),
+            origin: SessionOrigin::Project {
+                project_id: Some("proj-hyd".into()),
+            },
+            session_workspace: Some(SessionWorkspace { root: deleted_dir }),
+            pinned: false,
+            archived: false,
+            role: SessionRole::Router,
+            root_session_id: None,
+            access_mode: WorkAccessMode::ReadWrite,
+            card_receipts: BTreeMap::new(),
+            active_dispatch_receipt_id: None,
+        }],
+    }
+    .save(&root_hydrate)
+    .unwrap();
+    // Ensure history.json does NOT exist so boot runs `hydrate_engine`.
+    assert!(!flowy_agent_core::SessionIndex::path(&root_hydrate).exists());
+    let handle_hydrated = AgentHandle::new(root_hydrate.to_path_buf());
+    let engine = lock(&handle_hydrated.inner.engine).clone().unwrap();
+    let hydrated_rec = engine.session(hydrated_id).expect("hydrated record");
+    assert!(matches!(hydrated_rec.origin, SessionOrigin::Project { .. }));
+    assert!(hydrated_rec.workspace.is_some());
+    drop(engine);
+
+    handle_hydrated.select_session(hydrated_id).unwrap();
+    assert_eq!(
+        handle_hydrated.submit_router_message(hydrated_id, 106, "blocked"),
+        Err("project.folder_unavailable")
+    );
+    assert!(matches!(
+        handle_hydrated.accept_deferred_router(hydrated_id, "blocked"),
+        Err("project.folder_unavailable")
+    ));
+    assert!(matches!(
+        handle_hydrated.accept_deferred("blocked"),
+        Err("project.folder_unavailable")
+    ));
+}
+
+#[test]
+fn pr4_r14_revise_work_fails_closed_before_cancelling_running_worker() {
+    let root = temp_dir("pr4-r14-revise-precancel");
+    let proj_dir = root.join("live-project");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    let gate = PromptGate::new();
+    let revised_ran = Arc::new(AtomicUsize::new(0));
+    let revised_c = Arc::clone(&revised_ran);
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user == "spawn-project-worker"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-proj".into(),
+                        "dispatch_work".into(),
+                        json!({"brief": "proj-running-work", "request_id": "req-proj-1"}),
+                    )]);
+                }
+                return MockReply::Text("dispatched".into());
+            }
+            if req.last_user == "proj-running-work" {
+                g.enter_and_wait("proj-running-work");
+                return MockReply::Text("proj-worker-done".into());
+            }
+            if req.last_user == "revise-after-delete" {
+                revised_c.fetch_add(1, Ordering::SeqCst);
+                return MockReply::Text("must-not-run".into());
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-revise".into(),
+            root: proj_dir.clone(),
+        })
+        .unwrap();
+    handle
+        .submit_router_message(&router_id, 13001, "spawn-project-worker")
+        .unwrap();
+    wait_idle(&handle, &router_id, "router dispatched project worker");
+    let works = handle.child_works(&router_id);
+    assert_eq!(works.len(), 1);
+    let worker_id = works[0].work_id.clone();
+
+    handle.set_autonomous_drain(true);
+    gate.wait_for_key("proj-running-work", Duration::from_secs(5));
+    assert_eq!(handle.session_status(&worker_id), TurnStatus::Running);
+
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let rec_before = engine.session(&worker_id).expect("worker record");
+    let ver_before = rec_before.current_task_version();
+    let ledger_before = rec_before.revision_ledger.len();
+    drop(engine);
+
+    // Delete the bound project workspace while the worker is actively running.
+    std::fs::remove_dir_all(&proj_dir).expect("delete project dir");
+
+    // `revise_work` MUST fail closed BEFORE cancelling the running worker or
+    // mutating its revision ledger / task version.
+    assert_eq!(
+        handle.revise_work(
+            &router_id,
+            &worker_id,
+            "revise-after-delete",
+            "req-proj-rev-1",
+        ),
+        Err("project.folder_unavailable")
+    );
+    assert_eq!(
+        handle.session_status(&worker_id),
+        TurnStatus::Running,
+        "failed revise_work must NOT destructively cancel the running worker"
+    );
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let rec_after = engine.session(&worker_id).expect("worker record after");
+    assert_eq!(rec_after.current_task_version(), ver_before);
+    assert_eq!(rec_after.revision_ledger.len(), ledger_before);
+    drop(engine);
+
+    // Release the held worker so teardown is clean and assert revised work never ran.
+    gate.release("proj-running-work");
+    wait_idle(&handle, &worker_id, "worker finished cleanly");
+    assert_eq!(revised_ran.load(Ordering::SeqCst), 0);
+}

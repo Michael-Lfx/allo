@@ -2037,6 +2037,15 @@ impl Harness {
                 lock(&self.engine).clone().ok_or("notice.agent_failed")?;
             let worker =
                 verify_child_ownership(&engine, root_session_id, worker_id)?;
+            // Fail closed on missing/unsafe bound workspace directories BEFORE
+            // registering a correction or destructively cancelling the active worker.
+            self.validate_session_workspace_by_record(worker_id, &worker)?;
+            if let Some(parent) = engine.session(root_session_id) {
+                self.validate_session_workspace_by_record(
+                    root_session_id,
+                    &parent,
+                )?;
+            }
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 root_session_id,
@@ -2146,6 +2155,15 @@ impl Harness {
             }
             let worker =
                 verify_child_ownership(&engine, root_session_id, worker_id)?;
+            // Re-validate bound workspace directories after cancel-settle
+            // before enqueuing the revised receipt (closes TOCTOU window).
+            self.validate_session_workspace_by_record(worker_id, &worker)?;
+            if let Some(parent) = engine.session(root_session_id) {
+                self.validate_session_workspace_by_record(
+                    root_session_id,
+                    &parent,
+                )?;
+            }
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 root_session_id,

@@ -2437,6 +2437,9 @@ fn queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_a
     handle.set_accepted_lease_ms_for_test(80);
     handle.set_autonomous_drain(true);
 
+    // Target an existing tool-capable session explicitly: new unbound intake
+    // stamps `SessionRole::Router`, which delegates shell tools to Workers.
+    let _session = handle.create_home_session().unwrap();
     let receipt = handle
         .accept_deferred("clean deliverables via queued receipt")
         .unwrap();

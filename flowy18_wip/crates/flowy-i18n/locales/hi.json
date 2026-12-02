@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "साइडबार की चौड़ाई बदलें",
-  "a11y.resize_drawer": "ड्रॉअर की चौड़ाई बदलें"
+  "a11y.resize_drawer": "ड्रॉअर की चौड़ाई बदलें",
+  "chat.continue_in_new_chat": "नई चैट में जारी रखें",
+  "chat.legacy_session_handoff_hint": "इस पिछली चैट में इतिहास, लंबित स्वीकृतियाँ और रोकने के नियंत्रण उपलब्ध रहते हैं। नए संदेश भेजने के लिए नई चैट में जारी रखें।"
 }

@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Změnit šířku postranního panelu",
-  "a11y.resize_drawer": "Změnit šířku zásuvky"
+  "a11y.resize_drawer": "Změnit šířku zásuvky",
+  "chat.continue_in_new_chat": "Pokračovat v novém chatu",
+  "chat.legacy_session_handoff_hint": "Tento starší chat zachovává historii, čekající potvrzení a ovládání zastavení. Pro odesílání nových zpráv pokračujte v novém chatu."
 }

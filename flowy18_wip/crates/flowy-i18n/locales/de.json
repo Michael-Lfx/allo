@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Seitenleiste verbreitern",
-  "a11y.resize_drawer": "Panel verbreitern"
+  "a11y.resize_drawer": "Panel verbreitern",
+  "chat.continue_in_new_chat": "In neuem Chat fortfahren",
+  "chat.legacy_session_handoff_hint": "In diesem früheren Chat bleiben Verlauf, ausstehende Freigaben und Stopp-Steuerung verfügbar. Fahre in einem neuen Chat fort, um neue Nachrichten zu senden."
 }

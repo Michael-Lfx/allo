@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Redimensionar barra lateral",
-  "a11y.resize_drawer": "Redimensionar gaveta"
+  "a11y.resize_drawer": "Redimensionar gaveta",
+  "chat.continue_in_new_chat": "Continuar numa nova conversa",
+  "chat.legacy_session_handoff_hint": "Esta conversa anterior mantém o histórico, as aprovações pendentes e os controlos para parar. Continue numa nova conversa para enviar novas mensagens."
 }

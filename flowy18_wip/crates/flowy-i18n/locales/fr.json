@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Redimensionner le panneau latéral",
-  "a11y.resize_drawer": "Redimensionner le tiroir"
+  "a11y.resize_drawer": "Redimensionner le tiroir",
+  "chat.continue_in_new_chat": "Continuer dans une nouvelle discussion",
+  "chat.legacy_session_handoff_hint": "Cette ancienne discussion conserve l’historique, les confirmations en attente et l’arrêt. Continuez dans une nouvelle discussion pour envoyer de nouveaux messages."
 }

@@ -585,6 +585,9 @@ impl StudioPanel {
                         panel.send_prompt(cx);
                     }
                     ComposerEvent::Stop => panel.stop_turn(cx),
+                    ComposerEvent::ContinueInNewChat => {
+                        let _ = panel.continue_legacy_in_new_chat(cx);
+                    }
                     ComposerEvent::ModelMenu => {
                         panel.toggle_popover(ActivePopover::ModelMenu);
                         cx.notify();
@@ -936,7 +939,7 @@ impl StudioPanel {
                 )
             });
         let prev_status = self.status.clone();
-        self.refresh_chat_using_state(cx, structural_update);
+        self.refresh_chat_using_state(cx, structural_update, false);
         let status_changed = self.status != prev_status;
         if structural_update || status_changed {
             self.refresh_board_snapshot();
@@ -1006,13 +1009,21 @@ impl StudioPanel {
     }
 
     pub(crate) fn refresh_chat(&mut self, cx: &mut Context<'_, Self>) {
-        self.refresh_chat_using_state(cx, true);
+        self.refresh_chat_using_state(cx, true, true);
+    }
+
+    pub(super) fn refresh_chat_after_drain(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.refresh_chat_using_state(cx, true, false);
     }
 
     fn refresh_chat_using_state(
         &mut self,
         cx: &mut Context<'_, Self>,
         refresh_attention: bool,
+        settle_stale_claim: bool,
     ) {
         self.sync_quote_session();
         let current_ws_key = self
@@ -1076,6 +1087,19 @@ impl StudioPanel {
                 }
                 cx.emit(StudioEvent::TurnFinished);
             }
+        } else if settle_stale_claim
+            && !self.agent.autonomous_drain()
+            && !self.status.is_busy()
+            && self.agent.has_active_claim()
+            && self
+                .agent
+                .claimed_session_status()
+                .is_none_or(|claimed| !claimed.is_busy())
+        {
+            // When a fast local turn transitions Idle -> Running -> Completed
+            // before the first post-drain refresh, the subsequent refresh_chat
+            // sees an unchanged Completed status and must still settle the claim.
+            self.refresh_pending_receipts(cx);
         }
         if !self.agent.autonomous_drain() && self.has_settled_claim() {
             // Re-check the settled level as well as the busy-to-idle edge above:
@@ -1276,6 +1300,11 @@ impl Render for StudioPanel {
         let all_stopping = !self.submission_pending
             && !stop_targets.is_empty()
             && stop_targets.iter().all(|t| t.stopping);
+        let legacy_standard_session =
+            active_sid.as_deref().is_some_and(|sid| {
+                self.agent.session_role(sid)
+                    == flowy_agent::SessionRole::Standard
+            });
         let composer_state = crate::composer::ComposerViewState {
             model: self.model,
             model_menu_open: self.is_model_menu_open(),
@@ -1284,6 +1313,7 @@ impl Render for StudioPanel {
                 || !stop_targets.is_empty(),
             stopping: matches!(self.status, flowy_agent::TurnStatus::Stopping)
                 || all_stopping,
+            legacy_standard_session,
             model_label: gpui::SharedString::from(model_label),
             cloud_ready: can_submit,
             show_workspace_picker,

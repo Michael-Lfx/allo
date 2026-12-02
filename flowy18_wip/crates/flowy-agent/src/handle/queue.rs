@@ -132,14 +132,86 @@ impl AgentHandle {
     /// message that arrives while a turn is running is still accepted; it only
     /// has to wait. The receipt lives in its own file, so a restart can still
     /// show what was accepted before anything ran it.
+    ///
+    /// Every newly accepted receipt explicitly stamps [`SessionRole::Router`]
+    /// together with the active/pending bound workspace directory in
+    /// `draft_target`, so replay never falls back to spawning a legacy
+    /// `Standard` session while preserving historical `draft_target == None`
+    /// replay compatibility.
     pub fn accept_deferred(
         &self,
         text: &str,
     ) -> Result<AcceptedMessage, &'static str> {
         let active = lock(&self.inner.state.active).clone();
-        let hint =
-            active.filter(|id| lock(&self.inner.state.live).contains_key(id));
-        self.accept_deferred_inner(hint.as_deref(), text, false, None)
+        let hinted = active.and_then(|id| {
+            let live = lock(&self.inner.state.live);
+            live.get(&id).map(|session| {
+                let origin = session.origin.clone();
+                let workspace = session
+                    .bound_workspace_root()
+                    .map(|root| SessionWorkspace { root });
+                (id, origin, workspace)
+            })
+        });
+        let (hint, target) = if let Some((id, origin, workspace)) = hinted {
+            let normalized_origin = match (&origin, &workspace) {
+                (SessionOrigin::Project { project_id }, Some(_)) => {
+                    SessionOrigin::Project {
+                        project_id: project_id.clone(),
+                    }
+                }
+                (_, Some(_)) => SessionOrigin::Project { project_id: None },
+                (SessionOrigin::Project { .. }, None) => {
+                    return Err("project.folder_unavailable");
+                }
+                (SessionOrigin::Home | SessionOrigin::Unknown, None) => {
+                    SessionOrigin::Home
+                }
+            };
+            (
+                Some(id),
+                DraftTarget {
+                    origin: normalized_origin,
+                    workspace,
+                    role: SessionRole::Router,
+                },
+            )
+        } else {
+            let origin_for_new =
+                lock(&self.inner.state.origin_for_new_sessions).clone();
+            let ws_for_new =
+                lock(&self.inner.state.workspace_for_new_sessions).clone();
+            let (origin, workspace) = match ws_for_new {
+                Some(ws) => {
+                    let project_id = match origin_for_new {
+                        SessionOrigin::Project { project_id } => project_id,
+                        _ => (!ws.project_id.trim().is_empty())
+                            .then(|| ws.project_id.clone()),
+                    };
+                    (
+                        SessionOrigin::Project { project_id },
+                        Some(SessionWorkspace { root: ws.root }),
+                    )
+                }
+                None if matches!(
+                    origin_for_new,
+                    SessionOrigin::Project { .. }
+                ) =>
+                {
+                    return Err("project.folder_unavailable");
+                }
+                None => (SessionOrigin::Home, None),
+            };
+            (
+                None,
+                DraftTarget {
+                    origin,
+                    workspace,
+                    role: SessionRole::Router,
+                },
+            )
+        };
+        self.accept_deferred_inner(hint.as_deref(), text, false, Some(target))
     }
 
     /// Durably accept a cold-start empty-draft prompt while preserving the
@@ -169,6 +241,9 @@ impl AgentHandle {
         router_id: &str,
         text: &str,
     ) -> Result<AcceptedMessage, &'static str> {
+        if self.inner.session_role(router_id) != SessionRole::Router {
+            return Err("notice.agent_failed");
+        }
         self.accept_deferred_inner(Some(router_id), text, true, None)
     }
 
@@ -185,6 +260,42 @@ impl AgentHandle {
         }
         if self.is_initializing() {
             return Err("library.loading");
+        }
+        if let Some(ref draft) = target {
+            if let Some(ws) = draft.workspace.as_ref()
+                && !matches!(draft.origin, SessionOrigin::Home)
+            {
+                super::validate_bound_workspace_dir(&ws.root)?;
+            } else if matches!(draft.origin, SessionOrigin::Project { .. })
+                && draft.workspace.is_none()
+            {
+                return Err("project.folder_unavailable");
+            }
+        }
+        if let Some(sid) = session_hint {
+            let engine = lock(&self.inner.engine).clone();
+            if let Some(record) = engine.as_ref().and_then(|e| e.session(sid)) {
+                self.inner
+                    .validate_session_workspace_by_record(sid, &record)?;
+            } else {
+                let workspace =
+                    lock(&self.inner.state.live).get(sid).map(|session| {
+                        (
+                            session.bound_workspace_root(),
+                            matches!(
+                                session.origin,
+                                SessionOrigin::Project { .. }
+                            ),
+                        )
+                    });
+                if let Some((root, is_project)) = workspace {
+                    if let Some(root) = root {
+                        super::validate_bound_workspace_dir(&root)?;
+                    } else if is_project {
+                        return Err("project.folder_unavailable");
+                    }
+                }
+            }
         }
         let receipt = AcceptanceQueue::new(self.inner.state.root.clone())
             .accept_with_target(
@@ -660,6 +771,40 @@ impl Harness {
                     }
                     return Ok(None);
                 }
+                let validation = if let Some(record) =
+                    engine.as_ref().and_then(|e| e.session(target))
+                {
+                    self.validate_session_workspace_by_record(target, &record)
+                } else {
+                    let workspace =
+                        lock(&state.live).get(target).map(|session| {
+                            (
+                                session.bound_workspace_root(),
+                                matches!(
+                                    session.origin,
+                                    SessionOrigin::Project { .. }
+                                ),
+                            )
+                        });
+                    match workspace {
+                        Some((Some(root), _)) => {
+                            super::validate_bound_workspace_dir(&root)
+                        }
+                        Some((None, true)) => Err("project.folder_unavailable"),
+                        _ => Ok(()),
+                    }
+                };
+                if let Err(error) = validation {
+                    settle_and_notify_failed_attempt_with_error(
+                        state,
+                        &queue,
+                        &claimed.id,
+                        &attempt_id,
+                        claimed.attempts,
+                        Some(error),
+                    );
+                    return Err(error);
+                }
                 target.to_owned()
             }
             _ => {
@@ -690,6 +835,9 @@ impl Harness {
                             };
                             (draft.origin.clone(), ws, draft.role)
                         }
+                        // Historical receipts persisted before explicit intake
+                        // `draft_target` stamping keep safe legacy `Standard`
+                        // replay semantics without mutating them into `Router`.
                         None => {
                             (SessionOrigin::Home, None, SessionRole::Standard)
                         }
@@ -1942,6 +2090,333 @@ mod tests {
         let r1_final = queue.get(&r1.id).expect("get").expect("present");
         assert_eq!(r1_final.attempts, 1);
         assert_eq!(r1_final.last_attempt_id.as_deref(), Some("attempt-live"));
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pr4_historical_receipt_without_draft_target_keeps_legacy_standard_replay_and_new_intake_stamps_router()
+     {
+        let root = std::env::temp_dir().join(format!(
+            "flowy-pr4-historical-draft-target-{}",
+            super::super::next_stamp()
+        ));
+        let proj_dir = root.join("bound-project");
+        std::fs::create_dir_all(&proj_dir).expect("create project dir");
+        let proj_dir = std::fs::canonicalize(&proj_dir).expect("canonicalize");
+
+        // 1. Seed a historical pre-PR4 receipt directly in the journal with
+        //    `draft_target: None` and no `session_hint`.
+        let queue = AcceptanceQueue::new(root.clone());
+        let historical = queue
+            .accept(None, "historical pre-pr4 prompt", 1_000)
+            .expect("seed historical receipt");
+        assert!(
+            historical.draft_target.is_none(),
+            "historical fixture must omit draft_target"
+        );
+
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        let hist_run = handle
+            .run_accepted_once()
+            .expect("drain historical receipt")
+            .expect("historical receipt claimed");
+        assert_eq!(hist_run.receipt_id, historical.id);
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while handle.session_status(&hist_run.session_id).is_busy()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = handle.finish_accepted(true).expect("finish historical");
+        assert_eq!(
+            handle.session_role(&hist_run.session_id),
+            SessionRole::Standard,
+            "draft_target == None replay fallback must preserve historical Standard semantics instead of silently mutating to Router"
+        );
+
+        // 2. New intake via `accept_deferred` with no active session MUST
+        //    explicitly stamp `SessionRole::Router` and bound workspace directory.
+        handle.set_workspace_for_new_sessions(Some(AgentWorkspace {
+            project_id: "proj-new".into(),
+            root: proj_dir.clone(),
+        }));
+        handle.set_origin_for_new_sessions(SessionOrigin::Project {
+            project_id: Some("proj-new".into()),
+        });
+        let new_receipt = handle
+            .accept_deferred("new intake stamped router")
+            .expect("accept new intake");
+        let stamped = new_receipt
+            .draft_target
+            .as_deref()
+            .expect("new accept_deferred intake must stamp draft_target");
+        assert_eq!(stamped.role, SessionRole::Router);
+        assert_eq!(
+            stamped.origin,
+            SessionOrigin::Project {
+                project_id: Some("proj-new".into()),
+            }
+        );
+        assert_eq!(
+            stamped.workspace.as_ref().map(|w| w.root.as_path()),
+            Some(proj_dir.as_path())
+        );
+
+        // Verify persisted receipt on disk also retains the explicit Router target.
+        let persisted = queue
+            .get(&new_receipt.id)
+            .expect("read journal")
+            .expect("persisted receipt");
+        assert_eq!(
+            persisted.draft_target.as_deref().map(|d| d.role),
+            Some(SessionRole::Router)
+        );
+
+        let new_run = handle
+            .run_accepted_once()
+            .expect("drain new intake")
+            .expect("new intake claimed");
+        assert_eq!(new_run.receipt_id, new_receipt.id);
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while handle.session_status(&new_run.session_id).is_busy()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = handle.finish_accepted(true).expect("finish new intake");
+        assert_eq!(
+            handle.session_role(&new_run.session_id),
+            SessionRole::Router,
+            "newly accepted submission must materialize as SessionRole::Router"
+        );
+        assert_eq!(
+            handle.session_bound_workspace(&new_run.session_id),
+            Some(proj_dir)
+        );
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pr4_startup_replay_restores_persisted_standard_history_and_settles_inflight_work()
+     {
+        let root = std::env::temp_dir().join(format!(
+            "flowy-pr4-startup-replay-standard-{}",
+            super::super::next_stamp()
+        ));
+        let legacy_id;
+        let receipt_id;
+        {
+            let first = AgentHandle::with_config(
+                root.clone(),
+                LlmConfig {
+                    api_key: None,
+                    ..LlmConfig::default()
+                },
+            );
+            legacy_id =
+                first.create_home_session().expect("create legacy standard");
+            assert_eq!(first.session_role(&legacy_id), SessionRole::Standard);
+            first
+                .submit_chat(101, "first legacy message")
+                .expect("submit initial legacy turn");
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while first.session_status(&legacy_id).is_busy()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(first.session_status(&legacy_id), TurnStatus::Completed);
+
+            // Simulate crash while a legacy receipt targeting `legacy_id` was
+            // queued and `index.json` still recorded `Running`.
+            let queue = AcceptanceQueue::new(root.clone());
+            let r = queue
+                .accept(Some(&legacy_id), "queued before crash", 2_000)
+                .expect("seed legacy queued receipt");
+            receipt_id = r.id;
+            if let Some(live) =
+                lock(&first.inner.state.live).get_mut(&legacy_id)
+            {
+                live.status = TurnStatus::Running;
+            }
+            super::super::observer::persist_index(&first.inner.state)
+                .expect("persist crashed running index");
+            drop(first);
+        }
+
+        // Cold startup replay over the same root.
+        let reopened = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        assert_eq!(reopened.session_role(&legacy_id), SessionRole::Standard);
+        assert_eq!(
+            reopened.session_status(&legacy_id),
+            TurnStatus::Stopped,
+            "crashed Running status must repair cleanly to Stopped on boot"
+        );
+        assert!(
+            reopened
+                .session_lines(&legacy_id)
+                .iter()
+                .any(|line| matches!(
+                    line,
+                    super::super::ChatLine::User { text }
+                        if text == "first legacy message"
+                )),
+            "persisted Standard history must restore intact"
+        );
+
+        let run = reopened
+            .run_accepted_once()
+            .expect("replay queued receipt")
+            .expect("legacy receipt claimed");
+        assert_eq!(run.receipt_id, receipt_id);
+        assert_eq!(run.session_id, legacy_id);
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while reopened.session_status(&legacy_id).is_busy()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let gave_up = reopened
+            .finish_accepted(true)
+            .expect("settle replayed legacy receipt");
+        assert!(!gave_up);
+        assert_eq!(
+            reopened.receipt_state(&receipt_id),
+            Some(ReceiptState::Completed)
+        );
+        assert_eq!(reopened.session_role(&legacy_id), SessionRole::Standard);
+        assert!(
+            reopened
+                .session_lines(&legacy_id)
+                .iter()
+                .any(|line| matches!(
+                    line,
+                    super::super::ChatLine::User { text }
+                        if text == "queued before crash"
+                )),
+            "replayed legacy receipt must settle inside its original Standard session"
+        );
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pr4_unavailable_bound_workspace_fails_closed_at_intake_and_drain() {
+        let root = std::env::temp_dir().join(format!(
+            "flowy-pr4-unavailable-dir-{}",
+            super::super::next_stamp()
+        ));
+        std::fs::create_dir_all(&root).expect("create root");
+        let missing_dir = root.join("never-existed");
+        let regular_file = root.join("not-a-dir.txt");
+        std::fs::write(&regular_file, b"hello").expect("write regular file");
+
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+
+        // 1. Missing directory fails closed at intake (accept_deferred,
+        //    accept_deferred_draft, and create_router_project_session).
+        handle.set_workspace_for_new_sessions(Some(AgentWorkspace {
+            project_id: "missing".into(),
+            root: missing_dir.clone(),
+        }));
+        handle.set_origin_for_new_sessions(SessionOrigin::Project {
+            project_id: Some("missing".into()),
+        });
+        assert_eq!(
+            handle.accept_deferred("cannot run in missing dir"),
+            Err("project.folder_unavailable")
+        );
+        assert_eq!(
+            handle.accept_deferred_draft(
+                "cannot draft in regular file",
+                SessionOrigin::Project { project_id: None },
+                Some(AgentWorkspace::for_root(regular_file)),
+                SessionRole::Router,
+            ),
+            Err("project.folder_unavailable")
+        );
+        assert_eq!(
+            handle.create_router_project_session(AgentWorkspace::for_root(
+                missing_dir,
+            )),
+            Err("project.folder_unavailable")
+        );
+        assert!(
+            handle.pending_acceptances().is_empty(),
+            "failed intake must not persist a broken receipt"
+        );
+        assert!(
+            handle.list_sessions().is_empty(),
+            "failed project creation must not persist a ghost session"
+        );
+
+        // 2. Directory exists at intake, then disappears before drain ->
+        //    drain fails closed deterministically without panic or ghost session.
+        let ephemeral_dir = root.join("vanishing-workspace");
+        std::fs::create_dir_all(&ephemeral_dir).expect("create ephemeral dir");
+        handle.set_workspace_for_new_sessions(Some(AgentWorkspace::for_root(
+            ephemeral_dir.clone(),
+        )));
+        handle.set_origin_for_new_sessions(SessionOrigin::Project {
+            project_id: None,
+        });
+        let queued = handle
+            .accept_deferred("accepted before folder deleted")
+            .expect("accept while folder exists");
+        assert_eq!(
+            queued.draft_target.as_deref().map(|d| d.role),
+            Some(SessionRole::Router)
+        );
+        std::fs::remove_dir_all(&ephemeral_dir).expect("delete folder");
+
+        assert_eq!(
+            handle.run_accepted_once().err(),
+            Some("project.folder_unavailable")
+        );
+        assert!(
+            handle.list_sessions().is_empty(),
+            "unavailable folder at drain must not create a broken session"
+        );
+        let settled = handle
+            .receipt_by_id(&queued.id)
+            .expect("receipt readable after fail-closed drain");
+        assert_eq!(
+            handle.receipt_state(&queued.id),
+            Some(ReceiptState::Dead),
+            "unavailable bound folder must settle deterministically as Dead"
+        );
+        assert_eq!(
+            settled.last_error.as_deref(),
+            Some("project.folder_unavailable")
+        );
+        assert!(!settled.needs_verification);
 
         drop(handle);
         let _ = std::fs::remove_dir_all(root);

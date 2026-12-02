@@ -1043,5 +1043,7 @@
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
   "settings.mcp_invalid": "Could not save MCP settings: {message}",
   "a11y.resize_dock": "Змінити ширину бічної панелі",
-  "a11y.resize_drawer": "Змінити ширину панелі"
+  "a11y.resize_drawer": "Змінити ширину панелі",
+  "chat.continue_in_new_chat": "Продовжити в новому чаті",
+  "chat.legacy_session_handoff_hint": "У цьому попередньому чаті збережено історію, очікувані підтвердження та зупинку. Щоб надсилати нові повідомлення, продовжте в новому чаті."
 }
