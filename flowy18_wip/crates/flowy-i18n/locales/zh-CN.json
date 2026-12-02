@@ -1125,5 +1125,7 @@
   "settings.mcp_refresh": "刷新",
   "settings.mcp_open_file": "打开 mcp.json",
   "settings.mcp_load_failed": "无法加载 MCP 设置：{message}",
-  "settings.mcp_invalid": "无法保存 MCP 设置：{message}"
+  "settings.mcp_invalid": "无法保存 MCP 设置：{message}",
+  "a11y.resize_dock": "调整侧边栏宽度",
+  "a11y.resize_drawer": "调整抽屉宽度"
 }

@@ -16,6 +16,7 @@ mod feedback;
 mod layout;
 pub mod motion;
 mod overlays;
+mod panel_resize;
 pub mod scroll;
 mod theme;
 mod tooltip;
@@ -38,6 +39,10 @@ pub use layout::{
     ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
 };
 pub use overlays::*;
+pub use panel_resize::{
+    PANEL_RESIZE_HIT_W, PanelResizeDrag, PanelResizeEdge, h_resize_handle,
+    panel_resize_capture,
+};
 pub use scroll::{
     ScrollArea, ScrollbarAxis, ScrollbarMode, scroll_area, scroll_list_host,
 };

@@ -19,11 +19,10 @@ use crate::library::{ArtifactAvailability, LibraryItem};
 use crate::panel::{StudioEvent, StudioPanel};
 use flowy_ui::status_pill;
 
-const COMPACT_DRAWER_W: f32 = 360.0;
-const WIDE_MIN_W: f32 = 480.0;
-const WIDE_MAX_W: f32 = 620.0;
+pub const DRAWER_DEFAULT_W: f32 = 360.0;
+pub const DRAWER_MIN_W: f32 = 280.0;
+pub const DRAWER_MAX_W: f32 = 620.0;
 const MIN_CHAT_W: f32 = 420.0;
-const MIN_DRAWER_W: f32 = 280.0;
 
 /// Active tab inside the unified right-hand sheet drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,27 +60,22 @@ impl DeliverableScope {
     }
 }
 
-/// Computes adaptive right-drawer width `(width_px, can_toggle_wide)` clamped
-/// against the measured persistent workspace container width so the chat canvas
-/// stays at least `MIN_CHAT_W` (`420px`) wide.
+/// Preferred drawer width clamped to [`DRAWER_MIN_W`]..=[`DRAWER_MAX_W`].
 #[must_use]
-pub fn compute_drawer_width(workspace_w: f32, wide: bool) -> (f32, bool) {
+pub fn clamp_drawer_preferred(w: f32) -> f32 {
+    w.clamp(DRAWER_MIN_W, DRAWER_MAX_W)
+}
+
+/// Maps a persisted drawer preference onto the measured workspace width so the
+/// chat column stays at least [`MIN_CHAT_W`] (`420px`) wide.
+#[must_use]
+pub fn compute_drawer_width(workspace_w: f32, preferred: f32) -> f32 {
     if workspace_w <= 0.0 {
-        // Conservative fallback before the first workspace prepaint: stay
-        // compact and hide the wide toggle so narrow windows never flash wide
-        // mode on frame 1.
-        return (COMPACT_DRAWER_W, false);
+        return DRAWER_DEFAULT_W;
     }
-    let available = (workspace_w - MIN_CHAT_W).max(MIN_DRAWER_W);
-    let can_toggle_wide = available >= WIDE_MIN_W;
-    let target = if wide && can_toggle_wide {
-        (workspace_w * 0.54)
-            .clamp(WIDE_MIN_W, WIDE_MAX_W)
-            .min(available)
-    } else {
-        COMPACT_DRAWER_W.min(available)
-    };
-    (target, can_toggle_wide)
+    let preferred = clamp_drawer_preferred(preferred);
+    let available = (workspace_w - MIN_CHAT_W).max(DRAWER_MIN_W);
+    preferred.min(available)
 }
 
 /// Truncated parent directory path, keeping the tail legible in a narrow drawer.
@@ -172,8 +166,12 @@ impl StudioPanel {
         // Workspace width is sampled continuously on the persistent `workspace`
         // container (`StudioPanel::workspace`), so opening the drawer already
         // knows the real container width on frame 1 with zero wide-toggle flash.
-        let (drawer_w, can_toggle_wide) =
-            compute_drawer_width(self.workspace_width_px, self.drawer_wide);
+        let preferred = self
+            .drawer_resize
+            .map(|drag| drag.current_width)
+            .unwrap_or(self.drawer_width);
+        let drawer_w = compute_drawer_width(self.workspace_width_px, preferred);
+        let resize_a11y = self.t("a11y.resize_drawer");
         let active_session = self.agent.active_session_id();
         let deliverable_badge_count = self.deliverable_count(cx);
 
@@ -295,32 +293,6 @@ impl StudioPanel {
             }
         };
 
-        let width_toggle = can_toggle_wide.then(|| {
-            let label = if self.drawer_wide {
-                self.t("drawer.width_compact")
-            } else {
-                self.t("drawer.width_wide")
-            };
-            div()
-                .debug_selector(|| "drawer-width-toggle".to_owned())
-                .child(self.icon_tooltip_button(
-                    "drawer-width-toggle",
-                    "drawer-width-toggle-tip",
-                    label,
-                    theme::icons::panel_right().size(px(14.)),
-                    if self.drawer_wide {
-                        theme::ControlVariant::Secondary
-                    } else {
-                        theme::ControlVariant::Ghost
-                    },
-                    |panel, _, cx| {
-                        panel.toggle_drawer_width(cx);
-                    },
-                    window,
-                    cx,
-                ))
-        });
-
         let trace_active = self.drawer_tab == RightDrawerTab::Trace;
         let trace_attention =
             !trace_active && self.feed.read(cx).has_trace_attention();
@@ -439,6 +411,20 @@ impl StudioPanel {
             .flex()
             .flex_row()
             .bg(self.theme.card())
+            .child(theme::h_resize_handle(
+                "drawer-resize",
+                resize_a11y,
+                &self.theme,
+                cx.listener(|panel, event: &gpui::MouseDownEvent, _, cx| {
+                    panel.begin_drawer_resize(event.position, cx);
+                }),
+                cx.listener(|panel, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() >= 2 {
+                        cx.stop_propagation();
+                        panel.reset_drawer_width(cx);
+                    }
+                }),
+            ))
             .child(theme::v_divider(&self.theme))
             .child(
                 div()
@@ -482,7 +468,6 @@ impl StudioPanel {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
-                                    .children(width_toggle)
                                     .child(trace_toggle)
                                     .child(close_button),
                             ),
@@ -1989,6 +1974,7 @@ mod tests {
                         model_info_version: String::new(),
                         model_info_open: false,
                         store_root,
+                        drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                         llm: flowy_agent::LlmConfig {
                             api_key: None,
                             ..flowy_agent::LlmConfig::default()
@@ -2029,31 +2015,23 @@ mod tests {
     #[test]
     fn drawer_width_clamps_responsively_across_viewports_and_dock() {
         // 1280px window with 248px dock -> workspace_w = 1032px, available = 612px
-        assert_eq!(compute_drawer_width(1032.0, false), (360.0, true));
-        let (wide_1280, can_wide_1280) = compute_drawer_width(1032.0, true);
-        assert!(can_wide_1280);
-        assert!((wide_1280 - 557.28).abs() < 0.01);
+        assert_eq!(compute_drawer_width(1032.0, 360.0), 360.0);
+        assert_eq!(compute_drawer_width(1032.0, 620.0), 612.0);
 
         // 960px window with 248px dock -> workspace_w = 712px, available = 292px
-        let (narrow_open, can_wide_narrow) = compute_drawer_width(712.0, true);
-        assert!(!can_wide_narrow);
-        assert!((narrow_open - 292.0).abs() < 0.01);
+        assert_eq!(compute_drawer_width(712.0, 620.0), 292.0);
 
         // 900px window with 248px dock -> workspace_w = 652px, available clamps to 280px
-        let (narrow_900, can_wide_900) = compute_drawer_width(652.0, true);
-        assert!(!can_wide_900);
-        assert!((narrow_900 - 280.0).abs() < 0.01);
+        assert_eq!(compute_drawer_width(652.0, 620.0), 280.0);
 
-        // 960px window with dock hidden -> workspace_w = 960px, available = 540px -> wide unlocked
-        let (narrow_dock_hidden, can_wide_hidden) =
-            compute_drawer_width(960.0, true);
-        assert!(can_wide_hidden);
-        assert!((narrow_dock_hidden - 518.4).abs() < 0.01);
+        // 960px window with dock hidden -> workspace_w = 960px, available = 540px
+        assert_eq!(compute_drawer_width(960.0, 550.0), 540.0);
 
-        // Unmeasured fallback (`0.0`) stays compact with wide toggle hidden
-        // so narrow windows never flash wide mode before workspace prepaint.
-        assert_eq!(compute_drawer_width(0.0, false), (360.0, false));
-        assert_eq!(compute_drawer_width(0.0, true), (360.0, false));
+        // Unmeasured fallback (`0.0`) uses default drawer width
+        assert_eq!(
+            compute_drawer_width(0.0, 620.0),
+            crate::deliverables::DRAWER_DEFAULT_W
+        );
     }
 
     #[test]
@@ -2085,7 +2063,7 @@ mod tests {
         panel.update(cx, |panel, cx| {
             panel.right_drawer_open = true;
             panel.dock_visible = true;
-            panel.drawer_wide = true;
+            panel.drawer_width = 620.0;
             cx.notify();
         });
 
@@ -2095,11 +2073,10 @@ mod tests {
             .debug_bounds("deliverables-drawer")
             .expect("deliverables-drawer bounds at 1280");
         assert!(
-            (f32::from(wide_bounds.size.width) - 557.28).abs() < 2.0,
-            "expected wide drawer ~557.3px at 1280px with dock, got {:?}",
+            (f32::from(wide_bounds.size.width) - 612.0).abs() < 2.0,
+            "expected drawer ~612px at 1280px with dock, got {:?}",
             wide_bounds.size.width
         );
-        assert!(cx.debug_bounds("drawer-width-toggle").is_some());
 
         cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(720.)));
         draw_settled(cx);
@@ -2111,7 +2088,6 @@ mod tests {
             "expected clamped drawer ~292px at 960px with dock, got {:?}",
             narrow_bounds.size.width
         );
-        assert!(cx.debug_bounds("drawer-width-toggle").is_none());
 
         cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
         draw_settled(cx);
@@ -2119,8 +2095,8 @@ mod tests {
             .debug_bounds("deliverables-drawer")
             .expect("deliverables-drawer bounds restored to 1280");
         assert!(
-            (f32::from(restored_bounds.size.width) - 557.28).abs() < 2.0,
-            "expected drawer to restore ~557.3px at 1280px with dock, got {:?}",
+            (f32::from(restored_bounds.size.width) - 612.0).abs() < 2.0,
+            "expected drawer to restore ~612px at 1280px with dock, got {:?}",
             restored_bounds.size.width
         );
 
@@ -2136,7 +2112,7 @@ mod tests {
         panel.update(cx, |panel, cx| {
             panel.surface = StudioSurface::Chat;
             panel.dock_visible = true;
-            panel.drawer_wide = true;
+            panel.drawer_width = 620.0;
             panel.right_drawer_open = false;
             panel.feed.update(cx, |feed, cx| {
                 feed.sync_history(
@@ -2167,8 +2143,8 @@ mod tests {
             "persistent workspace PrepaintBounds must measure ~652px before drawer opens, got {measured_before}"
         );
 
-        // Open the drawer while `drawer_wide == true` and inspect frame 1
-        // immediately: it must clamp to ~280px with no wide-toggle flash.
+        // Open the drawer with a wide preference and inspect frame 1
+        // immediately: it must clamp to ~280px on this narrow workspace.
         panel.update(cx, |panel, cx| {
             panel.right_drawer_open = true;
             cx.notify();
@@ -2182,11 +2158,6 @@ mod tests {
             "frame 1 at 900x640 must open at compact ~280px (no 520px flash), got {:?}",
             frame1_bounds.size.width
         );
-        assert!(
-            cx.debug_bounds("drawer-width-toggle").is_none(),
-            "frame 1 at 900x640 must not flash drawer-width-toggle"
-        );
-
         // Additional frames with wide chat content must never inflate width,
         // and once the 32px slide-in spring settles the drawer stays strictly
         // inside the 900px viewport.

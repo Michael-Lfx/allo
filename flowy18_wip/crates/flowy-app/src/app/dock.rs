@@ -63,9 +63,11 @@ impl FlowyApp {
         );
         let initial = name.chars().next().unwrap_or('F').to_string();
 
+        let dock_width = self.dock_display_width();
+        let resize_a11y = self.t("a11y.resize_dock");
         div()
             .id("dock")
-            .w(px(theme::DOCK_WIDTH))
+            .w(px(dock_width))
             .flex_shrink_0()
             .h_full()
             .flex()
@@ -81,6 +83,20 @@ impl FlowyApp {
                     .child(self.dock_scroll(&name, window, cx))
                     .child(self.dock_footer(&name, &initial, cx)),
             )
+            .child(theme::h_resize_handle(
+                "dock-resize",
+                resize_a11y,
+                &self.theme,
+                cx.listener(|app, event: &gpui::MouseDownEvent, _, cx| {
+                    app.begin_dock_resize(event.position, cx);
+                }),
+                cx.listener(|app, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() >= 2 {
+                        cx.stop_propagation();
+                        app.reset_dock_width(cx);
+                    }
+                }),
+            ))
             .child(theme::v_divider(&self.theme))
     }
 

@@ -255,8 +255,46 @@ impl StudioPanel {
         cx.notify();
     }
 
-    pub(crate) fn toggle_drawer_width(&mut self, cx: &mut Context<'_, Self>) {
-        self.drawer_wide = !self.drawer_wide;
+    pub(crate) fn begin_drawer_resize(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.drawer_resize = Some(flowy_ui::PanelResizeDrag::new(
+            position,
+            self.drawer_width,
+            flowy_ui::PanelResizeEdge::Leading,
+            crate::deliverables::DRAWER_MIN_W,
+            crate::deliverables::DRAWER_MAX_W,
+            crate::deliverables::DRAWER_DEFAULT_W,
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn update_drawer_resize(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(drag) = self.drawer_resize.as_mut() {
+            drag.width_at(event.position);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_drawer_resize(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(drag) = self.drawer_resize.take() {
+            self.drawer_width =
+                crate::deliverables::clamp_drawer_preferred(drag.current_width);
+            cx.emit(StudioEvent::DrawerWidthChanged(self.drawer_width));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_drawer_width(&mut self, cx: &mut Context<'_, Self>) {
+        self.drawer_resize = None;
+        self.drawer_width = crate::deliverables::DRAWER_DEFAULT_W;
+        cx.emit(StudioEvent::DrawerWidthChanged(self.drawer_width));
         cx.notify();
     }
 

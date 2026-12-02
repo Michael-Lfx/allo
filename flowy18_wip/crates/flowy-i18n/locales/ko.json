@@ -1125,5 +1125,7 @@
   "settings.mcp_refresh": "Refresh",
   "settings.mcp_open_file": "Open mcp.json",
   "settings.mcp_load_failed": "Could not load MCP settings: {message}",
-  "settings.mcp_invalid": "Could not save MCP settings: {message}"
+  "settings.mcp_invalid": "Could not save MCP settings: {message}",
+  "a11y.resize_dock": "사이드바 너비 조정",
+  "a11y.resize_drawer": "서랍 너비 조정"
 }

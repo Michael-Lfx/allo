@@ -58,6 +58,7 @@ fn submission_panel(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -171,6 +172,7 @@ fn a_restarted_panel_rebuilds_the_pending_strip_from_the_journal(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -223,6 +225,7 @@ fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -552,6 +555,7 @@ fn background_initialized_event_keeps_home_and_preserves_unsent_draft(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -660,6 +664,7 @@ fn startup_home_with_existing_history_protects_early_draft_bind_and_caches_missi
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -751,6 +756,7 @@ fn binding_a_draft_workspace_persists_recent_list_and_binds_new_sessions(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -830,6 +836,7 @@ fn persisted_error_is_visible_on_the_first_frame(cx: &TestAppContext) {
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -884,6 +891,7 @@ fn chat_surface_enter_submits_through_the_chat_composer(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -953,6 +961,7 @@ fn enter_submits_the_draft_and_shift_enter_inserts_a_newline(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1053,6 +1062,7 @@ fn background_session_updates_do_not_change_selected_surface(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1133,6 +1143,7 @@ fn theme_changes_preserve_draft_and_do_not_leak_between_panels(
         model_info_version: String::new(),
         model_info_open: false,
         store_root: root.clone(),
+        drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
         llm: LlmConfig {
             api_key: None,
             base_url: String::new(),
@@ -1203,6 +1214,7 @@ fn catalog_loading_holds_queued_receipts_and_queues_new_prompts(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1376,6 +1388,7 @@ fn override_delivery_writes_audit_chain_and_persists_badge_across_reopen(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -1453,6 +1466,7 @@ fn autonomous_drain_apply_config_and_notify_cloud_ready_syncs_queue(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -1946,6 +1960,7 @@ fn open_cold_panel(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -2150,6 +2165,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -2311,6 +2327,7 @@ fn quote_session_sync_covers_home_project_and_artifact_transitions(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -2439,6 +2456,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -2657,6 +2675,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -2822,6 +2841,7 @@ fn open_chief_assistant_reset_preserves_collapsed_dock_visible(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -2871,6 +2891,7 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -2975,6 +2996,7 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3043,6 +3065,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3186,6 +3209,7 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3256,6 +3280,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -3602,6 +3627,7 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     base_url: String::new(),
@@ -3801,6 +3827,7 @@ fn stage3_composer_stop_control_stays_reachable_when_bg_workers_active_or_retryi
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -4033,6 +4060,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -4307,6 +4335,7 @@ fn round2_t01_f2_studio_send_unblocked_for_independent_b_while_card_waits(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -4413,6 +4442,7 @@ fn round2_t02_studio_task_row_revise_entry_arms_and_clears_target(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -4603,6 +4633,7 @@ fn unfocused_prompt_accepts_replace_all_and_submits_via_send_button(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig {
                     api_key: None,
                     ..LlmConfig::default()
@@ -4800,6 +4831,7 @@ fn s0_repro_cardless_needs_verification_and_cross_session_failure_attention(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -4984,6 +5016,7 @@ fn s0_repro_two_pending_cards_targets_second_card_and_scrolls_into_view(
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -5257,6 +5290,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
                 model_info_version: String::new(),
                 model_info_open: false,
                 store_root: root.clone(),
+                drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                 llm: LlmConfig::default(),
             },
             ui,
@@ -5666,6 +5700,8 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
                                 model_info_version: String::new(),
                                 model_info_open: false,
                                 store_root: root_panel,
+                                drawer_width:
+                                    crate::deliverables::DRAWER_DEFAULT_W,
                                 llm: LlmConfig::default(),
                             },
                             ui,
@@ -5988,6 +6024,8 @@ fn router_dual_cards_surface_per_card_counts_distinct_labels_and_target_second_c
                                 model_info_version: String::new(),
                                 model_info_open: false,
                                 store_root: root_panel,
+                                drawer_width:
+                                    crate::deliverables::DRAWER_DEFAULT_W,
                                 llm: LlmConfig::default(),
                             },
                             ui,
@@ -6346,6 +6384,8 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
                                     model_info_version: String::new(),
                                     model_info_open: false,
                                     store_root: root_panel,
+                                    drawer_width:
+                                        crate::deliverables::DRAWER_DEFAULT_W,
                                     llm: LlmConfig::default(),
                                 },
                                 ui,
@@ -6585,6 +6625,8 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
                                 model_info_version: String::new(),
                                 model_info_open: false,
                                 store_root: root_panel,
+                                drawer_width:
+                                    crate::deliverables::DRAWER_DEFAULT_W,
                                 llm: LlmConfig::default(),
                             },
                             ui,

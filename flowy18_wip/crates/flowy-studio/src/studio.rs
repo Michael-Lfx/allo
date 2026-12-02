@@ -196,6 +196,16 @@ impl crate::panel::StudioPanel {
                 }
             }
         }
+        if self.drawer_resize.is_some() {
+            column = column.child(flowy_ui::panel_resize_capture(
+                cx.listener(|panel, event, _, cx| {
+                    panel.update_drawer_resize(event, cx);
+                }),
+                cx.listener(|panel, _event, _, cx| {
+                    panel.finish_drawer_resize(cx);
+                }),
+            ));
+        }
         let weak_panel = cx.entity().downgrade();
         theme::PrepaintBounds::new(column, move |bounds, cx| {
             let next_w = f32::from(bounds.size.width);

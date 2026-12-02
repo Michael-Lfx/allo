@@ -151,6 +151,7 @@ mod tests {
                     model_info_version: String::new(),
                     model_info_open: false,
                     store_root: root.clone(),
+                    drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                     llm: LlmConfig {
                         api_key: None,
                         base_url: String::new(),

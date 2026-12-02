@@ -4,6 +4,8 @@ use gpui::{Context, Pixels, Rgba, px, rgb};
 use serde::{Deserialize, Serialize};
 
 pub const DOCK_WIDTH: f32 = 248.0;
+pub const DOCK_MIN_WIDTH: f32 = 200.0;
+pub const DOCK_MAX_WIDTH: f32 = 360.0;
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
 
 #[derive(

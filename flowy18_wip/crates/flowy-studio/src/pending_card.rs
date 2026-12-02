@@ -1898,6 +1898,7 @@ mod tests {
                     model_info_version: String::new(),
                     model_info_open: false,
                     store_root: root.clone(),
+                    drawer_width: crate::deliverables::DRAWER_DEFAULT_W,
                     llm: flowy_agent::LlmConfig::default(),
                 },
                 ui,
