@@ -12,7 +12,6 @@ use flowy_agent::{
     AgentHandle, LlmConfig, Model, Plan, ProviderCatalog, ReceiptState,
     SessionOrigin,
 };
-use flowy_core::DocumentSession;
 use flowy_i18n::I18n;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{
@@ -276,7 +275,6 @@ pub struct StudioPanel {
     recent_workspace_store_failed: bool,
     pub(crate) active_workspace_status: Option<(String, bool)>,
     pub(crate) recent_workspace_unavailable: std::collections::HashSet<String>,
-    pub document: DocumentSession,
     pub agent: AgentHandle,
     pub credits: crate::CreditsViewState,
     pub(crate) popover: ActivePopover,
@@ -694,7 +692,6 @@ impl StudioPanel {
             recent_workspace_store_failed,
             active_workspace_status: None,
             recent_workspace_unavailable: std::collections::HashSet::new(),
-            document: DocumentSession::new(product),
             agent,
             credits: crate::CreditsViewState::Unavailable,
             popover: if model_info_open {

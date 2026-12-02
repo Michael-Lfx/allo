@@ -11,7 +11,7 @@ Windows 上 rebase / 依赖 / MSVC 编译 / 跑测试 / `dx serve` 热补丁的�
 | `flowy-net` | 代理 + Client 工厂 | 传输钩子 |
 | `flowy-ota` | 镜像、清单、rollout、验签、下载缓存槽、各平台安装 | `Updater` + `DownloadedUpdateCache` |
 | `flowy-obs` | 日志、Sentry 崩溃上报、遥测 allowlist/outbox | `init_tracing` / `Telemetry` |
-| `flowy-core` | 文档图模型、历史、原子写、`DocumentSession` | 会话命令 API |
+| `flowy-core` | 原子文件落盘 | `persistence::atomic_write` |
 | `flowy-auth` | 云登录 Email OTP + JWT 会话落盘；经 `flowy-net` 调 Flowy `/user/*` | `AuthClient` / `SessionStore` / `Session`；env：`FLOWY_API_BASE_URL` / `FLOWY_AUTH_CHANNEL` / `FLOWY_AUTH_APP` |
 | `flowy-skills` | 本地与远程技能注册表、安全边界、预算裁剪与提示注入 | `SkillRegistry` / `SkillSummary` / 技能市场同步 |
 | `flowy-ui` | 窗口主题、控件与弹层契约、Accent/Density | `UiContext` / `ThemeState` / `ResolvedTheme` / `ModalLayer` / 控件 builders / `OverlayHost` |

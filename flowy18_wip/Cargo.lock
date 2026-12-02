@@ -2321,11 +2321,6 @@ dependencies = [
 [[package]]
 name = "flowy-core"
 version = "1.8.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "flowy-desktop"
