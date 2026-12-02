@@ -1,0 +1,458 @@
+//! Orchestration of one `web_fetch` call.
+//!
+//! [`FetchService::fetch`] drives the hop loop. Per hop, in order:
+//! URL pre-check, `robots.txt`, one transport hop, then either a redirect, a
+//! meta refresh or the extracted page. HTTP redirects and meta refreshes share
+//! one budget of [`MAX_HOPS`].
+//!
+//! Limits: a global slot count, a per-host slot count, a separate slot count
+//! for the blocking parser, one total deadline for the whole chain, and a
+//! per-session result cache. Nothing here can print a URL or page text.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use flowy_agent_core::CancelToken;
+use flowy_net::safe_http::{
+    HopOutcome, SafeHttpClient, SafeHttpError, SafeHttpResponse, Url,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use super::cache::TtlCache;
+use super::extract::{ExtractInput, ExtractLimits, extract_page};
+use super::robots::{RobotsChecker, RobotsVerdict};
+use super::shell_detect::{SHELL_TEXT_CHARS, ShellReason, count_visible_chars};
+use super::types::{
+    BlockReason, ExtractError, ExtractedPage, Extractor, FetchStatus,
+};
+
+/// Redirects and meta refreshes followed per call.
+pub const MAX_HOPS: usize = 5;
+/// Longest meta refresh delay that is followed.
+pub const MAX_REFRESH_DELAY_SECS: u64 = 5;
+
+const MAX_TRACKED_HOSTS: usize = 256;
+
+/// Tunables of [`FetchService`].
+#[derive(Debug, Clone)]
+pub struct FetchConfig {
+    /// Covers the whole hop chain, once a global slot is held.
+    pub total_deadline: Duration,
+    pub max_concurrent: usize,
+    pub max_per_host: usize,
+    /// Pages being parsed on the blocking pool at the same time.
+    pub max_parsing: usize,
+    pub cache_capacity: usize,
+    pub cache_ttl: Duration,
+    pub limits: ExtractLimits,
+}
+
+impl Default for FetchConfig {
+    fn default() -> Self {
+        Self {
+            total_deadline: Duration::from_secs(15),
+            max_concurrent: 4,
+            max_per_host: 2,
+            max_parsing: 2,
+            cache_capacity: 64,
+            cache_ttl: Duration::from_mins(10),
+            limits: ExtractLimits::default(),
+        }
+    }
+}
+
+/// One call. `Debug` is hand-written: the URL must not reach logs.
+pub struct FetchRequest {
+    pub session_id: String,
+    pub url: Url,
+}
+
+impl fmt::Debug for FetchRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FetchRequest").finish_non_exhaustive()
+    }
+}
+
+/// A fetched and sanitized page.
+#[derive(Clone)]
+pub struct FetchedPage {
+    pub requested_url: Url,
+    pub final_url: Url,
+    pub title: Option<String>,
+    pub markdown: String,
+    pub extractor: Extractor,
+}
+
+impl fmt::Debug for FetchedPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FetchedPage")
+            .field("markdown_bytes", &self.markdown.len())
+            .field("extractor", &self.extractor)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a call produced no page. Only fixed categories and numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FetchFailure {
+    pub status: FetchStatus,
+    pub block: Option<BlockReason>,
+    pub http_status: Option<u16>,
+    pub error_kind: Option<&'static str>,
+}
+
+impl FetchFailure {
+    #[must_use]
+    pub const fn with_status(status: FetchStatus) -> Self {
+        Self {
+            status,
+            block: None,
+            http_status: None,
+            error_kind: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn blocked(reason: BlockReason) -> Self {
+        Self {
+            block: Some(reason),
+            ..Self::with_status(FetchStatus::Blocked)
+        }
+    }
+
+    #[must_use]
+    pub const fn http(status: u16) -> Self {
+        Self {
+            http_status: Some(status),
+            ..Self::with_status(FetchStatus::HttpError)
+        }
+    }
+
+    #[must_use]
+    pub const fn transport(kind: &'static str) -> Self {
+        Self {
+            error_kind: Some(kind),
+            ..Self::with_status(FetchStatus::TransportError)
+        }
+    }
+}
+
+/// Result of one call.
+#[derive(Clone)]
+pub enum FetchOutcome {
+    Page(Arc<FetchedPage>),
+    /// The page only works with a JavaScript runtime.
+    NeedsRender(ShellReason),
+    Failed(FetchFailure),
+}
+
+impl FetchOutcome {
+    #[must_use]
+    pub const fn status(&self) -> FetchStatus {
+        match self {
+            Self::Page(_) => FetchStatus::Ok,
+            Self::NeedsRender(_) => FetchStatus::NeedsRender,
+            Self::Failed(failure) => failure.status,
+        }
+    }
+}
+
+impl fmt::Debug for FetchOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Page(page) => f.debug_tuple("Page").field(page).finish(),
+            Self::NeedsRender(reason) => {
+                f.debug_tuple("NeedsRender").field(reason).finish()
+            }
+            Self::Failed(failure) => {
+                f.debug_tuple("Failed").field(failure).finish()
+            }
+        }
+    }
+}
+
+/// Safe page retrieval with limits, `robots.txt` and a result cache.
+pub struct FetchService {
+    client: SafeHttpClient,
+    robots: RobotsChecker,
+    config: FetchConfig,
+    global: Arc<Semaphore>,
+    parsing: Arc<Semaphore>,
+    hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
+    cache: TtlCache<(String, String), Arc<FetchedPage>>,
+}
+
+impl fmt::Debug for FetchService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FetchService").finish_non_exhaustive()
+    }
+}
+
+impl FetchService {
+    #[must_use]
+    pub fn new(client: SafeHttpClient, config: FetchConfig) -> Self {
+        Self {
+            robots: RobotsChecker::new(client.clone()),
+            global: Arc::new(Semaphore::new(config.max_concurrent.max(1))),
+            parsing: Arc::new(Semaphore::new(config.max_parsing.max(1))),
+            hosts: Mutex::new(HashMap::new()),
+            cache: TtlCache::new(config.cache_capacity, config.cache_ttl),
+            client,
+            config,
+        }
+    }
+
+    /// Fetch `request.url`, following redirects and short meta refreshes.
+    pub async fn fetch(
+        &self,
+        request: &FetchRequest,
+        cancel: &CancelToken,
+    ) -> FetchOutcome {
+        if cancel.is_cancelled() {
+            return cancelled();
+        }
+        let cache_key =
+            (request.session_id.clone(), normalize_url(&request.url));
+        if let Some(page) = self.cache.get(&cache_key) {
+            return FetchOutcome::Page(page);
+        }
+        let _slot = match acquire(&self.global, cancel).await {
+            Ok(permit) => permit,
+            Err(failure) => return FetchOutcome::Failed(failure),
+        };
+        let outcome = tokio::time::timeout(
+            self.config.total_deadline,
+            self.run(request, cancel),
+        )
+        .await
+        .unwrap_or(FetchOutcome::Failed(FetchFailure::with_status(
+            FetchStatus::Timeout,
+        )));
+        if let FetchOutcome::Page(page) = &outcome {
+            self.cache.insert(cache_key, Arc::clone(page));
+        }
+        outcome
+    }
+
+    async fn run(
+        &self,
+        request: &FetchRequest,
+        cancel: &CancelToken,
+    ) -> FetchOutcome {
+        let token = cancel.inner();
+        let options = self.client.policy().page_options();
+        let mut current = request.url.clone();
+        let mut hops = 0_usize;
+        loop {
+            if let Err(error) = self.client.precheck_url(&current) {
+                return FetchOutcome::Failed(failure_from(error));
+            }
+            match self.robots.check(&current, cancel).await {
+                RobotsVerdict::Allowed => {}
+                RobotsVerdict::Disallowed => {
+                    return FetchOutcome::Failed(FetchFailure::with_status(
+                        FetchStatus::RobotsDisallowed,
+                    ));
+                }
+                RobotsVerdict::Blocked(reason) => {
+                    return FetchOutcome::Failed(FetchFailure::blocked(
+                        reason.into(),
+                    ));
+                }
+                RobotsVerdict::Cancelled => return cancelled(),
+            }
+            let hop = {
+                let _host = match self.host_permit(&current, cancel).await {
+                    Ok(permit) => permit,
+                    Err(failure) => return FetchOutcome::Failed(failure),
+                };
+                self.client.fetch_once(&current, &options, &token).await
+            };
+            let next = match hop {
+                Err(error) => {
+                    return FetchOutcome::Failed(failure_from(error));
+                }
+                Ok(HopOutcome::Redirect { location, .. }) => location,
+                Ok(HopOutcome::Response(response)) => {
+                    if !(200..300).contains(&response.status) {
+                        return FetchOutcome::Failed(FetchFailure::http(
+                            response.status,
+                        ));
+                    }
+                    let page =
+                        match self.extract(response, &current, cancel).await {
+                            Ok(page) => page,
+                            Err(failure) => {
+                                return FetchOutcome::Failed(failure);
+                            }
+                        };
+                    match meta_refresh_target(&page) {
+                        Some(target) => target,
+                        None => return finish(request, &current, page),
+                    }
+                }
+            };
+            hops += 1;
+            if hops > MAX_HOPS {
+                return FetchOutcome::Failed(FetchFailure::blocked(
+                    BlockReason::RedirectLimit,
+                ));
+            }
+            current = next;
+        }
+    }
+
+    async fn host_permit(
+        &self,
+        url: &Url,
+        cancel: &CancelToken,
+    ) -> Result<OwnedSemaphorePermit, FetchFailure> {
+        let semaphore = {
+            let mut hosts =
+                self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+            if hosts.len() > MAX_TRACKED_HOSTS {
+                hosts.retain(|_, slots| Arc::strong_count(slots) > 1);
+            }
+            Arc::clone(hosts.entry(host_key(url)).or_insert_with(|| {
+                Arc::new(Semaphore::new(self.config.max_per_host.max(1)))
+            }))
+        };
+        acquire(&semaphore, cancel).await
+    }
+
+    /// Decode, sanitize and convert on the blocking pool.
+    async fn extract(
+        &self,
+        response: SafeHttpResponse,
+        url: &Url,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedPage, FetchFailure> {
+        let permit = acquire(&self.parsing, cancel).await?;
+        let url = url.clone();
+        let limits = self.config.limits;
+        let token = cancel.inner();
+        let joined = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let charset = response
+                .content_type
+                .as_ref()
+                .and_then(|parsed| parsed.charset.clone());
+            let input = ExtractInput {
+                body: &response.body,
+                kind: response.kind,
+                charset: charset.as_deref(),
+                final_url: &url,
+            };
+            extract_page(&input, &limits, &|| token.is_cancelled())
+        })
+        .await;
+        match joined {
+            Ok(Ok(page)) => Ok(page),
+            Ok(Err(error)) => Err(extract_failure(error)),
+            Err(_) => Err(FetchFailure::transport("extract")),
+        }
+    }
+}
+
+async fn acquire(
+    semaphore: &Arc<Semaphore>,
+    cancel: &CancelToken,
+) -> Result<OwnedSemaphorePermit, FetchFailure> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
+            Err(FetchFailure::with_status(FetchStatus::Cancelled))
+        }
+        permit = Arc::clone(semaphore).acquire_owned() => {
+            permit.map_err(|_| FetchFailure::transport("closed"))
+        }
+    }
+}
+
+const fn cancelled() -> FetchOutcome {
+    FetchOutcome::Failed(FetchFailure::with_status(FetchStatus::Cancelled))
+}
+
+fn finish(
+    request: &FetchRequest,
+    final_url: &Url,
+    page: ExtractedPage,
+) -> FetchOutcome {
+    if let Some(reason) = page.shell {
+        return FetchOutcome::NeedsRender(reason);
+    }
+    FetchOutcome::Page(Arc::new(FetchedPage {
+        requested_url: request.url.clone(),
+        final_url: final_url.clone(),
+        title: page.title,
+        markdown: page.markdown,
+        extractor: page.extractor,
+    }))
+}
+
+/// A short, near-empty page that only forwards the visitor elsewhere.
+fn meta_refresh_target(page: &ExtractedPage) -> Option<Url> {
+    let refresh = page.stats.meta_refresh.as_ref()?;
+    (refresh.delay_secs <= MAX_REFRESH_DELAY_SECS
+        && count_visible_chars(&page.markdown) < SHELL_TEXT_CHARS)
+        .then(|| refresh.target.clone())
+}
+
+fn failure_from(error: SafeHttpError) -> FetchFailure {
+    match error {
+        SafeHttpError::Blocked(reason) => FetchFailure::blocked(reason.into()),
+        SafeHttpError::Timeout => {
+            FetchFailure::with_status(FetchStatus::Timeout)
+        }
+        SafeHttpError::Cancelled => {
+            FetchFailure::with_status(FetchStatus::Cancelled)
+        }
+        SafeHttpError::ResponseTooLarge => {
+            FetchFailure::with_status(FetchStatus::TooLarge)
+        }
+        SafeHttpError::UnsupportedEncoding => {
+            FetchFailure::with_status(FetchStatus::UnsupportedEncoding)
+        }
+        SafeHttpError::UnsupportedContentType => {
+            FetchFailure::with_status(FetchStatus::UnsupportedContentType)
+        }
+        SafeHttpError::InvalidRedirect => {
+            FetchFailure::transport("invalid_redirect")
+        }
+        SafeHttpError::Transport(kind) => {
+            FetchFailure::transport(kind.as_str())
+        }
+    }
+}
+
+const fn extract_failure(error: ExtractError) -> FetchFailure {
+    match error {
+        ExtractError::TooLarge => {
+            FetchFailure::with_status(FetchStatus::TooLarge)
+        }
+        ExtractError::Cancelled => {
+            FetchFailure::with_status(FetchStatus::Cancelled)
+        }
+        ExtractError::Unsupported => {
+            FetchFailure::with_status(FetchStatus::UnsupportedContentType)
+        }
+        ExtractError::Convert => FetchFailure::transport("extract"),
+    }
+}
+
+/// Cache key part: the URL without its fragment.
+fn normalize_url(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_fragment(None);
+    url.to_string()
+}
+
+fn host_key(url: &Url) -> String {
+    format!(
+        "{}:{}",
+        url.host_str().unwrap_or_default().to_ascii_lowercase(),
+        url.port_or_known_default().unwrap_or_default()
+    )
+}

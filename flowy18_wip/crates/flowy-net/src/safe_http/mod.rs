@@ -54,15 +54,13 @@ pub use dns::{HostLookup, LookupFuture, SafeDnsResolver, SystemLookup};
 pub use error::{BlockReason, SafeHttpError, TransportKind};
 #[cfg(any(test, feature = "test-support"))]
 pub use ip_policy::AllowLoopbackIpPolicy;
-pub use ip_policy::{AllowFakeIpPolicy, IpPolicy, StrictPublicIpPolicy};
+pub use ip_policy::{IpPolicy, StrictPublicIpPolicy};
 pub use policy::{
-    ContentEncoding, ContentKind, FetchOptions, ParsedContentType, ProxyMode,
+    ContentEncoding, ContentKind, FetchOptions, ParsedContentType,
     ROBOTS_PRODUCT_TOKEN, SafeHttpPolicy, USER_AGENT, classify_mime,
     parse_content_type, parse_encodings,
 };
 pub use url::Url;
-
-use crate::{ProxyDetector, SystemProxyDetector};
 
 type BoxedRead = Pin<Box<dyn AsyncRead + Send>>;
 
@@ -115,34 +113,25 @@ impl fmt::Debug for HopOutcome {
 pub struct SafeHttpClient {
     policy: SafeHttpPolicy,
     resolver: SafeDnsResolver,
-    ip_policy: Arc<dyn IpPolicy>,
     literal_policy: Arc<dyn IpPolicy>,
-    lookup: Arc<dyn HostLookup>,
-    proxy_detector: Arc<dyn ProxyDetector>,
 }
 
 impl SafeHttpClient {
-    /// Production client: OS resolver, real proxy detection, public addresses
-    /// only. IP-literal hosts always use the strict policy.
+    /// Production client: OS resolver, direct connections, public addresses
+    /// only. IP-literal hosts use the same strict policy.
     #[must_use]
     pub fn new(policy: SafeHttpPolicy) -> Self {
-        let ip_policy: Arc<dyn IpPolicy> = match policy.proxy_mode {
-            ProxyMode::DirectAllowFakeIp
-            | ProxyMode::SystemProxyHostChecked => Arc::new(AllowFakeIpPolicy),
-            ProxyMode::DirectOnly | ProxyMode::DenyWhenProxied => {
-                Arc::new(StrictPublicIpPolicy)
-            }
-        };
-        Self::build(
+        Self {
+            resolver: SafeDnsResolver::new(
+                Arc::new(SystemLookup),
+                Arc::new(StrictPublicIpPolicy),
+            ),
             policy,
-            ip_policy,
-            Arc::new(StrictPublicIpPolicy),
-            Arc::new(SystemLookup),
-            Arc::new(SystemProxyDetector),
-        )
+            literal_policy: Arc::new(StrictPublicIpPolicy),
+        }
     }
 
-    /// Test-only: inject every collaborator. `ip_policy` is used for both
+    /// Test-only: inject the collaborators. `ip_policy` is used for both
     /// resolved addresses and IP-literal hosts.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
@@ -150,34 +139,11 @@ impl SafeHttpClient {
         policy: SafeHttpPolicy,
         ip_policy: Arc<dyn IpPolicy>,
         lookup: Arc<dyn HostLookup>,
-        proxy_detector: Arc<dyn ProxyDetector>,
-    ) -> Self {
-        Self::build(
-            policy,
-            Arc::clone(&ip_policy),
-            ip_policy,
-            lookup,
-            proxy_detector,
-        )
-    }
-
-    fn build(
-        policy: SafeHttpPolicy,
-        ip_policy: Arc<dyn IpPolicy>,
-        literal_policy: Arc<dyn IpPolicy>,
-        lookup: Arc<dyn HostLookup>,
-        proxy_detector: Arc<dyn ProxyDetector>,
     ) -> Self {
         Self {
-            resolver: SafeDnsResolver::new(
-                Arc::clone(&lookup),
-                Arc::clone(&ip_policy),
-            ),
+            resolver: SafeDnsResolver::new(lookup, Arc::clone(&ip_policy)),
             policy,
-            ip_policy,
-            literal_policy,
-            lookup,
-            proxy_detector,
+            literal_policy: ip_policy,
         }
     }
 
@@ -316,17 +282,12 @@ impl SafeHttpClient {
         }))
     }
 
-    /// Build the per-hop client: proxy mode, IP checks and address pinning.
+    /// Build the per-hop client: direct connection, IP checks and address
+    /// pinning.
     async fn prepare_client(
         &self,
         url: &Url,
     ) -> Result<reqwest::Client, SafeHttpError> {
-        let mode = self.policy.proxy_mode;
-        if mode == ProxyMode::DenyWhenProxied
-            && self.proxy_detector.has_effective_proxy()
-        {
-            return Err(SafeHttpError::Blocked(BlockReason::ProxyPolicy));
-        }
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static(policy::ACCEPT_VALUE));
         headers.insert(
@@ -337,12 +298,8 @@ impl SafeHttpClient {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(self.policy.connect_timeout)
             .user_agent(self.policy.user_agent.as_str())
-            .default_headers(headers);
-        builder = if mode == ProxyMode::SystemProxyHostChecked {
-            crate::apply_proxy_async(builder)
-        } else {
-            builder.no_proxy()
-        };
+            .default_headers(headers)
+            .no_proxy();
         match url.host() {
             Some(Host::Ipv4(ip)) => self
                 .literal_policy
@@ -353,17 +310,13 @@ impl SafeHttpClient {
                 .check(IpAddr::V6(ip))
                 .map_err(SafeHttpError::Blocked)?,
             Some(Host::Domain(name)) => {
-                if mode == ProxyMode::SystemProxyHostChecked {
-                    self.check_proxied_host(name).await?;
-                } else {
-                    let ips = self.resolver.resolve_checked(name).await?;
-                    let port = url.port_or_known_default().unwrap_or(80);
-                    let addrs: Vec<SocketAddr> = ips
-                        .into_iter()
-                        .map(|ip| SocketAddr::new(ip, port))
-                        .collect();
-                    builder = builder.resolve_to_addrs(name, &addrs);
-                }
+                let ips = self.resolver.resolve_checked(name).await?;
+                let port = url.port_or_known_default().unwrap_or(80);
+                let addrs: Vec<SocketAddr> = ips
+                    .into_iter()
+                    .map(|ip| SocketAddr::new(ip, port))
+                    .collect();
+                builder = builder.resolve_to_addrs(name, &addrs);
             }
             None => {
                 return Err(SafeHttpError::Blocked(
@@ -374,25 +327,6 @@ impl SafeHttpClient {
         builder
             .build()
             .map_err(|_| SafeHttpError::Transport(TransportKind::Other))
-    }
-
-    /// Best-effort check when a proxy will do the real resolution: any local
-    /// answer in a private range refuses the request. Fake-ip answers are
-    /// expected here, and a failed local lookup is not an error.
-    async fn check_proxied_host(
-        &self,
-        name: &str,
-    ) -> Result<(), SafeHttpError> {
-        let Ok(ips) = self.lookup.lookup(name).await else {
-            return Ok(());
-        };
-        for ip in ips {
-            match self.ip_policy.check(ip) {
-                Ok(()) | Err(BlockReason::FakeIpDetected) => {}
-                Err(reason) => return Err(SafeHttpError::Blocked(reason)),
-            }
-        }
-        Ok(())
     }
 }
 

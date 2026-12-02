@@ -38,20 +38,6 @@ impl IpPolicy for StrictPublicIpPolicy {
     }
 }
 
-/// Like [`StrictPublicIpPolicy`] but accepts `198.18.0.0/15`, for users whose
-/// TUN software maps every domain into that range.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AllowFakeIpPolicy;
-
-impl IpPolicy for AllowFakeIpPolicy {
-    fn check(&self, ip: IpAddr) -> Result<(), BlockReason> {
-        match classify(ip) {
-            Verdict::Public | Verdict::FakeIp => Ok(()),
-            Verdict::Private => Err(BlockReason::PrivateAddress),
-        }
-    }
-}
-
 /// Test-only: also accepts loopback so local fixtures can be reached.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, Default)]

@@ -1672,6 +1672,7 @@ fn web_access_adds_only_web_search_to_a_read_only_worker() {
             "glob".to_owned(),
             "grep".to_owned(),
             "read_file".to_owned(),
+            "web_fetch".to_owned(),
             "web_search".to_owned()
         ]
     );
