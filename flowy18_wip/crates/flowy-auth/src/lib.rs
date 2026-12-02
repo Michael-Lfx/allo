@@ -5,6 +5,7 @@
 
 mod client;
 mod config;
+mod credits_api;
 mod error;
 mod model_catalog;
 mod session;
@@ -16,6 +17,14 @@ pub use client::{
 pub use config::{
     Config, DEFAULT_APP, DEFAULT_BASE_URL, DEFAULT_CHANNEL,
     EMAIL_OTP_COOLDOWN_SECS, EMAIL_OTP_LENGTH,
+};
+pub use credits_api::{
+    ConsumptionDim, CreditConsumptionPoint, CreditConsumptionStats,
+    CreditLedgerItem, CreditLedgerPage, CreditUsageBucket, CreditUsageByType,
+    CreditUsageTypeItem, DailyCheckinRecord, DailyCheckinRecords,
+    DailyCheckinResult, MAX_TURN_ID_LEN, ModelCallItem, ModelCallsPage,
+    SpendableUsagePartition, TurnCreditUsage, TurnCreditUsageCall,
+    spendable_usage_items,
 };
 pub use error::AuthError;
 pub use model_catalog::{AvailableModels, CloudModel, parse_available_models};

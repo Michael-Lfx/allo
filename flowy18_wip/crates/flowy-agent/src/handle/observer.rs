@@ -773,11 +773,13 @@ pub(super) async fn generate_title(
         return;
     }
     let prompt: String = prompt.chars().take(2000).collect();
+    let mut route = model_route(&config);
+    route.session_id = Some(id.clone());
     let generated = complete_text(
         Some(format!("title-{id}")),
         title::title_system_prompt(),
         &prompt,
-        model_route(&config),
+        route,
         config.api_key.clone(),
         signal.clone(),
     )
@@ -2502,6 +2504,7 @@ pub(super) fn messages_from_lines(
                     source: MessageSource::User,
                     display_text: None,
                     dispatch_receipt_id: None,
+                    turn_id: None,
                 });
             }
             ChatLine::Assistant { text } => messages.push(Message {
@@ -2514,6 +2517,7 @@ pub(super) fn messages_from_lines(
                 },
                 display_text: None,
                 dispatch_receipt_id: None,
+                turn_id: None,
             }),
             _ => {}
         }

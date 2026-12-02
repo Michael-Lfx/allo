@@ -169,6 +169,7 @@ struct PreparedTurn {
     history: Vec<Message>,
     config: EngineConfig,
     submission_id: Option<String>,
+    turn_id: String,
     origin: SessionOrigin,
     output_root: Option<PathBuf>,
 }
@@ -2359,6 +2360,11 @@ impl Engine {
             let origin = record.origin.clone();
             let submission_id =
                 submission.map(|id| format!("submission-{id:032x}"));
+            let turn_id = prompt
+                .turn_id
+                .as_deref()
+                .and_then(crate::transport::normalize_turn_id)
+                .unwrap_or_else(crate::transport::generate_turn_id);
             let output_root = record.workspace.as_ref().and_then(|workspace| {
                 submission_id.as_ref().map(|submission| {
                     workspace.root.join("outputs").join(submission)
@@ -2471,6 +2477,7 @@ impl Engine {
                 source: prompt.source.clone(),
                 display_text: prompt.display.clone(),
                 dispatch_receipt_id: prompt.dispatch_receipt_id.clone(),
+                turn_id: Some(turn_id.clone()),
             });
             record.status = TurnState::Running;
             record.updated_at = now;
@@ -2501,6 +2508,7 @@ impl Engine {
                 history,
                 config,
                 submission_id,
+                turn_id,
                 origin,
                 output_root,
             };
@@ -2523,8 +2531,9 @@ impl Engine {
         let PreparedTurn {
             ticket,
             history,
-            config,
+            mut config,
             submission_id,
+            turn_id,
             origin,
             output_root,
         } = prepared;
@@ -2538,6 +2547,8 @@ impl Engine {
             );
             return Ok(LoopOutcome::Aborted);
         }
+        config.route.turn_id = Some(turn_id.clone());
+        config.route.session_id = Some(session_id.to_owned());
         let stream = stream.unwrap_or_else(|| {
             crate::transport::openai_stream_fn(
                 &config.route,
@@ -2674,6 +2685,11 @@ impl Engine {
                             .and_then(|store| store.dependency()),
                     );
                     clamp_persisted_tool_outputs(&mut new_messages);
+                    for msg in &mut new_messages {
+                        if msg.turn_id.is_none() {
+                            msg.turn_id = Some(turn_id.clone());
+                        }
+                    }
                     record.messages.extend(new_messages);
                     if let Some(commit) = &commit {
                         record.delivery_commits.retain(|previous| {

@@ -136,6 +136,8 @@ impl StudioPanel {
         self.tiers.clear();
         self.plan = flowy_agent::Plan::Free;
         self.credits = crate::CreditsViewState::Unavailable;
+        self.board_credits
+            .reset_for_mode(crate::BillingMode::SignedOut);
         self.selected_skill = None;
         self.board_day_filter = None;
         self.board_format_filter = None;

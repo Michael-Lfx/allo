@@ -41,12 +41,13 @@ pub use flowy_agent_core::{
     MessageSource, ObjectVerifyState, PendingCard, PendingExternalEffect,
     PendingRouterFollowup, PreToolDecision, QuestionResultRecord, ReceiptState,
     RequiredDeliverable, RetryBlockNote, RetrySafetyDecision,
-    ScopedFileEditLock, SessionOrigin, SessionRole, SessionWorkspace,
-    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
-    TOOL_SEARCH_NAME, ToolCallArgs, ToolDefinition, ToolExecutionResult,
-    ToolExposure, ToolPolicyContext, ToolProvider, ToolProviderContext,
-    ToolRegistry, ToolRunContext, ToolSource, TrackedObject, TrackedObjectKind,
-    WorkAccessMode, WorkContract, WorkspaceTargetCandidate,
+    ScopedFileEditLock, SessionOrigin, SessionRole, SessionTurnTracking,
+    SessionTurnUsageIndex, SessionWorkspace, StopHandoffManifest,
+    SubmissionAttribution, SubmissionOutcome, TOOL_SEARCH_NAME, ToolCallArgs,
+    ToolDefinition, ToolExecutionResult, ToolExposure, ToolPolicyContext,
+    ToolProvider, ToolProviderContext, ToolRegistry, ToolRunContext,
+    ToolSource, TrackedObject, TrackedObjectKind, WorkAccessMode, WorkContract,
+    WorkspaceTargetCandidate,
     tools::{
         SHELL_CONFIRM_REQUIRED, SandboxAvailability, SandboxBackend,
         SandboxPolicy, ShellPolicyDecision, detect_sandbox_availability,
@@ -523,6 +524,7 @@ mod tests {
             source: MessageSource::User,
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         };
         let assistant_message = |id: &str, content| Message {
             id: id.into(),
@@ -534,6 +536,7 @@ mod tests {
             },
             display_text: None,
             dispatch_receipt_id: None,
+            turn_id: None,
         };
         History {
             active: None,
@@ -703,6 +706,7 @@ mod tests {
                         source: flowy_agent_core::MessageSource::User,
                         display_text: None,
                         dispatch_receipt_id: None,
+                        turn_id: None,
                     },
                     flowy_agent_core::Message {
                         id: "m2".into(),
@@ -716,6 +720,7 @@ mod tests {
                         },
                         display_text: None,
                         dispatch_receipt_id: None,
+                        turn_id: None,
                     },
                 ],
                 todos: Vec::new(),

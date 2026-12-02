@@ -93,6 +93,17 @@ pub enum StudioEvent {
         session_id: String,
         anchor_id: String,
     },
+    /// Requests a refresh of Progress Board cloud billing snapshots.
+    RefreshBoardCredits {
+        dim: crate::ConsumptionDim,
+        month: String,
+    },
+    /// Explicitly retries the automatic daily check-in for a Flowy JWT user.
+    RetryDailyCheckin,
+    /// Fetches per-turn cloud credit usage (`GET /credits/usageByTurn`) for one turn.
+    FetchTurnUsage {
+        turn_id: String,
+    },
 }
 
 /// Domain inputs used when constructing a workspace. Window UI services are supplied separately.
@@ -280,6 +291,7 @@ pub struct StudioPanel {
     pub(crate) recent_workspace_unavailable: std::collections::HashSet<String>,
     pub agent: AgentHandle,
     pub credits: crate::CreditsViewState,
+    pub board_credits: crate::BoardCreditsSnapshot,
     pub(crate) popover: ActivePopover,
     pub(crate) credits_close: Option<Task<()>>,
     pub(crate) board_snapshot: crate::ports::WorkBoardSnapshot,
@@ -698,6 +710,7 @@ impl StudioPanel {
             recent_workspace_unavailable: std::collections::HashSet::new(),
             agent,
             credits: crate::CreditsViewState::Unavailable,
+            board_credits: crate::BoardCreditsSnapshot::default(),
             popover: if model_info_open {
                 ActivePopover::ModelInfo
             } else {

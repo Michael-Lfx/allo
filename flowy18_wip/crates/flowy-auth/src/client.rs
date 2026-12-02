@@ -38,12 +38,12 @@ struct LoginByEmailRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct FlowyEnvelope {
-    code: i32,
+pub struct FlowyEnvelope {
+    pub code: i32,
     #[serde(default)]
-    msg: String,
+    pub msg: String,
     #[serde(default)]
-    data: Value,
+    pub data: Value,
 }
 
 /// Account-scoped credit balance, in points.
@@ -226,7 +226,7 @@ impl AuthClient {
         }
     }
 
-    fn post(
+    pub(crate) fn post(
         &self,
         path: &str,
         bearer: Option<&str>,
@@ -246,10 +246,10 @@ impl AuthClient {
                 .header("token", token);
         }
         let response = request.send().map_err(|_| AuthError::Transport)?;
-        parse_response(response)
+        parse_response(response, bearer.is_none())
     }
 
-    fn get(
+    pub(crate) fn get(
         &self,
         path: &str,
         bearer: Option<&str>,
@@ -266,7 +266,7 @@ impl AuthClient {
                 .header("token", token);
         }
         let response = request.send().map_err(|_| AuthError::Transport)?;
-        parse_response(response)
+        parse_response(response, bearer.is_none())
     }
 
     fn url(&self, path: &str) -> String {
@@ -307,7 +307,9 @@ impl FlowyEnvelope {
         }
     }
 
-    fn into_data<T: for<'de> Deserialize<'de>>(self) -> Result<T, AuthError> {
+    pub fn into_data<T: for<'de> Deserialize<'de>>(
+        self,
+    ) -> Result<T, AuthError> {
         if self.code == 401 {
             return Err(AuthError::AuthRequired);
         }
@@ -322,6 +324,7 @@ impl FlowyEnvelope {
 
 fn parse_response(
     response: reqwest::blocking::Response,
+    is_auth_flow: bool,
 ) -> Result<FlowyEnvelope, AuthError> {
     let status = response.status().as_u16();
     let body = response.text().map_err(|_| AuthError::Transport)?;
@@ -338,11 +341,13 @@ fn parse_response(
     if env.code == 401 {
         return Err(AuthError::AuthRequired);
     }
-    if is_invalid_otp(&env.msg, Some(env.code)) {
-        return Err(AuthError::InvalidCode);
-    }
-    if is_session_expired_message(&env.msg) {
-        return Err(AuthError::SessionExpired);
+    if is_auth_flow {
+        if is_invalid_otp(&env.msg, Some(env.code)) {
+            return Err(AuthError::InvalidCode);
+        }
+        if is_session_expired_message(&env.msg) {
+            return Err(AuthError::SessionExpired);
+        }
     }
     if env.code != 200 && status >= 400 {
         return Err(AuthError::Server(env.msg));
