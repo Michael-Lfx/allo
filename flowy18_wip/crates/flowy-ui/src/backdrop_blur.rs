@@ -4,14 +4,16 @@
 //! `gpui-pre =0.3.14` does not provide native element-level `backdrop-filter`.
 //! On Windows, this module captures the live window client pixels with
 //! `PrintWindow(PW_RENDERFULLCONTENT)` in native top-down 32bpp BGRA order,
-//! downsamples to half logical resolution, applies a 3-pass separable box blur
-//! with clamped edge sampling (approximating a crisp ~5px Manus-style frosted
-//! Gaussian blur with zero dark border halos), and hands the result to GPUI as
-//! a single `Arc<gpui::RenderImage>`.
+//! downsamples directly from the DIB ROI to half logical resolution, applies
+//! a row-major 3-pass separable box blur with clamped edge sampling
+//! (approximating a crisp ~5px Manus-style frosted Gaussian blur with zero dark
+//! border halos), and hands the result to GPUI as a single
+//! `Arc<gpui::RenderImage>`.
 //!
-//! All failures — headless `TestWindow`, non-Windows platforms, zero/blank
-//! captures, or window/theme changes — degrade cleanly to `None` so
-//! `modal_layer` falls back to solid [`crate::ResolvedTheme::scrim`].
+//! All failures — headless `TestWindow`, non-Windows platforms, hidden or
+//! minimized windows, failed `DwmFlush` / `GdiFlush`, zero/blank captures, or
+//! window/theme changes — degrade cleanly to `None` so `modal_layer` falls
+//! back to solid [`crate::ResolvedTheme::scrim`].
 
 use gpui::{App, RenderImage, Window};
 use image::{Frame, RgbaImage};
@@ -31,22 +33,23 @@ const BASE_DOWNSAMPLE_FACTOR: f32 = 2.0;
 /// ≈ `4.9px` logical Gaussian blur, matching Manus's crisp frosted silhouettes).
 const BLUR_RADIUS: usize = 2;
 
+/// Hard upper bound on separable blur radius so `(radius * 2 + 1)` and pixel
+/// accumulators never truncate or overflow `u32`.
+const MAX_BLUR_RADIUS: usize = 256;
+
 /// Number of separable H+V box-blur passes (`3` passes closely approximate a
 /// smooth Gaussian kernel).
 const BLUR_PASSES: usize = 3;
+
+/// Grid resolution along each axis for fail-closed blank/black frame checks
+/// (`4x4 = 16` evenly spaced interior samples).
+const BLANK_SAMPLE_GRID: usize = 4;
 
 /// Physical client-area pixel dimensions `(width, height)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientPixelSize {
     pub width: u32,
     pub height: u32,
-}
-
-/// Raw top-down BGRA pixels cropped to the exact window client rectangle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CapturedClientFrame {
-    pub size: ClientPixelSize,
-    pub bgra: Vec<u8>,
 }
 
 /// Captured blurred backdrop entry along with the window geometry and theme
@@ -59,12 +62,14 @@ struct CachedBackdrop {
 }
 
 /// Window-scoped cache managing the current modal backdrop blur snapshot,
-/// delayed clean-frame capture for popup-to-modal transitions, and deterministic
-/// GPU atlas texture release via [`App::drop_image`].
+/// generation-guarded delayed clean-frame capture for popup-to-modal
+/// transitions, and deterministic GPU atlas texture release via
+/// [`App::drop_image`].
 #[derive(Debug, Default)]
 pub struct BackdropBlurCache {
     cached: Option<CachedBackdrop>,
     pending_clean_capture: bool,
+    capture_generation: u64,
 }
 
 impl BackdropBlurCache {
@@ -73,6 +78,7 @@ impl BackdropBlurCache {
         Self {
             cached: None,
             pending_clean_capture: false,
+            capture_generation: 0,
         }
     }
 
@@ -82,9 +88,37 @@ impl BackdropBlurCache {
         self.pending_clean_capture
     }
 
-    /// Marks whether a clean-frame capture is pending.
-    pub const fn set_capture_pending(&mut self, pending: bool) {
-        self.pending_clean_capture = pending;
+    /// Returns whether `expected_gen` still matches the active pending capture.
+    pub const fn is_pending_generation(&self, expected_gen: u64) -> bool {
+        self.pending_clean_capture && self.capture_generation == expected_gen
+    }
+
+    /// Drops any prior cached snapshot, starts a new pending capture, and
+    /// returns the generation token that must match on completion.
+    pub fn begin_pending_capture(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> u64 {
+        self.drop_cached_image(window, cx);
+        self.capture_generation = self.capture_generation.wrapping_add(1);
+        self.pending_clean_capture = true;
+        self.capture_generation
+    }
+
+    /// Completes a previously scheduled pending capture if `expected_gen`
+    /// still matches the active generation.
+    pub fn complete_pending_capture(
+        &mut self,
+        expected_gen: u64,
+        dark: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if !self.is_pending_generation(expected_gen) {
+            return false;
+        }
+        self.capture_now(dark, true, window, cx)
     }
 
     /// Returns the active blurred snapshot if it matches `dark` and no
@@ -99,9 +133,7 @@ impl BackdropBlurCache {
             .map(|entry| Arc::clone(&entry.image))
     }
 
-    /// Returns whether a cached snapshot exists and still matches the current
-    /// client pixel dimensions and theme polarity.
-    pub fn is_valid_for(
+    fn is_valid_for(
         &self,
         client_size: Option<ClientPixelSize>,
         dark: bool,
@@ -111,8 +143,8 @@ impl BackdropBlurCache {
         })
     }
 
-    /// Stores a newly built snapshot, releasing any previous texture from the
-    /// window's GPU atlas first.
+    /// Stores a newly built snapshot, invalidating any earlier pending capture
+    /// generation and releasing any previous texture from the GPU atlas.
     pub fn store(
         &mut self,
         image: Arc<RenderImage>,
@@ -122,6 +154,7 @@ impl BackdropBlurCache {
         cx: &mut App,
     ) {
         self.drop_cached_image(window, cx);
+        self.capture_generation = self.capture_generation.wrapping_add(1);
         self.pending_clean_capture = false;
         self.cached = Some(CachedBackdrop {
             image,
@@ -136,8 +169,9 @@ impl BackdropBlurCache {
     /// dismissed a popup so DWM latches the newly presented `DirectComposition`
     /// swapchain frame before `PrintWindow` reads it.
     ///
-    /// On failure (headless `TestWindow`, non-Windows platform, or blank/black
-    /// frame), clears the cache so the caller degrades to solid `theme.scrim()`.
+    /// On failure (headless `TestWindow`, non-Windows platform, failed
+    /// `DwmFlush` / `GdiFlush`, or blank/black frame), clears the cache so the
+    /// caller degrades to solid `theme.scrim()`.
     pub fn capture_now(
         &mut self,
         dark: bool,
@@ -145,6 +179,7 @@ impl BackdropBlurCache {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        self.capture_generation = self.capture_generation.wrapping_add(1);
         self.pending_clean_capture = false;
         if let Some((image, client_size)) =
             capture_blurred_backdrop_with_options(window, wait_for_dwm_flush)
@@ -176,8 +211,10 @@ impl BackdropBlurCache {
         true
     }
 
-    /// Releases any cached GPU texture and cancels any pending capture.
+    /// Releases any cached GPU texture and cancels any pending capture
+    /// generation.
     pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
+        self.capture_generation = self.capture_generation.wrapping_add(1);
         self.pending_clean_capture = false;
         self.drop_cached_image(window, cx);
     }
@@ -200,21 +237,12 @@ pub fn supports_backdrop_capture(window: &Window) -> bool {
 
 /// Queries the current physical client pixel dimensions of `window` directly
 /// from the OS window (avoids stale GPUI `viewport_size()` after resize).
-pub fn window_client_size(window: &Window) -> Option<ClientPixelSize> {
+fn window_client_size(window: &Window) -> Option<ClientPixelSize> {
     platform::client_size(window)
 }
 
-/// Captures and blurs the live client pixels of `window` into a GPU image.
-///
-/// Validates that the frame is non-blank, downsamples to half logical
-/// resolution, runs a 3-pass separable clamped box blur, and wraps the result
-/// into `Arc<RenderImage>`.
-pub fn capture_blurred_backdrop(
-    window: &Window,
-) -> Option<(Arc<RenderImage>, ClientPixelSize)> {
-    capture_blurred_backdrop_with_options(window, false)
-}
-
+/// Captures and blurs the live client pixels of `window` directly from the OS
+/// DIB ROI into a GPU image.
 fn capture_blurred_backdrop_with_options(
     window: &Window,
     wait_for_dwm_flush: bool,
@@ -222,88 +250,102 @@ fn capture_blurred_backdrop_with_options(
     let total_start = Instant::now();
     let flush_ms = if wait_for_dwm_flush {
         let flush_start = Instant::now();
-        platform::flush_dwm_composition();
+        if !platform::flush_dwm_composition() {
+            log::debug!(
+                "backdrop_blur: DwmFlush failed, falling back to solid scrim"
+            );
+            return None;
+        }
         flush_start.elapsed().as_secs_f64() * 1_000.0
     } else {
         0.0
     };
-    let capture_start = Instant::now();
-    let captured = platform::capture_window_client_bgra(window)?;
-    let capture_ms = capture_start.elapsed().as_secs_f64() * 1_000.0;
 
-    if is_blank_or_black_bgra(
-        &captured.bgra,
-        captured.size.width,
-        captured.size.height,
-    ) {
-        log::debug!(
-            "backdrop_blur: rejected blank/black frame ({}x{}, capture={:.2}ms)",
-            captured.size.width,
-            captured.size.height,
-            capture_ms
-        );
-        return None;
-    }
-
-    let blur_start = Instant::now();
     let scale_factor = window.scale_factor();
-    let (blur_w, blur_h) = target_blur_dimensions(
-        captured.size.width,
-        captured.size.height,
-        scale_factor,
-    );
-    let mut downsampled = downsample_bgra(
-        &captured.bgra,
-        captured.size.width,
-        captured.size.height,
-        blur_w,
-        blur_h,
+    let capture_start = Instant::now();
+    let mut capture_ms = 0.0;
+    let mut blur_ms = 0.0;
+    let mut captured_size = None;
+    let mut blur_dims = (0u32, 0u32);
+
+    let blurred_pixels = platform::with_captured_window_roi(
+        window,
+        |dib_src, stride_bytes, off_x, off_y, size| {
+            capture_ms = capture_start.elapsed().as_secs_f64() * 1_000.0;
+            captured_size = Some(size);
+
+            if is_blank_or_black_bgra_roi(
+                dib_src,
+                stride_bytes,
+                off_x,
+                off_y,
+                size.width,
+                size.height,
+            ) {
+                log::debug!(
+                    "backdrop_blur: rejected blank/black frame ({}x{}, capture={:.2}ms)",
+                    size.width,
+                    size.height,
+                    capture_ms
+                );
+                return None;
+            }
+
+            let blur_start = Instant::now();
+            let (blur_w, blur_h) =
+                target_blur_dimensions(size.width, size.height, scale_factor);
+            blur_dims = (blur_w, blur_h);
+            let mut downsampled = downsample_bgra_roi(
+                dib_src,
+                stride_bytes,
+                off_x,
+                off_y,
+                size.width,
+                size.height,
+                blur_w,
+                blur_h,
+            )?;
+            box_blur_3pass_bgra(&mut downsampled, blur_w, blur_h, BLUR_RADIUS);
+            blur_ms = blur_start.elapsed().as_secs_f64() * 1_000.0;
+            Some(downsampled)
+        },
     )?;
-    box_blur_3pass_bgra(&mut downsampled, blur_w, blur_h, BLUR_RADIUS);
-    let image = build_render_image(blur_w, blur_h, downsampled)?;
-    let blur_ms = blur_start.elapsed().as_secs_f64() * 1_000.0;
+
+    let size = captured_size?;
+    let (blur_w, blur_h) = blur_dims;
+    let image = build_render_image(blur_w, blur_h, blurred_pixels)?;
     let total_ms = total_start.elapsed().as_secs_f64() * 1_000.0;
     let mode = if wait_for_dwm_flush {
         "delayed-after-popup"
     } else {
         "immediate"
     };
-
-    if std::env::var_os("FLOWY_BLUR_DEBUG").is_some() {
-        log::info!(
-            "backdrop_blur: mode={mode} captured {}x{} -> blur {}x{} (scale={:.2}, dwm_flush={:.2}ms, capture={:.2}ms, blur={:.2}ms, total={:.2}ms)",
-            captured.size.width,
-            captured.size.height,
-            blur_w,
-            blur_h,
-            scale_factor,
-            flush_ms,
-            capture_ms,
-            blur_ms,
-            total_ms,
-        );
+    let level = if std::env::var_os("FLOWY_BLUR_DEBUG").is_some() {
+        log::Level::Info
     } else {
-        log::debug!(
-            "backdrop_blur: mode={mode} captured {}x{} -> blur {}x{} (scale={:.2}, dwm_flush={:.2}ms, capture={:.2}ms, blur={:.2}ms, total={:.2}ms)",
-            captured.size.width,
-            captured.size.height,
-            blur_w,
-            blur_h,
-            scale_factor,
-            flush_ms,
-            capture_ms,
-            blur_ms,
-            total_ms,
-        );
-    }
+        log::Level::Debug
+    };
+    log::log!(
+        level,
+        "backdrop_blur: mode={mode} captured {}x{} -> blur {}x{} (scale={:.2}, dwm_flush={:.2}ms, capture={:.2}ms, blur={:.2}ms, total={:.2}ms)",
+        size.width,
+        size.height,
+        blur_w,
+        blur_h,
+        scale_factor,
+        flush_ms,
+        capture_ms,
+        blur_ms,
+        total_ms,
+    );
 
-    Some((image, captured.size))
+    Some((image, size))
 }
 
 /// Computes half logical-resolution blur dimensions from physical client
 /// dimensions and DPI `scale_factor`, floored at `16px` (or the source size
 /// for tiny surfaces).
-pub fn target_blur_dimensions(
+fn target_blur_dimensions(
     src_w: u32,
     src_h: u32,
     scale_factor: f32,
@@ -328,31 +370,63 @@ pub fn target_blur_dimensions(
     (map_axis(src_w), map_axis(src_h))
 }
 
-/// Fail-closed blank/black check: samples a 4×4 interior grid across `(width,
-/// height)` and returns `true` when the buffer is invalid or every sampled
-/// pixel has `B == 0 && G == 0 && R == 0`.
-///
-/// Flowy's dark canvas is warm near-black `#1c1c1a` (`R=28, G=28, B=26`), never
-/// pure `#000000`, so a valid rendered window always has non-zero RGB samples
-/// while failed `DirectComposition` captures produce all-zero/black buffers.
-pub fn is_blank_or_black_bgra(bgra: &[u8], width: u32, height: u32) -> bool {
-    let Some(expected) = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(4))
-    else {
+fn validate_roi_bounds(
+    buf_len: usize,
+    stride_bytes: usize,
+    off_x: usize,
+    off_y: usize,
+    width: u32,
+    height: u32,
+) -> Option<(usize, usize)> {
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let end_x_bytes = off_x.checked_add(w)?.checked_mul(4)?;
+    if stride_bytes < end_x_bytes {
+        return None;
+    }
+    let last_row = off_y.checked_add(h - 1)?;
+    let required = last_row
+        .checked_mul(stride_bytes)?
+        .checked_add(end_x_bytes)?;
+    if buf_len < required {
+        return None;
+    }
+    Some((w, h))
+}
+
+/// Fail-closed blank/black check on a strided BGRA ROI: samples a
+/// `BLANK_SAMPLE_GRID x BLANK_SAMPLE_GRID` interior grid across `(width,
+/// height)` and returns `true` when the ROI is invalid or every sampled pixel
+/// has `B == 0 && G == 0 && R == 0`.
+fn is_blank_or_black_bgra_roi(
+    bgra: &[u8],
+    stride_bytes: usize,
+    off_x: usize,
+    off_y: usize,
+    width: u32,
+    height: u32,
+) -> bool {
+    let Some((w, h)) = validate_roi_bounds(
+        bgra.len(),
+        stride_bytes,
+        off_x,
+        off_y,
+        width,
+        height,
+    ) else {
         return true;
     };
-    if width == 0 || height == 0 || bgra.len() < expected {
-        return true;
-    }
 
-    let w = width as usize;
-    let h = height as usize;
-    for gy in 0..4usize {
-        let y = ((gy * 2 + 1) * h / 8).min(h - 1);
-        for gx in 0..4usize {
-            let x = ((gx * 2 + 1) * w / 8).min(w - 1);
-            let idx = (y * w + x) * 4;
+    let denom = BLANK_SAMPLE_GRID * 2;
+    for gy in 0..BLANK_SAMPLE_GRID {
+        let y = off_y + ((gy * 2 + 1) * h / denom).min(h - 1);
+        let row_offset = y * stride_bytes;
+        for gx in 0..BLANK_SAMPLE_GRID {
+            let x = off_x + ((gx * 2 + 1) * w / denom).min(w - 1);
+            let idx = row_offset + x * 4;
             if bgra[idx] > 0 || bgra[idx + 1] > 0 || bgra[idx + 2] > 0 {
                 return false;
             }
@@ -361,24 +435,42 @@ pub fn is_blank_or_black_bgra(bgra: &[u8], width: u32, height: u32) -> bool {
     true
 }
 
-/// Box-downsamples a BGRA buffer from `(src_w, src_h)` to `(dst_w, dst_h)`
-/// using exact area averaging and forces output alpha to `255`.
-pub fn downsample_bgra(
+/// Fail-closed blank/black check for tightly packed BGRA frames.
+#[cfg(test)]
+fn is_blank_or_black_bgra(bgra: &[u8], width: u32, height: u32) -> bool {
+    let Some(stride) =
+        usize::try_from(width).ok().and_then(|w| w.checked_mul(4))
+    else {
+        return true;
+    };
+    is_blank_or_black_bgra_roi(bgra, stride, 0, 0, width, height)
+}
+
+/// Box-downsamples a strided BGRA ROI `(off_x, off_y, src_w, src_h)` to tightly
+/// packed `(dst_w, dst_h)` using `u64` exact area averaging and forces output
+/// alpha to `255`.
+#[allow(clippy::too_many_arguments)]
+fn downsample_bgra_roi(
     src: &[u8],
+    stride_bytes: usize,
+    off_x: usize,
+    off_y: usize,
     src_w: u32,
     src_h: u32,
     dst_w: u32,
     dst_h: u32,
 ) -> Option<Vec<u8>> {
-    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
-        return None;
-    }
-    let sw = src_w as usize;
-    let sh = src_h as usize;
-    let dw = dst_w as usize;
-    let dh = dst_h as usize;
-    let expected_src = sw.checked_mul(sh)?.checked_mul(4)?;
-    if src.len() < expected_src {
+    let (sw, sh) = validate_roi_bounds(
+        src.len(),
+        stride_bytes,
+        off_x,
+        off_y,
+        src_w,
+        src_h,
+    )?;
+    let dw = usize::try_from(dst_w).ok()?;
+    let dh = usize::try_from(dst_h).ok()?;
+    if dw == 0 || dh == 0 {
         return None;
     }
 
@@ -389,17 +481,17 @@ pub fn downsample_bgra(
         for dx in 0..dw {
             let x0 = (dx * sw) / dw;
             let x1 = (((dx + 1) * sw) / dw).max(x0 + 1).min(sw);
-            let mut sum_b = 0u32;
-            let mut sum_g = 0u32;
-            let mut sum_r = 0u32;
-            let mut count = 0u32;
+            let mut sum_b = 0u64;
+            let mut sum_g = 0u64;
+            let mut sum_r = 0u64;
+            let mut count = 0u64;
             for y in y0..y1 {
-                let row = y * sw * 4;
+                let row = (off_y + y) * stride_bytes + off_x * 4;
                 for x in x0..x1 {
                     let idx = row + x * 4;
-                    sum_b += u32::from(src[idx]);
-                    sum_g += u32::from(src[idx + 1]);
-                    sum_r += u32::from(src[idx + 2]);
+                    sum_b += u64::from(src[idx]);
+                    sum_g += u64::from(src[idx + 1]);
+                    sum_r += u64::from(src[idx + 2]);
                     count += 1;
                 }
             }
@@ -414,28 +506,44 @@ pub fn downsample_bgra(
     Some(out)
 }
 
+/// Box-downsamples a tightly packed BGRA buffer from `(src_w, src_h)` to
+/// `(dst_w, dst_h)` using `u64` exact area averaging and forces output alpha to
+/// `255`.
+#[cfg(test)]
+fn downsample_bgra(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<Vec<u8>> {
+    let stride = usize::try_from(src_w).ok()?.checked_mul(4)?;
+    downsample_bgra_roi(src, stride, 0, 0, src_w, src_h, dst_w, dst_h)
+}
+
 /// Runs a 3-pass separable horizontal + vertical box blur in-place on a BGRA
 /// buffer with clamped edge sampling (prevents dark border halos) and opaque
 /// alpha (`255`).
-pub fn box_blur_3pass_bgra(
-    buf: &mut [u8],
-    width: u32,
-    height: u32,
-    radius: usize,
-) {
+fn box_blur_3pass_bgra(buf: &mut [u8], width: u32, height: u32, radius: usize) {
     let w = width as usize;
     let h = height as usize;
     let Some(expected) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
         return;
     };
-    if w == 0 || h == 0 || radius == 0 || buf.len() < expected {
+    if w == 0
+        || h == 0
+        || radius == 0
+        || radius > MAX_BLUR_RADIUS
+        || buf.len() < expected
+    {
         return;
     }
 
     let mut scratch = vec![0u8; expected];
+    let mut col_acc = vec![0u32; w * 3];
     for _ in 0..BLUR_PASSES {
         blur_horizontal_pass(buf, &mut scratch, w, h, radius);
-        blur_vertical_pass(&scratch, buf, w, h, radius);
+        blur_vertical_pass_row_major(&scratch, buf, &mut col_acc, w, h, radius);
     }
 }
 
@@ -446,14 +554,21 @@ fn blur_horizontal_pass(
     h: usize,
     radius: usize,
 ) {
-    let diameter = (radius * 2 + 1) as u32;
+    let Ok(radius_u32) = u32::try_from(radius) else {
+        return;
+    };
+    let Some(diameter) =
+        radius_u32.checked_mul(2).and_then(|d| d.checked_add(1))
+    else {
+        return;
+    };
     let half = diameter / 2;
+    let repeat = radius_u32 + 1;
     let max_x = w - 1;
 
     for y in 0..h {
         let row = y * w * 4;
         let first = row;
-        let repeat = (radius + 1) as u32;
         let mut acc_b = u32::from(src[first]) * repeat;
         let mut acc_g = u32::from(src[first + 1]) * repeat;
         let mut acc_r = u32::from(src[first + 2]) * repeat;
@@ -486,49 +601,77 @@ fn blur_horizontal_pass(
     }
 }
 
-fn blur_vertical_pass(
+/// Row-major vertical sliding-window pass: keeps a sequential `w * 3` `u32`
+/// column accumulator in L1 cache so every read/write on `src`, `dst`, and
+/// `acc` is strictly contiguous row-by-row.
+fn blur_vertical_pass_row_major(
     src: &[u8],
     dst: &mut [u8],
+    acc: &mut [u32],
     w: usize,
     h: usize,
     radius: usize,
 ) {
-    let diameter = (radius * 2 + 1) as u32;
+    let Ok(radius_u32) = u32::try_from(radius) else {
+        return;
+    };
+    let Some(diameter) =
+        radius_u32.checked_mul(2).and_then(|d| d.checked_add(1))
+    else {
+        return;
+    };
     let half = diameter / 2;
+    let repeat = radius_u32 + 1;
     let max_y = h - 1;
     let stride = w * 4;
 
+    let top_row = &src[..stride];
     for x in 0..w {
-        let col = x * 4;
-        let repeat = (radius + 1) as u32;
-        let mut acc_b = u32::from(src[col]) * repeat;
-        let mut acc_g = u32::from(src[col + 1]) * repeat;
-        let mut acc_r = u32::from(src[col + 2]) * repeat;
-        for k in 1..=radius {
-            let sy = k.min(max_y);
-            let idx = sy * stride + col;
-            acc_b += u32::from(src[idx]);
-            acc_g += u32::from(src[idx + 1]);
-            acc_r += u32::from(src[idx + 2]);
+        let sx = x * 4;
+        let ax = x * 3;
+        acc[ax] = u32::from(top_row[sx]) * repeat;
+        acc[ax + 1] = u32::from(top_row[sx + 1]) * repeat;
+        acc[ax + 2] = u32::from(top_row[sx + 2]) * repeat;
+    }
+
+    for k in 1..=radius {
+        let sy = k.min(max_y);
+        let srow = &src[sy * stride..(sy + 1) * stride];
+        for x in 0..w {
+            let sx = x * 4;
+            let ax = x * 3;
+            acc[ax] += u32::from(srow[sx]);
+            acc[ax + 1] += u32::from(srow[sx + 1]);
+            acc[ax + 2] += u32::from(srow[sx + 2]);
+        }
+    }
+
+    for y in 0..h {
+        let drow = &mut dst[y * stride..(y + 1) * stride];
+        for x in 0..w {
+            let dx = x * 4;
+            let ax = x * 3;
+            drow[dx] = ((acc[ax] + half) / diameter) as u8;
+            drow[dx + 1] = ((acc[ax + 1] + half) / diameter) as u8;
+            drow[dx + 2] = ((acc[ax + 2] + half) / diameter) as u8;
+            drow[dx + 3] = 255;
         }
 
-        for y in 0..h {
-            let out_idx = y * stride + col;
-            dst[out_idx] = ((acc_b + half) / diameter) as u8;
-            dst[out_idx + 1] = ((acc_g + half) / diameter) as u8;
-            dst[out_idx + 2] = ((acc_r + half) / diameter) as u8;
-            dst[out_idx + 3] = 255;
-
+        if y + 1 < h {
             let leave_y = y.saturating_sub(radius);
             let enter_y = (y + radius + 1).min(max_y);
-            let leave_idx = leave_y * stride + col;
-            let enter_idx = enter_y * stride + col;
-            acc_b =
-                acc_b + u32::from(src[enter_idx]) - u32::from(src[leave_idx]);
-            acc_g = acc_g + u32::from(src[enter_idx + 1])
-                - u32::from(src[leave_idx + 1]);
-            acc_r = acc_r + u32::from(src[enter_idx + 2])
-                - u32::from(src[leave_idx + 2]);
+            let leave_row = &src[leave_y * stride..(leave_y + 1) * stride];
+            let enter_row = &src[enter_y * stride..(enter_y + 1) * stride];
+            for x in 0..w {
+                let sx = x * 4;
+                let ax = x * 3;
+                acc[ax] = acc[ax] + u32::from(enter_row[sx])
+                    - u32::from(leave_row[sx]);
+                acc[ax + 1] = acc[ax + 1] + u32::from(enter_row[sx + 1])
+                    - u32::from(leave_row[sx + 1]);
+                acc[ax + 2] = acc[ax + 2] + u32::from(enter_row[sx + 2])
+                    - u32::from(leave_row[sx + 2]);
+            }
         }
     }
 }
@@ -548,7 +691,7 @@ pub fn build_render_image(
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{CapturedClientFrame, ClientPixelSize};
+    use super::ClientPixelSize;
     use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
@@ -559,11 +702,13 @@ mod platform {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen,
         CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-        DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SelectObject,
+        DeleteObject, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
+        SelectObject,
     };
     use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, PW_RENDERFULLCONTENT,
+        GetClientRect, GetWindowRect, IsIconic, IsWindowVisible,
+        PW_RENDERFULLCONTENT,
     };
 
     fn window_hwnd(window: &Window) -> Option<HWND> {
@@ -582,14 +727,13 @@ mod platform {
 
     /// Waits for DWM to complete its next composition pass so any flip-model
     /// `DirectComposition` frame submitted on the previous frame is latched
-    /// before `PrintWindow` reads it.
+    /// before `PrintWindow` reads it. Returns `false` when desktop composition
+    /// is disabled or unavailable.
     #[allow(unsafe_code)]
-    pub fn flush_dwm_composition() {
-        // SAFETY: `DwmFlush` takes no pointers or handles and safely returns an
-        // error if DWM composition is unavailable (ignored).
-        unsafe {
-            let _ = DwmFlush();
-        }
+    pub fn flush_dwm_composition() -> bool {
+        // SAFETY: `DwmFlush` takes no pointers or handles and returns an
+        // `HRESULT` indicating whether desktop composition flushed cleanly.
+        unsafe { DwmFlush() }.is_ok()
     }
 
     #[allow(unsafe_code)]
@@ -674,12 +818,13 @@ mod platform {
     }
 
     /// Captures `window`'s rendered surface via `PrintWindow(PW_RENDERFULLCONTENT)`
-    /// into a top-down 32bpp BGRA DIB and crops out the exact physical client
-    /// area.
+    /// into a top-down 32bpp BGRA DIB and lets `f` inspect & downsample the
+    /// client ROI in-place without allocating a full-window copy.
     #[allow(unsafe_code)]
-    pub fn capture_window_client_bgra(
+    pub fn with_captured_window_roi<T>(
         window: &Window,
-    ) -> Option<CapturedClientFrame> {
+        f: impl FnOnce(&[u8], usize, usize, usize, ClientPixelSize) -> Option<T>,
+    ) -> Option<T> {
         let hwnd = window_hwnd(window)?;
         let mut win_rect = RECT::default();
         let mut client_rect = RECT::default();
@@ -689,6 +834,9 @@ mod platform {
         // of this call; GDI objects are owned by RAII guards declared in strict
         // reverse destruction order (select -> bitmap -> mem_dc -> screen_dc).
         unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return None;
+            }
             GetWindowRect(hwnd, &raw mut win_rect).ok()?;
             GetClientRect(hwnd, &raw mut client_rect).ok()?;
             if !ClientToScreen(hwnd, &raw mut client_origin).as_bool() {
@@ -710,6 +858,15 @@ mod platform {
             if crop_w <= 0 || crop_h <= 0 {
                 return None;
             }
+
+            let win_w_u = usize::try_from(win_w).ok()?;
+            let win_h_u = usize::try_from(win_h).ok()?;
+            let off_x_u = usize::try_from(off_x).ok()?;
+            let off_y_u = usize::try_from(off_y).ok()?;
+            let crop_w_u32 = u32::try_from(crop_w).ok()?;
+            let crop_h_u32 = u32::try_from(crop_h).ok()?;
+            let src_stride = win_w_u.checked_mul(4)?;
+            let total_bytes = src_stride.checked_mul(win_h_u)?;
 
             let screen_dc = GetDC(Some(hwnd));
             if screen_dc.is_invalid() {
@@ -768,35 +925,22 @@ mod platform {
                 mem_guard.0,
                 PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT),
             );
-            if !ok.as_bool() {
+            if !ok.as_bool() || !GdiFlush().as_bool() {
                 return None;
             }
 
-            let win_w_u = usize::try_from(win_w).ok()?;
-            let win_h_u = usize::try_from(win_h).ok()?;
-            let off_x_u = usize::try_from(off_x).ok()?;
-            let off_y_u = usize::try_from(off_y).ok()?;
-            let crop_w_u = usize::try_from(crop_w).ok()?;
-            let crop_h_u = usize::try_from(crop_h).ok()?;
-            let total_bytes = win_w_u.checked_mul(win_h_u)?.checked_mul(4)?;
             let src =
                 std::slice::from_raw_parts(bits.cast::<u8>(), total_bytes);
-
-            let src_stride = win_w_u * 4;
-            let row_bytes = crop_w_u * 4;
-            let mut bgra = Vec::with_capacity(crop_h_u.checked_mul(row_bytes)?);
-            for y in 0..crop_h_u {
-                let start = (off_y_u + y) * src_stride + off_x_u * 4;
-                bgra.extend_from_slice(&src[start..start + row_bytes]);
-            }
-
-            Some(CapturedClientFrame {
-                size: ClientPixelSize {
-                    width: u32::try_from(crop_w).ok()?,
-                    height: u32::try_from(crop_h).ok()?,
+            f(
+                src,
+                src_stride,
+                off_x_u,
+                off_y_u,
+                ClientPixelSize {
+                    width: crop_w_u32,
+                    height: crop_h_u32,
                 },
-                bgra,
-            })
+            )
         }
     }
 }
@@ -804,22 +948,25 @@ mod platform {
 #[cfg(not(target_os = "windows"))]
 #[allow(clippy::missing_const_for_fn)]
 mod platform {
-    use super::{CapturedClientFrame, ClientPixelSize};
+    use super::ClientPixelSize;
     use gpui::Window;
 
     pub fn supports_capture(_window: &Window) -> bool {
         false
     }
 
-    pub fn flush_dwm_composition() {}
+    pub fn flush_dwm_composition() -> bool {
+        false
+    }
 
     pub fn client_size(_window: &Window) -> Option<ClientPixelSize> {
         None
     }
 
-    pub fn capture_window_client_bgra(
+    pub fn with_captured_window_roi<T>(
         _window: &Window,
-    ) -> Option<CapturedClientFrame> {
+        _f: impl FnOnce(&[u8], usize, usize, usize, ClientPixelSize) -> Option<T>,
+    ) -> Option<T> {
         None
     }
 }
@@ -835,6 +982,40 @@ mod tests {
             buf.extend_from_slice(&pixel);
         }
         buf
+    }
+
+    fn reference_vertical_box_blur(
+        src: &[u8],
+        width: usize,
+        height: usize,
+        radius: usize,
+    ) -> Vec<u8> {
+        let mut dst = vec![0u8; width * height * 4];
+        let diameter = (radius * 2 + 1) as u32;
+        let half = diameter / 2;
+        let stride = width * 4;
+        for row_idx in 0..height {
+            for col_idx in 0..width {
+                let mut sum_b = 0u32;
+                let mut sum_g = 0u32;
+                let mut sum_r = 0u32;
+                for offset in 0..=(radius * 2) {
+                    let sy = (row_idx + offset)
+                        .saturating_sub(radius)
+                        .min(height - 1);
+                    let idx = sy * stride + col_idx * 4;
+                    sum_b += u32::from(src[idx]);
+                    sum_g += u32::from(src[idx + 1]);
+                    sum_r += u32::from(src[idx + 2]);
+                }
+                let out_idx = row_idx * stride + col_idx * 4;
+                dst[out_idx] = ((sum_b + half) / diameter) as u8;
+                dst[out_idx + 1] = ((sum_g + half) / diameter) as u8;
+                dst[out_idx + 2] = ((sum_r + half) / diameter) as u8;
+                dst[out_idx + 3] = 255;
+            }
+        }
+        dst
     }
 
     #[test]
@@ -869,6 +1050,92 @@ mod tests {
         // Single-pixel average of both halves -> [60, 80, 100, 255].
         let avg = downsample_bgra(&src, 8, 4, 1, 1).expect("valid downsample");
         assert_eq!(avg, vec![60, 80, 100, 255]);
+    }
+
+    #[test]
+    fn strided_roi_downsample_and_blank_check_ignore_outer_border() {
+        // 12x10 outer window DIB whose border is pure black [0,0,0,0] while the
+        // 8x4 client ROI at (off_x=2, off_y=3) holds non-black left/right colors.
+        let win_w = 12usize;
+        let win_h = 10usize;
+        let stride = win_w * 4;
+        let mut dib = vec![0u8; stride * win_h];
+        for y in 0..4usize {
+            for x in 0..8usize {
+                let idx = (3 + y) * stride + (2 + x) * 4;
+                if x < 4 {
+                    dib[idx..idx + 4].copy_from_slice(&[26, 28, 28, 255]);
+                } else {
+                    dib[idx..idx + 4].copy_from_slice(&[106, 128, 148, 0]);
+                }
+            }
+        }
+
+        assert!(!is_blank_or_black_bgra_roi(&dib, stride, 2, 3, 8, 4));
+        // Shifting ROI to top-left 4x2 black border must fail closed.
+        assert!(is_blank_or_black_bgra_roi(&dib, stride, 0, 0, 4, 2));
+        // Out-of-bounds ROI fails closed.
+        assert!(is_blank_or_black_bgra_roi(&dib, stride, 8, 3, 8, 4));
+        assert!(downsample_bgra_roi(&dib, stride, 8, 3, 8, 4, 2, 1).is_none());
+
+        let downsampled =
+            downsample_bgra_roi(&dib, stride, 2, 3, 8, 4, 2, 1).expect("roi");
+        assert_eq!(downsampled, vec![26, 28, 28, 255, 106, 128, 148, 255]);
+    }
+
+    #[test]
+    fn downsample_u64_accumulates_beyond_u32_limit_without_overflow() {
+        // 5000x4000 = 20_000_000 pixels; 255 * 20_000_000 = 5_100_000_000 > u32::MAX.
+        let src = solid_bgra(5000, 4000, [255, 200, 100, 0]);
+        let dst = downsample_bgra(&src, 5000, 4000, 1, 1)
+            .expect("u64 downsample must not overflow");
+        assert_eq!(dst, vec![255, 200, 100, 255]);
+    }
+
+    #[test]
+    fn row_major_vertical_blur_matches_naive_reference_and_rejects_huge_radius()
+    {
+        let width = 17usize;
+        let height = 19usize;
+        let mut src = Vec::with_capacity(width * height * 4);
+        for row_idx in 0..height {
+            for col_idx in 0..width {
+                let blue = ((col_idx * 13 + row_idx * 29) % 256) as u8;
+                let green = ((col_idx * 7 + row_idx * 41) % 256) as u8;
+                let red = ((col_idx * 31 + row_idx * 11) % 256) as u8;
+                src.extend_from_slice(&[blue, green, red, 0]);
+            }
+        }
+        let mut actual = vec![0u8; src.len()];
+        let mut col_acc = vec![0u32; width * 3];
+        blur_vertical_pass_row_major(
+            &src,
+            &mut actual,
+            &mut col_acc,
+            width,
+            height,
+            2,
+        );
+        let expected = reference_vertical_box_blur(&src, width, height, 2);
+        assert_eq!(actual, expected);
+
+        // Large / overflowing radius values must safely no-op without panic or div-by-zero.
+        let untouched = src.clone();
+        let mut guarded = src;
+        box_blur_3pass_bgra(
+            &mut guarded,
+            width as u32,
+            height as u32,
+            MAX_BLUR_RADIUS + 1,
+        );
+        assert_eq!(guarded, untouched);
+        box_blur_3pass_bgra(
+            &mut guarded,
+            width as u32,
+            height as u32,
+            usize::MAX,
+        );
+        assert_eq!(guarded, untouched);
     }
 
     #[test]
@@ -956,14 +1223,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cache_invalidates_on_resize_theme_flip_and_clear(
+    fn cache_invalidates_on_resize_theme_flip_clear_and_generation_bump(
         cx: &mut TestAppContext,
     ) {
         let (_view, cx) = cx.add_window_view(|_, _| EmptyView);
         cx.update(|window, cx| {
             // Headless TestWindow cleanly reports no native handle and returns None.
             assert!(!supports_backdrop_capture(window));
-            assert!(capture_blurred_backdrop(window).is_none());
+            assert!(
+                capture_blurred_backdrop_with_options(window, false).is_none()
+            );
+            assert!(
+                capture_blurred_backdrop_with_options(window, true).is_none()
+            );
 
             let img = build_render_image(
                 16,
@@ -990,12 +1262,25 @@ mod tests {
             assert!(cache.snapshot_for_theme(true).is_some());
             assert!(cache.snapshot_for_theme(false).is_none());
 
-            // Pending capture suppresses exposing stale snapshot.
-            cache.set_capture_pending(true);
+            // Starting a pending capture drops cached snapshot and mints a monotonic token.
+            let gen1 = cache.begin_pending_capture(window, cx);
             assert!(cache.is_capture_pending());
+            assert!(cache.is_pending_generation(gen1));
             assert!(cache.snapshot_for_theme(true).is_none());
 
-            // Clear drops GPU texture and resets pending state.
+            // Clearing or restarting supersedes `gen1`, so stale completions no-op.
+            cache.clear(window, cx);
+            assert!(!cache.is_capture_pending());
+            assert!(!cache.is_pending_generation(gen1));
+            assert!(!cache.complete_pending_capture(gen1, true, window, cx));
+
+            let gen2 = cache.begin_pending_capture(window, cx);
+            assert!(gen2 > gen1);
+            assert!(!cache.is_pending_generation(gen1));
+            assert!(cache.is_pending_generation(gen2));
+            assert!(!cache.complete_pending_capture(gen1, true, window, cx));
+            assert!(cache.is_pending_generation(gen2));
+
             cache.clear(window, cx);
             assert!(!cache.is_capture_pending());
             assert!(cache.snapshot_for_theme(true).is_none());

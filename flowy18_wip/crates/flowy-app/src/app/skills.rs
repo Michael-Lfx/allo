@@ -1811,6 +1811,7 @@ impl FlowyApp {
             self.t("skills.unlock_title"),
         )
         .layer_id("skill-unlock-layer")
+        .stacked(true)
         .size(theme::ModalSize::Compact)
         .debug_selector("skill-unlock-card")
         .title(self.t("skills.unlock_title"))
@@ -1877,6 +1878,7 @@ impl FlowyApp {
         });
         theme::ModalShell::new("skill-docs-card", title.clone())
             .layer_id("skill-docs-layer")
+            .stacked(true)
             .size(theme::ModalSize::Compact)
             .debug_selector("skill-docs-card")
             .title(title)

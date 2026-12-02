@@ -5,7 +5,7 @@
 //! disabling scroll, stale `viewport_size`, and unreliable absolute positioning
 //! are all behaviours that compile fine and fail only when run.
 
-pub mod backdrop_blur;
+pub(crate) mod backdrop_blur;
 mod button;
 mod carousel;
 pub mod charts;

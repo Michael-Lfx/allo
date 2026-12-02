@@ -160,7 +160,10 @@ impl FlowyApp {
         self.flex.provider_menu = false;
         self.user_menu = false;
         self.task_menu = None;
+        self.skills.create_menu = false;
         self.gallery.idea_note = false;
+        self.library
+            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
         self.studio.update(cx, |panel, cx| {
             panel.close_all_popovers();
             panel.close_board_drawer(cx);
@@ -1172,7 +1175,7 @@ impl Render for FlowyApp {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         self.apply_pending_input_text(window, cx);
-        let modal = self
+        let dialog_modal = self
             .active_dialog
             .scope()
             .map(gpui::SharedString::from)
@@ -1181,14 +1184,20 @@ impl Render for FlowyApp {
                     && self.section == Section::Library)
                     .then(|| self.library.read(cx).modal_scope())
                     .flatten()
-            })
-            .or_else(|| {
-                (self.screen == Screen::Main
-                    && self.section != Section::More
-                    && self.section != Section::Library
-                    && self.studio.read(cx).has_board_drawer())
-                .then(|| gpui::SharedString::from("board-inspector-drawer"))
             });
+        let drawer_modal = (self.screen == Screen::Main
+            && self.section != Section::More
+            && self.section != Section::Library
+            && self.studio.read(cx).has_board_drawer())
+        .then(|| gpui::SharedString::from("board-inspector-drawer"));
+        let (modal, capture_backdrop) = if let Some(scope) = dialog_modal {
+            (Some(scope), true)
+        } else if let Some(scope) = drawer_modal {
+            (Some(scope), false)
+        } else {
+            (None, true)
+        };
+        let modal_open = modal.is_some();
         let popup = match self.settings.picker {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
@@ -1200,7 +1209,9 @@ impl Render for FlowyApp {
             settings::Picker::None if self.task_menu.is_some() => {
                 Some("task-menu")
             }
-            settings::Picker::None if self.skills.create_menu => {
+            settings::Picker::None
+                if !modal_open && self.skills.create_menu =>
+            {
                 Some("skills-create-menu")
             }
             settings::Picker::None
@@ -1221,7 +1232,9 @@ impl Render for FlowyApp {
         }
         .map(gpui::SharedString::from)
         .or_else(|| {
-            (self.screen == Screen::Main && self.section == Section::Library)
+            (!modal_open
+                && self.screen == Screen::Main
+                && self.section == Section::Library)
                 .then(|| self.library.read(cx).popup_scope())
                 .flatten()
         });
@@ -1232,7 +1245,13 @@ impl Render for FlowyApp {
         .flatten();
         self.ui.overlays.update(cx, |host, cx| {
             host.begin_frame(window);
-            host.set_modal_with_restore(modal, modal_restore, window, cx);
+            host.set_modal_with_options(
+                modal,
+                modal_restore,
+                capture_backdrop,
+                window,
+                cx,
+            );
             host.set_popup(popup, window, cx);
         });
         self.reconcile_artifact_preview(window, cx);
@@ -1408,11 +1427,15 @@ impl Render for FlowyApp {
                 "dock-user",
                 self.user_menu_content(cx).into_any_element(),
             )),
-            settings::Picker::None if self.skills.create_menu => Some((
-                "skills-create-menu",
-                "skills-create",
-                self.skills_create_menu(cx).into_any_element(),
-            )),
+            settings::Picker::None
+                if !modal_open && self.skills.create_menu =>
+            {
+                Some((
+                    "skills-create-menu",
+                    "skills-create",
+                    self.skills_create_menu(cx).into_any_element(),
+                ))
+            }
             settings::Picker::None => None,
         };
         if let Some((id, anchor, content)) = menu {
