@@ -8,7 +8,6 @@ mod cloud_sync;
 mod conversation_actions;
 mod dock;
 mod flex;
-mod gallery;
 mod invite;
 mod library_actions;
 mod login;
@@ -37,8 +36,8 @@ use gpui_kit::base::input::{
     InputBaseState, InputEvent, InputModeKind, InputState, TextareaState,
 };
 use state::{
-    AppearanceChrome, AuthState, FlexState, GalleryState, InviteState,
-    LoginPhase, LoginStep, PersonaState, SettingsState, SkillsState,
+    AppearanceChrome, AuthState, FlexState, InviteState, LoginPhase, LoginStep,
+    PersonaState, SettingsState, SkillsState,
 };
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -109,7 +108,6 @@ pub struct FlowyApp {
     conversation_delete: conversation_actions::ConversationDeleteState,
     conversation_rename: conversation_actions::ConversationRenameState,
     quick_search: quick_search::QuickSearchState,
-    gallery: GalleryState,
     skills: SkillsState,
     pub ota: ota::OtaController,
     pub(crate) settings: SettingsState,
@@ -161,7 +159,6 @@ impl FlowyApp {
         self.user_menu = false;
         self.task_menu = None;
         self.skills.create_menu = false;
-        self.gallery.idea_note = false;
         self.library
             .update(cx, flowy_studio::library::LibraryPanel::close_popup);
         self.studio.update(cx, |panel, cx| {
@@ -560,11 +557,6 @@ impl FlowyApp {
             quick_search: quick_search::QuickSearchState::new(
                 quick_search_query,
             ),
-            gallery: GalleryState {
-                page: 0,
-                idea_filter: gallery::Filter::All,
-                idea_note: false,
-            },
             skills: SkillsState {
                 create_menu: false,
                 importing: false,
@@ -952,10 +944,6 @@ impl FlowyApp {
                 cx,
             ),
             StudioEvent::ArtifactsChanged => self.load_library(cx),
-            StudioEvent::OpenIdeas => {
-                self.activate_dialog(state::ActiveDialog::Ideas, cx);
-                cx.notify();
-            }
             StudioEvent::SessionsChanged => {
                 self.load_library(cx);
                 cx.notify();
@@ -1347,12 +1335,6 @@ impl Render for FlowyApp {
             state::ActiveDialog::None => root,
             state::ActiveDialog::Settings => {
                 root.child(self.settings_layer(window, cx))
-            }
-            state::ActiveDialog::Ideas => {
-                root.child(self.ideas_layer(window, cx))
-            }
-            state::ActiveDialog::Idea(_) => {
-                root.child(self.idea_layer(window, cx))
             }
             state::ActiveDialog::RemoteSkill => {
                 root.child(self.skill_shelf_layer(window, cx))

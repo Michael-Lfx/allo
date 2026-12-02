@@ -559,8 +559,6 @@ mod tests {
         let mut i18n = I18n::embedded("Flowy");
         let keys = [
             "a11y.scroll_appearance",
-            "a11y.scroll_ideas_gallery",
-            "a11y.scroll_idea_dialog",
             "a11y.scroll_invite_dialog",
             "a11y.scroll_login_panel",
             "a11y.scroll_legal_document",

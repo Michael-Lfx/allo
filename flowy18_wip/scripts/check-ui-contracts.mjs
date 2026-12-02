@@ -23,7 +23,6 @@ const infrastructure = new Map();
 // Illustration/media surfaces intentionally retain authored asset colors.
 // New ordinary UI colors belong in ResolvedTheme, never in this allowlist.
 const authoredColors = new Map([
-  ["flowy-app/src/app/gallery.rs", new Set(["idea_stage", "transport", "poster", "thumb"])],
   ["flowy-app/src/app/invite.rs", new Set(["envelope"])],
   // Fixed skill hero artwork; action controls and marks in the same file must
   // still use theme tokens and shared interaction primitives.
@@ -267,8 +266,6 @@ function selfTest() {
   check(() => assert.equal(inspect("flowy-app/src/app/settings.rs", `fn layer() { div().id("settings-layer").on_click(callback); }`).length, 1));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `// theme::install(false)\nfn a() { let x = r#"rgb(0); div().on_click(c)"#; }`).length, 0));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn a() { rgb(0xffffff); }`).length, 1));
-  check(() => assert.equal(inspect("flowy-app/src/app/gallery.rs", `fn poster() { rgb(tint); }`).length, 0));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/gallery.rs", `fn transport_hit() { rgb(0xffffff); }`), ["flowy-app/src/app/gallery.rs:1: raw UI color outside an explicitly named illustration/media function"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", `fn wire_card() { rgb(0xffffff); }`), ["flowy-app/src/app/login.rs:1: raw UI color outside an explicitly named illustration/media function"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn skill_hero() { rgb(tint); rgba(tint); }`), [], "skill_hero retains authored artwork colors"));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills.rs", `fn skill_mark() { rgb(0xffffff); }`), ["flowy-app/src/app/skills.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_mark color exception stays closed"));

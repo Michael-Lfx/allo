@@ -63,7 +63,6 @@ pub enum StudioEvent {
     OpenFlex,
     TierSelected(Model),
     RefreshModels,
-    OpenIdeas,
     SessionsChanged,
     SkillsChanged,
     McpStatusChanged,

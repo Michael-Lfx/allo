@@ -1,4 +1,3 @@
-use super::gallery;
 use super::invite;
 use super::more;
 use super::settings;
@@ -60,12 +59,6 @@ pub(super) struct AuthState {
     pub(super) generation: u64,
     pub(super) task: Option<Task<()>>,
     pub(super) cooldown_task: Option<Task<()>>,
-}
-
-pub(super) struct GalleryState {
-    pub(super) page: usize,
-    pub(super) idea_filter: gallery::Filter,
-    pub(super) idea_note: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,8 +159,6 @@ pub(super) enum ActiveDialog {
     #[default]
     None,
     Settings,
-    Ideas,
-    Idea(&'static str),
     Skill(&'static str),
     SkillUnlock(&'static str),
     SkillDocs(&'static str),
@@ -189,8 +180,6 @@ impl ActiveDialog {
         match self {
             Self::None => None,
             Self::Settings => Some("settings"),
-            Self::Ideas => Some("ideas"),
-            Self::Idea(_) => Some("idea"),
             Self::Skill(_) => Some("skill"),
             Self::SkillUnlock(_) => Some("skill-unlock"),
             Self::SkillDocs(_) => Some("skill-docs"),
@@ -205,13 +194,6 @@ impl ActiveDialog {
             Self::Import => Some("import"),
             Self::Knowledge => Some("knowledge"),
             Self::Legal(_) => Some("legal"),
-        }
-    }
-    pub(super) const fn idea(self) -> Option<&'static str> {
-        if let Self::Idea(id) = self {
-            Some(id)
-        } else {
-            None
         }
     }
     pub(super) const fn skill(self) -> Option<&'static str> {

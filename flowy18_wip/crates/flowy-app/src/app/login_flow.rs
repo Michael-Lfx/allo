@@ -367,8 +367,6 @@ impl FlowyApp {
             panel.reset_session(cx);
             panel.set_dock_visible(true, cx);
         });
-        self.gallery.page = 0;
-        self.gallery.idea_note = false;
         self.skills.category = None;
         self.skills.cards.clear();
         self.sync_studio_skills(cx);
