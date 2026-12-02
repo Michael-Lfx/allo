@@ -4,16 +4,17 @@
 
 ## 现行导航
 
-以下状态核对到 `origin/main@d3757f5e9`。修改功能时以对应入口和回归测试为准。
+以下状态核对到 `origin/main@27c7defa6`（`#569`–`#575`）。修改功能时以对应入口和回归测试为准。
 
 | 要改什么 | 先看什么 |
 | --- | --- |
 | Router、Worker、能力发现、MCP 接入 | [工具扩展规范](router-work-and-tool-extension.md) · [工具注册](../../crates/flowy-agent/src/handle/router.rs) · [ToolProvider](../../crates/flowy-agent-core/src/tools/provider.rs)。现有注册、延迟发现、审批和版本绑定可为新的 MCP Provider 复用。 |
 | MCP 客户端与服务器设置 | [MCP 客户端架构](mcp-client.md) · [MCP 设置页](../../crates/flowy-app/src/app/settings_mcp.rs)。stdio 传输、工具发现、审批、状态同步与配置故障处理均以此处为准。 |
-| 会话、目录、待处理卡与结果归属 | [对话提交](../../crates/flowy-studio/src/panel/submit.rs) · [提醒与卡片定位](../../crates/flowy-studio/src/work_actions.rs) · [Worker 结果投递](../../crates/flowy-agent/src/handle/work_events.rs)。#555 改为会话优先绑定目录。#556 让已提交结果直接回原问题，复杂结果按需汇总。 |
+| 会话、目录、待处理卡与结果归属 | [对话提交](../../crates/flowy-studio/src/panel/submit.rs) · [提醒与卡片定位](../../crates/flowy-studio/src/work_actions.rs) · [Worker 结果投递](../../crates/flowy-agent/src/handle/work_events.rs) · [会话投影与结果对齐](../../crates/flowy-agent/src/handle/mod.rs) · [历史水合](../../crates/flowy-agent/src/handle/observer.rs) · [单一路径安全校验](../../crates/flowy-agent/src/local_path.rs) · [Studio 路径端口](../../crates/flowy-studio/src/ports/local_path.rs) · [延迟队列](../../crates/flowy-agent/src/handle/queue.rs) · [后台任务窗格](../../crates/flowy-studio/src/router_works.rs)。#555 改为会话优先绑定目录；#556 让已提交结果直接回原问题；#572 隔离 `legacy_fallback` 与未归属结果不跨轮误投；#573/#575 收口 `flowy_agent::local_path` 单一路径安全校验并退役 `Standard` 双发送路径（提供 `continue_legacy_in_new_chat` 新对话交接，同时保留 `draft_target == None` 历史回放）。 |
 | 进度看板、任务详情和外部打开 | [看板筛选与窄宽布局](../../crates/flowy-studio/src/overview/mod.rs) · [任务详情与打开入口](../../crates/flowy-studio/src/overview/inspector.rs) · [默认应用打开规则](../../crates/flowy-agent/src/artifact_store/io_helpers.rs)。修改时核对筛选、窄窗布局及外部打开的允许和拒绝用例。 |
 | 验核和资料库 | [验核实现](../../crates/flowy-agent/src/verify/mod.rs) · [交付门禁](../../crates/flowy-agent/src/delivery.rs) · [资料库实施和待验收记录](../plans/conversation-artifact-library-execution.zh.md)。 |
 | Shell、目录隔离与取消 | [Shell 策略](agent-shell-strategy.md) · [沙箱能力和 Windows 可行性](flowy-v0/跨平台Shell沙箱与进程回收.md)。Linux 与 macOS 已接 OS 后端，Windows 产品仍上报 Degraded。 |
+| 唤醒队列与旧数据迁移 | [Wake 队列](../../crates/flowy-shell/src/wake.rs) · [启动监听](../../crates/flowy-app/src/app/bootstrap.rs) · [旧数据迁移](../../crates/flowy-desktop/src/migration.rs)。#571 将 `wake.request` 收口为启动期 `drain_legacy_wake_once` 一次性排空，250ms 轮询只扫 `wake/`；#569 支持 Windows 目录联接重定向旧数据安全迁移。 |
 | 技能市场、安装与本地导入 | [市场实现](../../crates/flowy-skills/src/market.rs) · [安装状态机与审核门禁](../../crates/flowy-skills/src/install.rs) · [技能页](../../crates/flowy-app/src/app/skills.rs) · [导入入口](../../crates/flowy-app/src/app/skills_jobs.rs)。#557 调整市场、安装与试用入口，#558 新增本地技能包导入和内置技能创建器。 |
 | 仍待补验的范围 | [BLOCKED](flowy-v0/BLOCKED.md) §§5–8。真实云端、前台物理键盘、Windows AppContainer 生产接入和外发决策各有验收边界。 |
 
