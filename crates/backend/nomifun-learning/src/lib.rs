@@ -99,11 +99,17 @@ pub use generation::{
 };
 
 pub use learning_graph::ConceptTier;
+/// la2 smoke 臂的门事实装配（快照库 → CoachGateFacts）：登记表行解码与
+/// 生产 `LearningService::registry_entries` 同源（pub(super) 方法探针侧够
+/// 不着，经这些再导出装配，不另抄解码）。
+pub use learning_graph::alias_records::{parse_alias_records, ALIAS_ACTIVE, ALIAS_DOC_VERSION};
+pub use learning_graph::defnear::RegistryEntry;
+pub use learning_graph::ConceptCoverage;
 /// rs5 R-b 病历回放缝（smoke review-replay 臂）：录制批 + 臂内装配面直通
 /// 评审单函数；批/上下文/铸名类型随行导出供臂内装配（零服务端状态）。
 pub use learning_graph::{
-    CoachContext, ConceptMint, ProposedBatch, ProposedNode, ReplayFragmentReadout,
-    ReplayProvenanceReadout, ReplayReviewVerdict,
+    CoachContext, ConceptMint, ConceptNewAlias, ProposedBatch, ProposedNode,
+    ReplayFragmentReadout, ReplayProvenanceReadout, ReplayReviewVerdict,
     REVIEW_FRAGMENTS_SWITCH_ENV, REVIEW_PROVENANCE_SWITCH_ENV, replay_concept_review,
 };
 /// T1 档案重放缝（smoke review-replay --replay-archive 臂）：录制评审 user 原样
@@ -137,6 +143,13 @@ pub use learning_graph::structure_contract::ContractViolation;
 /// 实验侧离线装配合成输入时与生产模板同源，不另抄一份。
 pub use learning_graph::{concept_gap_block, redraft_user};
 pub use learning_graph::ConceptRefInput;
+/// la2 批草稿内核（smoke coach-loop-replay 臂与循环缝的消费面）：draft 工具
+/// 操作批草稿 + 每 op 投影式机械核 + finish 门（validate_batch 整批 +
+/// GateOutcome 装配）；单发基线缝与教练面渲染缝随行。
+pub use learning_graph::coach_draft_kernel::{
+    CoachBatchDraft, CoachDraftFinal, CoachDraftOp, CoachDraftOpOutcome, CoachGateFacts,
+    CoachNodePatch, render_coach_context, replay_coach_draft_one_shot,
+};
 pub use learning_graph::basis_declaration::{
     BASIS_DECLARATION_SWITCH_ENV, DECLARATION_SOURCE, DECLARATION_SYSTEM, DeclaredConceptView,
     is_basis_declaration_disabled_value,

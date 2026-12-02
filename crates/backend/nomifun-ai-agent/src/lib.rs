@@ -25,6 +25,9 @@ pub mod extraction_scanner;
 /// 的注入面；计数器恒 0 = 纯透传，生产不装配（无 feature 门——smoke 命令
 /// 在无 test-support 的常规依赖面上取用）。
 pub mod flaky_provider;
+/// 教练循环回放缝（la2 R-b 探针）：draft 工具文本协议 + 批草稿内核 +
+/// finish 门整批复核——生产教练路径零改动（模块头注载全）。
+pub mod coach_loop_replay;
 pub mod knowledge_completer;
 pub mod knowledge_retrieval;
 pub mod knowledge_writeback;
@@ -156,6 +159,12 @@ pub use browser_fetcher::BrowserFetcher;
 pub use knowledge_completer::LiveKnowledgeCompleter;
 pub use knowledge_completer::{resolve_default_model, resolve_flowy_cloud_model};
 pub use learning_completer::LiveLearningCompleter;
+/// la2 教练循环探针缝（smoke coach-loop-replay 臂）：循环驱动器 + provider
+/// 装配缝 + 读数（词表常量随模块引用）。
+pub use coach_loop_replay::{
+    resolve_loop_provider, replay_coach_loop, CoachLoopReplayReadout, CoachTurnStat,
+    COACH_LOOP_MAX_TURNS,
+};
 pub use course_outline_loop::LiveCourseOutlineAgentEngine;
 pub use lesson_content_loop::LiveLessonContentAgentEngine;
 pub use knowledge_retrieval::LiveKnowledgeRetrievalSink;

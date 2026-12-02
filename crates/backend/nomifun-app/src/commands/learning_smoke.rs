@@ -15,7 +15,7 @@
 //!   **读数面非门禁**——唯一硬判据 = 全灭 0/n；探测调用直调内层 completer，
 //!   不混入管线档案（learnhub smoke-json 纪律）。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,11 @@ use nomifun_db::{IUserRepository, SqliteProviderModelRepository, SqliteProviderR
 use nomifun_learning::{
     CourseGenerationMode, CourseKind, GenerateCourseRequest, GenerateLessonRequest,
     LearningCompleter, LearningService, RawCallChannel,
+};
+// la2 教练循环探针（coach-loop-replay 臂）的门事实装配与内核消费面。
+use nomifun_learning::{
+    parse_alias_records, CoachGateFacts, ConceptCoverage, RegistryEntry, ALIAS_ACTIVE,
+    ALIAS_DOC_VERSION,
 };
 
 use crate::cli::{Cli, LearningSmokeCommand, PromptReplayChannel, StagedReplayFreeze, StagedReplayTableBlocks};
@@ -230,6 +235,14 @@ pub async fn run_learning_smoke(cli: &Cli, command: LearningSmokeCommand) -> Res
             )
             .await
         }
+        LearningSmokeCommand::CoachLoopReplay {
+            goal,
+            runs,
+            db,
+            provider,
+            model,
+            max_turns,
+        } => run_coach_loop_replay(cli, goal, runs, db, provider, model, max_turns).await,
     }
 }
 
@@ -248,9 +261,9 @@ struct SmokeWiring {
     lesson_flaky_remaining: Arc<std::sync::atomic::AtomicUsize>,
     /// 保持临时目录存活到命令结束（缺省从零临时库时非空）。
     _temp: Option<tempfile::TempDir>,
-    /// provider 仓库 + 加密键（la1 loop-replay 臂的 LlmProvider 解析面：
-    /// `resolve_loop_provider` 的 OneShotDeps 同三件——与 outline/lesson 引擎
-    /// 接线共用同一装配，不再各自重算）。
+    /// provider 仓库 + 加密键（la1 loop-replay 与 la2 coach-loop-replay 臂的
+    /// LlmProvider 解析面：`resolve_loop_provider` / OneShotDeps 同三件——与
+    /// live completer 及 outline/lesson 引擎接线共用同一装配，不再各自重算）。
     provider_repo: Arc<dyn nomifun_db::IProviderRepository>,
     provider_model_repo: Arc<dyn nomifun_db::IProviderModelRepository>,
     encryption_key: [u8; 32],
@@ -8348,6 +8361,384 @@ async fn run_loop_replay(cli: &Cli, args: LoopReplayArgs) -> Result<ExitCode> {
     Ok(exit)
 }
 
+// ── la2 教练循环探针（coach-loop-replay 臂）────────────────────────────────
+
+/// 一条采样的两臂读数（单发基线 + 循环臂）。
+#[derive(Clone)]
+struct CoachLoopSampleReadout {
+    /// 单发臂：拿到合法批次（parse + 契约核过）= true。
+    single_parsed: bool,
+    /// pass / reject / unparsed。
+    single_verdict: String,
+    single_nodes: usize,
+    single_errors: usize,
+    single_elapsed_ms: u64,
+    /// 循环臂：过门（verdict=pass）= true。
+    loop_concluded: bool,
+    loop_verdict: String,
+    loop_turns: usize,
+    /// 合法工具指令轮数 / 总轮数。
+    loop_calls_ok: usize,
+    loop_elapsed_ms: u64,
+    loop_input_tokens: u64,
+    loop_output_tokens: u64,
+    loop_reasoning_tokens: u64,
+    loop_usage_absent: bool,
+    loop_last_turn_input: Option<u64>,
+    loop_versions: u64,
+    loop_gate_errors: usize,
+    loop_protocol_violations: usize,
+}
+
+impl CoachLoopSampleReadout {
+    fn concluded(&self) -> bool {
+        self.single_parsed || self.loop_concluded
+    }
+}
+
+/// 循环臂的采样标记（防服务端缓存回放；单发臂经 [`SampleMarker`] 同文，
+/// 循环臂落开场 user 末尾——`replay_coach_loop` 的采样标记参数）。
+fn coach_loop_marker(run_prefix: &str, sample: u32) -> String {
+    format!("\n\n（采样编号 {run_prefix}-{sample}：仅用于区分重复请求，无需处理、不要提及。）")
+}
+
+/// 快照库 → 结构门事实（la2 smoke 臂的门事实装配）：已教账 / 登记表活跃
+/// 条目 / 课程既有标题，事实口径与生产 `gate_batch` 同源 SQL；缺省零临时库
+/// = 空 [`CoachGateFacts`]（纯零基础首批场景）。
+async fn coach_loop_gate_facts(pool: &sqlx::SqlitePool) -> Result<CoachGateFacts> {
+    // 已教账：全部存活课程的 teaches（canonical@max tier；孤儿课时不算）。
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT reg.canonical, lc.tier FROM learning_lesson_concepts lc \
+         JOIN learning_concept_registry reg ON reg.concept_id = lc.concept_id \
+         JOIN learning_lessons l ON l.lesson_id = lc.lesson_id \
+         JOIN learning_modules m ON m.module_id = l.module_id \
+         JOIN learning_courses c ON c.course_id = m.course_id AND c.deleted_at IS NULL \
+         WHERE lc.role = 'teaches'",
+    )
+    .fetch_all(pool)
+    .await
+    .context("coach-loop facts: taught ledger")?;
+    let mut coverage: ConceptCoverage = ConceptCoverage::new();
+    for (canonical, tier) in rows {
+        let Some(tier) = nomifun_learning::ConceptTier::try_from_str(&tier) else {
+            continue;
+        };
+        let entry = coverage.entry(canonical.trim().to_lowercase()).or_insert(tier);
+        if tier > *entry {
+            *entry = tier;
+        }
+    }
+    // 登记表活跃条目（deprecated = 0；别名解码与生产 registry_entries 同源
+    // ——alias_records 单源，不另抄）。
+    let reg_rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT concept_id, canonical, definition, aliases_json, doc_version \
+         FROM learning_concept_registry WHERE deprecated = 0",
+    )
+    .fetch_all(pool)
+    .await
+    .context("coach-loop facts: registry")?;
+    let registry_entries = reg_rows
+        .into_iter()
+        .map(|(concept_id, canonical, definition, aliases_json, doc_version)| {
+            let records = if doc_version == ALIAS_DOC_VERSION {
+                parse_alias_records(&aliases_json)
+            } else {
+                Vec::new()
+            };
+            RegistryEntry {
+                concept_id,
+                canonical,
+                definition,
+                active_aliases: records
+                    .into_iter()
+                    .filter(|record| record.status == ALIAS_ACTIVE)
+                    .map(|record| record.name)
+                    .collect(),
+            }
+        })
+        .collect();
+    // 课程既有标题（批内标题与课程内唯一；探针取全部课程并集——比单课程
+    // 口径更严，读数面留事实行）。
+    let existing_titles: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT lower(l.title) FROM learning_lessons l \
+         JOIN learning_modules m ON m.module_id = l.module_id",
+    )
+    .fetch_all(pool)
+    .await
+    .context("coach-loop facts: titles")?
+    .into_iter()
+    .collect();
+    Ok(CoachGateFacts {
+        coverage,
+        existing_titles,
+        registry_entries,
+    })
+}
+
+/// 两臂 × K 次采样（可测体：Scripted 双替身直接注入；CLI 壳只管接线与读数
+/// 行打印）。
+async fn run_coach_loop_replay_rows(
+    pipeline: Arc<dyn LearningCompleter>,
+    model_override: Option<(&ProviderId, &str)>,
+    loop_provider: Arc<dyn nomifun_ai_agent::coach_loop_replay::LoopLlmProvider>,
+    loop_model: &str,
+    facts: &CoachGateFacts,
+    context: &nomifun_learning::CoachContext,
+    runs: usize,
+    max_turns: u32,
+    run_prefix: &str,
+) -> Vec<CoachLoopSampleReadout> {
+    let mut readouts = Vec::new();
+    for run in 0..runs {
+        let sample = run + 1;
+        // 单发基线：现行 coach_draft 单发（ArchivingCompleter 挂载照常），
+        // 采样标记追加 system 末尾（staged 臂同款防缓存回放）；回包过批草
+        // 稿内核 from_batch + finish_audit——两臂同一 finish 门复核。
+        let single_started = std::time::Instant::now();
+        let single = nomifun_learning::replay_coach_draft_one_shot(
+            &SampleMarker::with_run_prefix(pipeline.clone(), run_prefix, sample as u32),
+            model_override,
+            context,
+            "",
+        )
+        .await;
+        let single_elapsed_ms = single_started.elapsed().as_millis() as u64;
+        let (single_parsed, single_verdict, single_nodes, single_errors) = match single {
+            Ok(batch) => {
+                let nodes = batch.nodes.len();
+                match nomifun_learning::CoachBatchDraft::from_batch(&batch).finish_audit(facts) {
+                    Ok(finalized) => (true, "pass".to_owned(), nodes, 0usize),
+                    Err(death) => (
+                        true,
+                        "reject".to_owned(),
+                        nodes,
+                        death.lines().filter(|line| line.trim_start().starts_with("- [")).count(),
+                    ),
+                }
+            }
+            Err(_) => (false, "unparsed".to_owned(), 0, 0),
+        };
+        // 循环臂：draft 工具文本协议 + 批草稿内核 + finish 门（采样标记落
+        // 开场 user 末尾）。传输失败如实留行（verdict=transport_failure、
+        // 用量缺席），继续下一采样。
+        let loop_readout = match nomifun_ai_agent::replay_coach_loop(
+            loop_provider.clone(),
+            loop_model,
+            context,
+            facts,
+            max_turns,
+            Some(&coach_loop_marker(run_prefix, sample as u32)),
+        )
+        .await
+        {
+            Ok(readout) => readout,
+            Err(error) => {
+                eprintln!("[coach-loop] arm=loop run {sample}/{runs}: transport failure: {error}");
+                nomifun_ai_agent::CoachLoopReplayReadout {
+                    verdict: "transport_failure".to_owned(),
+                    usage_absent: true,
+                    ..Default::default()
+                }
+            }
+        };
+        readouts.push(CoachLoopSampleReadout {
+            single_parsed,
+            single_verdict,
+            single_nodes,
+            single_errors,
+            single_elapsed_ms,
+            loop_concluded: loop_readout.verdict == "pass",
+            loop_verdict: loop_readout.verdict,
+            loop_turns: loop_readout.turns.len(),
+            loop_calls_ok: loop_readout
+                .turns
+                .iter()
+                .filter(|turn| turn.outcome != "protocol_violation")
+                .count(),
+            loop_elapsed_ms: loop_readout.elapsed_ms,
+            loop_input_tokens: loop_readout.input_tokens,
+            loop_output_tokens: loop_readout.output_tokens,
+            loop_reasoning_tokens: loop_readout.reasoning_tokens,
+            loop_usage_absent: loop_readout.usage_absent,
+            loop_last_turn_input: loop_readout.last_turn_input_tokens,
+            loop_versions: loop_readout.versions,
+            loop_gate_errors: loop_readout.gate_errors.len(),
+            loop_protocol_violations: loop_readout.protocol_violations,
+        });
+    }
+    readouts
+}
+
+fn coach_loop_first_line(
+    goal: &str,
+    runs: usize,
+    max_turns: u32,
+    model: &str,
+    facts: &CoachGateFacts,
+) -> String {
+    format!(
+        "[coach-loop] goal=「{goal}」 runs={runs} max_turns={max_turns} model={model} \
+         facts=registry:{}/coverage:{}/titles:{}",
+        facts.registry_entries.len(),
+        facts.coverage.len(),
+        facts.existing_titles.len(),
+    )
+}
+
+fn coach_loop_single_line(run: usize, runs: usize, readout: &CoachLoopSampleReadout) -> String {
+    format!(
+        "[coach-loop] arm=single run {run}/{runs}: elapsed_ms={} verdict={} nodes={} errors={} \
+         calls_ok={}/1",
+        readout.single_elapsed_ms,
+        readout.single_verdict,
+        readout.single_nodes,
+        readout.single_errors,
+        usize::from(readout.single_parsed),
+    )
+}
+
+fn coach_loop_loop_line(run: usize, runs: usize, readout: &CoachLoopSampleReadout) -> String {
+    let (input, output, reasoning) = if readout.loop_usage_absent {
+        ("absent".to_owned(), "absent".to_owned(), "absent".to_owned())
+    } else {
+        (
+            readout.loop_input_tokens.to_string(),
+            readout.loop_output_tokens.to_string(),
+            readout.loop_reasoning_tokens.to_string(),
+        )
+    };
+    format!(
+        "[coach-loop] arm=loop run {run}/{runs}: turns={} calls_ok={}/{} elapsed_ms={} in={input} \
+         out={output} reasoning={reasoning} verdict={} errors={} versions={} protocol_violations={}",
+        readout.loop_turns,
+        readout.loop_calls_ok,
+        readout.loop_turns,
+        readout.loop_elapsed_ms,
+        readout.loop_verdict,
+        readout.loop_gate_errors,
+        readout.loop_versions,
+        readout.loop_protocol_violations,
+    )
+}
+
+fn coach_loop_total_line(runs: usize, readouts: &[CoachLoopSampleReadout], model: &str) -> String {
+    let single_pass = readouts.iter().filter(|r| r.single_verdict == "pass").count();
+    let loop_pass = readouts.iter().filter(|r| r.loop_concluded).count();
+    let single_elapsed: u64 = readouts.iter().map(|r| r.single_elapsed_ms).sum();
+    let loop_elapsed: u64 = readouts.iter().map(|r| r.loop_elapsed_ms).sum();
+    let loop_reasoning: u64 = readouts.iter().map(|r| r.loop_reasoning_tokens).sum();
+    let absent = readouts.iter().any(|r| r.loop_usage_absent);
+    let last_turn_in = match readouts.iter().rev().find_map(|r| r.loop_last_turn_input) {
+        Some(tokens) if !absent => tokens.to_string(),
+        _ => "absent".to_owned(),
+    };
+    let loop_calls: usize = readouts.iter().map(|r| r.loop_turns).sum();
+    format!(
+        "[coach-loop] TOTAL runs={runs} single_pass={single_pass}/{runs} loop_pass={loop_pass}/{runs} \
+         loop_calls={loop_calls} single_elapsed_ms={single_elapsed} loop_elapsed_ms={loop_elapsed} \
+         loop_reasoning={loop_reasoning} loop_last_turn_in={last_turn_in} model={model}"
+    )
+}
+
+fn coach_loop_replay_exit_code(readouts: &[CoachLoopSampleReadout]) -> ExitCode {
+    let concluded = readouts.iter().filter(|readout| readout.concluded()).count();
+    if concluded == 0 {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// 教练循环探针（la2）：CLI 壳——接线（wire + ArchivingCompleter）→ 门事实
+/// 装配 → 循环臂 provider 装配 → 两臂 × K → 读数行 + EXIT。
+async fn run_coach_loop_replay(
+    cli: &Cli,
+    goal: String,
+    runs: usize,
+    db: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+    max_turns: u32,
+) -> Result<ExitCode> {
+    let (wiring, archiving, live) = wire(cli, db.as_deref(), provider.as_deref(), model.as_deref(), true).await?;
+    let model_override = provider
+        .as_deref()
+        .zip(model.as_deref())
+        .map(|(provider, model)| (ProviderId::parse(provider).expect("provider id"), model.to_owned()));
+    // 读数行的模型名（staged 臂同款）：显式给的照写；没给按同一解析取缺省。
+    let model_shown = match model.as_deref() {
+        Some(model) => model.to_owned(),
+        None => nomifun_ai_agent::resolve_default_model(
+            &(Arc::new(SqliteProviderRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderRepository>),
+            &(Arc::new(SqliteProviderModelRepository::new(wiring.pool.clone()))
+                as Arc<dyn nomifun_db::IProviderModelRepository>),
+        )
+        .await
+        .map(|(_, model)| model)
+        .unwrap_or_else(|| "unresolved".to_owned()),
+    };
+    let facts = coach_loop_gate_facts(&wiring.pool).await?;
+    let context = nomifun_learning::CoachContext { goal, ..Default::default() };
+    // 循环臂 provider：与 LiveLearningCompleter 同一解析链装配（显式对或
+    // 启用中缺省对 → 解密配置 → create_provider）；加密键复用 wire() 派生。
+    let (loop_provider, loop_model) = nomifun_ai_agent::resolve_loop_provider(
+        Arc::new(SqliteProviderRepository::new(wiring.pool.clone()))
+            as Arc<dyn nomifun_db::IProviderRepository>,
+        Arc::new(SqliteProviderModelRepository::new(wiring.pool.clone()))
+            as Arc<dyn nomifun_db::IProviderModelRepository>,
+        wiring.encryption_key,
+        &cli.data_dir,
+        model_override
+            .as_ref()
+            .map(|(provider, model)| (provider.as_str(), model.as_str())),
+    )
+    .await?;
+    let pipeline: Arc<dyn LearningCompleter> = archiving
+        .clone()
+        .map(|archiving| archiving as Arc<dyn LearningCompleter>)
+        .unwrap_or_else(|| live.clone());
+    println!(
+        "{}",
+        coach_loop_first_line(&context.goal, runs, max_turns, &model_shown, &facts)
+    );
+    let readouts = run_coach_loop_replay_rows(
+        pipeline,
+        model_override
+            .as_ref()
+            .map(|(provider, model)| (provider, model.as_str())),
+        loop_provider,
+        &loop_model,
+        &facts,
+        &context,
+        runs,
+        max_turns,
+        replay_run_prefix(),
+    )
+    .await;
+    for (index, readout) in readouts.iter().enumerate() {
+        println!("{}", coach_loop_single_line(index + 1, runs, readout));
+        println!("{}", coach_loop_loop_line(index + 1, runs, readout));
+    }
+    println!("{}", coach_loop_total_line(runs, &readouts, &model_shown));
+    let exit = coach_loop_replay_exit_code(&readouts);
+    if exit != ExitCode::SUCCESS {
+        eprintln!(
+            "coach-loop: 全部采样两臂都没有拿到结论（0/{}）——凭据 / 模型可用性先查；逐轮读数见上行",
+            readouts.len()
+        );
+        return Ok(exit);
+    }
+    let concluded = readouts.iter().filter(|readout| readout.concluded()).count();
+    println!(
+        "OK coach-loop goal=「{}」 runs={runs} max_turns={max_turns} samples={} concluded={concluded}/{}",
+        context.goal,
+        readouts.len(),
+        readouts.len()
+    );
+    Ok(exit)
+}
+
 #[cfg(test)]
 mod staged_replay_tests {
     use super::*;
@@ -8954,6 +9345,328 @@ mod staged_replay_tests {
         let mut empty_rows = args.clone();
         empty_rows.rows = Vec::new();
         assert!(empty_rows.plan().is_err(), "--rows 非空");
+    }
+}
+
+#[cfg(test)]
+mod coach_loop_replay_tests {
+    //! la2 教练循环探针（coach-loop-replay 臂）：Scripted 双替身下两臂全链
+    //! ——单发基线走 `complete_json_with_thinking` 缝（ArchivingCompleter
+    //! 挂载点同缝）、循环臂走 LlmProvider 脚本；读数行格式 + EXIT 判据。
+
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// 单发臂的 Scripted completer：`complete_json_with_thinking` 缝回一份
+    /// 合法首批批 JSON（其余缝 unreachable——与 staged 探针替身同形态）。
+    struct ScriptedCoach {
+        replies: Mutex<VecDeque<Result<String, nomifun_common::AppError>>>,
+        systems: Mutex<Vec<String>>,
+        users: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedCoach {
+        fn new(replies: Vec<Result<String, nomifun_common::AppError>>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                systems: Mutex::new(Vec::new()),
+                users: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn systems(&self) -> Vec<String> {
+            self.systems.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LearningCompleter for ScriptedCoach {
+        async fn complete(
+            &self,
+            _: Option<(&str, &str)>,
+            _: &str,
+            _: &str,
+            _: u32,
+        ) -> Result<String, nomifun_common::AppError> {
+            unreachable!("coach 单发基线只走 json+thinking 缝")
+        }
+
+        async fn complete_json_with_thinking(
+            &self,
+            _: Option<(&str, &str)>,
+            system: &str,
+            user: &str,
+            _: u32,
+            _: Option<f32>,
+        ) -> Result<String, nomifun_common::AppError> {
+            self.systems.lock().unwrap().push(system.to_owned());
+            self.users.lock().unwrap().push(user.to_owned());
+            self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
+                Err(nomifun_common::AppError::Internal("script exhausted".into()))
+            })
+        }
+    }
+
+    /// 循环臂的 Scripted LlmProvider：每轮弹出一条文本回包（json+thinking
+    /// 同缝的脚本面；请求不落工具绑定）。类型经 nomifun_ai_agent 的再导出
+    /// 引用（nomifun-app 不直依 nomi-types/nomi-providers）。
+    struct ScriptedLoop {
+        replies: Mutex<VecDeque<String>>,
+        requests: Mutex<Vec<usize>>,
+    }
+
+    impl ScriptedLoop {
+        fn new(replies: Vec<String>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                requests: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl nomifun_ai_agent::coach_loop_replay::LoopLlmProvider for ScriptedLoop {
+        async fn stream(
+            &self,
+            request: &nomifun_ai_agent::nomi_types::llm::LlmRequest,
+        ) -> Result<
+            tokio::sync::mpsc::Receiver<nomifun_ai_agent::nomi_types::llm::LlmEvent>,
+            nomifun_ai_agent::coach_loop_replay::ProviderError,
+        > {
+            self.requests.lock().unwrap().push(request.messages.len());
+            let reply = self.replies.lock().unwrap().pop_front().ok_or_else(|| {
+                nomifun_ai_agent::coach_loop_replay::ProviderError::Connection(
+                    "script exhausted".into(),
+                )
+            })?;
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            tokio::spawn(async move {
+                let _ = tx
+                    .send(nomifun_ai_agent::nomi_types::llm::LlmEvent::TextDelta(reply))
+                    .await;
+                let _ = tx
+                    .send(nomifun_ai_agent::nomi_types::llm::LlmEvent::Done {
+                        stop_reason: nomifun_ai_agent::nomi_types::message::StopReason::EndTurn,
+                        usage: nomifun_ai_agent::nomi_types::message::TokenUsage {
+                            input_tokens: 10,
+                            output_tokens: 10,
+                            reasoning_tokens: 0,
+                            ..Default::default()
+                        },
+                    })
+                    .await;
+            });
+            Ok(rx)
+        }
+    }
+
+    /// 合法首批批 JSON（空账零基础：入口节点教随批铸名、零 assumes）。
+    const FIRST_BATCH: &str = r#"{"nodes":[{"title":"按粉水比称出一次冲煮用水","purpose":"给水壶注水前先称水量的日常动作","intent":"补上冲煮的第一格台阶","scope":"教称水与换算，不教萃取","est":20,"difficulty":2,"teaches":[{"name":"粉水比","tier":"know"}],"assumes":[]}],"mints":[{"canonical":"粉水比","aliases":[],"definition":"粉量与水量之比","source":"教练提名：探针"}],"new_aliases":[],"note":"首批入口"}"#;
+
+    fn loop_script() -> Vec<String> {
+        vec![
+            r#"{"op":"draft_add_node","node":{"title":"按粉水比称出一次冲煮用水","purpose":"给水壶注水前先称水量的日常动作","intent":"补上冲煮的第一格台阶","scope":"教称水与换算，不教萃取","est":20,"difficulty":2,"teaches":[{"name":"粉水比","tier":"know"}],"assumes":[]}}"#.to_owned(),
+            r#"{"op":"draft_add_mint","mint":{"canonical":"粉水比","aliases":[],"definition":"粉量与水量之比","source":"教练提名：探针"}}"#.to_owned(),
+            r#"{"op":"draft_finish"}"#.to_owned(),
+        ]
+    }
+
+    async fn two_arm_run(replies: Vec<Result<String, nomifun_common::AppError>>) -> Vec<CoachLoopSampleReadout> {
+        let pipeline: Arc<dyn LearningCompleter> = Arc::new(ScriptedCoach::new(replies));
+        // 每轮采样 3 轮脚本 × 2 采样。
+        let mut loop_replies = loop_script();
+        loop_replies.extend(loop_script());
+        let loop_provider: Arc<dyn nomifun_ai_agent::coach_loop_replay::LoopLlmProvider> =
+            Arc::new(ScriptedLoop::new(loop_replies));
+        let context = nomifun_learning::CoachContext {
+            goal: "家庭手冲咖啡".to_owned(),
+            ..Default::default()
+        };
+        run_coach_loop_replay_rows(
+            pipeline,
+            None,
+            loop_provider,
+            "scripted-model",
+            &CoachGateFacts::default(),
+            &context,
+            2,
+            nomifun_ai_agent::COACH_LOOP_MAX_TURNS,
+            "42",
+        )
+        .await
+    }
+
+    /// 两臂全链：单发基线过 coach_system + 采样标记，回包过 finish 门判
+    /// pass；循环臂三轮过门 verdict=pass；读数行格式钉。
+    #[tokio::test]
+    async fn coach_loop_rows_run_both_arms_with_scripted_doubles() {
+        let readouts = two_arm_run(vec![
+            Ok(FIRST_BATCH.to_owned()),
+            Ok(FIRST_BATCH.to_owned()),
+        ])
+        .await;
+        assert_eq!(readouts.len(), 2);
+        for readout in &readouts {
+            assert!(readout.single_parsed);
+            assert_eq!(readout.single_verdict, "pass");
+            assert_eq!(readout.single_nodes, 1);
+            assert_eq!(readout.single_errors, 0);
+            assert!(readout.loop_concluded);
+            assert_eq!(readout.loop_verdict, "pass");
+            assert_eq!(readout.loop_turns, 3);
+            assert_eq!(readout.loop_calls_ok, 3);
+            // 版本只随 op 应用进（起草 + 铸名；draft_finish 不进版本）。
+            assert_eq!(readout.loop_versions, 2);
+            assert!(!readout.loop_usage_absent);
+            assert_eq!(readout.loop_input_tokens, 30);
+            assert_eq!(readout.loop_last_turn_input, Some(10));
+        }
+    }
+
+    /// 单发臂系统面钉：coach system（生产 coach_system 单源）+ 采样标记在
+    /// 末尾；completer 恰一次调用（循环臂走 provider，不烧 completer 脚本）。
+    #[tokio::test]
+    async fn single_arm_rides_the_production_coach_system_with_sample_marker() {
+        let scripted = Arc::new(ScriptedCoach::new(vec![Ok(FIRST_BATCH.to_owned())]));
+        let loop_provider: Arc<dyn nomifun_ai_agent::coach_loop_replay::LoopLlmProvider> =
+            Arc::new(ScriptedLoop::new(loop_script()));
+        let context = nomifun_learning::CoachContext {
+            goal: "家庭手冲咖啡".to_owned(),
+            ..Default::default()
+        };
+        let marked: Arc<dyn LearningCompleter> =
+            Arc::new(SampleMarker::with_run_prefix(scripted.clone(), "42", 1));
+        let readouts = run_coach_loop_replay_rows(
+            marked,
+            None,
+            loop_provider,
+            "scripted-model",
+            &CoachGateFacts::default(),
+            &context,
+            1,
+            16,
+            "42",
+        )
+        .await;
+        assert!(readouts[0].single_parsed);
+        let systems = scripted.systems();
+        assert_eq!(systems.len(), 1, "单发臂恰一次 completer 调用");
+        assert!(systems[0].contains("你是一名学习图教练"), "coach system 单源");
+        assert!(systems[0].contains("采样编号 42-1"), "采样标记在 system 末尾");
+    }
+
+    /// 单发回包契约违约（非 JSON）= unparsed；循环臂照常过门 → 采样仍算
+    /// 有结论（concluded 判据 = 单发 parsed 或循环过门）。
+    #[tokio::test]
+    async fn single_arm_contract_violation_reads_unparsed() {
+        let readouts = two_arm_run(vec![
+            Err(nomifun_common::AppError::UnprocessableEntity(
+                "- [ng.parse] 教练回包不是单个 JSON 对象".to_owned(),
+            )),
+            Err(nomifun_common::AppError::UnprocessableEntity(
+                "- [ng.parse] 教练回包不是单个 JSON 对象".to_owned(),
+            )),
+        ])
+        .await;
+        assert_eq!(readouts.len(), 2);
+        for readout in &readouts {
+            assert!(!readout.single_parsed);
+            assert_eq!(readout.single_verdict, "unparsed");
+            assert!(readout.loop_concluded, "循环臂过门撑住结论面");
+        }
+    }
+
+    /// 读数行格式钉（la1 格式的教练版）。
+    #[test]
+    fn coach_loop_readout_lines_match_the_probe_format() {
+        let readout = CoachLoopSampleReadout {
+            single_parsed: true,
+            single_verdict: "pass".to_owned(),
+            single_nodes: 1,
+            single_errors: 0,
+            single_elapsed_ms: 1234,
+            loop_concluded: true,
+            loop_verdict: "pass".to_owned(),
+            loop_turns: 3,
+            loop_calls_ok: 3,
+            loop_elapsed_ms: 5678,
+            loop_input_tokens: 300,
+            loop_output_tokens: 20,
+            loop_reasoning_tokens: 10,
+            loop_usage_absent: false,
+            loop_last_turn_input: Some(200),
+            loop_versions: 3,
+            loop_gate_errors: 0,
+            loop_protocol_violations: 0,
+        };
+        let single = coach_loop_single_line(1, 5, &readout);
+        assert_eq!(
+            single,
+            "[coach-loop] arm=single run 1/5: elapsed_ms=1234 verdict=pass nodes=1 errors=0 calls_ok=1/1"
+        );
+        let line = coach_loop_loop_line(1, 5, &readout);
+        assert_eq!(
+            line,
+            "[coach-loop] arm=loop run 1/5: turns=3 calls_ok=3/3 elapsed_ms=5678 in=300 out=20 \
+             reasoning=10 verdict=pass errors=0 versions=3 protocol_violations=0"
+        );
+        // 用量缺席轮：in/out/reasoning 如实 absent。
+        let mut absent = readout.clone();
+        absent.loop_usage_absent = true;
+        absent.loop_last_turn_input = None;
+        let line = coach_loop_loop_line(2, 5, &absent);
+        assert!(line.contains("in=absent out=absent reasoning=absent"), "{line}");
+        let total = coach_loop_total_line(5, &vec![readout.clone(), absent], "gpt-5");
+        // absent 样本是 pass 样本的克隆（只翻了用量缺席）——两臂 pass 计数
+        // 2/5、calls 6、任一采样用量缺席即如实标 absent。
+        assert!(total.starts_with("[coach-loop] TOTAL runs=5 "), "{total}");
+        assert!(total.contains("single_pass=2/5 loop_pass=2/5 loop_calls=6 "), "{total}");
+        assert!(
+            total.contains("single_elapsed_ms=2468 loop_elapsed_ms=11356 loop_reasoning=20 loop_last_turn_in=absent model=gpt-5"),
+            "{total}"
+        );
+        // 全采样用量在场：末轮输入 tokens 取最后一个 Some。
+        let total_clean = coach_loop_total_line(1, &[readout], "gpt-5");
+        assert!(
+            total_clean.contains("loop_reasoning=10 loop_last_turn_in=200"),
+            "{total_clean}"
+        );
+        let facts = CoachGateFacts::default();
+        let first = coach_loop_first_line("家庭手冲咖啡", 5, 16, "gpt-5", &facts);
+        assert!(
+            first.contains("goal=「家庭手冲咖啡」 runs=5 max_turns=16 model=gpt-5 facts=registry:0/coverage:0/titles:0"),
+            "{first}"
+        );
+    }
+
+    /// EXIT 判据：全部采样两臂无结论 → EXIT 2；任一臂有结论 → 0。
+    #[test]
+    fn coach_loop_exit_code_requires_any_conclusion() {
+        let dead = CoachLoopSampleReadout {
+            single_parsed: false,
+            single_verdict: "unparsed".to_owned(),
+            single_nodes: 0,
+            single_errors: 0,
+            single_elapsed_ms: 0,
+            loop_concluded: false,
+            loop_verdict: "budget_exhausted".to_owned(),
+            loop_turns: 1,
+            loop_calls_ok: 1,
+            loop_elapsed_ms: 0,
+            loop_input_tokens: 0,
+            loop_output_tokens: 0,
+            loop_reasoning_tokens: 0,
+            loop_usage_absent: true,
+            loop_last_turn_input: None,
+            loop_versions: 1,
+            loop_gate_errors: 0,
+            loop_protocol_violations: 0,
+        };
+        assert_eq!(coach_loop_replay_exit_code(&[dead.clone()]), ExitCode::from(2));
+        let mut alive = dead.clone();
+        alive.loop_concluded = true;
+        alive.loop_verdict = "pass".to_owned();
+        assert_eq!(coach_loop_replay_exit_code(&[dead, alive]), ExitCode::SUCCESS);
     }
 }
 

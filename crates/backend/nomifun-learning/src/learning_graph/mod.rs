@@ -30,6 +30,9 @@
 
 pub mod advice_alias;
 pub mod alias_records;
+/// 批草稿内核（la2 R-a）：教练面 draft 工具操作批草稿 + 每 op 投影式机械核
+/// + finish 门——纯内存零 DB，生产路径零改动（模块头注载全）。
+pub mod coach_draft_kernel;
 pub mod basis_declaration;
 pub mod concept_gaps;
 pub mod concept_search;

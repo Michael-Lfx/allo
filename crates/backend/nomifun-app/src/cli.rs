@@ -771,6 +771,35 @@ pub enum LearningSmokeCommand {
         #[arg(long)]
         model: Option<String>,
     },
+    /// 教练循环探针（la2）：同一教练上下文 × 两臂——单发基线（现行
+    /// `coach_draft` 整批产出，ArchivingCompleter 挂载照常）× 循环臂
+    /// （draft 工具文本协议逐节点操作批草稿内核 + finish 门整批复核，拒门
+    /// 死因回灌、预算耗尽 degraded），量轮次 / token / 墙钟与结构门拒收率
+    /// （map §三教练面平移）。读数面非门禁，唯一硬判据 = 全部采样两臂都
+    /// 没拿到结论才非零退出。生产教练路径零改动（la1 Resolution 的数据闸
+    /// 达标后才跑真模型探针）。
+    CoachLoopReplay {
+        /// 学习目标（教练上下文块 1；探针用最小上下文，其余块缺省 = 纯零
+        /// 基础首批场景）。
+        #[arg(long)]
+        goal: String,
+        /// 每臂采样数。
+        #[arg(long, default_value_t = 5)]
+        runs: usize,
+        /// SQLite 库路径（缺省零临时库 = 空门事实；指快照库时装配登记表 /
+        /// 已教账 / 既有标题三面门事实，事实口径与生产 gate_batch 同源 SQL）。
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Provider id（与 --model 成对）。
+        #[arg(long)]
+        provider: Option<String>,
+        /// 模型名（与 --provider 成对）。
+        #[arg(long)]
+        model: Option<String>,
+        /// 循环臂轮次预算（la2 初值 16，可调常量）。
+        #[arg(long, default_value_t = nomifun_ai_agent::COACH_LOOP_MAX_TURNS)]
+        max_turns: u32,
+    },
 }
 
 #[cfg(test)]
@@ -1256,6 +1285,79 @@ mod tests {
         assert_eq!(db, Some(PathBuf::from("/snap/smoke.sqlite")));
         assert_eq!(provider.as_deref(), Some("openai"));
         assert_eq!(model.as_deref(), Some("gpt-5"));
+    }
+
+    /// la2 教练循环探针子命令 `coach-loop-replay`：全旗标形态解析——目标 +
+    /// 采样数 + 库 / provider / model + 轮次预算；`--goal` 必填、缺省轮次
+    /// 16（la2 初值常量）。
+    #[test]
+    fn learning_smoke_coach_loop_replay_parses_the_probe_shape() {
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "coach-loop-replay",
+            "--goal",
+            "家庭手冲咖啡",
+            "--runs",
+            "3",
+            "--max-turns",
+            "10",
+            "--db",
+            "/snap/smoke.sqlite",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-5",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::CoachLoopReplay {
+            goal,
+            runs,
+            db,
+            provider,
+            model,
+            max_turns,
+        } = command
+        else {
+            panic!("expected coach-loop-replay");
+        };
+        assert_eq!(goal, "家庭手冲咖啡");
+        assert_eq!(runs, 3);
+        assert_eq!(max_turns, 10, "--max-turns 覆盖缺省");
+        assert_eq!(db, Some(PathBuf::from("/snap/smoke.sqlite")));
+        assert_eq!(provider.as_deref(), Some("openai"));
+        assert_eq!(model.as_deref(), Some("gpt-5"));
+
+        // 缺省形态：runs=5、max_turns=16（la2 初值）、零临时库。
+        let cli = Cli::try_parse_from([
+            "nomicore",
+            "learning-smoke",
+            "coach-loop-replay",
+            "--goal",
+            "学会排序",
+        ])
+        .unwrap();
+        let Command::LearningSmoke { command } = cli.command.expect("subcommand required") else {
+            panic!("expected learning-smoke");
+        };
+        let super::LearningSmokeCommand::CoachLoopReplay {
+            goal, runs, max_turns, ..
+        } = command
+        else {
+            panic!("expected coach-loop-replay");
+        };
+        assert_eq!(goal, "学会排序");
+        assert_eq!(runs, 5);
+        assert_eq!(max_turns, 16, "缺省轮次 = la2 初值常量");
+
+        // --goal 缺席 = 用法错误。
+        assert!(
+            Cli::try_parse_from(["nomicore", "learning-smoke", "coach-loop-replay"]).is_err(),
+            "--goal 必填"
+        );
     }
 
     /// 最小形态：只有档案 + 行号也合法——冻结臂缺省 on、块粒度缺省

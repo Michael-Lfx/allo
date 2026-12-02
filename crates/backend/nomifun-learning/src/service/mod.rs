@@ -728,7 +728,10 @@ struct AgentCourseJobEntry {
 }
 
 mod checkin;
-mod learning_graph;
+// la2 批草稿内核（coach_draft_kernel）的 finish 门经本模块调
+// assemble_nominations（提名候选装配与生产 gate_batch 同源单源）——可见性
+// 放宽，零行为变化。
+pub(crate) mod learning_graph;
 pub use learning_graph::{
     DEFAULT_AUTO_REFILL_ENABLED, DEFAULT_MAINTENANCE_ENABLED,
     DEFAULT_MAINTENANCE_INTERVAL_MINUTES, FINDINGS_WATERMARK_SWITCH_ENV,

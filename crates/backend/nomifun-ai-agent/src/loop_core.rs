@@ -99,7 +99,9 @@ fn stream_open_retry_delay(error: &ProviderError) -> Option<Duration> {
 }
 
 /// [`LlmProvider::stream`] with one retry for transient open failures.
-async fn open_stream_with_retry(
+/// la2 起对同 crate 的探针循环（coach_loop_replay）可见——可见性放宽，
+/// 重试语义单源不变。
+pub(crate) async fn open_stream_with_retry(
     provider: &dyn LlmProvider,
     request: &LlmRequest,
     sink: Option<&dyn LoopEventSink>,

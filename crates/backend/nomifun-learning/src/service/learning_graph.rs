@@ -7365,7 +7365,7 @@ fn concept_relation_index(
 /// （图模块生产代码零 panic 红线；上游 parse 已 trim+拒空，这是绕过面的
 /// 兜底，m1 同款）。new_aliases 无近邻 = 门级打回（`ng.aliases.no_neighbor`：
 /// 登记表空或机械面找不到任何候选）。
-fn assemble_nominations(
+pub(crate) fn assemble_nominations(
     batch: &crate::learning_graph::ProposedBatch,
     registry_entries: &[crate::learning_graph::defnear::RegistryEntry],
 ) -> (
