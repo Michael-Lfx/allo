@@ -12,6 +12,39 @@ use super::{FlowyApp, Section};
 
 const BOARD_PAGE_SIZE: u32 = 20;
 const FLOWY_API_KEY_PREFIX: &str = "flowy-";
+const FLOWY_USER_KEY_PREFIX: &str = "sk-";
+
+fn is_flowy_session_api_key(token: &str) -> bool {
+    token.starts_with(FLOWY_API_KEY_PREFIX)
+        || token.starts_with(FLOWY_USER_KEY_PREFIX)
+}
+
+fn active_llm_flowy_api_key<'a>(
+    active_llm: Option<&'a flowy_agent::LlmConfig>,
+    configured_api_base: Option<&str>,
+) -> Option<&'a str> {
+    let llm = active_llm?;
+    if !llm.uses_live() {
+        return None;
+    }
+    let key = llm
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())?;
+    if key.starts_with(FLOWY_API_KEY_PREFIX) {
+        return Some(key);
+    }
+    if key.starts_with(FLOWY_USER_KEY_PREFIX)
+        && flowy_agent::is_trusted_flowy_origin(
+            &llm.base_url,
+            configured_api_base,
+        )
+    {
+        return Some(key);
+    }
+    None
+}
 
 fn cloud_model_config(
     model: &flowy_agent::CatalogModel,
@@ -43,8 +76,8 @@ pub(super) fn current_local_day_key() -> (i32, u32, u32) {
 /// Honest 4-tier billing mode detection from the current auth session and active
 /// LLM configuration.
 ///
+/// - Flowy `flowy-` key or trusted-origin `sk-` user API key -> [`flowy_studio::BillingMode::FlowyApiKey`] (balance-only)
 /// - Third-party / BYOK live provider -> [`flowy_studio::BillingMode::CustomThirdPartyKey`]
-/// - `flowy-` prefixed user API key -> [`flowy_studio::BillingMode::FlowyApiKey`] (balance-only)
 /// - Signed-in Flowy cloud JWT -> [`flowy_studio::BillingMode::FlowyCloudJwt`]
 /// - No active session or key -> [`flowy_studio::BillingMode::SignedOut`]
 #[must_use]
@@ -52,6 +85,22 @@ pub(super) fn detect_billing_mode(
     session: Option<&crate::session::Session>,
     active_llm: Option<&flowy_agent::LlmConfig>,
 ) -> flowy_studio::BillingMode {
+    let configured_api_base = std::env::var("FLOWY_API_BASE_URL").ok();
+    detect_billing_mode_with_origin(
+        session,
+        active_llm,
+        configured_api_base.as_deref(),
+    )
+}
+
+fn detect_billing_mode_with_origin(
+    session: Option<&crate::session::Session>,
+    active_llm: Option<&flowy_agent::LlmConfig>,
+    configured_api_base: Option<&str>,
+) -> flowy_studio::BillingMode {
+    if active_llm_flowy_api_key(active_llm, configured_api_base).is_some() {
+        return flowy_studio::BillingMode::FlowyApiKey;
+    }
     if let Some(llm) = active_llm
         && llm.uses_live()
     {
@@ -68,18 +117,10 @@ pub(super) fn detect_billing_mode(
         .map(|s| s.access_token.trim())
         .filter(|token| !token.is_empty())
     {
-        if token.starts_with(FLOWY_API_KEY_PREFIX) {
+        if is_flowy_session_api_key(token) {
             return flowy_studio::BillingMode::FlowyApiKey;
         }
         return flowy_studio::BillingMode::FlowyCloudJwt;
-    }
-    if let Some(key) = active_llm
-        .and_then(|llm| llm.api_key.as_deref())
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        && key.starts_with(FLOWY_API_KEY_PREFIX)
-    {
-        return flowy_studio::BillingMode::FlowyApiKey;
     }
     flowy_studio::BillingMode::SignedOut
 }
@@ -92,21 +133,37 @@ pub(super) fn billing_token(
     session: Option<&crate::session::Session>,
     active_llm: Option<&flowy_agent::LlmConfig>,
 ) -> Option<String> {
-    match detect_billing_mode(session, active_llm) {
+    let configured_api_base = std::env::var("FLOWY_API_BASE_URL").ok();
+    billing_token_with_origin(
+        session,
+        active_llm,
+        configured_api_base.as_deref(),
+    )
+}
+
+fn billing_token_with_origin(
+    session: Option<&crate::session::Session>,
+    active_llm: Option<&flowy_agent::LlmConfig>,
+    configured_api_base: Option<&str>,
+) -> Option<String> {
+    match detect_billing_mode_with_origin(
+        session,
+        active_llm,
+        configured_api_base,
+    ) {
         flowy_studio::BillingMode::FlowyCloudJwt => session
             .map(|s| s.access_token.trim())
             .filter(|t| !t.is_empty())
             .map(str::to_owned),
-        flowy_studio::BillingMode::FlowyApiKey => session
-            .map(|s| s.access_token.trim())
-            .filter(|t| t.starts_with(FLOWY_API_KEY_PREFIX))
-            .or_else(|| {
-                active_llm
-                    .and_then(|llm| llm.api_key.as_deref())
-                    .map(str::trim)
-                    .filter(|k| k.starts_with(FLOWY_API_KEY_PREFIX))
-            })
-            .map(str::to_owned),
+        flowy_studio::BillingMode::FlowyApiKey => {
+            active_llm_flowy_api_key(active_llm, configured_api_base)
+                .or_else(|| {
+                    session
+                        .map(|s| s.access_token.trim())
+                        .filter(|t| is_flowy_session_api_key(t))
+                })
+                .map(str::to_owned)
+        }
         flowy_studio::BillingMode::CustomThirdPartyKey { .. }
         | flowy_studio::BillingMode::SignedOut => None,
     }
@@ -454,15 +511,16 @@ impl FlowyApp {
     }
 
     /// Reconciles `StudioPanel.board_credits.billing_mode` with the active auth
-    /// session and LLM configuration, clearing prior account data whenever the
-    /// billing tier changes.
+    /// session and LLM configuration, clearing prior account data and canceling
+    /// in-flight billing tasks whenever the billing tier changes.
     pub(super) fn sync_billing_mode(
-        &self,
+        &mut self,
         cx: &mut Context<'_, Self>,
     ) -> flowy_studio::BillingMode {
         let mode = self.current_billing_mode(cx);
+        let mut mode_changed = false;
         self.studio.update(cx, |panel, cx| {
-            let mode_changed = panel.board_credits.billing_mode != mode;
+            mode_changed = panel.board_credits.billing_mode != mode;
             if mode_changed {
                 panel.board_credits.reset_for_mode(mode.clone());
             }
@@ -475,6 +533,19 @@ impl FlowyApp {
                 cx.notify();
             }
         });
+        if mode_changed {
+            self.credits_generation = self.credits_generation.wrapping_add(1);
+            self.credits_task = None;
+            self.board_credits_generation =
+                self.board_credits_generation.wrapping_add(1);
+            self.board_credits_task = None;
+            self.checkin_generation = self.checkin_generation.wrapping_add(1);
+            self.checkin_task = None;
+            self.checkin_completed_day = None;
+            self.turn_usage_generation =
+                self.turn_usage_generation.wrapping_add(1);
+            self.turn_usage_tasks.clear();
+        }
         mode
     }
 
@@ -681,7 +752,7 @@ impl FlowyApp {
                                     }
                                 };
                                 app.refresh_board_credits(
-                                    flowy_studio::ConsumptionDim::Day,
+                                    app.board_credits_dim,
                                     month,
                                     cx,
                                 );
@@ -709,12 +780,13 @@ impl FlowyApp {
         month: String,
         cx: &mut Context<'_, Self>,
     ) {
+        self.board_credits_dim = dim;
         let mode = self.sync_billing_mode(cx);
         match mode {
             flowy_studio::BillingMode::SignedOut
             | flowy_studio::BillingMode::CustomThirdPartyKey { .. } => return,
             flowy_studio::BillingMode::FlowyApiKey => {
-                // `flowy-` API key only authorizes `/credits/balance` (`authKey`).
+                // `flowy-` / `sk-` Flowy API key only authorizes `/credits/balance` (`authKey`).
                 self.refresh_credits(cx);
                 return;
             }
@@ -729,36 +801,12 @@ impl FlowyApp {
         } else {
             month.trim().to_owned()
         };
-        let month_changed =
-            self.studio.read(cx).board_credits.checkin_month != month;
         self.studio.update(cx, |panel, cx| {
-            let snap = &mut panel.board_credits;
-            if matches!(
-                snap.balance,
-                flowy_studio::CreditsViewState::Unavailable
-                    | flowy_studio::CreditsViewState::Error
-            ) {
-                snap.balance = flowy_studio::CreditsViewState::Loading;
-            }
-            if !snap.consumption_for(dim).is_ready() {
-                snap.set_consumption(
-                    dim,
-                    flowy_studio::RemoteLoadState::Loading,
-                );
-            }
-            if !snap.usage_by_type.is_ready() {
-                snap.usage_by_type = flowy_studio::RemoteLoadState::Loading;
-            }
-            if month_changed || !snap.checkin_days.is_ready() {
-                snap.checkin_month.clone_from(&month);
-                snap.checkin_days = flowy_studio::RemoteLoadState::Loading;
-            }
-            if !snap.ledger.is_ready() {
-                snap.ledger = flowy_studio::RemoteLoadState::Loading;
-            }
-            if !snap.model_calls.is_ready() {
-                snap.model_calls = flowy_studio::RemoteLoadState::Loading;
-            }
+            prepare_board_credits_loading(
+                &mut panel.board_credits,
+                dim,
+                &month,
+            );
             cx.notify();
         });
 
@@ -878,7 +926,6 @@ impl FlowyApp {
                     continue;
                 };
                 let _ = weak.update(cx, |app, cx| {
-                    app.turn_usage_tasks.remove(&key_turn_id);
                     let current_mode = app.current_billing_mode(cx);
                     let current_token = app.current_billing_token(cx);
                     if !current_mode.supports_full_billing()
@@ -891,6 +938,7 @@ impl FlowyApp {
                     {
                         return;
                     }
+                    app.turn_usage_tasks.remove(&key_turn_id);
                     app.studio.update(cx, |panel, cx| {
                         panel
                             .board_credits
@@ -981,8 +1029,75 @@ fn apply_remote_result<T, U>(
     }
 }
 
+fn prepare_board_credits_loading(
+    snap: &mut flowy_studio::BoardCreditsSnapshot,
+    dim: flowy_studio::ConsumptionDim,
+    month: &str,
+) {
+    // Starting a new board credits fetch cancels any prior in-flight request;
+    // reset other consumption dimensions stuck in `Loading` back to `Idle` so
+    // preempted tabs (e.g. Day -> Week) are never stranded showing a spinner.
+    for other_dim in [
+        flowy_studio::ConsumptionDim::Day,
+        flowy_studio::ConsumptionDim::Week,
+        flowy_studio::ConsumptionDim::Month,
+    ] {
+        if other_dim != dim
+            && matches!(
+                snap.consumption_for(other_dim),
+                flowy_studio::RemoteLoadState::Loading
+            )
+        {
+            snap.set_consumption(
+                other_dim,
+                flowy_studio::RemoteLoadState::Idle,
+            );
+        }
+    }
+    if matches!(
+        snap.balance,
+        flowy_studio::CreditsViewState::Unavailable
+            | flowy_studio::CreditsViewState::Error
+    ) {
+        snap.balance = flowy_studio::CreditsViewState::Loading;
+    }
+    if !snap.consumption_for(dim).is_ready() {
+        snap.set_consumption(dim, flowy_studio::RemoteLoadState::Loading);
+    }
+    if !snap.usage_by_type.is_ready() {
+        snap.usage_by_type = flowy_studio::RemoteLoadState::Loading;
+    }
+    let month_changed = snap.checkin_month != month;
+    if month_changed || !snap.checkin_days.is_ready() {
+        month.clone_into(&mut snap.checkin_month);
+        snap.checkin_days = flowy_studio::RemoteLoadState::Loading;
+    }
+    if !snap.ledger.is_ready() {
+        snap.ledger = flowy_studio::RemoteLoadState::Loading;
+    }
+    if !snap.model_calls.is_ready() {
+        snap.model_calls = flowy_studio::RemoteLoadState::Loading;
+    }
+}
+
 fn apply_board_credits_bundle(
     panel: &mut flowy_studio::StudioPanel,
+    dim: flowy_studio::ConsumptionDim,
+    month: &str,
+    bundle: BoardCreditsFetchResult,
+) {
+    apply_board_credits_bundle_to_state(
+        &mut panel.credits,
+        &mut panel.board_credits,
+        dim,
+        month,
+        bundle,
+    );
+}
+
+fn apply_board_credits_bundle_to_state(
+    panel_credits: &mut flowy_studio::CreditsViewState,
+    snap: &mut flowy_studio::BoardCreditsSnapshot,
     dim: flowy_studio::ConsumptionDim,
     month: &str,
     bundle: BoardCreditsFetchResult,
@@ -990,21 +1105,26 @@ fn apply_board_credits_bundle(
     match bundle.balance {
         Ok(balance) => {
             let state = credits_state_from_balance(balance);
-            panel.credits = state.clone();
-            panel.board_credits.balance = state;
+            *panel_credits = state.clone();
+            snap.balance = state;
         }
         Err(_) => {
-            if !matches!(
-                panel.credits,
+            if matches!(
+                panel_credits,
                 flowy_studio::CreditsViewState::Ready { .. }
             ) {
-                panel.credits = flowy_studio::CreditsViewState::Error;
-                panel.board_credits.balance =
-                    flowy_studio::CreditsViewState::Error;
+                snap.balance = panel_credits.clone();
+            } else if matches!(
+                snap.balance,
+                flowy_studio::CreditsViewState::Ready { .. }
+            ) {
+                *panel_credits = snap.balance.clone();
+            } else {
+                *panel_credits = flowy_studio::CreditsViewState::Error;
+                snap.balance = flowy_studio::CreditsViewState::Error;
             }
         }
     }
-    let snap = &mut panel.board_credits;
     let mut consumption_slot = snap.consumption_for(dim).clone();
     apply_remote_result(&mut consumption_slot, bundle.consumption, |stats| {
         map_consumption_stats(dim, stats)
@@ -1431,5 +1551,247 @@ mod cloud_config_tests {
                 daily: None,
             }
         );
+    }
+
+    #[test]
+    fn detects_flowy_sk_and_env_api_keys_without_leaking_third_party_keys() {
+        let flowy_disconnected = FlowyApp::disconnected_config();
+        let jwt = session("eyJhbGciOiJIUzI1NiJ9.payload.sig");
+
+        // 1. Session carrying a `sk-` FlowyClaw user API key -> FlowyApiKey.
+        let sk_session = session("sk-flowy-user-session-001");
+        assert_eq!(
+            detect_billing_mode_with_origin(
+                Some(&sk_session),
+                Some(&flowy_disconnected),
+                None,
+            ),
+            BillingMode::FlowyApiKey
+        );
+        assert_eq!(
+            billing_token_with_origin(
+                Some(&sk_session),
+                Some(&flowy_disconnected),
+                None,
+            )
+            .as_deref(),
+            Some("sk-flowy-user-session-001")
+        );
+
+        // 2. `LlmConfig::from_env()` defaults `provider = "openai"` with Flowy base_url.
+        //    Both `flowy-` and `sk-` keys pointing at a trusted Flowy origin classify as FlowyApiKey.
+        let env_flowy_prefix = flowy_agent::LlmConfig {
+            api_key: Some("flowy-env-token-99".into()),
+            base_url: "https://test.flowyaipc.cn/claw/v1".into(),
+            model: "flowy/gml-5.1".into(),
+            provider: "openai".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_billing_mode_with_origin(
+                None,
+                Some(&env_flowy_prefix),
+                None
+            ),
+            BillingMode::FlowyApiKey
+        );
+        assert_eq!(
+            billing_token_with_origin(None, Some(&env_flowy_prefix), None)
+                .as_deref(),
+            Some("flowy-env-token-99")
+        );
+
+        let env_sk_prefix = flowy_agent::LlmConfig {
+            api_key: Some("sk-flowy-env-key-88".into()),
+            base_url: "https://test.flowyaipc.cn/claw/v1".into(),
+            model: "flowy/gml-5.1".into(),
+            provider: "openai".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_billing_mode_with_origin(None, Some(&env_sk_prefix), None),
+            BillingMode::FlowyApiKey
+        );
+        assert_eq!(
+            billing_token_with_origin(None, Some(&env_sk_prefix), None)
+                .as_deref(),
+            Some("sk-flowy-env-key-88")
+        );
+
+        // 3. Configured Flowy proxy base URL also authorizes `sk-` Flowy keys on that origin+prefix.
+        let custom_proxy = flowy_agent::LlmConfig {
+            api_key: Some("sk-proxy-flowy-77".into()),
+            base_url: "https://proxy.example.internal/claw/v1".into(),
+            model: "flowy/gml-5.1".into(),
+            provider: "openai".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_billing_mode_with_origin(
+                None,
+                Some(&custom_proxy),
+                Some("https://proxy.example.internal/claw"),
+            ),
+            BillingMode::FlowyApiKey
+        );
+        assert_eq!(
+            billing_token_with_origin(
+                None,
+                Some(&custom_proxy),
+                Some("https://proxy.example.internal/claw"),
+            )
+            .as_deref(),
+            Some("sk-proxy-flowy-77")
+        );
+
+        // 4. Hostile: third-party `sk-` on untrusted origin stays CustomThirdPartyKey with None token,
+        //    even when a JWT session is present.
+        let third_party_sk = flowy_agent::LlmConfig {
+            api_key: Some("sk-openai-secret".into()),
+            base_url: "https://api.openai.com/v1".into(),
+            model: "gpt-4.1".into(),
+            provider: "openai".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_billing_mode_with_origin(
+                Some(&jwt),
+                Some(&third_party_sk),
+                Some("https://proxy.example.internal/claw"),
+            ),
+            BillingMode::CustomThirdPartyKey {
+                provider: "openai".into(),
+            }
+        );
+        assert_eq!(
+            billing_token_with_origin(
+                Some(&jwt),
+                Some(&third_party_sk),
+                Some("https://proxy.example.internal/claw"),
+            ),
+            None
+        );
+
+        // 5. Hostile: spoofed `provider = "flowy"` + `sk-` targeting an untrusted origin is rejected.
+        let hostile_flowy_provider = flowy_agent::LlmConfig {
+            api_key: Some("sk-spoofed-third-party".into()),
+            base_url: "https://api.openai.com/v1".into(),
+            model: "gpt-4.1".into(),
+            provider: "flowy".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_billing_mode_with_origin(
+                None,
+                Some(&hostile_flowy_provider),
+                None,
+            ),
+            BillingMode::SignedOut
+        );
+        assert_eq!(
+            billing_token_with_origin(
+                None,
+                Some(&hostile_flowy_provider),
+                None
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn board_credits_preemption_and_balance_fallback_never_strand_loading() {
+        use flowy_studio::{
+            BoardCreditsSnapshot, ConsumptionDim, ConsumptionSeries,
+        };
+
+        let mut snap = BoardCreditsSnapshot::default();
+        snap.reset_for_mode(BillingMode::FlowyCloudJwt);
+        let ready_month = ConsumptionSeries {
+            dim: ConsumptionDim::Month,
+            start_time: Some("2026-01".into()),
+            end_time: Some("2026-12".into()),
+            total: 420,
+            points: Vec::new(),
+        };
+        snap.consumption_month = RemoteLoadState::Ready(ready_month.clone());
+
+        // Start a Day fetch -> consumption_day enters Loading.
+        prepare_board_credits_loading(
+            &mut snap,
+            ConsumptionDim::Day,
+            "2026-12",
+        );
+        assert_eq!(snap.consumption_day, RemoteLoadState::Loading);
+        assert_eq!(snap.consumption_week, RemoteLoadState::Idle);
+        assert_eq!(
+            snap.consumption_month,
+            RemoteLoadState::Ready(ready_month.clone())
+        );
+
+        // Preempt with a Week fetch before Day returns -> Day resets to Idle (never stranded Loading),
+        // Week enters Loading, and confirmed Ready Month stays intact.
+        prepare_board_credits_loading(
+            &mut snap,
+            ConsumptionDim::Week,
+            "2026-12",
+        );
+        assert_eq!(snap.consumption_day, RemoteLoadState::Idle);
+        assert_eq!(snap.consumption_week, RemoteLoadState::Loading);
+        assert_eq!(snap.consumption_month, RemoteLoadState::Ready(ready_month));
+
+        // Balance Err(_) while panel.credits is already Ready copies Ready into board_credits.balance.
+        let mut panel_credits = CreditsViewState::Ready {
+            total: 880,
+            free: None,
+            daily: None,
+        };
+        snap.balance = CreditsViewState::Loading;
+        let failed_bundle = BoardCreditsFetchResult {
+            balance: Err(AuthError::Transport),
+            consumption: Err(AuthError::Transport),
+            usage_by_type: Err(AuthError::Transport),
+            checkin_records: Err(AuthError::Transport),
+            ledger: Err(AuthError::Transport),
+            model_calls: Err(AuthError::Transport),
+        };
+        apply_board_credits_bundle_to_state(
+            &mut panel_credits,
+            &mut snap,
+            ConsumptionDim::Week,
+            "2026-12",
+            failed_bundle,
+        );
+        assert_eq!(
+            snap.balance,
+            CreditsViewState::Ready {
+                total: 880,
+                free: None,
+                daily: None,
+            }
+        );
+        assert_eq!(snap.consumption_week, RemoteLoadState::Error);
+
+        // Balance Err(_) when neither slot is confirmed Ready transitions both to Error (no fake 0).
+        let mut unconfirmed_credits = CreditsViewState::Loading;
+        let mut fresh_snap = BoardCreditsSnapshot::default();
+        fresh_snap.reset_for_mode(BillingMode::FlowyCloudJwt);
+        fresh_snap.balance = CreditsViewState::Loading;
+        let failed_bundle_2 = BoardCreditsFetchResult {
+            balance: Err(AuthError::Transport),
+            consumption: Err(AuthError::Transport),
+            usage_by_type: Err(AuthError::Transport),
+            checkin_records: Err(AuthError::Transport),
+            ledger: Err(AuthError::Transport),
+            model_calls: Err(AuthError::Transport),
+        };
+        apply_board_credits_bundle_to_state(
+            &mut unconfirmed_credits,
+            &mut fresh_snap,
+            ConsumptionDim::Day,
+            "2026-12",
+            failed_bundle_2,
+        );
+        assert_eq!(unconfirmed_credits, CreditsViewState::Error);
+        assert_eq!(fresh_snap.balance, CreditsViewState::Error);
     }
 }

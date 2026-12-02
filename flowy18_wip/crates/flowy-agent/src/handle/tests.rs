@@ -4154,4 +4154,96 @@ mod session_workspace_tests {
         drop(handle);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn session_turn_usage_index_latest_turn_id_tracks_router_followup_after_worker()
+     {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-turn-usage-order-{}", next_stamp()));
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                provider: "flowy".into(),
+                base_url: "https://server.flowyaipc.com/claw/v1".into(),
+                ..LlmConfig::default()
+            },
+        );
+        let router_id = handle.create_router_session().expect("router session");
+        let turn_1 = "01960000-0001-7000-8000-000000000001".to_owned();
+        let worker_turn = "01960000-0002-7000-8000-000000000002".to_owned();
+        let turn_2 = "01960000-0003-7000-8000-000000000003".to_owned();
+
+        {
+            let engine =
+                lock(&handle.inner.engine).clone().expect("engine ready");
+            engine
+                .create_session_with_role(
+                    "w-child-order".into(),
+                    20,
+                    SessionOrigin::Home,
+                    None,
+                    SessionRole::Worker,
+                    Some(router_id.clone()),
+                    WorkAccessMode::ReadWrite,
+                )
+                .expect("create worker");
+            engine
+                .append_message(
+                    &router_id,
+                    Message {
+                        id: "u-router-1".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::text("turn 1")],
+                        source: MessageSource::User,
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: Some(turn_1.clone()),
+                    },
+                )
+                .expect("append router turn 1");
+            engine
+                .append_message(
+                    "w-child-order",
+                    Message {
+                        id: "u-worker-1".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::text("worker brief")],
+                        source: MessageSource::User,
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: Some(worker_turn.clone()),
+                    },
+                )
+                .expect("append worker turn");
+            engine
+                .append_message(
+                    &router_id,
+                    Message {
+                        id: "u-router-2".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::text("turn 2 direct")],
+                        source: MessageSource::User,
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: Some(turn_2.clone()),
+                    },
+                )
+                .expect("append router turn 2");
+        }
+
+        let aggregated = handle.session_turn_usage_index(&router_id);
+        assert_eq!(
+            aggregated.tracking,
+            flowy_agent_core::SessionTurnTracking::Ready
+        );
+        assert_eq!(
+            aggregated.tracked_turn_ids,
+            vec![turn_1, worker_turn, turn_2.clone()]
+        );
+        assert_eq!(aggregated.latest_turn_id(), Some(turn_2.as_str()));
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

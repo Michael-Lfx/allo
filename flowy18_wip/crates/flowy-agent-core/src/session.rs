@@ -814,7 +814,10 @@ impl SessionTurnUsageIndex {
     }
 
     /// Aggregates turn-id tracking across one or more session records (e.g. a
-    /// Router conversation plus its owned child Workers).
+    /// Router conversation plus its owned child Workers), ordered
+    /// chronologically by `UUIDv7` timestamp (falling back to `(record.updated_at,
+    /// encounter_order)` for non-`UUIDv7` IDs) so [`Self::latest_turn_id`]
+    /// always identifies the newest turn even after Router follow-up turns.
     #[must_use]
     pub fn merge_records<'a>(
         records: impl IntoIterator<Item = &'a SessionRecord>,
@@ -822,7 +825,9 @@ impl SessionTurnUsageIndex {
         let mut total_turns = 0_usize;
         let mut untracked_turn_count = 0_usize;
         let mut seen = BTreeSet::new();
-        let mut tracked_turn_ids = Vec::new();
+        let mut entries: Vec<(u64, Option<[u8; 16]>, usize, String)> =
+            Vec::new();
+        let mut seq = 0_usize;
         for record in records {
             for message in &record.messages {
                 if !is_billable_turn_message(message) {
@@ -836,7 +841,15 @@ impl SessionTurnUsageIndex {
                     .filter(|id| !id.is_empty())
                 {
                     if seen.insert(turn_id.to_owned()) {
-                        tracked_turn_ids.push(turn_id.to_owned());
+                        let (sort_ts, uuid7_bytes) =
+                            turn_id_sort_key(turn_id, record.updated_at);
+                        entries.push((
+                            sort_ts,
+                            uuid7_bytes,
+                            seq,
+                            turn_id.to_owned(),
+                        ));
+                        seq = seq.saturating_add(1);
                     }
                 } else {
                     untracked_turn_count =
@@ -844,6 +857,9 @@ impl SessionTurnUsageIndex {
                 }
             }
         }
+        entries.sort_by_key(|a| (a.0, a.1, a.2));
+        let tracked_turn_ids: Vec<String> =
+            entries.into_iter().map(|(_, _, _, id)| id).collect();
         let tracking = if total_turns == 0 {
             SessionTurnTracking::Empty
         } else if tracked_turn_ids.is_empty() {
@@ -860,6 +876,22 @@ impl SessionTurnUsageIndex {
             tracking,
         }
     }
+}
+
+fn turn_id_sort_key(
+    turn_id: &str,
+    fallback_updated_at: u64,
+) -> (u64, Option<[u8; 16]>) {
+    if let Ok(parsed) = uuid::Uuid::parse_str(turn_id)
+        && parsed.get_version_num() == 7
+    {
+        let bytes = *parsed.as_bytes();
+        let ts_ms = u64::from_be_bytes([
+            0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
+        ]);
+        return (ts_ms, Some(bytes));
+    }
+    (fallback_updated_at, None)
 }
 
 fn is_billable_turn_message(message: &Message) -> bool {
@@ -1556,5 +1588,117 @@ mod tests {
         assert_eq!(ready_idx.untracked_turn_count, 0);
         assert_eq!(ready_idx.tracked_turn_ids, vec!["turn-a", "turn-b"]);
         assert_eq!(ready_idx.latest_turn_id(), Some("turn-b"));
+    }
+
+    #[test]
+    fn merge_records_orders_multi_turn_router_and_worker_chronologically() {
+        use super::{SessionRole, SessionTurnUsageIndex};
+
+        let t1 = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            1_764_680_001,
+            0,
+        ))
+        .to_string();
+        let w1 = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            1_764_680_002,
+            0,
+        ))
+        .to_string();
+        let t2 = uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            1_764_680_003,
+            0,
+        ))
+        .to_string();
+
+        // Turn 1 on Router dispatches a Worker, then Turn 2 on Router replies directly.
+        // Passing [router, worker] must still sort [t1, w1, t2] so latest_turn_id == t2.
+        let router = SessionRecord {
+            id: "router-1".into(),
+            role: SessionRole::Router,
+            updated_at: 1_764_680_003_000,
+            messages: vec![
+                Message {
+                    id: "u1".into(),
+                    role: Role::User,
+                    content: vec![ContentBlock::text("dispatch task")],
+                    source: MessageSource::User,
+                    display_text: None,
+                    dispatch_receipt_id: None,
+                    turn_id: Some(t1.clone()),
+                },
+                Message {
+                    id: "u2".into(),
+                    role: Role::User,
+                    content: vec![ContentBlock::text("quick follow-up")],
+                    source: MessageSource::User,
+                    display_text: None,
+                    dispatch_receipt_id: None,
+                    turn_id: Some(t2.clone()),
+                },
+            ],
+            ..SessionRecord::default()
+        };
+        let worker = SessionRecord {
+            id: "worker-1".into(),
+            role: SessionRole::Worker,
+            root_session_id: Some("router-1".into()),
+            updated_at: 1_764_680_002_000,
+            messages: vec![Message {
+                id: "w1".into(),
+                role: Role::User,
+                content: vec![ContentBlock::text("worker brief")],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: Some(w1.clone()),
+            }],
+            ..SessionRecord::default()
+        };
+
+        let merged = SessionTurnUsageIndex::merge_records([&router, &worker]);
+        assert_eq!(merged.tracked_turn_ids, vec![t1, w1, t2.clone()]);
+        assert_eq!(merged.latest_turn_id(), Some(t2.as_str()));
+
+        // Non-UUIDv7 custom IDs fall back cleanly to (record.updated_at, encounter_order).
+        let older_worker = SessionRecord {
+            id: "worker-legacy-id".into(),
+            updated_at: 1_000,
+            messages: vec![Message {
+                id: "w-old".into(),
+                role: Role::User,
+                content: vec![ContentBlock::text("old")],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: Some("custom-worker-turn".into()),
+            }],
+            ..SessionRecord::default()
+        };
+        let newer_router = SessionRecord {
+            id: "router-legacy-id".into(),
+            updated_at: 2_000,
+            messages: vec![Message {
+                id: "r-new".into(),
+                role: Role::User,
+                content: vec![ContentBlock::text("new")],
+                source: MessageSource::User,
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: Some("custom-router-turn".into()),
+            }],
+            ..SessionRecord::default()
+        };
+        let fallback = SessionTurnUsageIndex::merge_records([
+            &newer_router,
+            &older_worker,
+        ]);
+        assert_eq!(
+            fallback.tracked_turn_ids,
+            vec!["custom-worker-turn", "custom-router-turn"]
+        );
+        assert_eq!(fallback.latest_turn_id(), Some("custom-router-turn"));
     }
 }

@@ -38,12 +38,16 @@ struct LoginByEmailRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct FlowyEnvelope {
-    pub code: i32,
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "marks FlowyEnvelope explicitly crate-internal to match AuthClient::get/post"
+)]
+pub(crate) struct FlowyEnvelope {
+    pub(crate) code: i32,
     #[serde(default)]
-    pub msg: String,
+    pub(crate) msg: String,
     #[serde(default)]
-    pub data: Value,
+    pub(crate) data: Value,
 }
 
 /// Account-scoped credit balance, in points.
@@ -307,7 +311,7 @@ impl FlowyEnvelope {
         }
     }
 
-    pub fn into_data<T: for<'de> Deserialize<'de>>(
+    pub(crate) fn into_data<T: for<'de> Deserialize<'de>>(
         self,
     ) -> Result<T, AuthError> {
         if self.code == 401 {

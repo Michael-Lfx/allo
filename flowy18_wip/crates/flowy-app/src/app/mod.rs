@@ -136,6 +136,7 @@ pub struct FlowyApp {
     credits_poll: Option<Task<()>>,
     board_credits_task: Option<Task<()>>,
     board_credits_generation: u64,
+    board_credits_dim: flowy_studio::ConsumptionDim,
     checkin_task: Option<Task<()>>,
     checkin_generation: u64,
     checkin_completed_day: Option<(i32, u32, u32)>,
@@ -670,6 +671,7 @@ impl FlowyApp {
             credits_poll: None,
             board_credits_task: None,
             board_credits_generation: 0,
+            board_credits_dim: flowy_studio::ConsumptionDim::Day,
             checkin_task: None,
             checkin_generation: 0,
             checkin_completed_day: None,
@@ -852,7 +854,7 @@ impl FlowyApp {
                     panel.set_notice(notice, cx);
                 });
                 self.refresh_board_credits(
-                    flowy_studio::ConsumptionDim::Day,
+                    self.board_credits_dim,
                     cloud_sync::current_local_year_month(),
                     cx,
                 );

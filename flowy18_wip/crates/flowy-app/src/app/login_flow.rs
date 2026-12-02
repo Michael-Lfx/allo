@@ -340,6 +340,7 @@ impl FlowyApp {
         self.board_credits_generation =
             self.board_credits_generation.wrapping_add(1);
         self.board_credits_task = None;
+        self.board_credits_dim = flowy_studio::ConsumptionDim::Day;
         self.checkin_generation = self.checkin_generation.wrapping_add(1);
         self.checkin_task = None;
         self.checkin_completed_day = None;

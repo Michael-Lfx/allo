@@ -51,8 +51,8 @@ pub use tools::{
     ToolProvider, ToolProviderContext, ToolRegistry, ToolSource,
 };
 pub use transport::{
-    echo_stream_fn, generate_turn_id, openai_stream_fn,
-    openai_structured_stream_fn,
+    echo_stream_fn, generate_turn_id, is_trusted_flowy_origin,
+    openai_stream_fn, openai_structured_stream_fn,
 };
 
 pub use types::{
