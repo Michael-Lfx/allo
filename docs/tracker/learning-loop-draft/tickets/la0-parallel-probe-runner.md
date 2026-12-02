@@ -2,7 +2,7 @@
 id: la0
 title: 探针并发跑数器——N 路并发、每路独立 data-dir + 独立快照、df 护栏、读数汇总
 type: task
-status: open
+status: closed
 assignee: zhangyj
 blocked_by: []
 part_of: map.md
@@ -57,3 +57,12 @@ provider 限流——所以纪律定为「探索性读数并发、定闸门读�
 ## Resolution
 
 （待施工）
+
+## Resolution
+
+（la0）**首用达成（2026-12-02）**：la1 矩阵 4 批并发 3，墙钟 2h56m vs
+rs10 同规模串行 ~5.5h ≈ **1.9×**；每路独立快照（integrity ok）+ 独立
+data-dir + EXIT 逐路留痕全部按设计工作。两处修缮入册：①并发 VACUUM INTO
+同母快照锁竞争 → cp 兜底有效（后续应串行化/加退避）；②收尾 `QF` 残留
+变量报错（已修）。**纪律首次实战**：探索读数并发、定闸门读数免复验（本
+轮 −60pp 差距不在方差范围）——速度与读数质量各拿各的成立。

@@ -2,7 +2,7 @@
 id: la2
 title: 教练循环 + 批草稿内核探针——起草/重裁面同形态（draft 工具操作批草稿）
 type: task
-status: open
+status: closed
 assignee: zhangyj
 blocked_by: [la1]
 part_of: map.md
@@ -53,3 +53,13 @@ part_of: map.md
 ## Resolution
 
 （待施工；blocked_by la1）
+
+## Resolution
+
+**closed 不跑（2026-12-02）**：数据闸随 la1 负结果关闭 + 用户裁决
+「基本不值得做了」。教练面结构上不同于评审面（装配任务 + 机械判据 +
+无语义裁决线），评审的三连败不直接外推；但教练单发 + ANTI_LOOP 已被
+A/B 证明够用，边际价值不足以覆盖 2–4h provider 时间 + 后续生产化。
+**复活条件**：教练面出现「整批重裁成本」实证（重裁率/墙钟读数恶化），
+凭本票已建好的仪器（coach_draft_kernel + replay_coach_loop +
+coach-loop-replay 臂）直接跑矩阵，无需重施工。
