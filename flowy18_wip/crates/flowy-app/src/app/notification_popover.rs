@@ -202,13 +202,7 @@ impl FlowyApp {
                 cx.stop_propagation();
                 app.select_notification_tab(tab, cx);
             }))
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(tab_size)
-                    .line_height(px(18.))
-                    .child(label),
-            )
+            .child(div().text_size(tab_size).line_height(px(18.)).child(label))
             .when_some(count_text, |chip, count| {
                 chip.child(
                     div()

@@ -43,6 +43,7 @@ impl Render for Catalogue {
             });
         div()
             .id("catalogue")
+            .font(flowy_ui::ui_font())
             .on_action(|_: &Next, window, cx| window.focus_next(cx))
             .on_action(|_: &Previous, window, cx| window.focus_prev(cx))
             .size_full()
@@ -204,6 +205,7 @@ fn main() {
         // fields render with. Install it first so the demo's own bindings win
         // at the same context depth.
         gpui_kit::base::init(cx);
+        flowy_ui::init_system_fonts(cx);
         cx.bind_keys([
             // Tab moves focus instead of inserting an indent in a field.
             gpui::KeyBinding::new("tab", Next, Some("Input")),

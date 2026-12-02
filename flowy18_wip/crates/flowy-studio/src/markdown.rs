@@ -12,7 +12,7 @@ use flowy_i18n::I18n;
 use flowy_ui::{self as theme, ResolvedTheme};
 use gpui::{
     AnyElement, Div, Font, Hsla, Rgba, StrikethroughStyle, StyledText, TextRun,
-    UnderlineStyle, div, font, prelude::*, px,
+    UnderlineStyle, div, prelude::*, px,
 };
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag,
@@ -411,6 +411,10 @@ struct Renderer<'a> {
 }
 
 impl Renderer<'_> {
+    fn body_font(&self) -> Font {
+        theme::ui_font_for_locale(self.i18n.locale().code())
+    }
+
     fn control(&self) -> usize {
         let id = self.next_control.get();
         self.next_control.set(id + 1);
@@ -479,7 +483,9 @@ impl Renderer<'_> {
             match part {
                 Inline::Text(content, style) => {
                     let mut face = if style.code {
-                        mono_font()
+                        let mut mono = theme::mono_font();
+                        mono.fallbacks.clone_from(&body_font.fallbacks);
+                        mono
                     } else {
                         body_font.clone()
                     };
@@ -601,9 +607,10 @@ impl Renderer<'_> {
                 _ => (),
             }
             if let Some(first) = pending.take() {
+                let body_font = self.body_font();
                 result = result.child(self.prose_inner(
                     &nodes[first..index],
-                    &Font::default(),
+                    &body_font,
                     self.theme.ink(),
                     &mut skip_task,
                 ));
@@ -611,9 +618,10 @@ impl Renderer<'_> {
             result = result.child(self.block_inner(node, &mut skip_task));
         }
         if let Some(first) = pending {
+            let body_font = self.body_font();
             result = result.child(self.prose_inner(
                 &nodes[first..],
-                &Font::default(),
+                &body_font,
                 self.theme.ink(),
                 &mut skip_task,
             ));
@@ -630,17 +638,20 @@ impl Renderer<'_> {
             return theme::h_divider(self.theme).into_any_element();
         };
         match tag {
-            OwnedTag::Paragraph => self
-                .prose_inner(
+            OwnedTag::Paragraph => {
+                let body_font = self.body_font();
+                self.prose_inner(
                     children,
-                    &Font::default(),
+                    &body_font,
                     self.theme.ink(),
                     skip_task,
                 )
-                .into_any_element(),
+                .into_any_element()
+            }
             OwnedTag::Heading { level } => {
+                let heading_font = self.body_font().bold();
                 let heading = self
-                    .prose(children, &Font::default().bold(), self.theme.ink())
+                    .prose(children, &heading_font, self.theme.ink())
                     .text_size(px(if *level as u8 <= 2 { 20. } else { 16. }));
                 if self.interactive {
                     let mut label = String::new();
@@ -751,7 +762,7 @@ impl Renderer<'_> {
                             .max_w_full()
                             .overflow_hidden()
                             .whitespace_normal()
-                            .font_family(mono_font().family)
+                            .font_family(theme::mono_font().family)
                             .child(display.clone());
                         if self.interactive {
                             code_el
@@ -786,9 +797,9 @@ impl Renderer<'_> {
                     rows.into_iter().enumerate().map(
                         |(row_idx, (header, cells))| {
                             let face = if header {
-                                Font::default().bold()
+                                self.body_font().bold()
                             } else {
-                                Font::default()
+                                self.body_font()
                             };
                             let has_next = row_idx + 1 < row_count;
                             div().flex().children(
@@ -881,14 +892,6 @@ impl Renderer<'_> {
             _ => self.blocks(children).into_any_element(),
         }
     }
-}
-
-pub fn mono_font() -> Font {
-    font(if cfg!(target_os = "windows") {
-        "Consolas"
-    } else {
-        "monospace"
-    })
 }
 
 fn append_text(

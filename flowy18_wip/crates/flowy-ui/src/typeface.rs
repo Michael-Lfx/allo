@@ -1,6 +1,9 @@
 //! Page type. Screens choose a level; size, line height, weight, and color stay here.
+use std::sync::OnceLock;
+
 use gpui::{
-    FontFallbacks, FontWeight, Pixels, Rgba, Window, div, prelude::*, px,
+    App, FontFallbacks, FontWeight, Pixels, Rgba, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use crate::ResolvedTheme;
@@ -34,15 +37,291 @@ pub struct TypeMetrics {
     pub weight: FontWeight,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontPlatform {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+impl FontPlatform {
+    const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+
+    const fn default_ui_family(self) -> &'static str {
+        match self {
+            // CoreText resolves `.SystemUIFont` to `.AppleSystemUIFont` (SF Pro).
+            Self::MacOs => ".SystemUIFont",
+            // Avoid `.SystemUIFont` on Windows: SPI_GETICONTITLELOGFONT returns
+            // Microsoft YaHei UI on zh-CN Windows, widening Latin/numeric glyphs.
+            Self::Windows => "Segoe UI",
+            Self::Linux => "Noto Sans",
+        }
+    }
+
+    const fn default_mono_family(self) -> &'static str {
+        match self {
+            Self::MacOs => "Menlo",
+            Self::Windows => "Consolas",
+            Self::Linux => "DejaVu Sans Mono",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum CjkScript {
+    None = 0,
+    ZhCn = 1,
+    ZhTw = 2,
+    ZhHk = 3,
+    Ja = 4,
+    Ko = 5,
+}
+
+impl CjkScript {
+    const COUNT: usize = 6;
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    fn from_locale(locale_code: &str) -> Self {
+        let mut subtags = locale_code
+            .trim()
+            .split(['-', '_'])
+            .filter(|part| !part.is_empty());
+        let Some(primary) = subtags.next() else {
+            return Self::None;
+        };
+        if primary.eq_ignore_ascii_case("ja") {
+            return Self::Ja;
+        }
+        if primary.eq_ignore_ascii_case("ko") {
+            return Self::Ko;
+        }
+        if !primary.eq_ignore_ascii_case("zh") {
+            return Self::None;
+        }
+        let mut saw_hant = false;
+        for tag in subtags {
+            if tag.eq_ignore_ascii_case("hk") || tag.eq_ignore_ascii_case("mo")
+            {
+                return Self::ZhHk;
+            }
+            if tag.eq_ignore_ascii_case("tw") {
+                return Self::ZhTw;
+            }
+            if tag.eq_ignore_ascii_case("hant") {
+                saw_hant = true;
+            }
+        }
+        if saw_hant { Self::ZhTw } else { Self::ZhCn }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlatformFontFamilies {
+    ui: &'static str,
+    mono: &'static str,
+}
+
+const LINUX_SANS_CANDIDATES: &[&str] = &[
+    "Inter",
+    "IBM Plex Sans",
+    "Noto Sans",
+    "Ubuntu",
+    "Cantarell",
+    "Adwaita Sans",
+    "DejaVu Sans",
+    "Liberation Sans",
+];
+
+const MACOS_MONO_CANDIDATES: &[&str] = &["SF Mono", "Menlo", "Monaco"];
+const WINDOWS_MONO_CANDIDATES: &[&str] = &["Cascadia Mono", "Consolas"];
+const LINUX_MONO_CANDIDATES: &[&str] = &[
+    "JetBrains Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "Liberation Mono",
+    "DejaVu Sans Mono",
+];
+
+static PROBED_PLATFORM_FONTS: OnceLock<PlatformFontFamilies> = OnceLock::new();
+static CJK_FALLBACK_CACHE: OnceLock<[Option<FontFallbacks>; CjkScript::COUNT]> =
+    OnceLock::new();
+
+fn pick_first_installed(
+    candidates: &[&'static str],
+    available: &[String],
+) -> Option<&'static str> {
+    candidates
+        .iter()
+        .copied()
+        .find(|candidate| available.iter().any(|name| name == candidate))
+}
+
+fn resolve_platform_fonts(
+    platform: FontPlatform,
+    available: &[String],
+) -> PlatformFontFamilies {
+    let ui = match platform {
+        FontPlatform::MacOs | FontPlatform::Windows => {
+            platform.default_ui_family()
+        }
+        FontPlatform::Linux => {
+            pick_first_installed(LINUX_SANS_CANDIDATES, available)
+                .unwrap_or_else(|| platform.default_ui_family())
+        }
+    };
+    let mono_candidates = match platform {
+        FontPlatform::MacOs => MACOS_MONO_CANDIDATES,
+        FontPlatform::Windows => WINDOWS_MONO_CANDIDATES,
+        FontPlatform::Linux => LINUX_MONO_CANDIDATES,
+    };
+    let mono = pick_first_installed(mono_candidates, available)
+        .unwrap_or_else(|| platform.default_mono_family());
+    PlatformFontFamilies { ui, mono }
+}
+
+const fn cjk_fallback_families(
+    platform: FontPlatform,
+    script: CjkScript,
+) -> &'static [&'static str] {
+    match (platform, script) {
+        (_, CjkScript::None) => &[],
+        (FontPlatform::MacOs, CjkScript::ZhCn) => &["PingFang SC"],
+        (FontPlatform::MacOs, CjkScript::ZhTw) => &["PingFang TC"],
+        (FontPlatform::MacOs, CjkScript::ZhHk) => {
+            &["PingFang HK", "PingFang TC"]
+        }
+        (FontPlatform::MacOs, CjkScript::Ja) => {
+            &["Hiragino Sans", "Hiragino Kaku Gothic ProN"]
+        }
+        (FontPlatform::MacOs, CjkScript::Ko) => &["Apple SD Gothic Neo"],
+        (FontPlatform::Windows, CjkScript::ZhCn) => {
+            &["Microsoft YaHei UI", "Microsoft YaHei"]
+        }
+        (FontPlatform::Windows, CjkScript::ZhTw | CjkScript::ZhHk) => {
+            &["Microsoft JhengHei UI", "Microsoft JhengHei"]
+        }
+        (FontPlatform::Windows, CjkScript::Ja) => {
+            &["Yu Gothic UI", "Meiryo UI", "Meiryo"]
+        }
+        (FontPlatform::Windows, CjkScript::Ko) => &["Malgun Gothic"],
+        (FontPlatform::Linux, CjkScript::ZhCn) => &[
+            "Noto Sans CJK SC",
+            "Source Han Sans SC",
+            "WenQuanYi Micro Hei",
+        ],
+        (FontPlatform::Linux, CjkScript::ZhTw) => {
+            &["Noto Sans CJK TC", "Source Han Sans TC"]
+        }
+        (FontPlatform::Linux, CjkScript::ZhHk) => {
+            &["Noto Sans CJK HK", "Noto Sans CJK TC"]
+        }
+        (FontPlatform::Linux, CjkScript::Ja) => {
+            &["Noto Sans CJK JP", "Source Han Sans JP"]
+        }
+        (FontPlatform::Linux, CjkScript::Ko) => {
+            &["Noto Sans CJK KR", "Source Han Sans KR"]
+        }
+    }
+}
+
+fn build_cjk_fallbacks(
+    platform: FontPlatform,
+    script: CjkScript,
+) -> Option<FontFallbacks> {
+    let families = cjk_fallback_families(platform, script);
+    if families.is_empty() {
+        None
+    } else {
+        Some(FontFallbacks::from_fonts(
+            families.iter().map(|name| (*name).to_owned()).collect(),
+        ))
+    }
+}
+
+fn cached_cjk_fallbacks(script: CjkScript) -> Option<FontFallbacks> {
+    let cache = CJK_FALLBACK_CACHE.get_or_init(|| {
+        let platform = FontPlatform::current();
+        [
+            build_cjk_fallbacks(platform, CjkScript::None),
+            build_cjk_fallbacks(platform, CjkScript::ZhCn),
+            build_cjk_fallbacks(platform, CjkScript::ZhTw),
+            build_cjk_fallbacks(platform, CjkScript::ZhHk),
+            build_cjk_fallbacks(platform, CjkScript::Ja),
+            build_cjk_fallbacks(platform, CjkScript::Ko),
+        ]
+    });
+    cache[script.index()].clone()
+}
+
+fn active_ui_family() -> SharedString {
+    SharedString::new_static(PROBED_PLATFORM_FONTS.get().map_or_else(
+        || FontPlatform::current().default_ui_family(),
+        |probed| probed.ui,
+    ))
+}
+
+fn active_mono_family() -> SharedString {
+    SharedString::new_static(PROBED_PLATFORM_FONTS.get().map_or_else(
+        || FontPlatform::current().default_mono_family(),
+        |probed| probed.mono,
+    ))
+}
+
+/// Probes installed OS font families once at startup.
+///
+/// Picks real multi-weight platform families (e.g. Cascadia Mono on Win11,
+/// SF Mono/Menlo on macOS, installed sans/mono on Linux). Skips empty probe
+/// results from headless/test text systems so a later real probe can still win.
+pub fn init_system_fonts(cx: &App) {
+    if PROBED_PLATFORM_FONTS.get().is_some() {
+        return;
+    }
+    let available = cx.text_system().all_font_names();
+    if available.is_empty() {
+        return;
+    }
+    let _ = PROBED_PLATFORM_FONTS
+        .set(resolve_platform_fonts(FontPlatform::current(), &available));
+}
+
+/// Platform-native UI sans font without overriding inherited `font_fallbacks`.
+///
+/// Window roots should attach [`ui_font_for_locale`] so descendant `.font(ui_font())`
+/// calls inherit the active CJK fallback while leaving non-CJK locales on the OS cascade.
 #[must_use]
 pub fn ui_font() -> gpui::Font {
-    let mut font = gpui::font("Segoe UI");
-    font.fallbacks = Some(FontFallbacks::from_fonts(vec![
-        "Microsoft YaHei".into(),
-        "PingFang SC".into(),
-        "Noto Sans CJK SC".into(),
-    ]));
+    gpui::font(active_ui_family())
+}
+
+/// Platform-native UI sans font paired with locale-appropriate CJK fallbacks.
+///
+/// Only the 5 CJK locales (`zh-CN`, `zh-TW`, `zh-HK`, `ja`, `ko`) prepend
+/// explicit OS CJK families; all other locales keep `fallbacks: None` so the
+/// OS native cascade handles scripts and emoji without cross-script hijacking.
+#[must_use]
+pub fn ui_font_for_locale(locale_code: &str) -> gpui::Font {
+    let mut font = ui_font();
+    font.fallbacks = cached_cjk_fallbacks(CjkScript::from_locale(locale_code));
     font
+}
+
+/// Platform-native monospace font (`SF Mono`/`Menlo` on macOS, `Cascadia Mono`/
+/// `Consolas` on Windows, probed installed mono on Linux).
+#[must_use]
+pub fn mono_font() -> gpui::Font {
+    gpui::font(active_mono_family())
 }
 
 pub fn page_inset(viewport_width: Pixels) -> Pixels {
@@ -356,9 +635,14 @@ impl std::fmt::Debug for PageColumn {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextRole, TitleLevel};
+    use super::{
+        CjkScript, FontPlatform, TextRole, TitleLevel, build_cjk_fallbacks,
+        mono_font, resolve_platform_fonts, ui_font, ui_font_for_locale,
+    };
     use crate::{ResolvedTheme, ThemeMode, ThemeOptions};
-    use gpui::{FontWeight, px};
+    use gpui::{
+        FontWeight, Refineable as _, TextStyle, TextStyleRefinement, px,
+    };
 
     fn theme(font_size: u8) -> ResolvedTheme {
         ResolvedTheme::resolve(
@@ -369,6 +653,159 @@ mod tests {
             },
             false,
         )
+    }
+
+    #[test]
+    fn resolves_platform_native_ui_and_mono_families() {
+        let mac_stock = resolve_platform_fonts(
+            FontPlatform::MacOs,
+            &["Helvetica".into(), "Menlo".into()],
+        );
+        assert_eq!(mac_stock.ui, ".SystemUIFont");
+        assert_eq!(mac_stock.mono, "Menlo");
+
+        let mac_sf_mono = resolve_platform_fonts(
+            FontPlatform::MacOs,
+            &["SF Mono".into(), "Menlo".into()],
+        );
+        assert_eq!(mac_sf_mono.ui, ".SystemUIFont");
+        assert_eq!(mac_sf_mono.mono, "SF Mono");
+
+        let win11 = resolve_platform_fonts(
+            FontPlatform::Windows,
+            &["Segoe UI".into(), "Cascadia Mono".into(), "Consolas".into()],
+        );
+        assert_eq!(win11.ui, "Segoe UI");
+        assert_eq!(win11.mono, "Cascadia Mono");
+
+        let win10 = resolve_platform_fonts(
+            FontPlatform::Windows,
+            &["Segoe UI".into(), "Consolas".into()],
+        );
+        assert_eq!(win10.ui, "Segoe UI");
+        assert_eq!(win10.mono, "Consolas");
+
+        let linux_ubuntu = resolve_platform_fonts(
+            FontPlatform::Linux,
+            &["Ubuntu".into(), "Ubuntu Mono".into(), "DejaVu Sans".into()],
+        );
+        assert_eq!(linux_ubuntu.ui, "Ubuntu");
+        assert_eq!(linux_ubuntu.mono, "Ubuntu Mono");
+
+        let linux_minimal = resolve_platform_fonts(FontPlatform::Linux, &[]);
+        assert_eq!(linux_minimal.ui, "Noto Sans");
+        assert_eq!(linux_minimal.mono, "DejaVu Sans Mono");
+    }
+
+    #[test]
+    fn cjk_fallbacks_scope_to_five_cjk_locales_only() {
+        for non_cjk in [
+            "en", "en-US", "ar", "id", "cs", "de", "es", "es-419", "fr", "hi",
+            "it", "nl", "pl", "pt-BR", "pt-PT", "th", "tr", "uk", "vi", "",
+            "   ", "---", "zz-XX",
+        ] {
+            let script = CjkScript::from_locale(non_cjk);
+            assert_eq!(script, CjkScript::None, "locale={non_cjk}");
+            for platform in [
+                FontPlatform::MacOs,
+                FontPlatform::Windows,
+                FontPlatform::Linux,
+            ] {
+                assert_eq!(build_cjk_fallbacks(platform, script), None);
+            }
+        }
+
+        assert_eq!(CjkScript::from_locale("zh"), CjkScript::ZhCn);
+        assert_eq!(CjkScript::from_locale("zh-CN"), CjkScript::ZhCn);
+        assert_eq!(CjkScript::from_locale("zh_cn"), CjkScript::ZhCn);
+        assert_eq!(CjkScript::from_locale("zh-Hans-SG"), CjkScript::ZhCn);
+        assert_eq!(CjkScript::from_locale("zh-TW"), CjkScript::ZhTw);
+        assert_eq!(CjkScript::from_locale("zh-Hant"), CjkScript::ZhTw);
+        assert_eq!(CjkScript::from_locale("zh-Hant-TW"), CjkScript::ZhTw);
+        assert_eq!(CjkScript::from_locale("zh-HK"), CjkScript::ZhHk);
+        assert_eq!(CjkScript::from_locale("zh-Hant-HK"), CjkScript::ZhHk);
+        assert_eq!(CjkScript::from_locale("zh-MO"), CjkScript::ZhHk);
+        assert_eq!(CjkScript::from_locale("ja"), CjkScript::Ja);
+        assert_eq!(CjkScript::from_locale("ja-JP"), CjkScript::Ja);
+        assert_eq!(CjkScript::from_locale("ko"), CjkScript::Ko);
+        assert_eq!(CjkScript::from_locale("ko_KR"), CjkScript::Ko);
+
+        // macOS never injects Windows Microsoft YaHei, and zh-TW/ja never get PingFang SC.
+        assert_eq!(
+            build_cjk_fallbacks(FontPlatform::MacOs, CjkScript::ZhCn)
+                .map(|f| f.fallback_list().to_vec()),
+            Some(vec!["PingFang SC".to_owned()])
+        );
+        assert_eq!(
+            build_cjk_fallbacks(FontPlatform::MacOs, CjkScript::ZhTw)
+                .map(|f| f.fallback_list().to_vec()),
+            Some(vec!["PingFang TC".to_owned()])
+        );
+        assert_eq!(
+            build_cjk_fallbacks(FontPlatform::MacOs, CjkScript::ZhHk)
+                .map(|f| f.fallback_list().to_vec()),
+            Some(vec!["PingFang HK".to_owned(), "PingFang TC".to_owned()])
+        );
+        assert_eq!(
+            build_cjk_fallbacks(FontPlatform::MacOs, CjkScript::Ja)
+                .map(|f| f.fallback_list().to_vec()),
+            Some(vec![
+                "Hiragino Sans".to_owned(),
+                "Hiragino Kaku Gothic ProN".to_owned(),
+            ])
+        );
+        assert_eq!(
+            build_cjk_fallbacks(FontPlatform::Windows, CjkScript::ZhCn)
+                .map(|f| f.fallback_list().to_vec()),
+            Some(vec![
+                "Microsoft YaHei UI".to_owned(),
+                "Microsoft YaHei".to_owned(),
+            ])
+        );
+        assert_eq!(
+            build_cjk_fallbacks(FontPlatform::Windows, CjkScript::Ja)
+                .map(|f| f.fallback_list().to_vec()),
+            Some(vec![
+                "Yu Gothic UI".to_owned(),
+                "Meiryo UI".to_owned(),
+                "Meiryo".to_owned(),
+            ])
+        );
+        assert_eq!(
+            build_cjk_fallbacks(FontPlatform::Linux, CjkScript::Ko)
+                .map(|f| f.fallback_list().to_vec()),
+            Some(vec![
+                "Noto Sans CJK KR".to_owned(),
+                "Source Han Sans KR".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn child_ui_font_preserves_root_locale_fallbacks_when_refined() {
+        let root_font = ui_font_for_locale("zh-TW");
+        assert!(root_font.fallbacks.is_some());
+        assert_eq!(ui_font().fallbacks, None);
+        assert_eq!(ui_font_for_locale("en").fallbacks, None);
+        assert_ne!(mono_font().family.as_ref(), "monospace");
+
+        let mut style = TextStyle::default();
+        style.refine(&TextStyleRefinement {
+            font_family: Some(root_font.family),
+            font_fallbacks: root_font.fallbacks.clone(),
+            ..TextStyleRefinement::default()
+        });
+        // Simulates a descendant calling `.font(ui_font())`.
+        let child_font = ui_font();
+        style.refine(&TextStyleRefinement {
+            font_family: Some(child_font.family),
+            font_features: Some(child_font.features),
+            font_weight: Some(child_font.weight),
+            font_style: Some(child_font.style),
+            font_fallbacks: child_font.fallbacks,
+            ..TextStyleRefinement::default()
+        });
+        assert_eq!(style.font_fallbacks, root_font.fallbacks);
     }
 
     #[test]

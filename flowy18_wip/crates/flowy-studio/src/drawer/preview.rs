@@ -943,8 +943,7 @@ impl StudioPanel {
                             .w_full()
                             .viewport_style({
                                 let ink = self.theme.ink();
-                                let font_family =
-                                    crate::markdown::mono_font().family;
+                                let font_family = theme::mono_font().family;
                                 move |s| {
                                     s.pb(px(14.))
                                         .text_xs()

@@ -140,6 +140,33 @@ function inspect(path, source, prepared) {
       }
     }
 
+    if (path !== "flowy-ui/src/typeface.rs") {
+      for (const match of code.matchAll(/\bFont::default\s*\(\s*\)/g)) {
+        add(
+          match.index,
+          "use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()",
+        );
+      }
+      for (const match of code.matchAll(/(?:\.\s*font_family|\b(?:gpui::)?font)\s*\(/g)) {
+        if (!match[0].startsWith(".") && !match[0].startsWith("gpui::")) {
+          const before = code.slice(Math.max(0, match.index - 8), match.index);
+          if (/(?:\bfn\s+|\.\s*)$/.test(before)) continue;
+        }
+        const open = match.index + match[0].length - 1;
+        const close = closing(code, open);
+        const arg = production
+          .slice(open + 1, close)
+          .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")
+          .replace(/\bcfg!\s*\([^)]*\)/g, "");
+        if (/(?:r#*)?"/.test(arg)) {
+          add(
+            match.index,
+            "hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}",
+          );
+        }
+      }
+    }
+
     if (path !== "flowy-studio/src/markdown.rs") {
       for (const match of code.matchAll(/\.\s*border_l_2\s*\(/g)) {
         add(
@@ -368,6 +395,17 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/mine.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-app/src/app/skills/mine.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-ui/src/typeface.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-ui/src/typeface.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/settings.rs", "#[cfg(test)]\nfn t(w: &Window) { let _ = w.viewport_size(); }"), []));
+
+  // Cross-platform font rules (Font::default() and hardcoded font family literals)
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = Font::default(); }"), ["flowy-studio/src/markdown.rs:1: use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn p() { div().font_family(\"Menlo\"); }"), ["flowy-app/src/app/login.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/library/preview_view.rs", "fn p() { let _ = gpui::font(\"monospace\"); }"), ["flowy-studio/src/library/preview_view.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(\"Menlo\"); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(if cfg!(target_os = \"windows\") { \"Consolas\" } else { \"monospace\" }); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn p() { div().font_family(/* macOS */ \"Menlo\"); }"), ["flowy-app/src/app/login.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn p() { div().font_family(theme::mono_font().family).font(theme::ui_font_for_locale(\"zh-CN\")); } fn font(_: &str) {}"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/typeface.rs", "fn p() { let _ = gpui::font(\"Segoe UI\"); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "#[cfg(test)]\nfn t() { div().font_family(\"Menlo\"); let _ = Font::default(); }"), []));
 
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
