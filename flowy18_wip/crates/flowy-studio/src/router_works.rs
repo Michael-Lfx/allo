@@ -238,12 +238,12 @@ impl StudioPanel {
     fn collect_session_popover_works(
         &self,
         session_id: &str,
+        role: SessionRole,
         session_title: &str,
         updated_at: u64,
         seen_work_ids: &mut HashSet<String>,
         seen_card_entries: &mut HashSet<(String, Option<String>)>,
     ) -> Vec<ChildWorkSummary> {
-        let role = self.agent.session_role(session_id);
         if role == SessionRole::Worker {
             return Vec::new();
         }
@@ -312,21 +312,29 @@ impl StudioPanel {
         let mut other_works: Vec<(String, ChildWorkSummary)> = Vec::new();
 
         if let Some(active_sid) = active_id.as_deref() {
-            let active_title =
-                titles.get(active_sid).copied().unwrap_or_default();
-            let active_updated =
-                updated_map.get(active_sid).copied().unwrap_or(0);
-            current_works.extend(self.collect_session_popover_works(
-                active_sid,
-                active_title,
-                active_updated,
-                &mut seen_work_ids,
-                &mut seen_card_entries,
-            ));
+            let role = self.agent.session_role(active_sid);
+            if role != SessionRole::Worker {
+                let active_title =
+                    titles.get(active_sid).copied().unwrap_or_default();
+                let active_updated =
+                    updated_map.get(active_sid).copied().unwrap_or(0);
+                current_works.extend(self.collect_session_popover_works(
+                    active_sid,
+                    role,
+                    active_title,
+                    active_updated,
+                    &mut seen_work_ids,
+                    &mut seen_card_entries,
+                ));
+            }
         }
 
         for s in &sessions {
             if s.archived || active_id.as_deref() == Some(s.id.as_str()) {
+                continue;
+            }
+            let role = self.agent.session_role(&s.id);
+            if role == SessionRole::Worker {
                 continue;
             }
             let parent_title = if s.title.trim().is_empty() {
@@ -336,6 +344,7 @@ impl StudioPanel {
             };
             let works = self.collect_session_popover_works(
                 &s.id,
+                role,
                 &parent_title,
                 s.updated_at,
                 &mut seen_work_ids,

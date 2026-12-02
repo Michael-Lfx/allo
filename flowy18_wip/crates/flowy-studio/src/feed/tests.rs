@@ -3615,8 +3615,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
                                     "fc-paste-cand",
                                     "query_work_status",
                                     serde_json::json!({
-                                        "include_full_text": true,
-                                        "read_request_id": "req-mc-1"
+                                        "include_full_text": true
                                     }),
                                 )],
                             );

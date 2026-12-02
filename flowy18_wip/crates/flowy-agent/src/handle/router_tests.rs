@@ -14398,8 +14398,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                             "c-t2c-paste-1".into(),
                             "query_work_status".into(),
                             json!({
-                                "include_full_text": true,
-                                "read_request_id": "req-paste-1"
+                                "include_full_text": true
                             }),
                         )]);
                     }
@@ -14422,8 +14421,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                             json!({
                                 "work_id": wid,
                                 "artifact_id": aid,
-                                "include_full_text": true,
-                                "read_request_id": "req-paste-1"
+                                "include_full_text": true
                             }),
                         )]);
                     }
@@ -14449,7 +14447,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                         return MockReply::ToolCalls(vec![(
                             "c-other-paste".into(),
                             "query_work_status".into(),
-                            json!({ "include_full_text": true, "read_request_id": "req-paste-1" }),
+                            json!({ "include_full_text": true }),
                         )]);
                     }
                     *tool_ret_srv.lock().unwrap() =
@@ -14570,7 +14568,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
     );
     assert_eq!(t3_public[0], expected_md);
 
-    // Reusing a model-provided key across two user turns must not suppress the second.
+    // Two distinct user turns requesting the same artifact must not suppress the second paste.
     *tool_ret.lock().unwrap() = None;
     handle
         .submit_router_message(&router_id, 66004, "把刚才简报全文贴出来")
@@ -17271,8 +17269,15 @@ fn pr4_r14_bound_workspace_rejects_unsafe_paths_and_leaf_link_while_allowing_saf
             .expect("ancestor junction session should succeed");
         assert_eq!(
             handle.session_bound_workspace(&anc_sid),
-            Some(expected_nested),
+            Some(expected_nested.clone()),
             "persisted session workspace must store the clean canonicalized directory"
+        );
+        assert_eq!(
+            lock(&handle.inner.state.workspace_for_new_sessions)
+                .as_ref()
+                .map(|ws| ws.root.clone()),
+            Some(expected_nested),
+            "workspace_for_new_sessions must store the clean canonicalized directory"
         );
         let _ = std::fs::remove_dir(&junction);
     }
@@ -17285,9 +17290,28 @@ fn pr4_r14_bound_workspace_rejects_unsafe_paths_and_leaf_link_while_allowing_saf
             super::validate_bound_workspace_dir(&link),
             Err("project.folder_unavailable")
         );
+        let via_ancestor = link.join("nested");
         assert_eq!(
-            super::validate_bound_workspace_dir(&link.join("nested")),
-            Ok(expected_nested)
+            super::validate_bound_workspace_dir(&via_ancestor),
+            Ok(expected_nested.clone())
+        );
+        let store = temp_dir("pr4-r14-symlink-store");
+        let handle = AgentHandle::new(store.to_path_buf());
+        let anc_sid = handle
+            .create_router_project_session(AgentWorkspace {
+                project_id: "p-anc-s".into(),
+                root: via_ancestor,
+            })
+            .expect("ancestor symlink session should succeed");
+        assert_eq!(
+            handle.session_bound_workspace(&anc_sid),
+            Some(expected_nested.clone())
+        );
+        assert_eq!(
+            lock(&handle.inner.state.workspace_for_new_sessions)
+                .as_ref()
+                .map(|ws| ws.root.clone()),
+            Some(expected_nested)
         );
     }
 }

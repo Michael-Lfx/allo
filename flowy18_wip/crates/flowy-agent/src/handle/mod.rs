@@ -1095,7 +1095,7 @@ impl AgentHandle {
     pub fn create_router_session(&self) -> Result<String, &'static str> {
         let id = self.inner.create_session_with_role_inner(
             SessionOrigin::Home,
-            None,
+            &mut None,
             true,
             SessionRole::Router,
             None,
@@ -1117,15 +1117,16 @@ impl AgentHandle {
             project_id: (!workspace.project_id.trim().is_empty())
                 .then(|| workspace.project_id.clone()),
         };
+        let mut workspace = Some(workspace);
         let id = self.inner.create_session_with_role_inner(
             origin.clone(),
-            Some(workspace.clone()),
+            &mut workspace,
             true,
             SessionRole::Router,
             None,
             WorkAccessMode::ReadWrite,
         )?;
-        *lock(&self.inner.state.workspace_for_new_sessions) = Some(workspace);
+        *lock(&self.inner.state.workspace_for_new_sessions) = workspace;
         *lock(&self.inner.state.origin_for_new_sessions) = origin;
         Ok(id)
     }
@@ -1168,7 +1169,7 @@ impl AgentHandle {
         text: &str,
         expected_active: Option<&str>,
         expected_generation: u64,
-        expected_workspace: Option<AgentWorkspace>,
+        mut expected_workspace: Option<AgentWorkspace>,
     ) -> Result<String, &'static str> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -1228,7 +1229,7 @@ impl AgentHandle {
         };
         let router_id = self.inner.create_session_with_role_inner(
             origin.clone(),
-            expected_workspace.clone(),
+            &mut expected_workspace,
             still_current,
             SessionRole::Router,
             None,
@@ -3113,12 +3114,12 @@ impl Harness {
     pub(super) fn create_background_session_with_role(
         &self,
         origin: SessionOrigin,
-        workspace: Option<AgentWorkspace>,
+        mut workspace: Option<AgentWorkspace>,
         role: SessionRole,
     ) -> Result<String, &'static str> {
         self.create_session_with_role_inner(
             origin,
-            workspace,
+            &mut workspace,
             false,
             role,
             None,
@@ -3129,12 +3130,12 @@ impl Harness {
     fn create_session_inner(
         &self,
         origin: SessionOrigin,
-        workspace: Option<AgentWorkspace>,
+        mut workspace: Option<AgentWorkspace>,
         make_active: bool,
     ) -> Result<String, &'static str> {
         self.create_session_with_role_inner(
             origin,
-            workspace,
+            &mut workspace,
             make_active,
             SessionRole::Standard,
             None,
@@ -3145,7 +3146,7 @@ impl Harness {
     fn create_session_with_role_inner(
         &self,
         origin: SessionOrigin,
-        mut workspace: Option<AgentWorkspace>,
+        workspace: &mut Option<AgentWorkspace>,
         make_active: bool,
         role: SessionRole,
         root_session_id: Option<String>,
@@ -3218,7 +3219,7 @@ impl Harness {
                 status: TurnStatus::Idle,
                 updated_at: now,
                 turn_started_at: None,
-                workspace,
+                workspace: workspace.clone(),
                 origin,
                 session_workspace,
                 heartbeat: None,

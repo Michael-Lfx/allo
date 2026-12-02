@@ -198,7 +198,7 @@ impl FlowyApp {
 
     fn close_overlay(&mut self, scope: &str, cx: &mut Context<'_, Self>) {
         match scope {
-            "language-menu" | "send-menu" | "accent-menu" | "density-menu" => {
+            "language-menu" | "accent-menu" | "density-menu" => {
                 self.settings.picker = settings::Picker::None;
             }
             "user-menu" => {
@@ -791,12 +791,6 @@ impl FlowyApp {
     ) {
         self.studio
             .update(cx, |panel, cx| panel.fill_prompt_key(key, cx));
-    }
-
-    pub fn open_thread(&mut self, title: String, cx: &mut Context<'_, Self>) {
-        self.push_section(Section::Studio, cx);
-        self.studio
-            .update(cx, |panel, cx| panel.open_thread(title, cx));
     }
 
     pub fn clear_thread(&mut self, cx: &mut Context<'_, Self>) {

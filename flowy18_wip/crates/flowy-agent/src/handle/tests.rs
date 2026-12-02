@@ -3824,6 +3824,13 @@ mod session_workspace_tests {
             handle.session_bound_workspace(&sid),
             Some(clean_folder.clone())
         );
+        assert_eq!(
+            lock(&handle.inner.state.workspace_for_new_sessions)
+                .as_ref()
+                .map(|ws| ws.root.clone()),
+            Some(clean_folder.clone()),
+            "workspace_for_new_sessions must store the canonicalized clean path"
+        );
 
         let home_id = handle
             .create_router_session()
