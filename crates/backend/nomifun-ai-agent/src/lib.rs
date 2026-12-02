@@ -30,6 +30,9 @@ pub mod knowledge_retrieval;
 pub mod knowledge_writeback;
 pub mod learning_completer;
 pub mod learning_course;
+/// 同上下文评审循环回放缝（la1 探针）：draft 工具协议的手工穿线循环 +
+/// smoke 臂的 provider 装配。零凭据依赖（provider 注入）、零生产路径改动。
+pub mod learning_review_loop;
 pub mod lesson_content_loop;
 pub(crate) mod learning_loop;
 pub(crate) mod loop_core;
@@ -97,6 +100,10 @@ pub use nomi_providers::{
     FlowyProxyAttribution, current_flowy_billing_turn_id, current_flowy_chat_session_id,
     with_flowy_billing_turn_id, with_flowy_chat_session_id, with_flowy_proxy_attribution,
 };
+// `LlmProvider` trait 名随缝外露（la1 loop-replay 臂）：nomifun-app 的 smoke
+// 臂要给 `replay_review_loop` 传 `&dyn LlmProvider`——backend 对 agent 层的
+// nomi-* 直依赖禁令不变，类型名经本 crate 转手（知识面先例同构）。
+pub use nomi_providers::LlmProvider;
 
 pub use agent_eval::{
     eval_run_workspace_label, suite_business_label, EvalCaseTurnUsage, EvalLab, EvalQualityCase,

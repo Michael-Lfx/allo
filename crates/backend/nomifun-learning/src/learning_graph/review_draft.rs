@@ -197,11 +197,9 @@ impl DraftOp {
                 Ok(DraftOp::PatchFragments { fragments, problems })
             }
             DRAFT_OP_SET_VERDICT => {
-                let verdict = map
-                    .get("verdict")
-                    .cloned()
-                    .ok_or("draft_set_verdict 缺 verdict 对象/值")?;
-                Ok(DraftOp::SetVerdict { verdict })
+                // 整份结论面 = 整个指令对象（verdict/problems/reuse/findings
+                // 同在其上；op 键无害——validate_review 按名读字段）。
+                Ok(DraftOp::SetVerdict { verdict: value.clone() })
             }
             other => Err(format!(
                 "非法 op「{other}」（必须是 {DRAFT_OP_PATCH_PROVENANCE} / \
@@ -360,6 +358,17 @@ impl ReviewDraft {
     /// 内核版本（读数面）。
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// 已落结论的 verdict 词（读数面：LoopReplayReadout.final_verdict 的源）；
+    /// 未落 = 空串。
+    pub fn verdict_word(&self) -> &str {
+        self.verdict
+            .as_ref()
+            .and_then(|verdict| verdict.value.get("verdict"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
     }
 
     /// 守恒账读数（rs10 R-d 平移）：(已接受过的行键数, 被成功 patch 改写的
@@ -1097,6 +1106,7 @@ mod tests {
         let outcome = draft.finish_audit(&kernel).expect("reject 方向缺失行合法");
         assert_eq!(outcome.problems.len(), 1);
         assert!(!outcome.degraded);
+        assert_eq!(draft.verdict_word(), "reject", "verdict 词读数面");
     }
 
     /// la1 R-a：碎片未处置完 / 碎片机械死因同样拦 finish 门（整份审计的
@@ -1213,13 +1223,19 @@ mod tests {
             (json!({"op": "draft_wave"}), "非法 op"),
             (json!({"op": "draft_patch_provenance"}), "缺 term_provenance 数组"),
             (json!({"op": "draft_patch_fragments"}), "缺 fragments 数组"),
-            (json!({"op": "draft_set_verdict"}), "缺 verdict"),
             (json!({}), "缺 op 字段"),
         ];
         for (instruction, expected) in deaths {
             let death = DraftOp::from_instruction(&instruction).unwrap_err();
             assert!(death.contains(expected), "{instruction}: {death}");
         }
+        // draft_set_verdict 的载荷 = 整个指令对象（缺 verdict 字段在解析面
+        // 合法——形状缺陷由 finish 门的 validate_review 拦）。
+        let bare = serde_json::from_value::<Value>(json!({"op": "draft_set_verdict"})).unwrap();
+        assert!(
+            matches!(DraftOp::from_instruction(&bare), Ok(DraftOp::SetVerdict { .. })),
+            "缺 verdict 字段的 set_verdict 解析面放行（形状门在后）"
+        );
         // 合法 finish 无载荷（draft_finish 不经 from_instruction——它是循环
         // 缝的控制流，不是内核 op）。
         let finish = serde_json::from_value::<Value>(json!({"op": "draft_finish"})).unwrap();
