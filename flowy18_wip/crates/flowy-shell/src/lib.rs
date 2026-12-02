@@ -4,6 +4,8 @@
 
 mod autostart;
 mod deep_link;
+#[cfg(target_os = "macos")]
+mod open_panel_warm;
 mod notify;
 // `gpui-tray` bridges several GPUI type graphs behind cargo features; the workspace
 // selects `gpui-kit`, whose real package is `gpui-pre`, so the tray types match.
@@ -186,6 +188,8 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    open_panel_warm::schedule(cx);
     tracing::debug!(
         target: "flowy.boot",
         stage = "shell::install",
