@@ -56,6 +56,8 @@ impl crate::panel::StudioPanel {
     fn home_hero(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let title = self.t("home.title");
         let bg_pill = self.router_bg_pill_summary();
+        let hero_metrics =
+            self.theme.title_metrics(theme::TitleLevel::Hero, px(1280.));
         div()
             // `w_full` collapses inside a centred flex row; `flex_1` takes the
             // width from the parent so narrow windows stay responsive.
@@ -69,7 +71,7 @@ impl crate::panel::StudioPanel {
             .child(
                 div()
                     .size(px(36.))
-                    .rounded_xl()
+                    .rounded(self.theme.radius_tile())
                     .bg(self.theme.assistant_badge_bg())
                     .text_color(self.theme.assistant_badge_fg())
                     .flex()
@@ -88,8 +90,10 @@ impl crate::panel::StudioPanel {
                     .aria_level(1)
                     .aria_label(title.clone())
                     .w_full()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font(theme::ui_font())
+                    .text_size(hero_metrics.size)
+                    .line_height(hero_metrics.line_height)
+                    .font_weight(hero_metrics.weight)
                     .text_color(self.theme.ink())
                     .text_center()
                     .child(title),
@@ -97,7 +101,9 @@ impl crate::panel::StudioPanel {
             .child(
                 div()
                     .max_w(px(520.))
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
                     .text_color(self.theme.muted())
                     .text_center()
                     .whitespace_normal()
@@ -129,7 +135,12 @@ impl crate::panel::StudioPanel {
         let border_color = if is_attention {
             self.theme.status_attention().opacity(0.45)
         } else {
-            self.theme.line()
+            self.theme.control_border()
+        };
+        let hover_border = if is_attention {
+            border_color
+        } else {
+            self.theme.control_border_hover()
         };
         let count_label = summary.label;
         let dot_el = crate::motion::live_dot(
@@ -148,7 +159,7 @@ impl crate::panel::StudioPanel {
             .mt(self.theme.space(4.))
             .px(self.theme.space(12.))
             .py(self.theme.space(4.))
-            .rounded_full()
+            .rounded(self.theme.radius_pill())
             .border_1()
             .border_color(border_color)
             .bg(self.theme.pill_surface())
@@ -157,14 +168,17 @@ impl crate::panel::StudioPanel {
             .items_center()
             .gap(self.theme.space(8.))
             .cursor_pointer()
-            .hover(|pill| pill.bg(self.theme.soft()))
+            .hover(move |pill| {
+                pill.bg(self.theme.soft()).border_color(hover_border)
+            })
             .on_click(cx.listener(|panel, _event, _window, cx| {
                 panel.toggle_bg_tasks(cx);
             }))
             .child(dot_el)
             .child(
                 div()
-                    .text_size(self.theme.caption_size())
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .text_color(self.theme.ink())
                     .child(resume_label),
             )
@@ -172,9 +186,10 @@ impl crate::panel::StudioPanel {
                 div()
                     .px(self.theme.space(8.))
                     .py(px(1.))
-                    .rounded_full()
+                    .rounded(self.theme.radius_pill())
                     .bg(badge_bg)
-                    .text_size(self.theme.caption_size())
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(dot_color)
                     .child(count_label),

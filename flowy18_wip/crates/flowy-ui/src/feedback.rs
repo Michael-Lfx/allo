@@ -78,7 +78,7 @@ pub fn nav_item(
         .mx_2()
         .px(theme.space(8.))
         .py(theme.space(4.))
-        .rounded_md()
+        .rounded(theme.radius_control())
         .flex()
         .items_center()
         .gap_2()
@@ -91,47 +91,15 @@ pub fn nav_item(
         .child(icon)
         .child(
             div()
+                .font(crate::ui_font())
                 .text_size(theme.body_size())
+                .line_height(theme.control_line_height())
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .child(label),
         )
 }
 
-pub fn settings_row(
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    control: impl IntoElement,
-    theme: &ResolvedTheme,
-) -> Div {
-    div()
-        .flex()
-        .items_start()
-        .justify_between()
-        .gap_6()
-        .py(theme.space(12.))
-        .border_t_1()
-        .border_color(theme.line())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div().text_sm().text_color(theme.ink()).child(title.into()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted())
-                        .whitespace_normal()
-                        .child(description.into()),
-                ),
-        )
-        .child(control)
-}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NoticeKind {
     #[default]
@@ -153,9 +121,11 @@ pub fn notice(
         })
         .px_3()
         .py_2()
-        .rounded_lg()
+        .rounded(theme.radius_card())
         .bg(theme.soft())
-        .text_sm()
+        .font(crate::ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
         .whitespace_normal()
         .text_color(if kind == NoticeKind::Error {
             theme.danger()

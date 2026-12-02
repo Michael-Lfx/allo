@@ -204,6 +204,9 @@ impl FlowyApp {
     }
 
     pub(super) fn on_otp_changed(&mut self, cx: &mut Context<'_, Self>) {
+        if self.auth.phase != LoginPhase::Idle {
+            return;
+        }
         if self.screen != Screen::Login || self.auth.step != LoginStep::Otp {
             cx.notify();
             return;

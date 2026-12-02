@@ -60,7 +60,7 @@ impl FlowyApp {
             .items_center()
             .bg(self.theme.canvas())
             .border_b_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .child(self.titlebar_left(main, can_back, can_forward, cx))
             .child(
                 // Restrict the OS caption drag region strictly to the empty

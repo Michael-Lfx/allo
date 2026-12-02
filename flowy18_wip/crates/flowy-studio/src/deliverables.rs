@@ -62,22 +62,20 @@ impl DeliverableScope {
 }
 
 /// Computes adaptive right-drawer width `(width_px, can_toggle_wide)` clamped
-/// against viewport width and sidebar visibility so the chat canvas stays at
-/// least `MIN_CHAT_W` (`420px`) wide.
+/// against the measured persistent workspace container width so the chat canvas
+/// stays at least `MIN_CHAT_W` (`420px`) wide.
 #[must_use]
-pub fn compute_drawer_width(
-    viewport_w: f32,
-    dock_visible: bool,
-    wide: bool,
-) -> (f32, bool) {
-    if viewport_w <= 0.0 {
-        return (if wide { 520.0 } else { COMPACT_DRAWER_W }, true);
+pub fn compute_drawer_width(workspace_w: f32, wide: bool) -> (f32, bool) {
+    if workspace_w <= 0.0 {
+        // Conservative fallback before the first workspace prepaint: stay
+        // compact and hide the wide toggle so narrow windows never flash wide
+        // mode on frame 1.
+        return (COMPACT_DRAWER_W, false);
     }
-    let dock_w = if dock_visible { theme::DOCK_WIDTH } else { 0.0 };
-    let available = (viewport_w - dock_w - MIN_CHAT_W).max(MIN_DRAWER_W);
+    let available = (workspace_w - MIN_CHAT_W).max(MIN_DRAWER_W);
     let can_toggle_wide = available >= WIDE_MIN_W;
     let target = if wide && can_toggle_wide {
-        (viewport_w * 0.44)
+        (workspace_w * 0.54)
             .clamp(WIDE_MIN_W, WIDE_MAX_W)
             .min(available)
     } else {
@@ -171,12 +169,11 @@ impl StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let viewport_w = f32::from(window.viewport_size().width);
-        let (drawer_w, can_toggle_wide) = compute_drawer_width(
-            viewport_w,
-            self.dock_visible,
-            self.drawer_wide,
-        );
+        // Workspace width is sampled continuously on the persistent `workspace`
+        // container (`StudioPanel::workspace`), so opening the drawer already
+        // knows the real container width on frame 1 with zero wide-toggle flash.
+        let (drawer_w, can_toggle_wide) =
+            compute_drawer_width(self.workspace_width_px, self.drawer_wide);
         let active_session = self.agent.active_session_id();
         let deliverable_badge_count = self.deliverable_count(cx);
 
@@ -304,22 +301,24 @@ impl StudioPanel {
             } else {
                 self.t("drawer.width_wide")
             };
-            self.icon_tooltip_button(
-                "drawer-width-toggle",
-                "drawer-width-toggle-tip",
-                label,
-                theme::icons::panel_right().size(px(14.)),
-                if self.drawer_wide {
-                    theme::ControlVariant::Secondary
-                } else {
-                    theme::ControlVariant::Ghost
-                },
-                |panel, _, cx| {
-                    panel.toggle_drawer_width(cx);
-                },
-                window,
-                cx,
-            )
+            div()
+                .debug_selector(|| "drawer-width-toggle".to_owned())
+                .child(self.icon_tooltip_button(
+                    "drawer-width-toggle",
+                    "drawer-width-toggle-tip",
+                    label,
+                    theme::icons::panel_right().size(px(14.)),
+                    if self.drawer_wide {
+                        theme::ControlVariant::Secondary
+                    } else {
+                        theme::ControlVariant::Ghost
+                    },
+                    |panel, _, cx| {
+                        panel.toggle_drawer_width(cx);
+                    },
+                    window,
+                    cx,
+                ))
         });
 
         let trace_active = self.drawer_tab == RightDrawerTab::Trace;
@@ -352,21 +351,21 @@ impl StudioPanel {
             window,
             cx,
         );
-        let trace_toggle = div().relative().child(trace_button).when(
-            trace_attention,
-            |wrap| {
+        let trace_toggle = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(trace_button)
+            .when(trace_attention, |wrap| {
                 wrap.child(
                     div()
                         .id("drawer-trace-attention-dot")
+                        .flex_none()
                         .size(px(6.))
                         .rounded_full()
-                        .bg(self.theme.status_attention())
-                        .absolute()
-                        .top(px(2.))
-                        .right(px(2.)),
+                        .bg(self.theme.status_attention()),
                 )
-            },
-        );
+            });
 
         let close_button = self.icon_tooltip_button(
             "deliverables-close",
@@ -394,7 +393,7 @@ impl StudioPanel {
             theme::interactive(id, SharedString::from(aria), &self.theme)
                 .px(self.theme.space(8.))
                 .py(px(3.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .cursor_pointer()
                 .text_xs()
                 .flex()
@@ -434,65 +433,74 @@ impl StudioPanel {
 
         let sheet = div()
             .id("deliverables-drawer")
+            .debug_selector(|| "deliverables-drawer".to_owned())
             .w(px(drawer_w))
             .h_full()
             .flex()
-            .flex_col()
-            .border_l_1()
-            .border_color(self.theme.line())
+            .flex_row()
             .bg(self.theme.card())
+            .child(theme::v_divider(&self.theme))
             .child(
                 div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(self.theme.space(8.))
-                    .px(self.theme.space(12.))
-                    .py(self.theme.space(10.))
-                    .border_b_1()
-                    .border_color(self.theme.line())
-                    .child(
-                        div()
-                            .p(px(2.))
-                            .rounded_lg()
-                            .bg(self.theme.soft())
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(tab_pill(
-                                RightDrawerTab::Deliverables,
-                                "chat.deliverables",
-                                "drawer-tab-deliverables",
-                                Some(deliverable_badge_count),
-                            ))
-                            .child(tab_pill(
-                                RightDrawerTab::Steps,
-                                "drawer.tab_steps",
-                                "drawer-tab-steps",
-                                None,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .children(width_toggle)
-                            .child(trace_toggle)
-                            .child(close_button),
-                    ),
-            )
-            .child(
-                theme::scroll_area("deliverables-scroll", &self.theme)
-                    .a11y_label(self.t("a11y.scroll_deliverables_drawer"))
                     .flex_1()
-                    .min_h_0()
-                    .child(body),
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(self.theme.space(8.))
+                            .px(self.theme.space(12.))
+                            .py(self.theme.space(10.))
+                            .child(
+                                div()
+                                    .p(px(2.))
+                                    .rounded(self.theme.radius_tile())
+                                    .bg(self.theme.soft())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .child(tab_pill(
+                                        RightDrawerTab::Deliverables,
+                                        "chat.deliverables",
+                                        "drawer-tab-deliverables",
+                                        Some(deliverable_badge_count),
+                                    ))
+                                    .child(tab_pill(
+                                        RightDrawerTab::Steps,
+                                        "drawer.tab_steps",
+                                        "drawer-tab-steps",
+                                        None,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .children(width_toggle)
+                                    .child(trace_toggle)
+                                    .child(close_button),
+                            ),
+                    )
+                    .child(theme::h_divider(&self.theme))
+                    .child(
+                        theme::scroll_area("deliverables-scroll", &self.theme)
+                            .a11y_label(
+                                self.t("a11y.scroll_deliverables_drawer"),
+                            )
+                            .flex_1()
+                            .min_h_0()
+                            .child(body),
+                    ),
             );
 
         let scale = crate::motion::travel_scale(self.theme.motion_policy());
-        if scale <= 0.0 {
+        let animated = if scale <= 0.0 {
             sheet.into_any_element()
         } else {
             sheet
@@ -509,7 +517,14 @@ impl StudioPanel {
                     },
                 )
                 .into_any_element()
-        }
+        };
+
+        div()
+            .id("deliverables-drawer-host")
+            .h_full()
+            .flex_none()
+            .child(animated)
+            .into_any_element()
     }
 
     fn work_inspector_view(
@@ -729,9 +744,9 @@ impl StudioPanel {
                 div()
                     .w_full()
                     .p(self.theme.space(12.))
-                    .rounded_xl()
+                    .rounded(self.theme.radius_card())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.canvas())
                     .flex()
                     .flex_col()
@@ -766,8 +781,61 @@ impl StudioPanel {
                             card.child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(self.theme.space(8.))
+                                    .when(is_running, |row| {
+                                        row.child(
+                                            theme::Button::new(
+                                                "work-inspector-stop",
+                                                self.t("drawer.work_stop"),
+                                            )
+                                            .variant(theme::ControlVariant::Ghost)
+                                            .size(theme::ControlSize::Small)
+                                            .render(
+                                                &self.theme,
+                                                cx.listener(
+                                                    move |panel, _, _, cx| {
+                                                        panel.stop_session_turn(
+                                                            &stop_id, cx,
+                                                        );
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    })
+                                    .when(show_open_session, |row| {
+                                        row.child(
+                                            theme::Button::new(
+                                                "work-inspector-open",
+                                                self.t("drawer.work_open_session"),
+                                            )
+                                            .variant(
+                                                theme::ControlVariant::Secondary,
+                                            )
+                                            .size(theme::ControlSize::Small)
+                                            .trailing_icon(
+                                                theme::icons::arrow_up_right()
+                                                    .size(px(12.)),
+                                            )
+                                            .render(
+                                                &self.theme,
+                                                cx.listener(
+                                                    move |panel, _, _, cx| {
+                                                        let root_id = panel
+                                                            .agent
+                                                            .root_session_id(
+                                                                &open_id,
+                                                            );
+                                                        panel.open_session(
+                                                            &root_id, cx,
+                                                        );
+                                                        panel.close_right_sheet(cx);
+                                                    },
+                                                ),
+                                            ),
+                                        )
+                                    })
                                     .when(
                                         has_pending_cards && !is_running,
                                         |row| {
@@ -815,61 +883,10 @@ impl StudioPanel {
                                                 ),
                                             )
                                         },
-                                    )
-                                    .when(show_open_session, |row| {
-                                    row.child(
-                                        theme::Button::new(
-                                            "work-inspector-open",
-                                            self.t("drawer.work_open_session"),
-                                        )
-                                        .variant(
-                                            theme::ControlVariant::Secondary,
-                                        )
-                                        .size(theme::ControlSize::Small)
-                                        .trailing_icon(
-                                            theme::icons::arrow_up_right()
-                                                .size(px(12.)),
-                                        )
-                                        .render(
-                                            &self.theme,
-                                            cx.listener(
-                                                move |panel, _, _, cx| {
-                                                    let root_id = panel
-                                                        .agent
-                                                        .root_session_id(
-                                                            &open_id,
-                                                        );
-                                                    panel.open_session(
-                                                        &root_id, cx,
-                                                    );
-                                                    panel.close_right_sheet(cx);
-                                                },
-                                            ),
-                                        ),
-                                    )
-                                })
-                                .when(is_running, |row| {
-                                    row.child(
-                                        theme::Button::new(
-                                            "work-inspector-stop",
-                                            self.t("drawer.work_stop"),
-                                        )
-                                        .variant(theme::ControlVariant::Ghost)
-                                        .size(theme::ControlSize::Small)
-                                        .render(
-                                            &self.theme,
-                                            cx.listener(
-                                                move |panel, _, _, cx| {
-                                                    panel.stop_session_turn(
-                                                        &stop_id, cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
-                                    )
-                                }),
-                        )
-                    }),
+                                    ),
+                            )
+                        },
+                    ),
             )
             .children(
                 session_attns
@@ -942,7 +959,7 @@ impl StudioPanel {
             .debug_selector(|| "work-inspector-reason-card".to_owned())
             .w_full()
             .p(self.theme.space(12.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
             .border_color(fg.opacity(0.45))
             .bg(self.theme.canvas())
@@ -1016,6 +1033,48 @@ impl StudioPanel {
                     .flex_wrap()
                     .items_center()
                     .gap(px(6.))
+                    .when(!dismissed && item.capabilities.can_dismiss, |row| {
+                        row.child(
+                            theme::Button::new(
+                                ("wi-dismiss", id.1),
+                                self.t("chat.attention_dismiss"),
+                            )
+                            .variant(theme::ControlVariant::Ghost)
+                            .size(theme::ControlSize::Small)
+                            .disabled(dismiss_busy)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.dismiss_attention(
+                                        dismiss_sid.clone(),
+                                        dismiss_key.clone(),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    })
+                    .when(item.capabilities.can_revise, |row| {
+                        row.child(
+                            theme::Button::new(
+                                ("wi-revise", id.1),
+                                self.t("chat.bg_work_revise"),
+                            )
+                            .variant(theme::ControlVariant::Secondary)
+                            .size(theme::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.begin_work_revision(
+                                        &revise_root,
+                                        &revise_wid,
+                                        revise_title.clone(),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                    })
                     .when(item.capabilities.can_retry_delivery, |row| {
                         row.child(
                             theme::Button::new(
@@ -1046,12 +1105,18 @@ impl StudioPanel {
                         retry_rid
                             .filter(|_| item.capabilities.can_retry_receipt),
                         |row, rid| {
+                            let variant =
+                                if item.capabilities.can_retry_delivery {
+                                    theme::ControlVariant::Secondary
+                                } else {
+                                    theme::ControlVariant::Primary
+                                };
                             row.child(
                                 theme::Button::new(
                                     ("wi-retry-rcpt", id.1),
                                     self.t("board.retry_dead_receipt"),
                                 )
-                                .variant(theme::ControlVariant::Primary)
+                                .variant(variant)
                                 .size(theme::ControlSize::Small)
                                 .render(
                                     &self.theme,
@@ -1061,49 +1126,7 @@ impl StudioPanel {
                                 ),
                             )
                         },
-                    )
-                    .when(item.capabilities.can_revise, |row| {
-                        row.child(
-                            theme::Button::new(
-                                ("wi-revise", id.1),
-                                self.t("chat.bg_work_revise"),
-                            )
-                            .variant(theme::ControlVariant::Secondary)
-                            .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
-                                    panel.begin_work_revision(
-                                        &revise_root,
-                                        &revise_wid,
-                                        revise_title.clone(),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                    })
-                    .when(!dismissed && item.capabilities.can_dismiss, |row| {
-                        row.child(
-                            theme::Button::new(
-                                ("wi-dismiss", id.1),
-                                self.t("chat.attention_dismiss"),
-                            )
-                            .variant(theme::ControlVariant::Ghost)
-                            .size(theme::ControlSize::Small)
-                            .disabled(dismiss_busy)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
-                                    panel.dismiss_attention(
-                                        dismiss_sid.clone(),
-                                        dismiss_key.clone(),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                    }),
+                    ),
             )
             .into_any_element()
     }
@@ -1171,9 +1194,9 @@ impl StudioPanel {
                 div()
                     .w_full()
                     .p(self.theme.space(12.))
-                    .rounded_xl()
+                    .rounded(self.theme.radius_card())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.canvas())
                     .flex()
                     .flex_col()
@@ -1199,7 +1222,7 @@ impl StudioPanel {
                         div()
                             .w_full()
                             .p(self.theme.space(10.))
-                            .rounded_lg()
+                            .rounded(self.theme.radius_control())
                             .bg(self.theme.soft().opacity(0.45))
                             .text_xs()
                             .text_color(self.theme.ink())
@@ -1217,6 +1240,23 @@ impl StudioPanel {
                             .flex_wrap()
                             .items_center()
                             .gap(self.theme.space(8.))
+                            .when(can_cancel, |row| {
+                                row.child(
+                                    theme::Button::new(
+                                        "receipt-inspector-cancel",
+                                        self.t("board.cancel_receipt"),
+                                    )
+                                    .variant(theme::ControlVariant::Ghost)
+                                    .size(theme::ControlSize::Small)
+                                    .render(
+                                        &self.theme,
+                                        cx.listener(move |panel, _, _, cx| {
+                                            panel
+                                                .cancel_receipt(&cancel_id, cx);
+                                        }),
+                                    ),
+                                )
+                            })
                             .when_some(hint, |row, session_id| {
                                 row.child(
                                     theme::Button::new(
@@ -1253,23 +1293,6 @@ impl StudioPanel {
                                             panel.retry_dead_receipt(
                                                 &retry_id, cx,
                                             );
-                                        }),
-                                    ),
-                                )
-                            })
-                            .when(can_cancel, |row| {
-                                row.child(
-                                    theme::Button::new(
-                                        "receipt-inspector-cancel",
-                                        self.t("board.cancel_receipt"),
-                                    )
-                                    .variant(theme::ControlVariant::Ghost)
-                                    .size(theme::ControlSize::Small)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
-                                            panel
-                                                .cancel_receipt(&cancel_id, cx);
                                         }),
                                     ),
                                 )
@@ -1365,7 +1388,7 @@ impl StudioPanel {
             .id("deliverables-failed-banner")
             .w_full()
             .p(self.theme.space(10.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
             .border_color(self.theme.danger().opacity(0.45))
             .bg(self.theme.danger().opacity(0.08))
@@ -1413,9 +1436,9 @@ impl StudioPanel {
                     .id(("deliverables-failed-item", index as u64))
                     .w_full()
                     .p(self.theme.space(8.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_tile())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.canvas())
                     .flex()
                     .flex_col()
@@ -1446,27 +1469,6 @@ impl StudioPanel {
                             .child(
                                 theme::Button::new(
                                     SharedString::from(format!(
-                                        "deliverables-fail-fix-{index}"
-                                    )),
-                                    self.t("drawer.fix_in_chat"),
-                                )
-                                .variant(theme::ControlVariant::Secondary)
-                                .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |panel, _, window, cx| {
-                                        panel.request_fix_in_chat(
-                                            fix_summary.clone(),
-                                            Some(fix_path.clone()),
-                                            Some(window),
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            )
-                            .child(
-                                theme::Button::new(
-                                    SharedString::from(format!(
                                         "deliverables-fail-locate-{index}"
                                     )),
                                     self.t("drawer.locate_card"),
@@ -1479,6 +1481,27 @@ impl StudioPanel {
                                         panel.locate_verification_card(
                                             &locate_report_id,
                                             &locate_path,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                            )
+                            .child(
+                                theme::Button::new(
+                                    SharedString::from(format!(
+                                        "deliverables-fail-fix-{index}"
+                                    )),
+                                    self.t("drawer.fix_in_chat"),
+                                )
+                                .variant(theme::ControlVariant::Secondary)
+                                .size(theme::ControlSize::Small)
+                                .render(
+                                    &self.theme,
+                                    cx.listener(move |panel, _, window, cx| {
+                                        panel.request_fix_in_chat(
+                                            fix_summary.clone(),
+                                            Some(fix_path.clone()),
                                             Some(window),
                                             cx,
                                         );
@@ -1512,7 +1535,7 @@ impl StudioPanel {
             )
             .px(self.theme.space(6.))
             .py(px(2.))
-            .rounded_md()
+            .rounded(self.theme.radius_control())
             .cursor_pointer()
             .text_xs()
             .bg(if active {
@@ -1554,7 +1577,7 @@ impl StudioPanel {
                         row.child(
                             div()
                                 .p(px(2.))
-                                .rounded_md()
+                                .rounded(self.theme.radius_tile())
                                 .bg(self.theme.soft())
                                 .flex()
                                 .items_center()
@@ -1686,9 +1709,9 @@ impl StudioPanel {
                 .min_w_0()
                 .px(self.theme.space(10.))
                 .py(self.theme.space(8.))
-                .rounded_xl()
+                .rounded(self.theme.radius_card())
                 .border_1()
-                .border_color(self.theme.line())
+                .border_color(self.theme.hairline())
                 .bg(self.theme.canvas())
                 .cursor_pointer()
                 .hover(|style| style.bg(self.theme.soft()))
@@ -1836,9 +1859,9 @@ impl StudioPanel {
                 .min_w_0()
                 .px(self.theme.space(10.))
                 .py(self.theme.space(8.))
-                .rounded_xl()
+                .rounded(self.theme.radius_card())
                 .border_1()
-                .border_color(self.theme.line())
+                .border_color(self.theme.hairline())
                 .bg(self.theme.canvas())
                 .cursor_pointer()
                 .hover(|style| style.bg(self.theme.soft()))
@@ -1897,33 +1920,140 @@ impl StudioPanel {
 #[cfg(test)]
 mod tests {
     use super::compute_drawer_width;
-    use crate::panel::StudioPanel;
+    use crate::panel::{StudioPanel, StudioSurface};
+    use gpui::prelude::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         std::env::temp_dir()
             .join(format!("flowy-deliverables-{}-{name}", std::process::id()))
     }
 
+    struct DockAndStudioHarness {
+        dock_visible: bool,
+        panel: gpui::Entity<StudioPanel>,
+    }
+
+    impl gpui::Render for DockAndStudioHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<'_, Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .when(self.dock_visible, |row| {
+                    row.child(
+                        gpui::div()
+                            .w(gpui::px(crate::deliverables::theme::DOCK_WIDTH))
+                            .h_full()
+                            .flex_none(),
+                    )
+                })
+                .child(self.panel.clone())
+        }
+    }
+
+    fn build_harness<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        tag: &str,
+        dock_visible: bool,
+    ) -> (
+        gpui::Entity<StudioPanel>,
+        std::path::PathBuf,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "flowy-deliverables-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos(),
+        ));
+        let store_root = root.clone();
+        let (harness, cx) = cx.add_window_view(move |window, cx| {
+            let ui = crate::deliverables::theme::UiContext::new(
+                crate::deliverables::theme::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            let panel = cx.new(|cx| {
+                StudioPanel::new(
+                    crate::panel::StudioConfig {
+                        product: "Flowy",
+                        i18n: flowy_i18n::I18n::embedded("Flowy"),
+                        model: flowy_agent::Model::Lite,
+                        plan: flowy_agent::Plan::Free,
+                        model_info_version: String::new(),
+                        model_info_open: false,
+                        store_root,
+                        llm: flowy_agent::LlmConfig {
+                            api_key: None,
+                            ..flowy_agent::LlmConfig::default()
+                        },
+                    },
+                    ui,
+                    window,
+                    cx,
+                )
+            });
+            DockAndStudioHarness {
+                dock_visible,
+                panel,
+            }
+        });
+        let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
+        (panel, root, cx)
+    }
+
+    fn draw_settled(cx: &mut gpui::VisualTestContext) {
+        for step in 0..24 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(48));
+            cx.run_until_parked();
+            let callbacks = cx.update(|window, cx| {
+                let pending = window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+                pending
+            });
+            if step >= 4 && callbacks == 0 {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
     #[test]
     fn drawer_width_clamps_responsively_across_viewports_and_dock() {
-        // 1280px with dock open: 1280 - 248 - 420 = 612px available -> compact 360, wide 563.2
-        assert_eq!(compute_drawer_width(1280.0, true, false), (360.0, true));
-        let (wide_1280, can_wide_1280) =
-            compute_drawer_width(1280.0, true, true);
+        // 1280px window with 248px dock -> workspace_w = 1032px, available = 612px
+        assert_eq!(compute_drawer_width(1032.0, false), (360.0, true));
+        let (wide_1280, can_wide_1280) = compute_drawer_width(1032.0, true);
         assert!(can_wide_1280);
-        assert!((wide_1280 - 563.2).abs() < 0.01);
+        assert!((wide_1280 - 557.28).abs() < 0.01);
 
-        // 960px with dock open: 960 - 248 - 420 = 292px available -> clamps below WIDE_MIN_W
-        let (narrow_open, can_wide_narrow) =
-            compute_drawer_width(960.0, true, true);
+        // 960px window with 248px dock -> workspace_w = 712px, available = 292px
+        let (narrow_open, can_wide_narrow) = compute_drawer_width(712.0, true);
         assert!(!can_wide_narrow);
         assert!((narrow_open - 292.0).abs() < 0.01);
 
-        // 960px with dock hidden: 960 - 0 - 420 = 540px -> wide toggle unlocked
+        // 900px window with 248px dock -> workspace_w = 652px, available clamps to 280px
+        let (narrow_900, can_wide_900) = compute_drawer_width(652.0, true);
+        assert!(!can_wide_900);
+        assert!((narrow_900 - 280.0).abs() < 0.01);
+
+        // 960px window with dock hidden -> workspace_w = 960px, available = 540px -> wide unlocked
         let (narrow_dock_hidden, can_wide_hidden) =
-            compute_drawer_width(960.0, false, true);
+            compute_drawer_width(960.0, true);
         assert!(can_wide_hidden);
-        assert!((narrow_dock_hidden - 480.0).abs() < 0.01);
+        assert!((narrow_dock_hidden - 518.4).abs() < 0.01);
+
+        // Unmeasured fallback (`0.0`) stays compact with wide toggle hidden
+        // so narrow windows never flash wide mode before workspace prepaint.
+        assert_eq!(compute_drawer_width(0.0, false), (360.0, false));
+        assert_eq!(compute_drawer_width(0.0, true), (360.0, false));
     }
 
     #[test]
@@ -1945,5 +2075,142 @@ mod tests {
 
         let _ = std::fs::remove_file(safe);
         let _ = std::fs::remove_file(script);
+    }
+
+    #[gpui::test]
+    fn deliverables_drawer_resizes_via_prepaint_bounds(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) = build_harness(cx, "resize", true);
+        panel.update(cx, |panel, cx| {
+            panel.right_drawer_open = true;
+            panel.dock_visible = true;
+            panel.drawer_wide = true;
+            cx.notify();
+        });
+
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+        draw_settled(cx);
+        let wide_bounds = cx
+            .debug_bounds("deliverables-drawer")
+            .expect("deliverables-drawer bounds at 1280");
+        assert!(
+            (f32::from(wide_bounds.size.width) - 557.28).abs() < 2.0,
+            "expected wide drawer ~557.3px at 1280px with dock, got {:?}",
+            wide_bounds.size.width
+        );
+        assert!(cx.debug_bounds("drawer-width-toggle").is_some());
+
+        cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(720.)));
+        draw_settled(cx);
+        let narrow_bounds = cx
+            .debug_bounds("deliverables-drawer")
+            .expect("deliverables-drawer bounds at 960");
+        assert!(
+            (f32::from(narrow_bounds.size.width) - 292.0).abs() < 2.0,
+            "expected clamped drawer ~292px at 960px with dock, got {:?}",
+            narrow_bounds.size.width
+        );
+        assert!(cx.debug_bounds("drawer-width-toggle").is_none());
+
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+        draw_settled(cx);
+        let restored_bounds = cx
+            .debug_bounds("deliverables-drawer")
+            .expect("deliverables-drawer bounds restored to 1280");
+        assert!(
+            (f32::from(restored_bounds.size.width) - 557.28).abs() < 2.0,
+            "expected drawer to restore ~557.3px at 1280px with dock, got {:?}",
+            restored_bounds.size.width
+        );
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn narrow_900x640_drawer_opens_compact_on_frame_one_without_flash_or_inflation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) = build_harness(cx, "narrow-900", true);
+        panel.update(cx, |panel, cx| {
+            panel.surface = StudioSurface::Chat;
+            panel.dock_visible = true;
+            panel.drawer_wide = true;
+            panel.right_drawer_open = false;
+            panel.feed.update(cx, |feed, cx| {
+                feed.sync_history(
+                    Some("narrow-900".to_owned()),
+                    flowy_agent::ChatHistory {
+                        rows: vec![flowy_agent::ChatLine::Assistant {
+                            text: format!(
+                                "```\n{}\n```",
+                                "wide_unbroken_token_".repeat(48)
+                            ),
+                        }],
+                        roles: vec![flowy_agent::ChatLineRole::PublicReply],
+                        status: flowy_agent::TurnStatus::Completed,
+                        ..flowy_agent::ChatHistory::default()
+                    },
+                    cx,
+                );
+            });
+            cx.notify();
+        });
+
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(640.)));
+        draw_settled(cx);
+        let measured_before =
+            cx.read_entity(&panel, |panel, _| panel.workspace_width_px);
+        assert!(
+            (measured_before - 652.0).abs() < 2.0,
+            "persistent workspace PrepaintBounds must measure ~652px before drawer opens, got {measured_before}"
+        );
+
+        // Open the drawer while `drawer_wide == true` and inspect frame 1
+        // immediately: it must clamp to ~280px with no wide-toggle flash.
+        panel.update(cx, |panel, cx| {
+            panel.right_drawer_open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let frame1_bounds = cx
+            .debug_bounds("deliverables-drawer")
+            .expect("deliverables-drawer bounds on frame 1");
+        assert!(
+            (f32::from(frame1_bounds.size.width) - 280.0).abs() < 2.0,
+            "frame 1 at 900x640 must open at compact ~280px (no 520px flash), got {:?}",
+            frame1_bounds.size.width
+        );
+        assert!(
+            cx.debug_bounds("drawer-width-toggle").is_none(),
+            "frame 1 at 900x640 must not flash drawer-width-toggle"
+        );
+
+        // Additional frames with wide chat content must never inflate width,
+        // and once the 32px slide-in spring settles the drawer stays strictly
+        // inside the 900px viewport.
+        draw_settled(cx);
+        let settled_bounds = cx
+            .debug_bounds("deliverables-drawer")
+            .expect("deliverables-drawer settled bounds at 900x640");
+        assert!(
+            (f32::from(settled_bounds.size.width) - 280.0).abs() < 2.0,
+            "drawer width must remain stably ~280px without feedback inflation, got {:?}",
+            settled_bounds.size.width
+        );
+        assert!(
+            settled_bounds.right() <= gpui::px(901.0),
+            "settled drawer must stay inside 900px viewport: {settled_bounds:?}"
+        );
+        let measured_after =
+            cx.read_entity(&panel, |panel, _| panel.workspace_width_px);
+        assert!(
+            (measured_after - 652.0).abs() < 2.0,
+            "workspace width must not inflate past ~652px, got {measured_after}"
+        );
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

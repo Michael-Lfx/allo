@@ -1,10 +1,9 @@
-use flowy_i18n::I18n;
 use flowy_ui::{self as ui, icons};
 use gpui::{
-    Context, Entity, Focusable, FontWeight, Rgba, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    Context, Entity, Focusable, FontWeight, Subscription, Window, div,
+    prelude::*, px,
 };
-use gpui_kit::base::input::{InputEditorStyle, InputEvent, TextareaState};
+use gpui_kit::base::input::{InputEvent, TextareaState};
 
 use crate::panel::StudioPanel;
 
@@ -39,8 +38,6 @@ impl LaunchMode {
 
 pub struct AutomationDraft {
     prompt: Entity<TextareaState>,
-    placeholder: SharedString,
-    placeholder_color: Option<Rgba>,
     _input_subscription: Subscription,
     pub(crate) started: bool,
     show_modes: bool,
@@ -49,55 +46,18 @@ pub struct AutomationDraft {
 
 impl AutomationDraft {
     pub(crate) fn new(
-        i18n: &I18n,
         window: &mut Window,
         cx: &mut Context<'_, StudioPanel>,
     ) -> Self {
-        let placeholder = SharedString::from(i18n.t("auto.prompt_placeholder"));
-        let prompt = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx);
-            state.set_placeholder(placeholder.clone(), window, cx);
-            state
-        });
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
         let input_subscription =
             cx.subscribe(&prompt, |_, _, _: &InputEvent, cx| cx.notify());
         Self {
             prompt,
-            placeholder,
-            placeholder_color: None,
             _input_subscription: input_subscription,
             started: false,
             show_modes: true,
             launch_mode: None,
-        }
-    }
-
-    pub(crate) fn sync_editor(
-        &mut self,
-        placeholder: SharedString,
-        theme: ui::ResolvedTheme,
-        window: &mut Window,
-        cx: &mut Context<'_, StudioPanel>,
-    ) {
-        let muted = theme.muted();
-        let placeholder_changed = self.placeholder != placeholder;
-        let color_changed = self.placeholder_color != Some(muted);
-        if placeholder_changed || color_changed {
-            self.placeholder = placeholder.clone();
-            self.placeholder_color = Some(muted);
-            self.prompt.update(cx, |state, cx| {
-                if placeholder_changed {
-                    state.set_placeholder(placeholder, window, cx);
-                }
-                if color_changed {
-                    state.set_editor_style(InputEditorStyle {
-                        muted_foreground: muted.into(),
-                        caret: theme.ink().into(),
-                        selection: theme.focus_ring().opacity(0.28).into(),
-                        ..InputEditorStyle::default()
-                    });
-                }
-            });
         }
     }
 
@@ -255,13 +215,14 @@ impl StudioPanel {
     }
 
     fn automation_overview_card(&self, mode: LaunchMode) -> impl IntoElement {
+        let card_radius = self.theme.radius_card();
         div()
             .flex_1()
             .flex_basis(px(280.))
             .min_w_0()
-            .rounded_xl()
+            .rounded(card_radius)
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.card())
             .overflow_hidden()
             .child(
@@ -270,7 +231,7 @@ impl StudioPanel {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .rounded_t_xl()
+                    .rounded_t(card_radius)
                     .bg(self.theme.soft())
                     .p(self.theme.space(20.))
                     .child(match mode {
@@ -308,7 +269,7 @@ impl StudioPanel {
         Self::automation_diagram()
             .child(
                 div()
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.card())
                     .p(self.theme.space(10.))
                     .flex()
@@ -376,7 +337,7 @@ impl StudioPanel {
     ) -> impl IntoElement {
         div()
             .min_h(px(38.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .bg(self.theme.card())
             .px(self.theme.space(10.))
             .py(self.theme.space(7.))
@@ -398,7 +359,7 @@ impl StudioPanel {
             .child(
                 icon.size(px(15.))
                     .flex_shrink_0()
-                    .text_color(self.theme.focus_ring()),
+                    .text_color(self.theme.ink()),
             )
             .child(div().min_w_0().text_sm().child(self.t(label)))
     }
@@ -450,9 +411,9 @@ impl StudioPanel {
         let mode = self.automation.launch_mode;
         let placeholder = self.t("auto.prompt_placeholder");
         div()
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.card())
             .px(self.theme.space(16.))
             .py(self.theme.space(12.))
@@ -460,17 +421,15 @@ impl StudioPanel {
             .flex_col()
             .gap(self.theme.space(10.))
             .child(
-                div()
-                    .id("automation-draft")
-                    .aria_label(placeholder)
-                    .w_full()
-                    .min_h(px(62.))
-                    .max_h(px(160.))
-                    .child(ui::text_area(
-                        "automation-draft-input",
-                        &self.automation.prompt,
-                        &self.theme,
-                    )),
+                ui::TextAreaField::new(
+                    "automation-draft",
+                    placeholder.clone(),
+                    self.automation.prompt.clone(),
+                )
+                .placeholder(placeholder)
+                .quiet()
+                .height(px(92.))
+                .render(&self.theme, cx),
             )
             .child(
                 div()
@@ -516,11 +475,9 @@ impl StudioPanel {
                         .render(&self.theme, |_, _, _| {}),
                     ),
             )
+            .child(ui::h_divider(&self.theme))
             .child(
                 div()
-                    .pt(self.theme.space(8.))
-                    .border_t_1()
-                    .border_color(self.theme.line())
                     .text_xs()
                     .text_color(self.theme.muted())
                     .child(self.t("auto.later")),
@@ -579,12 +536,9 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let selected = self.automation.launch_mode == Some(mode);
+        let card_bg = self.theme.card();
+        let hover_border = self.theme.control_border_hover();
         ui::interactive(mode.title(), self.t(mode.title()), &self.theme)
-            .aria_toggled(if selected {
-                gpui::accesskit::Toggled::True
-            } else {
-                gpui::accesskit::Toggled::False
-            })
             .flex_1()
             .flex_basis(px(160.))
             .min_w_0()
@@ -594,18 +548,26 @@ impl StudioPanel {
             .gap(self.theme.space(9.))
             .px(self.theme.space(12.))
             .py(self.theme.space(6.))
-            .rounded_lg()
-            .when(selected, |d| {
-                d.border_color(self.theme.accent()).bg(self.theme.card())
+            .rounded(self.theme.radius_control())
+            .border_1()
+            .border_color(if selected {
+                self.theme.accent()
+            } else {
+                self.theme.control_border()
             })
-            .when(!selected, |d| d.bg(self.theme.soft()))
-            .hover(|s| s.bg(self.theme.card()).border_color(self.theme.line()))
-            .child(
-                mode.icon()
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .text_color(self.theme.focus_ring()),
-            )
+            .bg(if selected {
+                self.theme.card()
+            } else {
+                self.theme.soft()
+            })
+            .hover(move |s| s.bg(card_bg).border_color(hover_border))
+            .child(mode.icon().size(px(16.)).flex_shrink_0().text_color(
+                if selected {
+                    self.theme.accent()
+                } else {
+                    self.theme.muted()
+                },
+            ))
             .child(
                 div()
                     .flex_1()
@@ -618,7 +580,7 @@ impl StudioPanel {
                 row.child(
                     icons::check()
                         .size(px(14.))
-                        .text_color(self.theme.focus_ring()),
+                        .text_color(self.theme.accent()),
                 )
             })
             .on_click(cx.listener(move |panel, _, window, cx| {
@@ -643,16 +605,13 @@ impl StudioPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.t("auto.suggestions")),
             )
+            .child(ui::h_divider(&self.theme))
             .child(
-                div()
-                    .border_t_1()
-                    .border_color(self.theme.line())
-                    .flex()
-                    .flex_wrap()
-                    .gap(self.theme.space(8.))
-                    .children(SUGGESTIONS.iter().map(|example| {
-                        self.automation_suggestion(example, cx)
-                    })),
+                div().flex().flex_wrap().gap(self.theme.space(8.)).children(
+                    SUGGESTIONS
+                        .iter()
+                        .map(|example| self.automation_suggestion(example, cx)),
+                ),
             )
     }
 
@@ -668,7 +627,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(self.theme.space(6.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .px(self.theme.space(10.))
             .py(self.theme.space(12.))
             .hover(|d| d.bg(self.theme.card()))
@@ -683,7 +642,7 @@ impl StudioPanel {
                         (example.icon)()
                             .size(px(14.))
                             .flex_shrink_0()
-                            .text_color(self.theme.focus_ring()),
+                            .text_color(self.theme.ink()),
                     )
                     .child(div().min_w_0().child(self.t(example.source))),
             )

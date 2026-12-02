@@ -628,7 +628,7 @@ impl FlowyApp {
 
     pub(super) fn quick_search_layer(
         &mut self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let query_tokens =
@@ -640,7 +640,6 @@ impl FlowyApp {
             self.quick_search.selected.min(rows.len() - 1)
         };
         self.quick_search.selected = selected;
-        let frame = self.theme.modal_size(window.viewport_size());
         let sub_font = ui::ui_font();
         let mut title_font = sub_font.clone();
         title_font.weight = FontWeight::MEDIUM;
@@ -649,10 +648,7 @@ impl FlowyApp {
 
         let mut scope_bar = div()
             .w_full()
-            .px_3()
-            .py(px(7.))
-            .border_b_1()
-            .border_color(self.theme.line())
+            .pb(px(10.))
             .flex()
             .flex_wrap()
             .items_center()
@@ -660,37 +656,46 @@ impl FlowyApp {
         for (idx, scope) in SearchScope::ALL.into_iter().enumerate() {
             let active = self.quick_search.scope == scope;
             let label = self.t(scope.label_key());
+            let hover_bg = self.theme.tab_selected_bg();
+            let hover_ink = self.theme.ink();
             scope_bar = scope_bar.child(
                 ui::interactive(
                     ("quick-search-scope", idx as u64),
                     label.clone(),
                     &self.theme,
                 )
-                .px(px(9.))
-                .py(px(3.))
-                .rounded_full()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(self.theme.radius_control())
+                .border_1()
+                .border_color(if active {
+                    self.theme.control_border()
+                } else {
+                    self.theme.hairline()
+                })
                 .cursor_pointer()
-                .text_xs()
+                .font(ui::ui_font())
+                .text_size(self.theme.helper_size())
                 .font_weight(if active {
                     FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
                 .bg(if active {
-                    self.theme.ink()
+                    self.theme.tab_selected_bg()
                 } else {
-                    self.theme.soft()
+                    self.theme.card()
                 })
                 .text_color(if active {
-                    self.theme.on_ink()
+                    self.theme.tab_selected()
                 } else {
-                    self.theme.muted()
+                    self.theme.tab_idle()
                 })
-                .hover(|s| {
+                .hover(move |s| {
                     if active {
                         s
                     } else {
-                        s.text_color(self.theme.ink())
+                        s.bg(hover_bg).text_color(hover_ink)
                     }
                 })
                 .on_click(cx.listener(move |app, _, window, cx| {
@@ -702,9 +707,17 @@ impl FlowyApp {
 
         let mut list = ui::scroll_area("quick-search-list", &self.theme)
             .track_scroll(&self.quick_search.scroll)
+            .flex_shrink_1()
+            .min_h_0()
             .max_h_viewport(px(360.))
             .a11y_label(self.t("a11y.scroll_quick_search"))
-            .viewport_style(|v| v.flex().flex_col().gap(px(2.)).px_2().py_2());
+            .viewport_style(|v| {
+                v.flex().flex_col().gap(px(2.)).pt(px(8.)).pb(px(4.))
+            });
+        #[cfg(test)]
+        {
+            list = list.debug_selector(|| "quick-search-list".to_owned());
+        }
 
         if rows.is_empty() {
             list = list.child(
@@ -713,7 +726,8 @@ impl FlowyApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_sm()
+                    .font(ui::ui_font())
+                    .text_size(self.theme.body_size())
                     .text_color(self.theme.muted())
                     .child(self.t("search.empty")),
             );
@@ -727,7 +741,8 @@ impl FlowyApp {
                             .px_2()
                             .pt(if idx == 0 { px(2.) } else { px(8.) })
                             .pb(px(3.))
-                            .text_xs()
+                            .font(ui::ui_font())
+                            .text_size(self.theme.helper_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.muted())
                             .child(self.t(row.section_key)),
@@ -756,6 +771,11 @@ impl FlowyApp {
                     )
                 });
                 let badge = row.badge;
+                let hover_bg = if is_selected {
+                    self.theme.dock_selected()
+                } else {
+                    self.theme.dock_hover()
+                };
                 list = list.child(
                     ui::interactive(
                         ("quick-search-row", idx as u64),
@@ -765,14 +785,14 @@ impl FlowyApp {
                     .w_full()
                     .px(px(10.))
                     .py(px(8.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .cursor_pointer()
                     .bg(if is_selected {
                         self.theme.dock_selected()
                     } else {
-                        self.theme.canvas()
+                        self.theme.card()
                     })
-                    .hover(|el| el.bg(self.theme.dock_selected()))
+                    .hover(move |el| el.bg(hover_bg))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -800,7 +820,8 @@ impl FlowyApp {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .truncate()
-                                            .text_sm()
+                                            .font(ui::ui_font())
+                                            .text_size(self.theme.body_size())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
                                             .child(title_node),
@@ -811,9 +832,14 @@ impl FlowyApp {
                                                 .flex_none()
                                                 .px(px(6.))
                                                 .py(px(1.))
-                                                .rounded_md()
+                                                .rounded(
+                                                    self.theme.radius_control(),
+                                                )
                                                 .bg(self.theme.soft())
-                                                .text_xs()
+                                                .font(ui::ui_font())
+                                                .text_size(
+                                                    self.theme.helper_size(),
+                                                )
                                                 .text_color(self.theme.muted())
                                                 .child(label),
                                         )
@@ -826,7 +852,8 @@ impl FlowyApp {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_xs()
+                                        .font(ui::ui_font())
+                                        .text_size(self.theme.helper_size())
                                         .text_color(self.theme.muted())
                                         .child(sub),
                                 )
@@ -836,86 +863,65 @@ impl FlowyApp {
             }
         }
 
-        let dialog = ui::dialog(
-            "quick-search-card",
+        let search_field = ui::SearchField::new(
+            "quick-search-input",
             self.t("titlebar.search"),
-            &self.theme,
-            &self.ui,
-            cx,
+            self.quick_search.query.clone(),
         )
-        .w(px(560.))
-        .max_w(frame.width)
-        .max_h(frame.height)
-        .bg(self.theme.canvas())
-        .rounded(self.theme.modal_radius())
-        .border_1()
-        .border_color(self.theme.line())
-        .shadow_md()
-        .flex()
-        .flex_col()
-        .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+        .placeholder(self.t("search.placeholder"))
+        .quiet()
+        .render(&self.theme, cx)
         .on_action(cx.listener(
             |app, _: &flowy_studio::SubmitComposer, _, cx| {
                 app.confirm_quick_search(cx);
             },
-        ))
-        .child(
-            div()
-                .w_full()
-                .px_3()
-                .py(px(10.))
-                .border_b_1()
-                .border_color(self.theme.line())
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    ui::icons::search()
-                        .size(px(16.))
-                        .text_color(self.theme.muted()),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(
-                        ui::TextField::new(
-                            "quick-search-input",
-                            self.t("titlebar.search"),
-                            self.quick_search.query.clone(),
-                        )
-                        .placeholder(self.t("search.placeholder"))
-                        .quiet()
-                        .render(&self.theme, cx),
-                    ),
-                )
-                .child(
-                    div()
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded_md()
-                        .bg(self.theme.soft())
-                        .text_xs()
-                        .text_color(self.theme.muted())
-                        .child("Esc"),
-                ),
-        )
-        .child(scope_bar)
-        .child(list)
-        .child(
-            div()
-                .w_full()
-                .px_3()
-                .py(px(8.))
-                .border_t_1()
-                .border_color(self.theme.line())
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .text_color(self.theme.muted())
-                .child(self.t("search.footer_hint"))
-                .child("Ctrl+K"),
-        );
+        ));
 
-        ui::modal_layer("quick-search-layer", &self.theme, &self.ui, dialog)
+        let esc_hint = div()
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(self.theme.radius_control())
+            .bg(self.theme.soft())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .font(ui::ui_font())
+            .text_size(self.theme.helper_size())
+            .text_color(self.theme.muted())
+            .child("Esc");
+
+        let body = div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(scope_bar)
+            .child(ui::h_divider(&self.theme))
+            .child(list);
+
+        ui::ModalShell::new("quick-search-card", self.t("titlebar.search"))
+            .layer_id("quick-search-layer")
+            .size(ui::ModalSize::Medium)
+            .debug_selector("quick-search-card")
+            .header(search_field)
+            .header_actions(esc_hint)
+            .scrollable(false)
+            .body(body)
+            .footer_leading(
+                div()
+                    .font(ui::ui_font())
+                    .text_size(self.theme.helper_size())
+                    .text_color(self.theme.muted())
+                    .child(self.t("search.footer_hint")),
+            )
+            .footer(
+                div()
+                    .font(ui::ui_font())
+                    .text_size(self.theme.helper_size())
+                    .text_color(self.theme.muted())
+                    .child("Ctrl+K"),
+            )
+            .render(&self.theme, &self.ui, cx)
     }
 }
 
@@ -994,5 +1000,108 @@ mod tests {
         assert_eq!(SearchScope::Skills.step(1), SearchScope::All);
         assert_eq!(SearchScope::All.step(-1), SearchScope::Skills);
         assert_eq!(SearchScope::Library.step(-1), SearchScope::Sessions);
+    }
+
+    #[gpui::test]
+    fn quick_search_modal_centers_with_24px_inset_and_medium_width(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
+        use crate::session::SessionStore;
+        use flowy_ui::ModalSize;
+
+        let root = test_root("quick-search-modal");
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                app.open_search(window, cx);
+                assert_eq!(app.active_dialog, ActiveDialog::QuickSearch);
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "quick-search-card",
+            ModalSize::Medium.max_width(),
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn quick_search_list_never_overflows_modal_on_short_and_narrow_viewports(
+        cx: &gpui::TestAppContext,
+    ) {
+        use crate::app::{
+            Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, open_sized_app, settle_frames,
+                test_root,
+            },
+        };
+        use flowy_ui::ModalSize;
+        use gpui::px;
+
+        for (width, height, tag) in
+            [(800., 500., "800x500"), (900., 640., "900x640")]
+        {
+            let root = test_root(&format!("quick-search-{tag}"));
+            let (app, mut vcx) = open_sized_app(cx, &root, width, height);
+            vcx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.screen = Screen::Main;
+                    app.ota.checked = true;
+                    let agent = app.studio.read(cx).agent.clone();
+                    for idx in 0..16 {
+                        if let Ok(id) = agent.create_session() {
+                            let _ = agent.rename_session(
+                                &id,
+                                &format!("Quarterly planning review {idx}"),
+                            );
+                        }
+                    }
+                    app.open_search(window, cx);
+                    assert_eq!(app.active_dialog, ActiveDialog::QuickSearch);
+                });
+            });
+            settle_frames(&mut vcx);
+
+            let card = assert_selector_centered(
+                &mut vcx,
+                "quick-search-card",
+                ModalSize::Medium.max_width(),
+            );
+            let list = vcx
+                .debug_bounds("quick-search-list")
+                .unwrap_or_else(|| panic!("{tag}: quick-search-list bounds"));
+            assert!(
+                list.size.height > px(40.),
+                "{tag}: quick-search-list collapsed: {list:?}"
+            );
+            assert!(
+                list.top() >= card.top() - px(0.5)
+                    && list.bottom() <= card.bottom() + px(0.5)
+                    && list.left() >= card.left() - px(0.5)
+                    && list.right() <= card.right() + px(0.5),
+                "{tag}: quick-search-list {list:?} overflowed card {card:?}"
+            );
+
+            drop(app);
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 }

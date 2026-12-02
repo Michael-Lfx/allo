@@ -2,7 +2,6 @@ use super::{StudioEvent, StudioPanel, StudioSurface};
 use crate::drawer_preview::{DrawerPreviewBody, PreviewMode};
 use flowy_agent::FileEntry;
 use gpui::{Context, Focusable, Window};
-use std::time::Duration;
 
 impl StudioPanel {
     pub(crate) fn clear_right_sheet(&mut self) {
@@ -241,7 +240,7 @@ impl StudioPanel {
         self.drawer_preview.copy_task =
             Some(cx.spawn(async move |weak, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(1500))
+                    .timer(crate::motion::DRAWER_COPY_FEEDBACK)
                     .await;
                 let _ = weak.update(cx, |panel, cx| {
                     if panel.drawer_preview.copied_generation
@@ -321,7 +320,7 @@ impl StudioPanel {
         self.drawer_step_copied = Some((item_id.clone(), epoch));
         self.drawer_step_copy_task = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(1500))
+                .timer(crate::motion::DRAWER_COPY_FEEDBACK)
                 .await;
             let _ = weak.update(cx, |panel, cx| {
                 if panel.drawer_step_copied == Some((item_id, epoch)) {

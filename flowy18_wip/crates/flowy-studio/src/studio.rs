@@ -55,7 +55,8 @@ impl crate::panel::StudioPanel {
                     .aria_label(message.clone())
                     .px(self.theme.space(32.))
                     .py(self.theme.space(8.))
-                    .text_sm()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.body_size())
                     .text_color(self.theme.muted())
                     .child(message),
             );
@@ -86,6 +87,7 @@ impl crate::panel::StudioPanel {
                 .flex()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .child(content)
                 .children(drawer),
         );
@@ -194,7 +196,18 @@ impl crate::panel::StudioPanel {
                 }
             }
         }
-        column
+        let weak_panel = cx.entity().downgrade();
+        theme::PrepaintBounds::new(column, move |bounds, cx| {
+            let next_w = f32::from(bounds.size.width);
+            if next_w >= 200.0 {
+                let _ = weak_panel.update(cx, |panel, cx| {
+                    if (panel.workspace_width_px - next_w).abs() > 2.0 {
+                        panel.workspace_width_px = next_w;
+                        cx.notify();
+                    }
+                });
+            }
+        })
     }
 
     fn model_info(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -204,8 +217,8 @@ impl crate::panel::StudioPanel {
             .w(px(320.))
             .bg(self.theme.card())
             .border_1()
-            .border_color(self.theme.line())
-            .rounded_xl()
+            .border_color(self.theme.modal_border())
+            .rounded(self.theme.radius_card())
             .shadow_md()
             .p(self.theme.space(16.))
             .flex()
@@ -219,15 +232,17 @@ impl crate::panel::StudioPanel {
                     .child(theme::icons::sparkles())
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font(theme::ui_font())
+                            .text_size(self.theme.section_title_size())
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .whitespace_normal()
                             .child(self.t("model.title")),
                     ),
             )
             .child(
                 div()
-                    .text_sm()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.body_size())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(self.t("model.body")),
@@ -277,11 +292,6 @@ impl crate::panel::StudioPanel {
         )
         .occlude()
         .w(px(400.))
-        .bg(self.theme.card())
-        .border_1()
-        .border_color(self.theme.line())
-        .rounded_xl()
-        .shadow_md()
         .p_0()
         .overflow_hidden();
 
@@ -314,8 +324,9 @@ impl crate::panel::StudioPanel {
                 .gap(self.theme.space(8.))
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font(theme::ui_font())
+                        .text_size(self.theme.body_size())
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(if locked {
                             self.theme.muted()
                         } else {
@@ -328,9 +339,10 @@ impl crate::panel::StudioPanel {
                         div()
                             .px(self.theme.space(6.))
                             .py(px(1.))
-                            .rounded_md()
+                            .rounded(self.theme.radius_pill())
                             .bg(self.theme.soft())
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(self.t("model.pro")),
                     )
@@ -352,7 +364,7 @@ impl crate::panel::StudioPanel {
                     .w_full()
                     .px(self.theme.space(12.))
                     .py(self.theme.space(8.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -363,7 +375,8 @@ impl crate::panel::StudioPanel {
                     .child(title_row)
                     .child(
                         div()
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
                             .text_color(self.theme.muted())
                             .whitespace_normal()
                             .child(detail),
@@ -380,37 +393,31 @@ impl crate::panel::StudioPanel {
         }
         // The embedded font has no "↻" glyph, so draw the refresh icon as an
         // SVG instead of relying on a Unicode character.
-        menu = menu.child(
-            div()
-                .mt(px(4.))
-                .pt(px(4.))
-                .border_t_1()
-                .border_color(self.theme.line())
-                .child(
-                    theme::menu_item(
-                        "refresh-cloud-models",
-                        self.t("model.refresh"),
-                        self.catalog_loading,
-                        &self.theme,
-                        cx.listener(|_, _, _, cx| {
-                            cx.emit(crate::panel::StudioEvent::RefreshModels);
-                        }),
-                    )
-                    .w_full()
-                    .px(self.theme.space(12.))
-                    .py(px(6.))
-                    .rounded_lg()
-                    .text_xs()
-                    .text_color(self.theme.muted())
-                    .flex()
-                    .items_center()
-                    .gap(self.theme.space(6.))
-                    .child(
-                        theme::icons::refresh_cw()
-                            .size(px(12.))
-                            .text_color(self.theme.muted()),
-                    ),
-                ),
+        menu = menu.child(theme::h_divider(&self.theme)).child(
+            theme::menu_item(
+                "refresh-cloud-models",
+                self.t("model.refresh"),
+                self.catalog_loading,
+                &self.theme,
+                cx.listener(|_, _, _, cx| {
+                    cx.emit(crate::panel::StudioEvent::RefreshModels);
+                }),
+            )
+            .w_full()
+            .px(self.theme.space(12.))
+            .py(px(6.))
+            .rounded(self.theme.radius_control())
+            .font(theme::ui_font())
+            .text_size(self.theme.helper_size())
+            .text_color(self.theme.muted())
+            .flex()
+            .items_center()
+            .gap(self.theme.space(6.))
+            .child(
+                theme::icons::refresh_cw()
+                    .size(px(12.))
+                    .text_color(self.theme.muted()),
+            ),
         );
         outer.child(menu)
     }
@@ -446,15 +453,17 @@ impl crate::panel::StudioPanel {
                 .min_w_0()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font(theme::ui_font())
+                        .text_size(self.theme.body_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
                         .whitespace_nowrap()
                         .child(self.t("board.title")),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.helper_size())
                         .text_color(self.theme.muted())
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -481,7 +490,8 @@ impl crate::panel::StudioPanel {
                     div()
                         .min_w_0()
                         .flex_shrink(1.0)
-                        .text_sm()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.body_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
                         .overflow_hidden()
@@ -541,9 +551,10 @@ impl crate::panel::StudioPanel {
                     .max_w(px(280.))
                     .h(px(24.))
                     .px(self.theme.space(8.))
-                    .rounded_full()
+                    .rounded(self.theme.radius_pill())
                     .bg(bg)
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.caption_size())
                     .text_color(fg)
                     .cursor_pointer()
                     .hover(|style| {
@@ -620,7 +631,7 @@ impl crate::panel::StudioPanel {
                 )
                 .h(self.theme.control_height(theme::ControlSize::Small))
                 .px(self.theme.space(8.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if drawer_open {
                     self.theme.border_strong()
@@ -650,9 +661,10 @@ impl crate::panel::StudioPanel {
                         div()
                             .px(px(5.))
                             .py(px(1.))
-                            .rounded_full()
+                            .rounded(self.theme.radius_pill())
                             .bg(self.theme.soft())
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(deliverable_count.to_string()),
@@ -672,16 +684,13 @@ impl crate::panel::StudioPanel {
                 )
             });
 
-        div()
+        let bar = div()
             .h(px(48.))
             .px(self.theme.space(20.))
             .flex()
             .items_center()
             .justify_between()
             .gap(self.theme.space(12.))
-            .when(!is_blank_home, |bar| {
-                bar.border_b_1().border_color(self.theme.line())
-            })
             .child(
                 div()
                     .flex_1()
@@ -723,7 +732,17 @@ impl crate::panel::StudioPanel {
                         row.child(self.env_status_pill(cx))
                     })
                     .child(self.credit_pill(cx)),
-            )
+            );
+
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .when(!is_blank_home, |col| {
+                col.child(theme::h_divider(&self.theme))
+            })
     }
 
     fn env_status_pill(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -733,12 +752,13 @@ impl crate::panel::StudioPanel {
             theme::interactive("env-status-pill", label.clone(), &self.theme)
                 .px(self.theme.space(10.))
                 .py(px(4.))
-                .rounded_full()
+                .rounded(self.theme.radius_pill())
                 .bg(self.theme.status_attention_bg())
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .text_xs()
+                .font(theme::ui_font())
+                .text_size(self.theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(self.theme.status_attention())
                 .cursor_pointer()
@@ -754,7 +774,12 @@ impl crate::panel::StudioPanel {
                     }
                     cx.notify();
                 }))
-                .child(div().size(px(6.)).rounded_full().bg(dot_color))
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded(self.theme.radius_pill())
+                        .bg(dot_color),
+                )
                 .child(label),
             "env-status-trigger",
             &self.ui,
@@ -796,13 +821,13 @@ impl crate::panel::StudioPanel {
             )
             .px(self.theme.space(12.))
             .py(self.theme.space(4.))
-            .rounded_full()
+            .rounded(self.theme.radius_pill())
             .bg(self.theme.soft())
             .flex()
             .items_center()
             .gap(self.theme.space(4.))
             .cursor_pointer()
-            .hover(|pill| pill.bg(self.theme.line()))
+            .hover(|pill| pill.bg(self.theme.dock_hover()))
             .on_click(cx.listener(|app, _, _, cx| {
                 app.toggle_popover(ActivePopover::Credits);
                 cx.notify();
@@ -813,8 +838,9 @@ impl crate::panel::StudioPanel {
             .child(theme::icons::sparkles())
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font(theme::ui_font())
+                    .text_size(self.theme.body_size())
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .child(self.credits_label()),
             ),
             "credit-pill-trigger",
@@ -829,10 +855,10 @@ impl crate::panel::StudioPanel {
             .occlude()
             .w(px(280.))
             .p(self.theme.space(16.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .bg(self.theme.card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.modal_border())
             .shadow_md()
             .flex()
             .flex_col()
@@ -840,7 +866,13 @@ impl crate::panel::StudioPanel {
             .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
                 app.set_credit_hover(*hovered, cx);
             }))
-            .child(div().text_lg().child(self.t(plan)))
+            .child(
+                div()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.section_title_size())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.t(plan)),
+            )
             .child(self.credit_row(
                 theme::icons::sparkles(),
                 self.t("credits.balance"),
@@ -871,16 +903,23 @@ impl crate::panel::StudioPanel {
                 .w(px(460.))
                 .bg(self.theme.card())
                 .border_1()
-                .border_color(self.theme.line())
-                .rounded_xl()
+                .border_color(self.theme.hairline())
+                .rounded(self.theme.radius_card())
                 .p(self.theme.space(32.))
                 .flex()
                 .flex_col()
                 .gap(self.theme.space(12.))
-                .child(div().text_2xl().child(self.placeholder_title()))
                 .child(
                     div()
-                        .text_sm()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.page_title_size())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(self.placeholder_title()),
+                )
+                .child(
+                    div()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.body_size())
                         .text_color(self.theme.muted())
                         .child(self.placeholder_detail()),
                 ),
@@ -904,9 +943,19 @@ impl crate::panel::StudioPanel {
                     .items_center()
                     .gap(self.theme.space(8.))
                     .child(mark)
-                    .child(div().text_sm().child(label)),
+                    .child(
+                        div()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.body_size())
+                            .child(label),
+                    ),
             )
-            .child(div().text_sm().child(value))
+            .child(
+                div()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.body_size())
+                    .child(value),
+            )
     }
 
     fn credit_sub(
@@ -919,8 +968,19 @@ impl crate::panel::StudioPanel {
             .items_center()
             .justify_between()
             .pl(px(22.))
-            .child(div().text_xs().text_color(self.theme.muted()).child(label))
-            .children(value.map(|text| div().text_xs().child(text)))
+            .child(
+                div()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
+                    .text_color(self.theme.muted())
+                    .child(label),
+            )
+            .children(value.map(|text| {
+                div()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
+                    .child(text)
+            }))
     }
 }
 

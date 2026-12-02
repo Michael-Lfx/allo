@@ -17,6 +17,90 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 type TooltipDismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+type ModalCloseHandler =
+    Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Guaranteed safety margin around centered modal shells on all four edges.
+pub const MODAL_VIEWPORT_INSET: Pixels = px(24.);
+/// Standard top header height for [`ModalShell`] and [`SplitModalShell`].
+pub const MODAL_HEADER_HEIGHT: Pixels = px(56.);
+/// Fixed left navigation rail width for [`SplitModalShell`].
+pub const SPLIT_MODAL_RAIL_WIDTH: Pixels = px(224.);
+/// Default stable height for [`SplitModalShell`] so tab switches never jump.
+pub const SPLIT_MODAL_DEFAULT_HEIGHT: Pixels = px(640.);
+
+/// Standard modal width tiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModalSize {
+    /// Compact confirmation, rename, and single-input dialogs (`460px`).
+    Compact,
+    /// Standard form and import dialogs (`640px`).
+    #[default]
+    Medium,
+    /// Wide split-pane modals such as Settings, Skills, and previews (`960px`).
+    Large,
+}
+
+impl ModalSize {
+    #[must_use]
+    pub const fn max_width(self) -> Pixels {
+        match self {
+            Self::Compact => px(460.),
+            Self::Medium => px(640.),
+            Self::Large => px(960.),
+        }
+    }
+}
+
+fn modal_shadow(theme: ResolvedTheme) -> Vec<gpui::BoxShadow> {
+    let base = gpui::rgb(0x000a_0a09);
+    let (ambient, key) = if theme.dark {
+        (0.42, 0.28)
+    } else {
+        (0.14, 0.08)
+    };
+    vec![
+        gpui::BoxShadow {
+            color: base.opacity(ambient).into(),
+            offset: point(px(0.), px(16.)),
+            blur_radius: px(40.),
+            spread_radius: px(-8.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: base.opacity(key).into(),
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(12.),
+            spread_radius: px(-2.),
+            inset: false,
+        },
+    ]
+}
+
+fn popover_shadow(theme: ResolvedTheme) -> Vec<gpui::BoxShadow> {
+    let base = gpui::rgb(0x000a_0a09);
+    let (ambient, key) = if theme.dark {
+        (0.38, 0.24)
+    } else {
+        (0.12, 0.06)
+    };
+    vec![
+        gpui::BoxShadow {
+            color: base.opacity(ambient).into(),
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(24.),
+            spread_radius: px(-4.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: base.opacity(key).into(),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(6.),
+            spread_radius: px(-1.),
+            inset: false,
+        },
+    ]
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseReason {
@@ -127,16 +211,41 @@ impl OverlayHost {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.set_modal_with_restore(scope, None, window, cx);
+    }
+
+    /// Synchronizes confirmed modal state with an optional explicit focus
+    /// restoration target.
+    ///
+    /// Pass `Some(focus)` when opening (or closing) a modal whose return focus
+    /// cannot be inferred solely from `window.focused(cx)` (for example,
+    /// opening `PreviewPanel` from a non-focused list card). `OverlayHost`
+    /// remains the single owner of focus restoration so host views do not need
+    /// to call `return_focus.focus(...)` synchronously and race with
+    /// `restore_after_paint`.
+    pub fn set_modal_with_restore(
+        &mut self,
+        scope: Option<SharedString>,
+        restore_focus: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.window = Some(window.window_handle().window_id());
         if self.modal.as_ref().map(|s| &s.id) == scope.as_ref() {
+            if let (Some(modal), Some(focus)) =
+                (self.modal.as_mut(), restore_focus)
+            {
+                modal.restore = Some(focus.downgrade());
+            }
             return;
         }
         self.popup = None;
         self.anchors.retain(|_, anchor| !anchor.sticky);
         let old = self.modal.take();
         if let Some(id) = scope {
-            let restore = old
-                .and_then(|old| old.restore)
+            let restore = restore_focus
+                .map(FocusHandle::downgrade)
+                .or_else(|| old.and_then(|old| old.restore))
                 .or_else(|| window.focused(cx).map(|focus| focus.downgrade()));
             let root = cx.focus_handle().tab_stop(true);
             self.modal = Some(FocusScope {
@@ -146,8 +255,12 @@ impl OverlayHost {
             });
             focus_after_paint(root, cx.weak_entity(), window, cx);
         } else if let Some(old) = old {
+            let restore = restore_focus
+                .map(FocusHandle::downgrade)
+                .or(old.restore)
+                .or_else(|| self.fallback.clone());
             restore_after_paint(
-                old.restore.or_else(|| self.fallback.clone()),
+                restore,
                 cx.weak_entity(),
                 self.active_scope(),
                 window,
@@ -155,6 +268,14 @@ impl OverlayHost {
             );
         }
         cx.notify();
+    }
+
+    /// Overrides the focus target restored when the currently active modal
+    /// closes. Has no effect when no modal scope is active.
+    pub fn set_modal_restore_focus(&mut self, focus: &FocusHandle) {
+        if let Some(modal) = self.modal.as_mut() {
+            modal.restore = Some(focus.downgrade());
+        }
     }
 
     /// Synchronizes a focus-taking menu/popover. Information-only hover cards
@@ -448,9 +569,10 @@ fn cycle_within(
     root.focus(window, cx);
 }
 
-/// Full-window modal presentation: scrim, blur, centering and outside-click
-/// dismissal. The dialog panel owns focus and stops events from reaching this
-/// layer. Business state remains in the application.
+/// Full-window modal presentation with scrim, `24px` inset, and centering.
+///
+/// Handles outside-click dismissal while the dialog panel owns focus and stops
+/// pointer events from reaching this layer. Business state stays in the app.
 pub fn modal_layer(
     id: impl Into<ElementId>,
     theme: &ResolvedTheme,
@@ -465,6 +587,7 @@ pub fn modal_layer(
         .top_0()
         .left_0()
         .size_full()
+        .p(MODAL_VIEWPORT_INSET)
         .flex()
         .items_center()
         .justify_center()
@@ -502,6 +625,9 @@ pub fn dialog(
         .bg(theme.card())
         .text_color(theme.ink())
         .rounded(theme.modal_radius())
+        .border_1()
+        .border_color(theme.modal_border())
+        .shadow(modal_shadow(*theme))
         .occlude()
         .on_mouse_down(
             gpui::MouseButton::Left,
@@ -511,45 +637,18 @@ pub fn dialog(
         )
 }
 
-/// Configuration for [`centered_modal_sheet`].
-#[derive(Clone, Debug)]
-pub struct ModalSheetConfig {
-    pub layer_id: ElementId,
-    pub panel_id: ElementId,
-    pub label: SharedString,
-    pub max_width_px: f32,
-}
-
-/// Responsive full-window centered modal sheet for wide visual content.
-///
-/// Composes [`modal_layer`] and [`dialog`] so outside-click dismissal routes
-/// through `OverlayHost::request_close(CloseReason::Outside)` with identical
-/// focus restoration to `Escape`, while flex centering reflows immediately on
-/// window resize.
-pub fn centered_modal_sheet(
-    config: ModalSheetConfig,
-    theme: &ResolvedTheme,
+fn animate_modal_layer(
+    layer_id: ElementId,
+    panel_id: ElementId,
+    panel: Stateful<Div>,
+    theme: ResolvedTheme,
     ui: &UiContext,
-    cx: &App,
-    body: impl IntoElement,
 ) -> AnyElement {
-    let panel = dialog(config.panel_id.clone(), config.label, theme, ui, cx)
-        .w_full()
-        .max_w(px(config.max_width_px))
-        .max_h_full()
-        .border_1()
-        .border_color(theme.line())
-        .shadow_lg()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(body);
-
     let animated_panel =
         if crate::motion::travel_scale(theme.motion_policy()) > 0.0 {
             gpui::AnimationExt::with_spring(
                 panel,
-                (config.panel_id, "spring"),
+                (panel_id, "spring"),
                 gpui::SpringAnimation::new(crate::motion::spring_sheet())
                     .to(1.0_f32)
                     .from(0.0_f32),
@@ -564,13 +663,12 @@ pub fn centered_modal_sheet(
             panel.into_any_element()
         };
 
-    let layer = modal_layer(config.layer_id.clone(), theme, ui, animated_panel)
-        .p(px(24.));
+    let layer = modal_layer(layer_id.clone(), &theme, ui, animated_panel);
     if crate::motion::travel_scale(theme.motion_policy()) > 0.0 {
         let scrim = theme.scrim();
         gpui::AnimationExt::with_animation(
             layer,
-            (config.layer_id, "scrim"),
+            (layer_id, "scrim"),
             gpui::Animation::new(crate::motion::FAST)
                 .with_easing(crate::motion::entrance()),
             move |el, delta| el.bg(scrim.opacity(delta)),
@@ -578,6 +676,722 @@ pub fn centered_modal_sheet(
         .into_any_element()
     } else {
         layer.into_any_element()
+    }
+}
+
+fn render_modal_header(
+    panel_id: &ElementId,
+    title: Option<SharedString>,
+    custom_header: Option<AnyElement>,
+    actions: Option<AnyElement>,
+    close: Option<(SharedString, ModalCloseHandler)>,
+    round_top_left: bool,
+    theme: ResolvedTheme,
+) -> Option<Div> {
+    if title.is_none()
+        && custom_header.is_none()
+        && actions.is_none()
+        && close.is_none()
+    {
+        return None;
+    }
+    let r = theme.modal_radius();
+    let close_button = close.map(|(label, on_close)| {
+        crate::IconButton::new(
+            (panel_id.clone(), "close"),
+            label,
+            crate::icons::x().size(px(16.)),
+        )
+        .variant(crate::ControlVariant::Ghost)
+        .size(crate::ControlSize::Small)
+        .render(&theme, move |event, window, cx| {
+            on_close(event, window, cx);
+        })
+    });
+    let mut header = div()
+        .w_full()
+        .h(MODAL_HEADER_HEIGHT)
+        .flex_none()
+        .px(px(24.))
+        .bg(theme.card())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.));
+    header = if round_top_left {
+        header.rounded_t(r)
+    } else {
+        header.rounded_tr(r)
+    };
+    if let Some(custom) = custom_header {
+        header = header.child(div().flex_1().min_w_0().child(custom));
+    } else if let Some(title) = title {
+        header = header.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font(crate::ui_font())
+                .text_size(theme.page_title_size())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.ink())
+                .whitespace_nowrap()
+                .truncate()
+                .child(title),
+        );
+    } else {
+        header = header.child(div().flex_1().min_w_0());
+    }
+    if actions.is_some() || close_button.is_some() {
+        header = header.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .children(actions)
+                .children(close_button),
+        );
+    }
+    Some(
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(crate::h_divider(&theme)),
+    )
+}
+
+fn render_modal_footer(
+    leading: Option<AnyElement>,
+    trailing: Option<AnyElement>,
+    round_bottom_left: bool,
+    theme: ResolvedTheme,
+) -> Option<Div> {
+    if leading.is_none() && trailing.is_none() {
+        return None;
+    }
+    let r = theme.modal_radius();
+    let has_leading = leading.is_some();
+    let mut bar = div()
+        .w_full()
+        .flex_none()
+        .px(px(24.))
+        .py(px(14.))
+        .bg(theme.card())
+        .flex()
+        .items_center()
+        .gap(px(12.));
+    bar = if round_bottom_left {
+        bar.rounded_b(r)
+    } else {
+        bar.rounded_br(r)
+    };
+    bar = if has_leading {
+        bar.justify_between()
+            .child(div().flex().items_center().gap(px(8.)).children(leading))
+            .child(div().flex().items_center().gap(px(8.)).children(trailing))
+    } else {
+        bar.justify_end().children(trailing)
+    };
+    Some(
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(crate::h_divider(&theme))
+            .child(bar),
+    )
+}
+
+/// Unified centered modal shell with auto-rounded Header, Body, and Footer slots.
+///
+/// Renders a `56px` Header slot, built-in `ScrollArea` Body slot
+/// (`scrollbar_inset(modal_radius)` + `px(24)`), and optional Footer slot
+/// separated by 1px [`crate::h_divider`] rules.
+#[must_use]
+pub struct ModalShell {
+    layer_id: ElementId,
+    panel_id: ElementId,
+    label: SharedString,
+    size: ModalSize,
+    max_width: Option<Pixels>,
+    height: Option<Pixels>,
+    body_max_height: Option<Pixels>,
+    title: Option<SharedString>,
+    header: Option<AnyElement>,
+    header_actions: Option<AnyElement>,
+    close: Option<(SharedString, ModalCloseHandler)>,
+    body: Option<AnyElement>,
+    body_padding: Pixels,
+    scrollable: bool,
+    scroll_a11y_label: Option<SharedString>,
+    footer_leading: Option<AnyElement>,
+    footer: Option<AnyElement>,
+    debug_selector: Option<SharedString>,
+}
+
+impl ModalShell {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        let panel_id = id.into();
+        let layer_id: ElementId = (panel_id.clone(), "layer").into();
+        Self {
+            layer_id,
+            panel_id,
+            label: label.into(),
+            size: ModalSize::Medium,
+            max_width: None,
+            height: None,
+            body_max_height: None,
+            title: None,
+            header: None,
+            header_actions: None,
+            close: None,
+            body: None,
+            body_padding: px(24.),
+            scrollable: true,
+            scroll_a11y_label: None,
+            footer_leading: None,
+            footer: None,
+            debug_selector: None,
+        }
+    }
+
+    pub fn layer_id(mut self, id: impl Into<ElementId>) -> Self {
+        self.layer_id = id.into();
+        self
+    }
+
+    pub const fn size(mut self, size: ModalSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub const fn max_width(mut self, width: Pixels) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    pub const fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub const fn body_max_height(mut self, height: Pixels) -> Self {
+        self.body_max_height = Some(height);
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn header(mut self, content: impl IntoElement) -> Self {
+        self.header = Some(content.into_any_element());
+        self
+    }
+
+    pub fn header_actions(mut self, content: impl IntoElement) -> Self {
+        self.header_actions = Some(content.into_any_element());
+        self
+    }
+
+    pub fn close_button(
+        mut self,
+        a11y_label: impl Into<SharedString>,
+        on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.close = Some((a11y_label.into(), Box::new(on_close)));
+        self
+    }
+
+    pub fn body(mut self, content: impl IntoElement) -> Self {
+        self.body = Some(content.into_any_element());
+        self
+    }
+
+    pub const fn body_padding(mut self, padding: Pixels) -> Self {
+        self.body_padding = padding;
+        self
+    }
+
+    pub const fn scrollable(mut self, value: bool) -> Self {
+        self.scrollable = value;
+        self
+    }
+
+    pub fn scroll_a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.scroll_a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn footer_leading(mut self, content: impl IntoElement) -> Self {
+        self.footer_leading = Some(content.into_any_element());
+        self
+    }
+
+    pub fn footer(mut self, content: impl IntoElement) -> Self {
+        self.footer = Some(content.into_any_element());
+        self
+    }
+
+    /// Attaches a debug selector to the dialog panel for pixel-level layout tests.
+    pub fn debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(key.into());
+        self
+    }
+
+    pub fn render(
+        self,
+        theme: &ResolvedTheme,
+        ui: &UiContext,
+        cx: &App,
+    ) -> AnyElement {
+        let r = theme.modal_radius();
+        let max_width = self.max_width.unwrap_or_else(|| self.size.max_width());
+        let header = render_modal_header(
+            &self.panel_id,
+            self.title,
+            self.header,
+            self.header_actions,
+            self.close,
+            true,
+            *theme,
+        );
+        let footer =
+            render_modal_footer(self.footer_leading, self.footer, true, *theme);
+        let has_header = header.is_some();
+        let has_footer = footer.is_some();
+
+        let body_px = self.body_padding;
+        let body_slot: AnyElement = if self.scrollable {
+            let mut scroll = crate::scroll_area(
+                (self.panel_id.clone(), "body-scroll"),
+                theme,
+            )
+            .scrollbar_inset(r)
+            .w_full()
+            .min_h_0()
+            .viewport_style(move |view| {
+                view.px(body_px).py(px(20.)).flex().flex_col()
+            })
+            .children(self.body);
+            if let Some(a11y_label) = self.scroll_a11y_label {
+                scroll = scroll.a11y_label(a11y_label);
+            }
+            if self.height.is_some() {
+                scroll = scroll.flex_1();
+            } else {
+                scroll = scroll
+                    .flex_shrink_1()
+                    .max_h_viewport(self.body_max_height.unwrap_or(px(680.)));
+            }
+            div()
+                .w_full()
+                .min_h_0()
+                .when(self.height.is_some(), Styled::flex_1)
+                .when(self.height.is_none(), Styled::flex_shrink_1)
+                .flex()
+                .flex_col()
+                .when(!has_header, |d| d.rounded_t(r))
+                .when(!has_footer, |d| d.rounded_b(r))
+                .overflow_hidden()
+                .child(scroll)
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_h_0()
+                .when(self.height.is_some(), Styled::flex_1)
+                .px(body_px)
+                .py(px(20.))
+                .when(!has_header, |d| d.rounded_t(r))
+                .when(!has_footer, |d| d.rounded_b(r))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .children(self.body)
+                .into_any_element()
+        };
+
+        let mut panel =
+            dialog(self.panel_id.clone(), self.label, theme, ui, cx)
+                .flex_1()
+                .min_w_0()
+                .max_w(max_width)
+                .when_some(self.height, Styled::h)
+                .max_h_full()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .children(header)
+                .child(body_slot)
+                .children(footer);
+        if let Some(key) = self.debug_selector {
+            panel = panel.debug_selector(move || key.to_string());
+        }
+
+        animate_modal_layer(self.layer_id, self.panel_id, panel, *theme, ui)
+    }
+}
+
+impl std::fmt::Debug for ModalShell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModalShell")
+            .field("layer_id", &self.layer_id)
+            .field("panel_id", &self.panel_id)
+            .field("label", &self.label)
+            .field("size", &self.size)
+            .field("max_width", &self.max_width)
+            .field("height", &self.height)
+            .field("scrollable", &self.scrollable)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Split-pane centered modal shell for Settings, Skills, and multi-tab dialogs.
+///
+/// Pairs a fixed `224px` auto-rounded left navigation rail and 1px
+/// [`crate::v_divider`] with a stable right content pane so switching tabs
+/// never jumps outer shell geometry.
+#[must_use]
+pub struct SplitModalShell {
+    layer_id: ElementId,
+    panel_id: ElementId,
+    label: SharedString,
+    size: ModalSize,
+    max_width: Option<Pixels>,
+    height: Pixels,
+    rail_width: Pixels,
+    rail_header: Option<AnyElement>,
+    rail_nav: Option<AnyElement>,
+    rail_footer: Option<AnyElement>,
+    rail_scroll_a11y_label: Option<SharedString>,
+    title: Option<SharedString>,
+    header: Option<AnyElement>,
+    header_actions: Option<AnyElement>,
+    close: Option<(SharedString, ModalCloseHandler)>,
+    body: Option<AnyElement>,
+    body_padding: Pixels,
+    scrollable: bool,
+    body_scroll_a11y_label: Option<SharedString>,
+    footer_leading: Option<AnyElement>,
+    footer: Option<AnyElement>,
+    debug_selector: Option<SharedString>,
+    rail_debug_selector: Option<SharedString>,
+    pane_debug_selector: Option<SharedString>,
+}
+
+impl SplitModalShell {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        let panel_id = id.into();
+        let layer_id: ElementId = (panel_id.clone(), "layer").into();
+        Self {
+            layer_id,
+            panel_id,
+            label: label.into(),
+            size: ModalSize::Large,
+            max_width: None,
+            height: SPLIT_MODAL_DEFAULT_HEIGHT,
+            rail_width: SPLIT_MODAL_RAIL_WIDTH,
+            rail_header: None,
+            rail_nav: None,
+            rail_footer: None,
+            rail_scroll_a11y_label: None,
+            title: None,
+            header: None,
+            header_actions: None,
+            close: None,
+            body: None,
+            body_padding: px(24.),
+            scrollable: true,
+            body_scroll_a11y_label: None,
+            footer_leading: None,
+            footer: None,
+            debug_selector: None,
+            rail_debug_selector: None,
+            pane_debug_selector: None,
+        }
+    }
+
+    pub fn layer_id(mut self, id: impl Into<ElementId>) -> Self {
+        self.layer_id = id.into();
+        self
+    }
+
+    pub const fn size(mut self, size: ModalSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub const fn max_width(mut self, width: Pixels) -> Self {
+        self.max_width = Some(width);
+        self
+    }
+
+    pub const fn height(mut self, height: Pixels) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub const fn rail_width(mut self, width: Pixels) -> Self {
+        self.rail_width = width;
+        self
+    }
+
+    pub fn rail_header(mut self, content: impl IntoElement) -> Self {
+        self.rail_header = Some(content.into_any_element());
+        self
+    }
+
+    pub fn rail_nav(mut self, content: impl IntoElement) -> Self {
+        self.rail_nav = Some(content.into_any_element());
+        self
+    }
+
+    pub fn rail_footer(mut self, content: impl IntoElement) -> Self {
+        self.rail_footer = Some(content.into_any_element());
+        self
+    }
+
+    pub fn rail_scroll_a11y_label(
+        mut self,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        self.rail_scroll_a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn header(mut self, content: impl IntoElement) -> Self {
+        self.header = Some(content.into_any_element());
+        self
+    }
+
+    pub fn header_actions(mut self, content: impl IntoElement) -> Self {
+        self.header_actions = Some(content.into_any_element());
+        self
+    }
+
+    pub fn close_button(
+        mut self,
+        a11y_label: impl Into<SharedString>,
+        on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.close = Some((a11y_label.into(), Box::new(on_close)));
+        self
+    }
+
+    pub fn body(mut self, content: impl IntoElement) -> Self {
+        self.body = Some(content.into_any_element());
+        self
+    }
+
+    pub const fn body_padding(mut self, padding: Pixels) -> Self {
+        self.body_padding = padding;
+        self
+    }
+
+    pub const fn scrollable(mut self, value: bool) -> Self {
+        self.scrollable = value;
+        self
+    }
+
+    pub fn body_scroll_a11y_label(
+        mut self,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        self.body_scroll_a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn footer_leading(mut self, content: impl IntoElement) -> Self {
+        self.footer_leading = Some(content.into_any_element());
+        self
+    }
+
+    pub fn footer(mut self, content: impl IntoElement) -> Self {
+        self.footer = Some(content.into_any_element());
+        self
+    }
+
+    pub fn debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(key.into());
+        self
+    }
+
+    pub fn rail_debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.rail_debug_selector = Some(key.into());
+        self
+    }
+
+    pub fn pane_debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.pane_debug_selector = Some(key.into());
+        self
+    }
+
+    pub fn render(
+        self,
+        theme: &ResolvedTheme,
+        ui: &UiContext,
+        cx: &App,
+    ) -> AnyElement {
+        let r = theme.modal_radius();
+        let max_width = self.max_width.unwrap_or_else(|| self.size.max_width());
+
+        let mut rail_scroll =
+            crate::scroll_area((self.panel_id.clone(), "rail-scroll"), theme)
+                .scrollbar_inset(r)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .viewport_style(|view| {
+                    view.px(px(8.)).py(px(8.)).flex().flex_col()
+                })
+                .children(self.rail_nav);
+        if let Some(a11y_label) = self.rail_scroll_a11y_label {
+            rail_scroll = rail_scroll.a11y_label(a11y_label);
+        }
+
+        let mut rail = div()
+            .w(self.rail_width)
+            .flex_none()
+            .h_full()
+            .rounded_l(r)
+            .bg(theme.dock())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .children(self.rail_header)
+            .child(rail_scroll)
+            .children(self.rail_footer);
+        if let Some(key) = self.rail_debug_selector {
+            rail = rail.debug_selector(move || key.to_string());
+        }
+
+        let header = render_modal_header(
+            &self.panel_id,
+            self.title,
+            self.header,
+            self.header_actions,
+            self.close,
+            false,
+            *theme,
+        );
+        let footer = render_modal_footer(
+            self.footer_leading,
+            self.footer,
+            false,
+            *theme,
+        );
+        let has_header = header.is_some();
+        let has_footer = footer.is_some();
+        let body_px = self.body_padding;
+        let body_slot: AnyElement = if self.scrollable {
+            let mut body_scroll = crate::scroll_area(
+                (self.panel_id.clone(), "body-scroll"),
+                theme,
+            )
+            .scrollbar_inset(r)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .viewport_style(move |view| {
+                view.px(body_px).py(px(20.)).flex().flex_col()
+            })
+            .children(self.body);
+            if let Some(a11y_label) = self.body_scroll_a11y_label {
+                body_scroll = body_scroll.a11y_label(a11y_label);
+            }
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .when(!has_header, |d| d.rounded_tr(r))
+                .when(!has_footer, |d| d.rounded_br(r))
+                .overflow_hidden()
+                .child(body_scroll)
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .px(body_px)
+                .py(px(20.))
+                .when(!has_header, |d| d.rounded_tr(r))
+                .when(!has_footer, |d| d.rounded_br(r))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .children(self.body)
+                .into_any_element()
+        };
+
+        let mut right_pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .rounded_r(r)
+            .bg(theme.card())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .children(header)
+            .child(body_slot)
+            .children(footer);
+        if let Some(key) = self.pane_debug_selector {
+            right_pane = right_pane.debug_selector(move || key.to_string());
+        }
+
+        let mut panel =
+            dialog(self.panel_id.clone(), self.label, theme, ui, cx)
+                .flex_1()
+                .min_w_0()
+                .max_w(max_width)
+                .h(self.height)
+                .max_h_full()
+                .overflow_hidden()
+                .flex()
+                .flex_row()
+                .child(rail)
+                .child(crate::v_divider(theme))
+                .child(right_pane);
+        if let Some(key) = self.debug_selector {
+            panel = panel.debug_selector(move || key.to_string());
+        }
+
+        animate_modal_layer(self.layer_id, self.panel_id, panel, *theme, ui)
+    }
+}
+
+impl std::fmt::Debug for SplitModalShell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SplitModalShell")
+            .field("layer_id", &self.layer_id)
+            .field("panel_id", &self.panel_id)
+            .field("label", &self.label)
+            .field("size", &self.size)
+            .field("max_width", &self.max_width)
+            .field("height", &self.height)
+            .field("rail_width", &self.rail_width)
+            .field("scrollable", &self.scrollable)
+            .finish_non_exhaustive()
     }
 }
 
@@ -923,7 +1737,7 @@ fn popover_with_direction(
                 gpui::AnimationExt::with_animation(
                     panel,
                     spring_id,
-                    gpui::Animation::new(std::time::Duration::from_millis(90))
+                    gpui::Animation::new(crate::motion::FAST_FADE)
                         .with_easing(crate::motion::entrance()),
                     |el, delta| el.opacity(delta.clamp(0.0, 1.0)),
                 )
@@ -996,11 +1810,14 @@ pub fn menu(
         .bg(theme.card())
         .text_color(theme.ink())
         .font(crate::ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
         .border_1()
-        .border_color(theme.line())
-        .rounded_lg()
-        .shadow_md()
+        .border_color(theme.modal_border())
+        .rounded(theme.radius_card())
+        .shadow(popover_shadow(*theme))
         .p_1()
+        .gap(px(2.))
         .flex()
         .flex_col()
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -1025,17 +1842,6 @@ pub fn menu(
                 _ => {}
             }
         })
-}
-
-pub fn select_trigger(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    _expanded: bool,
-    theme: &ResolvedTheme,
-) -> InteractiveDiv {
-    // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
-    // `Action::Expand`, which breaks Windows UIA invocation on buttons.
-    crate::interactive(id, label, theme).test_support()
 }
 
 pub fn menu_item(
@@ -1076,18 +1882,6 @@ pub fn menu_item_with_icon(
         .test_support()
 }
 
-pub fn select_option(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    theme: &ResolvedTheme,
-) -> InteractiveDiv {
-    crate::interactive(id, label, theme)
-        .role(Role::ListBoxOption)
-        .aria_selected(selected)
-        .test_support()
-}
-
 pub fn tooltip(
     id: impl Into<gpui::ElementId>,
     text: impl Into<SharedString>,
@@ -1098,12 +1892,15 @@ pub fn tooltip(
         .role(Role::Tooltip)
         .bg(theme.card())
         .text_color(theme.ink())
+        .font(crate::ui_font())
+        .text_size(theme.caption_size())
+        .line_height(theme.caption_size() * 1.5)
         .border_1()
-        .border_color(theme.line())
-        .rounded_md()
+        .border_color(theme.modal_border())
+        .rounded(theme.radius_control())
+        .shadow(popover_shadow(*theme))
         .px_2()
         .py_1()
-        .text_sm()
         .child(text.into())
         // The only `Role::Tooltip` element in the tree; UI tests find it with
         // `find_all_by_role` instead of the removed accessibility tree.
@@ -1459,5 +2256,132 @@ mod tests {
             resolve_popover_vertical(700.0, 732.0, 820.0, false);
         assert!(above);
         assert!(max_h <= 700.0 - 12.0);
+    }
+
+    #[gpui::test]
+    fn modal_restore_focus_supports_explicit_single_source_override(
+        cx: &mut TestAppContext,
+    ) {
+        struct RestoreHarness {
+            host: Entity<OverlayHost>,
+            background: FocusHandle,
+            explicit_target: FocusHandle,
+        }
+
+        impl Render for RestoreHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
+                let modal_focus = self.host.read(cx).modal_focus();
+                div()
+                    .id("restore-root")
+                    .size_full()
+                    .child(
+                        div()
+                            .id("restore-bg")
+                            .track_focus(&self.background)
+                            .tab_stop(true)
+                            .child("Background"),
+                    )
+                    .child(
+                        div()
+                            .id("restore-target")
+                            .track_focus(&self.explicit_target)
+                            .tab_stop(true)
+                            .child("Target"),
+                    )
+                    .when_some(modal_focus, |root, focus| {
+                        root.child(
+                            div()
+                                .id("restore-modal")
+                                .role(Role::Dialog)
+                                .track_focus(&focus)
+                                .tab_stop(true)
+                                .child("Modal"),
+                        )
+                    })
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, cx| RestoreHarness {
+            host: cx.new(OverlayHost::new),
+            background: cx.focus_handle().tab_stop(true),
+            explicit_target: cx.focus_handle().tab_stop(true),
+        });
+        let (host, background, explicit_target) =
+            cx.read_entity(&view, |view, _| {
+                (
+                    view.host.clone(),
+                    view.background.clone(),
+                    view.explicit_target.clone(),
+                )
+            });
+        draw(cx);
+
+        // 1) Explicit restore handle passed when opening overrides `window.focused(cx)`.
+        cx.update(|window, cx| {
+            background.focus(window, cx);
+            host.update(cx, |host, cx| {
+                host.set_modal_with_restore(
+                    Some("preview".into()),
+                    Some(&explicit_target),
+                    window,
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            host.update(cx, |host, cx| host.set_modal(None, window, cx));
+        });
+        draw(cx);
+        assert!(
+            cx.update(|window, _| explicit_target.is_focused(window)),
+            "set_modal_with_restore on open must restore the explicit target"
+        );
+
+        // 2) `set_modal_restore_focus` updates the active modal's restore target cleanly.
+        cx.update(|window, cx| {
+            background.focus(window, cx);
+            host.update(cx, |host, cx| {
+                host.set_modal(Some("preview".into()), window, cx);
+                host.set_modal_restore_focus(&explicit_target);
+            });
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            host.update(cx, |host, cx| host.set_modal(None, window, cx));
+        });
+        draw(cx);
+        assert!(
+            cx.update(|window, _| explicit_target.is_focused(window)),
+            "set_modal_restore_focus must restore the explicit target on close"
+        );
+
+        // 3) Explicit restore handle passed on close overrides captured open focus.
+        cx.update(|window, cx| {
+            background.focus(window, cx);
+            host.update(cx, |host, cx| {
+                host.set_modal(Some("preview".into()), window, cx);
+            });
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            host.update(cx, |host, cx| {
+                host.set_modal_with_restore(
+                    None,
+                    Some(&explicit_target),
+                    window,
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.update(|window, _| explicit_target.is_focused(window)),
+            "set_modal_with_restore on close must restore the explicit target"
+        );
     }
 }

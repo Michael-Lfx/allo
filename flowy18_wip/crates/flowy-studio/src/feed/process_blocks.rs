@@ -153,7 +153,7 @@ impl ChatFeed {
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .when(has_body, |row| {
                     row.cursor_pointer()
                         .hover(|style| style.bg(self.theme.soft()))
@@ -198,7 +198,7 @@ impl ChatFeed {
                 .pl(self.theme.space(12.))
                 .py(self.theme.space(4.))
                 .border_l_1()
-                .border_color(self.theme.line())
+                .border_color(self.theme.hairline())
                 .text_xs()
                 .text_color(self.theme.muted())
                 .whitespace_normal()
@@ -265,9 +265,9 @@ impl ChatFeed {
         let mut row = div()
             .id(("chat-tool", row_id))
             .w_full()
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.soft().opacity(0.45))
             .flex()
             .flex_col()
@@ -281,7 +281,7 @@ impl ChatFeed {
                 )
                 .min_h(self.theme.control_height(theme::ControlSize::Small))
                 .px(self.theme.space(10.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
@@ -335,15 +335,20 @@ impl ChatFeed {
             );
         if expanded {
             let content = div()
-                .px(self.theme.space(10.))
-                .pb(self.theme.space(8.))
-                .pt(self.theme.space(4.))
-                .border_t_1()
-                .border_color(self.theme.line())
-                .text_xs()
-                .text_color(self.theme.muted())
-                .whitespace_normal()
-                .child(format!("{heading}: {detail_target}"));
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(theme::h_divider(&self.theme))
+                .child(
+                    div()
+                        .px(self.theme.space(10.))
+                        .pb(self.theme.space(8.))
+                        .pt(self.theme.space(4.))
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .whitespace_normal()
+                        .child(format!("{heading}: {detail_target}")),
+                );
             row = row.child(self.reveal_collapsible(
                 ("tool-reveal", row_id),
                 row_id,
@@ -380,7 +385,7 @@ impl ChatFeed {
                 .debug_selector(|| "chat-tool-error-alert".to_owned())
                 .role(gpui::Role::Alert)
                 .w_full()
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(self.theme.danger())
                 .bg(self.theme.danger_bg())
@@ -415,9 +420,9 @@ impl ChatFeed {
         let mut block = div()
             .id((id_prefix, row_id))
             .w_full()
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.soft().opacity(0.3))
             .flex()
             .flex_col()
@@ -433,7 +438,7 @@ impl ChatFeed {
                 .min_w_0()
                 .min_h(self.theme.control_height(theme::ControlSize::Small))
                 .px(self.theme.space(10.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
@@ -474,15 +479,20 @@ impl ChatFeed {
             );
         if expanded {
             let content = div()
-                .px(self.theme.space(10.))
-                .pb(self.theme.space(8.))
-                .pt(self.theme.space(4.))
-                .border_t_1()
-                .border_color(self.theme.line())
-                .text_xs()
-                .text_color(self.theme.muted())
-                .whitespace_normal()
-                .child(safe_text);
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(theme::h_divider(&self.theme))
+                .child(
+                    div()
+                        .px(self.theme.space(10.))
+                        .pb(self.theme.space(8.))
+                        .pt(self.theme.space(4.))
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .whitespace_normal()
+                        .child(safe_text),
+                );
             block = block.child(self.reveal_collapsible(
                 ("tool-out-reveal", row_id),
                 row_id,

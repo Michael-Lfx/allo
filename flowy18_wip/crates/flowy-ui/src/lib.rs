@@ -13,6 +13,7 @@ mod context;
 mod controls;
 
 mod feedback;
+mod layout;
 pub mod motion;
 mod overlays;
 pub mod scroll;
@@ -29,12 +30,13 @@ pub use carousel::{CarouselGeometry, CarouselState, carousel_track};
 pub use charts::{
     DonutSegment, FlowEdgeStyle, donut_chart, flow_connector, progress_ring,
 };
-pub use chrome::{
-    FilterTabs, ToolbarSearch, filter_chip, icon_segment, icon_segment_group,
-};
+pub use chrome::{FilterTabs, filter_chip, icon_segment, icon_segment_group};
 pub use context::*;
 pub use controls::*;
 pub use feedback::*;
+pub use layout::{
+    ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
+};
 pub use overlays::*;
 pub use scroll::{
     ScrollArea, ScrollbarAxis, ScrollbarMode, scroll_area, scroll_list_host,
@@ -42,8 +44,8 @@ pub use scroll::{
 pub use theme::*;
 pub use tooltip::tooltip_trigger;
 pub use typeface::{
-    PAGE_MAX_WIDTH, PageColumn, PageHeader, SectionHeader, Text, TextRole,
-    Title, TitleLevel, TypeMetrics, page_inset, ui_font,
+    PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, PageHeader, SectionHeader, Text,
+    TextRole, Title, TitleLevel, TypeMetrics, page_inset, ui_font,
 };
 
 use gpui::{Div, Stateful};

@@ -19,10 +19,10 @@ impl StudioPanel {
             .occlude()
             .w(px(width))
             .p(self.theme.space(padding))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .bg(self.theme.card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.modal_border())
             .shadow_md()
             .flex()
             .flex_col()
@@ -53,21 +53,20 @@ impl StudioPanel {
             .popover_card("env-status-card", 300.0, 14.0, 8.0)
             .child(
                 div()
-                    .pb(self.theme.space(6.))
-                    .border_b_1()
-                    .border_color(self.theme.line())
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(self.t("env.popover_title")),
                     )
                     .child(status_pill(pill_bg, pill_fg, pill_text, None)),
-            );
+            )
+            .child(theme::h_divider(&self.theme));
 
         for check in &env.checks {
             let color = match check.severity {
@@ -83,7 +82,8 @@ impl StudioPanel {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .child(
                         div()
                             .text_color(self.theme.muted())
@@ -98,18 +98,16 @@ impl StudioPanel {
             );
         }
 
-        card.child(
+        card.child(theme::h_divider(&self.theme)).child(
             div()
-                .pt(self.theme.space(8.))
-                .border_t_1()
-                .border_color(self.theme.line())
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(self.theme.space(8.))
                 .child(
                     div()
-                        .text_xs()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.helper_size())
                         .text_color(self.theme.ink())
                         .child(self.t("env.toggle_l3_label")),
                 )
@@ -129,12 +127,12 @@ impl StudioPanel {
                     )
                     .px(self.theme.space(10.))
                     .py(px(4.))
-                    .rounded_full()
+                    .rounded(self.theme.radius_pill())
                     .border_1()
                     .border_color(if l3_enabled {
                         self.theme.status_verified().opacity(0.45)
                     } else {
-                        self.theme.line()
+                        self.theme.control_border()
                     })
                     .bg(if l3_enabled {
                         self.theme.status_verified_bg()
@@ -144,7 +142,8 @@ impl StudioPanel {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if l3_enabled {
                         self.theme.status_verified()

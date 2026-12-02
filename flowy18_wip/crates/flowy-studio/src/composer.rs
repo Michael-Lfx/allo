@@ -4,9 +4,8 @@ use std::f32::consts::FRAC_PI_4;
 use flowy_agent::{Model, TurnStatus};
 use flowy_i18n::I18n;
 use flowy_ui as theme;
-use flowy_ui::text_area;
 use gpui::{
-    AnimationExt, Context, Entity, EventEmitter, FontWeight, Render,
+    AnimationExt, Context, Edges, Entity, EventEmitter, FontWeight, Render,
     SharedString, SpringAnimation, Subscription, Transformation, Window, div,
     prelude::*, px, radians,
 };
@@ -325,7 +324,15 @@ impl ChatComposer {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let has_draft = !self.prompt.read(cx).value().trim().is_empty();
+        let prompt_value = self.prompt.read(cx).value();
+        let has_draft = !prompt_value.trim().is_empty();
+        let prompt_lines =
+            u16::try_from(prompt_value.split('\n').count().clamp(2, 8))
+                .unwrap_or(8);
+        let editor_height = (self.theme.multiline_line_height()
+            * f32::from(prompt_lines)
+            + px(6.))
+        .clamp(px(48.), px(160.));
         let workspace_el = self.show_workspace_picker.then(|| {
             self.workspace_picker_trigger(window, cx).into_any_element()
         });
@@ -364,9 +371,9 @@ impl ChatComposer {
                     .flex_1()
                     .min_w_0()
                     .max_w(px(crate::STAGE_MAX_W))
-                    .rounded(self.theme.modal_radius())
+                    .rounded(self.theme.radius_composer())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.control_border())
                     .bg(self.theme.card())
                     .shadow_sm()
                     .px(self.theme.space(16.))
@@ -383,17 +390,24 @@ impl ChatComposer {
                     })
                     .child(
                         // The kit multi-line editor is `h_full` inside, so it
-                        // needs a bounded parent or it collapses to one row.
+                        // needs a definite bounded height or it collapses to one row.
                         div()
                             .w_full()
+                            .h(editor_height)
                             .min_h(px(48.))
                             .max_h(px(160.))
                             .pb(px(2.))
                             .child(
-                                text_area(
+                                theme::text_area_with_padding(
                                     "chat-prompt",
                                     &self.prompt,
                                     &self.theme,
+                                    Edges {
+                                        top: px(2.),
+                                        right: px(0.),
+                                        bottom: px(2.),
+                                        left: px(0.),
+                                    },
                                 )
                                 .into_any_element(),
                             ),
@@ -495,12 +509,12 @@ impl ChatComposer {
             )
             .w(side)
             .h(side)
-            .rounded_full()
+            .rounded(self.theme.radius_pill())
             .border_1()
             .border_color(if open {
-                self.theme.border_strong()
+                self.theme.control_border_hover()
             } else {
-                self.theme.line()
+                self.theme.control_border()
             })
             .bg(if open {
                 self.theme.soft()
@@ -512,7 +526,11 @@ impl ChatComposer {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|style| style.bg(self.theme.soft()))
+            .hover(|style| {
+                style
+                    .bg(self.theme.soft())
+                    .border_color(self.theme.control_border_hover())
+            })
             .child(plus_icon)
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(ComposerEvent::AddMenu);
@@ -531,12 +549,12 @@ impl ChatComposer {
             .id("composer-quote-banner")
             .debug_selector(|| "composer-quote-banner".to_owned())
             .w_full()
-            .px(self.theme.space(10.))
+            .px(self.theme.space(12.))
             .py(px(6.))
-            .rounded_md()
-            .border_l_2()
-            .border_color(self.theme.accent())
-            .bg(self.theme.soft())
+            .rounded(self.theme.radius_control())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.status_active_bg())
             .flex()
             .items_center()
             .justify_between()
@@ -547,19 +565,29 @@ impl ChatComposer {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(self.theme.space(8.))
                     .child(
-                        theme::icons::quote()
-                            .size(px(12.))
+                        div()
+                            .size(px(20.))
                             .flex_none()
-                            .text_color(self.theme.muted()),
+                            .rounded(self.theme.radius_control())
+                            .bg(self.theme.status_active_bg())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                theme::icons::quote()
+                                    .size(px(12.))
+                                    .text_color(self.theme.status_active()),
+                            ),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.muted())
+                            .text_color(self.theme.status_active())
                             .child(format!("{}:", self.t("chat.quoted_label"))),
                     )
                     .child(
@@ -569,7 +597,8 @@ impl ChatComposer {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
                             .text_color(self.theme.ink())
                             .child(quote.excerpt.clone()),
                     ),
@@ -583,7 +612,7 @@ impl ChatComposer {
                 .debug_selector(|| "composer-quote-clear".to_owned())
                 .size(px(20.))
                 .flex_none()
-                .rounded_full()
+                .rounded(self.theme.radius_pill())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -610,12 +639,12 @@ impl ChatComposer {
             .id("composer-revision-banner")
             .debug_selector(|| "composer-revision-banner".to_owned())
             .w_full()
-            .px(self.theme.space(10.))
+            .px(self.theme.space(12.))
             .py(px(6.))
-            .rounded_md()
-            .border_l_2()
-            .border_color(self.theme.status_attention())
-            .bg(self.theme.soft())
+            .rounded(self.theme.radius_control())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.status_attention_bg())
             .flex()
             .items_center()
             .justify_between()
@@ -626,11 +655,27 @@ impl ChatComposer {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(self.theme.space(8.))
+                    .child(
+                        div()
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded(self.theme.radius_control())
+                            .bg(self.theme.status_attention_bg())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                theme::icons::square_pen()
+                                    .size(px(12.))
+                                    .text_color(self.theme.status_attention()),
+                            ),
+                    )
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.status_attention())
                             .child(format!(
@@ -645,7 +690,8 @@ impl ChatComposer {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
                             .text_color(self.theme.ink())
                             .child(target.label.clone()),
                     ),
@@ -659,7 +705,7 @@ impl ChatComposer {
                 .debug_selector(|| "composer-revision-clear".to_owned())
                 .size(px(20.))
                 .flex_none()
-                .rounded_full()
+                .rounded(self.theme.radius_pill())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -856,13 +902,18 @@ impl ChatComposer {
         };
         let (border, bg, fg) = if open {
             (
-                self.theme.border_strong(),
+                self.theme.control_border_hover(),
                 self.theme.soft(),
                 self.theme.ink(),
             )
         } else {
-            (self.theme.line(), self.theme.card(), self.theme.muted())
+            (
+                self.theme.control_border(),
+                self.theme.card(),
+                self.theme.muted(),
+            )
         };
+        let hover_border = self.theme.control_border_hover();
         // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
         // `Action::Expand`, so keeping a plain button stays clickable via UIA.
         theme::anchor_trigger(
@@ -874,7 +925,7 @@ impl ChatComposer {
             .debug_selector(|| "composer-workspace-trigger".to_owned())
             .min_h(self.theme.control_height(theme::ControlSize::Small))
             .px(self.theme.space(8.))
-            .rounded_full()
+            .rounded(self.theme.radius_pill())
             .border_1()
             .border_color(border)
             .bg(bg)
@@ -884,8 +935,11 @@ impl ChatComposer {
             .items_center()
             .gap(px(5.))
             .cursor_pointer()
-            .hover(|style| {
-                style.bg(self.theme.soft()).text_color(self.theme.ink())
+            .hover(move |style| {
+                style
+                    .bg(self.theme.soft())
+                    .border_color(hover_border)
+                    .text_color(self.theme.ink())
             })
             .child(theme::icons::folder().size(px(12.)))
             .child(label)
@@ -943,7 +997,7 @@ impl ChatComposer {
             theme::interactive("composer-model", label.clone(), &self.theme)
                 .min_h(self.theme.control_height(theme::ControlSize::Small))
                 .px(self.theme.space(8.))
-                .rounded_full()
+                .rounded(self.theme.radius_pill())
                 .bg(bg)
                 .text_xs()
                 .text_color(fg)
@@ -1005,9 +1059,9 @@ impl ChatComposer {
             )
             .w(send_size)
             .h(send_size)
-            .rounded_full()
+            .rounded(self.theme.radius_pill())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.control_border())
             .bg(self.theme.soft())
             .text_color(self.theme.ink())
             .flex()
@@ -1029,22 +1083,20 @@ impl ChatComposer {
                 &self.ui,
             ));
         }
-        let send_colors =
-            self.theme.control_colors(theme::ControlVariant::Primary);
         let btn_bg = if needs_setup {
             self.theme.status_attention()
         } else {
-            send_colors.background
+            self.theme.fill()
         };
         let btn_fg = if needs_setup {
             self.theme.on_ink()
         } else {
-            send_colors.foreground
+            self.theme.on_fill()
         };
         let btn_hover = if needs_setup {
             self.theme.status_attention().opacity(0.88)
         } else {
-            send_colors.hover
+            self.theme.fill().opacity(0.88)
         };
         row.child(
             theme::button(
@@ -1068,7 +1120,7 @@ impl ChatComposer {
             .debug_selector(|| "chat-send".to_owned())
             .w(send_size)
             .h(send_size)
-            .rounded_full()
+            .rounded(self.theme.radius_pill())
             .flex()
             .items_center()
             .justify_center()
@@ -1203,6 +1255,198 @@ mod tests {
         assert_eq!(
             super::split_quoted_prompt(ordinary_md),
             (None, ordinary_md.to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn composer_textarea_line_height_banners_and_submit_work(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let events: Rc<RefCell<Vec<super::ComposerEvent>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let events_sub = Rc::clone(&events);
+        let prompt_holder: Rc<
+            RefCell<Option<gpui::Entity<super::TextareaState>>>,
+        > = Rc::new(RefCell::new(None));
+        let prompt_init = Rc::clone(&prompt_holder);
+        let ui_holder: Rc<RefCell<Option<super::theme::UiContext>>> =
+            Rc::new(RefCell::new(None));
+        let ui_init = Rc::clone(&ui_holder);
+
+        let (composer, vcx) = cx.add_window_view(|window, cx| {
+            let ui = super::theme::UiContext::new(
+                super::theme::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            *ui_init.borrow_mut() = Some(ui.clone());
+            let prompt = cx.new(|cx| super::TextareaState::new(window, cx));
+            *prompt_init.borrow_mut() = Some(prompt.clone());
+            let i18n = super::I18n::embedded("Flowy");
+            super::ChatComposer::new(ui, prompt, i18n, super::Model::Lite, cx)
+        });
+
+        vcx.update(|_, cx| {
+            let sub = cx.subscribe(
+                &composer,
+                move |_, event: &super::ComposerEvent, _| {
+                    events_sub.borrow_mut().push(*event);
+                },
+            );
+            sub.detach();
+        });
+
+        let prompt = prompt_holder
+            .borrow()
+            .clone()
+            .expect("prompt entity initialized");
+        let ui = ui_holder.borrow().clone().expect("ui context initialized");
+
+        for dark in [false, true] {
+            vcx.update(|window, cx| {
+                ui.theme.update(cx, |state, cx| {
+                    state.update(
+                        super::theme::ThemeOptions::default(),
+                        dark,
+                        cx,
+                    );
+                });
+                prompt.update(cx, |state, cx| {
+                    state.set_value("Line one\nLine two", window, cx);
+                });
+                composer.update(cx, |view, cx| {
+                    view.sync_state(
+                        super::ComposerViewState {
+                            model: super::Model::Lite,
+                            model_menu_open: false,
+                            running: false,
+                            stopping: false,
+                            model_label: gpui::SharedString::from("Lite"),
+                            cloud_ready: true,
+                            show_workspace_picker: true,
+                            workspace_menu_open: false,
+                            workspace_label: gpui::SharedString::default(),
+                            workspace_full_path: None,
+                            workspace_bound: false,
+                            skill_label: None,
+                            active_quote: Some(super::ActiveQuote {
+                                role: super::QuoteRole::Assistant,
+                                excerpt: "Quoted summary".into(),
+                            }),
+                            revision_target: Some(
+                                super::ActiveRevisionTarget {
+                                    root_session_id: "root-1".into(),
+                                    work_id: "w-1".into(),
+                                    label: "Quarterly report".into(),
+                                },
+                            ),
+                            add_menu_open: false,
+                        },
+                        cx,
+                    );
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            vcx.update(|_, cx| {
+                let theme = ui.snapshot(cx);
+                let state = prompt.read(cx);
+                let lh =
+                    state.line_height().expect("composer textarea line_height");
+                assert!(
+                    (lh - theme.multiline_line_height()).abs() <= gpui::px(0.5),
+                    "expected 1.5x multiline line height {:?}, got {:?}",
+                    theme.multiline_line_height(),
+                    lh
+                );
+                let bounds = state.input_bounds();
+                // Wrapper is `min_h(48px)` with `pb(2px)` and `top/bottom: 2px`
+                // editor padding -> inner editor viewport starts at `42px` and
+                // stays capped under `max_h(160px)`.
+                assert!(
+                    bounds.size.height >= gpui::px(40.)
+                        && bounds.size.height <= gpui::px(160.),
+                    "composer editor height out of bounded range: {:?}",
+                    bounds.size
+                );
+            });
+
+            // Verify 12-line input stays capped by `max_h(160px)` while empty
+            // input does not collapse below a single line.
+            vcx.update(|window, cx| {
+                let many_lines = (0..12)
+                    .map(|i| format!("Line {i}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                prompt.update(cx, |state, cx| {
+                    state.set_value(many_lines, window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            vcx.update(|_, cx| {
+                let bounds = prompt.read(cx).input_bounds();
+                assert!(
+                    bounds.size.height > gpui::px(42.)
+                        && bounds.size.height <= gpui::px(160.),
+                    "multiline composer must grow and cap at 160px: {:?}",
+                    bounds.size
+                );
+            });
+            vcx.update(|window, cx| {
+                prompt.update(cx, |state, cx| {
+                    state.set_value("Line one\nLine two", window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            assert!(vcx.debug_bounds("composer-quote-banner").is_some());
+            assert!(vcx.debug_bounds("composer-revision-banner").is_some());
+        }
+
+        // Clicking quote & revision clear buttons emits the expected events.
+        let quote_clear = vcx
+            .debug_bounds("composer-quote-clear")
+            .expect("quote clear button");
+        vcx.simulate_click(quote_clear.center(), gpui::Modifiers::none());
+        let rev_clear = vcx
+            .debug_bounds("composer-revision-clear")
+            .expect("revision clear button");
+        vcx.simulate_click(rev_clear.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, super::ComposerEvent::ClearQuote)),
+            "expected ClearQuote event"
+        );
+        assert!(
+            events.borrow().iter().any(|e| matches!(
+                e,
+                super::ComposerEvent::ClearRevisionTarget
+            )),
+            "expected ClearRevisionTarget event"
+        );
+
+        // Focusing prompt and dispatching SubmitComposer emits Send.
+        events.borrow_mut().clear();
+        vcx.update(|window, cx| {
+            use gpui::Focusable as _;
+            let fh = prompt.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+            window.dispatch_action(Box::new(super::SubmitComposer), cx);
+        });
+        vcx.run_until_parked();
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, super::ComposerEvent::Send)),
+            "expected Send event on SubmitComposer"
         );
     }
 }

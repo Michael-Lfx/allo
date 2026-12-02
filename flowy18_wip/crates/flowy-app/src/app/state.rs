@@ -149,6 +149,7 @@ pub struct FlexState {
     /// Real API key while the field shows a mask.
     pub(super) secret: String,
     pub(super) key_visible: bool,
+    pub(super) error: Option<&'static str>,
 }
 
 /// The sole business owner of the window's main dialog.

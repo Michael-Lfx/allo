@@ -1,7 +1,7 @@
 use super::FlowyApp;
 use flowy_ui as theme;
 use gpui::{
-    Context, Pixels, SharedString, Size, Window, div, prelude::*, px, rgb,
+    Context, FontWeight, SharedString, Window, div, prelude::*, px, rgb,
 };
 
 const PAGE: usize = 3;
@@ -325,18 +325,31 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let id = item.id;
+        let hover_border = self.theme.control_border_hover();
+        let hover_bg = self.theme.soft();
         theme::interactive(item.id, self.t(item.kind.key()), &self.theme)
             .flex_1()
             .min_w_0()
+            .rounded(self.theme.radius_card())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
             .cursor_pointer()
+            .hover(move |card| card.border_color(hover_border).bg(hover_bg))
             .on_click(cx.listener(move |app, _event, _window, cx| {
                 app.open_idea(id, cx);
             }))
             .child(thumb(&self.theme, item.tint, self.t(item.kind.key())))
             .child(
                 div()
-                    .mt_2()
+                    .p(px(12.))
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.theme.ink())
                     .whitespace_normal()
                     .child(self.t(item.key)),
             )
@@ -344,6 +357,7 @@ impl FlowyApp {
 
     fn see_all_card(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let count = GALLERY.len().to_string();
+        let hover_border = self.theme.control_border_hover();
         theme::interactive(
             "gallery-see-all",
             self.t("gallery.see_all"),
@@ -351,7 +365,13 @@ impl FlowyApp {
         )
         .flex_1()
         .min_w_0()
+        .rounded(self.theme.radius_card())
+        .border_1()
+        .border_color(self.theme.hairline())
+        .bg(self.theme.soft())
+        .overflow_hidden()
         .cursor_pointer()
+        .hover(move |card| card.border_color(hover_border))
         .on_click(cx.listener(|app, _event, _window, cx| {
             app.activate_dialog(super::state::ActiveDialog::Ideas, cx);
             app.gallery.idea_filter = Filter::All;
@@ -360,8 +380,7 @@ impl FlowyApp {
         .child(
             div()
                 .h(px(148.))
-                .rounded_xl()
-                .bg(self.theme.soft())
+                .p(px(12.))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -370,12 +389,16 @@ impl FlowyApp {
                 .child(grid_mark())
                 .child(
                     div()
+                        .font(theme::ui_font())
                         .text_size(self.theme.body_size())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.theme.ink())
                         .child(self.t("gallery.see_all")),
                 )
                 .child(
                     div()
-                        .text_size(self.theme.caption_size())
+                        .font(theme::ui_font())
+                        .text_size(self.theme.helper_size())
                         .text_color(self.theme.muted())
                         .child(self.tf("gallery.count", &[("count", &count)])),
                 ),
@@ -384,74 +407,37 @@ impl FlowyApp {
 
     pub(super) fn ideas_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
-        theme::modal_layer(
-            "ideas-layer",
-            &self.theme,
-            &self.ui,
-            self.ideas_card(frame, cx),
-        )
-    }
-
-    fn ideas_card(
-        &self,
-        frame: Size<Pixels>,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        theme::dialog(
-            "ideas-card",
-            self.t("gallery.see_all"),
-            &self.theme,
-            &self.ui,
-            cx,
-        )
-        .w(frame.width)
-        .h(frame.height)
-        .rounded(self.theme.modal_radius())
-        .bg(self.theme.card())
-        .shadow_md()
-        .p_5()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .on_click(cx.listener(|_app, _event, _window, cx| {
-            cx.stop_propagation();
-        }))
-        .child(self.ideas_heading(cx))
-        .child(self.idea_filters(cx))
-        .child(self.idea_grid(cx))
-    }
-
-    fn ideas_heading(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        div()
+        let body = div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(self.theme.heading_size())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.t("gallery.browse")),
+            .flex_col()
+            .gap_3()
+            .child(self.idea_filters(cx))
+            .child(theme::h_divider(&self.theme))
+            .child(self.idea_grid(cx));
+
+        theme::ModalShell::new("ideas-card", self.t("gallery.see_all"))
+            .layer_id("ideas-layer")
+            .size(theme::ModalSize::Large)
+            .debug_selector("ideas-card")
+            .height(theme::SPLIT_MODAL_DEFAULT_HEIGHT)
+            .title(self.t("gallery.browse"))
+            .close_button(
+                self.t("ui.close"),
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.active_dialog = super::state::ActiveDialog::None;
+                    cx.notify();
+                }),
             )
-            .child(
-                theme::IconButton::new(
-                    "ideas-close",
-                    self.t("ui.close"),
-                    theme::icons::x(),
-                )
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.active_dialog = super::state::ActiveDialog::None;
-                        cx.notify();
-                    }),
-                ),
-            )
+            .scrollable(false)
+            .body(body)
+            .render(&self.theme, &self.ui, cx)
     }
 
     fn idea_filters(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -460,28 +446,43 @@ impl FlowyApp {
             let selected = self.gallery.idea_filter == filter;
             let id =
                 SharedString::from(format!("idea-filter-{}", filter.key()));
+            let hover_bg = self.theme.tab_selected_bg();
+            let hover_ink = self.theme.ink();
             row = row.child(
                 theme::interactive(id, self.t(filter.key()), &self.theme)
                     .px_3()
                     .py_1()
-                    .rounded_full()
+                    .rounded(self.theme.radius_control())
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .cursor_pointer()
                     .bg(if selected {
-                        self.theme.ink()
+                        self.theme.tab_selected_bg()
                     } else {
                         self.theme.card()
                     })
                     .text_color(if selected {
-                        self.theme.on_ink()
+                        self.theme.tab_selected()
                     } else {
-                        self.theme.ink()
+                        self.theme.tab_idle()
                     })
                     .border_1()
                     .border_color(if selected {
-                        self.theme.ink()
+                        self.theme.control_border()
                     } else {
-                        self.theme.line()
+                        self.theme.hairline()
+                    })
+                    .hover(move |chip| {
+                        if selected {
+                            chip
+                        } else {
+                            chip.bg(hover_bg).text_color(hover_ink)
+                        }
                     })
                     .child(self.t(filter.key()))
                     .on_click(cx.listener(move |app, _event, _window, cx| {
@@ -497,9 +498,12 @@ impl FlowyApp {
     fn idea_grid(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let mut grid = theme::scroll_area("idea-grid", &self.theme)
             .a11y_label(self.t("a11y.scroll_ideas_gallery"))
+            .scrollbar_inset(self.theme.modal_radius())
             .flex_1()
             .min_h_0()
-            .viewport_style(|s| s.flex().flex_wrap().gap_3().content_start());
+            .viewport_style(|s| {
+                s.flex().flex_wrap().gap_3().content_start().pb_2()
+            });
         for item in GALLERY {
             if !self.gallery.idea_filter.matches(item.kind) {
                 continue;
@@ -516,9 +520,19 @@ impl FlowyApp {
     ) -> impl IntoElement {
         let idea = item.id;
         let id = SharedString::from(format!("idea-{}", item.id));
+        let hover_border = self.theme.control_border_hover();
+        let hover_bg = self.theme.soft();
         theme::interactive(id, self.t(item.kind.key()), &self.theme)
             .w(px(260.))
+            .rounded(self.theme.radius_card())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
             .cursor_pointer()
+            .hover(move |card| card.border_color(hover_border).bg(hover_bg))
             .on_click(cx.listener(move |app, _event, _window, cx| {
                 cx.stop_propagation();
                 app.open_idea(idea, cx);
@@ -526,8 +540,11 @@ impl FlowyApp {
             .child(thumb(&self.theme, item.tint, self.t(item.kind.key())))
             .child(
                 div()
-                    .mt_2()
+                    .p(px(12.))
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.theme.ink())
                     .whitespace_normal()
                     .child(self.t(item.key)),
             )
@@ -541,185 +558,78 @@ impl FlowyApp {
 
     pub(super) fn idea_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
-        let item = self.active_dialog.idea().and_then(item_by_id);
-        let content = item.map_or_else(
-            || div().into_any_element(),
-            |item| self.idea_card(item, frame, cx).into_any_element(),
-        );
-        theme::modal_layer("idea-layer", &self.theme, &self.ui, content)
-    }
+        let Some(item) = self.active_dialog.idea().and_then(item_by_id) else {
+            return div().id("idea-layer-empty").into_any_element();
+        };
+        let body_key = item.body;
+        let kind_badge = div()
+            .px_2()
+            .py(px(2.))
+            .rounded(self.theme.radius_control())
+            .bg(self.theme.soft())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .font(theme::ui_font())
+            .text_size(self.theme.helper_size())
+            .text_color(self.theme.muted())
+            .child(self.t(item.kind.key()));
 
-    fn idea_card(
-        &self,
-        item: &Item,
-        frame: Size<Pixels>,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let body = item.body;
-        theme::dialog("idea-card", self.t(item.key), &self.theme, &self.ui, cx)
-            .w(frame.width)
-            .max_h(frame.height)
-            .overflow_hidden()
-            .rounded(self.theme.modal_radius())
-            .bg(self.theme.card())
-            .shadow_md()
+        let body = div()
+            .w_full()
             .flex()
             .flex_col()
-            .on_click(cx.listener(|_app, _event, _window, cx| {
-                cx.stop_propagation();
-            }))
-            .child(
-                theme::scroll_area("idea-card-scroll", &self.theme)
-                    .a11y_label(self.t("a11y.scroll_idea_dialog"))
-                    .w_full()
-                    .max_h_viewport(frame.height)
-                    .scrollbar_inset(px(8.))
-                    .viewport_style(|s| s.p_5().flex().flex_col().gap_3())
-                    .child(self.idea_heading(item, cx))
-                    .child(
-                        div()
-                            .text_size(self.theme.body_size())
-                            .text_color(self.theme.muted())
-                            .whitespace_normal()
-                            .child(self.t(item.body)),
-                    )
-                    .child(idea_stage(self, item, cx))
-                    .when(
-                        self.gallery.idea_note && item.kind == Kind::Video,
-                        |card| {
-                            card.child(
-                                div()
-                                    .text_size(self.theme.caption_size())
-                                    .text_color(self.theme.muted())
-                                    .child(self.t("gallery.play_later")),
-                            )
-                        },
-                    )
-                    .child(
-                        div().flex().justify_end().child(
-                            theme::Button::new(
-                                "idea-use",
-                                self.t("gallery.use"),
-                            )
-                            .variant(theme::ControlVariant::Primary)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |app, _event, _window, cx| {
-                                    cx.stop_propagation();
-                                    app.active_dialog =
-                                        super::state::ActiveDialog::None;
-                                    app.gallery.idea_note = false;
-                                    app.fill_prompt_key(body, cx);
-                                }),
-                            ),
-                        ),
-                    )
-                    .child(self.similar_row(item, cx)),
-            )
-    }
-
-    fn idea_heading(
-        &self,
-        item: &Item,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
+            .gap_4()
             .child(
                 div()
-                    .px_2()
-                    .py(px(2.))
-                    .rounded_md()
-                    .bg(self.theme.soft())
-                    .text_size(self.theme.caption_size())
-                    .child(self.t(item.kind.key())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.t(item.key)),
-            )
-            .child(
-                theme::IconButton::new(
-                    "idea-close",
-                    self.t("ui.close"),
-                    theme::icons::x(),
-                )
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.active_dialog = super::state::ActiveDialog::None;
-                        app.gallery.idea_note = false;
-                        cx.notify();
-                    }),
-                ),
-            )
-    }
-
-    fn similar_row(
-        &self,
-        item: &Item,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let mut row = div().flex().gap_3();
-        for other in similar(item) {
-            let id = other.id;
-            let element_id = SharedString::from(format!("similar-{id}"));
-            row = row.child(
-                theme::interactive(element_id, self.t(other.key), &self.theme)
-                    .w(px(168.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.open_idea(id, cx);
-                    }))
-                    .child(poster(&self.theme, other.tint, 84.))
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_size(self.theme.caption_size())
-                            .whitespace_normal()
-                            .child(self.t(other.key)),
-                    ),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(self.similar_heading(cx))
-            .child(row)
-    }
-
-    fn similar_heading(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
                     .text_color(self.theme.muted())
-                    .child(self.t("gallery.similar")),
+                    .whitespace_normal()
+                    .child(self.t(item.body)),
             )
-            .child(
+            .child(idea_stage(self, item, cx))
+            .when(self.gallery.idea_note && item.kind == Kind::Video, |card| {
+                card.child(
+                    div()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.helper_size())
+                        .text_color(self.theme.muted())
+                        .child(self.t("gallery.play_later")),
+                )
+            })
+            .child(theme::h_divider(&self.theme))
+            .child(self.similar_row(item, cx));
+
+        theme::ModalShell::new("idea-card", self.t(item.key))
+            .layer_id("idea-layer")
+            .size(theme::ModalSize::Large)
+            .debug_selector("idea-card")
+            .title(self.t(item.key))
+            .header_actions(kind_badge)
+            .close_button(
+                self.t("ui.close"),
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.active_dialog = super::state::ActiveDialog::None;
+                    app.gallery.idea_note = false;
+                    cx.notify();
+                }),
+            )
+            .scroll_a11y_label(self.t("a11y.scroll_idea_dialog"))
+            .body_max_height(px(560.))
+            .body(body)
+            .footer_leading(
                 theme::Button::new(
                     "idea-detail-all",
                     self.t("gallery.see_all"),
                 )
-                .variant(theme::ControlVariant::Ghost)
-                .icon(theme::icons::chevron_right())
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Medium)
+                .trailing_icon(theme::icons::chevron_right().size(px(14.)))
                 .render(
                     &self.theme,
                     cx.listener(|app, _event, _window, cx| {
@@ -735,6 +645,82 @@ impl FlowyApp {
                     }),
                 ),
             )
+            .footer(
+                theme::Button::new("idea-use", self.t("gallery.use"))
+                    .variant(theme::ControlVariant::Primary)
+                    .size(theme::ControlSize::Medium)
+                    .min_width(px(96.))
+                    .render(
+                        &self.theme,
+                        cx.listener(move |app, _event, _window, cx| {
+                            cx.stop_propagation();
+                            app.active_dialog =
+                                super::state::ActiveDialog::None;
+                            app.gallery.idea_note = false;
+                            app.fill_prompt_key(body_key, cx);
+                        }),
+                    ),
+            )
+            .render(&self.theme, &self.ui, cx)
+    }
+
+    fn similar_row(
+        &self,
+        item: &Item,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let mut row = div().w_full().flex().gap_3();
+        let hover_border = self.theme.control_border_hover();
+        let hover_bg = self.theme.soft();
+        for other in similar(item) {
+            let id = other.id;
+            let element_id = SharedString::from(format!("similar-{id}"));
+            row = row.child(
+                theme::interactive(element_id, self.t(other.key), &self.theme)
+                    .flex_1()
+                    .min_w_0()
+                    .rounded(self.theme.radius_card())
+                    .border_1()
+                    .border_color(self.theme.hairline())
+                    .bg(self.theme.card())
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .cursor_pointer()
+                    .hover(move |card| {
+                        card.border_color(hover_border).bg(hover_bg)
+                    })
+                    .on_click(cx.listener(move |app, _event, _window, cx| {
+                        cx.stop_propagation();
+                        app.open_idea(id, cx);
+                    }))
+                    .child(poster(&self.theme, other.tint, 84.))
+                    .child(
+                        div()
+                            .p(px(10.))
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
+                            .line_height(self.theme.helper_size() * 1.45)
+                            .text_color(self.theme.ink())
+                            .whitespace_normal()
+                            .child(self.t(other.key)),
+                    ),
+            );
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.section_title_size())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(self.theme.ink())
+                    .child(self.t("gallery.similar")),
+            )
+            .child(row)
     }
 }
 
@@ -746,7 +732,9 @@ fn idea_stage(
     let mut stage = div()
         .relative()
         .h(px(280.))
-        .rounded_xl()
+        .rounded(app.theme.radius_card())
+        .border_1()
+        .border_color(app.theme.hairline())
         .overflow_hidden()
         .bg(rgb(item.tint));
     if item.kind == Kind::Video {
@@ -770,7 +758,7 @@ fn transport(app: &FlowyApp, cx: &Context<'_, FlowyApp>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap_3()
-                .bg(rgb(0x0000_0000).opacity(0.55))
+                .bg(rgb(0x001c_1c1c).opacity(0.55))
                 .child(transport_hit(
                     app,
                     "idea-play",
@@ -780,18 +768,28 @@ fn transport(app: &FlowyApp, cx: &Context<'_, FlowyApp>) -> impl IntoElement {
                 .child(
                     div()
                         .text_size(app.theme.caption_size())
-                        .text_color(rgb(0x00ff_ffff))
+                        .text_color(app.theme.library_on_file())
                         .child("0:00 / 0:12"),
                 )
                 .child(div().flex_1())
-                .child(transport_hit(app, "idea-volume", volume_mark(), cx))
+                .child(transport_hit(
+                    app,
+                    "idea-volume",
+                    volume_mark(app.theme),
+                    cx,
+                ))
                 .child(transport_hit(
                     app,
                     "idea-more",
                     theme::icons::ellipsis(),
                     cx,
                 ))
-                .child(transport_hit(app, "idea-full", full_mark(), cx)),
+                .child(transport_hit(
+                    app,
+                    "idea-full",
+                    full_mark(app.theme),
+                    cx,
+                )),
         )
 }
 
@@ -806,6 +804,7 @@ fn transport_hit(
         id,
         app.t(match id {
             "idea-volume" => "ui.volume",
+            "idea-more" => "library.more",
             "idea-full" => "ui.fullscreen",
             _ => "ui.play",
         }),
@@ -816,7 +815,7 @@ fn transport_hit(
     .flex()
     .items_center()
     .justify_center()
-    .text_color(rgb(0x00ff_ffff))
+    .text_color(theme.library_on_file())
     .text_size(app.theme.caption_size())
     .cursor_pointer()
     .child(mark)
@@ -827,12 +826,12 @@ fn transport_hit(
     }))
 }
 
-fn volume_mark() -> theme::icons::Icon {
-    theme::icons::volume_2().text_color(rgb(0x00ff_ffff))
+fn volume_mark(theme: flowy_ui::ResolvedTheme) -> theme::icons::Icon {
+    theme::icons::volume_2().text_color(theme.library_on_file())
 }
 
-fn full_mark() -> theme::icons::Icon {
-    theme::icons::maximize().text_color(rgb(0x00ff_ffff))
+fn full_mark(theme: flowy_ui::ResolvedTheme) -> theme::icons::Icon {
+    theme::icons::maximize().text_color(theme.library_on_file())
 }
 
 fn poster(
@@ -841,11 +840,12 @@ fn poster(
     height: f32,
 ) -> impl IntoElement {
     div()
+        .w_full()
         .h(px(height))
-        .rounded_lg()
+        .rounded_t(theme.radius_card())
         .bg(rgb(tint))
-        .border_1()
-        .border_color(theme.line())
+        .border_b_1()
+        .border_color(theme.hairline())
 }
 
 fn thumb(
@@ -855,11 +855,12 @@ fn thumb(
 ) -> impl IntoElement {
     div()
         .relative()
+        .w_full()
         .h(px(148.))
-        .rounded_xl()
+        .rounded_t(theme.radius_card())
         .bg(rgb(tint))
-        .border_1()
-        .border_color(theme.line())
+        .border_b_1()
+        .border_color(theme.hairline())
         .child(
             div()
                 .absolute()
@@ -867,9 +868,9 @@ fn thumb(
                 .left(px(8.))
                 .px_2()
                 .py(px(2.))
-                .rounded_md()
+                .rounded(theme.radius_control())
                 .bg(rgb(0x001c_1c1c).opacity(0.72))
-                .text_color(rgb(0x00ff_ffff))
+                .text_color(theme.library_on_file())
                 .text_size(theme.caption_size())
                 .child(kind),
         )
@@ -896,5 +897,57 @@ mod tests {
         assert!(row.len() <= 4);
         assert!(row.iter().all(|item| item.id != "anime"));
         assert!(row.iter().all(|item| item.kind == super::Kind::Video));
+    }
+
+    #[gpui::test]
+    fn gallery_modals_center_with_24px_inset_and_large_width(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
+        use crate::session::SessionStore;
+        use flowy_ui::ModalSize;
+
+        let root = test_root("gallery-modal");
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                app.active_dialog = ActiveDialog::Ideas;
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "ideas-card",
+            ModalSize::Large.max_width(),
+        );
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.active_dialog = ActiveDialog::Idea("anime");
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "idea-card",
+            ModalSize::Large.max_width(),
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

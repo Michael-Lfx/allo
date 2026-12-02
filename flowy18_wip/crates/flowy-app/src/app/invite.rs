@@ -101,92 +101,85 @@ impl FlowyApp {
 
     pub(super) fn invite_layer(
         &self,
-        window: &gpui::Window,
+        _window: &gpui::Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let max_h = self
-            .theme
-            .modal_size(window.viewport_size())
-            .height
-            .min(px(640.));
-        theme::modal_layer(
-            "invite-layer",
-            &self.theme,
-            &self.ui,
-            self.invite_card(max_h, cx),
-        )
-    }
+        let title = match self.invite.panel {
+            Panel::Share => self.t("invite.title"),
+            Panel::Terms => self.t("invite.terms"),
+            Panel::History => self.t("invite.history"),
+        };
+        let status_notice = self.invite.status.map(|key| {
+            let text = if key == "invite.deep_link_received" {
+                if let Some(code) = &self.invite.inbound_code {
+                    self.tf(key, &[("code", code)])
+                } else {
+                    self.t(key)
+                }
+            } else {
+                self.t(key)
+            };
+            div()
+                .font(theme::ui_font())
+                .text_size(self.theme.helper_size())
+                .line_height(self.theme.helper_size() * 1.5)
+                .text_color(self.theme.muted())
+                .whitespace_normal()
+                .child(text)
+        });
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.invite_body(cx))
+            .children(status_notice);
 
-    fn invite_card(
-        &self,
-        max_h: gpui::Pixels,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        theme::dialog(
-            "invite-card",
-            self.t("invite.title"),
-            &self.theme,
-            &self.ui,
-            cx,
-        )
-        .w(px(440.))
-        .max_h(max_h)
-        .overflow_hidden()
-        .bg(self.theme.card())
-        .rounded(self.theme.modal_radius())
-        .shadow_md()
-        .flex()
-        .flex_col()
-        .on_click(cx.listener(|_app, _event, _window, cx| {
-            cx.stop_propagation();
-        }))
-        .child(
-            theme::scroll_area("invite-card-scroll", &self.theme)
-                .a11y_label(self.t("a11y.scroll_invite_dialog"))
-                .w_full()
-                .max_h_viewport(max_h)
-                .scrollbar_inset(px(8.))
-                .viewport_style(|s| {
-                    s.px_6().pt_4().pb_5().flex().flex_col().gap_3()
-                })
-                .child(self.invite_close(cx))
-                .child(self.invite_body(cx))
-                .children(self.invite.status.map(|key| {
-                    let text = if key == "invite.deep_link_received" {
-                        if let Some(code) = &self.invite.inbound_code {
-                            self.tf(key, &[("code", code)])
-                        } else {
-                            self.t(key)
-                        }
-                    } else {
-                        self.t(key)
-                    };
-                    div()
-                        .text_size(self.theme.caption_size())
-                        .text_color(self.theme.muted())
-                        .child(text)
-                }))
-                .child(self.invite_footer(cx)),
-        )
-    }
-
-    fn invite_close(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        div().flex().justify_end().child(
-            theme::IconButton::new(
-                "close-invite",
+        let mut shell = theme::ModalShell::new("invite-card", title.clone())
+            .layer_id("invite-layer")
+            .size(theme::ModalSize::Compact)
+            .debug_selector("invite-card")
+            .title(title)
+            .close_button(
                 self.t("ui.close"),
-                theme::icons::x(),
-            )
-            .variant(theme::ControlVariant::Ghost)
-            .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
                 cx.listener(|app, _event, _window, cx| {
                     cx.stop_propagation();
                     app.close_invite(cx);
                 }),
-            ),
-        )
+            )
+            .scroll_a11y_label(self.t("a11y.scroll_invite_dialog"))
+            .body_max_height(px(520.))
+            .body(body);
+
+        if self.invite.panel == Panel::Share {
+            shell = shell.footer_leading(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.text_button(
+                        "invite-terms",
+                        "invite.terms",
+                        Panel::Terms,
+                        cx,
+                    ))
+                    .child(self.text_button(
+                        "invite-history",
+                        "invite.history",
+                        Panel::History,
+                        cx,
+                    )),
+            );
+        } else {
+            shell = shell.footer(self.text_button(
+                "invite-back",
+                "invite.back",
+                Panel::Share,
+                cx,
+            ));
+        }
+
+        shell.render(&self.theme, &self.ui, cx)
     }
 
     fn invite_body(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -199,46 +192,51 @@ impl FlowyApp {
 
     fn share_body(&self, cx: &Context<'_, Self>) -> gpui::Div {
         div()
+            .w_full()
             .flex()
             .flex_col()
             .items_center()
             .gap_3()
             .child(envelope(&self.theme))
-            .child(self.invite_heading("invite.title"))
             .child(self.invite_copy("invite.body"))
             .child(self.invite_copy("invite.footnote"))
             .child(self.share_row(cx))
-            .child(self.invite_action_button(
+            .child(div().w_full().child(self.invite_action_button(
                 "copy-invite",
                 "invite.copy",
                 true,
                 cx,
-            ))
+            )))
             .child(self.social_row(cx))
             .child(self.email_block(cx))
     }
 
     fn terms_body(&self) -> gpui::Div {
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.invite_heading("invite.terms"))
-            .child(self.invite_copy("invite.terms_body"))
+            .child(self.invite_copy_left("invite.terms_body"))
     }
 
     fn history_body(&self) -> gpui::Div {
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.invite_heading("invite.history"));
+        let mut column = div().w_full().flex().flex_col().gap_2();
         if self.invite.emails.is_empty() {
-            column = column.child(self.invite_copy("invite.history_empty"));
+            column =
+                column.child(self.invite_copy_left("invite.history_empty"));
         }
-        for email in &self.invite.emails {
+        for (index, email) in self.invite.emails.iter().enumerate() {
+            if index > 0 {
+                column = column.child(theme::h_divider(&self.theme));
+            }
             column = column.child(
-                div().text_size(self.theme.body_size()).child(email.clone()),
+                div()
+                    .py_1()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.body_size())
+                    .text_color(self.theme.ink())
+                    .child(email.clone()),
             );
         }
         column
@@ -285,16 +283,23 @@ impl FlowyApp {
             .gap_2()
             .child(
                 div()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
                     .text_color(self.theme.muted())
                     .child(self.t("invite.email_title")),
             )
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(self.invite_email_field(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.invite_email_field(cx)),
+                    )
                     .child(self.invite_action_button(
                         "send-invite",
                         "invite.send",
@@ -312,34 +317,6 @@ impl FlowyApp {
         )
         .placeholder(self.t("invite.email_placeholder"))
         .render(&self.theme, cx)
-        .flex_1()
-    }
-
-    fn invite_footer(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        if self.invite.panel == Panel::Share {
-            return div()
-                .flex()
-                .justify_center()
-                .gap_6()
-                .child(self.text_button(
-                    "invite-terms",
-                    "invite.terms",
-                    Panel::Terms,
-                    cx,
-                ))
-                .child(self.text_button(
-                    "invite-history",
-                    "invite.history",
-                    Panel::History,
-                    cx,
-                ));
-        }
-        div().flex().justify_center().child(self.text_button(
-            "invite-back",
-            "invite.back",
-            Panel::Share,
-            cx,
-        ))
     }
 
     fn quiet_button(
@@ -350,9 +327,9 @@ impl FlowyApp {
     ) -> impl IntoElement {
         // `Button::render` is opaque, so the row share lives on this shell and
         // the control itself fills it.
-        div().flex_1().child(
+        div().flex_1().min_w_0().child(
             theme::Button::new(id, self.t(key))
-                .variant(theme::ControlVariant::Ghost)
+                .variant(theme::ControlVariant::Secondary)
                 .size(theme::ControlSize::Medium)
                 .full_width()
                 .render(
@@ -374,12 +351,16 @@ impl FlowyApp {
     ) -> impl IntoElement {
         let button = theme::Button::new(id, self.t(key))
             .variant(if copy {
-                theme::ControlVariant::Ghost
+                theme::ControlVariant::Secondary
             } else {
                 theme::ControlVariant::Primary
             })
-            .size(theme::ControlSize::Large);
-        let button = if copy { button.full_width() } else { button };
+            .size(theme::ControlSize::Medium);
+        let button = if copy {
+            button.full_width()
+        } else {
+            button.min_width(px(72.))
+        };
         button.render(
             &self.theme,
             cx.listener(move |app, _event, _window, cx| {
@@ -412,19 +393,23 @@ impl FlowyApp {
             )
     }
 
-    fn invite_heading(&self, key: &str) -> impl IntoElement {
+    fn invite_copy(&self, key: &str) -> impl IntoElement {
         div()
-            .text_size(self.theme.heading_size())
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .font(theme::ui_font())
+            .text_size(self.theme.body_size())
+            .line_height(self.theme.multiline_line_height())
+            .text_color(self.theme.muted())
             .text_center()
+            .whitespace_normal()
             .child(self.t(key))
     }
 
-    fn invite_copy(&self, key: &str) -> impl IntoElement {
+    fn invite_copy_left(&self, key: &str) -> impl IntoElement {
         div()
+            .font(theme::ui_font())
             .text_size(self.theme.body_size())
+            .line_height(self.theme.multiline_line_height())
             .text_color(self.theme.muted())
-            .text_center()
             .whitespace_normal()
             .child(self.t(key))
     }
@@ -550,5 +535,44 @@ mod tests {
         assert_eq!(stored.code, first.code);
         assert_eq!(stored.emails, emails);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn invite_modal_centers_with_24px_inset_and_compact_width(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
+        use crate::session::SessionStore;
+        use flowy_ui::ModalSize;
+
+        let root = test_root("invite-modal");
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                app.active_dialog = ActiveDialog::Invite;
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "invite-card",
+            ModalSize::Compact.max_width(),
+        );
+
+        drop(app);
+        let _ = fs::remove_dir_all(root);
     }
 }

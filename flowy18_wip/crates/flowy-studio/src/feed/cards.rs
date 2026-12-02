@@ -62,9 +62,9 @@ impl ChatFeed {
         .gap(self.theme.space(8.))
         .flex()
         .items_center()
-        .rounded_xl()
+        .rounded(self.theme.radius_card())
         .border_1()
-        .border_color(self.theme.line())
+        .border_color(self.theme.hairline())
         .bg(self.theme.card())
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.soft()))
@@ -93,7 +93,7 @@ impl ChatFeed {
                 .flex_none()
                 .px(self.theme.space(6.))
                 .py(px(2.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .bg(self.theme.soft())
                 .text_xs()
                 .text_color(self.theme.muted())
@@ -126,9 +126,9 @@ impl ChatFeed {
         .gap(self.theme.space(8.))
         .flex()
         .items_center()
-        .rounded_xl()
+        .rounded(self.theme.radius_card())
         .border_1()
-        .border_color(self.theme.line())
+        .border_color(self.theme.hairline())
         .bg(self.theme.card())
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.soft()))
@@ -150,7 +150,7 @@ impl ChatFeed {
                 .flex_none()
                 .px(self.theme.space(6.))
                 .py(px(2.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .bg(self.theme.soft())
                 .text_xs()
                 .text_color(self.theme.muted())
@@ -232,9 +232,10 @@ impl ChatFeed {
             .w_full()
             .max_w(px(540.))
             .min_w_0()
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
             .flex()
             .items_center()
             .gap(self.theme.space(8.))
@@ -392,7 +393,7 @@ impl ChatFeed {
                     .flex_none()
                     .px(px(6.))
                     .py(px(2.))
-                    .rounded_full()
+                    .rounded(self.theme.radius_pill())
                     .bg(self.theme.status_verified_bg())
                     .flex()
                     .items_center()
@@ -420,7 +421,7 @@ impl ChatFeed {
                     .flex_none()
                     .px(px(6.))
                     .py(px(2.))
-                    .rounded_full()
+                    .rounded(self.theme.radius_pill())
                     .bg(self.theme.status_attention_bg())
                     .flex()
                     .items_center()
@@ -450,7 +451,7 @@ impl ChatFeed {
             .min_w_0()
             .px(self.theme.space(10.))
             .py(self.theme.space(6.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .flex()
             .items_center()
             .gap(self.theme.space(8.))
@@ -524,10 +525,11 @@ impl ChatFeed {
                 .w_full()
                 .max_w(px(560.))
                 .min_w_0()
-                .rounded_xl()
+                .rounded(self.theme.radius_card())
                 .border_1()
-                .border_color(self.theme.line())
+                .border_color(self.theme.hairline())
                 .bg(self.theme.card())
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .child(toggle);
@@ -537,7 +539,7 @@ impl ChatFeed {
             {
                 let hint_label =
                     self.tf("verify.semantic.hint", &[("hint", hint)]);
-                card = card.child(
+                card = card.child(theme::h_divider(&self.theme)).child(
                     div()
                         .id(("verify-semantic-hint", row_id))
                         .debug_selector(|| {
@@ -548,8 +550,6 @@ impl ChatFeed {
                         .w_full()
                         .px(self.theme.space(10.))
                         .py(self.theme.space(6.))
-                        .border_t_1()
-                        .border_color(self.theme.line())
                         .bg(self.theme.status_attention_bg())
                         .text_xs()
                         .text_color(self.theme.ink())
@@ -568,7 +568,7 @@ impl ChatFeed {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
-                card = card.child(
+                card = card.child(theme::h_divider(&self.theme)).child(
                     div()
                         .id(("verify-provenance-warn", row_id))
                         .role(gpui::Role::Status)
@@ -576,8 +576,6 @@ impl ChatFeed {
                         .w_full()
                         .px(self.theme.space(10.))
                         .py(self.theme.space(6.))
-                        .border_t_1()
-                        .border_color(self.theme.line())
                         .bg(self.theme.status_attention_bg())
                         .text_xs()
                         .text_color(self.theme.status_attention())
@@ -591,8 +589,6 @@ impl ChatFeed {
                     .w_full()
                     .px(self.theme.space(12.))
                     .py(self.theme.space(8.))
-                    .border_t_1()
-                    .border_color(self.theme.line())
                     .flex()
                     .flex_col()
                     .gap(self.theme.space(6.))
@@ -619,7 +615,7 @@ impl ChatFeed {
                                         .flex_none()
                                         .px(self.theme.space(6.))
                                         .py(px(1.))
-                                        .rounded_md()
+                                        .rounded(self.theme.radius_control())
                                         .bg(self.theme.soft())
                                         .text_xs()
                                         .text_color(self.theme.muted())
@@ -660,10 +656,16 @@ impl ChatFeed {
                         .whitespace_normal()
                         .child(self.t("verify.visual_disclaimer")),
                 );
+                let details_wrap = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(theme::h_divider(&self.theme))
+                    .child(details);
                 card = card.child(self.reveal_collapsible(
                     ("verify-detail-reveal", row_id),
                     row_id,
-                    details,
+                    details_wrap,
                     cx,
                 ));
             }
@@ -683,10 +685,8 @@ impl ChatFeed {
 
         let header = div()
             .w_full()
-            .rounded_t_xl()
+            .rounded_t(self.theme.radius_card())
             .bg(self.theme.danger_bg())
-            .border_b_1()
-            .border_color(self.theme.line())
             .px(self.theme.space(12.))
             .py(self.theme.space(10.))
             .flex()
@@ -724,13 +724,15 @@ impl ChatFeed {
             .w_full()
             .max_w(px(560.))
             .min_w_0()
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
             .border_color(self.theme.danger().opacity(0.65))
             .bg(self.theme.card())
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .child(header);
+            .child(header)
+            .child(theme::h_divider(&self.theme));
 
         let mut body = div()
             .w_full()
@@ -788,7 +790,7 @@ impl ChatFeed {
                     .aria_label(hint_label.clone())
                     .px(self.theme.space(8.))
                     .py(self.theme.space(6.))
-                    .rounded_md()
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.soft())
                     .text_xs()
                     .text_color(self.theme.muted())
@@ -825,7 +827,7 @@ impl ChatFeed {
         .child(
             div()
                 .size(px(16.))
-                .rounded(px(4.))
+                .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if checked {
                     self.theme.accent()
@@ -877,13 +879,11 @@ impl ChatFeed {
             }),
         );
 
-        card = card.child(
+        card = card.child(theme::h_divider(&self.theme)).child(
             div()
                 .w_full()
-                .rounded_b_xl()
+                .rounded_b(self.theme.radius_card())
                 .bg(self.theme.soft().opacity(0.45))
-                .border_t_1()
-                .border_color(self.theme.line())
                 .px(self.theme.space(12.))
                 .py(self.theme.space(8.))
                 .flex()

@@ -292,7 +292,7 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
             appears_transparent: true,
             traffic_light_position: Some(gpui::point(px(12.), px(12.))),
         }),
-        window_min_size: Some(size(px(960.), px(640.))),
+        window_min_size: Some(size(px(900.), px(640.))),
         ..WindowOptions::default()
     };
     let store = SessionStore::new(cx.global::<DesktopDataRoot>().0.clone());

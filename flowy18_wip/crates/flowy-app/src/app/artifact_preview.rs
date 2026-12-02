@@ -32,6 +32,14 @@ pub(super) struct ArtifactPreviewState {
 }
 
 impl ArtifactPreviewState {
+    pub(super) const fn has_view(&self) -> bool {
+        self.view.is_some()
+    }
+
+    pub(super) const fn return_focus(&self) -> Option<&FocusHandle> {
+        self.return_focus.as_ref()
+    }
+
     const fn artifact_id(&self) -> Option<&str> {
         match &self.source {
             Some(PreviewSource::Artifact(id)) => Some(id.as_str()),
@@ -428,9 +436,7 @@ impl FlowyApp {
                 view.update(cx, |preview, cx| preview.release(window, cx));
                 self.artifact_preview.subscriptions.clear();
                 self.artifact_preview.source = None;
-                if let Some(focus) = self.artifact_preview.return_focus.take() {
-                    focus.focus(window, cx);
-                }
+                self.artifact_preview.return_focus = None;
             }
         } else if self.artifact_preview.focus_pending {
             self.artifact_preview.focus_pending = false;
@@ -442,22 +448,20 @@ impl FlowyApp {
 
     pub(super) fn artifact_preview_layer(
         &self,
-        cx: &Context<'_, Self>,
+        _cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let content = div().children(self.artifact_preview.view.clone());
-        flowy_ui::modal_layer(
-            "artifact-preview-layer",
-            &self.theme,
-            &self.ui,
-            content,
-        )
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            cx.listener(|app, _, _, cx| {
-                app.active_dialog = ActiveDialog::None;
-                cx.notify();
-            }),
-        )
+        // PreviewPanel owns the single ModalShell overlay (including
+        // modal_layer + outside-click OverlayHost close), so keep this host as
+        // a pass-through full-window slot matching library/view.rs to avoid
+        // double scrims or flex-item shrink quirks.
+        div()
+            .id("artifact-preview-layer")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .children(self.artifact_preview.view.clone())
     }
 }
 
@@ -519,6 +523,26 @@ mod tests {
         assert!(
             cx.debug_bounds("preview-save-as").is_none(),
             "local preview must hide artifact-only Save As button"
+        );
+        let dialog_bounds = cx.debug_bounds("library-preview-dialog").expect(
+            "PreviewPanel ModalShell bounds via artifact_preview_layer",
+        );
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(
+            dialog_bounds.left()
+                >= flowy_ui::MODAL_VIEWPORT_INSET - gpui::px(0.5)
+                && viewport.width - dialog_bounds.right()
+                    >= flowy_ui::MODAL_VIEWPORT_INSET - gpui::px(0.5)
+                && (dialog_bounds.left()
+                    - (viewport.width - dialog_bounds.right()))
+                .abs()
+                    <= gpui::px(2.),
+            "artifact preview modal must stay centered with 24px inset: bounds={dialog_bounds:?}, viewport={viewport:?}"
+        );
+        assert!(
+            dialog_bounds.size.width <= gpui::px(960.)
+                && dialog_bounds.size.height > gpui::px(200.),
+            "artifact preview modal dimensions out of range: {dialog_bounds:?}"
         );
 
         // Open local PDF full-screen, ensure document loads cleanly, then close.

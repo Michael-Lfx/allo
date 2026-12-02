@@ -676,7 +676,7 @@ impl ChatFeed {
                     .text_color(self.theme.status_verified())
                     .into_any_element(),
                 self.theme.muted(),
-                self.theme.line(),
+                self.theme.hairline(),
                 self.theme.soft().opacity(0.55),
             ),
             QuestionTurnPhase::Stopped => (
@@ -687,7 +687,7 @@ impl ChatFeed {
                     .bg(self.theme.muted())
                     .into_any_element(),
                 self.theme.muted(),
-                self.theme.line(),
+                self.theme.hairline(),
                 self.theme.soft().opacity(0.55),
             ),
         };
@@ -706,7 +706,7 @@ impl ChatFeed {
                         .max_w(px(560.))
                         .px(self.theme.space(10.))
                         .py(px(4.))
-                        .rounded_full()
+                        .rounded(self.theme.radius_pill())
                         .border_1()
                         .border_color(qs_border)
                         .bg(qs_bg)

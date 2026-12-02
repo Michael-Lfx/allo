@@ -10,7 +10,6 @@ use gpui::{
     img, px, svg,
 };
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 /// A local SVG mask whose default color follows the surrounding text.
 ///
@@ -49,7 +48,7 @@ impl Icon {
             self
         } else {
             self.with_timed_transformation(TimedTransformation::rotation(
-                Duration::from_millis(900),
+                crate::motion::SPIN_ICON,
                 Transformation::default(),
             ))
         }

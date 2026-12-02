@@ -321,7 +321,7 @@ impl StudioPanel {
                     div()
                         .px(px(6.))
                         .py(px(1.))
-                        .rounded_md()
+                        .rounded(self.theme.radius_control())
                         .bg(self.theme.soft())
                         .text_xs()
                         .text_color(self.theme.muted())
@@ -334,7 +334,7 @@ impl StudioPanel {
             .role(gpui::Role::Alert)
             .aria_label(a11y_title.unwrap_or(title))
             .w_full()
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .when(focused, |el| {
                 el.border_2()
                     .border_color(self.theme.status_attention())
@@ -425,9 +425,9 @@ impl StudioPanel {
                     .mx(self.theme.space(32.))
                     .px(self.theme.space(12.))
                     .py(self.theme.space(8.))
-                    .rounded_xl()
+                    .rounded(self.theme.radius_card())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.soft().opacity(0.65))
                     .flex()
                     .flex_col()
@@ -653,7 +653,7 @@ impl StudioPanel {
                 .w_full()
                 .px(self.theme.space(12.))
                 .py(self.theme.space(8.))
-                .rounded_xl()
+                .rounded(self.theme.radius_card())
                 .border_1()
                 .border_color(border)
                 .bg(self.theme.card())
@@ -685,7 +685,7 @@ impl StudioPanel {
                                     div()
                                         .px(px(6.))
                                         .py(px(1.))
-                                        .rounded_md()
+                                        .rounded(self.theme.radius_pill())
                                         .bg(bg)
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
@@ -759,7 +759,9 @@ impl StudioPanel {
                 let mut detail = div()
                     .w_full()
                     .p(self.theme.space(10.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
+                    .border_1()
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.soft().opacity(0.5))
                     .flex()
                     .flex_col()
@@ -818,6 +820,7 @@ impl StudioPanel {
                             )),
                     );
                 }
+                // Alternative actions precede the single Primary action in reading order.
                 let mut actions_row = div()
                     .w_full()
                     .pt(px(2.))
@@ -826,47 +829,25 @@ impl StudioPanel {
                     .items_center()
                     .gap(px(6.));
                 let mut has_action = false;
-                if item.capabilities.can_retry_delivery {
+                if item.owner_role == flowy_agent::SessionRole::Worker {
                     has_action = true;
-                    let receipt = retry_receipt_id.clone();
                     actions_row = actions_row.child(
                         theme::Button::new(
-                            ("cardless-retry-deliv", hash),
-                            self.t("chat.attention_retry_delivery"),
+                            ("cardless-open-inspector", hash),
+                            self.t("drawer.reason_title"),
                         )
-                        .variant(theme::ControlVariant::Primary)
+                        .variant(theme::ControlVariant::Ghost)
                         .size(theme::ControlSize::Small)
                         .render(
                             &self.theme,
                             cx.listener(move |panel, _, _, cx| {
-                                if let Some(receipt) = receipt.as_deref() {
-                                    panel.retry_dead_receipt(receipt, cx);
-                                } else {
-                                    panel.retry_delivery_for_session(
-                                        &retry_deliv_sid,
-                                        retry_submission_id.clone(),
-                                        cx,
-                                    );
-                                }
-                            }),
-                        ),
-                    );
-                }
-                if item.capabilities.can_retry_receipt
-                    && let Some(rid) = retry_receipt_id
-                {
-                    has_action = true;
-                    actions_row = actions_row.child(
-                        theme::Button::new(
-                            ("cardless-retry-rcpt", hash),
-                            self.t("board.retry_dead_receipt"),
-                        )
-                        .variant(theme::ControlVariant::Primary)
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.retry_dead_receipt(&rid, cx);
+                                panel.open_work_inspector(
+                                    crate::deliverables::InspectedWork::Session {
+                                        id: inspect_sid.clone(),
+                                        title: inspect_title.clone(),
+                                    },
+                                    cx,
+                                );
                             }),
                         ),
                     );
@@ -893,25 +874,52 @@ impl StudioPanel {
                         ),
                     );
                 }
-                if item.owner_role == flowy_agent::SessionRole::Worker {
+                if item.capabilities.can_retry_receipt
+                    && let Some(rid) = retry_receipt_id.clone()
+                {
                     has_action = true;
+                    let variant = if item.capabilities.can_retry_delivery {
+                        theme::ControlVariant::Secondary
+                    } else {
+                        theme::ControlVariant::Primary
+                    };
                     actions_row = actions_row.child(
                         theme::Button::new(
-                            ("cardless-open-inspector", hash),
-                            self.t("drawer.reason_title"),
+                            ("cardless-retry-rcpt", hash),
+                            self.t("board.retry_dead_receipt"),
                         )
-                        .variant(theme::ControlVariant::Ghost)
+                        .variant(variant)
                         .size(theme::ControlSize::Small)
                         .render(
                             &self.theme,
                             cx.listener(move |panel, _, _, cx| {
-                                panel.open_work_inspector(
-                                    crate::deliverables::InspectedWork::Session {
-                                        id: inspect_sid.clone(),
-                                        title: inspect_title.clone(),
-                                    },
-                                    cx,
-                                );
+                                panel.retry_dead_receipt(&rid, cx);
+                            }),
+                        ),
+                    );
+                }
+                if item.capabilities.can_retry_delivery {
+                    has_action = true;
+                    let receipt = retry_receipt_id;
+                    actions_row = actions_row.child(
+                        theme::Button::new(
+                            ("cardless-retry-deliv", hash),
+                            self.t("chat.attention_retry_delivery"),
+                        )
+                        .variant(theme::ControlVariant::Primary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |panel, _, _, cx| {
+                                if let Some(receipt) = receipt.as_deref() {
+                                    panel.retry_dead_receipt(receipt, cx);
+                                } else {
+                                    panel.retry_delivery_for_session(
+                                        &retry_deliv_sid,
+                                        retry_submission_id.clone(),
+                                        cx,
+                                    );
+                                }
                             }),
                         ),
                     );
@@ -1090,7 +1098,7 @@ impl StudioPanel {
                     .w_full()
                     .px(self.theme.space(10.))
                     .py(self.theme.space(8.))
-                    .rounded_lg()
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.soft().opacity(0.5))
                     .text_xs()
                     .text_color(self.theme.muted())
@@ -1109,6 +1117,11 @@ impl StudioPanel {
             let label = crate::ports::redact_trace_text(option.label.trim());
             let anchor =
                 crate::ports::redact_trace_text(option.anchor_summary.trim());
+            let hover_border = if is_selected {
+                self.theme.status_active()
+            } else {
+                self.theme.control_border_hover()
+            };
             option_list = option_list.child(
                 theme::interactive(
                     ("disambig-opt", opt_hash),
@@ -1119,12 +1132,12 @@ impl StudioPanel {
                 .min_w_0()
                 .px(self.theme.space(12.))
                 .py(self.theme.space(8.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if is_selected {
                     self.theme.status_active()
                 } else {
-                    self.theme.line()
+                    self.theme.control_border()
                 })
                 .bg(if is_selected {
                     self.theme.status_active_bg()
@@ -1136,9 +1149,10 @@ impl StudioPanel {
                 .justify_between()
                 .gap(self.theme.space(8.))
                 .when(resolving, |row| row.opacity(0.6))
-                .when(!resolving, |row| {
-                    row.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.soft()))
+                .when(!resolving, move |row| {
+                    row.cursor_pointer().hover(move |style| {
+                        style.bg(self.theme.soft()).border_color(hover_border)
+                    })
                 })
                 .child(
                     div()
@@ -1180,7 +1194,7 @@ impl StudioPanel {
                                 div()
                                     .px(px(6.))
                                     .py(px(1.))
-                                    .rounded_md()
+                                    .rounded(self.theme.radius_control())
                                     .bg(self.theme.soft())
                                     .text_xs()
                                     .text_color(self.theme.muted())
@@ -1278,7 +1292,7 @@ impl StudioPanel {
         })
         .child(option_list)
         .when(!options.is_empty(), |card| {
-            card.child(
+            card.child(theme::h_divider(&self.theme)).child(
                 div()
                     .w_full()
                     .flex()
@@ -1292,6 +1306,7 @@ impl StudioPanel {
                         )
                         .variant(theme::ControlVariant::Secondary)
                         .size(theme::ControlSize::Small)
+                        .min_width(px(72.))
                         .disabled(resolving)
                         .render(
                             &self.theme,
@@ -1317,6 +1332,7 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Primary)
                             .size(theme::ControlSize::Small)
+                            .min_width(px(72.))
                             .disabled(confirm_ids.is_empty())
                             .loading(resolving)
                             .render(
@@ -1432,7 +1448,7 @@ impl StudioPanel {
                 .w_full()
                 .max_h_viewport(px(140.))
                 .scrollbar_inset(px(6.))
-                .rounded_lg()
+                .rounded(self.theme.radius_control())
                 .bg(self.theme.soft())
                 .overflow_hidden()
                 .viewport_style(move |s| {
@@ -1445,6 +1461,7 @@ impl StudioPanel {
                 .child(preview),
             )
         })
+        .child(theme::h_divider(&self.theme))
         .child(
             div()
                 .w_full()
@@ -1459,6 +1476,7 @@ impl StudioPanel {
                     )
                     .variant(theme::ControlVariant::Secondary)
                     .size(theme::ControlSize::Small)
+                    .min_width(px(72.))
                     .disabled(resolving)
                     .render(
                         &self.theme,
@@ -1483,6 +1501,7 @@ impl StudioPanel {
                     )
                     .variant(theme::ControlVariant::Primary)
                     .size(theme::ControlSize::Small)
+                    .min_width(px(72.))
                     .loading(resolving)
                     .render(
                         &self.theme,
@@ -1581,9 +1600,9 @@ impl StudioPanel {
                     .mb(self.theme.space(6.))
                     .px(self.theme.space(12.))
                     .py(self.theme.space(8.))
-                    .rounded_xl()
+                    .rounded(self.theme.radius_card())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.soft().opacity(0.55))
                     .flex()
                     .flex_col()

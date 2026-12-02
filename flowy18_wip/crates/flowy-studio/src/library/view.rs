@@ -380,6 +380,11 @@ impl LibraryPanel {
             .get(id)
             .cloned()
             .or_else(|| window.focused(cx));
+        if let Some(focus) = self.return_focus.as_ref() {
+            self.ui.overlays.update(cx, |host, _| {
+                host.set_modal_restore_focus(focus);
+            });
+        }
         self.preview_request_id = self.preview_request_id.wrapping_add(1);
         let request_id = self.preview_request_id;
         let view = cx.new(|cx| {
@@ -509,7 +514,12 @@ impl LibraryPanel {
         self.ui.overlays.update(cx, |host, cx| {
             host.begin_frame(window);
             host.set_fallback_focus(&self.focus);
-            host.set_modal(modal, window, cx);
+            host.set_modal_with_restore(
+                modal,
+                self.return_focus.as_ref(),
+                window,
+                cx,
+            );
             host.set_popup(popup, window, cx);
         });
     }
@@ -598,25 +608,33 @@ impl LibraryPanel {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .child(
+                    .child({
+                        let search_label = self.t("library.search");
                         // The wrapper owns the toolbar slot so the search field
                         // still grows to `max_w` inside it.
-                        div()
-                            .id("library-search")
-                            .debug_selector(|| "library-search".to_owned())
-                            .flex_1()
-                            .max_w(px(440.))
-                            .flex()
-                            .child(
-                                theme::ToolbarSearch::new(
-                                    "library-search",
-                                    self.t("library.search"),
-                                    self.query_state(),
-                                )
-                                .render(&t)
-                                .flex_1(),
-                            ),
-                    )
+                        div().flex_1().min_w_0().max_w(px(440.)).flex().child(
+                            theme::SearchField::new(
+                                "library-search",
+                                search_label.clone(),
+                                self.query_state(),
+                            )
+                            .placeholder(search_label)
+                            .clear_button(
+                                self.t("library.clear_search"),
+                                cx.listener(|panel, _, window, cx| {
+                                    panel.query_state().update(
+                                        cx,
+                                        |state, cx| {
+                                            state.set_value("", window, cx);
+                                        },
+                                    );
+                                    cx.notify();
+                                }),
+                            )
+                            .render(&t, cx)
+                            .debug_selector(|| "library-search".to_owned()),
+                        )
+                    })
                     .child(test_control("library-favorites", favorite)),
             )
     }
@@ -744,7 +762,7 @@ impl LibraryPanel {
                 div()
                     .w_full()
                     .h(px(LIST_ROW_HEIGHT - 8.))
-                    .rounded(px(12.))
+                    .rounded(t.radius_card())
                     .bg(t.soft()),
             );
         }
@@ -842,7 +860,9 @@ impl LibraryPanel {
                     .gap(px(10.))
                     .px(px(12.))
                     .py(px(8.))
-                    .rounded(px(8.))
+                    .rounded(t.radius_control())
+                    .border_1()
+                    .border_color(t.hairline())
                     .bg(t.soft())
                     .child(
                         theme::icons::circle_alert()
@@ -1058,8 +1078,12 @@ impl LibraryPanel {
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         if self.model.view == LibraryView::List {
+            let t = self.theme(cx);
             let mut rows = div().w_full().flex().flex_col();
-            for item in entries {
+            for (index, item) in entries.iter().enumerate() {
+                if index > 0 {
+                    rows = rows.child(theme::h_divider(&t));
+                }
                 rows = rows.child(self.row(item, cx));
             }
             rows.into_any_element()
@@ -1208,10 +1232,7 @@ impl LibraryPanel {
         })
         .w_full()
         .h(px(LIST_ROW_HEIGHT))
-        .border_0()
-        .border_b_1()
-        .border_color(t.library_line())
-        .rounded(px(12.))
+        .rounded(t.radius_control())
         .px(px(12.))
         .flex()
         .items_center()
@@ -1354,7 +1375,7 @@ impl LibraryPanel {
             div()
                 .size(px(size))
                 .bg(color)
-                .rounded(px(size * 0.22))
+                .rounded(t.radius_control())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1412,16 +1433,15 @@ impl LibraryPanel {
             let selector = format!("library-card-{}", item.id);
             move || selector
         })
-        .relative()
         // Fixed width so a card looks the same whether its date group has
         // one item or many; only shrink when the container is narrower.
         .w(px(CARD_MIN_WIDTH))
         .max_w_full()
         .flex_none()
         .min_h(px(176.))
-        .rounded(px(12.))
+        .rounded(t.radius_card())
         .border_1()
-        .border_color(t.library_line())
+        .border_color(t.hairline())
         .bg(t.card())
         .p(px(16.))
         .flex()
@@ -1429,44 +1449,51 @@ impl LibraryPanel {
         .gap(px(10.))
         .hover(move |style| style.bg(t.library_selected()).shadow_md())
         .child(
-            div().absolute().top(px(10.)).right(px(10.)).child(
-                theme::anchor_trigger(
-                    div()
-                        .id(format!("{more_id}-anchor"))
-                        .debug_selector({
-                            let selector = format!("library-more-{}", item.id);
-                            move || selector
-                        })
-                        .child(more),
-                    more_id,
-                    &self.ui,
-                ),
-            ),
-        )
-        .child(
             div()
+                .w_full()
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap(px(8.))
-                .pr(px(28.))
-                .child(self.file_icon(item, 28., cx))
-                .when(item.favorite, |row| {
-                    row.child(
-                        theme::icons::star()
-                            .size(px(13.))
-                            .flex_shrink_0()
-                            .text_color(t.status_attention()),
-                    )
-                })
-                .children(status_pills)
-                .when(self.favorite_pending.contains(&item.id), |row| {
-                    row.child(
-                        theme::icons::loader_circle()
-                            .size(px(10.))
-                            .flex_shrink_0()
-                            .text_color(t.library_muted()),
-                    )
-                }),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(self.file_icon(item, 28., cx))
+                        .when(item.favorite, |row| {
+                            row.child(
+                                theme::icons::star()
+                                    .size(px(13.))
+                                    .flex_shrink_0()
+                                    .text_color(t.status_attention()),
+                            )
+                        })
+                        .children(status_pills)
+                        .when(self.favorite_pending.contains(&item.id), |row| {
+                            row.child(
+                                theme::icons::loader_circle()
+                                    .size(px(10.))
+                                    .flex_shrink_0()
+                                    .text_color(t.library_muted()),
+                            )
+                        }),
+                )
+                .child(
+                    div().flex_none().child(theme::anchor_trigger(
+                        div()
+                            .id(format!("{more_id}-anchor"))
+                            .debug_selector({
+                                let selector = format!("library-more-{}", item.id);
+                                move || selector
+                            })
+                            .child(more),
+                        more_id,
+                        &self.ui,
+                    )),
+                ),
         )
         .child(
             theme::Title::new(theme::TitleLevel::Card, item.title.clone())
@@ -1527,7 +1554,7 @@ impl LibraryPanel {
             .max_h(px(36.))
             .px(px(11.))
             .border_0()
-            .rounded(px(6.))
+            .rounded(theme.radius_control())
             .overflow_hidden()
             .flex()
             .items_center()
@@ -1556,7 +1583,7 @@ impl LibraryPanel {
             .max_h(px(32.))
             .px(px(8.))
             .border_0()
-            .rounded(px(6.))
+            .rounded(theme.radius_control())
             .overflow_hidden()
             .flex()
             .items_center()
@@ -1633,7 +1660,7 @@ impl LibraryPanel {
                 };
                 let item =
                     self.model.items.iter().find(|item| &item.id == id)?;
-                menu = menu.w(px(220.)).rounded(t.modal_radius());
+                menu = menu.w(px(220.)).rounded(t.radius_card());
                 let is_available =
                     item.availability == ArtifactAvailability::Available;
                 let can_locate = !item.source_deleted
@@ -1722,20 +1749,19 @@ impl LibraryPanel {
         ))
     }
 
-    fn preview_layer(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> Option<gpui::AnyElement> {
+    fn preview_layer(&self) -> Option<gpui::AnyElement> {
         self.preview.as_ref()?;
         let view = self.preview_view.as_ref()?;
         Some(
-            theme::modal_layer(
-                "library-preview-layer",
-                &self.theme(cx),
-                &self.ui,
-                view.clone(),
-            )
-            .into_any_element(),
+            div()
+                .id("library-preview-layer-host")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(view.clone())
+                .into_any_element(),
         )
     }
 }
@@ -1752,9 +1778,11 @@ impl Render for LibraryPanel {
             view.update(cx, |view, cx| view.release(window, cx));
             self.preview_subscription = None;
             self.preview_observer = None;
-            if let Some(focus) = self.return_focus.take() {
-                focus.focus(window, cx);
-            }
+            // `OverlayHost` is the sole owner of focus restoration on modal
+            // close (`set_modal_with_restore` / `set_modal_restore_focus`); do
+            // not synchronously call `focus.focus(...)` here and race with
+            // `restore_after_paint`.
+            self.return_focus = None;
         }
         let _ = self.ensure_query(window, cx);
         let t = self.theme(cx);
@@ -1797,7 +1825,7 @@ impl Render for LibraryPanel {
         if let Some(popup) = self.popup(window, cx) {
             root = root.child(popup);
         }
-        if let Some(preview) = self.preview_layer(cx) {
+        if let Some(preview) = self.preview_layer() {
             root = root.child(preview);
         }
         root
@@ -2493,5 +2521,29 @@ mod tests {
             assert!(panel.popup.is_none());
             assert!(panel.popup_scope().is_none());
         });
+    }
+
+    #[gpui::test]
+    fn grid_card_more_trigger_stays_top_right_inside_card(
+        cx: &mut TestAppContext,
+    ) {
+        let (_host, cx) = cx.add_window_view(|_, cx| LibraryHarness::new(cx));
+        let item_id = "1104-byd-presentation";
+        activate(cx, "library-view-grid");
+        draw(cx);
+        let card = control_bounds(cx, &format!("library-card-{item_id}"));
+        let more = control_bounds(cx, &format!("library-more-{item_id}"));
+        assert!(
+            more.left() >= card.left()
+                && more.right() <= card.right()
+                && more.top() >= card.top()
+                && more.bottom() <= card.bottom(),
+            "more trigger {more:?} escaped card {card:?}"
+        );
+        assert!(
+            more.center().x > card.center().x
+                && more.center().y < card.center().y,
+            "expected more trigger {more:?} in top-right quadrant of {card:?}"
+        );
     }
 }

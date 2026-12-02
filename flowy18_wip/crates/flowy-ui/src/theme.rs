@@ -1,11 +1,10 @@
 //! Window-scoped, immutable design tokens. A render never changes theme state.
 use crate::{Accent, Density};
-use gpui::{Context, Pixels, Rgba, Size, px, rgb, size};
+use gpui::{Context, Pixels, Rgba, px, rgb};
 use serde::{Deserialize, Serialize};
 
 pub const DOCK_WIDTH: f32 = 248.0;
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
-pub const MODAL_INSET: f32 = 0.08;
 
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
@@ -75,6 +74,16 @@ pub struct ControlColors {
     pub foreground: Rgba,
     pub border: Rgba,
     pub hover: Rgba,
+    pub hover_border: Rgba,
+}
+
+fn mix_rgb(from: Rgba, to: Rgba, amount: f32) -> Rgba {
+    Rgba {
+        r: (to.r - from.r).mul_add(amount, from.r),
+        g: (to.g - from.g).mul_add(amount, from.g),
+        b: (to.b - from.b).mul_add(amount, from.b),
+        a: from.a,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,11 +109,28 @@ impl ResolvedTheme {
     pub fn caption_size(self) -> Pixels {
         px(f32::from(self.options.font_size.saturating_sub(2).max(12)))
     }
+    /// Secondary helper and description copy size (tracks [`Self::caption_size`]).
+    pub fn helper_size(self) -> Pixels {
+        self.caption_size()
+    }
     pub fn body_size(self) -> Pixels {
         px(f32::from(self.options.font_size.max(12)))
     }
-    pub fn label_size(self) -> Pixels {
-        self.body_size()
+    /// Single-line control and input line height (`base + 6px`, `14px -> 20px`).
+    pub fn control_line_height(self) -> Pixels {
+        self.body_size() + px(6.)
+    }
+    /// Multiline editor and paragraph line height (`1.5x` [`Self::body_size`]).
+    pub fn multiline_line_height(self) -> Pixels {
+        self.body_size() * 1.5
+    }
+    /// Section heading size within pages and modals (`base + 1px`, default `15px`).
+    pub fn section_title_size(self) -> Pixels {
+        self.body_size() + px(1.)
+    }
+    /// Unified modal and page H1 heading size (`base + 6px`, default `20px`).
+    pub fn page_title_size(self) -> Pixels {
+        self.body_size() + px(6.)
     }
     pub fn heading_size(self) -> Pixels {
         self.body_size() * 1.5
@@ -132,13 +158,15 @@ impl ResolvedTheme {
         rgb(0x00ff_ab0f)
     }
     pub fn library_on_file(self) -> Rgba {
-        rgb(0x00ff_ffff)
+        rgb(0x00fa_faf8)
     }
+    /// Document badge identity fill (matches light `file_kind_doc`, >= 4.5:1 with `library_on_file`).
     pub fn library_document(self) -> Rgba {
-        rgb(0x004e_80ee)
+        rgb(0x0025_63eb)
     }
+    /// Website badge identity fill (matches light `file_kind_markdown`, >= 4.5:1 with `library_on_file`).
     pub fn library_website(self) -> Rgba {
-        rgb(0x0000_86ff)
+        rgb(0x000e_7490)
     }
     pub fn library_app(self) -> Rgba {
         rgb(if self.dark { 0x0065_6561 } else { 0x0033_3333 })
@@ -159,7 +187,7 @@ impl ResolvedTheme {
         rgb(if self.dark { 0x003a_3a38 } else { 0x00e9_e9e9 })
     }
     pub fn card(self) -> Rgba {
-        rgb(if self.dark { 0x002c_2c2a } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x002c_2c2a } else { 0x00fc_fcfb })
     }
     pub fn ink(self) -> Rgba {
         rgb(if self.dark { 0x00f4_f3ef } else { 0x001c_1c1c })
@@ -178,10 +206,6 @@ impl ResolvedTheme {
     /// Selected library tab fill. Cooler than `soft`.
     pub fn tab_selected_bg(self) -> Rgba {
         rgb(if self.dark { 0x0034_3432 } else { 0x00ec_ecea })
-    }
-    /// Search placeholder. Between an idle tab and a toolbar icon.
-    pub fn placeholder(self) -> Rgba {
-        rgb(if self.dark { 0x007a_7a76 } else { 0x00a9_a9a9 })
     }
     /// Search, sort, and unselected view icons.
     pub fn toolbar_icon(self) -> Rgba {
@@ -211,11 +235,37 @@ impl ResolvedTheme {
     pub fn scrollbar_thumb_active(self) -> Rgba {
         self.ink().opacity(if self.dark { 0.64 } else { 0.56 })
     }
-    pub(crate) fn quiet_field_border(self) -> Rgba {
-        rgb(if self.dark { 0x0045_4543 } else { 0x00da_d8d3 })
+    /// Subtle 1px structural divider and light object-card stroke.
+    pub fn hairline(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.06)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.07)
+        }
     }
-    pub(crate) fn quiet_field_hover_border(self) -> Rgba {
-        rgb(if self.dark { 0x006a_6a66 } else { 0x00ad_aaa3 })
+    /// Default 1px border for inputs, selects, search boxes, and secondary buttons.
+    pub fn control_border(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.12)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.14)
+        }
+    }
+    /// Elevated 1px border when hovering or expanding interactive controls.
+    pub fn control_border_hover(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.22)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.24)
+        }
+    }
+    /// Crisp 1px outer ring separating modal shells and floating surfaces from scrims.
+    pub fn modal_border(self) -> Rgba {
+        if self.dark {
+            rgb(0x00f4_f3ef).opacity(0.14)
+        } else {
+            rgb(0x001c_1c1a).opacity(0.10)
+        }
     }
     pub fn soft(self) -> Rgba {
         rgb(if self.dark { 0x0034_3432 } else { 0x00ef_eee9 })
@@ -230,56 +280,54 @@ impl ResolvedTheme {
         rgb(0x00a8_a49c)
     }
     pub fn danger(self) -> Rgba {
-        rgb(if self.dark { 0x00e0_7070 } else { 0x009f_2d2d })
+        rgb(if self.dark { 0x00f6_7e7e } else { 0x009f_2d2d })
     }
     pub fn on_ink(self) -> Rgba {
-        rgb(if self.dark { 0x001c_1c1a } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x001c_1c1a } else { 0x00fa_faf8 })
     }
     pub fn accent(self) -> Rgba {
         match self.options.accent {
-            Accent::Default | Accent::Blue => rgb(0x002e_68f5),
+            Accent::Default => self.ink(),
             other => self.swatch(other),
         }
     }
     pub fn on_accent(self) -> Rgba {
         match self.options.accent {
-            Accent::Green | Accent::Orange => rgb(0),
-            _ => rgb(0x00ff_ffff),
+            Accent::Default => self.on_ink(),
+            Accent::Green | Accent::Orange => rgb(0x000a_0a09),
+            _ => rgb(0x00fa_faf8),
         }
     }
     pub fn fill(self) -> Rgba {
         match self.options.accent {
             Accent::Default => self.ink(),
-            Accent::Blue => rgb(0x002e_68f5),
             other => self.swatch(other),
         }
     }
     pub fn on_fill(self) -> Rgba {
         match self.options.accent {
             Accent::Default => self.on_ink(),
-            Accent::Green | Accent::Orange => rgb(0),
-            _ => rgb(0x00ff_ffff),
+            Accent::Green | Accent::Orange => rgb(0x000a_0a09),
+            _ => rgb(0x00fa_faf8),
         }
     }
-    /// Focus is a high-contrast interaction color, independent of decorative accent swatches.
+    /// High-contrast warm neutral ring for keyboard focus states.
     pub fn focus_ring(self) -> Rgba {
-        rgb(if self.dark { 0x00a4_c2ff } else { 0x0017_4bb8 })
+        rgb(if self.dark { 0x00c8_c6be } else { 0x004a_4843 })
     }
     pub fn swatch(self, accent: Accent) -> Rgba {
         match accent {
             Accent::Default => self.muted(),
-            Accent::Blue => rgb(0x002f_6bff),
+            Accent::Blue => rgb(0x002e_68f5),
             Accent::Green => rgb(0x001f_8a4c),
             Accent::Orange => rgb(0x00d4_6b08),
             Accent::Red => rgb(0x00c4_3737),
             Accent::Purple => rgb(0x006b_46c1),
         }
     }
-    /// Teal used as ink, never as a fill: white on teal fails the contrast
-    /// check, so the selected starter chip tints its label instead of its box.
-    /// Light mode needs the darker teal to stay readable on the soft surface.
+    /// Warm-ink foreground used when starter chips highlight on hover.
     pub fn starter_ink(self) -> Rgba {
-        rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
+        self.ink()
     }
     /// Discrete spacing recipe. Arbitrary values are snapped to the nearest defined step.
     pub fn space(self, base: f32) -> Pixels {
@@ -299,7 +347,7 @@ impl ResolvedTheme {
         let base = match size {
             ControlSize::Small => 28.,
             ControlSize::Medium => 32.,
-            ControlSize::Large => 40.,
+            ControlSize::Large => 36.,
         };
         let density = match self.options.density {
             Density::Compact => 0.,
@@ -309,59 +357,107 @@ impl ResolvedTheme {
         px(f32::from(self.options.font_size.saturating_sub(14))
             .mul_add(2., base + density))
     }
+    /// Horizontal padding for buttons (`10 / 12 / 16px` at `Compact`, scaling with `Density`).
     pub fn control_padding(self, size: ControlSize) -> Pixels {
-        self.space(match size {
-            ControlSize::Small => 8.,
+        let base = match size {
+            ControlSize::Small => 10.,
             ControlSize::Medium => 12.,
             ControlSize::Large => 16.,
-        })
+        };
+        let adjustment = match self.options.density {
+            Density::Compact => 0.,
+            Density::Regular => 2.,
+            Density::Comfortable => 4.,
+        };
+        px(base + adjustment)
     }
+    /// Backdrop scrim behind centered modal shells.
     pub fn scrim(self) -> Rgba {
-        rgb(0).opacity(if self.dark { 0.48 } else { 0.18 })
+        rgb(0x000a_0a09).opacity(if self.dark { 0.68 } else { 0.30 })
     }
-    pub const fn scrim_blur(self) -> Pixels {
-        px(4.)
+    /// Corner radius for single-line inputs, selects, buttons, and menu rows (`8px`).
+    pub const fn radius_control(self) -> Pixels {
+        px(8.)
     }
+    /// Corner radius for compact selector tiles and icon bases (`10px`).
+    pub const fn radius_tile(self) -> Pixels {
+        px(10.)
+    }
+    /// Corner radius for object cards, embedded form sections, and text areas (`12px`).
+    pub const fn radius_card(self) -> Pixels {
+        px(12.)
+    }
+    /// Corner radius for all modal shells and large floating panels (`16px`).
     pub const fn modal_radius(self) -> Pixels {
+        px(16.)
+    }
+    /// Corner radius for the primary chat composer container (`20px`).
+    pub const fn radius_composer(self) -> Pixels {
         px(20.)
     }
-    pub fn modal_size(self, viewport: Size<Pixels>) -> Size<Pixels> {
-        let scale = 2.0f32.mul_add(-MODAL_INSET, 1.);
-        size(viewport.width * scale, viewport.height * scale)
+    /// Full pill corner radius for badges, status pills, and circular triggers (`999px`).
+    pub const fn radius_pill(self) -> Pixels {
+        px(999.)
     }
     pub fn control_colors(self, variant: ControlVariant) -> ControlColors {
         match variant {
-            ControlVariant::Primary => ControlColors {
-                background: self.fill(),
-                foreground: self.on_fill(),
-                border: self.fill(),
-                hover: self.fill().opacity(0.9),
-            },
+            ControlVariant::Primary => {
+                let background = self.fill();
+                let hover = if self.options.accent == Accent::Default {
+                    background.opacity(0.88)
+                } else {
+                    // Shift colored preference swatches toward higher contrast on
+                    // hover rather than fading toward `card()`, keeping >= 4.5:1.
+                    let target = match self.options.accent {
+                        Accent::Green | Accent::Orange => rgb(0x00fa_faf8),
+                        _ => rgb(0x000a_0a09),
+                    };
+                    mix_rgb(background, target, 0.12)
+                };
+                ControlColors {
+                    background,
+                    foreground: self.on_fill(),
+                    border: background,
+                    hover,
+                    hover_border: hover,
+                }
+            }
             ControlVariant::Secondary => ControlColors {
-                background: self.soft(),
+                background: self.card().opacity(0.),
                 foreground: self.ink(),
-                border: self.line(),
-                hover: self.line(),
+                border: self.control_border(),
+                hover: self.ink().opacity(if self.dark { 0.06 } else { 0.05 }),
+                hover_border: self.control_border_hover(),
             },
             ControlVariant::Ghost => ControlColors {
                 background: self.card().opacity(0.),
                 foreground: self.ink(),
                 border: self.line().opacity(0.),
-                hover: self.soft(),
+                hover: self.ink().opacity(if self.dark { 0.06 } else { 0.05 }),
+                hover_border: self.line().opacity(0.),
             },
             ControlVariant::Danger => ControlColors {
-                background: self.danger(),
-                foreground: rgb(if self.dark { 0 } else { 0x00ff_ffff }),
-                border: self.danger(),
-                hover: self.danger().opacity(0.9),
+                background: self.card().opacity(0.),
+                foreground: self.danger(),
+                border: self.danger().opacity(if self.dark {
+                    0.72
+                } else {
+                    0.62
+                }),
+                hover: self.danger().opacity(if self.dark {
+                    0.10
+                } else {
+                    0.08
+                }),
+                hover_border: self.danger(),
             },
         }
     }
     pub fn auth_accent(self) -> Rgba {
-        rgb(if self.dark { 0x0072_d8cb } else { 0x000f_766e })
+        self.fill()
     }
     pub fn auth_on_accent(self) -> Rgba {
-        rgb(if self.dark { 0x0012_2724 } else { 0x00ff_ffff })
+        self.on_fill()
     }
     pub fn auth_brand_canvas(self) -> Rgba {
         rgb(if self.dark { 0x0024_2422 } else { 0x00e8_e6e1 })
@@ -374,9 +470,9 @@ impl ResolvedTheme {
     pub fn assistant_badge_fg(self) -> Rgba {
         rgb(if self.dark { 0x00f4_f1ea } else { 0x00f7_f5f0 })
     }
-    /// Calm live/running accent dot and indicator tint.
+    /// Restrained neutral-slate indicator tint for live/running states.
     pub fn status_active(self) -> Rgba {
-        rgb(if self.dark { 0x002d_d4bf } else { 0x000f_766e })
+        rgb(if self.dark { 0x00c8_cacf } else { 0x003f_434a })
     }
     /// Soft translucent fill paired with [`Self::status_active`].
     pub fn status_active_bg(self) -> Rgba {
@@ -407,7 +503,7 @@ impl ResolvedTheme {
     }
     /// Elevated capsule surface for floating pills above the composer.
     pub fn pill_surface(self) -> Rgba {
-        rgb(if self.dark { 0x0028_2826 } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x0028_2826 } else { 0x00fc_fcfb })
     }
     /// Identity tint for spreadsheet deliverables (XLSX / CSV).
     pub fn file_kind_sheet(self) -> Rgba {
@@ -497,6 +593,16 @@ mod tests {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
+    fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
+        let a = fg.a.clamp(0.0, 1.0);
+        let inv = 1.0 - a;
+        Rgba {
+            r: fg.r.mul_add(a, bg.r * inv),
+            g: fg.g.mul_add(a, bg.g * inv),
+            b: fg.b.mul_add(a, bg.b * inv),
+            a: 1.0,
+        }
+    }
     #[test]
     fn actual_color_pairs_are_readable_in_all_modes_and_accents() {
         for dark in [false, true] {
@@ -515,15 +621,20 @@ mod tests {
                     ControlVariant::Danger,
                 ] {
                     let c = t.control_colors(v);
-                    let bg = if v == ControlVariant::Ghost {
-                        t.card()
-                    } else {
-                        c.background
-                    };
-                    assert!(
-                        contrast(c.foreground, bg) >= 4.5,
-                        "{v:?} {accent:?} dark={dark}"
-                    );
+                    for (surface_name, surface) in
+                        [("card", t.card()), ("canvas", t.canvas())]
+                    {
+                        let resting_bg = composite_over(c.background, surface);
+                        assert!(
+                            contrast(c.foreground, resting_bg) >= 4.5,
+                            "resting {v:?} {accent:?} dark={dark} on {surface_name}"
+                        );
+                        let hover_bg = composite_over(c.hover, surface);
+                        assert!(
+                            contrast(c.foreground, hover_bg) >= 4.5,
+                            "hover {v:?} {accent:?} dark={dark} on {surface_name}"
+                        );
+                    }
                 }
                 assert!(
                     contrast(t.accent(), t.on_accent()) >= 4.5,
@@ -531,6 +642,13 @@ mod tests {
                 );
                 for bg in [t.card(), t.canvas(), t.dock(), t.soft()] {
                     assert!(contrast(t.muted(), bg) >= 4.5);
+                    assert!(contrast(t.status_active(), bg) >= 4.5);
+                    assert!(
+                        contrast(
+                            t.status_active(),
+                            composite_over(t.status_active_bg(), bg),
+                        ) >= 4.5
+                    );
                     assert!(contrast(t.focus_ring(), bg) >= 3.);
                     assert!(contrast(t.border_strong(), bg) >= 3.);
                     assert!(contrast(t.file_kind_pdf(), bg) >= 4.5);
@@ -542,9 +660,133 @@ mod tests {
     }
     #[test]
     fn primary_and_danger_controls_have_visible_hover_feedback() {
-        for variant in [ControlVariant::Primary, ControlVariant::Danger] {
-            let colors = ResolvedTheme::default().control_colors(variant);
-            assert_ne!(colors.hover, colors.background);
+        for dark in [false, true] {
+            let theme = ResolvedTheme::resolve(ThemeOptions::default(), dark);
+            for variant in [
+                ControlVariant::Primary,
+                ControlVariant::Secondary,
+                ControlVariant::Ghost,
+                ControlVariant::Danger,
+            ] {
+                let colors = theme.control_colors(variant);
+                assert_ne!(colors.hover, colors.background);
+            }
+            for variant in [ControlVariant::Secondary, ControlVariant::Danger] {
+                let colors = theme.control_colors(variant);
+                assert_ne!(colors.hover_border, colors.border);
+            }
+        }
+    }
+
+    #[test]
+    fn primary_and_outline_controls_follow_monochrome_contract_in_both_themes()
+    {
+        let light = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Light,
+                accent: Accent::Default,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                accent: Accent::Default,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        let light_primary = light.control_colors(ControlVariant::Primary);
+        assert_eq!(light_primary.background, rgb(0x001c_1c1c));
+        assert_eq!(light_primary.foreground, rgb(0x00fa_faf8));
+        assert_eq!(light_primary.border, rgb(0x001c_1c1c));
+        assert_eq!(light_primary.hover, rgb(0x001c_1c1c).opacity(0.88));
+        assert_eq!(light_primary.hover_border, rgb(0x001c_1c1c).opacity(0.88));
+
+        let dark_primary = dark.control_colors(ControlVariant::Primary);
+        assert_eq!(dark_primary.background, rgb(0x00f4_f3ef));
+        assert_eq!(dark_primary.foreground, rgb(0x001c_1c1a));
+        assert_eq!(dark_primary.border, rgb(0x00f4_f3ef));
+        assert_eq!(dark_primary.hover, rgb(0x00f4_f3ef).opacity(0.88));
+        assert_eq!(dark_primary.hover_border, rgb(0x00f4_f3ef).opacity(0.88));
+
+        for theme in [light, dark] {
+            let secondary = theme.control_colors(ControlVariant::Secondary);
+            assert!(secondary.background.a.abs() < f32::EPSILON);
+            assert_eq!(secondary.foreground, theme.ink());
+            assert_eq!(secondary.border, theme.control_border());
+            assert_eq!(secondary.hover_border, theme.control_border_hover());
+
+            let danger = theme.control_colors(ControlVariant::Danger);
+            assert!(danger.background.a.abs() < f32::EPSILON);
+            assert_eq!(danger.foreground, theme.danger());
+            assert_eq!(danger.hover_border, theme.danger());
+
+            let ghost = theme.control_colors(ControlVariant::Ghost);
+            assert!(ghost.background.a.abs() < f32::EPSILON);
+            assert_eq!(ghost.foreground, theme.ink());
+            assert!(ghost.border.a.abs() < f32::EPSILON);
+            assert!(ghost.hover_border.a.abs() < f32::EPSILON);
+        }
+
+        for is_dark in [false, true] {
+            for accent in Accent::ALL {
+                let theme = ResolvedTheme::resolve(
+                    ThemeOptions {
+                        accent,
+                        ..ThemeOptions::default()
+                    },
+                    is_dark,
+                );
+                let primary = theme.control_colors(ControlVariant::Primary);
+                assert_eq!(primary.background, theme.fill());
+                assert_eq!(primary.foreground, theme.on_fill());
+                assert_eq!(primary.border, theme.fill());
+                assert!(
+                    contrast(primary.foreground, primary.background) >= 4.5,
+                    "Primary {accent:?} dark={is_dark} must meet WCAG AA"
+                );
+            }
+            let blue = ResolvedTheme::resolve(
+                ThemeOptions {
+                    accent: Accent::Blue,
+                    ..ThemeOptions::default()
+                },
+                is_dark,
+            );
+            assert_eq!(blue.accent(), rgb(0x002e_68f5));
+            assert_eq!(blue.fill(), rgb(0x002e_68f5));
+            assert_eq!(blue.swatch(Accent::Blue), rgb(0x002e_68f5));
+
+            assert!(
+                contrast(blue.library_on_file(), blue.library_document())
+                    >= 4.5
+            );
+            assert!(
+                contrast(blue.library_on_file(), blue.library_website()) >= 4.5
+            );
+        }
+    }
+
+    #[test]
+    fn control_padding_matches_design_ladder_and_scales_with_density() {
+        for (density, expected) in [
+            (Density::Compact, [px(10.), px(12.), px(16.)]),
+            (Density::Regular, [px(12.), px(14.), px(18.)]),
+            (Density::Comfortable, [px(14.), px(16.), px(20.)]),
+        ] {
+            let theme = ResolvedTheme::resolve(
+                ThemeOptions {
+                    density,
+                    ..ThemeOptions::default()
+                },
+                false,
+            );
+            assert_eq!(theme.control_padding(ControlSize::Small), expected[0]);
+            assert_eq!(theme.control_padding(ControlSize::Medium), expected[1]);
+            assert_eq!(theme.control_padding(ControlSize::Large), expected[2]);
         }
     }
 
@@ -673,7 +915,7 @@ mod reference_tests {
     use gpui::rgb;
 
     #[test]
-    fn library_tabs_and_placeholder_match_the_reference() {
+    fn library_tabs_match_the_reference() {
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -684,7 +926,6 @@ mod reference_tests {
         assert_eq!(light.tab_idle(), rgb(0x008e_8e8e));
         assert_eq!(light.tab_selected(), rgb(0x0036_3636));
         assert_eq!(light.tab_selected_bg(), rgb(0x00ec_ecea));
-        assert_eq!(light.placeholder(), rgb(0x00a9_a9a9));
         assert_eq!(light.toolbar_icon(), rgb(0x005c_5c5c));
         assert_ne!(light.tab_selected(), light.ink());
     }
@@ -837,5 +1078,82 @@ mod reference_tests {
                     < theme.scrollbar_thumb_active().a
             );
         }
+    }
+
+    #[test]
+    fn unified_tokens_radii_strokes_type_scale_and_monochrome_palette() {
+        let light = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Light,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        assert_eq!(light.accent(), light.ink());
+        assert_eq!(dark.accent(), dark.ink());
+        assert_eq!(light.on_accent(), light.on_ink());
+        assert_eq!(dark.on_accent(), dark.on_ink());
+        assert_eq!(light.auth_accent(), light.fill());
+        assert_eq!(dark.auth_accent(), dark.fill());
+        assert_eq!(light.auth_on_accent(), light.on_fill());
+        assert_eq!(dark.auth_on_accent(), dark.on_fill());
+        assert_eq!(light.starter_ink(), light.ink());
+        assert_eq!(dark.starter_ink(), dark.ink());
+        assert_eq!(light.focus_ring(), rgb(0x004a_4843));
+        assert_eq!(dark.focus_ring(), rgb(0x00c8_c6be));
+        assert_eq!(light.status_active(), rgb(0x003f_434a));
+        assert_eq!(dark.status_active(), rgb(0x00c8_cacf));
+        assert_eq!(light.danger(), rgb(0x009f_2d2d));
+        assert_eq!(dark.danger(), rgb(0x00f6_7e7e));
+
+        for theme in [light, dark] {
+            assert_eq!(theme.radius_control(), px(8.));
+            assert_eq!(theme.radius_tile(), px(10.));
+            assert_eq!(theme.radius_card(), px(12.));
+            assert_eq!(theme.modal_radius(), px(16.));
+            assert_eq!(theme.radius_composer(), px(20.));
+            assert_eq!(theme.radius_pill(), px(999.));
+
+            assert_eq!(theme.control_height(ControlSize::Small), px(28.));
+            assert_eq!(theme.control_height(ControlSize::Medium), px(32.));
+            assert_eq!(theme.control_height(ControlSize::Large), px(36.));
+
+            assert_eq!(theme.control_line_height(), px(20.));
+            assert_eq!(theme.multiline_line_height(), px(21.));
+            assert_eq!(theme.page_title_size(), px(20.));
+            assert_eq!(theme.section_title_size(), px(15.));
+            assert_eq!(theme.helper_size(), px(12.));
+
+            assert!(theme.hairline().a < theme.control_border().a);
+            assert!(theme.control_border().a < theme.control_border_hover().a);
+            assert!(theme.modal_border().a >= 0.09);
+
+            // Softened neutrals: avoid pure #000000 / #ffffff on core UI surfaces/text.
+            let pure_black = rgb(0x0000_0000);
+            let pure_white = rgb(0x00ff_ffff);
+            for color in [
+                theme.card(),
+                theme.canvas(),
+                theme.ink(),
+                theme.on_ink(),
+                theme.on_accent(),
+                theme.on_fill(),
+                theme.pill_surface(),
+            ] {
+                assert_ne!(color, pure_black);
+                assert_ne!(color, pure_white);
+            }
+        }
+
+        assert!((dark.scrim().a - 0.68).abs() < 0.001);
+        assert!((light.scrim().a - 0.30).abs() < 0.001);
     }
 }

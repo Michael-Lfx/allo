@@ -263,46 +263,58 @@ impl StudioPanel {
                                 cx,
                             )),
                     )
-                    .children(items.into_iter().map(|item| {
-                        div()
-                            .border_b_1()
-                            .border_color(self.theme.line())
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .items_center()
-                            .py(px(10.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(item.title.clone())
-                                    .child(
-                                        div()
-                                            .text_color(self.theme.muted())
-                                            .child(format!(
-                                                "{} · {}",
-                                                self.t(state_key(item)),
-                                                self.trigger_text(
-                                                    &item.trigger
-                                                )
+                    .children(items.into_iter().enumerate().map(
+                        |(index, item)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .when(index > 0, |col| {
+                                    col.child(ui::h_divider(&self.theme))
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(8.))
+                                        .items_center()
+                                        .py(px(10.))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(item.title.clone())
+                                                .child(
+                                                    div()
+                                                        .text_color(
+                                                            self.theme.muted(),
+                                                        )
+                                                        .child(format!(
+                                                            "{} · {}",
+                                                            self.t(state_key(
+                                                                item
+                                                            )),
+                                                            self.trigger_text(
+                                                                &item.trigger
+                                                            )
+                                                        )),
+                                                ),
+                                        )
+                                        .child(self.automation_button(
+                                            gpui::SharedString::from(format!(
+                                                "auto-definition-{}",
+                                                item.id
                                             )),
-                                    ),
-                            )
-                            .child(self.automation_button(
-                                gpui::SharedString::from(format!(
-                                    "auto-definition-{}",
-                                    item.id
-                                )),
-                                "auto.details",
-                                AutomationUiAction::Navigate(
-                                    AutomationView::Detail(item.id),
-                                ),
-                                false,
-                                ControlVariant::Secondary,
-                                cx,
-                            ))
-                    }))
+                                            "auto.details",
+                                            AutomationUiAction::Navigate(
+                                                AutomationView::Detail(item.id),
+                                            ),
+                                            false,
+                                            ControlVariant::Secondary,
+                                            cx,
+                                        )),
+                                )
+                        },
+                    ))
             }))
             .into_any_element()
     }
@@ -358,13 +370,6 @@ impl StudioPanel {
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(button(
-                        "auto.open_conversation",
-                        AutomationUiAction::OpenConversation(
-                            item.conversation_id.clone(),
-                        ),
-                        ControlVariant::Primary,
-                    ))
                     .child(toggle)
                     .child(
                         ui::Button::new("auto-edit", self.t("auto.edit"))
@@ -386,6 +391,7 @@ impl StudioPanel {
                                 "auto-delete",
                                 self.t("auto.delete"),
                             )
+                            .variant(ControlVariant::Ghost)
                             .disabled(page.busy)
                             .render(
                                 &self.theme,
@@ -395,7 +401,14 @@ impl StudioPanel {
                                 }),
                             ),
                         )
-                    }),
+                    })
+                    .child(button(
+                        "auto.open_conversation",
+                        AutomationUiAction::OpenConversation(
+                            item.conversation_id.clone(),
+                        ),
+                        ControlVariant::Primary,
+                    )),
             )
             .when(confirming, |body| {
                 body.child(self.automation_delete_confirm(id, page.busy, cx))
@@ -491,9 +504,10 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
-            .rounded_lg()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
             .p(px(12.))
             .child(
                 ui::TextField::new(
@@ -538,6 +552,7 @@ impl StudioPanel {
                     )
                     .child(
                         ui::Button::new("auto-edit-close", self.t("auto.back"))
+                            .variant(ControlVariant::Ghost)
                             .render(
                                 &self.theme,
                                 cx.listener(|panel, _, _, cx| {
@@ -646,10 +661,8 @@ impl StudioPanel {
             .when(runs.is_empty(), |body| {
                 body.child(self.t("auto.runs_empty"))
             })
-            .children(runs.iter().map(|run| {
+            .children(runs.iter().enumerate().map(|(index, run)| {
                 let row = div()
-                    .border_b_1()
-                    .border_color(self.theme.line())
                     .py(px(10.))
                     .flex()
                     .flex_col()
@@ -663,7 +676,7 @@ impl StudioPanel {
                             .text_color(self.theme.muted())
                             .child(self.t(status_key(run.status))),
                     );
-                if detail {
+                let inner = if detail {
                     row.when_some(run.error.clone(), |row, error| {
                         row.child(error)
                     })
@@ -682,7 +695,14 @@ impl StudioPanel {
                         ControlVariant::Secondary,
                         cx,
                     )))
-                }
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(index > 0, |col| {
+                        col.child(ui::h_divider(&self.theme))
+                    })
+                    .child(inner)
             }))
             .into_any_element()
     }
@@ -777,10 +797,10 @@ impl StudioPanel {
             )
             .h(self.theme.control_height(ui::ControlSize::Small))
             .px(self.theme.space(8.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .border_1()
             .border_color(if open {
-                self.theme.border_strong()
+                self.theme.control_border_hover()
             } else {
                 self.theme.canvas()
             })
@@ -817,134 +837,146 @@ impl StudioPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let rows = self.conversation_automations.iter().map(|item| {
-            let automation = &item.automation;
-            let id = automation.id;
-            let running = item
-                .last_run
-                .as_ref()
-                .is_some_and(|run| run.status == RunStatus::Running);
-            let status = item
-                .last_run
-                .as_ref()
-                .map(|run| self.t(status_key(run.status)));
-            let unconfirmed = automation.paused_reason
-                == Some(flowy_automation::PausedReason::Unconfirmed);
-            let (toggle_label, toggle_action) = if unconfirmed {
-                ("auto.confirm", AutomationUiAction::Confirm(id))
-            } else if automation.enabled {
-                ("auto.pause", AutomationUiAction::Pause(id))
-            } else {
-                ("auto.resume", AutomationUiAction::Resume(id))
-            };
-            div()
-                .py(px(10.))
-                .border_b_1()
-                .border_color(self.theme.line())
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(automation.title.clone()),
-                        )
-                        .when_some(status, |row, text| {
-                            row.child(
+        let rows = self.conversation_automations.iter().enumerate().map(
+            |(index, item)| {
+                let automation = &item.automation;
+                let id = automation.id;
+                let running = item
+                    .last_run
+                    .as_ref()
+                    .is_some_and(|run| run.status == RunStatus::Running);
+                let status = item
+                    .last_run
+                    .as_ref()
+                    .map(|run| self.t(status_key(run.status)));
+                let unconfirmed = automation.paused_reason
+                    == Some(flowy_automation::PausedReason::Unconfirmed);
+                let (toggle_label, toggle_action) = if unconfirmed {
+                    ("auto.confirm", AutomationUiAction::Confirm(id))
+                } else if automation.enabled {
+                    ("auto.pause", AutomationUiAction::Pause(id))
+                } else {
+                    ("auto.resume", AutomationUiAction::Resume(id))
+                };
+                let row = div()
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(if running {
-                                        self.theme.ink()
-                                    } else {
-                                        self.theme.muted()
-                                    })
-                                    .child(text),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(automation.title.clone()),
                             )
-                        }),
-                )
-                .child(div().text_xs().text_color(self.theme.muted()).child(
-                    format!(
-                        "{} \u{00b7} {}",
-                        self.t(state_key(automation)),
-                        self.trigger_text(&automation.trigger)
-                    ),
-                ))
-                .when_some(automation.next_run_at_ms, |col, time| {
-                    col.child(
+                            .when_some(status, |row, text| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if running {
+                                            self.theme.ink()
+                                        } else {
+                                            self.theme.muted()
+                                        })
+                                        .child(text),
+                                )
+                            }),
+                    )
+                    .child(
                         div().text_xs().text_color(self.theme.muted()).child(
-                            self.i18n.tf(
-                                "auto.next_run",
-                                &[("time", &automation_time(time))],
+                            format!(
+                                "{} \u{00b7} {}",
+                                self.t(state_key(automation)),
+                                self.trigger_text(&automation.trigger)
                             ),
                         ),
                     )
-                })
-                .when(unconfirmed, |col| {
-                    col.child(
-                        div()
-                            .text_xs()
-                            .text_color(self.theme.ink())
-                            .child(self.t("auto.needs_confirm")),
-                    )
+                    .when_some(automation.next_run_at_ms, |col, time| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(self.theme.muted())
+                                .child(self.i18n.tf(
+                                    "auto.next_run",
+                                    &[("time", &automation_time(time))],
+                                )),
+                        )
+                    })
+                    .when(unconfirmed, |col| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(self.theme.ink())
+                                .child(self.t("auto.needs_confirm")),
+                        )
+                        .child(
+                            div()
+                                .p(px(8.))
+                                .rounded(self.theme.radius_control())
+                                .bg(self.theme.soft())
+                                .text_xs()
+                                .whitespace_normal()
+                                .child(
+                                    action_text(&automation.action).to_owned(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(self.theme.muted())
+                                .child(self.t(access_key(automation.access))),
+                        )
+                    })
                     .child(
                         div()
-                            .p(px(8.))
-                            .rounded_lg()
-                            .bg(self.theme.soft())
-                            .text_xs()
-                            .whitespace_normal()
-                            .child(action_text(&automation.action).to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .child(self.t(access_key(automation.access))),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(self.automation_button(
-                            gpui::SharedString::from(format!(
-                                "conversation-automation-toggle-{id}"
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.automation_button(
+                                gpui::SharedString::from(format!(
+                                    "conversation-automation-toggle-{id}"
+                                )),
+                                toggle_label,
+                                toggle_action,
+                                false,
+                                ControlVariant::Secondary,
+                                cx,
+                            ))
+                            .child(self.automation_button(
+                                gpui::SharedString::from(format!(
+                                    "conversation-automation-run-{id}"
+                                )),
+                                "auto.run_now",
+                                AutomationUiAction::RunNow(id),
+                                running,
+                                ControlVariant::Secondary,
+                                cx,
                             )),
-                            toggle_label,
-                            toggle_action,
-                            false,
-                            ControlVariant::Secondary,
-                            cx,
-                        ))
-                        .child(self.automation_button(
-                            gpui::SharedString::from(format!(
-                                "conversation-automation-run-{id}"
-                            )),
-                            "auto.run_now",
-                            AutomationUiAction::RunNow(id),
-                            running,
-                            ControlVariant::Secondary,
-                            cx,
-                        )),
-                )
-        });
+                    );
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(index > 0, |col| {
+                        col.child(ui::h_divider(&self.theme))
+                    })
+                    .child(row)
+            },
+        );
         div()
             .id("conversation-automations-popover")
             .occlude()
             .w(px(360.))
             .p(self.theme.space(16.))
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .bg(self.theme.card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.modal_border())
             .shadow_md()
             .flex()
             .flex_col()

@@ -495,8 +495,6 @@ impl StudioPanel {
                     .gap(self.theme.space(6.))
                     .px(self.theme.space(12.))
                     .py(self.theme.space(8.))
-                    .border_b_1()
-                    .border_color(self.theme.line())
                     .child(back_button)
                     .child(
                         div()
@@ -541,6 +539,7 @@ impl StudioPanel {
                             .children(fullscreen_button),
                     ),
             )
+            .child(theme::h_divider(&self.theme))
             .child(rendered_body)
             .into_any_element()
     }
@@ -580,9 +579,9 @@ impl StudioPanel {
                         div()
                             .w_full()
                             .p(self.theme.space(12.))
-                            .rounded_xl()
+                            .rounded(self.theme.radius_card())
                             .border_1()
-                            .border_color(self.theme.line())
+                            .border_color(self.theme.hairline())
                             .bg(self.theme.canvas())
                             .flex()
                             .flex_col()
@@ -710,9 +709,9 @@ impl StudioPanel {
                     .child(
                         div()
                             .w_full()
-                            .rounded_lg()
+                            .rounded(self.theme.radius_card())
                             .border_1()
-                            .border_color(self.theme.line())
+                            .border_color(self.theme.hairline())
                             .overflow_hidden()
                             .bg(self.theme.canvas())
                             .child(img(image.clone()).w_full()),
@@ -774,9 +773,9 @@ impl StudioPanel {
                         div()
                             .w_full()
                             .p(self.theme.space(16.))
-                            .rounded_xl()
+                            .rounded(self.theme.radius_card())
                             .border_1()
-                            .border_color(self.theme.line())
+                            .border_color(self.theme.hairline())
                             .bg(self.theme.canvas())
                             .flex()
                             .flex_col()
@@ -838,27 +837,6 @@ impl StudioPanel {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(self.theme.space(8.))
-                                    .child(
-                                        theme::Button::new(
-                                            "drawer-document-fullscreen",
-                                            self.t("drawer.open_fullscreen"),
-                                        )
-                                        .variant(
-                                            theme::ControlVariant::Primary,
-                                        )
-                                        .size(theme::ControlSize::Small)
-                                        .icon(theme::icons::maximize())
-                                        .render(
-                                            &self.theme,
-                                            cx.listener(move |_, _, _, cx| {
-                                                cx.emit(
-                                                    StudioEvent::PreviewLocalFile(
-                                                        full_path.clone(),
-                                                    ),
-                                                );
-                                            }),
-                                        ),
-                                    )
                                     .when(
                                         flowy_agent::can_open_with_default_app(
                                             &ext_path,
@@ -887,6 +865,27 @@ impl StudioPanel {
                                                 ),
                                             )
                                         },
+                                    )
+                                    .child(
+                                        theme::Button::new(
+                                            "drawer-document-fullscreen",
+                                            self.t("drawer.open_fullscreen"),
+                                        )
+                                        .variant(
+                                            theme::ControlVariant::Primary,
+                                        )
+                                        .size(theme::ControlSize::Small)
+                                        .icon(theme::icons::maximize())
+                                        .render(
+                                            &self.theme,
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.emit(
+                                                    StudioEvent::PreviewLocalFile(
+                                                        full_path.clone(),
+                                                    ),
+                                                );
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -920,9 +919,9 @@ impl StudioPanel {
             .child(
                 div()
                     .w_full()
-                    .rounded_lg()
+                    .rounded(self.theme.radius_card())
                     .border_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .bg(self.theme.soft().opacity(0.6))
                     .p(self.theme.space(10.))
                     .flex()
@@ -967,7 +966,7 @@ impl StudioPanel {
             .w_full()
             .px(self.theme.space(8.))
             .py(px(4.))
-            .rounded_md()
+            .rounded(self.theme.radius_control())
             .bg(self.theme.soft())
             .text_xs()
             .text_color(self.theme.muted())

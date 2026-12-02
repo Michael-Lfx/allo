@@ -92,12 +92,19 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root(tag: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let path =
-            std::env::temp_dir().join(format!("flowy-agent-{tag}-{stamp}"));
-        let _ = std::fs::create_dir_all(&path);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp_dir = std::env::temp_dir();
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let path = temp_dir.join(format!(
+            "flowy-agent-{tag}-{}-{stamp}-{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).expect("unique temp root");
         path
     }
 

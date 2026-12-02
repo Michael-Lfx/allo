@@ -1,14 +1,13 @@
-# 动效与视觉系统 · Flowy Studio
+# 动效与视觉系统 · Flowy 1.8
 
-状态：2026-11-21 落盘。**本文只记录依据与决策，不重复规范。**
+状态：2026-11-21 落盘（2026-12-01 更新真源指针至 `flowy18_wip/` 自包含规范）。**本文只记录依据与决策，不重复规范。**
 
-规范分三层，各管一处，不互相复制：
+规范分两层，各管一处，不互相复制：
 
-1. 设计系统（值、曲线、可见性规则）：仓库根 `DESIGN.md`。impeccable 的 loader 每次读它。
-2. GPUI 实现约束（只放指针，不放数值）：`flowy18_wip/DESIGN.md`。
-3. 代码唯一来源：`crates/flowy-studio/src/motion.rs`。
+1. 设计系统与 GPUI 规范唯一真源：[`flowy18_wip/DESIGN.md`](../../DESIGN.md)（配合 [`flowy18_wip/PRODUCT.md`](../../PRODUCT.md)，供 `impeccable` 通过 `IMPECCABLE_CONTEXT_DIR=flowy18_wip` 独立读取，已彻底脱钩仓库根 Tauri/React `DESIGN.md`）。
+2. 动效代码唯一来源：[`crates/flowy-ui/src/motion.rs`](../../crates/flowy-ui/src/motion.rs)（[`crates/flowy-studio/src/motion.rs`](../../crates/flowy-studio/src/motion.rs) 仅保留 `pub use flowy_ui::motion::*;` 重导出门面）。
 
-改动动效时改第 3 处，理由写回本文；第 1、2 处只在规范本身变化时同步。
+改动动效时改第 2 处，理由写回本文；第 1 处只在规范本身变化时同步。
 
 ## 一、时长体系
 
@@ -36,7 +35,7 @@ Nielsen Norman Group 的两条原则：
 2. 分类切换取 240ms：Carbon 的 moderate-02，中等幅度。
 3. 抽屉取 320ms：介于 moderate-02 与 slow-01 之间，位移更大，仍低于 400ms 的卡顿阈值。
 
-曲线不再用 GPUI 内置函数近似：`motion.rs` 自己实现了贝塞尔采样，代码跑的与规范写的完全一致。
+曲线不再用 GPUI 内置函数近似：`flowy-ui/src/motion.rs` 自己实现了贝塞尔采样，代码跑的与规范写的完全一致。
 
 ### 可见性来自幅度，不是时长
 
@@ -48,24 +47,25 @@ Nielsen Norman Group 的两条原则：
 
 ### 配色策略
 
-Restrained：带品牌色的中性底，加一个信号色（teal），不超过 10% 面积。信号色只用于选中、焦点、主操作。
+Restrained：带品牌暖墨色的中性单色阶梯与描边优先语法（`Primary` 保留 `fill()`/`on_fill()` 单色反转，`Secondary` / `Danger` 采用透明描边空心按钮，无默认青/蓝模板强调色；仅保留用户主动选择的 `Accent` 偏好色板与验证绿/警示琥珀语义点缀），常规导航、聚焦框与列表选中采用克制的中性明度阶梯。
 
 ### 卡片不是默认答案
 
-impeccable 原文：Cards are the lazy answer。首页的 4 张示例卡成立，因为它们承载真实预览图；分类不再用卡片而改用 chips，正是这条的落实。
+impeccable 原文：Cards are the lazy answer。首页的 4 张示例卡成立，因为它们承载真实预览图；分类不再用卡片而改用 chips，正是这条的落实；设置项与列表页亦禁用每行套灰卡，统一改用分隔线与行排版。
 
 ### 排版层级
 
-沿用 `DESIGN.md`：22/28 标语、17/22 标题、15/22 正文、13/18 控件、11 说明。
+- 2026-11-21 初始决策曾沿用旧 `22/28` 标语、`17/22` 标题、`15/22` 正文、`13/18` 控件、`11` 说明口径；
+- 2026-12-01 定版统一至 [`flowy18_wip/DESIGN.md`](../../DESIGN.md) 的 `14px` 基准 `TypeScale`（`page_title 20/28`、`section_title 15/22`、`body/control 14/20·21`、`helper 12/18`，多行固定 `1.5×` 行高）；`flowy-ui/src/motion.rs` 已彻底删除过冲曲线 `damped_pop`（无回弹、零内联 `Duration::from_millis`），并集中收口 UI 反馈与防抖常量（`SEARCH_DEBOUNCE` 300ms、`COPY_FEEDBACK` 1200ms、`DRAWER_COPY_FEEDBACK` 1500ms、`ARCHIVE_UNDO_TIMEOUT` 5s）。
 
-补充一条：卡片标题用 15，靠颜色（正文色对 muted）与留白拉层级，不再靠加粗堆叠。
+补充一条：卡片标题不靠加粗堆叠，靠正文字号 `14/15px Medium` 配合 `ink` 与 `muted` 对比及留白拉层级。
 
-### 禁止项（与 `DESIGN.md` 一致）
+### 禁止项（与 [`flowy18_wip/DESIGN.md`](../../DESIGN.md) 一致）
 
 1. 不做等大卡片墙。
-2. 不做渐变文字、彩色侧条、装饰性模糊。
+2. 不做渐变文字、彩色侧条（`.border_l_2()`）、装饰性模糊或虚构高斯模糊注释。
 3. 不把弹窗当第一选择。
-4. 不做编排式入场，页面加载不播序列动画。
+4. 不做编排式入场，页面加载不播序列动画，也不做回弹/过冲动画。
 
 ## 三、首页布局规则
 

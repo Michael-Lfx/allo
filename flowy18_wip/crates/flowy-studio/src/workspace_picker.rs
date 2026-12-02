@@ -50,7 +50,7 @@ impl StudioPanel {
             .w_full()
             .px(self.theme.space(8.))
             .py(px(7.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .cursor_pointer()
             .bg(self.theme.soft())
             .hover(|style| style.bg(self.theme.dock_hover()))
@@ -67,7 +67,8 @@ impl StudioPanel {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .overflow_hidden()
@@ -94,7 +95,7 @@ impl StudioPanel {
             .w_full()
             .px(self.theme.space(8.))
             .py(px(6.))
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .cursor_pointer()
             .hover(|style| style.bg(self.theme.soft()))
             .flex()
@@ -122,7 +123,8 @@ impl StudioPanel {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .font(theme::ui_font())
+                                    .text_size(self.theme.helper_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.ink())
                                     .overflow_hidden()
@@ -132,7 +134,8 @@ impl StudioPanel {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .font(theme::ui_font())
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -161,18 +164,17 @@ impl StudioPanel {
     ) -> impl IntoElement {
         let mut section = div()
             .mt(px(4.))
-            .pt(px(4.))
-            .border_t_1()
-            .border_color(self.theme.line())
             .flex()
             .flex_col()
             .gap(px(2.))
+            .child(theme::h_divider(&self.theme))
             .child(
                 div()
                     .px(self.theme.space(8.))
-                    .pt(px(4.))
+                    .pt(px(8.))
                     .pb(px(2.))
-                    .text_xs()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
                     .child(self.t("composer.recent_workspaces")),
@@ -241,7 +243,7 @@ impl StudioPanel {
                         .flex_1()
                         .px(self.theme.space(8.))
                         .py(px(6.))
-                        .rounded_lg()
+                        .rounded(self.theme.radius_control())
                         .cursor_pointer()
                         .hover(|style| style.bg(self.theme.soft()))
                         .flex()
@@ -264,7 +266,10 @@ impl StudioPanel {
                                         .flex_col()
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .font(theme::ui_font())
+                                                .text_size(
+                                                    self.theme.helper_size(),
+                                                )
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(self.theme.ink())
                                                 .overflow_hidden()
@@ -274,7 +279,10 @@ impl StudioPanel {
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .font(theme::ui_font())
+                                                .text_size(
+                                                    self.theme.caption_size(),
+                                                )
                                                 .text_color(if unavailable {
                                                     self.theme
                                                         .status_attention()
@@ -311,7 +319,7 @@ impl StudioPanel {
                         )
                         .size(px(22.))
                         .flex_none()
-                        .rounded_md()
+                        .rounded(self.theme.radius_control())
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -346,7 +354,7 @@ impl StudioPanel {
                         )
                         .size(px(22.))
                         .flex_none()
-                        .rounded_md()
+                        .rounded(self.theme.radius_control())
                         .cursor_pointer()
                         .flex()
                         .items_center()

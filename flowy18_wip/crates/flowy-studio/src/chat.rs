@@ -9,6 +9,7 @@ impl crate::panel::StudioPanel {
         div()
             .id("chat")
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
@@ -35,7 +36,12 @@ impl crate::panel::StudioPanel {
         let border_color = if is_attention {
             self.theme.status_attention().opacity(0.45)
         } else {
-            self.theme.line()
+            self.theme.control_border()
+        };
+        let hover_border = if is_attention {
+            border_color
+        } else {
+            self.theme.control_border_hover()
         };
         let label = summary.label;
         let count = summary.count;
@@ -45,7 +51,8 @@ impl crate::panel::StudioPanel {
             self.theme.motion_policy(),
         );
         let text_el = div()
-            .text_xs()
+            .font(theme::ui_font())
+            .text_size(self.theme.helper_size())
             .font_weight(FontWeight::MEDIUM)
             .text_color(if is_attention {
                 self.theme.status_attention()
@@ -58,7 +65,7 @@ impl crate::panel::StudioPanel {
                 .with_animation(
                     ("bg-pill-count", count as u64),
                     Animation::new(crate::motion::COUNTER_ROLL)
-                        .with_easing(crate::motion::damped_pop()),
+                        .with_easing(crate::motion::out_quint()),
                     move |el, delta| {
                         el.opacity(delta.clamp(0.0, 1.0))
                             .relative()
@@ -72,18 +79,20 @@ impl crate::panel::StudioPanel {
         let trigger = theme::interactive("bg-tasks-pill", label, &self.theme)
             // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
             // `Action::Expand`, so keeping a plain button stays clickable via Windows UIA.
-            .rounded_full()
+            .rounded(self.theme.radius_pill())
             .border_1()
             .border_color(border_color)
             .bg(self.theme.pill_surface())
             .shadow_sm()
-            .px(self.theme.space(10.))
+            .px(self.theme.space(12.))
             .py(px(3.))
             .flex()
             .items_center()
-            .gap(self.theme.space(6.))
+            .gap(self.theme.space(8.))
             .cursor_pointer()
-            .hover(|style| style.bg(self.theme.soft()))
+            .hover(move |style| {
+                style.bg(self.theme.soft()).border_color(hover_border)
+            })
             .child(dot_el)
             .child(label_el)
             .when_some(summary.detail, |el, detail| {
@@ -93,7 +102,8 @@ impl crate::panel::StudioPanel {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_xs()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.helper_size())
                         .text_color(self.theme.muted())
                         .child(format!("\u{00b7} {detail}")),
                 )

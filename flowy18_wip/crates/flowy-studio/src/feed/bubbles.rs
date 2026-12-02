@@ -21,7 +21,7 @@ impl ChatFeed {
         cx.notify();
         cx.spawn(async move |weak, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(1200))
+                .timer(crate::motion::COPY_FEEDBACK)
                 .await;
             let _ = weak.update(cx, |feed, cx| {
                 if feed.copied_row == Some((row_id, epoch)) {
@@ -113,7 +113,7 @@ impl ChatFeed {
                 )
                 .debug_selector(move || copy_sel.to_owned())
                 .size(px(24.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -135,7 +135,7 @@ impl ChatFeed {
                 )
                 .debug_selector(move || quote_sel.to_owned())
                 .size(px(24.))
-                .rounded_md()
+                .rounded(self.theme.radius_control())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -177,7 +177,7 @@ impl ChatFeed {
                     .ml(px(8.))
                     .pl(self.theme.space(12.))
                     .border_l_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .child(self.chat_line(index, line, cx))
                     .into_any_element();
             }
@@ -241,12 +241,12 @@ impl ChatFeed {
         .max_w_full()
         .px(self.theme.space(10.))
         .py(px(5.))
-        .rounded_full()
+        .rounded(self.theme.radius_pill())
         .border_1()
         .border_color(if is_live {
             self.theme.status_active().opacity(0.35)
         } else {
-            self.theme.line()
+            self.theme.control_border()
         })
         .bg(if is_live {
             self.theme.status_active_bg()
@@ -308,7 +308,7 @@ impl ChatFeed {
                     .ml(px(8.))
                     .pl(self.theme.space(12.))
                     .border_l_1()
-                    .border_color(self.theme.line())
+                    .border_color(self.theme.hairline())
                     .child(self.chat_line(index, line, cx));
                 col.child(crate::motion::auto_height_reveal(
                     ("turn-fold-reveal", row_id),
@@ -335,9 +335,9 @@ impl ChatFeed {
                 .max_w(px(max_width))
                 .px(self.theme.space(16.))
                 .py(self.theme.space(pad_y))
-                .rounded(px(18.))
+                .rounded(self.theme.modal_radius())
                 .border_1()
-                .border_color(self.theme.line())
+                .border_color(self.theme.hairline())
                 .bg(self.theme.card())
                 .shadow_xs()
                 .child(content),
@@ -436,7 +436,7 @@ impl ChatFeed {
                         .max_w(px(560.))
                         .px(self.theme.space(10.))
                         .py(px(3.))
-                        .rounded_full()
+                        .rounded(self.theme.radius_pill())
                         .border_1()
                         .border_color(pill_border)
                         .bg(pill_bg)
@@ -495,7 +495,7 @@ impl ChatFeed {
                                     .max_w(px(560.))
                                     .px(self.theme.space(16.))
                                     .py(self.theme.space(10.))
-                                    .rounded(px(18.))
+                                    .rounded(self.theme.modal_radius())
                                     .border_1()
                                     .border_color(self.theme.accent().opacity(
                                         if self.theme.dark {
@@ -524,18 +524,31 @@ impl ChatFeed {
                                                 })
                                                 .max_w_full()
                                                 .min_w_0()
-                                                .pl(px(8.))
-                                                .border_l_2()
+                                                .px(px(8.))
+                                                .py(px(4.))
+                                                .rounded(
+                                                    self.theme.radius_control(),
+                                                )
+                                                .border_1()
                                                 .border_color(
-                                                    self.theme
-                                                        .accent()
-                                                        .opacity(0.65),
+                                                    self.theme.hairline(),
                                                 )
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(4.))
-                                                .text_xs()
+                                                .gap(px(5.))
+                                                .font(theme::ui_font())
+                                                .text_size(
+                                                    self.theme.helper_size(),
+                                                )
                                                 .text_color(self.theme.muted())
+                                                .child(
+                                                    theme::icons::quote()
+                                                        .size(px(11.))
+                                                        .flex_none()
+                                                        .text_color(
+                                                            self.theme.muted(),
+                                                        ),
+                                                )
                                                 .child(div().flex_none().child(
                                                     format!(
                                                         "{}:",
@@ -767,7 +780,7 @@ impl ChatFeed {
                 .min_w_0()
                 .px(self.theme.space(16.))
                 .py(self.theme.space(10.))
-                .rounded(px(14.))
+                .rounded(self.theme.radius_card())
                 .border_1()
                 .border_color(self.theme.accent().opacity(0.3))
                 .bg(self.theme.card())

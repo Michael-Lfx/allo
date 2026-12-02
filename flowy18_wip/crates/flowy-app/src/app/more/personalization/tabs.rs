@@ -16,7 +16,7 @@ pub(super) fn render(
             &theme,
         )
         .size(px(24.))
-        .rounded_md()
+        .rounded(theme.radius_control())
         .flex()
         .items_center()
         .justify_center()
@@ -34,33 +34,41 @@ pub(super) fn render(
     div()
         .w_full()
         .flex()
-        .items_start()
-        .gap(px(3.))
-        .border_b_1()
-        .border_color(theme.chrome_line())
+        .flex_col()
         .child(
-            ui::FilterTabs::new("personal-tabs", app.t("more.personal"))
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(px(4.))
                 .child(
-                    tab(
+                    ui::FilterTabs::new(
+                        "personal-tabs",
+                        app.t("more.personal"),
+                    )
+                    .child(
+                        tab(
+                            app,
+                            cx,
+                            Tab::Profile,
+                            "more-tab-profile",
+                            "more.profile",
+                        )
+                        .mr(px(20.)),
+                    )
+                    .child(tab(
                         app,
                         cx,
-                        Tab::Profile,
-                        "more-tab-profile",
-                        "more.profile",
-                    )
-                    .mr_5(),
+                        Tab::Knowledge,
+                        "more-tab-knowledge",
+                        "more.knowledge",
+                    ))
+                    .render()
+                    .w_auto(),
                 )
-                .child(tab(
-                    app,
-                    cx,
-                    Tab::Knowledge,
-                    "more-tab-knowledge",
-                    "more.knowledge",
-                ))
-                .render()
-                .w_auto(),
+                .child(help.mt(px(2.))),
         )
-        .child(help.mt(px(2.)))
+        .child(ui::h_divider(&theme))
 }
 
 fn tab(
@@ -81,10 +89,12 @@ fn tab(
         .border_color(if selected {
             theme.ink()
         } else {
-            theme.canvas()
+            theme.canvas().opacity(0.)
         })
-        .pb_2()
-        .text_size(theme.body_size() + px(2.))
+        .pb(px(8.))
+        .font(ui::ui_font())
+        .text_size(theme.section_title_size())
+        .line_height(theme.control_line_height())
         .font_weight(if selected {
             FontWeight::MEDIUM
         } else {

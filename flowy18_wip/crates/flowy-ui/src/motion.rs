@@ -16,6 +16,8 @@ use gpui::{
 
 use crate::{MotionPolicy, PrepaintBounds};
 
+/// Subtle fast opacity fade for hover tooltips and information popovers.
+pub const FAST_FADE: Duration = Duration::from_millis(90);
 /// High-frequency state change, such as selecting a chip.
 pub const FAST: Duration = Duration::from_millis(150);
 /// Medium change, such as swapping the example cards.
@@ -26,6 +28,8 @@ pub const SLOW: Duration = Duration::from_millis(320);
 pub const FLIP: Duration = Duration::from_millis(280);
 /// Pre-measured collapsible body expansion/collapse duration.
 pub const AUTO_HEIGHT: Duration = Duration::from_millis(220);
+/// Continuous GPU rotation period for spinning status/loading icons.
+pub const SPIN_ICON: Duration = Duration::from_millis(900);
 /// Subtle breathing liveness cycle when hovered or actively running.
 pub const PULSE: Duration = Duration::from_millis(2400);
 /// Progress-ring breathing cycle for active flowchart branches.
@@ -34,6 +38,14 @@ pub const RING_PULSE: Duration = Duration::from_millis(1600);
 pub const FLOW_EDGE: Duration = Duration::from_millis(1200);
 /// Rolling pill counter arrival duration.
 pub const COUNTER_ROLL: Duration = Duration::from_millis(180);
+/// Debounce interval for remote market and library search queries.
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Transient checkmark feedback after copying a chat message.
+pub const COPY_FEEDBACK: Duration = Duration::from_millis(1200);
+/// Transient checkmark feedback after copying preview or step output in the drawer.
+pub const DRAWER_COPY_FEEDBACK: Duration = Duration::from_millis(1500);
+/// Auto-dismiss window for conversation archive undo notices.
+pub const ARCHIVE_UNDO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Entrance travel in pixels. Fading alone is invisible on a dark surface;
 /// movement is what the eye actually catches.
@@ -89,12 +101,6 @@ pub fn out_quint() -> impl Fn(f32) -> f32 + 'static {
 /// Linger-style sidebar FLIP glide curve, `cubic-bezier(0.22, 1.0, 0.36, 1.0)`.
 pub fn flip_glide() -> impl Fn(f32) -> f32 + 'static {
     cubic_bezier(0.22, 1.0, 0.36, 1.0)
-}
-
-/// Subtle damped arrival curve for pills and status counters,
-/// `cubic-bezier(0.18, 0.89, 0.32, 1.08)`.
-pub fn damped_pop() -> impl Fn(f32) -> f32 + 'static {
-    cubic_bezier(0.18, 0.89, 0.32, 1.08)
 }
 
 /// Smooth breathing wave `0 -> 1 -> 0` for conditional working/hover liveness.
@@ -368,9 +374,15 @@ mod tests {
 
     #[test]
     fn durations_follow_the_carbon_ladder() {
+        assert_eq!(FAST_FADE.as_millis(), 90);
         assert_eq!(FAST.as_millis(), 150);
         assert_eq!(MODERATE.as_millis(), 240);
         assert_eq!(SLOW.as_millis(), 320);
+        assert_eq!(SPIN_ICON.as_millis(), 900);
+        assert_eq!(SEARCH_DEBOUNCE.as_millis(), 300);
+        assert_eq!(COPY_FEEDBACK.as_millis(), 1200);
+        assert_eq!(DRAWER_COPY_FEEDBACK.as_millis(), 1500);
+        assert_eq!(ARCHIVE_UNDO_TIMEOUT.as_secs(), 5);
         assert!(SLOW.as_millis() < 800);
         assert!(FLIP.as_millis() < 400);
         assert!(AUTO_HEIGHT.as_millis() < 400);
@@ -388,7 +400,6 @@ mod tests {
         assert_endpoints(exit());
         assert_endpoints(out_quint());
         assert_endpoints(flip_glide());
-        assert_endpoints(damped_pop());
     }
 
     fn assert_monotonic(curve: impl Fn(f32) -> f32) {

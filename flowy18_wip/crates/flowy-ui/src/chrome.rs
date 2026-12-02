@@ -1,78 +1,9 @@
 //! Toolbar chrome whose label metrics live with the control.
-use crate::{InteractiveDiv, ResolvedTheme, TypeMetrics, interactive, ui_font};
+use crate::{ControlSize, InteractiveDiv, ResolvedTheme, interactive, ui_font};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement,
     ParentElement, Role, SharedString, Stateful, Window, div, prelude::*, px,
 };
-
-fn control_text(element: Div, metrics: TypeMetrics) -> Div {
-    element
-        .font(ui_font())
-        .text_size(metrics.size)
-        .line_height(metrics.line_height)
-        .font_weight(metrics.weight)
-}
-
-#[must_use]
-pub struct ToolbarSearch {
-    id: ElementId,
-    placeholder: SharedString,
-    state: gpui::Entity<gpui_kit::base::input::InputState>,
-}
-
-impl ToolbarSearch {
-    pub fn new(
-        id: impl Into<ElementId>,
-        placeholder: impl Into<SharedString>,
-        state: gpui::Entity<gpui_kit::base::input::InputState>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            placeholder: placeholder.into(),
-            state,
-        }
-    }
-
-    pub fn render(self, theme: &ResolvedTheme) -> Div {
-        let metrics = theme.control_metrics();
-        div()
-            .w(px(240.))
-            .h(px(32.))
-            .min_w(px(120.))
-            .bg(theme.card())
-            .border_1()
-            .border_color(theme.chrome_line())
-            .rounded(px(10.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                crate::icons::search()
-                    .size(px(16.))
-                    .text_color(theme.toolbar_icon()),
-            )
-            .child(
-                control_text(div().min_w_0().flex_1(), metrics)
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(theme.ink())
-                    .child(
-                        crate::text_input(self.id, &self.state, theme)
-                            .into_any_element(),
-                    ),
-            )
-    }
-}
-
-impl std::fmt::Debug for ToolbarSearch {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ToolbarSearch")
-            .field("id", &self.id)
-            .field("placeholder", &self.placeholder)
-            .finish_non_exhaustive()
-    }
-}
 
 pub fn filter_chip(
     id: impl Into<ElementId>,
@@ -87,9 +18,9 @@ pub fn filter_chip(
     let mut chip = interactive(id, label.clone(), theme)
         .role(Role::Tab)
         .aria_selected(selected)
-        .h(px(32.))
+        .h(theme.control_height(ControlSize::Medium))
         .px(px(12.))
-        .rounded(px(8.))
+        .rounded(theme.radius_control())
         .flex()
         .items_center()
         .font(ui_font())
@@ -184,7 +115,7 @@ pub fn icon_segment_group(theme: &ResolvedTheme) -> Div {
         .bg(theme.chrome_track())
         .border_1()
         .border_color(theme.chrome_line())
-        .rounded(px(10.))
+        .rounded(theme.radius_tile())
 }
 
 pub fn icon_segment(

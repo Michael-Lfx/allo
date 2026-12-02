@@ -5,9 +5,9 @@ use crate::persona::{
 };
 use flowy_ui as theme;
 use gpui::{
-    ClipboardItem, Context, Entity, Pixels, Size, Window, div, prelude::*, px,
+    ClipboardItem, Context, Entity, FontWeight, Window, div, prelude::*, px,
 };
-use gpui_kit::base::input::{InputState, TextareaState};
+use gpui_kit::base::input::TextareaState;
 
 mod personalization;
 
@@ -35,17 +35,14 @@ impl FlowyApp {
 
     pub(super) fn more_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
-        let content =
-            if self.active_dialog == super::state::ActiveDialog::Knowledge {
-                self.knowledge_dialog(frame, cx).into_any_element()
-            } else {
-                self.import_dialog(frame, cx).into_any_element()
-            };
-        theme::modal_layer("more-layer", &self.theme, &self.ui, content)
+        if self.active_dialog == super::state::ActiveDialog::Knowledge {
+            self.knowledge_dialog(cx).into_any_element()
+        } else {
+            self.import_dialog(cx).into_any_element()
+        }
     }
 
     // `InputState` can only be rewritten through a `Window`, and these run from
@@ -57,40 +54,8 @@ impl FlowyApp {
         cx.notify();
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_paste(&self, cx: &mut Context<'_, Self>) {
-        cx.notify();
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_knowledge_name(&self, cx: &mut Context<'_, Self>) {
-        cx.notify();
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_knowledge_usage(&self, cx: &mut Context<'_, Self>) {
-        cx.notify();
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "these are change notifiers whose call sites read as app.touch_*"
-    )]
-    pub(super) fn touch_knowledge_body(&self, cx: &mut Context<'_, Self>) {
-        cx.notify();
-    }
-
     fn knowledge_pane(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let mut pane = div().flex().flex_col().gap_3().child(
+        let mut pane = div().flex().flex_col().gap(px(12.)).child(
             div().flex().justify_end().child(
                 theme::Button::new("open-add-knowledge", self.t("more.add"))
                     .variant(theme::ControlVariant::Primary)
@@ -106,7 +71,9 @@ impl FlowyApp {
         if self.persona.knowledge.is_empty() {
             pane = pane.child(
                 div()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
                     .text_color(self.theme.muted())
                     .child(self.t("more.knowledge_empty")),
             );
@@ -123,26 +90,31 @@ impl FlowyApp {
         item: &Knowledge,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
+        let helper_size = self.theme.helper_size();
         div()
             .w_full()
-            .px_4()
-            .py_3()
-            .rounded_xl()
+            .p(px(12.))
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.card())
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(4.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .font(theme::ui_font())
                             .text_size(self.theme.body_size())
+                            .line_height(self.theme.control_line_height())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.ink())
                             .child(item.name.clone()),
                     )
                     .child(
@@ -152,6 +124,7 @@ impl FlowyApp {
                         )
                         .variant(theme::ControlVariant::Danger)
                         .size(theme::ControlSize::Small)
+                        .min_width(px(72.))
                         .render(
                             &self.theme,
                             cx.listener(move |app, _event, _window, cx| {
@@ -163,7 +136,9 @@ impl FlowyApp {
             .when(!item.usage.is_empty(), |row| {
                 row.child(
                     div()
-                        .text_size(self.theme.caption_size())
+                        .font(theme::ui_font())
+                        .text_size(helper_size)
+                        .line_height(helper_size * 1.5)
                         .text_color(self.theme.muted())
                         .child(item.usage.clone()),
                 )
@@ -171,25 +146,27 @@ impl FlowyApp {
             .when(!item.body.is_empty(), |row| {
                 row.child(
                     div()
+                        .font(theme::ui_font())
                         .text_size(self.theme.body_size())
+                        .line_height(self.theme.multiline_line_height())
+                        .text_color(self.theme.ink())
                         .whitespace_normal()
                         .child(item.body.clone()),
                 )
             })
     }
 
-    fn import_dialog(
-        &self,
-        frame: Size<Pixels>,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+    fn import_dialog(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let prompt = self.import_prompt();
         let ready =
             !self.persona.import_paste.read(cx).value().trim().is_empty();
+        let helper_size = self.theme.helper_size();
         let mut body = dialog_fields()
             .child(
                 div()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(self.t("more.import_lead")),
@@ -199,7 +176,7 @@ impl FlowyApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap(px(12.))
                     .child(step_heading(
                         &self.theme,
                         "1",
@@ -209,7 +186,9 @@ impl FlowyApp {
             )
             .child(
                 div()
-                    .text_size(self.theme.caption_size())
+                    .font(theme::ui_font())
+                    .text_size(helper_size)
+                    .line_height(helper_size * 1.5)
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(self.t("more.import_step_copy_body")),
@@ -218,8 +197,10 @@ impl FlowyApp {
         if let Some(key) = self.persona.status {
             body = body.child(
                 div()
-                    .text_size(self.theme.caption_size())
-                    .text_color(self.theme.muted())
+                    .font(theme::ui_font())
+                    .text_size(helper_size)
+                    .line_height(helper_size * 1.5)
+                    .text_color(self.theme.status_verified())
                     .child(self.t(key)),
             );
         }
@@ -228,7 +209,9 @@ impl FlowyApp {
             .child(step_heading(&self.theme, "2", paste_label.clone()))
             .child(
                 div()
-                    .text_size(self.theme.caption_size())
+                    .font(theme::ui_font())
+                    .text_size(helper_size)
+                    .line_height(helper_size * 1.5)
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(self.t("more.import_step_paste_body")),
@@ -240,7 +223,6 @@ impl FlowyApp {
                     self.persona.import_paste.clone(),
                 )
                 .placeholder(self.t("more.import_placeholder"))
-                .quiet()
                 .height(px(120.))
                 .render(&self.theme, cx)
                 .on_action(cx.listener({
@@ -250,35 +232,34 @@ impl FlowyApp {
                     }
                 })),
             );
-        let body_max_h = (frame.height.min(px(640.)) - px(180.)).max(px(80.));
-        dialog_shell(
-            self,
+        let shell = theme::ModalShell::new(
             "import-memory-dialog",
-            "more.import_title",
-            frame,
-            cx,
+            self.t("more.import_title"),
         )
-        .child(self.dialog_title("more.import_title", cx))
-        .child(self.dialog_body(
-            "import-memory-scroll",
-            body_max_h,
-            "a11y.scroll_import_memory",
-            body,
-        ))
-        .child(self.dialog_actions(
-            "cancel-import",
+        .layer_id("more-layer")
+        .size(theme::ModalSize::Medium)
+        .title(self.t("more.import_title"))
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _event, _window, cx| {
+                app.close_more_dialog(cx);
+            }),
+        )
+        .scroll_a11y_label(self.t("a11y.scroll_import_memory"))
+        .body(body)
+        .footer_leading(self.cancel_button("cancel-import", cx))
+        .footer(self.confirm_button(
             "confirm-import",
             "more.import_action",
             ready,
             cx,
-        ))
+        ));
+        #[cfg(test)]
+        let shell = shell.debug_selector("import-memory-dialog-bounds");
+        shell.render(&self.theme, &self.ui, cx)
     }
 
-    fn knowledge_dialog(
-        &self,
-        frame: Size<Pixels>,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+    fn knowledge_dialog(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let ready = !self
             .persona
             .knowledge_name
@@ -290,90 +271,96 @@ impl FlowyApp {
             self.persona.knowledge_body.read(cx).value().as_str(),
             KNOWLEDGE_MAX,
         );
+        let name_label = self.t("more.knowledge_name");
+        let when_label = self.t("more.knowledge_when");
+        let body_label = self.t("more.knowledge_body");
         let body = dialog_fields()
-            .child(field_label(self.t("more.knowledge_name")))
-            .child(single_line(
-                cx,
-                &self.theme,
-                "knowledge-name",
-                self.persona.knowledge_name.clone(),
-                self.t("more.knowledge_name_placeholder"),
-            ))
-            .child(field_label(self.t("more.knowledge_when")))
-            .child(single_line(
-                cx,
-                &self.theme,
-                "knowledge-usage",
-                self.persona.knowledge_usage.clone(),
-                self.t("more.knowledge_when_placeholder"),
-            ))
-            .child(field_label(self.t("more.knowledge_body")))
-            .child(counted_area(
-                cx,
-                &self.theme,
-                "knowledge-body",
-                self.persona.knowledge_body.clone(),
-                self.t("more.knowledge_body_placeholder"),
-                count,
-                140.,
-            ));
-        let body_max_h = (frame.height.min(px(640.)) - px(180.)).max(px(80.));
-        dialog_shell(self, "add-knowledge-dialog", "more.add_title", frame, cx)
-            .child(self.dialog_title("more.add_title", cx))
-            .child(self.dialog_body(
-                "add-knowledge-scroll",
-                body_max_h,
-                "a11y.scroll_add_knowledge",
-                body,
-            ))
-            .child(self.dialog_actions(
-                "cancel-knowledge",
-                "save-knowledge",
-                "more.save",
-                ready,
-                cx,
-            ))
-    }
-
-    fn dialog_title(
-        &self,
-        key: &'static str,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_start()
-            .justify_between()
-            .gap_3()
             .child(
                 div()
-                    .text_size(self.theme.heading_size())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.t(key)),
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(field_label(&self.theme, name_label.clone()))
+                    .child(
+                        theme::TextField::new(
+                            "knowledge-name",
+                            name_label,
+                            self.persona.knowledge_name.clone(),
+                        )
+                        .placeholder(self.t("more.knowledge_name_placeholder"))
+                        .render(&self.theme, cx),
+                    ),
             )
             .child(
-                theme::IconButton::new(
-                    "close-more-dialog",
-                    self.t("ui.close"),
-                    theme::icons::x(),
-                )
-                .variant(theme::ControlVariant::Ghost)
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.close_more_dialog(cx);
-                    }),
-                ),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(field_label(&self.theme, when_label.clone()))
+                    .child(
+                        theme::TextField::new(
+                            "knowledge-usage",
+                            when_label,
+                            self.persona.knowledge_usage.clone(),
+                        )
+                        .placeholder(self.t("more.knowledge_when_placeholder"))
+                        .render(&self.theme, cx),
+                    ),
             )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(field_label(&self.theme, body_label.clone()))
+                    .child(self.counted_area(
+                        CountedAreaSpec {
+                            id: "knowledge-body",
+                            label: body_label,
+                            state: self.persona.knowledge_body.clone(),
+                            placeholder:
+                                self.t("more.knowledge_body_placeholder"),
+                            count,
+                            height: 140.,
+                        },
+                        cx,
+                    )),
+            );
+        let shell = theme::ModalShell::new(
+            "add-knowledge-dialog",
+            self.t("more.add_title"),
+        )
+        .layer_id("more-layer")
+        .size(theme::ModalSize::Medium)
+        .title(self.t("more.add_title"))
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _event, _window, cx| {
+                app.close_more_dialog(cx);
+            }),
+        )
+        .scroll_a11y_label(self.t("a11y.scroll_add_knowledge"))
+        .body(body)
+        .footer_leading(self.cancel_button("cancel-knowledge", cx))
+        .footer(self.confirm_button(
+            "save-knowledge",
+            "more.save",
+            ready,
+            cx,
+        ));
+        #[cfg(test)]
+        let shell = shell.debug_selector("add-knowledge-dialog-bounds");
+        shell.render(&self.theme, &self.ui, cx)
     }
 
     fn copy_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         theme::Button::new("copy-import-prompt", self.t("more.copy"))
-            .variant(theme::ControlVariant::Ghost)
+            .variant(theme::ControlVariant::Secondary)
             .size(theme::ControlSize::Small)
+            .min_width(px(72.))
             .render(
                 &self.theme,
                 cx.listener(|app, _event, _window, cx| {
@@ -383,23 +370,6 @@ impl FlowyApp {
             )
     }
 
-    fn dialog_actions(
-        &self,
-        cancel_id: &'static str,
-        confirm_id: &'static str,
-        confirm_key: &'static str,
-        ready: bool,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_shrink_0()
-            .justify_end()
-            .gap_2()
-            .child(self.cancel_button(cancel_id, cx))
-            .child(self.confirm_button(confirm_id, confirm_key, ready, cx))
-    }
-
     fn cancel_button(
         &self,
         id: &'static str,
@@ -407,6 +377,7 @@ impl FlowyApp {
     ) -> impl IntoElement {
         theme::Button::new(id, self.t("more.cancel"))
             .variant(theme::ControlVariant::Secondary)
+            .min_width(px(72.))
             .render(
                 &self.theme,
                 cx.listener(|app, _event, _window, cx| {
@@ -425,6 +396,7 @@ impl FlowyApp {
     ) -> impl IntoElement {
         theme::Button::new(id, self.t(key))
             .variant(theme::ControlVariant::Primary)
+            .min_width(px(72.))
             .disabled(!ready)
             .render(
                 &self.theme,
@@ -625,94 +597,64 @@ impl FlowyApp {
         let max = max.to_string();
         self.tf("more.count", &[("count", &count), ("max", &max)])
     }
-}
-
-fn dialog_shell(
-    app: &FlowyApp,
-    id: &'static str,
-    title: &'static str,
-    frame: Size<Pixels>,
-    cx: &Context<'_, FlowyApp>,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = &app.theme;
-    theme::dialog(id, app.t(title), theme, &app.ui, cx)
-        .w(frame.width.min(px(480.)))
-        .max_h(frame.height.min(px(640.)))
-        .overflow_hidden()
-        .shadow_md()
-        .px_6()
-        .pt_4()
-        .pb_5()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .on_click(cx.listener(|_app, _event, _window, cx| {
-            cx.stop_propagation();
-        }))
-}
-
-impl FlowyApp {
-    fn dialog_body(
+    fn counted_area(
         &self,
-        id: &'static str,
-        max_h: gpui::Pixels,
-        a11y_key: &'static str,
-        fields: impl IntoElement,
+        spec: CountedAreaSpec,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        theme::scroll_area(id, &self.theme)
-            .a11y_label(self.t(a11y_key))
+        let helper_size = self.theme.helper_size();
+        let state = spec.state;
+        let input =
+            theme::TextAreaField::new(spec.id, spec.label, state.clone())
+                .placeholder(spec.placeholder)
+                .height(px(spec.height))
+                .render(&self.theme, cx)
+                .on_action(cx.listener(
+                    move |app, _: &flowy_studio::SubmitComposer, window, cx| {
+                        app.insert_line_break(&state, window, cx);
+                    },
+                ));
+        div()
             .w_full()
-            .max_h_viewport(max_h)
-            .scrollbar_inset(px(8.))
-            .child(fields)
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(input)
+            .child(
+                div()
+                    .font(theme::ui_font())
+                    .text_size(helper_size)
+                    .line_height(helper_size * 1.5)
+                    .text_color(self.theme.muted())
+                    .child(spec.count),
+            )
     }
 }
 
-fn dialog_fields() -> gpui::Div {
-    div().w_full().min_w_0().flex().flex_col().gap_3()
-}
-
-fn single_line(
-    cx: &Context<'_, FlowyApp>,
-    theme: &flowy_ui::ResolvedTheme,
+struct CountedAreaSpec {
     id: &'static str,
-    state: Entity<InputState>,
-    placeholder: String,
-) -> impl IntoElement {
-    theme::TextField::new(id, placeholder.clone(), state)
-        .placeholder(placeholder)
-        .render(theme, cx)
-}
-
-fn counted_area(
-    cx: &Context<'_, FlowyApp>,
-    theme: &flowy_ui::ResolvedTheme,
-    id: &'static str,
+    label: String,
     state: Entity<TextareaState>,
     placeholder: String,
     count: String,
     height: f32,
-) -> impl IntoElement {
-    let input =
-        theme::TextAreaField::new(id, placeholder.clone(), state.clone())
-            .placeholder(placeholder)
-            .height(px(height))
-            .render(theme, cx)
-            .on_action(cx.listener(
-                move |app, _: &flowy_studio::SubmitComposer, window, cx| {
-                    app.insert_line_break(&state, window, cx);
-                },
-            ));
-    div().w_full().flex().flex_col().child(input).child(
-        div()
-            .text_size(theme.caption_size())
-            .text_color(theme.muted())
-            .child(count),
-    )
 }
 
-fn field_label(text: String) -> impl IntoElement {
-    div().pb_1().text_sm().child(text)
+fn dialog_fields() -> gpui::Div {
+    div().w_full().min_w_0().flex().flex_col().gap(px(12.))
+}
+
+fn field_label(
+    theme: &flowy_ui::ResolvedTheme,
+    text: String,
+) -> impl IntoElement {
+    div()
+        .font(theme::ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.ink())
+        .child(text)
 }
 
 fn step_heading(
@@ -720,41 +662,53 @@ fn step_heading(
     number: &str,
     title: String,
 ) -> impl IntoElement {
+    let helper_size = theme.helper_size();
     div()
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(8.))
         .child(
             div()
                 .size(px(22.))
+                .flex_none()
                 .rounded_full()
                 .bg(theme.soft())
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(theme.caption_size())
+                .font(theme::ui_font())
+                .text_size(helper_size)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.ink())
                 .child(number.to_string()),
         )
         .child(
             div()
-                .text_size(theme.body_size())
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font(theme::ui_font())
+                .text_size(theme.section_title_size())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.ink())
                 .child(title),
         )
 }
 
 fn prompt_box(theme: &flowy_ui::ResolvedTheme, text: &str) -> impl IntoElement {
+    let helper_size = theme.helper_size();
     let mut box_ = div()
         .w_full()
-        .p_3()
-        .rounded_lg()
+        .p(px(12.))
+        .rounded(theme.radius_card())
+        .border_1()
+        .border_color(theme.hairline())
         .bg(theme.soft())
         .flex()
         .flex_col()
-        .gap_1();
+        .gap(px(4.));
     for line in text.lines() {
         let mut row = div()
-            .text_size(theme.caption_size())
+            .font(theme::ui_font())
+            .text_size(helper_size)
+            .line_height(helper_size * 1.5)
             .text_color(theme.muted());
         row = if line.is_empty() {
             row.h(px(8.))
@@ -764,4 +718,171 @@ fn prompt_box(theme: &flowy_ui::ResolvedTheme, text: &str) -> impl IntoElement {
         box_ = box_.child(row);
     }
     box_
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::{
+        Screen, Section, state,
+        test_support::{
+            assert_modal_tier, open_sized_app, settle_frames, test_root,
+        },
+    };
+    use flowy_ui::ModalSize;
+    use gpui::{Modifiers, TestAppContext, px};
+    use gpui_kit::test::TestQueryExt as _;
+
+    #[gpui::test]
+    fn personalization_canvas_pure_flex_and_more_dialogs_use_medium_modal_shell(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("flex-and-modals");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        let (
+            nickname_label,
+            occupation_label,
+            import_card_label,
+            cancel_label,
+            import_action_label,
+            save_label,
+        ) = app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.section = Section::More;
+            cx.notify();
+            (
+                app.t("more.nickname"),
+                app.t("more.occupation"),
+                app.t("more.import_card"),
+                app.t("more.cancel"),
+                app.t("more.import_action"),
+                app.t("more.save"),
+            )
+        });
+        settle_frames(&mut vcx);
+
+        let vp = vcx.update(|window, _| window.viewport_size());
+        let (nick, occ, card) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .unwrap_or_else(|| panic!("missing {label:?}"))
+                    .bounds()
+            };
+            (
+                find(&nickname_label),
+                find(&occupation_label),
+                find(&import_card_label),
+            )
+        });
+        assert!(nick.right() <= vp.width && occ.right() <= vp.width);
+        assert!(
+            (nick.top() - occ.top()).abs() <= px(1.),
+            "wide viewport keeps nickname & occupation on one flex row: {nick:?} vs {occ:?}"
+        );
+
+        vcx.simulate_click(card.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        assert_eq!(
+            app.read_with(&vcx, |app, _| app.active_dialog),
+            state::ActiveDialog::Import
+        );
+        let import_bounds = vcx
+            .debug_bounds("import-memory-dialog-bounds")
+            .expect("import modal bounds");
+        assert_modal_tier(
+            import_bounds,
+            vp,
+            ModalSize::Medium,
+            "import-dialog",
+        );
+
+        let (cancel_b, import_b) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .expect("footer button visible")
+                    .bounds()
+            };
+            (find(&cancel_label), find(&import_action_label))
+        });
+        assert!(
+            cancel_b.right() < import_b.left(),
+            "alternative cancel must sit left of primary action: {cancel_b:?} vs {import_b:?}"
+        );
+
+        app.update(&mut vcx, |app, cx| {
+            app.open_knowledge_dialog(cx);
+        });
+        settle_frames(&mut vcx);
+        let knowledge_bounds = vcx
+            .debug_bounds("add-knowledge-dialog-bounds")
+            .expect("knowledge modal bounds");
+        assert_modal_tier(
+            knowledge_bounds,
+            vp,
+            ModalSize::Medium,
+            "knowledge-dialog",
+        );
+
+        let (cancel_k, save_k) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .expect("knowledge footer button visible")
+                    .bounds()
+            };
+            (find(&cancel_label), find(&save_label))
+        });
+        assert!(
+            cancel_k.right() < save_k.left(),
+            "alternative cancel must sit left of primary save: {cancel_k:?} vs {save_k:?}"
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn personalization_identity_wraps_cleanly_in_narrow_stage(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("narrow-wrap");
+        let (app, mut vcx) = open_sized_app(cx, &root, 680., 640.);
+        let (nickname_label, occupation_label) =
+            app.update(&mut vcx, |app, cx| {
+                app.screen = Screen::Main;
+                app.section = Section::More;
+                app.dock_visible = true;
+                cx.notify();
+                (app.t("more.nickname"), app.t("more.occupation"))
+            });
+        settle_frames(&mut vcx);
+
+        let vp = vcx.update(|window, _| window.viewport_size());
+        let (nick, occ) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(gpui_kit::test::ElementSnapshot::visible)
+                    .unwrap_or_else(|| panic!("missing {label:?}"))
+                    .bounds()
+            };
+            (find(&nickname_label), find(&occupation_label))
+        });
+        assert!(
+            occ.top() > nick.bottom(),
+            "narrow stage must wrap occupation below nickname: {nick:?} vs {occ:?}"
+        );
+        assert!(nick.right() <= vp.width && occ.right() <= vp.width);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

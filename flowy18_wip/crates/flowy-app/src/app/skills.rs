@@ -3,20 +3,17 @@ mod mine;
 use super::FlowyApp;
 use crate::prefs::Plan;
 use flowy_ui as theme;
-use gpui::{
-    Context, Pixels, SharedString, Size, Window, div, prelude::*, px, rgb,
-};
+use gpui::{Context, Pixels, SharedString, Window, div, prelude::*, px, rgb};
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const MAX_UNSCROLLABLE_FOLLOWS: u8 = 2;
 const MAX_EMPTY_FOLLOWS: u8 = 2;
 const MAX_LAYOUT_POLLS: u8 = 8;
 const FOLLOW_THRESHOLD_PX: f32 = 320.;
-const SHELF_SUMMARY_LINES: usize = 3;
+const SHELF_SUMMARY_LINES: usize = 2;
 /// Market tabs, in shelf order. Labels live in the locale files.
 const MARKET_CATEGORIES: &[(&str, &str)] = &[
     ("integrations", "skills.cat_integrations"),
@@ -403,12 +400,24 @@ impl FlowyApp {
     ) -> impl IntoElement {
         theme::PageHeader::new(self.t("more.skills"))
             .trailing(
-                theme::ToolbarSearch::new(
+                theme::SearchField::new(
                     "skills-search",
                     self.t("skills.search"),
                     self.skills.query.clone(),
                 )
-                .render(&self.theme),
+                .placeholder(self.t("skills.search"))
+                .width(px(240.))
+                .clear_button(
+                    self.t("library.clear_search"),
+                    cx.listener(|app, _event, window, cx| {
+                        app.skills.query.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        app.touch_skills_query(cx);
+                    }),
+                )
+                .render(&self.theme, cx)
+                .min_w(px(120.)),
             )
             .trailing(self.skills_mine_button(cx))
             .trailing(self.skills_create_button(cx))
@@ -430,40 +439,23 @@ impl FlowyApp {
     fn skills_create_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let open = self.skills.create_menu;
         theme::anchor_trigger(
-            theme::select_trigger(
+            theme::SelectField::new(
                 "skills-create",
                 self.t("skills.create"),
-                open,
-                &self.theme,
+                self.t("skills.create"),
             )
-            .min_h(self.theme.control_height(theme::ControlSize::Medium))
-            .px(self.theme.control_padding(theme::ControlSize::Medium))
-            .py(px(4.))
-            .border_1()
-            .border_color(self.theme.chrome_line())
-            .rounded(px(10.))
-            .bg(self.theme.card())
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .text_size(self.theme.label_size())
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .hover(|style| style.bg(self.theme.soft()))
-            .child(self.t("skills.create"))
-            .child(
-                theme::icons::chevron_down()
-                    .size(px(14.))
-                    .text_color(self.theme.muted()),
+            .expanded(open)
+            .render(
+                &self.theme,
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.skills.create_menu = !app.skills.create_menu;
+                    cx.notify();
+                }),
             ),
             "skills-create",
             &self.ui,
         )
-        .on_click(cx.listener(|app, _event, _window, cx| {
-            cx.stop_propagation();
-            app.skills.create_menu = !app.skills.create_menu;
-            cx.notify();
-        }))
     }
 
     fn skills_import_error(
@@ -477,10 +469,10 @@ impl FlowyApp {
             .mb_2()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(self.theme.radius_control())
             .border_1()
             .border_color(self.theme.danger())
-            .bg(self.theme.soft())
+            .bg(self.theme.danger_bg())
             .flex()
             .items_center()
             .gap_2()
@@ -493,6 +485,7 @@ impl FlowyApp {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
                     .text_color(self.theme.ink())
                     .whitespace_normal()
@@ -520,7 +513,8 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let new_skill_label = self.t("skills.new_skill");
-        let hover_bg = self.theme.soft();
+        let hover_bg = self.theme.dock_hover();
+        let importing = self.skills.importing;
         theme::menu(
             "skills-create-menu-content",
             self.t("skills.create"),
@@ -530,8 +524,6 @@ impl FlowyApp {
         )
         .w(px(220.))
         .p(px(6.))
-        .rounded(px(12.))
-        .gap(px(2.))
         .child(
             theme::menu_item_with_icon(
                 "skills-create-new",
@@ -553,33 +545,43 @@ impl FlowyApp {
                     app.push_section(super::Section::Studio, cx);
                 }),
             )
-            .h(px(36.))
-            .max_h(px(36.))
+            .h(self.theme.control_height(theme::ControlSize::Medium))
             .px(px(10.))
             .border_0()
-            .rounded(px(8.))
+            .rounded(self.theme.radius_control())
             .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(10.))
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .font(theme::ui_font())
+            .text_size(self.theme.body_size())
+            .line_height(self.theme.control_line_height())
             .font_weight(gpui::FontWeight::NORMAL)
-            .text_color(self.theme.muted()),
+            .text_color(self.theme.ink())
+            .hover(move |row| row.bg(hover_bg)),
         )
-        .child(div().my(px(4.)).mx(px(4.)).h(px(1.)).bg(self.theme.line()))
+        .child(
+            div()
+                .my(px(4.))
+                .mx(px(4.))
+                .child(theme::h_divider(&self.theme)),
+        )
         .child(
             theme::menu_item_with_icon(
                 "skills-import",
-                self.t(if self.skills.importing {
+                self.t(if importing {
                     "skills.installing"
                 } else {
                     "skills.import"
                 }),
-                theme::icons::download()
-                    .size(px(16.))
-                    .text_color(self.theme.ink()),
-                self.skills.importing,
+                theme::icons::download().size(px(16.)).text_color(
+                    if importing {
+                        self.theme.muted()
+                    } else {
+                        self.theme.ink()
+                    },
+                ),
+                importing,
                 &self.theme,
                 cx.listener(|app, _event, _window, cx| {
                     cx.stop_propagation();
@@ -587,19 +589,19 @@ impl FlowyApp {
                     app.prompt_import_skill(cx);
                 }),
             )
-            .h(px(36.))
-            .max_h(px(36.))
+            .h(self.theme.control_height(theme::ControlSize::Medium))
             .px(px(10.))
             .border_0()
-            .rounded(px(8.))
+            .rounded(self.theme.radius_control())
             .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(10.))
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .font(theme::ui_font())
+            .text_size(self.theme.body_size())
+            .line_height(self.theme.control_line_height())
             .font_weight(gpui::FontWeight::NORMAL)
-            .hover(move |style| style.bg(hover_bg)),
+            .when(!importing, |row| row.hover(move |style| style.bg(hover_bg))),
         )
     }
 
@@ -652,7 +654,9 @@ impl FlowyApp {
             return;
         }
         self.skills.search_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            cx.background_executor()
+                .timer(theme::motion::SEARCH_DEBOUNCE)
+                .await;
             let _ = weak.update(cx, |app, cx| {
                 if app.section == super::Section::Skills {
                     app.refresh_skills(cx);
@@ -1037,78 +1041,40 @@ impl FlowyApp {
         ));
         let title = skill.title.clone();
         let summary = skill.summary.replace(['\n', '\r'], " ");
-        theme::interactive(element_id, title.clone(), &self.theme)
+        theme::ObjectCard::new(title.clone())
+            .description(summary)
+            .footer(
+                div()
+                    .w_full()
+                    .max_h(self.shelf_tag_row_height())
+                    .overflow_hidden()
+                    .child(self.shelf_tags(skill)),
+            )
+            .render_interactive(
+                element_id,
+                title,
+                &self.theme,
+                cx.listener(move |app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.open_shelf_card(card.clone(), cx);
+                }),
+            )
             .flex_1()
             .min_w_0()
             .h(self.shelf_card_height())
-            .rounded_xl()
-            .border_1()
-            .border_color(self.theme.line())
-            .bg(self.theme.card())
-            .overflow_hidden()
-            .hover(|card| card.border_color(self.theme.muted()))
-            .on_click(cx.listener(move |app, _event, _window, cx| {
-                cx.stop_propagation();
-                app.open_shelf_card(card.clone(), cx);
-            }))
-            .child(
-                div()
-                    .h_full()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .text_size(self.theme.body_size())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex_1()
-                            .min_h_0()
-                            .text_size(self.theme.caption_size())
-                            .text_color(self.theme.muted())
-                            .whitespace_normal()
-                            .line_clamp(SHELF_SUMMARY_LINES)
-                            .text_ellipsis()
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_shrink_0()
-                            .max_h(self.shelf_tag_row_height())
-                            .overflow_hidden()
-                            .child(self.shelf_tags(skill)),
-                    ),
-            )
     }
 
-    /// Title, three summary lines, and one tag row, including the card padding.
-    fn shelf_card_height(&self) -> Pixels {
-        let rem = px(f32::from(self.prefs.font_size) / 0.875);
-        let line = std::f32::consts::GOLDEN_RATIO;
-        let title = self.theme.body_size() * line;
-        let caption = self.theme.caption_size() * line;
-        let gap = rem * 0.5;
-        rem * 2.
-            + title
-            + gap
-            + caption * (SHELF_SUMMARY_LINES as f32)
-            + gap
-            + self.shelf_tag_row_height()
+    /// Title, two clamped summary lines, and one tag row, matching `ObjectCard` padding.
+    pub(super) fn shelf_card_height(&self) -> Pixels {
+        let title = self.theme.body_size() * 1.5;
+        let summary =
+            self.theme.helper_size() * 1.5 * (SHELF_SUMMARY_LINES as f32);
+        // 12px top/bottom card padding + 2px border + 2px title/summary gap + 8px body/footer gap.
+        px(36.) + title + summary + self.shelf_tag_row_height()
     }
 
-    fn shelf_tag_row_height(&self) -> Pixels {
-        self.theme.caption_size() * std::f32::consts::GOLDEN_RATIO + px(4.)
+    pub(super) fn shelf_tag_row_height(&self) -> Pixels {
+        self.theme.caption_size() * 1.5 + px(4.)
     }
 
     fn shelf_tags(&self, skill: &ShelfCard) -> impl IntoElement {
@@ -1148,82 +1114,82 @@ impl FlowyApp {
 
     pub(super) fn skill_shelf_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let Some(skill) = self.skills.opened.clone() else {
             return div().into_any_element();
         };
-        let frame = self.theme.modal_size(window.viewport_size());
         let has_body = !skill.summary.trim().is_empty();
-        theme::modal_layer(
-            "skill-shelf-layer",
-            &self.theme,
-            &self.ui,
-            theme::dialog(
-                "skill-shelf-dialog",
-                skill.title.clone(),
-                &self.theme,
-                &self.ui,
-                cx,
+        let share_action = shelf_page_url(&skill).map(|page| {
+            theme::IconButton::new(
+                "skill-shelf-share",
+                self.t("skills.share"),
+                theme::icons::arrow_up_right(),
             )
-            .w(px(560.))
-            .max_w(frame.width)
-            .max_h(frame.height)
-            .rounded(self.theme.modal_radius())
-            .bg(self.theme.card())
-            .shadow_md()
-            .overflow_hidden()
+            .size(theme::ControlSize::Small)
+            .render(
+                &self.theme,
+                cx.listener(move |_app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&page);
+                }),
+            )
+        });
+        let (footer_leading, footer_primary) =
+            self.shelf_dialog_footer(&skill, cx);
+        let body = div()
+            .w_full()
             .flex()
             .flex_col()
-            .child(self.shelf_dialog_header(&skill, cx))
-            .when(has_body, |dialog| {
-                let body_max_h =
-                    px(240.).min((frame.height - px(240.)).max(px(80.)));
-                dialog.child(self.shelf_dialog_body(&skill, body_max_h))
+            .gap_3()
+            .when(!skill.categories.is_empty(), |col| {
+                col.child(self.shelf_header_chips(&skill))
+            })
+            .child(self.shelf_dialog_meta(&skill))
+            .when(has_body, |col| {
+                col.child(theme::h_divider(&self.theme)).child(
+                    div()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.body_size())
+                        .line_height(self.theme.multiline_line_height())
+                        .text_color(self.theme.ink())
+                        .whitespace_normal()
+                        .child(skill.summary.clone()),
+                )
+            });
+
+        let mut shell = with_shelf_title(
+            theme::ModalShell::new("skill-shelf-dialog", skill.title.clone())
+                .layer_id("skill-shelf-layer")
+                .size(theme::ModalSize::Medium)
+                .debug_selector("skill-shelf-dialog"),
+            skill.title,
+        )
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _event, _window, cx| {
+                cx.stop_propagation();
+                app.active_dialog = super::state::ActiveDialog::None;
+                cx.notify();
             }),
         )
-        .into_any_element()
+        .scroll_a11y_label(self.t("a11y.scroll_skill_shelf_dialog"))
+        .body_max_height(px(420.))
+        .body(body)
+        .footer_leading(footer_leading)
+        .footer(footer_primary);
+        if let Some(share) = share_action {
+            shell = shell.header_actions(share);
+        }
+        shell.render(&self.theme, &self.ui, cx)
     }
 
-    fn shelf_dialog_header(
+    fn shelf_dialog_footer(
         &self,
         skill: &ShelfCard,
         cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .w_full()
-            .px_5()
-            .pt_4()
-            .pb_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .flex_shrink_0()
-            .child(self.shelf_dialog_tools(skill, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(self.theme.heading_size())
-                            .line_height(self.theme.heading_size() * 1.25)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .whitespace_normal()
-                            .child(skill.title.clone()),
-                    )
-                    .child(self.shelf_dialog_meta(skill)),
-            )
-            .child(self.shelf_dialog_actions(skill, cx))
-    }
-
-    fn shelf_dialog_actions(
-        &self,
-        skill: &ShelfCard,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+    ) -> (impl IntoElement + use<>, impl IntoElement + use<>) {
         let static_id = shelf_static_id(skill);
         let saved_key = shelf_saved_key(skill);
         let installed =
@@ -1234,23 +1200,31 @@ impl FlowyApp {
                 .as_ref()
                 .is_some_and(|latest| latest != &installed.id.version)
         });
-        let install_label = self
+        let progress = self
             .skills
             .install
             .as_ref()
             .filter(|install| install.key == saved_key)
-            .map_or_else(
-                || {
-                    if needs_update {
-                        self.t("skills.update")
-                    } else if installed.is_some() {
-                        self.t("skills.try_out")
-                    } else {
-                        self.t("skills.install")
-                    }
-                },
-                |install| self.install_phase_label(&install.phase),
-            );
+            .map(|install| &install.phase);
+        let busy = self.skills.install.as_ref().is_some_and(|install| {
+            !matches!(install.phase, InstallPhase::Failed(_))
+        });
+        let loading = progress
+            .is_some_and(|phase| !matches!(phase, InstallPhase::Failed(_)));
+        let failed = progress
+            .is_some_and(|phase| matches!(phase, InstallPhase::Failed(_)));
+        let install_label = progress.map_or_else(
+            || {
+                if needs_update {
+                    self.t("skills.update")
+                } else if installed.is_some() {
+                    self.t("skills.try_out")
+                } else {
+                    self.t("skills.install")
+                }
+            },
+            |phase| self.install_phase_label(phase),
+        );
         let slug = skill.slug.clone();
         let version = skill.version.clone();
         let target_version = installed
@@ -1261,49 +1235,51 @@ impl FlowyApp {
         let owner = skill.owner.clone();
         let install_key = saved_key.clone();
         let mut primary = theme::Button::new("skill-shelf-add", install_label)
-            .variant(theme::ControlVariant::Primary);
-        if installed.is_none() || needs_update {
-            primary = primary.icon(theme::icons::plus());
+            .variant(theme::ControlVariant::Primary)
+            .size(theme::ControlSize::Medium)
+            .loading(loading)
+            .disabled(busy && !loading);
+        if (installed.is_none() || needs_update) && !loading && !failed {
+            primary = primary.icon(theme::icons::plus().size(px(14.)));
         }
-        let mut actions =
-            div().flex().flex_wrap().items_center().gap_2().child(
-                primary.render(
-                    &self.theme,
-                    cx.listener(move |app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        if needs_update {
-                            app.install_shelf_skill(
-                                &owner,
-                                &slug,
-                                &target_version,
-                                &install_key,
-                                cx,
-                            );
-                        } else if let Some(skill) =
-                            app.installed_skill_for(&owner, &slug).cloned()
-                        {
-                            app.try_installed_skill(&skill, cx);
-                        } else {
-                            app.install_shelf_skill(
-                                &owner,
-                                &slug,
-                                &version,
-                                &install_key,
-                                cx,
-                            );
-                        }
-                    }),
-                ),
-            );
+        let primary_el = primary.render(
+            &self.theme,
+            cx.listener(move |app, _event, _window, cx| {
+                cx.stop_propagation();
+                if needs_update {
+                    app.install_shelf_skill(
+                        &owner,
+                        &slug,
+                        &target_version,
+                        &install_key,
+                        cx,
+                    );
+                } else if let Some(skill) =
+                    app.installed_skill_for(&owner, &slug).cloned()
+                {
+                    app.try_installed_skill(&skill, cx);
+                } else {
+                    app.install_shelf_skill(
+                        &owner,
+                        &slug,
+                        &version,
+                        &install_key,
+                        cx,
+                    );
+                }
+            }),
+        );
         let save_label = if self.shelf_is_saved(&saved_key) {
             self.t("skills.saved")
         } else {
             self.t("skills.save")
         };
         let save_key = saved_key;
-        actions = actions.child(
+        let mut secondary = div().flex().items_center().gap_2().child(
             theme::Button::new("skill-shelf-save", save_label)
-                .icon(theme::icons::book())
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Medium)
+                .icon(theme::icons::book().size(px(14.)))
                 .render(
                     &self.theme,
                     cx.listener(move |app, _event, _window, cx| {
@@ -1313,12 +1289,14 @@ impl FlowyApp {
                 ),
         );
         if static_id.is_some() || page.is_some() {
-            actions = actions.child(
+            secondary = secondary.child(
                 theme::Button::new(
                     "skill-shelf-details",
                     self.t("skills.details"),
                 )
-                .icon(theme::icons::book())
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Medium)
+                .icon(theme::icons::book().size(px(14.)))
                 .render(
                     &self.theme,
                     cx.listener(move |app, _event, _window, cx| {
@@ -1332,62 +1310,22 @@ impl FlowyApp {
                 ),
             );
         }
-        actions
-    }
-
-    fn shelf_dialog_tools(
-        &self,
-        skill: &ShelfCard,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let mut tools = div().flex().items_center().gap_1();
-        if let Some(page) = shelf_page_url(skill) {
-            tools = tools.child(
-                theme::IconButton::new(
-                    "skill-shelf-share",
-                    self.t("skills.share"),
-                    theme::icons::arrow_up_right(),
-                )
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |_app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        cx.open_url(&page);
-                    }),
-                ),
-            );
-        }
-        div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap_3()
-            .child(self.shelf_header_chips(skill))
-            .child(tools.flex_shrink_0().child(self.skill_icon_hit(
-                "skill-shelf-close",
-                self.t("ui.close"),
-                theme::icons::x(),
-                cx,
-            )))
+        (secondary, primary_el)
     }
 
     fn shelf_header_chips(&self, skill: &ShelfCard) -> impl IntoElement {
-        let mut row = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .flex_wrap()
-            .items_center();
+        let mut row = div().w_full().flex().gap_1().flex_wrap().items_center();
         for category in &skill.categories {
             row = row.child(
                 div()
                     .px_2()
-                    .py(px(3.))
-                    .rounded_md()
+                    .py(px(2.))
+                    .rounded(self.theme.radius_control())
                     .bg(self.theme.soft())
-                    .text_size(self.theme.caption_size())
+                    .border_1()
+                    .border_color(self.theme.hairline())
+                    .font(theme::ui_font())
+                    .text_size(self.theme.helper_size())
                     .text_color(self.theme.ink())
                     .child(self.market_category_label(category)),
             );
@@ -1443,35 +1381,6 @@ impl FlowyApp {
         Some(self.tf("skills.installs", &[("count", &count)]))
     }
 
-    fn shelf_dialog_body(
-        &self,
-        skill: &ShelfCard,
-        max_h: Pixels,
-    ) -> impl IntoElement {
-        let body_size = self.theme.body_size();
-        let ink = self.theme.ink();
-        theme::scroll_area("skill-shelf-body", &self.theme)
-            .a11y_label(self.t("a11y.scroll_skill_shelf_dialog"))
-            .max_h_viewport(max_h)
-            .scrollbar_inset(px(8.))
-            .border_t_1()
-            .border_color(self.theme.line())
-            .viewport_style(move |s| {
-                s.px_5()
-                    .pt_4()
-                    .pb_5()
-                    .text_size(body_size)
-                    .line_height(body_size * 1.55)
-                    .text_color(ink)
-                    .whitespace_normal()
-            })
-            .child(skill.summary.clone())
-    }
-
-    fn skill_tag(&self, key: &'static str) -> impl IntoElement {
-        self.skill_text_tag(self.t(key))
-    }
-
     fn skill_text_tag(
         &self,
         label: impl Into<SharedString>,
@@ -1479,61 +1388,94 @@ impl FlowyApp {
         div()
             .px_2()
             .py(px(2.))
-            .rounded_md()
+            .rounded(self.theme.radius_control())
             .bg(self.theme.soft())
-            .text_size(self.theme.caption_size())
+            .font(theme::ui_font())
+            .text_size(self.theme.helper_size())
             .text_color(self.theme.muted())
             .child(label.into())
     }
 
     pub(super) fn skill_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
         let id = self.active_dialog.skill().unwrap_or("");
-        let content = if let Some(skill) = skill_by_id(id) {
-            self.skill_dialog(skill, frame, cx).into_any_element()
+        if let Some(skill) = skill_by_id(id) {
+            self.skill_dialog(skill, cx).into_any_element()
         } else {
             self.skill_stub_dialog(id, cx).into_any_element()
-        };
-        theme::modal_layer("skill-layer", &self.theme, &self.ui, content)
+        }
     }
 
     fn skill_dialog(
         &self,
         skill: &Skill,
-        frame: Size<Pixels>,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        theme::dialog(
-            "skill-dialog",
-            self.t(skill.title),
-            &self.theme,
-            &self.ui,
-            cx,
-        )
-        .w(px(560.))
-        .max_w(frame.width)
-        .max_h(frame.height)
-        .rounded(self.theme.modal_radius())
-        .bg(self.theme.card())
-        .shadow_md()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(self.skill_dialog_header(skill, cx))
-        .child(self.skill_dialog_body(
-            skill,
-            (frame.height - px(240.)).max(px(80.)),
-            cx,
-        ))
+        let overview = div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.skill_dialog_cats(skill))
+                    .child(self.skill_dialog_meta(skill))
+                    .child(
+                        div()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.body_size())
+                            .line_height(self.theme.multiline_line_height())
+                            .text_color(self.theme.ink())
+                            .whitespace_normal()
+                            .child(self.t(skill.summary)),
+                    ),
+            )
+            .child(skill_hero(skill, &self.theme));
+
+        let mut body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(overview)
+            .child(theme::h_divider(&self.theme));
+        for (index, prompt) in skill.prompts.iter().enumerate() {
+            body = body.child(self.skill_prompt_row(index, prompt, cx));
+        }
+
+        let (details_btn, primary_btn) = self.skill_dialog_actions(skill, cx);
+        theme::ModalShell::new("skill-dialog", self.t(skill.title))
+            .layer_id("skill-layer")
+            .size(theme::ModalSize::Medium)
+            .debug_selector("skill-dialog")
+            .title(self.t(skill.title))
+            .close_button(
+                self.t("ui.close"),
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.active_dialog = super::state::ActiveDialog::None;
+                    cx.notify();
+                }),
+            )
+            .scroll_a11y_label(self.t("a11y.scroll_skill_dialog"))
+            .body_max_height(px(480.))
+            .body(body)
+            .footer_leading(details_btn)
+            .footer(primary_btn)
+            .render(&self.theme, &self.ui, cx)
     }
 
     pub(super) fn skill_script_confirm_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         if self.active_dialog != super::state::ActiveDialog::SkillScriptConfirm
@@ -1553,91 +1495,65 @@ impl FlowyApp {
             return div().into_any_element();
         };
         let confirm_id = id.clone();
-        let frame = self.theme.modal_size(window.viewport_size());
-        theme::modal_layer(
-            "skill-script-confirm-layer",
-            &self.theme,
-            &self.ui,
-            theme::dialog(
-                "skill-script-confirm",
-                self.t("skills.scripts_confirm_title"),
-                &self.theme,
-                &self.ui,
-                cx,
-            )
-            .w(px(420.))
-            .max_w(frame.width)
-            .bg(self.theme.card())
-            .shadow_md()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .on_click(cx.listener(|_app, _event, _window, cx| {
-                cx.stop_propagation();
-            }))
-            .child(
-                div()
-                    .text_size(self.theme.heading_size())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.t("skills.scripts_confirm_title")),
-            )
-            .child(
-                div()
-                    .text_size(self.theme.body_size())
-                    .text_color(self.theme.muted())
-                    .whitespace_normal()
-                    .child(self.tf(
-                        "skills.scripts_confirm_body",
-                        &[("name", &skill.name)],
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        theme::Button::new(
-                            "skill-script-cancel",
-                            self.t("more.cancel"),
-                        )
-                        .variant(theme::ControlVariant::Secondary)
-                        .full_width()
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
-                                app.skills.script_confirm = None;
-                                app.active_dialog =
-                                    super::state::ActiveDialog::None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        theme::Button::new(
-                            "skill-script-confirm",
-                            self.t("skills.enable"),
-                        )
-                        .variant(theme::ControlVariant::Primary)
-                        .full_width()
-                        .render(
-                            &self.theme,
-                            cx.listener(move |app, _event, _window, cx| {
-                                app.set_scripts_enabled(
-                                    confirm_id.clone(),
-                                    true,
-                                    cx,
-                                );
-                                app.skills.script_confirm = None;
-                                app.active_dialog =
-                                    super::state::ActiveDialog::None;
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            ),
+        theme::ModalShell::new(
+            "skill-script-confirm",
+            self.t("skills.scripts_confirm_title"),
         )
-        .into_any_element()
+        .layer_id("skill-script-confirm-layer")
+        .size(theme::ModalSize::Compact)
+        .debug_selector("skill-script-confirm")
+        .title(self.t("skills.scripts_confirm_title"))
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _event, _window, cx| {
+                app.skills.script_confirm = None;
+                app.active_dialog = super::state::ActiveDialog::None;
+                cx.notify();
+            }),
+        )
+        .scrollable(false)
+        .body(
+            div()
+                .font(theme::ui_font())
+                .text_size(self.theme.body_size())
+                .line_height(self.theme.multiline_line_height())
+                .text_color(self.theme.muted())
+                .whitespace_normal()
+                .child(self.tf(
+                    "skills.scripts_confirm_body",
+                    &[("name", &skill.name)],
+                )),
+        )
+        .footer_leading(
+            theme::Button::new("skill-script-cancel", self.t("more.cancel"))
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Medium)
+                .min_width(px(72.))
+                .render(
+                    &self.theme,
+                    cx.listener(|app, _event, _window, cx| {
+                        app.skills.script_confirm = None;
+                        app.active_dialog = super::state::ActiveDialog::None;
+                        cx.notify();
+                    }),
+                ),
+        )
+        .footer(
+            theme::Button::new("skill-script-confirm", self.t("skills.enable"))
+                .variant(theme::ControlVariant::Primary)
+                .size(theme::ControlSize::Medium)
+                .min_width(px(72.))
+                .render(
+                    &self.theme,
+                    cx.listener(move |app, _event, _window, cx| {
+                        app.set_scripts_enabled(confirm_id.clone(), true, cx);
+                        app.skills.script_confirm = None;
+                        app.active_dialog = super::state::ActiveDialog::None;
+                        cx.notify();
+                    }),
+                ),
+        )
+        .render(&self.theme, &self.ui, cx)
     }
 
     fn skill_stub_dialog(
@@ -1649,126 +1565,36 @@ impl FlowyApp {
             "create" => self.t("skills.create"),
             _ => self.t("more.skills"),
         };
-        theme::dialog(
-            "skill-stub-dialog",
-            title.clone(),
-            &self.theme,
-            &self.ui,
-            cx,
-        )
-        .w(px(420.))
-        .rounded(self.theme.modal_radius())
-        .bg(self.theme.card())
-        .shadow_md()
-        .p_5()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .text_size(self.theme.heading_size())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(self.skill_icon_hit(
-                    "skill-stub-close",
-                    self.t("ui.close"),
-                    theme::icons::x(),
-                    cx,
-                )),
-        )
-        .child(
-            div()
-                .text_size(self.theme.body_size())
-                .text_color(self.theme.muted())
-                .whitespace_normal()
-                .child(self.t("skills.placeholder_body")),
-        )
-    }
-
-    fn skill_dialog_header(
-        &self,
-        skill: &Skill,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .px_6()
-            .pt_5()
-            .pb_5()
-            .rounded_t(self.theme.modal_radius())
-            .bg(self.theme.soft())
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(self.skill_dialog_cats(skill))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(self.skill_icon_hit(
-                                "skill-share",
-                                self.t("skills.share"),
-                                theme::icons::arrow_up_right(),
-                                cx,
-                            ))
-                            .child(self.skill_icon_hit(
-                                "skill-export",
-                                self.t("skills.export"),
-                                theme::icons::file_plus(),
-                                cx,
-                            ))
-                            .child(self.skill_icon_hit(
-                                "skill-close",
-                                self.t("ui.close"),
-                                theme::icons::x(),
-                                cx,
-                            )),
-                    ),
+        theme::ModalShell::new("skill-stub-dialog", title.clone())
+            .layer_id("skill-layer")
+            .size(theme::ModalSize::Compact)
+            .debug_selector("skill-stub-dialog")
+            .title(title)
+            .close_button(
+                self.t("ui.close"),
+                cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.active_dialog = super::state::ActiveDialog::None;
+                    cx.notify();
+                }),
             )
-            .child(
+            .scrollable(false)
+            .body(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(self.theme.heading_size())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(self.t(skill.title)),
-                            )
-                            .child(self.skill_dialog_meta(skill))
-                            .child(self.skill_dialog_actions(skill, cx)),
-                    )
-                    .child(skill_hero(skill, &self.theme)),
+                    .font(theme::ui_font())
+                    .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
+                    .text_color(self.theme.muted())
+                    .whitespace_normal()
+                    .child(self.t("skills.placeholder_body")),
             )
+            .render(&self.theme, &self.ui, cx)
     }
 
     fn skill_dialog_cats(&self, skill: &Skill) -> impl IntoElement {
         let mut row = div().flex().gap_1().flex_wrap();
         for category in skill.categories {
-            row = row.child(self.skill_tag(category.key()));
+            row = row.child(self.skill_text_tag(self.t(category.key())));
         }
         row
     }
@@ -1815,7 +1641,7 @@ impl FlowyApp {
         &self,
         skill: &Skill,
         cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+    ) -> (impl IntoElement, impl IntoElement) {
         let id = skill.id;
         let added = self.skill_is_added(id);
         let primary_label = if added {
@@ -1824,37 +1650,35 @@ impl FlowyApp {
             self.t("skills.add")
         };
         let mut primary = theme::Button::new("skill-add", primary_label)
-            .variant(theme::ControlVariant::Primary);
+            .variant(theme::ControlVariant::Primary)
+            .size(theme::ControlSize::Medium);
         if !added {
-            primary = primary.icon(theme::icons::plus());
+            primary = primary.icon(theme::icons::plus().size(px(14.)));
         }
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(primary.render(
-                &self.theme,
-                cx.listener(move |app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    if app.skill_is_added(id) {
-                        app.try_skill(id, cx);
-                    } else {
-                        app.add_skill(id, cx);
-                    }
-                }),
-            ))
-            .child(
-                theme::Button::new("skill-details", self.t("skills.details"))
-                    .icon(theme::icons::book())
-                    .render(
-                        &self.theme,
-                        cx.listener(move |app, _event, _window, cx| {
-                            cx.stop_propagation();
-                            app.open_skill_details(id, cx);
-                        }),
-                    ),
-            )
+        let primary_el = primary.render(
+            &self.theme,
+            cx.listener(move |app, _event, _window, cx| {
+                cx.stop_propagation();
+                if app.skill_is_added(id) {
+                    app.try_skill(id, cx);
+                } else {
+                    app.add_skill(id, cx);
+                }
+            }),
+        );
+        let details_el =
+            theme::Button::new("skill-details", self.t("skills.details"))
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Medium)
+                .icon(theme::icons::book().size(px(14.)))
+                .render(
+                    &self.theme,
+                    cx.listener(move |app, _event, _window, cx| {
+                        cx.stop_propagation();
+                        app.open_skill_details(id, cx);
+                    }),
+                );
+        (details_el, primary_el)
     }
 
     fn skill_is_added(&self, id: &str) -> bool {
@@ -1979,110 +1803,66 @@ impl FlowyApp {
 
     pub(super) fn skill_unlock_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
-        theme::modal_layer(
-            "skill-unlock-layer",
-            &self.theme,
-            &self.ui,
-            theme::dialog(
-                "skill-unlock-card",
-                self.t("skills.unlock_title"),
-                &self.theme,
-                &self.ui,
-                cx,
-            )
-            .w(px(360.))
-            .max_w(frame.width)
-            .bg(self.theme.canvas())
-            .shadow_md()
-            .px_5()
-            .py_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .on_click(
-                cx.listener(|_app, _event, _window, cx| cx.stop_propagation()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(self.theme.heading_size())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.t("skills.unlock_title")),
-                    )
-                    .child(
-                        theme::IconButton::new(
-                            "close-skill-unlock",
-                            self.t("ui.close"),
-                            theme::icons::x(),
-                        )
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
-                                app.close_skill_unlock(cx);
-                            }),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(self.theme.body_size())
-                    .text_color(self.theme.muted())
-                    .whitespace_normal()
-                    .child(self.t("skills.unlock_body")),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        theme::Button::new(
-                            "cancel-skill-unlock",
-                            self.t("more.cancel"),
-                        )
-                        .variant(theme::ControlVariant::Secondary)
-                        .full_width()
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
-                                app.close_skill_unlock(cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        theme::Button::new(
-                            "upgrade-skill-unlock",
-                            self.t("model.upgrade"),
-                        )
-                        .variant(theme::ControlVariant::Primary)
-                        .full_width()
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
-                                app.close_skill_unlock(cx);
-                                app.note("notice.upgrade_later", cx);
-                            }),
-                        ),
-                    ),
-            ),
+        theme::ModalShell::new(
+            "skill-unlock-card",
+            self.t("skills.unlock_title"),
         )
+        .layer_id("skill-unlock-layer")
+        .size(theme::ModalSize::Compact)
+        .debug_selector("skill-unlock-card")
+        .title(self.t("skills.unlock_title"))
+        .close_button(
+            self.t("ui.close"),
+            cx.listener(|app, _event, _window, cx| {
+                app.close_skill_unlock(cx);
+            }),
+        )
+        .scrollable(false)
+        .body(
+            div()
+                .font(theme::ui_font())
+                .text_size(self.theme.body_size())
+                .line_height(self.theme.multiline_line_height())
+                .text_color(self.theme.muted())
+                .whitespace_normal()
+                .child(self.t("skills.unlock_body")),
+        )
+        .footer_leading(
+            theme::Button::new("cancel-skill-unlock", self.t("more.cancel"))
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Medium)
+                .min_width(px(72.))
+                .render(
+                    &self.theme,
+                    cx.listener(|app, _event, _window, cx| {
+                        app.close_skill_unlock(cx);
+                    }),
+                ),
+        )
+        .footer(
+            theme::Button::new("upgrade-skill-unlock", self.t("model.upgrade"))
+                .variant(theme::ControlVariant::Primary)
+                .size(theme::ControlSize::Medium)
+                .min_width(px(72.))
+                .render(
+                    &self.theme,
+                    cx.listener(|app, _event, _window, cx| {
+                        app.close_skill_unlock(cx);
+                        app.note("notice.upgrade_later", cx);
+                    }),
+                ),
+        )
+        .render(&self.theme, &self.ui, cx)
     }
 
     pub(super) fn skill_docs_layer(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let frame = self.theme.modal_size(window.viewport_size());
         let id = self.active_dialog.skill().unwrap_or("");
         let skill = skill_by_id(id);
         let title = skill.map_or_else(
@@ -2095,92 +1875,29 @@ impl FlowyApp {
             let hint = self.tf("skills.details_body", &[("command", command)]);
             format!("{detail}\n\n{hint}")
         });
-        theme::modal_layer(
-            "skill-docs-layer",
-            &self.theme,
-            &self.ui,
-            theme::dialog(
-                "skill-docs-card",
-                title.clone(),
-                &self.theme,
-                &self.ui,
-                cx,
+        theme::ModalShell::new("skill-docs-card", title.clone())
+            .layer_id("skill-docs-layer")
+            .size(theme::ModalSize::Compact)
+            .debug_selector("skill-docs-card")
+            .title(title)
+            .close_button(
+                self.t("ui.close"),
+                cx.listener(|app, _event, _window, cx| {
+                    app.close_skill_docs(cx);
+                }),
             )
-            .w(px(420.))
-            .max_w(frame.width)
-            .max_h(frame.height)
-            .bg(self.theme.canvas())
-            .shadow_md()
-            .px_5()
-            .py_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .on_click(
-                cx.listener(|_app, _event, _window, cx| cx.stop_propagation()),
-            )
-            .child(
+            .scroll_a11y_label(self.t("a11y.scroll_skill_dialog"))
+            .body_max_height(px(420.))
+            .body(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(self.theme.heading_size())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        theme::IconButton::new(
-                            "close-skill-docs",
-                            self.t("ui.close"),
-                            theme::icons::x(),
-                        )
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
-                                app.close_skill_docs(cx);
-                            }),
-                        ),
-                    ),
-            )
-            .child(
-                div()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .line_height(self.theme.multiline_line_height())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(body),
-            ),
-        )
-    }
-
-    fn skill_dialog_body(
-        &self,
-        skill: &Skill,
-        max_h: Pixels,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let mut body = theme::scroll_area("skill-dialog-body", &self.theme)
-            .a11y_label(self.t("a11y.scroll_skill_dialog"))
-            .w_full()
-            .max_h_viewport(max_h)
-            .scrollbar_inset(px(8.))
-            .viewport_style(|s| {
-                s.px_6().pt_5().pb_6().flex().flex_col().gap_4()
-            })
-            .child(
-                div()
-                    .text_size(self.theme.body_size())
-                    .text_color(self.theme.ink())
-                    .whitespace_normal()
-                    .child(self.t(skill.summary)),
-            );
-        for (index, prompt) in skill.prompts.iter().enumerate() {
-            body = body.child(self.skill_prompt_row(index, prompt, cx));
-        }
-        body
+            )
+            .render(&self.theme, &self.ui, cx)
     }
 
     fn skill_prompt_row(
@@ -2190,15 +1907,17 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let id = SharedString::from(format!("skill-prompt-{index}"));
+        let hover_border = self.theme.control_border_hover();
+        let hover_bg = self.theme.soft();
         theme::interactive(id, self.t(prompt), &self.theme)
             .w_full()
             .px_4()
             .py_3()
-            .rounded_xl()
+            .rounded(self.theme.radius_card())
             .border_1()
-            .border_color(self.theme.line())
+            .border_color(self.theme.hairline())
             .bg(self.theme.card())
-            .hover(|row| row.bg(self.theme.soft()))
+            .hover(move |row| row.border_color(hover_border).bg(hover_bg))
             .flex()
             .items_center()
             .gap_3()
@@ -2211,7 +1930,9 @@ impl FlowyApp {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .font(theme::ui_font())
                     .text_size(self.theme.body_size())
+                    .text_color(self.theme.ink())
                     .whitespace_normal()
                     .child(self.t(prompt)),
             )
@@ -2222,36 +1943,28 @@ impl FlowyApp {
                 app.fill_prompt_key(prompt, cx);
             }))
     }
+}
 
-    fn skill_icon_hit(
-        &self,
-        id: &'static str,
-        label: String,
-        icon: theme::icons::Icon,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        theme::IconButton::new(id, label, icon)
-            .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(move |app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    if id == "skill-close"
-                        || id == "skill-stub-close"
-                        || id == "skill-shelf-close"
-                    {
-                        app.active_dialog = super::state::ActiveDialog::None;
-                        cx.notify();
-                    }
-                }),
-            )
-    }
+#[cfg(test)]
+thread_local! {
+    static LAST_SHELF_MODAL_TITLE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn with_shelf_title(
+    shell: theme::ModalShell,
+    title: String,
+) -> theme::ModalShell {
+    #[cfg(test)]
+    LAST_SHELF_MODAL_TITLE
+        .with(|slot| *slot.borrow_mut() = Some(title.clone()));
+    shell.title(title)
 }
 
 fn skill_hero(skill: &Skill, theme: &theme::ResolvedTheme) -> impl IntoElement {
     div()
         .size(px(112.))
-        .rounded_2xl()
+        .rounded(theme.radius_card())
         .bg(rgb(skill.tint))
         .shadow_md()
         .flex()
@@ -2270,7 +1983,11 @@ fn skill_mark(
     div()
         .text_size(px(size))
         .font_weight(gpui::FontWeight::BOLD)
-        .text_color(if light { theme.ink() } else { rgb(0x00ff_ffff) })
+        .text_color(if light {
+            theme.ink()
+        } else {
+            theme.library_on_file()
+        })
         .child(skill.mark.to_string())
 }
 
@@ -2781,5 +2498,246 @@ mod shelf_tests {
         assert_eq!(chips[1].id, "alice/notes-digest");
         assert_eq!(chips[1].title, "notes-digest");
         assert!(!chips[1].official);
+    }
+
+    #[gpui::test]
+    fn skill_modals_center_with_24px_inset(cx: &mut gpui::TestAppContext) {
+        use crate::app::{
+            FlowyApp, Screen,
+            state::ActiveDialog,
+            test_support::{
+                assert_selector_centered, settle_frames, test_root,
+            },
+        };
+        use crate::session::SessionStore;
+        use flowy_ui::ModalSize;
+
+        let root = test_root("skills-modal");
+        let (app, vcx) = cx.add_window_view(|window, cx| {
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx)
+        });
+        vcx.run_until_parked();
+
+        let skill_id = super::SKILLS[0].id;
+        let installed = flowy_skills::InstalledSkill {
+            id: flowy_skills::SkillId {
+                owner_handle: "flowy".into(),
+                slug: "xlsx-summary".into(),
+                version: "1.0.0".into(),
+            },
+            name: "Excel Summary".into(),
+            description: "Summarize spreadsheets cleanly.".into(),
+            root: std::path::PathBuf::from("."),
+            skill_path: std::path::PathBuf::from("SKILL.md"),
+            content: String::new(),
+            auto_invoke: true,
+            scripts_enabled: false,
+            origin: flowy_skills::InstallOrigin::Official,
+            latest_version: None,
+        };
+        let confirm_id = installed.id.clone();
+
+        super::LAST_SHELF_MODAL_TITLE.with(|slot| *slot.borrow_mut() = None);
+        let close_label = vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                let mut shelf = card("flowy", "excel", true);
+                shelf.title = "Excel Automation Shelf".into();
+                app.skills.opened = Some(shelf);
+                app.active_dialog = ActiveDialog::RemoteSkill;
+                cx.notify();
+                app.t("ui.close")
+            })
+        });
+        settle_frames(vcx);
+        let shelf_panel = assert_selector_centered(
+            vcx,
+            "skill-shelf-dialog",
+            ModalSize::Medium.max_width(),
+        );
+        // Verify `ModalShell::title(...)` received the visible skill title
+        // during render and the 56px modal header rendered with its close action.
+        let rendered_title =
+            super::LAST_SHELF_MODAL_TITLE.with(|slot| slot.borrow().clone());
+        assert_eq!(
+            rendered_title.as_deref(),
+            Some("Excel Automation Shelf"),
+            "skill-shelf-dialog must set ModalShell::title for visible header title"
+        );
+        vcx.update(|window, _| {
+            use gpui_kit::test::TestQueryExt as _;
+            let close_bounds = window
+                .find_all_by_label(&close_label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .expect("skill-shelf header close button visible")
+                .bounds();
+            assert!(
+                close_bounds.top() >= shelf_panel.top()
+                    && close_bounds.bottom()
+                        <= shelf_panel.top() + gpui::px(56.)
+                    && close_bounds.right() <= shelf_panel.right(),
+                "close button {close_bounds:?} must sit inside modal header of {shelf_panel:?}"
+            );
+        });
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.active_dialog = ActiveDialog::Skill(skill_id);
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "skill-dialog",
+            ModalSize::Medium.max_width(),
+        );
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.active_dialog = ActiveDialog::Skill("create");
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "skill-stub-dialog",
+            ModalSize::Compact.max_width(),
+        );
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.active_dialog = ActiveDialog::SkillUnlock(skill_id);
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "skill-unlock-card",
+            ModalSize::Compact.max_width(),
+        );
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.active_dialog = ActiveDialog::SkillDocs(skill_id);
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "skill-docs-card",
+            ModalSize::Compact.max_width(),
+        );
+
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.skills.installed.push(installed);
+                app.skills.script_confirm = Some(confirm_id);
+                app.active_dialog = ActiveDialog::SkillScriptConfirm;
+                cx.notify();
+            });
+        });
+        settle_frames(vcx);
+        assert_selector_centered(
+            vcx,
+            "skill-script-confirm",
+            ModalSize::Compact.max_width(),
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn my_saved_cards_keep_actions_in_full_width_footer_without_clipping_in_3_col_grid(
+        cx: &gpui::TestAppContext,
+    ) {
+        use crate::app::{
+            Screen, Section,
+            state::MySkillsTab,
+            test_support::{open_sized_app, settle_frames, test_root},
+        };
+        use gpui::px;
+        use gpui_kit::test::TestQueryExt as _;
+
+        let root = test_root("my-saved-grid");
+        let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+        let (install_label, remove_label) = app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.ota.checked = true;
+            app.section = Section::MySkills;
+            app.skills.mine_tab = MySkillsTab::Saved;
+            app.prefs.skills = vec![
+                "community/very-long-skill-name-alpha".into(),
+                "community/second-saved-skill-beta".into(),
+                "community/third-saved-skill-gamma".into(),
+            ];
+            app.skills.install = Some(super::InstallUi {
+                key: "community/very-long-skill-name-alpha".into(),
+                phase: super::InstallPhase::Failed("network".into()),
+            });
+            cx.notify();
+            (app.t("skills.install"), app.t("skills.remove_saved"))
+        });
+        settle_frames(&mut vcx);
+
+        for key in [
+            "community/very-long-skill-name-alpha",
+            "community/second-saved-skill-beta",
+            "community/third-saved-skill-gamma",
+        ] {
+            let card_sel: &'static str =
+                Box::leak(format!("my-saved-card-{key}").into_boxed_str());
+            let actions_sel: &'static str =
+                Box::leak(format!("my-saved-actions-{key}").into_boxed_str());
+            let card = vcx
+                .debug_bounds(card_sel)
+                .unwrap_or_else(|| panic!("missing {card_sel}"));
+            let footer = vcx
+                .debug_bounds(actions_sel)
+                .unwrap_or_else(|| panic!("missing {actions_sel}"));
+            // Footer occupies full inner card width below the header row.
+            assert!(
+                footer.top() > card.top() + px(36.),
+                "{key}: actions footer {footer:?} must sit below header row in {card:?}"
+            );
+            assert!(
+                footer.left() >= card.left()
+                    && footer.right() <= card.right() + px(0.5)
+                    && footer.bottom() <= card.bottom() + px(0.5),
+                "{key}: footer {footer:?} must stay inside card {card:?}"
+            );
+            assert!(
+                footer.size.width >= card.size.width - px(32.),
+                "{key}: footer {footer:?} should span full inner card width of {card:?}"
+            );
+        }
+
+        vcx.update(|window, _| {
+            let installs = window.find_all_by_label(&install_label);
+            let removes = window.find_all_by_label(&remove_label);
+            assert_eq!(
+                installs.len(),
+                3,
+                "all 3 saved cards render install button"
+            );
+            assert_eq!(
+                removes.len(),
+                3,
+                "all 3 saved cards render remove button"
+            );
+            for snap in installs.into_iter().chain(removes) {
+                assert!(snap.visible(), "action button must remain visible");
+                assert!(snap.bounds().size.width > px(20.));
+            }
+        });
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
