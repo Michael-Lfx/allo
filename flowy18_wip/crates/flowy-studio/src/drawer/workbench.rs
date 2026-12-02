@@ -62,7 +62,7 @@ impl DeliverableScope {
 
 /// Preferred drawer width clamped to [`DRAWER_MIN_W`]..=[`DRAWER_MAX_W`].
 #[must_use]
-pub fn clamp_drawer_preferred(w: f32) -> f32 {
+pub const fn clamp_drawer_preferred(w: f32) -> f32 {
     w.clamp(DRAWER_MIN_W, DRAWER_MAX_W)
 }
 
@@ -168,8 +168,7 @@ impl StudioPanel {
         // knows the real container width on frame 1 with zero wide-toggle flash.
         let preferred = self
             .drawer_resize
-            .map(|drag| drag.current_width)
-            .unwrap_or(self.drawer_width);
+            .map_or(self.drawer_width, |drag| drag.current_width);
         let drawer_w = compute_drawer_width(self.workspace_width_px, preferred);
         let resize_a11y = self.t("a11y.resize_drawer");
         let active_session = self.agent.active_session_id();

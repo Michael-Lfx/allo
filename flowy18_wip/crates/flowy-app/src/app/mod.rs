@@ -1059,8 +1059,7 @@ impl FlowyApp {
 
     fn dock_display_width(&self) -> f32 {
         self.dock_resize
-            .map(|drag| drag.current_width)
-            .unwrap_or(self.prefs.dock_width)
+            .map_or(self.prefs.dock_width, |drag| drag.current_width)
     }
 
     pub(super) fn begin_dock_resize(

@@ -1,11 +1,11 @@
 //! Right-side result drawer (product "drawer"): files / processes / debugging
 //! and the associated preview within each tab.
 
-pub(crate) mod preview;
-pub(crate) mod steps;
-pub(crate) mod workbench;
+pub mod preview;
+pub mod steps;
+pub mod workbench;
 
-pub(crate) use preview::{
+pub use preview::{
     PreviewBody, PreviewMode, PreviewState, format_file_size, load_file_preview,
 };
 pub use workbench::{
