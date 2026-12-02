@@ -50,7 +50,8 @@ pub struct Brand {
 }
 
 pub use autostart::{
-    is_enabled as autostart_enabled, set_enabled as set_autostart,
+    is_enabled as autostart_enabled, refresh as refresh_autostart,
+    set_enabled as set_autostart,
 };
 pub use deep_link::{
     DeepLink, parse as parse_deep_link,

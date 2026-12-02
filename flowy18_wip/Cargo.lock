@@ -2330,7 +2330,10 @@ dependencies = [
 name = "flowy-desktop"
 version = "1.8.0"
 dependencies = [
+ "flowy-agent",
+ "flowy-agent-core",
  "flowy-app",
+ "flowy-core",
  "flowy-i18n",
  "flowy-obs",
  "flowy-shell",
@@ -2338,7 +2341,9 @@ dependencies = [
  "flowy-ui",
  "gpui-pre",
  "gpui-pre-platform",
+ "rusqlite",
  "serde_json",
+ "sha2 0.10.9",
  "tracing",
 ]
 
@@ -2394,6 +2399,7 @@ name = "flowy-shell"
 version = "1.8.0"
 dependencies = [
  "directories",
+ "flowy-core",
  "gpui-pre",
  "gpui-tray",
  "tracing",

@@ -140,8 +140,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PersistError> {
 
 /// Writes bytes to `path` through a temporary file and rename.
 ///
-/// On Unix the temporary file is created with mode `0o600`. On Windows, an
-/// existing destination is removed before rename when needed.
+/// On Unix the temporary file is created with mode `0o600`. A failed rename
+/// leaves an existing destination in place.
 ///
 /// # Errors
 ///
@@ -175,15 +175,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.sync_all()?;
         drop(file);
 
-        match fs::rename(&temporary, path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                // Windows does not replace an existing destination with rename.
-                fs::remove_file(path)?;
-                fs::rename(&temporary, path)
-            }
-            Err(error) => Err(error),
-        }
+        fs::rename(&temporary, path)
     })();
 
     if result.is_err() {

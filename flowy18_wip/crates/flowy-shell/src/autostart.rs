@@ -5,6 +5,19 @@ pub fn is_enabled() -> bool {
     path().is_some_and(|path| path.is_file())
 }
 
+pub fn refresh() -> Result<(), String> {
+    let path = path().ok_or_else(|| "autostart is unsupported".to_owned())?;
+    let body = launch_body()?;
+    refresh_file(&path, body.as_bytes()).map_err(|error| error.to_string())
+}
+
+fn refresh_file(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+    if fs::read(path)? != body {
+        flowy_core::persistence::atomic_write(path, body)?;
+    }
+    Ok(())
+}
+
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     let path = path().ok_or_else(|| "autostart is unsupported".to_owned())?;
     if enabled {
@@ -12,7 +25,8 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let body = launch_body()?;
-        fs::write(&path, body).map_err(|error| error.to_string())?;
+        flowy_core::persistence::atomic_write(&path, body.as_bytes())
+            .map_err(|error| error.to_string())?;
     } else if path.is_file() {
         fs::remove_file(&path).map_err(|error| error.to_string())?;
     }
@@ -112,4 +126,39 @@ fn xml_escape(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod tests {
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::refresh_file;
+
+    #[test]
+    fn failed_launcher_replacement_keeps_the_current_contents() {
+        const FILE_SHARE_READ: u32 = 1;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "flowy-autostart-{}-{stamp}.cmd",
+            std::process::id()
+        ));
+        fs::write(&path, b"old launcher").unwrap();
+        let in_use = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(refresh_file(&path, b"new launcher").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old launcher");
+        drop(in_use);
+        refresh_file(&path, b"new launcher").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new launcher");
+        fs::remove_file(path).unwrap();
+    }
 }

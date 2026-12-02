@@ -94,19 +94,26 @@ impl Telemetry {
         let root = config.data_dir.join("telemetry");
         let _ = fs::create_dir_all(&root);
         let install_id = load_or_create_install_id(&root);
+        let opt_out_marker = Self::opt_out_marker(&config.data_dir);
         let opt_out = if config.opt_out {
             true
         } else {
-            root.join(OPT_OUT_FILE).is_file()
+            opt_out_marker.is_file()
         };
         if config.opt_out {
-            let _ = fs::write(root.join(OPT_OUT_FILE), b"1");
+            let _ = fs::write(opt_out_marker, b"1");
         }
         Self {
             data_dir: root,
             opt_out: Mutex::new(opt_out),
             install_id,
         }
+    }
+
+    /// Durable local opt-out, retained across changes to the application data root.
+    #[must_use]
+    pub fn opt_out_marker(data_dir: &Path) -> PathBuf {
+        data_dir.join("telemetry").join(OPT_OUT_FILE)
     }
 
     #[must_use]

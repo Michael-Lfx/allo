@@ -1,6 +1,7 @@
 //! Desktop entry points, main window lifecycle, background file/shell watchers,
 //! and OS task notifications.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -182,7 +183,12 @@ impl FlowyApp {
     }
 }
 
-pub fn run(cx: &mut App) {
+struct DesktopDataRoot(PathBuf);
+
+impl gpui::Global for DesktopDataRoot {}
+
+pub fn run(cx: &mut App, data_root: PathBuf) {
+    cx.set_global(DesktopDataRoot(data_root));
     tracing::debug!(
         target: "flowy.boot",
         stage = "app::run",
@@ -272,7 +278,7 @@ pub fn run(cx: &mut App) {
     );
 }
 
-pub fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
+fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
     tracing::debug!(
         target: "flowy.boot",
         stage = "open_main_window",
@@ -289,7 +295,7 @@ pub fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
         window_min_size: Some(size(px(960.), px(640.))),
         ..WindowOptions::default()
     };
-    let store = SessionStore::new(crate::session::default_root());
+    let store = SessionStore::new(cx.global::<DesktopDataRoot>().0.clone());
     tracing::debug!(
         target: "flowy.boot",
         stage = "open_main_window::SessionStore::new",
@@ -346,10 +352,6 @@ pub fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
         })
         .ok();
     window
-}
-
-pub fn default_store_root() -> std::path::PathBuf {
-    crate::session::default_root()
 }
 
 static SHELL_MAIN: OnceLock<

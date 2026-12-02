@@ -6,7 +6,8 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
 
-# dx launches a copy with a hash in the executable name.
+# dx launches a copy with a hash in the executable name. FlowyStudio can run
+# alongside this script because the development store is separate.
 $runningFlowy = Get-Process -Name 'flowy-app', 'flowy-app-*', 'flowy_app' -ErrorAction SilentlyContinue
 if ($null -ne $runningFlowy) {
     $pids = ($runningFlowy | Select-Object -ExpandProperty Id) -join ", "
@@ -285,5 +286,15 @@ $dxArgs = @(
     "--open", "true"
 )
 
-& $dxPath @dxArgs
-exit $LASTEXITCODE
+$previousDataDir = $env:FLOWY_DATA_DIR
+$previousIsolation = $env:FLOWY_E2E_ISOLATED
+try {
+    $env:FLOWY_DATA_DIR = Join-Path $root '.scratch\hotpatch-data'
+    $env:FLOWY_E2E_ISOLATED = '1'
+    & $dxPath @dxArgs
+    $dxExit = $LASTEXITCODE
+} finally {
+    $env:FLOWY_DATA_DIR = $previousDataDir
+    $env:FLOWY_E2E_ISOLATED = $previousIsolation
+}
+exit $dxExit

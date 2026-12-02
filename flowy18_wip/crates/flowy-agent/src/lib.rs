@@ -62,6 +62,7 @@ pub use handle::{
     SessionSearchHit, SessionSummary, StopTarget, StopWorkResult, TaskTarget,
     WorkStatus, pending_card_summary_title, sanitize_user_facing_text,
 };
+pub use index::validate_session_index;
 pub use model::{Model, Plan};
 pub use model_directory::{
     CLOUD_TIERS, TierResolution, TierSpec, is_locked, required_level,

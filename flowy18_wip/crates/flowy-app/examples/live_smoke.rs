@@ -23,7 +23,8 @@ fn main() {
         "请只回复两个字：OK".to_owned()
     };
 
-    let data_root = flowy_app::app::default_store_root();
+    let (data_root, _) =
+        flowy_app::session::startup_roots().expect("resolve app data location");
     println!("data_root = {}", data_root.display());
     let prefs = Preferences::load(&data_root);
     let store = SessionStore::new(data_root);

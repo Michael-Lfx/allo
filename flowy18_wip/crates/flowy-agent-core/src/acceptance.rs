@@ -376,6 +376,12 @@ pub struct AcceptanceQueue {
 }
 
 impl AcceptanceQueue {
+    /// Check a stored record before rewriting it during data migration.
+    #[must_use]
+    pub fn is_valid_journal_record(bytes: &[u8]) -> bool {
+        serde_json::from_slice::<JournalEntry>(bytes).is_ok()
+    }
+
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }

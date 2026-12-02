@@ -21,32 +21,64 @@ pub(crate) fn resolve_data_root(
 ) -> PathBuf {
     // Require an absolute FLOWY_DATA_DIR so relative values cannot scatter
     // runtime state across arbitrary working directories.
-    if let Some(trimmed) = env_override
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let candidate = Path::new(trimmed);
-        if candidate.is_absolute() {
-            return candidate.to_path_buf();
-        }
+    if let Some(candidate) = absolute_override(env_override) {
+        return candidate;
     }
     project_dir.or(cwd).unwrap_or_else(|| PathBuf::from("."))
 }
 
-#[must_use]
-pub fn default_root() -> PathBuf {
+fn absolute_override(env_override: Option<&str>) -> Option<PathBuf> {
+    env_override
+        .map(str::trim)
+        .map(Path::new)
+        .filter(|candidate| candidate.is_absolute())
+        .map(Path::to_path_buf)
+}
+
+/// Select the active root and, for the default Windows brand, its known
+/// pre-FlowyStudio location. An explicit root never participates in migration.
+pub fn startup_roots() -> io::Result<(PathBuf, Option<PathBuf>)> {
     let env_override = std::env::var("FLOWY_DATA_DIR").ok();
+    if let Some(root) = absolute_override(env_override.as_deref()) {
+        return Ok((root, None));
+    }
+    #[cfg(windows)]
+    if let Some((current, legacy)) = windows_product_roots()? {
+        return Ok((current, Some(legacy)));
+    }
     let project_dir = directories::ProjectDirs::from(
         crate::brand::qualifier_tld(),
         crate::brand::qualifier_org(),
         crate::brand::qualifier_app(),
     )
     .map(|dirs| dirs.data_dir().to_path_buf());
-    resolve_data_root(
-        env_override.as_deref(),
-        project_dir,
-        std::env::current_dir().ok(),
-    )
+    Ok((
+        resolve_data_root(
+            env_override.as_deref(),
+            project_dir,
+            std::env::current_dir().ok(),
+        ),
+        None,
+    ))
+}
+
+/// The two Windows product locations, independent of a process override.
+#[cfg(windows)]
+pub fn windows_product_roots() -> io::Result<Option<(PathBuf, PathBuf)>> {
+    if crate::brand::bundle_id() != "com.Flowy.Flowy" {
+        return Ok(None);
+    }
+    let dirs = directories::BaseDirs::new().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "Windows AppData is unavailable",
+        )
+    })?;
+    let appdata = dirs.data_dir();
+    Ok(Some((
+        appdata.join("FlowyStudio").join("data"),
+        appdata.join("Flowy").join("Flowy").join("data"),
+    )))
 }
 
 /// Directory storing rolling pre-boot snapshots of non-empty local sessions.

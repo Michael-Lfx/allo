@@ -346,6 +346,12 @@ pub struct DeliveryStore {
 }
 
 impl DeliveryStore {
+    /// Check a stored event before rewriting it during data migration.
+    #[must_use]
+    pub fn is_valid_audit_event(bytes: &[u8]) -> bool {
+        serde_json::from_slice::<AuditEvent>(bytes).is_ok()
+    }
+
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
