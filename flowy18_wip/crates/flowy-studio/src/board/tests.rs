@@ -1,15 +1,21 @@
 //! Unit and headless GPUI tests for the refactored Progress Board (`board/`).
 
+use std::f32::consts::TAU;
+
 use flowy_agent::{
-    LlmConfig, Model, Plan, SessionTurnTracking, SessionTurnUsageIndex,
-    WorkAccessMode,
+    AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
+    LlmConfig, Model, Plan, ReceiptState, SessionRole, SessionTurnTracking,
+    SessionTurnUsageIndex, WorkAccessMode,
 };
 use flowy_i18n::{I18n, Locale};
 use flowy_ui::{ThemeMode, ThemeOptions, UiContext};
-use gpui::TestAppContext;
+use gpui::{Rgba, TestAppContext};
 use gpui_kit::test::TestQueryExt;
 
-use super::charts::{SparkPoint, compute_heatmap_layout, sparkline_coords};
+use super::charts::{
+    DonutSlice, InteractiveDonut, SparkPoint, compute_heatmap_layout,
+    sparkline_coords,
+};
 use super::context_report::{
     ContextReportLabels, DEFAULT_CONTEXT_WINDOW_TOKENS, context_pressure_color,
     estimate_child_work_context, estimate_router_context,
@@ -28,8 +34,9 @@ use crate::credits::{
 };
 use crate::panel::{StudioConfig, StudioPanel, StudioSurface};
 use crate::ports::{
-    AgentContextStats, BoardKpiSummary, ChildWorkDelegation, SessionBoardGroup,
-    WorkContractProgress,
+    AgentContextStats, BoardKpiSummary, BranchPhase, ChildWorkDelegation,
+    DeliverableFormat, SessionBoardGroup, SkillLabel,
+    UNASSIGNED_QUEUE_SESSION_ID, WorkBranchSummary, WorkContractProgress,
 };
 
 #[derive(Clone, Copy)]
@@ -312,8 +319,18 @@ fn chart_math_handles_empty_zero_single_point_negative_and_narrow_widths() {
     }
     assert!((coords_z[0].1 - coords_z[1].1).abs() < 0.01);
 
-    // Responsive heatmap bounds stay strictly clamped across narrow & ultra-wide viewports
-    for w in [0.0_f32, 120.0, 240.0, 520.0, 960.0, 2400.0] {
+    // Responsive heatmap bounds stay strictly clamped across narrow, ultra-wide & non-finite viewports
+    for w in [
+        0.0_f32,
+        120.0,
+        240.0,
+        520.0,
+        960.0,
+        2400.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ] {
         let layout = compute_heatmap_layout(w);
         assert!(
             (18..=42).contains(&layout.cols),
@@ -321,11 +338,83 @@ fn chart_math_handles_empty_zero_single_point_negative_and_narrow_widths() {
             layout.cols
         );
         assert!(
-            (9.0..=13.0).contains(&layout.cell_px),
+            layout.cell_px.is_finite()
+                && (9.0..=13.0).contains(&layout.cell_px),
             "cell_px out of range for w={w}: {}",
             layout.cell_px
         );
     }
+
+    // Non-finite sparkline values & bounds degrade safely without NaN/Inf
+    let non_finite = vec![
+        SparkPoint {
+            x_label: "nan".into(),
+            y_label: "0".into(),
+            value: f32::NAN,
+        },
+        SparkPoint {
+            x_label: "inf".into(),
+            y_label: "0".into(),
+            value: f32::INFINITY,
+        },
+        SparkPoint {
+            x_label: "ok".into(),
+            y_label: "10".into(),
+            value: 10.0,
+        },
+    ];
+    assert_eq!(
+        sparkline_coords(&non_finite, f32::INFINITY, 42.0),
+        Vec::new()
+    );
+    let coords_nf = sparkline_coords(&non_finite, 200.0, 42.0);
+    assert_eq!(coords_nf.len(), 3);
+    for (x, y) in &coords_nf {
+        assert!(x.is_finite() && y.is_finite());
+    }
+
+    // InteractiveDonut::fill_ratio scales total arc sweep proportionally (partial ring exposes backdrop)
+    let theme =
+        flowy_ui::ResolvedTheme::resolve(ThemeOptions::default(), false);
+    let make_donut = |ratio: f32| {
+        InteractiveDonut::new(
+            "test-donut",
+            vec![
+                DonutSlice {
+                    label: "A".into(),
+                    detail: "10".into(),
+                    value: 10.0,
+                    color: theme.viz_blue(),
+                },
+                DonutSlice {
+                    label: "B".into(),
+                    detail: "10".into(),
+                    value: 10.0,
+                    color: theme.viz_teal(),
+                },
+            ],
+            124.0,
+            10.0,
+            "5%",
+            "95% free",
+            theme,
+        )
+        .fill_ratio(ratio)
+    };
+    let sweep_zero = make_donut(0.0).debug_sweep_total_angle();
+    let sweep_5pct = make_donut(0.05).debug_sweep_total_angle();
+    let sweep_full = make_donut(1.0).debug_sweep_total_angle();
+    let sweep_nan = make_donut(f32::NAN).debug_sweep_total_angle();
+    assert!(sweep_zero.abs() < 1e-4);
+    assert!(sweep_nan.abs() < 1e-4);
+    assert!(
+        sweep_5pct > 0.0 && sweep_5pct <= TAU * 0.06,
+        "5% fill_ratio must sweep ~5% of TAU, got {sweep_5pct}"
+    );
+    assert!(
+        sweep_full > TAU * 0.95 && sweep_full <= TAU + 1e-3,
+        "100% fill_ratio must sweep ~TAU, got {sweep_full}"
+    );
 
     assert!(!is_wide_board_layout(919.0));
     assert!(is_wide_board_layout(920.0));
@@ -495,6 +584,38 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
             tracking: SessionTurnTracking::Partial,
         };
         panel.board_snapshot.sessions = vec![group];
+        panel.board_snapshot.session_attentions.insert(
+            "s-live".into(),
+            vec![AttentionItem {
+                event_key: "ev-live-1".into(),
+                kind: AttentionKind::PendingCard,
+                severity: AttentionSeverity::Warning,
+                root_session_id: "s-live".into(),
+                owner_session_id: "w-dec".into(),
+                owner_role: SessionRole::Worker,
+                title: "Confirm target output".into(),
+                card_id: Some("card-live-1".into()),
+                receipt_id: None,
+                report_id: None,
+                origin_message_id: None,
+                submission_id: None,
+                task_version: 1,
+                reason: "Needs human selection".into(),
+                known_results: Vec::new(),
+                missing_items: Vec::new(),
+                capabilities: AttentionCapabilities {
+                    can_resolve_card: true,
+                    can_inspect_reason: true,
+                    can_dismiss: true,
+                    can_retry_delivery: false,
+                    can_retry_receipt: false,
+                    can_revise: false,
+                    can_stop: false,
+                    retry_blocked_reason: None,
+                },
+                updated_at: 1_760_000_000_000,
+            }],
+        );
         panel.board_snapshot.readonly_works = 2;
         panel.board_snapshot.readwrite_works = 2;
         panel.board_snapshot.skill_usage = vec![("flowy/xlsx-audit".into(), 5)];
@@ -671,8 +792,19 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
                     cx.notify();
                 });
 
-                // Render Global Board
+                // Render Global Board (incl. attention strip) and check zero raw i18n key leaks
                 vcx.update(|window, cx| window.draw(cx).clear(cx));
+                let global_raw_leaks = vcx.update(|window, _| {
+                    let mut bad = window.find_all_by_label("board.");
+                    bad.extend(
+                        window.find_all_by_label("chat.no_full_text_available"),
+                    );
+                    bad
+                });
+                assert!(
+                    global_raw_leaks.is_empty(),
+                    "Global Board raw i18n key leaked for locale={locale:?} dark={dark} mode={mode:?}: {global_raw_leaks:?}"
+                );
 
                 // Switch to Single-Session (Tree + Gantt + open action drawer + turn ledger)
                 panel.update(vcx, |panel, cx| {
@@ -707,6 +839,367 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
             }
         }
     }
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
+    let a = fg.a.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    Rgba {
+        r: fg.r.mul_add(a, bg.r * inv),
+        g: fg.g.mul_add(a, bg.g * inv),
+        b: fg.b.mul_add(a, bg.b * inv),
+        a: 1.0,
+    }
+}
+
+fn srgb_channel_linear(c: f32) -> f64 {
+    let v = f64::from(c.clamp(0.0, 1.0));
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn wcag_contrast_ratio(fg: Rgba, pill_bg: Rgba, surface_bg: Rgba) -> f64 {
+    let effective_bg = composite_over(pill_bg, surface_bg);
+    let effective_fg = composite_over(fg, effective_bg);
+    let lum = |c: Rgba| {
+        0.0722_f64.mul_add(
+            srgb_channel_linear(c.b),
+            0.7152_f64.mul_add(
+                srgb_channel_linear(c.g),
+                0.2126 * srgb_channel_linear(c.r),
+            ),
+        )
+    };
+    let l1 = lum(effective_fg);
+    let l2 = lum(effective_bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[test]
+fn status_pills_meet_wcag_aa_contrast_in_light_and_dark_over_card_and_canvas() {
+    for dark in [false, true] {
+        let theme = flowy_ui::ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                ..ThemeOptions::default()
+            },
+            dark,
+        );
+        for (surface_name, surface) in
+            [("card", theme.card()), ("canvas", theme.canvas())]
+        {
+            for state in [
+                AgentVisualState::Error,
+                AgentVisualState::Decision,
+                AgentVisualState::Running,
+                AgentVisualState::Done,
+            ] {
+                let ratio = wcag_contrast_ratio(
+                    state.pill_fg(theme),
+                    state.soft_bg(theme),
+                    surface,
+                );
+                assert!(
+                    ratio >= 4.5,
+                    "WCAG AA failure: dark={dark} surface={surface_name} state={state:?} ratio={ratio:.2}:1"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn errored_and_running_workers_with_prior_deliverable_never_show_passed_chip_and_edges_stretch(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-board-topo-edge-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create test root");
+
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Standard,
+                plan: Plan::Pro,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    let (passed_label, interrupted_label) = panel.update(vcx, |panel, cx| {
+        let mut w_err = make_worker(
+            "w-err-prior",
+            WorkAccessMode::ReadWrite,
+            false,
+            false,
+            true,
+            1200,
+        );
+        w_err.primary_deliverable_name = Some("stale_report.pdf".into());
+        let mut w_run = make_worker(
+            "w-run-prior",
+            WorkAccessMode::ReadWrite,
+            true,
+            false,
+            false,
+            1800,
+        );
+        w_run.primary_deliverable_name = Some("draft_deck.pptx".into());
+        let mut w_idle = make_worker(
+            "w-idle",
+            WorkAccessMode::ReadOnly,
+            false,
+            false,
+            false,
+            300,
+        );
+        w_idle.state = "idle".into();
+        w_idle.deliverable_count = 0;
+        w_idle.primary_deliverable_name = None;
+
+        let mut group = make_session_group("s-topo", TestGroupState::Error);
+        group.is_running = true;
+        group.child_workers = vec![w_err, w_run, w_idle];
+
+        panel.board_snapshot.sessions = vec![group];
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        panel.board_state.enter_session("s-topo".into());
+        panel.board_state.topology_view = TopologyViewMode::OrchestrationTree;
+        cx.notify();
+        (
+            panel.t("verify.card.passed"),
+            panel.t("board.topo_interrupted"),
+        )
+    });
+
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // [Required] #5: OrchestrationEdgeColumn must stretch to match multi-worker height, never collapse to 0-1px
+    let edge_bounds = vcx
+        .debug_bounds("board-topo-edge-column")
+        .expect("board-topo-edge-column debug bounds");
+    let edge_h = f32::from(edge_bounds.size.height);
+    assert!(
+        edge_h >= 100.0,
+        "OrchestrationEdgeColumn collapsed instead of stretching across 3 workers: height={edge_h}"
+    );
+
+    // [Required] #7: Neither errored nor running worker with a prior deliverable may render Passed chip
+    let (passed_hits, interrupted_hits) = vcx.update(|window, _| {
+        (
+            window.find_all_by_label(&passed_label),
+            window.find_all_by_label(&interrupted_label),
+        )
+    });
+    assert!(
+        passed_hits.is_empty(),
+        "errored/running workers with prior files must NEVER show Passed chip: {passed_hits:?}"
+    );
+    assert_eq!(
+        interrupted_hits.len(),
+        1,
+        "errored worker must surface interrupted chip even with prior deliverable"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn router_direct_turn_and_unassigned_queue_drawers_expose_wired_actions(
+    cx: &mut TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-board-router-drawer-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create test root");
+
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Standard,
+                plan: Plan::Pro,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root.clone(),
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    // Case A: Direct-turn session (works.is_empty()) with Approval + DeliveryFailed + running + artifact
+    let labels = panel.update(vcx, |panel, cx| {
+        let mut direct = make_session_group("s-direct", TestGroupState::Error);
+        direct.has_blocker = true;
+        direct.is_running = true;
+        direct.branches = vec![
+            WorkBranchSummary {
+                id: "b-approve".into(),
+                owner_session_id: None,
+                skill_label: SkillLabel::Literal("report".into()),
+                phase: BranchPhase::NeedsApproval {
+                    report_id: "rep-1".into(),
+                    artifact_path: "D:/tmp/report.pdf".into(),
+                    summary: "Needs sign-off".into(),
+                    issues: Vec::new(),
+                    semantic_hint: None,
+                    provenance_warnings: Vec::new(),
+                },
+                deliverable_name: "report.pdf".into(),
+                deliverable_path: Some("D:/tmp/report.pdf".into()),
+                format: DeliverableFormat::Pdf,
+                is_workspace_change: false,
+                progress_pct: 0.9,
+                detail: String::new(),
+                work_progress: None,
+            },
+            WorkBranchSummary {
+                id: "b-delivery-fail".into(),
+                owner_session_id: Some("s-direct".into()),
+                skill_label: SkillLabel::Literal("deliver".into()),
+                phase: BranchPhase::DeliveryFailed,
+                deliverable_name: String::new(),
+                deliverable_path: None,
+                format: DeliverableFormat::Other,
+                is_workspace_change: false,
+                progress_pct: 1.0,
+                detail: "Delivery failed".into(),
+                work_progress: None,
+            },
+        ];
+
+        // Case B: Unassigned synthetic queue with Dead receipt
+        let mut unassigned = make_session_group(
+            UNASSIGNED_QUEUE_SESSION_ID,
+            TestGroupState::Error,
+        );
+        unassigned.branches = vec![WorkBranchSummary {
+            id: "b-dead".into(),
+            owner_session_id: None,
+            skill_label: SkillLabel::Literal("queue".into()),
+            phase: BranchPhase::Queued {
+                receipt_id: "rcpt-dead-1".into(),
+                state: ReceiptState::Dead,
+            },
+            deliverable_name: String::new(),
+            deliverable_path: None,
+            format: DeliverableFormat::Other,
+            is_workspace_change: false,
+            progress_pct: 0.0,
+            detail: "Dead receipt".into(),
+            work_progress: None,
+        }];
+
+        panel.board_snapshot.sessions = vec![direct, unassigned];
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        panel.board_state.enter_session("s-direct".into());
+        panel
+            .board_state
+            .toggle_action_drawer(ROUTER_AGENT_ID.to_owned());
+        cx.notify();
+
+        (
+            panel.t("board.action_override_arm"),
+            panel.t("board.action_approve_release"),
+            panel.t("chat.retry_delivery"),
+            panel.t("board.action_stop"),
+            panel.t("board.action_view_artifact"),
+            panel.t("board.retry_dead_receipt"),
+        )
+    });
+
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (
+        arm_lbl,
+        approve_lbl,
+        retry_del_lbl,
+        stop_lbl,
+        view_art_lbl,
+        retry_rcpt_lbl,
+    ) = labels;
+    vcx.update(|window, _| {
+        assert!(
+            !window.find_all_by_label(&arm_lbl).is_empty(),
+            "direct-turn Router drawer must expose Override Arm"
+        );
+        assert!(
+            !window.find_all_by_label(&approve_lbl).is_empty(),
+            "direct-turn Router drawer must expose Approve & Release"
+        );
+        assert!(
+            !window.find_all_by_label(&retry_del_lbl).is_empty(),
+            "direct-turn Router drawer must expose Retry Delivery"
+        );
+        assert!(
+            !window.find_all_by_label(&stop_lbl).is_empty(),
+            "running direct-turn Router drawer must expose Stop"
+        );
+        assert!(
+            !window.find_all_by_label(&view_art_lbl).is_empty(),
+            "direct-turn Router drawer must expose View Artifact"
+        );
+    });
+
+    // Switch to UNASSIGNED_QUEUE_SESSION_ID and open Router drawer
+    panel.update(vcx, |panel, cx| {
+        panel
+            .board_state
+            .enter_session(UNASSIGNED_QUEUE_SESSION_ID.to_owned());
+        panel
+            .board_state
+            .toggle_action_drawer(ROUTER_AGENT_ID.to_owned());
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    vcx.update(|window, _| {
+        assert!(
+            !window.find_all_by_label(&retry_rcpt_lbl).is_empty(),
+            "UNASSIGNED_QUEUE_SESSION_ID drawer must expose Retry Dead Receipt"
+        );
+    });
 
     drop(panel);
     let _ = std::fs::remove_dir_all(root);

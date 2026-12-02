@@ -553,9 +553,9 @@ impl StudioPanel {
                     provider.clone()
                 };
                 (
-                    self.theme.status_attention_bg(),
+                    self.theme.viz_warn_bg(),
                     self.theme.viz_warn().opacity(0.35),
-                    self.theme.status_attention(),
+                    self.theme.viz_warn_ink(),
                     self.tf("board.billing_byok_short", &[("provider", &p)]),
                 )
             }

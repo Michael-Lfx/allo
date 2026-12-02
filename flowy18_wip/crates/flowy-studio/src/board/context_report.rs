@@ -469,6 +469,9 @@ impl StudioPanel {
             })
             .collect();
 
+        let fill_ratio = ((report.used_tokens as f32)
+            / (report.context_window_tokens.max(1) as f32))
+            .clamp(0.0, 1.0);
         let donut = InteractiveDonut::new(
             gpui::ElementId::Name(gpui::SharedString::from(format!(
                 "board-ctx-donut-{}",
@@ -480,7 +483,8 @@ impl StudioPanel {
             format!("{}%", report.usage_pct),
             self.tf("board.ctx_free_pct", &[("pct", &free_pct.to_string())]),
             self.theme,
-        );
+        )
+        .fill_ratio(fill_ratio);
 
         let left_visual = div()
             .w(if wide { px(164.) } else { px(148.) })

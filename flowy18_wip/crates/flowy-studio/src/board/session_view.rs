@@ -105,22 +105,23 @@ impl AgentVisualState {
     #[must_use]
     pub fn soft_bg(self, t: theme::ResolvedTheme) -> Rgba {
         match self {
-            Self::Error => t.danger_bg(),
-            Self::Decision => t.status_attention_bg(),
+            Self::Error => t.viz_danger_bg(),
+            Self::Decision => t.viz_warn_bg(),
             Self::Running => t.viz_blue_bg(),
-            Self::Done => t.status_verified_bg(),
+            Self::Done => t.viz_green_bg(),
             Self::Idle => t.soft(),
         }
     }
 
-    /// AA-compliant (`>= 4.5:1`) foreground ink paired with [`Self::soft_bg`].
+    /// AA-compliant (`>= 4.5:1`) foreground ink paired with [`Self::soft_bg`]
+    /// over both `card()` and `canvas()` in Light & Dark themes.
     #[must_use]
     pub fn pill_fg(self, t: theme::ResolvedTheme) -> Rgba {
         match self {
             Self::Error => t.danger(),
-            Self::Decision => t.status_attention(),
+            Self::Decision => t.viz_warn_ink(),
             Self::Running => t.viz_blue_ink(),
-            Self::Done => t.status_verified(),
+            Self::Done => t.viz_green_ink(),
             Self::Idle => t.muted(),
         }
     }
@@ -538,15 +539,16 @@ impl StudioPanel {
         let reduced =
             self.theme.motion_policy() == theme::MotionPolicy::Reduced;
         let edge_col_theme = self.theme;
-        let edge_column: AnyElement = if has_active_edge && !reduced {
+        let edge_column_inner: AnyElement = if has_active_edge && !reduced {
             let tones_anim = edge_tones;
             div()
                 .w(px(40.))
-                .flex_none()
-                .h_full()
+                .flex_1()
+                .flex()
+                .flex_col()
                 .with_animation(
                     "board-topo-edges-pulse",
-                    Animation::new(crate::motion::FLOW_EDGE)
+                    Animation::new(crate::motion::RING_PULSE)
                         .repeat()
                         .with_easing(crate::motion::pulsing_sine()),
                     move |el, delta| {
@@ -563,6 +565,14 @@ impl StudioPanel {
             OrchestrationEdgeColumn::new(edge_tones, edge_col_theme, 0.9)
                 .into_any_element()
         };
+        let edge_column = div()
+            .id("board-topo-edge-column")
+            .debug_selector(|| "board-topo-edge-column".to_owned())
+            .w(px(40.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(edge_column_inner);
 
         let mut work_rows =
             div().flex_1().min_w_0().flex().flex_col().gap(px(8.));
@@ -682,106 +692,109 @@ impl StudioPanel {
                 });
             }
 
-            let output_chip: Option<AnyElement> = if let Some(name) =
-                worker.primary_deliverable_name.as_deref()
-            {
-                let is_pending = st == AgentVisualState::Decision;
-                let (o_bg, o_fg, o_border) = if is_pending {
-                    (
-                        self.theme.status_attention_bg(),
-                        self.theme.status_attention(),
-                        self.theme.viz_warn().opacity(0.45),
+            let output_chip: Option<AnyElement> =
+                if st == AgentVisualState::Error {
+                    let wid_err = worker.session_id.clone();
+                    Some(
+                        theme::interactive(
+                            ("topo-err", idx as u64),
+                            self.t("board.topo_interrupted"),
+                            &self.theme,
+                        )
+                        .w(px(108.))
+                        .flex_none()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(self.theme.radius_control())
+                        .border_1()
+                        .border_color(self.theme.danger().opacity(0.45))
+                        .bg(self.theme.viz_danger_bg())
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(self.theme.danger())
+                                .child(self.t("board.topo_interrupted")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(self.theme.muted())
+                                .child(self.t("board.topo_use_more_hint")),
+                        )
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.board_state.select_agent(wid_err.clone());
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    )
+                } else if matches!(
+                    st,
+                    AgentVisualState::Done | AgentVisualState::Decision
+                ) && let Some(name) =
+                    worker.primary_deliverable_name.as_deref()
+                {
+                    let is_pending = st == AgentVisualState::Decision;
+                    let chip_state = if is_pending {
+                        AgentVisualState::Decision
+                    } else {
+                        AgentVisualState::Done
+                    };
+                    let o_bg = chip_state.soft_bg(self.theme);
+                    let o_fg = chip_state.pill_fg(self.theme);
+                    let o_border = if is_pending {
+                        self.theme.viz_warn().opacity(0.45)
+                    } else {
+                        self.theme.viz_green().opacity(0.45)
+                    };
+                    let wid_out = worker.session_id.clone();
+                    Some(
+                        theme::interactive(
+                            ("topo-out", idx as u64),
+                            name.to_owned(),
+                            &self.theme,
+                        )
+                        .w(px(108.))
+                        .flex_none()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(self.theme.radius_control())
+                        .border_1()
+                        .border_color(o_border)
+                        .bg(o_bg)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(self.theme.ink())
+                                .child(name.to_owned()),
+                        )
+                        .child(div().text_size(px(9.5)).text_color(o_fg).child(
+                            if is_pending {
+                                self.t("board.state_decision")
+                            } else {
+                                self.t("verify.card.passed")
+                            },
+                        ))
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.board_state.select_agent(wid_out.clone());
+                            cx.notify();
+                        }))
+                        .into_any_element(),
                     )
                 } else {
-                    (
-                        self.theme.status_verified_bg(),
-                        self.theme.status_verified(),
-                        self.theme.viz_green().opacity(0.45),
-                    )
+                    None
                 };
-                let wid_out = worker.session_id.clone();
-                Some(
-                    theme::interactive(
-                        ("topo-out", idx as u64),
-                        name.to_owned(),
-                        &self.theme,
-                    )
-                    .w(px(108.))
-                    .flex_none()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(self.theme.radius_control())
-                    .border_1()
-                    .border_color(o_border)
-                    .bg(o_bg)
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(name.to_owned()),
-                    )
-                    .child(div().text_size(px(9.5)).text_color(o_fg).child(
-                        if is_pending {
-                            self.t("board.state_decision")
-                        } else {
-                            self.t("verify.card.passed")
-                        },
-                    ))
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        panel.board_state.select_agent(wid_out.clone());
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                )
-            } else if st == AgentVisualState::Error {
-                let wid_err = worker.session_id.clone();
-                Some(
-                    theme::interactive(
-                        ("topo-err", idx as u64),
-                        self.t("board.topo_interrupted"),
-                        &self.theme,
-                    )
-                    .w(px(108.))
-                    .flex_none()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(self.theme.radius_control())
-                    .border_1()
-                    .border_color(self.theme.danger().opacity(0.45))
-                    .bg(self.theme.danger_bg())
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.danger())
-                            .child(self.t("board.topo_interrupted")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(self.theme.muted())
-                            .child(self.t("board.topo_use_more_hint")),
-                    )
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        panel.board_state.select_agent(wid_err.clone());
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                )
-            } else {
-                None
-            };
 
             let row = div()
                 .w_full()
@@ -807,8 +820,8 @@ impl StudioPanel {
             .flex_1()
             .flex()
             .flex_row()
-            .items_center()
-            .child(router_card)
+            .items_stretch()
+            .child(div().flex_none().flex().items_center().child(router_card))
             .child(edge_column)
             .child(work_rows);
 
@@ -1405,10 +1418,15 @@ impl StudioPanel {
             cx.notify();
         }));
 
+        let router_attn_pip = match st {
+            AgentVisualState::Error => Some(self.theme.danger()),
+            AgentVisualState::Decision => Some(self.theme.status_attention()),
+            _ => None,
+        };
         let more_btn = self.render_three_dot_button(
             "board-agent-more-router".into(),
             drawer_open,
-            None,
+            router_attn_pip,
             ROUTER_AGENT_ID.to_owned(),
             group.session_id.clone(),
             cx,
@@ -1461,8 +1479,27 @@ impl StudioPanel {
                 .or_else(|| group.preview.clone())
                 .unwrap_or_else(|| self.t(st.label_key()));
 
+            let router_branches: Vec<&WorkBranchSummary> = group
+                .branches
+                .iter()
+                .filter(|b| {
+                    b.owner_session_id.is_none()
+                        || b.owner_session_id.as_deref()
+                            == Some(group.session_id.as_str())
+                })
+                .collect();
+
             let mut actions =
                 div().flex().flex_wrap().items_center().gap(px(6.));
+            actions = self.append_branch_actions(
+                actions,
+                group,
+                &router_branches,
+                None,
+                None,
+                cx,
+            );
+
             if !group.is_synthetic() {
                 actions = actions.child(
                     theme::Button::new(
@@ -1485,7 +1522,7 @@ impl StudioPanel {
                         "board-drawer-stop-all",
                         self.t("board.action_stop_all_works"),
                     )
-                    .variant(theme::ControlVariant::Danger)
+                    .variant(theme::ControlVariant::Secondary)
                     .size(theme::ControlSize::Small)
                     .render(
                         &self.theme,
@@ -1497,6 +1534,27 @@ impl StudioPanel {
                                     cx,
                                 );
                             }
+                            panel.board_state.close_action_drawer();
+                            cx.notify();
+                        }),
+                    ),
+                );
+            } else if group.is_running
+                && works.is_empty()
+                && !group.is_synthetic()
+            {
+                let direct_stop = root_for_stop;
+                actions = actions.child(
+                    theme::Button::new(
+                        "board-drawer-stop-direct",
+                        self.t("board.action_stop"),
+                    )
+                    .variant(theme::ControlVariant::Secondary)
+                    .size(theme::ControlSize::Small)
+                    .render(
+                        &self.theme,
+                        cx.listener(move |panel, _, _, cx| {
+                            panel.stop_session_turn(&direct_stop, cx);
                             panel.board_state.close_action_drawer();
                             cx.notify();
                         }),
@@ -1517,11 +1575,26 @@ impl StudioPanel {
                             !panel.board_state.show_trace_panel;
                         if panel.board_state.show_trace_panel {
                             panel.refresh_trace_cache_for(&sid_trace);
+                        } else {
+                            panel.refresh_trace_cache();
                         }
                         cx.notify();
                     }),
                 ),
             );
+
+            let (note_bg, note_border, note_fg) = match st {
+                AgentVisualState::Error | AgentVisualState::Decision => (
+                    st.soft_bg(self.theme),
+                    st.border_color(self.theme),
+                    st.pill_fg(self.theme),
+                ),
+                _ => (
+                    self.theme.canvas(),
+                    self.theme.hairline(),
+                    self.theme.muted(),
+                ),
+            };
 
             let mut drawer = div()
                 .w_full()
@@ -1538,10 +1611,10 @@ impl StudioPanel {
                         .p(px(8.))
                         .rounded(self.theme.radius_control())
                         .border_1()
-                        .border_color(self.theme.hairline())
-                        .bg(self.theme.canvas())
+                        .border_color(note_border)
+                        .bg(note_bg)
                         .text_size(px(11.5))
-                        .text_color(self.theme.muted())
+                        .text_color(note_fg)
                         .whitespace_normal()
                         .child(router_note),
                 )
@@ -1755,7 +1828,7 @@ impl StudioPanel {
         open: bool,
         pip_color: Option<Rgba>,
         agent_id: String,
-        trace_sid: String,
+        _trace_sid: String,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let icon_btn = theme::IconButton::new(
@@ -1774,9 +1847,7 @@ impl StudioPanel {
             &self.theme,
             cx.listener(move |panel, _, _, cx| {
                 panel.board_state.toggle_action_drawer(agent_id.clone());
-                if panel.board_state.show_trace_panel {
-                    panel.refresh_trace_cache_for(&trace_sid);
-                }
+                panel.refresh_trace_cache();
                 cx.notify();
             }),
         );
@@ -1801,45 +1872,35 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    fn render_worker_action_drawer(
+    /// Shared wired branch actions (Approve/Override, Retry Delivery, Retry Dead
+    /// Receipt, Open/Reveal Artifact) reused by both Router/Direct-Turn/Unassigned
+    /// drawers and Child Work drawers.
+    fn append_branch_actions(
         &self,
-        idx: usize,
+        mut actions: gpui::Div,
         group: &SessionBoardGroup,
-        worker: &ChildWorkDelegation,
-        st: AgentVisualState,
+        branches: &[&WorkBranchSummary],
+        child_worker: Option<&ChildWorkDelegation>,
+        extra_artifact_path: Option<&str>,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let matching_branch: Option<&WorkBranchSummary> =
-            group.branches.iter().find(|b| {
-                b.owner_session_id.as_deref()
-                    == Some(worker.session_id.as_str())
-            });
+    ) -> gpui::Div {
+        let id_salt: u64 = child_worker.map_or(1_000, |w| {
+            w.session_id.bytes().fold(0_u64, |acc, b| {
+                acc.wrapping_mul(131).wrapping_add(u64::from(b))
+            })
+        });
+        let mut seen_artifact_paths: Vec<String> = Vec::new();
+        let mut has_delivery_retry = false;
 
-        let (alert_bg, alert_border, alert_fg) = match st {
-            AgentVisualState::Error => (
-                self.theme.danger_bg(),
-                self.theme.danger().opacity(0.45),
-                self.theme.danger(),
-            ),
-            AgentVisualState::Decision => (
-                self.theme.status_attention_bg(),
-                self.theme.viz_warn().opacity(0.45),
-                self.theme.status_attention(),
-            ),
-            _ => (
-                self.theme.canvas(),
-                self.theme.hairline(),
-                self.theme.muted(),
-            ),
-        };
+        for (b_idx, branch) in branches.iter().enumerate() {
+            let key_idx = id_salt.wrapping_add(b_idx as u64);
+            let owner_sid = branch
+                .owner_session_id
+                .as_deref()
+                .or_else(|| child_worker.map(|w| w.session_id.as_str()))
+                .unwrap_or(group.session_id.as_str())
+                .to_owned();
 
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
-        let root_sid = group.session_id.clone();
-        let wid = worker.session_id.clone();
-        let w_title = worker.title.clone();
-
-        // Wired Approve / Override / Retry / Stop / View Artifact actions
-        if let Some(branch) = matching_branch {
             match &branch.phase {
                 BranchPhase::NeedsApproval {
                     report_id,
@@ -1853,12 +1914,12 @@ impl StudioPanel {
                         self.overriding_reports.contains(report_id);
                     let rid_confirm = report_id.clone();
                     let apath_confirm = artifact_path.clone();
-                    let owner_confirm = worker.session_id.clone();
+                    let owner_confirm = owner_sid;
 
                     actions = actions
                         .child(
                             theme::Button::new(
-                                ("board-override-ack", idx as u64),
+                                ("board-override-ack", key_idx),
                                 if acked {
                                     self.t("board.action_override_armed")
                                 } else {
@@ -1888,7 +1949,7 @@ impl StudioPanel {
                         )
                         .child(
                             theme::Button::new(
-                                ("board-override-confirm", idx as u64),
+                                ("board-override-confirm", key_idx),
                                 self.t("board.action_approve_release"),
                             )
                             .variant(theme::ControlVariant::Primary)
@@ -1909,45 +1970,64 @@ impl StudioPanel {
                         );
                 }
                 BranchPhase::NeedsApproval { .. } => {
-                    let root_chat = root_sid.clone();
-                    let wid_chat = wid.clone();
-                    let title_chat = w_title.clone();
-                    actions = actions.child(
-                        theme::Button::new(
-                            ("board-open-approval-chat", idx as u64),
-                            self.t("board.action_confirm_in_chat"),
-                        )
-                        .variant(theme::ControlVariant::Primary)
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.open_child_work_in_parent(
-                                    &root_chat,
-                                    &wid_chat,
-                                    title_chat.clone(),
-                                    cx,
-                                );
-                            }),
-                        ),
-                    );
+                    if let Some(worker) = child_worker {
+                        let root_chat = group.session_id.clone();
+                        let wid_chat = worker.session_id.clone();
+                        let title_chat = worker.title.clone();
+                        actions = actions.child(
+                            theme::Button::new(
+                                ("board-open-approval-chat", key_idx),
+                                self.t("board.action_confirm_in_chat"),
+                            )
+                            .variant(theme::ControlVariant::Primary)
+                            .size(theme::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.open_child_work_in_parent(
+                                        &root_chat,
+                                        &wid_chat,
+                                        title_chat.clone(),
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        );
+                    } else if !group.is_synthetic() {
+                        let sid_chat = group.session_id.clone();
+                        actions = actions.child(
+                            theme::Button::new(
+                                ("board-open-approval-chat", key_idx),
+                                self.t("board.action_confirm_in_chat"),
+                            )
+                            .variant(theme::ControlVariant::Primary)
+                            .size(theme::ControlSize::Small)
+                            .render(
+                                &self.theme,
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.open_session(&sid_chat, cx);
+                                }),
+                            ),
+                        );
+                    }
                 }
-                BranchPhase::DeliveryFailed => {
-                    let wid_retry = wid.clone();
+                BranchPhase::DeliveryFailed if !has_delivery_retry => {
+                    has_delivery_retry = true;
+                    let retry_sid = owner_sid;
                     let retrying = self.retrying_delivery.is_some();
                     actions = actions.child(
                         theme::Button::new(
-                            ("board-retry-delivery", idx as u64),
+                            ("board-retry-delivery", key_idx),
                             self.t("chat.retry_delivery"),
                         )
-                        .variant(theme::ControlVariant::Danger)
+                        .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
                         .loading(retrying)
                         .render(
                             &self.theme,
                             cx.listener(move |panel, _, _, cx| {
                                 panel.retry_delivery_for_session(
-                                    &wid_retry, None, cx,
+                                    &retry_sid, None, cx,
                                 );
                             }),
                         ),
@@ -1961,10 +2041,10 @@ impl StudioPanel {
                     let retrying = self.retrying_receipts.contains(receipt_id);
                     actions = actions.child(
                         theme::Button::new(
-                            ("board-retry-receipt", idx as u64),
+                            ("board-retry-receipt", key_idx),
                             self.t("board.retry_dead_receipt"),
                         )
-                        .variant(theme::ControlVariant::Danger)
+                        .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
                         .loading(retrying)
                         .render(
@@ -1977,34 +2057,31 @@ impl StudioPanel {
                 }
                 _ => {}
             }
+
+            if let Some(path) = branch.deliverable_path.as_deref()
+                && !path.trim().is_empty()
+                && !seen_artifact_paths.iter().any(|p| p == path)
+            {
+                seen_artifact_paths.push(path.to_owned());
+            }
         }
 
-        if worker.is_running {
-            let root_stop = root_sid.clone();
-            let wid_stop = wid.clone();
-            actions = actions.child(
-                theme::Button::new(
-                    ("board-stop-work", idx as u64),
-                    self.t("board.action_stop"),
-                )
-                .variant(theme::ControlVariant::Danger)
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |panel, _, _, cx| {
-                        panel.cancel_child_work(&root_stop, &wid_stop, cx);
-                    }),
-                ),
-            );
+        if let Some(path) = extra_artifact_path
+            && !path.trim().is_empty()
+            && !seen_artifact_paths.iter().any(|p| p == path)
+        {
+            seen_artifact_paths.push(path.to_owned());
         }
 
-        if let Some(path) = worker.primary_deliverable_path.as_deref() {
-            let open_path = path.to_owned();
-            let reveal_path = path.to_owned();
+        for (a_idx, path) in seen_artifact_paths.into_iter().take(2).enumerate()
+        {
+            let art_key = id_salt.wrapping_add(500).wrapping_add(a_idx as u64);
+            let open_path = path.clone();
+            let reveal_path = path;
             actions = actions
                 .child(
                     theme::Button::new(
-                        ("board-view-artifact", idx as u64),
+                        ("board-view-artifact", art_key),
                         self.t("board.action_view_artifact"),
                     )
                     .variant(theme::ControlVariant::Secondary)
@@ -2018,7 +2095,7 @@ impl StudioPanel {
                 )
                 .child(
                     theme::Button::new(
-                        ("board-reveal-artifact", idx as u64),
+                        ("board-reveal-artifact", art_key),
                         self.t("board.reveal_folder"),
                     )
                     .variant(theme::ControlVariant::Ghost)
@@ -2030,6 +2107,72 @@ impl StudioPanel {
                         }),
                     ),
                 );
+        }
+
+        actions
+    }
+
+    fn render_worker_action_drawer(
+        &self,
+        idx: usize,
+        group: &SessionBoardGroup,
+        worker: &ChildWorkDelegation,
+        st: AgentVisualState,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let matching_branches: Vec<&WorkBranchSummary> = group
+            .branches
+            .iter()
+            .filter(|b| {
+                b.owner_session_id.as_deref()
+                    == Some(worker.session_id.as_str())
+            })
+            .collect();
+
+        let (alert_bg, alert_border, alert_fg) = match st {
+            AgentVisualState::Error | AgentVisualState::Decision => (
+                st.soft_bg(self.theme),
+                st.border_color(self.theme),
+                st.pill_fg(self.theme),
+            ),
+            _ => (
+                self.theme.canvas(),
+                self.theme.hairline(),
+                self.theme.muted(),
+            ),
+        };
+
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
+        let root_sid = group.session_id.clone();
+        let wid = worker.session_id.clone();
+        let w_title = worker.title.clone();
+
+        actions = self.append_branch_actions(
+            actions,
+            group,
+            &matching_branches,
+            Some(worker),
+            worker.primary_deliverable_path.as_deref(),
+            cx,
+        );
+
+        if worker.is_running {
+            let root_stop = root_sid.clone();
+            let wid_stop = wid.clone();
+            actions = actions.child(
+                theme::Button::new(
+                    ("board-stop-work", idx as u64),
+                    self.t("board.action_stop"),
+                )
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Small)
+                .render(
+                    &self.theme,
+                    cx.listener(move |panel, _, _, cx| {
+                        panel.cancel_child_work(&root_stop, &wid_stop, cx);
+                    }),
+                ),
+            );
         }
 
         // Open child work in parent chat + inline redacted Trace toggle

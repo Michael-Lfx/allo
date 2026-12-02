@@ -14,9 +14,9 @@ use flowy_ui::{ResolvedTheme, ui_font};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Element, ElementId, FontWeight,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels,
-    Point, Rgba, Size, Style, Window, anchored, deferred, div, fill, point,
-    prelude::*, px, quad, size,
+    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, PathBuilder, Pixels, Point, Rgba, Size, Style, Window,
+    anchored, deferred, div, fill, point, prelude::*, px, quad, size,
 };
 use gpui_kit::base::plot::Curve;
 use gpui_kit::base::plot::scale::{Scale, ScaleLinear, ScalePoint};
@@ -87,51 +87,91 @@ fn chart_tooltip_overlay(
     .into_any_element()
 }
 
-fn hover_cell(
+fn hover_index_cell(
     global_id: &GlobalElementId,
     window: &mut Window,
-) -> Rc<Cell<Option<Point<Pixels>>>> {
+) -> Rc<Cell<Option<usize>>> {
     window.with_element_state(global_id, |prev, _| {
-        let cell: Rc<Cell<Option<Point<Pixels>>>> = prev.unwrap_or_default();
+        let cell: Rc<Cell<Option<usize>>> = prev.unwrap_or_default();
         (cell.clone(), cell)
     })
 }
 
-fn wire_hover_tracking(
+fn wire_discrete_hover<F>(
     global_id: Option<&GlobalElementId>,
     hitbox: Option<&Hitbox>,
-    bounds: Bounds<Pixels>,
     window: &mut Window,
-) {
+    resolve_idx: F,
+) where
+    F: Fn(Point<Pixels>) -> Option<usize> + 'static,
+{
     let (Some(global_id), Some(hitbox)) = (global_id, hitbox) else {
         return;
     };
-    let cell = hover_cell(global_id, window);
-    let hitbox = hitbox.clone();
+    let cell = hover_index_cell(global_id, window);
     let view = window.current_view();
 
-    let next = hitbox
+    let initial = hitbox
         .is_hovered(window)
-        .then(|| window.mouse_position() - bounds.origin);
-    if cell.get() != next {
-        let visibility_changed = cell.get().is_some() != next.is_some();
-        cell.set(next);
-        if visibility_changed {
-            window.request_animation_frame();
-        }
+        .then(|| resolve_idx(window.mouse_position()))
+        .flatten();
+    if cell.get() != initial {
+        cell.set(initial);
+        window.request_animation_frame();
     }
 
+    let move_hitbox = hitbox.clone();
+    let move_cell = cell.clone();
     window.on_mouse_event(
         move |event: &MouseMoveEvent, _, window: &mut Window, cx: &mut App| {
-            let next = hitbox
+            let next = move_hitbox
                 .is_hovered(window)
-                .then(|| event.position - bounds.origin);
-            if cell.get() != next {
-                cell.set(next);
+                .then(|| resolve_idx(event.position))
+                .flatten();
+            if move_cell.get() != next {
+                move_cell.set(next);
                 cx.notify(view);
             }
         },
     );
+
+    window.on_mouse_event(
+        move |_: &MouseExitEvent, _, _window: &mut Window, cx: &mut App| {
+            if cell.get().is_some() {
+                cell.set(None);
+                cx.notify(view);
+            }
+        },
+    );
+}
+
+#[inline]
+const fn sanitize_non_negative(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn sparkline_nearest_index(
+    point_count: usize,
+    cursor_x: f32,
+    width: f32,
+) -> Option<usize> {
+    if point_count == 0
+        || !cursor_x.is_finite()
+        || !width.is_finite()
+        || width <= 2.0
+    {
+        return None;
+    }
+    if point_count == 1 {
+        return Some(0);
+    }
+    let pad_x = 4.0_f32.min(width * 0.1);
+    let x_scale = ScalePoint::new(0..point_count, [pad_x, width - pad_x]);
+    Some(x_scale.nearest_index(cursor_x))
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +193,12 @@ pub fn sparkline_coords(
     width: f32,
     height: f32,
 ) -> Vec<(f32, f32)> {
-    if points.is_empty() || width <= 2.0 || height <= 4.0 {
+    if points.is_empty()
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 2.0
+        || height <= 4.0
+    {
         return Vec::new();
     }
     let pad_x = 4.0_f32.min(width * 0.1);
@@ -161,7 +206,7 @@ pub fn sparkline_coords(
     let bottom_y = (height - 4.0).max(top_pad + 1.0);
     let max_val = points
         .iter()
-        .map(|p| p.value.max(0.0))
+        .map(|p| sanitize_non_negative(p.value))
         .fold(0.0_f32, f32::max)
         .max(1.0);
 
@@ -173,7 +218,7 @@ pub fn sparkline_coords(
         .enumerate()
         .map(|(idx, pt)| {
             let x = x_scale.tick_at(idx).unwrap_or(width * 0.5);
-            let clamped = pt.value.max(0.0);
+            let clamped = sanitize_non_negative(pt.value);
             let y = y_scale.tick(&clamped).unwrap_or(bottom_y);
             (x, y)
         })
@@ -204,19 +249,6 @@ impl InteractiveSparkline {
             theme,
             height: px(42.),
         }
-    }
-
-    fn nearest_point(&self, cursor_x: f32, width: f32) -> Option<usize> {
-        if self.points.is_empty() {
-            return None;
-        }
-        if self.points.len() == 1 {
-            return Some(0);
-        }
-        let pad_x = 4.0_f32.min(width * 0.1);
-        let x_scale =
-            ScalePoint::new(0..self.points.len(), [pad_x, width - pad_x]);
-        Some(x_scale.nearest_index(cursor_x))
     }
 }
 
@@ -281,14 +313,9 @@ impl Element for InteractiveSparkline {
         };
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let cursor = hover_cell(global_id, window)
+        let hovered_idx = hover_index_cell(global_id, window)
             .get()
-            .map(|_| window.mouse_position())
-            .filter(|mouse| bounds.contains(mouse))
-            .map(|mouse| mouse - bounds.origin);
-
-        let hovered_idx =
-            cursor.and_then(|pos| self.nearest_point(f32::from(pos.x), w));
+            .filter(|&idx| idx < self.points.len());
 
         let tooltip = hovered_idx.and_then(|idx| {
             let pt = self.points.get(idx)?;
@@ -415,11 +442,18 @@ impl Element for InteractiveSparkline {
             ));
         }
 
-        wire_hover_tracking(
+        let point_count = self.points.len();
+        wire_discrete_hover(
             global_id,
             prepaint.hitbox.as_ref(),
-            bounds,
             window,
+            move |pos| {
+                sparkline_nearest_index(
+                    point_count,
+                    f32::from(pos.x - bounds.origin.x),
+                    w,
+                )
+            },
         );
 
         if let Some(overlay) = prepaint.tooltip.as_mut() {
@@ -444,19 +478,58 @@ pub struct HeatmapLayout {
 /// (`9..=13px`) from a `PrepaintBounds`-measured container width.
 #[must_use]
 pub fn compute_heatmap_layout(stage_width_px: f32) -> HeatmapLayout {
-    let avail = (stage_width_px - 22.0).max(220.0);
+    let safe_width = if stage_width_px.is_finite() {
+        stage_width_px.clamp(0.0, 10_000.0)
+    } else {
+        220.0
+    };
+    let avail = (safe_width - 22.0).max(220.0);
     let gap_px = 3.0_f32;
     let raw_cols = ((avail + gap_px) / 15.0).floor() as i32;
     let cols = raw_cols.clamp(18, 42) as usize;
     let raw_cell = (cols.saturating_sub(1) as f32)
         .mul_add(-gap_px, avail)
         .div_euclid(cols as f32);
-    let cell_px = raw_cell.clamp(9.0, 13.0);
+    let cell_px = if raw_cell.is_finite() {
+        raw_cell.clamp(9.0, 13.0)
+    } else {
+        9.0
+    };
     HeatmapLayout {
         cols,
         cell_px,
         gap_px,
     }
+}
+
+fn heatmap_hit_cell(
+    layout: HeatmapLayout,
+    active_flags: &[bool],
+    rel: Point<Pixels>,
+) -> Option<usize> {
+    let step = layout.cell_px + layout.gap_px;
+    let x = f32::from(rel.x);
+    let y = f32::from(rel.y);
+    if !step.is_finite()
+        || step <= 0.0
+        || !x.is_finite()
+        || !y.is_finite()
+        || x < 0.0
+        || y < 0.0
+    {
+        return None;
+    }
+    let col = (x / step).floor() as usize;
+    let row = (y / step).floor() as usize;
+    if col >= layout.cols || row >= 7 {
+        return None;
+    }
+    let idx = col * 7 + row;
+    active_flags
+        .get(idx)
+        .copied()
+        .unwrap_or(false)
+        .then_some(idx)
 }
 
 /// One cell plotted on [`InteractiveHeatmapGrid`].
@@ -501,22 +574,6 @@ impl InteractiveHeatmapGrid {
             (self.layout.cols as f32).mul_add(step, -self.layout.gap_px);
         let height = 7.0_f32.mul_add(step, -self.layout.gap_px);
         size(px(width.max(1.0)), px(height.max(1.0)))
-    }
-
-    fn hit_cell(&self, rel: Point<Pixels>) -> Option<usize> {
-        let step = self.layout.cell_px + self.layout.gap_px;
-        let x = f32::from(rel.x);
-        let y = f32::from(rel.y);
-        if x < 0.0 || y < 0.0 {
-            return None;
-        }
-        let col = (x / step).floor() as usize;
-        let row = (y / step).floor() as usize;
-        if col >= self.layout.cols || row >= 7 {
-            return None;
-        }
-        let idx = col * 7 + row;
-        self.cells.get(idx).filter(|c| !c.is_future).map(|_| idx)
     }
 }
 
@@ -576,12 +633,12 @@ impl Element for InteractiveHeatmapGrid {
         };
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let cursor = hover_cell(global_id, window)
-            .get()
-            .map(|_| window.mouse_position())
-            .filter(|mouse| bounds.contains(mouse))
-            .map(|mouse| mouse - bounds.origin);
-        let hovered_idx = cursor.and_then(|pos| self.hit_cell(pos));
+        let hovered_idx =
+            hover_index_cell(global_id, window).get().filter(|&idx| {
+                self.cells
+                    .get(idx)
+                    .is_some_and(|c| !c.is_future && !c.x_label.is_empty())
+            });
 
         let dot_color = if self.green_scale {
             self.theme.viz_green()
@@ -666,11 +723,19 @@ impl Element for InteractiveHeatmapGrid {
             ));
         }
 
-        wire_hover_tracking(
+        let layout = self.layout;
+        let active_flags: Vec<bool> = self
+            .cells
+            .iter()
+            .map(|c| !c.is_future && !c.x_label.is_empty())
+            .collect();
+        wire_discrete_hover(
             global_id,
             prepaint.hitbox.as_ref(),
-            bounds,
             window,
+            move |pos| {
+                heatmap_hit_cell(layout, &active_flags, pos - bounds.origin)
+            },
         );
 
         if let Some(overlay) = prepaint.tooltip.as_mut() {
@@ -744,16 +809,24 @@ impl InteractiveBarChart {
         self.on_click = Some(Box::new(cb));
         self
     }
+}
 
-    fn hit_bar(&self, rel_x: f32, width: f32) -> Option<usize> {
-        let count = self.bars.len();
-        if count == 0 || width <= 1.0 || rel_x < 0.0 || rel_x > width {
-            return None;
-        }
-        let step = width / (count as f32);
-        let idx = (rel_x / step).floor() as usize;
-        (idx < count).then_some(idx)
+fn bar_chart_hit_index(count: usize, rel_x: f32, width: f32) -> Option<usize> {
+    if count == 0
+        || !rel_x.is_finite()
+        || !width.is_finite()
+        || width <= 1.0
+        || rel_x < 0.0
+        || rel_x > width
+    {
+        return None;
     }
+    let step = width / (count as f32);
+    if !step.is_finite() || step <= 0.0 {
+        return None;
+    }
+    let idx = (rel_x / step).floor() as usize;
+    (idx < count).then_some(idx)
 }
 
 pub struct BarChartPrepaint {
@@ -811,14 +884,10 @@ impl Element for InteractiveBarChart {
         };
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let cursor = hover_cell(global_id, window)
-            .get()
-            .map(|_| window.mouse_position())
-            .filter(|mouse| bounds.contains(mouse))
-            .map(|mouse| mouse - bounds.origin);
         let w = f32::from(bounds.size.width);
-        let hovered_idx =
-            cursor.and_then(|pos| self.hit_bar(f32::from(pos.x), w));
+        let hovered_idx = hover_index_cell(global_id, window)
+            .get()
+            .filter(|&idx| idx < self.bars.len());
 
         let tooltip = hovered_idx.and_then(|idx| {
             let bar = self.bars.get(idx)?;
@@ -862,13 +931,13 @@ impl Element for InteractiveBarChart {
         cx: &mut App,
     ) {
         let count = self.bars.len();
+        let w = f32::from(bounds.size.width).max(1.0);
         if count > 0 {
-            let w = f32::from(bounds.size.width).max(1.0);
             let h = f32::from(bounds.size.height).max(4.0);
             let max_val = self
                 .bars
                 .iter()
-                .map(|b| b.value.max(0.0))
+                .map(|b| sanitize_non_negative(b.value))
                 .fold(0.0_f32, f32::max)
                 .max(1.0);
             let total_gap = self.gap_px * (count.saturating_sub(1) as f32);
@@ -894,7 +963,7 @@ impl Element for InteractiveBarChart {
                     ));
                 }
 
-                let clamped = bar.value.max(0.0);
+                let clamped = sanitize_non_negative(bar.value);
                 let fill_h = if clamped > 0.0 {
                     ((clamped / max_val) * h).max(4.0).min(h)
                 } else if !self.show_track {
@@ -932,29 +1001,33 @@ impl Element for InteractiveBarChart {
             }
         }
 
-        wire_hover_tracking(
+        wire_discrete_hover(
             global_id,
             prepaint.hitbox.as_ref(),
-            bounds,
             window,
+            move |pos| {
+                bar_chart_hit_index(
+                    count,
+                    f32::from(pos.x - bounds.origin.x),
+                    w,
+                )
+            },
         );
 
         if let (Some(hitbox), Some(on_click)) =
             (prepaint.hitbox.as_ref(), self.on_click.take())
         {
             let hitbox = hitbox.clone();
-            let count = self.bars.len();
-            let width = f32::from(bounds.size.width).max(1.0);
             window.on_mouse_event(
                 move |event: &MouseDownEvent, phase, window, cx| {
-                    if !phase.bubble() || !hitbox.is_hovered(window) {
+                    if !phase.bubble()
+                        || event.button != MouseButton::Left
+                        || !hitbox.is_hovered(window)
+                    {
                         return;
                     }
                     let rel_x = f32::from(event.position.x - bounds.origin.x);
-                    if count > 0 && rel_x >= 0.0 && rel_x <= width {
-                        let idx = ((rel_x / (width / (count as f32))).floor()
-                            as usize)
-                            .min(count - 1);
+                    if let Some(idx) = bar_chart_hit_index(count, rel_x, w) {
                         on_click(idx, window, cx);
                     }
                 },
@@ -986,6 +1059,7 @@ pub struct InteractiveDonut {
     slices: Vec<DonutSlice>,
     diameter: f32,
     thickness: f32,
+    fill_ratio: f32,
     center_primary: String,
     center_secondary: String,
     theme: ResolvedTheme,
@@ -1002,16 +1076,70 @@ impl InteractiveDonut {
         center_secondary: impl Into<String>,
         theme: ResolvedTheme,
     ) -> Self {
+        let safe_diameter = if diameter.is_finite() {
+            diameter.max(48.0)
+        } else {
+            96.0
+        };
+        let safe_thickness = if thickness.is_finite() {
+            thickness.clamp(6.0, 12.0)
+        } else {
+            8.0
+        };
         Self {
             id: id.into(),
             slices,
-            diameter: diameter.max(48.0),
-            thickness: thickness.clamp(6.0, 12.0),
+            diameter: safe_diameter,
+            thickness: safe_thickness,
+            fill_ratio: 1.0,
             center_primary: center_primary.into(),
             center_secondary: center_secondary.into(),
             theme,
         }
     }
+
+    /// Limits total colored sweep to `TAU * ratio` (`0.0..=1.0`) so partial
+    /// utilization (e.g., context window usage) exposes the neutral track ring.
+    #[must_use]
+    pub const fn fill_ratio(mut self, ratio: f32) -> Self {
+        self.fill_ratio = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    fn sweep_pie(&self) -> Option<Pie<DonutSlice>> {
+        donut_sweep_pie(self.fill_ratio)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn debug_sweep_total_angle(&self) -> f32 {
+        self.sweep_pie().map_or(0.0, |pie| {
+            pie.arcs(&self.slices)
+                .iter()
+                .map(|a| (a.end_angle - a.start_angle).max(0.0))
+                .sum()
+        })
+    }
+}
+
+fn donut_sweep_pie(fill_ratio: f32) -> Option<Pie<DonutSlice>> {
+    if !fill_ratio.is_finite() || fill_ratio <= 0.0 {
+        return None;
+    }
+    let end_angle = TAU * fill_ratio.clamp(0.0, 1.0);
+    let pad = 0.015_f32.min(end_angle * 0.1);
+    Some(
+        Pie::new()
+            .value(|s: &DonutSlice| {
+                (s.value.is_finite() && s.value > 0.0).then_some(s.value)
+            })
+            .end_angle(end_angle)
+            .pad_angle(pad),
+    )
 }
 
 pub struct DonutPrepaint {
@@ -1107,27 +1235,13 @@ impl Element for InteractiveDonut {
         };
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let cursor = hover_cell(global_id, window)
-            .get()
-            .map(|_| window.mouse_position())
-            .filter(|mouse| bounds.contains(mouse));
-
-        let outer_r = self.diameter.mul_add(0.5, -3.0).max(10.0);
-        let inner_r = (outer_r - self.thickness).max(4.0);
-        let pie = Pie::new()
-            .value(|s: &DonutSlice| (s.value > 0.0).then_some(s.value))
-            .pad_angle(0.015);
-        let arcs = pie.arcs(&self.slices);
-        let arc_shape = PlotArc::new()
-            .inner_radius(inner_r)
-            .outer_radius(outer_r + 2.0);
-
-        let hovered_slice = cursor.and_then(|mouse| {
-            let pt = point(f32::from(mouse.x), f32::from(mouse.y));
-            arcs.iter()
-                .find(|arc| arc_shape.contains(arc, pt, &bounds))
-                .map(|arc| arc.index)
-        });
+        let hovered_slice = if self.fill_ratio > 0.0 {
+            hover_index_cell(global_id, window)
+                .get()
+                .filter(|&idx| idx < self.slices.len())
+        } else {
+            None
+        };
 
         let tooltip = hovered_slice.and_then(|idx| {
             let slice = self.slices.get(idx)?;
@@ -1186,34 +1300,45 @@ impl Element for InteractiveDonut {
             );
         }
 
-        let pie = Pie::new()
-            .value(|s: &DonutSlice| (s.value > 0.0).then_some(s.value))
-            .pad_angle(0.015);
-        for arc in pie.arcs(&self.slices) {
-            let is_hovered = prepaint.hovered_slice == Some(arc.index);
-            let shape = if is_hovered {
-                PlotArc::new()
-                    .inner_radius((inner_r - 1.0).max(2.0))
-                    .outer_radius(outer_r + 1.5)
-            } else {
-                PlotArc::new().inner_radius(inner_r).outer_radius(outer_r)
-            };
-            let fill_color = if prepaint.hovered_slice.is_some() && !is_hovered
-            {
-                arc.data.color.opacity(0.68)
-            } else {
-                arc.data.color
-            };
-            shape.paint(&arc, Hsla::from(fill_color), &bounds, window);
+        if let Some(pie) = self.sweep_pie() {
+            for arc in pie.arcs(&self.slices) {
+                let is_hovered = prepaint.hovered_slice == Some(arc.index);
+                let shape = if is_hovered {
+                    PlotArc::new()
+                        .inner_radius((inner_r - 1.0).max(2.0))
+                        .outer_radius(outer_r + 1.5)
+                } else {
+                    PlotArc::new().inner_radius(inner_r).outer_radius(outer_r)
+                };
+                let fill_color =
+                    if prepaint.hovered_slice.is_some() && !is_hovered {
+                        arc.data.color.opacity(0.68)
+                    } else {
+                        arc.data.color
+                    };
+                shape.paint(&arc, Hsla::from(fill_color), &bounds, window);
+            }
         }
 
         prepaint.center_label.paint(window, cx);
 
-        wire_hover_tracking(
+        let hit_slices = self.slices.clone();
+        let hit_fill_ratio = self.fill_ratio;
+        let hit_shape = PlotArc::new()
+            .inner_radius(inner_r)
+            .outer_radius(outer_r + 2.0);
+        wire_discrete_hover(
             global_id,
             prepaint.hitbox.as_ref(),
-            bounds,
             window,
+            move |mouse| {
+                let pie = donut_sweep_pie(hit_fill_ratio)?;
+                let pt = point(f32::from(mouse.x), f32::from(mouse.y));
+                pie.arcs(&hit_slices)
+                    .iter()
+                    .find(|arc| hit_shape.contains(arc, pt, &bounds))
+                    .map(|arc| arc.index)
+            },
         );
 
         if let Some(overlay) = prepaint.tooltip.as_mut() {
@@ -1235,7 +1360,11 @@ pub fn proportional_hbar_row(
     fill_color: Rgba,
     theme: ResolvedTheme,
 ) -> AnyElement {
-    let pct = ratio_0_to_1.clamp(0.0, 1.0);
+    let pct = if ratio_0_to_1.is_finite() {
+        ratio_0_to_1.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     div()
         .w_full()
         .flex()
@@ -1314,10 +1443,15 @@ impl OrchestrationEdgeColumn {
         theme: ResolvedTheme,
         pulse_alpha: f32,
     ) -> Self {
+        let safe_alpha = if pulse_alpha.is_finite() {
+            pulse_alpha.clamp(0.35, 1.0)
+        } else {
+            0.9
+        };
         Self {
             tones,
             theme,
-            pulse_alpha: pulse_alpha.clamp(0.35, 1.0),
+            pulse_alpha: safe_alpha,
         }
     }
 }
@@ -1346,8 +1480,9 @@ impl Element for OrchestrationEdgeColumn {
         let style = Style {
             size: Size {
                 width: px(40.).into(),
-                height: gpui::relative(1.0).into(),
+                height: gpui::Length::Auto,
             },
+            flex_grow: 1.0,
             flex_shrink: 0.0,
             ..Default::default()
         };

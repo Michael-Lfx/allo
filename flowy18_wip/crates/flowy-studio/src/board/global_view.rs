@@ -30,6 +30,7 @@ use crate::board::charts::{
 use crate::board::context_report::{
     context_pressure_color, peak_session_context_pct,
 };
+use crate::board::session_view::AgentVisualState;
 use crate::board::state::{
     ActivityMetric, BoardGranularity, DeliverableSubTab, LedgerFilter,
     TaskFilter, is_wide_board_layout, matches_task_filter,
@@ -313,7 +314,7 @@ impl StudioPanel {
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(self.theme.muted())
-                        .child(self.t("board.filter_attention")),
+                        .child(self.t("board.task_filter_attention")),
                 )
                 .child(chips)
                 .into_any_element(),
@@ -345,19 +346,19 @@ impl StudioPanel {
 
         let total_works: usize =
             sessions.iter().map(|s| s.child_workers.len()).sum();
-        let running_works: usize = sessions
-            .iter()
-            .flat_map(|s| s.child_workers.iter())
-            .filter(|w| w.is_running)
-            .count();
-        let blocked_works: usize = sessions
-            .iter()
-            .flat_map(|s| s.child_workers.iter())
-            .filter(|w| w.has_blocker || w.has_error)
-            .count();
-        let done_works = total_works
-            .saturating_sub(running_works)
-            .saturating_sub(blocked_works);
+        let mut running_works = 0_usize;
+        let mut blocked_works = 0_usize;
+        let mut done_works = 0_usize;
+        for worker in sessions.iter().flat_map(|s| s.child_workers.iter()) {
+            match AgentVisualState::from_worker(worker) {
+                AgentVisualState::Running => running_works += 1,
+                AgentVisualState::Error | AgentVisualState::Decision => {
+                    blocked_works += 1;
+                }
+                AgentVisualState::Done => done_works += 1,
+                AgentVisualState::Idle => {}
+            }
+        }
         let work_done_rate = (done_works * 100)
             .checked_div(total_works)
             .unwrap_or(0)
@@ -1069,10 +1070,19 @@ impl StudioPanel {
                 &[("weeks", &layout.cols.to_string())],
             );
 
-            // Pad trailing days through Sunday of current week so columns stay Monday-aligned
-            let today = Local::now().date_naive();
+            // Pad trailing days through Sunday of snapshot week so columns stay Monday-aligned
+            let anchor_date = hist
+                .last()
+                .and_then(|d| {
+                    NaiveDate::from_ymd_opt(
+                        d.year,
+                        u32::from(d.month),
+                        u32::from(d.day),
+                    )
+                })
+                .unwrap_or_else(|| Local::now().date_naive());
             let trailing_future = (6_u32)
-                .saturating_sub(today.weekday().num_days_from_monday())
+                .saturating_sub(anchor_date.weekday().num_days_from_monday())
                 as usize;
             let total_slots = layout.cols * 7;
             let needed_past = total_slots.saturating_sub(trailing_future);
@@ -1081,14 +1091,14 @@ impl StudioPanel {
 
             let max_v = slice.iter().map(metric_day_val).max().unwrap_or(0);
             let mut cells = Vec::with_capacity(total_slots);
-            // If history is shorter than needed_past, pad leading empty days
+            // If history is shorter than needed_past, pad leading empty days as calm 0-activity cells
             let missing_lead = needed_past.saturating_sub(slice.len());
             for _ in 0..missing_lead {
                 cells.push(HeatmapCell {
                     x_label: String::new(),
                     y_label: String::new(),
                     level: 0,
-                    is_future: true,
+                    is_future: false,
                 });
             }
             for d in slice {
@@ -1612,13 +1622,13 @@ impl StudioPanel {
                             .child(
                                 theme::icons::check()
                                     .size(px(13.))
-                                    .text_color(self.theme.status_verified()),
+                                    .text_color(self.theme.viz_green_ink()),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(self.theme.status_verified())
+                                    .text_color(self.theme.viz_green_ink())
                                     .child(text),
                             ),
                     )
@@ -1648,7 +1658,7 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.status_attention())
+                        .text_color(self.theme.viz_warn_ink())
                         .child(self.t("board.checkin_auto_failed")),
                 )
                 .child(
@@ -2970,15 +2980,8 @@ impl StudioPanel {
         } else {
             let mut row = div().flex_none().flex().items_center().gap(px(4.));
             for worker in group.child_workers.iter().take(6) {
-                let block_color = if worker.has_error {
-                    self.theme.danger()
-                } else if worker.has_blocker {
-                    self.theme.viz_warn()
-                } else if worker.is_running {
-                    self.theme.viz_blue()
-                } else {
-                    self.theme.viz_green()
-                };
+                let block_color =
+                    AgentVisualState::from_worker(worker).dot_color(self.theme);
                 row = row
                     .child(div().size(px(10.)).rounded(px(3.)).bg(block_color));
             }
@@ -3502,7 +3505,13 @@ impl StudioPanel {
                 ),
             ],
             |panel, next, cx| {
-                panel.board_state.ledger_filter = next;
+                if panel.board_state.ledger_filter != next {
+                    panel.board_state.ledger_filter = next;
+                    panel
+                        .board_state
+                        .ledger_scroll_handle
+                        .set_offset(gpui::point(px(0.), px(0.)));
+                }
                 cx.notify();
             },
             cx,
@@ -3541,6 +3550,7 @@ impl StudioPanel {
                         .w_full()
                         .px(px(12.))
                         .py(px(7.))
+                        .rounded_t(self.theme.radius_tile())
                         .bg(self.theme.soft().opacity(0.65))
                         .flex()
                         .items_center()
@@ -3680,7 +3690,8 @@ impl StudioPanel {
                     .track_scroll(&self.board_state.ledger_scroll_handle)
                     .a11y_label(self.t("a11y.scroll_board_ledger"))
                     .w_full()
-                    .h(px(LEDGER_FIXED_HEIGHT_PX))
+                    .h_full()
+                    .scrollbar_inset(self.theme.radius_tile())
                     .child(scroll_content),
             );
 
@@ -3892,46 +3903,18 @@ impl StudioPanel {
     }
 
     /// Resolves `(dot_color, pill_bg, pill_fg, pill_label)` for a session group
-    /// with WCAG AA >= 4.5:1 contrast across both Light and Dark themes.
+    /// from the single-source [`AgentVisualState`] table (WCAG AA >= 4.5:1 on
+    /// both `card()` and `canvas()` in Light & Dark themes).
     pub(crate) fn session_state_visual(
         &self,
         group: &SessionBoardGroup,
     ) -> (Rgba, Rgba, Rgba, String) {
-        if group.has_error {
-            (
-                self.theme.danger(),
-                self.theme.danger_bg(),
-                self.theme.danger(),
-                self.t("board.state_error"),
-            )
-        } else if group.has_blocker {
-            (
-                self.theme.status_attention(),
-                self.theme.status_attention_bg(),
-                self.theme.status_attention(),
-                self.t("board.state_decision"),
-            )
-        } else if group.is_running {
-            (
-                self.theme.viz_blue(),
-                self.theme.viz_blue_bg(),
-                self.theme.viz_blue_ink(),
-                self.t("board.state_running"),
-            )
-        } else if group.has_delivered {
-            (
-                self.theme.status_verified(),
-                self.theme.status_verified_bg(),
-                self.theme.status_verified(),
-                self.t("board.state_done"),
-            )
-        } else {
-            (
-                self.theme.muted(),
-                self.theme.soft(),
-                self.theme.muted(),
-                self.t("board.state_idle"),
-            )
-        }
+        let st = AgentVisualState::from_session(group);
+        (
+            st.dot_color(self.theme),
+            st.soft_bg(self.theme),
+            st.pill_fg(self.theme),
+            self.t(st.label_key()),
+        )
     }
 }
