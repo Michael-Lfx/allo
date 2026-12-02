@@ -138,6 +138,7 @@ impl FlowyApp {
 
     pub(super) fn start_shell_watch(&mut self, cx: &Context<'_, Self>) {
         let store_root = self.store.root().to_path_buf();
+        enqueue_wake_signal(flowy_shell::drain_legacy_wake_once(&store_root));
         self.shell_watch = Some(cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor()
@@ -146,37 +147,22 @@ impl FlowyApp {
                 if weak.upgrade().is_none() {
                     break;
                 }
-                if let Some(signal) = flowy_shell::take_wake(&store_root) {
-                    if !signal.urls.is_empty() {
-                        flowy_shell::enqueue_urls(signal.urls);
-                    }
+                if enqueue_wake_signal(flowy_shell::take_wake(&store_root)) {
                     cx.update(ensure_shell_main_window);
                 }
                 let pending = flowy_shell::take_pending();
                 if pending.is_empty() {
                     continue;
                 }
-                let mut open_requested = false;
                 let updated = weak.update(cx, |app, cx| {
-                    for url in pending {
-                        match flowy_shell::parse_deep_link(&url) {
-                            Some(flowy_shell::DeepLink::Invite { code }) => {
-                                app.receive_invite_code(code, cx);
-                                open_requested = true;
-                            }
-                            Some(flowy_shell::DeepLink::Open) => {
-                                open_requested = true;
-                            }
-                            None => {}
-                        }
-                    }
+                    let open_requested = apply_deep_links(app, pending, cx);
                     cx.notify();
+                    open_requested
                 });
-                if updated.is_err() {
-                    break;
-                }
-                if open_requested {
-                    cx.update(ensure_shell_main_window);
+                match updated {
+                    Ok(true) => cx.update(ensure_shell_main_window),
+                    Ok(false) => {}
+                    Err(_) => break,
                 }
             }
         }));
@@ -388,17 +374,130 @@ fn ensure_shell_main_window(cx: &mut App) {
     cx.activate(true);
 }
 
+fn enqueue_wake_signal(signal: Option<flowy_shell::WakeSignal>) -> bool {
+    let Some(signal) = signal else {
+        return false;
+    };
+    if !signal.urls.is_empty() {
+        flowy_shell::enqueue_urls(signal.urls);
+    }
+    true
+}
+
+fn apply_deep_links(
+    app: &mut FlowyApp,
+    urls: Vec<String>,
+    cx: &mut Context<'_, FlowyApp>,
+) -> bool {
+    let mut open_requested = false;
+    for url in urls {
+        match flowy_shell::parse_deep_link(&url) {
+            Some(flowy_shell::DeepLink::Invite { code }) => {
+                app.receive_invite_code(code, cx);
+                open_requested = true;
+            }
+            Some(flowy_shell::DeepLink::Open) => {
+                open_requested = true;
+            }
+            None => {}
+        }
+    }
+    open_requested
+}
+
 fn apply_pending_deep_links(
     app: &mut FlowyApp,
     cx: &mut Context<'_, FlowyApp>,
 ) {
-    for url in flowy_shell::take_pending() {
-        match flowy_shell::parse_deep_link(&url) {
-            Some(flowy_shell::DeepLink::Invite { code }) => {
-                app.receive_invite_code(code, cx);
-            }
-            Some(flowy_shell::DeepLink::Open) | None => {}
-        }
+    let pending = flowy_shell::take_pending();
+    if !pending.is_empty() {
+        let _ = apply_deep_links(app, pending, cx);
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::{Duration, apply_pending_deep_links};
+    use crate::app::{Screen, state::ActiveDialog, test_support};
+    use gpui::AppContext as _;
+
+    #[gpui::test]
+    fn legacy_wake_request_enters_deep_link_chain_once_and_hot_loop_ignores_it(
+        cx: &gpui::TestAppContext,
+    ) {
+        flowy_shell::configure_brand(flowy_shell::Brand {
+            product: crate::brand::product(),
+            bundle_id: crate::brand::bundle_id(),
+            url_scheme: crate::brand::url_scheme(),
+            logo_png: crate::brand::logo_png(),
+        });
+        let _ = flowy_shell::take_pending();
+
+        let root = test_support::test_root("legacy-wake");
+        let wake_file = root.join("wake.request");
+        let scheme = crate::brand::url_scheme();
+        std::fs::write(
+            &wake_file,
+            format!("{scheme}://invite/LEGACY_COLD_1\n"),
+        )
+        .expect("write legacy wake.request");
+
+        let (app, mut vcx) =
+            test_support::open_sized_app(cx, &root, 1280., 820.);
+        vcx.update(|_window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                app.start_shell_watch(cx);
+                apply_pending_deep_links(app, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        assert!(
+            !wake_file.exists(),
+            "startup drain_legacy_wake_once must consume wake.request"
+        );
+        assert_eq!(
+            flowy_shell::take_pending(),
+            Vec::<String>::new(),
+            "apply_pending_deep_links must drain enqueued legacy URLs"
+        );
+        vcx.read_entity(&app, |app, _| {
+            assert_eq!(
+                app.invite.inbound_code.as_deref(),
+                Some("LEGACY_COLD_1")
+            );
+            assert_eq!(app.active_dialog, ActiveDialog::Invite);
+        });
+
+        // Write another legacy wake.request after startup and tick the 250ms
+        // shell watch hot loop: take_wake must NOT scan data_root or consume it.
+        std::fs::write(
+            &wake_file,
+            format!("{scheme}://invite/IGNORED_BY_HOT_LOOP\n"),
+        )
+        .expect("write post-boot wake.request");
+        vcx.background_executor
+            .advance_clock(Duration::from_millis(300));
+        vcx.run_until_parked();
+
+        assert!(
+            wake_file.exists(),
+            "250ms hot loop must leave legacy wake.request untouched"
+        );
+        assert_eq!(flowy_shell::take_wake(&root), None);
+        assert_eq!(flowy_shell::take_pending(), Vec::<String>::new());
+        vcx.read_entity(&app, |app, _| {
+            assert_eq!(
+                app.invite.inbound_code.as_deref(),
+                Some("LEGACY_COLD_1")
+            );
+        });
+
+        drop(app);
+        vcx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

@@ -14767,7 +14767,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
         artifact_delivery_available: false,
     };
 
-    // 1. Check announcement mode schema & execution refusal for `query_work_status`
+    // 1. Check announcement & user-turn schemas + execution refusal for `query_work_status`
     let rid_ann = handle.create_router_session().unwrap();
     let ann_reg = super::router::router_tool_registry(
         Arc::downgrade(&handle.inner),
@@ -14782,6 +14782,20 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
             && !ann_props.contains_key("read_request_id"),
         "auto-announcement schema must not expose artifact read params: {ann_props:?}"
     );
+    let user_reg = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        rid_ann.clone(),
+        false,
+    );
+    let q_tool_user = user_reg.get("query_work_status").unwrap();
+    let user_props = q_tool_user.parameters["properties"].as_object().unwrap();
+    assert!(
+        user_props.contains_key("work_id")
+            && user_props.contains_key("artifact_id")
+            && user_props.contains_key("include_full_text")
+            && !user_props.contains_key("read_request_id"),
+        "user-turn schema must omit deprecated read_request_id: {user_props:?}"
+    );
     let ann_res = rt.block_on((q_tool_ann.execute)(
         flowy_agent_core::ToolCallArgs {
             call_id: "ann-q".into(),
@@ -14792,6 +14806,19 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
     ));
     assert!(matches!(
         &ann_res,
+        flowy_agent_core::ToolExecutionResult::Error { code, .. }
+            if code == "ARTIFACT_READ_DISALLOWED"
+    ));
+    let ann_legacy_res = rt.block_on((q_tool_ann.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "ann-q-legacy".into(),
+            name: "query_work_status".into(),
+            arguments: json!({ "read_request_id": "req-legacy" }),
+        },
+        test_ctx(&rid_ann),
+    ));
+    assert!(matches!(
+        &ann_legacy_res,
         flowy_agent_core::ToolExecutionResult::Error { code, .. }
             if code == "ARTIFACT_READ_DISALLOWED"
     ));

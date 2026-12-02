@@ -1,6 +1,6 @@
-# Agent 内核解耦 — 收尾交接
+# Agent 内核解耦 — 收尾交接（历史归档）
 
-状态：六步迁移已落地，`flowy-agent` 依赖树只剩 `flowy-agent-core`、`serde`、`serde_json`、`tokio`；`dsh-rs` 已移除。以下为尚未完成的验收与行为补齐项，供决定是否启动。
+> **状态（已归档）**：`flowy-agent-core` 解耦及主体收尾（`flowy-studio` / `flowy-app` / `flowy-desktop` 编译通过、标题 sidecar、`ChatLine::Reasoning` 推理增量投影）均已完成并合入主干，完整进度见 [agent-core-migration.md](../architecture/agent-core-migration.md)。以下保留当时收尾交接原文作历史归档。
 
 ## 1. 上层消费者编译验证
 

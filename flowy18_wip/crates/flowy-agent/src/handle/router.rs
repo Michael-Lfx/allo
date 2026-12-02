@@ -1427,8 +1427,7 @@ fn query_work_status_tool(
             "properties": {
                 "work_id": { "type": "string", "description": "Optional specific child task ID to inspect or read from." },
                 "artifact_id": { "type": "string", "description": "Optional specific committed deliverable artifact ID from this conversation to inspect or display." },
-                "include_full_text": { "type": "boolean", "description": "When true on a user turn, host validates deliverable ownership/integrity and projects small readable text directly to chat (or preview cards for multiple/large/binary files). Tool returns metadata/status only." },
-                "read_request_id": { "type": "string", "description": "Legacy optional parameter. The host derives the read identity from the current submission." }
+                "include_full_text": { "type": "boolean", "description": "When true on a user turn, host validates deliverable ownership/integrity and projects small readable text directly to chat (or preview cards for multiple/large/binary files). Tool returns metadata/status only." }
             }
         })
     };

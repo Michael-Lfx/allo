@@ -15,6 +15,7 @@ const MAX_WAKE_URLS: usize = 16;
 const MAX_PING_FILES: usize = 16;
 const MAX_QUEUED_URL_FILES: usize = 64;
 const MAX_DRAINED_URLS: usize = MAX_WAKE_URLS * 4;
+const MAX_WAKE_READ_BYTES: u64 = 64 * 1024;
 const STALE_TEMP_AGE: Duration = Duration::from_secs(60);
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -50,13 +51,38 @@ fn sanitize_url(raw: &str) -> String {
 }
 
 fn is_stale(path: &Path, now: SystemTime) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
+    let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
     let Ok(modified) = meta.modified() else {
         return false;
     };
     now.duration_since(modified).unwrap_or_default() >= STALE_TEMP_AGE
+}
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+}
+
+fn read_bounded_wake_text(path: &Path) -> String {
+    use std::io::Read as _;
+
+    let Ok(file) = fs::File::open(path) else {
+        return String::new();
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_WAKE_READ_BYTES)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 fn sweep_stale_temps(dir: &Path, legacy_only: bool, now: SystemTime) {
@@ -139,10 +165,17 @@ fn consume_claimed_urls(
     limit: usize,
     urls: &mut Vec<String>,
 ) -> bool {
+    if !is_regular_non_symlink(source) {
+        return false;
+    }
     if fs::rename(source, claimed).is_err() {
         return false;
     }
-    let text = fs::read_to_string(claimed).unwrap_or_default();
+    let text = if is_regular_non_symlink(claimed) {
+        read_bounded_wake_text(claimed)
+    } else {
+        String::new()
+    };
     let _ = fs::remove_file(claimed);
     for line in text.lines() {
         if urls.len() >= MAX_DRAINED_URLS {
@@ -159,35 +192,40 @@ fn consume_claimed_urls(
     true
 }
 
-/// Atomically consume pending wake requests from other launched instances.
-///
-/// Plain wakes coalesce while deep-link URL payloads drain in strict FIFO order.
+/// Atomically consume any legacy single-file `wake.request` at `data_root`
+/// once on startup and sweep stale `wake.request.*` temp leftovers.
 #[must_use]
-pub fn take_wake(data_root: &Path) -> Option<WakeSignal> {
+pub fn drain_legacy_wake_once(data_root: &Path) -> Option<WakeSignal> {
     let now = SystemTime::now();
     sweep_stale_temps(data_root, true, now);
 
-    let mut saw_any = false;
     let mut urls = Vec::new();
-
-    // Backward compatibility: drain any legacy single-file wake request first.
     let legacy_target = wake_path(data_root);
     let legacy_claimed = data_root.join(format!(
         "{WAKE_FILE}.{}{CLAIMED_SUFFIX}",
         next_request_stamp()
     ));
-    if consume_claimed_urls(
+    consume_claimed_urls(
         &legacy_target,
         &legacy_claimed,
         MAX_DRAINED_URLS,
         &mut urls,
-    ) {
-        saw_any = true;
-    }
+    )
+    .then_some(WakeSignal { urls })
+}
+
+/// Atomically consume pending wake requests from `data_root/wake/`.
+///
+/// Plain wakes coalesce while deep-link URL payloads drain in strict FIFO order.
+#[must_use]
+pub fn take_wake(data_root: &Path) -> Option<WakeSignal> {
+    let now = SystemTime::now();
+    let mut saw_any = false;
+    let mut urls = Vec::new();
 
     let dir = wake_dir(data_root);
     let Ok(entries) = fs::read_dir(&dir) else {
-        return saw_any.then_some(WakeSignal { urls });
+        return None;
     };
 
     let mut pings: Vec<String> = Vec::new();
@@ -218,7 +256,9 @@ pub fn take_wake(data_root: &Path) -> Option<WakeSignal> {
         let source = dir.join(&name);
         let claimed = dir
             .join(format!("{name}.{}{CLAIMED_SUFFIX}", next_request_stamp()));
-        if fs::rename(&source, &claimed).is_ok() {
+        if is_regular_non_symlink(&source)
+            && fs::rename(&source, &claimed).is_ok()
+        {
             saw_any = true;
             let _ = fs::remove_file(&claimed);
         }
@@ -245,7 +285,8 @@ pub fn take_wake(data_root: &Path) -> Option<WakeSignal> {
 mod tests {
     use super::{
         CLAIMED_SUFFIX, MAX_PING_FILES, MAX_QUEUED_URL_FILES, MAX_WAKE_URLS,
-        TMP_SUFFIX, WAKE_FILE, WakeSignal, signal_wake, take_wake, wake_dir,
+        TMP_SUFFIX, WAKE_FILE, WakeSignal, drain_legacy_wake_once, signal_wake,
+        take_wake, wake_dir,
     };
     use std::collections::BTreeSet;
     use std::fs;
@@ -354,23 +395,33 @@ mod tests {
     }
 
     #[test]
-    fn legacy_wake_request_file_is_still_consumed() {
+    fn legacy_wake_request_is_drained_once_and_ignored_by_take_wake() {
         let root = temp_root("legacy");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join(WAKE_FILE), "flowy://invite/LEGACY_1\n").unwrap();
         signal_wake(&root, &["flowy://invite/QUEUE_2".to_owned()]).unwrap();
-        let drained =
-            take_wake(&root).expect("legacy and queued signals should drain");
-        assert_eq!(
-            drained.urls,
-            vec![
-                "flowy://invite/LEGACY_1".to_owned(),
-                "flowy://invite/QUEUE_2".to_owned(),
-            ]
-        );
+
+        let legacy = drain_legacy_wake_once(&root)
+            .expect("legacy wake.request should drain on cold start");
+        assert_eq!(legacy.urls, vec!["flowy://invite/LEGACY_1".to_owned()]);
         assert!(!root.join(WAKE_FILE).exists());
+        assert_eq!(drain_legacy_wake_once(&root), None);
+
+        let queued =
+            take_wake(&root).expect("queued wake/ signals should drain");
+        assert_eq!(queued.urls, vec!["flowy://invite/QUEUE_2".to_owned()]);
         assert_eq!(take_wake(&root), None);
+
+        // Hot-loop `take_wake` must ignore any legacy `wake.request` at root
+        // while continuing to drain `data_root/wake/`.
+        fs::write(root.join(WAKE_FILE), "flowy://invite/IGNORED\n").unwrap();
+        assert_eq!(take_wake(&root), None);
+        assert!(root.join(WAKE_FILE).exists());
+        signal_wake(&root, &["flowy://invite/QUEUE_3".to_owned()]).unwrap();
+        let queued = take_wake(&root).expect("wake/ should still drain");
+        assert_eq!(queued.urls, vec!["flowy://invite/QUEUE_3".to_owned()]);
+        assert!(root.join(WAKE_FILE).exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -408,17 +459,86 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let stale_tmp = dir.join(format!("url-old{TMP_SUFFIX}"));
         let stale_claimed = dir.join(format!("url-old{CLAIMED_SUFFIX}"));
+        let legacy_tmp = root.join(format!("{WAKE_FILE}.old{TMP_SUFFIX}"));
         let legacy_claimed =
             root.join(format!("{WAKE_FILE}.old{CLAIMED_SUFFIX}"));
-        for path in [&stale_tmp, &stale_claimed, &legacy_claimed] {
+        let fresh_legacy_tmp =
+            root.join(format!("{WAKE_FILE}.fresh{TMP_SUFFIX}"));
+        for path in [&stale_tmp, &stale_claimed, &legacy_tmp, &legacy_claimed] {
             let file = fs::File::create(path).unwrap();
             let old = SystemTime::now() - std::time::Duration::from_secs(120);
             file.set_modified(old).unwrap();
         }
+        fs::File::create(&fresh_legacy_tmp).unwrap();
+
+        // Hot-loop `take_wake` sweeps only `data_root/wake/`, not `data_root/`.
         assert_eq!(take_wake(&root), None);
         assert!(!stale_tmp.exists());
         assert!(!stale_claimed.exists());
+        assert!(legacy_tmp.exists());
+        assert!(legacy_claimed.exists());
+
+        // Cold-start `drain_legacy_wake_once` sweeps stale `wake.request.*` files.
+        assert_eq!(drain_legacy_wake_once(&root), None);
+        assert!(!legacy_tmp.exists());
         assert!(!legacy_claimed.exists());
+        assert!(fresh_legacy_tmp.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn drain_legacy_wake_rejects_non_regular_files_and_bounds_read_size() {
+        let root = temp_root("o06-safety");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // A directory at `wake.request` must not be renamed or leave `.claimed`.
+        let legacy_path = root.join(WAKE_FILE);
+        fs::create_dir(&legacy_path).unwrap();
+        assert_eq!(drain_legacy_wake_once(&root), None);
+        assert!(legacy_path.is_dir());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir(&legacy_path).unwrap();
+
+        #[cfg(windows)]
+        {
+            let target_dir = root.join("junction-target");
+            fs::create_dir(&target_dir).unwrap();
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&legacy_path)
+                .arg(&target_dir)
+                .output()
+                .expect("invoke mklink /J");
+            assert!(output.status.success());
+            assert_eq!(drain_legacy_wake_once(&root), None);
+            assert!(fs::symlink_metadata(&legacy_path).is_ok());
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+            fs::remove_dir(&legacy_path).unwrap();
+            fs::remove_dir(&target_dir).unwrap();
+        }
+
+        #[cfg(unix)]
+        {
+            let real = root.join("secret.txt");
+            fs::write(&real, "flowy://invite/SECRET\n").unwrap();
+            std::os::unix::fs::symlink(&real, &legacy_path).unwrap();
+            assert_eq!(drain_legacy_wake_once(&root), None);
+            assert!(fs::symlink_metadata(&legacy_path).is_ok());
+            fs::remove_file(&legacy_path).unwrap();
+            fs::remove_file(&real).unwrap();
+        }
+
+        // Oversized `wake.request` (> 64 KiB) is bounded to MAX_WAKE_READ_BYTES.
+        let mut oversized = String::from("flowy://invite/WITHIN_64K\n");
+        oversized.push_str(&"   \n".repeat(18 * 1024));
+        oversized.push_str("flowy://invite/PAST_64K\n");
+        fs::write(&legacy_path, oversized).unwrap();
+
+        let drained = drain_legacy_wake_once(&root)
+            .expect("oversized wake.request should still drain bounded prefix");
+        assert_eq!(drained.urls, vec!["flowy://invite/WITHIN_64K".to_owned()]);
+        assert!(!legacy_path.exists());
         let _ = fs::remove_dir_all(&root);
     }
 
