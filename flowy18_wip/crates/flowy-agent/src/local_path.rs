@@ -456,10 +456,22 @@ mod tests {
             ))
             .is_none()
         );
+        #[cfg(windows)]
         assert_eq!(
             strip_windows_verbatim_local(Path::new(r"\\?\C:\项目\报告.md")),
             Some(PathBuf::from(r"C:\项目\报告.md"))
         );
+        #[cfg(not(windows))]
+        {
+            assert!(
+                strip_windows_verbatim_local(Path::new(r"\\?\C:\项目\报告.md"))
+                    .is_none()
+            );
+            assert_eq!(
+                strip_windows_verbatim_local(Path::new("/tmp/flowy/report.md")),
+                Some(PathBuf::from("/tmp/flowy/report.md"))
+            );
+        }
         assert_eq!(
             trim_trailing_separators(Path::new(r"C:\")),
             PathBuf::from(r"C:\")
