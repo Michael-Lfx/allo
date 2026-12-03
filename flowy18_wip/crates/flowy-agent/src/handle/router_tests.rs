@@ -36,7 +36,6 @@ fn review_attention_blocks_existing_worker_continuation_and_revision() {
         request_id: None,
         call_id: None,
         caller_submission_id: None,
-        web_access: false,
         dependency: None,
     };
     let first = handle
@@ -1438,7 +1437,8 @@ fn max_slots_1_worker_starts_before_router_finishes_first_reply() {
 
 // =========================================================================
 // Test 3: P1-1 Two ReadOnly Workers run concurrently on same project while
-// ReadWrite Worker waits, AND ReadOnly tool whitelist == ["glob","grep","read_file"]
+// ReadWrite Worker waits, AND ReadOnly tool whitelist ==
+// ["glob","grep","read_file","web_fetch","web_search"]
 // on BOTH Project and Home paths.
 // =========================================================================
 #[test]
@@ -1584,18 +1584,24 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
             .unwrap_or_else(|| panic!("missing recorded request for {key}"));
         assert_eq!(
             req.tool_names,
-            vec!["glob".to_owned(), "grep".to_owned(), "read_file".to_owned()],
-            "ReadOnly worker `{key}` must expose strictly glob/grep/read_file"
+            vec![
+                "glob".to_owned(),
+                "grep".to_owned(),
+                "read_file".to_owned(),
+                "web_fetch".to_owned(),
+                "web_search".to_owned(),
+            ],
+            "ReadOnly worker `{key}` must expose file inspection plus web_search/web_fetch"
         );
     }
 }
 
 // =========================================================================
-// Test 3b: `web_access` adds exactly `web_search` to a ReadOnly Worker, a
-// plain ReadOnly Worker is unchanged, and ReadWrite + `web_access` is refused.
+// Test 3b: both Worker modes expose web_search and web_fetch. A leftover
+// `web_access` argument is ignored and does not reject read_write.
 // =========================================================================
 #[test]
-fn web_access_adds_only_web_search_to_a_read_only_worker() {
+fn workers_expose_web_search_and_web_fetch_in_both_modes() {
     let root = temp_dir("ro-web-access");
     let project = root.join("web-proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -1611,17 +1617,12 @@ fn web_access_adds_only_web_search_to_a_read_only_worker() {
                         (
                             "c-web".into(),
                             "dispatch_work".into(),
-                            json!({"brief": "web-task", "mode": "read_only", "web_access": true, "request_id": "web-1"}),
+                            json!({"brief": "web-task", "mode": "read_only", "request_id": "web-1"}),
                         ),
                         (
-                            "c-plain".into(),
+                            "c-write".into(),
                             "dispatch_work".into(),
-                            json!({"brief": "plain-task", "mode": "read_only", "request_id": "plain-1"}),
-                        ),
-                        (
-                            "c-bad".into(),
-                            "dispatch_work".into(),
-                            json!({"brief": "bad-task", "mode": "read_write", "web_access": true, "request_id": "bad-1"}),
+                            json!({"brief": "write-task", "mode": "read_write", "web_access": true, "request_id": "write-1"}),
                         ),
                     ]);
                 }
@@ -1647,14 +1648,20 @@ fn web_access_adds_only_web_search_to_a_read_only_worker() {
             let works = handle.child_works(&router);
             works.len() == 2 && works.iter().all(|w| w.state == "completed")
         },
-        "both read_only workers completed",
+        "read_only and read_write workers completed",
+    );
+    let works = handle.child_works(&router);
+    assert!(
+        works
+            .iter()
+            .any(|w| w.access_mode == WorkAccessMode::ReadOnly),
+        "read_only worker must be created"
     );
     assert!(
-        handle
-            .child_works(&router)
+        works
             .iter()
-            .all(|w| w.access_mode == WorkAccessMode::ReadOnly),
-        "web_access must never create a non-read-only Worker"
+            .any(|w| w.access_mode == WorkAccessMode::ReadWrite),
+        "read_write worker must be created even if web_access is still sent"
     );
     let recorded = server.recorded();
     let tools_of = |key: &str| {
@@ -1666,8 +1673,9 @@ fn web_access_adds_only_web_search_to_a_read_only_worker() {
         names.sort();
         names
     };
+    let readonly = tools_of("web-task");
     assert_eq!(
-        tools_of("web-task"),
+        readonly,
         vec![
             "glob".to_owned(),
             "grep".to_owned(),
@@ -1676,13 +1684,16 @@ fn web_access_adds_only_web_search_to_a_read_only_worker() {
             "web_search".to_owned()
         ]
     );
-    assert_eq!(
-        tools_of("plain-task"),
-        vec!["glob".to_owned(), "grep".to_owned(), "read_file".to_owned()]
-    );
+    let readwrite = tools_of("write-task");
+    for required in ["web_search", "web_fetch", "write_file"] {
+        assert!(
+            readwrite.iter().any(|name| name == required),
+            "read_write worker missing {required}: {readwrite:?}"
+        );
+    }
     assert!(
-        recorded.iter().all(|r| r.last_user != "bad-task"),
-        "read_write + web_access must be rejected before any Worker runs"
+        !readonly.iter().any(|name| name == "write_file"),
+        "read_only worker must not gain write_file"
     );
 }
 // =========================================================================
@@ -2933,7 +2944,13 @@ fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalat
         .unwrap();
     assert_eq!(
         resumed_req.tool_names,
-        vec!["glob".to_owned(), "grep".to_owned(), "read_file".to_owned()]
+        vec![
+            "glob".to_owned(),
+            "grep".to_owned(),
+            "read_file".to_owned(),
+            "web_fetch".to_owned(),
+            "web_search".to_owned(),
+        ]
     );
     assert_eq!(
         handle.child_works(&router_id)[0].workspace_root.as_deref(),
@@ -11832,7 +11849,6 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             request_id: None,
             call_id: None,
             caller_submission_id: None,
-            web_access: false,
             dependency: Some(WorkDependencySpec {
                 depends_on_work_id: w_a.clone(),
                 mode: DependencyMode::CurrentValid,
@@ -11855,7 +11871,6 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             request_id: None,
             call_id: None,
             caller_submission_id: None,
-            web_access: false,
             dependency: Some(WorkDependencySpec {
                 depends_on_work_id: w_a.clone(),
                 mode: DependencyMode::PinnedVersion,
