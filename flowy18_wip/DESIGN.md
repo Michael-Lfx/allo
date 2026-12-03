@@ -309,10 +309,23 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 | `COPY_FEEDBACK` / `DRAWER_COPY_FEEDBACK` | `1200ms` / `1500ms` | Transient checkmark feedback after copying chat or drawer content |
 | `ARCHIVE_UNDO_TIMEOUT` | `5s` | Auto-dismiss window for conversation archive undo notices |
 
-- **Curves and Springs (Zero Bounce / Zero Overshoot)**:
+- **Curves and Springs (Zero Overshoot for Geometry)**:
   - Allowed curves: `standard()` `(0.2, 0.0, 0.38, 0.9)`, `entrance()` `(0.0, 0.0, 0.38, 0.9)`, `exit()` `(0.2, 0.0, 1.0, 0.9)`, `out_quint()`, `flip_glide()` `(0.22, 1.0, 0.36, 1.0)`, `pulsing_sine()`.
-  - Allowed springs: `spring_snappy()` (`420.0, 34.0, 1.0`, critical damping) for compact popovers/menus, `spring_sheet()` (`320.0, 30.0, 1.0`) for modals/drawers.
-  - **Removed overshoot**: `damped_pop` (`1.08` overshoot) has been removed from `motion.rs` and replaced by monotonic `out_quint()` / `entrance()`.
+  - Allowed springs:
+    - `spring_snappy()` (`420.0, 34.0, 1.0`, light underdamping ~0.83) for compact floating popovers, menus, and icon flips (`rotating_icon` / `rotating_chevron`).
+    - `spring_sheet()` (`320.0, 30.0, 1.0`, light underdamping ~0.84) for modal sheets and side drawers.
+    - `spring_crit()` (`400.0, 40.0, 1.0`, strict critical damping ratio `1.0`, exact zero overshoot) for geometric bounds, `SegmentedControl` sliding indicators, category progress bars, sliders, and bidirectional `collapsible_reveal` height interpolation.
+  - **Removed overshoot**: `damped_pop` (`1.08` overshoot) has been removed from `motion.rs` and replaced by monotonic `out_quint()` / `entrance()` and `spring_crit()`.
+- **GPUI 120fps Native Motion Primitives (`flowy-ui/src/motion.rs` and `chrome.rs`)**:
+  - **Persistent-ID `with_spring` interruptible physics**: Bind animations to stable `ElementId`s so mid-flight reversals (collapse while expanding, tab re-selection, chevron flip reversal) preserve instantaneous position and velocity instead of snapping back to start.
+  - **Bidirectional `collapsible_reveal`**: Driven by `spring_crit()` with `(measured: Entity<f32>, estimated_height: f32)` so even the very first open (`measured == 0.0`) glides smoothly from `0` without jumping; inner content sits inside `flex_shrink_0` + `measure_height` so intermediate clipping never squashes natural height; settled collapsed state (`!expanded && phase <= 0.005`, or immediately when `!expanded` under `MotionPolicy::Reduced`) unmounts children completely for zero Focus/UIA leaks, while settled open state (`expanded && phase >= 0.995`) releases `.h(...)` and `.overflow_hidden()`.
+  - **Sliding-pill `SegmentedControl`**: Uses `PrepaintBounds` on both track and option buttons to store track-relative `(tab.origin.x - track.origin.x, tab.size.width)` inside `window.use_keyed_state` (immune to page scroll and window resize), snaps on frame 0 before initial bounds exist so the pill never flies in from `x = 0`, and animates `(rel_x, width)` via `spring_crit()` and GPU `paint_quad` underneath `interactive()` buttons.
+  - **`rotating_icon` / `rotating_chevron`**: Persistent-ID `with_spring(spring_snappy())` + GPU `Transformation::rotate(radians(...))` (never `TimedTransformation`, which is reserved for continuous `spinning()` loaders); snaps directly under `MotionPolicy::Reduced`.
+  - **Directional and counter reveals (`view_transition_reveal` / `counter_roll_reveal`)**: `MODERATE` (`240ms`) and `COUNTER_ROLL` (`180ms`) with `out_quint()`, pairing opacity with `ENTER_OFFSET` (`8px`) horizontal or `4px` vertical travel scaled by `travel_scale(policy)` (pure opacity fade with zero spatial travel under `Reduced`).
+  - **Zero-reflow GPU `Element::paint` chart morphing**: Interpolate bar heights and arc angles inside `Element::paint` (`paint_quad` / `paint_path`) with a timed `MODERATE` (`240ms`) + `out_quint()` ease (`charts.rs::morph_progress`) without triggering Taffy layout reflows; `spring_crit()` is reserved for `SegmentedControl`, `collapsible_reveal`, and category progress bars.
+- **Zero-Jitter Multi-Column Law**:
+  - Side-by-side multi-column cards MUST never expand inline accordions (expanding one card stretches or desynchronizes sibling columns in the same row). Detailed breakdowns from multi-column cards belong in window-root `ModalShell` or drawers.
+  - Inline bidirectional `collapsible_reveal` is reserved for full-width page-floor cards, standalone single-column sections, or drawer/feed interiors where vertical expansion pushes only uniform lower flow.
 - **Visibility and Accessibility Rules**:
   - **Dark-canvas visibility**: Opacity fade alone disappears on `#1c1c1a`; pair reveal animations with `ENTER_OFFSET` (`8px`) positional travel.
   - **Reduced motion**: Drive animations via `theme.motion_policy()` and `travel_scale(policy)` (returns `0.0` under `MotionPolicy::Reduced`, controlled by OS or `FLOWY_REDUCED_MOTION`). **Never** hardcode `cx.set_reduce_motion(true)` anywhere.
@@ -353,6 +366,13 @@ Built in [`crates/flowy-ui/src/button.rs`](crates/flowy-ui/src/button.rs):
   - `Ghost`: supporting toolbar tools, close triggers, copy/expand actions (`card().opacity(0.)` + transparent border, `ink` `5%`/`6%` hover; `IconButton` always carries a localized `a11y_label`).
   - `Danger`: irreversible deletion only — unfilled red outline (`card().opacity(0.)` + `danger()` foreground + `62%`/`72%` `danger()` border, hovering to `8%`/`10%` `danger()` tint + full `danger()` border; stopping a task or closing a modal is `Secondary` or `Ghost`, not `Danger`).
 - **State Continuity**: Keep `Primary` variant visible while disabled or loading. Disabled controls leave the Tab path; loading controls preserve Tab focus, spin `loader_circle` via `MotionPolicy`, and ignore repeat clicks. Place alternative actions before `Primary` in reading order. Use `interactive()` (never bare `div().on_click()`) for navigation rows, chips, and custom cards.
+
+### Segmented Controls (`SegmentedControl`)
+
+Defined in [`crates/flowy-ui/src/chrome.rs`](crates/flowy-ui/src/chrome.rs) and exported from `flowy_ui`:
+
+- **Geometry & Tokens**: Locked to `theme.control_height(ControlSize::Small)` (`28px`), `radius_control()` (`8px`) outer track (`theme.soft()` + `1px hairline()`, `p(2px)` + `gap(2px)`), `helper_size()` (`12px`) / `control_line_height_for(Small)` (`18px`) option typography, and elevated `px(6.)`-radius sliding active pill (`theme.card()` + `hairline()` in Light; elevated warm graphite + `control_border()` in Dark) rendered via GPU `paint_quad` underneath `interactive()` (`Role::Button`) options.
+- **Physics & Accessibility**: Tracks option bounds relative to the track via `PrepaintBounds` + `window.use_keyed_state`, snaps before frame-0 bounds exist, glides via `spring_crit()` under `MotionPolicy::Full` and snaps immediately under `MotionPolicy::Reduced`, and avoids `Role::MenuItemRadio` or `.aria_expanded(...)` to preserve Windows UIA `InvokePattern`.
 
 ### Text Inputs (`TextField`, `TextAreaField`, `SearchField`)
 

@@ -26,7 +26,10 @@ pub mod icons;
 pub use button::{
     Button, IconButton, button, install_initial_tab_focus, interactive,
 };
-pub use chrome::{FilterTabs, filter_chip, icon_segment, icon_segment_group};
+pub use chrome::{
+    FilterTabs, SegmentedControl, SegmentedOption, filter_chip, icon_segment,
+    icon_segment_group,
+};
 pub use context::*;
 pub use controls::*;
 pub use feedback::*;

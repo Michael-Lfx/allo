@@ -1098,6 +1098,9 @@ impl StudioPanel {
         self.preview_state.clear();
         self.reset_drawer();
         self.close_all_popovers();
+        if self.surface != StudioSurface::Board {
+            self.board_state.view_transition_epoch = 0;
+        }
         self.surface = StudioSurface::Board;
         self.refresh_board_snapshot();
         self.board_state.scroll_to_top();

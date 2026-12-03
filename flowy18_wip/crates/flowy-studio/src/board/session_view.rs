@@ -308,6 +308,7 @@ impl StudioPanel {
     ) -> AnyElement {
         let mode = self.board_state.topology_view;
         let seg = self.render_segmented_control(
+            "board-topo-mode-seg",
             vec![
                 (
                     "topo-mode-tree",
@@ -2919,6 +2920,7 @@ impl StudioPanel {
         let turn_ledger_card = turn_ledger_section.map(|ledger| {
             div()
                 .id("board-turn-ledger-card")
+                .debug_selector(|| "board-turn-ledger-card".to_owned())
                 .w_full()
                 .p(self.theme.space(14.))
                 .rounded(self.theme.radius_card())
@@ -3122,264 +3124,274 @@ impl StudioPanel {
                     .into_any_element();
 
                 // Collapsible per-turn `calls[]` ledger
+                let policy = self.theme.motion_policy();
                 let open = self.board_state.show_turn_ledger;
                 let toggle_label = if open {
                     self.t("board.turn_ledger_hide")
                 } else {
                     self.t("board.turn_ledger_show")
                 };
-                let mut ledger_col =
-                    div().w_full().flex().flex_col().gap(px(6.)).child(
+                let ledger_col = div().w_full().flex().flex_col().child(
+                    theme::interactive(
+                        "board-turn-ledger-toggle",
+                        toggle_label.clone(),
+                        &self.theme,
+                    )
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .py(px(2.))
+                    .text_size(px(11.5))
+                    .text_color(self.theme.muted())
+                    .child(crate::motion::rotating_chevron(
+                        "board-turn-ledger-chevron",
+                        open,
+                        px(12.),
+                        policy,
+                    ))
+                    .child(toggle_label)
+                    .on_click(cx.listener(
+                        |panel, _, _, cx| {
+                            panel.board_state.show_turn_ledger =
+                                !panel.board_state.show_turn_ledger;
+                            cx.notify();
+                        },
+                    )),
+                );
+
+                let inner_radius =
+                    (self.theme.radius_control() - px(1.)).max(px(0.));
+                let last_t_idx = idx.tracked_turn_ids.len().saturating_sub(1);
+                let has_untracked_footer = idx.untracked_turn_count > 0;
+                let mut table = div()
+                    .w_full()
+                    .rounded(self.theme.radius_control())
+                    .border_1()
+                    .border_color(self.theme.hairline())
+                    .bg(self.theme.canvas())
+                    .flex()
+                    .flex_col();
+
+                for (t_i, tid) in idx.tracked_turn_ids.iter().enumerate() {
+                    if t_i > 0 {
+                        table = table.child(theme::h_divider(&self.theme));
+                    }
+                    let row_open =
+                        self.board_state.expanded_turn_ids.contains(tid);
+                    let usage = self.board_credits.turn_usage.get(tid);
+                    let is_loading =
+                        self.board_credits.turn_usage_loading.contains(tid);
+                    let is_err =
+                        self.board_credits.turn_usage_errors.contains(tid);
+
+                    let (model_lbl, calls_lbl, creds_lbl) =
+                        if let Some(u) = usage {
+                            let primary_model = u
+                                .calls
+                                .first()
+                                .map_or("—", |c| c.model_name.as_str())
+                                .to_owned();
+                            (
+                                primary_model,
+                                self.tf(
+                                    "board.turn_calls_n",
+                                    &[("count", &u.call_count.to_string())],
+                                ),
+                                grouped(u.credits_consumed.max(0) as u64),
+                            )
+                        } else if is_loading {
+                            (
+                                self.t("credits.loading"),
+                                String::new(),
+                                "—".to_owned(),
+                            )
+                        } else if is_err {
+                            (
+                                self.t("credits.error"),
+                                self.t("board.turn_retry_hint"),
+                                "—".to_owned(),
+                            )
+                        } else {
+                            ("—".to_owned(), String::new(), "—".to_owned())
+                        };
+
+                    let tid_click = tid.clone();
+                    let needs_fetch = usage.is_none() && !is_loading;
+                    let is_last_row = t_i == last_t_idx
+                        && !has_untracked_footer
+                        && !(row_open && usage.is_some());
+
+                    let turn_hover_bg = self.theme.soft();
+                    table = table.child(
                         theme::interactive(
-                            "board-turn-ledger-toggle",
-                            toggle_label.clone(),
+                            ("board-turn-row", t_i as u64),
+                            format!("Turn #{}", t_i + 1),
                             &self.theme,
                         )
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .when(t_i == 0, |row| row.rounded_t(inner_radius))
+                        .when(is_last_row, |row| row.rounded_b(inner_radius))
+                        .hover(move |s| s.bg(turn_hover_bg))
                         .flex()
                         .items_center()
-                        .gap(px(5.))
-                        .py(px(2.))
-                        .text_size(px(11.5))
-                        .text_color(self.theme.muted())
+                        .justify_between()
+                        .gap(px(6.))
+                        .text_size(px(11.))
                         .child(
-                            (if open {
-                                theme::icons::chevron_down()
-                            } else {
-                                theme::icons::chevron_right()
-                            })
-                            .size(px(12.))
-                            .text_color(self.theme.muted()),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(
+                                    (if row_open {
+                                        theme::icons::chevron_down()
+                                    } else {
+                                        theme::icons::chevron_right()
+                                    })
+                                    .size(px(11.))
+                                    .text_color(self.theme.muted()),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(self.theme.ink())
+                                        .child(format!("T#{}", t_i + 1)),
+                                ),
                         )
-                        .child(toggle_label)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_color(self.theme.muted())
+                                .child(model_lbl),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(self.theme.muted())
+                                .child(calls_lbl),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(self.theme.ink())
+                                .child(creds_lbl),
+                        )
                         .on_click(cx.listener(
-                            |panel, _, _, cx| {
-                                panel.board_state.show_turn_ledger =
-                                    !panel.board_state.show_turn_ledger;
+                            move |panel, _, _, cx| {
+                                if needs_fetch {
+                                    cx.emit(StudioEvent::FetchTurnUsage {
+                                        turn_id: tid_click.clone(),
+                                    });
+                                } else {
+                                    panel
+                                        .board_state
+                                        .toggle_turn_row(tid_click.clone());
+                                }
                                 cx.notify();
                             },
                         )),
                     );
 
-                if open {
-                    let inner_radius =
-                        (self.theme.radius_control() - px(1.)).max(px(0.));
-                    let last_t_idx =
-                        idx.tracked_turn_ids.len().saturating_sub(1);
-                    let has_untracked_footer = idx.untracked_turn_count > 0;
-                    let mut table = div()
-                        .w_full()
-                        .rounded(self.theme.radius_control())
-                        .border_1()
-                        .border_color(self.theme.hairline())
-                        .bg(self.theme.canvas())
-                        .flex()
-                        .flex_col();
-
-                    for (t_i, tid) in idx.tracked_turn_ids.iter().enumerate() {
-                        if t_i > 0 {
-                            table = table.child(theme::h_divider(&self.theme));
-                        }
-                        let row_open =
-                            self.board_state.expanded_turn_ids.contains(tid);
-                        let usage = self.board_credits.turn_usage.get(tid);
-                        let is_loading =
-                            self.board_credits.turn_usage_loading.contains(tid);
-                        let is_err =
-                            self.board_credits.turn_usage_errors.contains(tid);
-
-                        let (model_lbl, calls_lbl, creds_lbl) =
-                            if let Some(u) = usage {
-                                let primary_model = u
-                                    .calls
-                                    .first()
-                                    .map_or("—", |c| c.model_name.as_str())
-                                    .to_owned();
-                                (
-                                    primary_model,
-                                    self.tf(
-                                        "board.turn_calls_n",
-                                        &[("count", &u.call_count.to_string())],
-                                    ),
-                                    grouped(u.credits_consumed.max(0) as u64),
-                                )
-                            } else if is_loading {
-                                (
-                                    self.t("credits.loading"),
-                                    String::new(),
-                                    "—".to_owned(),
-                                )
-                            } else if is_err {
-                                (
-                                    self.t("credits.error"),
-                                    self.t("board.turn_retry_hint"),
-                                    "—".to_owned(),
-                                )
-                            } else {
-                                ("—".to_owned(), String::new(), "—".to_owned())
-                            };
-
-                        let tid_click = tid.clone();
-                        let needs_fetch = usage.is_none() && !is_loading;
-                        let is_last_row = t_i == last_t_idx
-                            && !has_untracked_footer
-                            && !(row_open && usage.is_some());
-
-                        let turn_hover_bg = self.theme.soft();
-                        table = table.child(
-                            theme::interactive(
-                                ("board-turn-row", t_i as u64),
-                                format!("Turn #{}", t_i + 1),
-                                &self.theme,
-                            )
+                    if row_open && let Some(u) = usage {
+                        let is_last_sub =
+                            t_i == last_t_idx && !has_untracked_footer;
+                        let mut sub = div()
                             .w_full()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .when(t_i == 0, |row| row.rounded_t(inner_radius))
-                            .when(is_last_row, |row| {
-                                row.rounded_b(inner_radius)
-                            })
-                            .hover(move |s| s.bg(turn_hover_bg))
+                            .px(px(16.))
+                            .py(px(5.))
+                            .when(is_last_sub, |s| s.rounded_b(inner_radius))
+                            .bg(self.theme.card())
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .child(
+                            .flex_col()
+                            .gap(px(3.));
+                        for call in &u.calls {
+                            sub = sub.child(
                                 div()
+                                    .w_full()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.))
+                                    .justify_between()
+                                    .gap(px(6.))
+                                    .text_size(px(10.5))
                                     .child(
-                                        (if row_open {
-                                            theme::icons::chevron_down()
-                                        } else {
-                                            theme::icons::chevron_right()
-                                        })
-                                        .size(px(11.))
-                                        .text_color(self.theme.muted()),
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .text_color(self.theme.muted())
+                                            .child(format!(
+                                                "{} ({})",
+                                                call.model_name,
+                                                call.call_status
+                                            )),
                                     )
                                     .child(
                                         div()
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .flex_none()
                                             .text_color(self.theme.ink())
-                                            .child(format!("T#{}", t_i + 1)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_color(self.theme.muted())
-                                    .child(model_lbl),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(self.theme.muted())
-                                    .child(calls_lbl),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(creds_lbl),
-                            )
-                            .on_click(cx.listener(
-                                move |panel, _, _, cx| {
-                                    if needs_fetch {
-                                        cx.emit(StudioEvent::FetchTurnUsage {
-                                            turn_id: tid_click.clone(),
-                                        });
-                                    } else {
-                                        panel
-                                            .board_state
-                                            .toggle_turn_row(tid_click.clone());
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        );
-
-                        if row_open && let Some(u) = usage {
-                            let is_last_sub =
-                                t_i == last_t_idx && !has_untracked_footer;
-                            let mut sub = div()
-                                .w_full()
-                                .px(px(16.))
-                                .py(px(5.))
-                                .when(is_last_sub, |s| {
-                                    s.rounded_b(inner_radius)
-                                })
-                                .bg(self.theme.card())
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.));
-                            for call in &u.calls {
-                                sub = sub.child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(6.))
-                                        .text_size(px(10.5))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .truncate()
-                                                .text_color(self.theme.muted())
-                                                .child(format!(
-                                                    "{} ({})",
-                                                    call.model_name,
-                                                    call.call_status
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_color(self.theme.ink())
-                                                .child(grouped(
-                                                    call.credit_consumed.max(0)
-                                                        as u64,
-                                                )),
-                                        ),
-                                );
-                            }
-                            table = table.child(sub);
-                        }
-                    }
-
-                    if idx.untracked_turn_count > 0 {
-                        table =
-                            table.child(theme::h_divider(&self.theme)).child(
-                                div()
-                                    .w_full()
-                                    .px(px(8.))
-                                    .py(px(5.))
-                                    .rounded_b(inner_radius)
-                                    .text_size(px(10.5))
-                                    .text_color(self.theme.muted())
-                                    .child(
-                                        self.tf(
-                                            "board.session_turns_legacy_sub",
-                                            &[(
-                                                "count",
-                                                &idx.untracked_turn_count
-                                                    .to_string(),
-                                            )],
-                                        ),
+                                            .child(grouped(
+                                                call.credit_consumed.max(0)
+                                                    as u64,
+                                            )),
                                     ),
                             );
+                        }
+                        table = table.child(sub);
                     }
-                    ledger_col = ledger_col.child(table);
                 }
+
+                if idx.untracked_turn_count > 0 {
+                    table = table.child(theme::h_divider(&self.theme)).child(
+                        div()
+                            .w_full()
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded_b(inner_radius)
+                            .text_size(px(10.5))
+                            .text_color(self.theme.muted())
+                            .child(self.tf(
+                                "board.session_turns_legacy_sub",
+                                &[(
+                                    "count",
+                                    &idx.untracked_turn_count.to_string(),
+                                )],
+                            )),
+                    );
+                }
+
+                let row_pitch_px = 29.0_f32;
+                let footer_h = if has_untracked_footer { 24.0 } else { 0.0 };
+                let estimated_h = (idx.tracked_turn_ids.len() as f32)
+                    .mul_add(row_pitch_px, 8.0 + footer_h);
+                let state_key: gpui::ElementId =
+                    gpui::SharedString::from(format!(
+                        "board-turn-ledger-h-{}-{}",
+                        group.session_id,
+                        idx.tracked_turn_ids.len()
+                    ))
+                    .into();
+                let ledger_reveal = crate::board::KeyedCollapsibleReveal {
+                    state_key,
+                    reveal_id: "board-turn-ledger-reveal".into(),
+                    expanded: open,
+                    estimated_height: estimated_h,
+                    policy,
+                    content: div()
+                        .w_full()
+                        .pt(px(6.))
+                        .child(table)
+                        .into_any_element(),
+                };
+                let ledger_col = ledger_col.child(ledger_reveal);
 
                 (tile, Some(ledger_col.into_any_element()))
             }

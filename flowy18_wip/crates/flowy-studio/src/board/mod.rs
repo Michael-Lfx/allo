@@ -24,7 +24,8 @@ mod tests;
 
 use flowy_ui as theme;
 use gpui::{
-    AnyElement, Context, FontWeight, Rgba, Window, div, prelude::*, px,
+    AnyElement, App, Context, ElementId, FontWeight, Rgba, Window, div,
+    prelude::*, px,
 };
 
 use crate::board::state::{BoardGranularity, BoardScope};
@@ -37,6 +38,43 @@ use crate::ports::{
 
 pub use state::BoardState;
 pub use trace_panel::TraceFilter;
+
+pub(in crate::board) fn effective_motion_policy(
+    policy: theme::MotionPolicy,
+    cx: &App,
+) -> theme::MotionPolicy {
+    if cx.reduce_motion() {
+        theme::MotionPolicy::Reduced
+    } else {
+        policy
+    }
+}
+
+#[derive(gpui::IntoElement)]
+pub(in crate::board) struct KeyedCollapsibleReveal {
+    pub(in crate::board) state_key: ElementId,
+    pub(in crate::board) reveal_id: ElementId,
+    pub(in crate::board) expanded: bool,
+    pub(in crate::board) estimated_height: f32,
+    pub(in crate::board) policy: theme::MotionPolicy,
+    pub(in crate::board) content: AnyElement,
+}
+
+impl gpui::RenderOnce for KeyedCollapsibleReveal {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let measured =
+            window.use_keyed_state(self.state_key, cx, |_, _| 0.0_f32);
+        let policy = effective_motion_policy(self.policy, cx);
+        crate::motion::collapsible_reveal(
+            self.reveal_id,
+            self.expanded,
+            measured,
+            self.estimated_height,
+            policy,
+            self.content,
+        )
+    }
+}
 
 /// Localized role label key for one persona role (shared by topology, crew rows, and modals).
 #[must_use]
@@ -373,6 +411,22 @@ impl StudioPanel {
             ),
             None => self.render_board_global_view(now_ms, tz_offset_secs, cx),
         };
+        let policy = effective_motion_policy(self.theme.motion_policy(), cx);
+        let body_content = if self.board_state.view_transition_epoch > 0
+            && crate::motion::travel_scale(policy) > 0.0
+        {
+            crate::motion::view_transition_reveal(
+                (
+                    "board-view-transition",
+                    self.board_state.view_transition_epoch,
+                ),
+                self.board_state.view_transition_dir,
+                policy,
+                body_content,
+            )
+        } else {
+            body_content
+        };
 
         let scrollable_body =
             theme::scroll_area("board-main-scroll", &self.theme)
@@ -585,6 +639,7 @@ impl StudioPanel {
             None => {
                 let gran = self.board_state.granularity;
                 let gran_tabs = self.render_segmented_control(
+                    "board-gran-seg",
                     vec![
                         (
                             "board-gran-day",
