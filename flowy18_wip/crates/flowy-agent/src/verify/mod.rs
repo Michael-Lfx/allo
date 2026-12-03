@@ -117,6 +117,13 @@ pub use self::resolver::{
     ResolveOutcome, apply_disambiguation_selection, resolve_contract_sync,
 };
 
+/// ZIP-bomb preflight shared with Office reading.
+///
+/// Budgets stay in the deck verifier. Verification reports are unchanged.
+pub fn preflight_ooxml_archive(bytes: &[u8]) -> Result<(), String> {
+    ooxml::preflight_pptx_archive(bytes)
+}
+
 fn format_verification_summary(report: &VerifyReport) -> String {
     if report.ok {
         return "verification passed".to_owned();

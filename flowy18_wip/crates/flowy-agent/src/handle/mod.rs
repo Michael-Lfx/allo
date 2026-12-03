@@ -83,8 +83,11 @@ pub use self::attention::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     AttentionTargetResolution, pending_card_summary_title,
 };
+#[cfg(test)]
+pub use self::guards::read_only_tool_registry;
+pub use self::guards::tool_registry;
 pub use self::guards::{confined_to, has_reserved_device_component};
-use self::guards::{ensure_tool_cwd, tool_registry, tool_target};
+use self::guards::{ensure_tool_cwd, tool_target};
 use self::observer::{
     apply_delivery_commit_to_live, clear_live_heartbeat, confirm_commit_audit,
     extract_session_preview, mark_delivery_failed, persist_index,

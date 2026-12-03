@@ -1071,6 +1071,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef29b910ef2b9dbecc60168d1568d643c633b0518af970c17e83bd5f6e2c94f"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2380,6 +2391,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "undoc",
  "url",
  "zip 2.6.1",
 ]
@@ -6461,7 +6473,7 @@ dependencies = [
  "oxml-drawing",
  "oxml-layout",
  "oxml-sml",
- "quick-xml",
+ "quick-xml 0.41.0",
 ]
 
 [[package]]
@@ -6470,7 +6482,7 @@ version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a037e657838af6b441b8bb139a87f8b1a3971ef2b8d45597b3b459bdbf306e5"
 dependencies = [
- "quick-xml",
+ "quick-xml 0.41.0",
  "thiserror 2.0.21",
 ]
 
@@ -6481,7 +6493,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9546caf45226f0c12f752e947b9ddf0f44b31d1daf3168cb013145c1f262c58"
 dependencies = [
  "oxml-core",
- "quick-xml",
+ "quick-xml 0.41.0",
 ]
 
 [[package]]
@@ -6512,7 +6524,7 @@ version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74e434c521bd393b1f3d0b8f8b8b8e7a4ba276e403918b74704d27c629af7bd2"
 dependencies = [
- "quick-xml",
+ "quick-xml 0.41.0",
  "thiserror 2.0.21",
  "zip 9.8.1",
 ]
@@ -6542,7 +6554,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "80869d2aa05d37b6fc5ee5db908a7bbb115570332994e122356e2c07f47e941d"
 dependencies = [
  "oxml-opc",
- "quick-xml",
+ "quick-xml 0.41.0",
  "thiserror 2.0.21",
 ]
 
@@ -7183,6 +7195,15 @@ name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
 ]
@@ -7836,7 +7857,7 @@ dependencies = [
  "oxml-opc",
  "oxml-pdf",
  "oxml-sml",
- "quick-xml",
+ "quick-xml 0.41.0",
  "rpptx-layout",
  "rpptx-oxml",
  "rpptx-render",
@@ -7870,7 +7891,7 @@ dependencies = [
  "oxml-core",
  "oxml-drawing",
  "oxml-opc",
- "quick-xml",
+ "quick-xml 0.41.0",
 ]
 
 [[package]]
@@ -9792,6 +9813,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
+name = "undoc"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9b15e055409617efdecb4a3b7c4e326673086d4ddd3a1dafcdeb13c119d0a5e"
+dependencies = [
+ "cfb",
+ "flate2",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "unicode-width",
+ "unparser-shared",
+ "zip 9.8.1",
+]
+
+[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9877,6 +9916,12 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "unparser-shared"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6c10cbfd80a3a0b11f39fc9b0c5b4cd4560114c50e643ddf115f1e23fbe865d"
 
 [[package]]
 name = "untrusted"
@@ -10296,7 +10341,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 
@@ -11320,7 +11365,7 @@ checksum = "a6c2ad15e0e922856ee89afe862b8992334bbe7953adad56cd1199358cb30566"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
- "quick-xml",
+ "quick-xml 0.41.0",
  "x11",
 ]
 
@@ -11788,6 +11833,7 @@ dependencies = [
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
+ "zopfli",
 ]
 
 [[package]]

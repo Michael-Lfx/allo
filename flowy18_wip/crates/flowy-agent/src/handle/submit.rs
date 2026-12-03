@@ -564,7 +564,7 @@ impl Harness {
             run_config.pre_tool_hook = None;
             run_config.system = append_skill_listing(
                 &format!(
-                    "{BASE_BEHAVIOR_PROMPT} You are running in read-only inspection mode. Inspect files using only read_file, glob, and grep. {WEB_TOOLS_HINT} Do not attempt to modify files or execute shell commands."
+                    "{BASE_BEHAVIOR_PROMPT} You are running in read-only inspection mode. Inspect files using only read_file, glob, and grep. Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files are read with read_file and returned as Markdown. {WEB_TOOLS_HINT} Do not attempt to modify files or execute shell commands."
                 ),
                 &skills,
             );
@@ -760,6 +760,9 @@ impl Harness {
                 append_skill_listing(&run_config.system, &skills);
             run_config.system.push(' ');
             run_config.system.push_str(WEB_TOOLS_HINT);
+            run_config.system.push_str(
+                " To read an existing Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) file, call read_file and return its Markdown. An absolute local path outside the task workspace is valid. Do this even if the task mentions shell, Python, pandoc, or unzip. Do not write an extractor script.",
+            );
             let providers = if scoped_target_lock.is_some() {
                 Vec::new()
             } else {

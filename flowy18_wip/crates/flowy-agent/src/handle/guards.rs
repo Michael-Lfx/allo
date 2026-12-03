@@ -664,7 +664,7 @@ pub(super) fn session_working_directory(
     workspace.map_or_else(|| ensure_tool_cwd(root), |item| item.root.clone())
 }
 
-pub(super) fn tool_registry(
+pub fn tool_registry(
     cwd: &Path,
     data_root: &Path,
     skills: &[InstalledSkill],
@@ -672,6 +672,7 @@ pub(super) fn tool_registry(
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
     register_builtin_tools(&registry);
+    crate::office_read::install_office_read_file(&registry);
     registry.register(crate::pptx::definition());
     registry.register(pi_shell_definition_for_host(cwd, data_root));
     // The app has no todo surface yet; expose only tools whose results the
@@ -702,13 +703,14 @@ pub(super) fn tool_registry(
 /// Exposes the built-in inspection tools (`read_file`, `glob`, `grep`)
 /// confined by `path_guard`, with zero shell, write, deck, or publish tools.
 /// Callers add the built-in `web_search` and `web_fetch` tools on top.
-pub(super) fn read_only_tool_registry(
+pub fn read_only_tool_registry(
     cwd: &Path,
     skills: &[InstalledSkill],
     active_skills: Vec<SkillId>,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
     register_builtin_tools(&registry);
+    crate::office_read::install_office_read_file(&registry);
     registry.unregister("write_file");
     registry.unregister("edit_file");
     registry.unregister("todo_write");
@@ -753,6 +755,10 @@ pub(super) fn shell_policy_guard(
 
 /// Host policy for file tools. The platform shell is handled by dedicated
 /// guards because it executes commands rather than host file paths.
+///
+/// `read_file` may open an absolute local regular file outside the task
+/// workspace. Writes, globs, and greps stay inside the workspace or an
+/// installed skill root. UNC, device, and symlink paths stay refused.
 pub(super) fn path_guard(
     root: &Path,
     skills: &[InstalledSkill],
@@ -787,12 +793,20 @@ pub(super) fn path_guard(
         .iter()
         .find(|skill| confined_to(&skill.root, &path.to_string_lossy()))
     else {
+        if args.name == "read_file" && host_file_read_allowed(raw) {
+            return None;
+        }
         return Some(format!("path escapes the working directory: {raw}"));
     };
     if matches!(args.name.as_str(), "read_file" | "grep") {
         lock(active).insert(skill.id.clone());
     }
     None
+}
+
+/// An absolute local regular file, after UNC, device, and symlink checks.
+fn host_file_read_allowed(raw: &str) -> bool {
+    crate::local_path::resolve_safe_local_file(raw).is_some()
 }
 
 pub(super) fn skill_scope(
