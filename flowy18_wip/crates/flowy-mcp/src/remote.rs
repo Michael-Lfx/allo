@@ -1,8 +1,8 @@
 //! Minimal remote MCP client over Streamable HTTP (POST only).
 //!
-//! Built for the built-in web tools, not for mounting arbitrary servers. It
-//! never goes through [`crate::hub::McpHub`], so a remote server's raw tools
-//! are never exposed to the model. Scope is `tools/list` and `tools/call`.
+//! Built for the built-in web tools, not for mounting arbitrary servers. A
+//! remote server's raw tools are never exposed to the model. Scope is
+//! `tools/list` and `tools/call`.
 //!
 //! * **Profile**: [`Handshake::None`] sends bare JSON-RPC requests (measured
 //!   against Parallel on 2026-12-02: no `initialize`, no session needed).

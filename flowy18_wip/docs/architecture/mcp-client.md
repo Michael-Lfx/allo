@@ -1,6 +1,6 @@
 # MCP 客户端（`flowy-mcp`）· 技术方案
 
-> **状态**：🔧 部分实现（stdio ＋ tools、`flowy-agent` 接入与设置页已落；Streamable HTTP 见 §2.2）
+> **状态（2026-12-03）**：🗑️ 用户自配本地 stdio MCP 已移除。本文仅保留历史设计；当前 `flowy-mcp` 只保留 `remote` 模块供内置联网工具使用。
 > **核心原则**：MCP 工具只是又一个 `ToolProvider`。协议交给官方 `rmcp`，审批、按需激活与注册注销全部复用宿主现有机制，`flowy-agent-core` 不改一行。
 
 [← 架构索引](README.md)

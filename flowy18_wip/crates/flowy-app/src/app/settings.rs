@@ -12,7 +12,6 @@ pub(super) enum Page {
     General,
     Appearance,
     Data,
-    Mcp,
     About,
 }
 
@@ -23,7 +22,6 @@ impl Page {
             Self::General => "settings.general",
             Self::Appearance => "settings.appearance",
             Self::Data => "settings.data",
-            Self::Mcp => "settings.mcp",
             Self::About => "settings.about",
         }
     }
@@ -44,7 +42,7 @@ const GROUPS: &[(&str, &[Page])] = &[
         "settings.group_settings",
         &[Page::General, Page::Appearance],
     ),
-    ("settings.group_data", &[Page::Data, Page::Mcp]),
+    ("settings.group_data", &[Page::Data]),
 ];
 
 const BOTTOM: &[Page] = &[Page::About];
@@ -58,9 +56,7 @@ impl FlowyApp {
         self.activate_dialog(super::state::ActiveDialog::Settings, cx);
         self.settings.page = page;
         self.settings.picker = Picker::None;
-        if page == Page::Mcp {
-            self.reload_mcp(cx);
-        } else if page == Page::About {
+        if page == Page::About {
             self.mark_current_ota_notification_read(cx);
         }
         cx.notify();
@@ -147,7 +143,7 @@ impl FlowyApp {
         match self.settings.page {
             Page::Appearance => Some(self.t("a11y.scroll_appearance")),
             Page::Account => Some(self.t("a11y.scroll_settings_account")),
-            Page::General | Page::Data | Page::Mcp | Page::About => None,
+            Page::General | Page::Data | Page::About => None,
         }
     }
 
@@ -355,9 +351,7 @@ impl FlowyApp {
             .on_click(cx.listener(move |app, _event, _window, cx| {
                 app.settings.page = page;
                 app.settings.picker = Picker::None;
-                if page == Page::Mcp {
-                    app.reload_mcp(cx);
-                } else if page == Page::About {
+                if page == Page::About {
                     app.mark_current_ota_notification_read(cx);
                 }
                 cx.notify();
@@ -376,7 +370,6 @@ impl FlowyApp {
             }
             Page::About => return self.about_body(cx).into_any_element(),
             Page::Data => return self.data_body(cx).into_any_element(),
-            Page::Mcp => return self.mcp_body(cx).into_any_element(),
             Page::General => {}
         }
         let language_control = theme::anchor_trigger(
