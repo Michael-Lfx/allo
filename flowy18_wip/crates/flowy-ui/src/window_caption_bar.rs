@@ -168,7 +168,7 @@ impl WindowCaptionBar {
                 .font(ui_font())
                 .text_size(caption.size)
                 .line_height(caption.line_height)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::NORMAL)
                 .text_color(theme.muted())
                 .child(self.labels.title)
                 .debug_selector(|| "window-caption-title".to_owned());

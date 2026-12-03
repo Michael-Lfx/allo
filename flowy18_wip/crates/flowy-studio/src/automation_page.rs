@@ -808,7 +808,8 @@ impl StudioPanel {
             })
             .flex()
             .items_center()
-            .text_sm()
+            .font(ui::ui_font())
+            .text_size(self.theme.caption_size())
             .text_color(if open {
                 self.theme.ink()
             } else {

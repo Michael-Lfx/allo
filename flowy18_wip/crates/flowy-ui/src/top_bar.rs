@@ -265,7 +265,7 @@ pub fn top_bar_badge(
         .font(ui_font())
         .text_size(caption.size)
         .line_height(caption.line_height)
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::NORMAL)
         .text_color(theme.ink())
         .whitespace_nowrap()
         .child(label.into())
@@ -380,6 +380,7 @@ impl TopBarTab {
         let show_close = !self.pinned && self.on_close.is_some();
         let compact_inactive = self.compact && !active && self.icon.is_some();
         let control_h = top_bar_control_height(&theme);
+        let caption = theme.text_metrics(TextRole::Caption);
         let transparent = theme.canvas().opacity(0.);
         let hover_bg =
             theme.ink().opacity(if theme.dark { 0.06 } else { 0.04 });
@@ -410,13 +411,13 @@ impl TopBarTab {
             .text_color(fg)
             .when(compact_inactive, |el| el.px(px(8.)))
             .when(!compact_inactive, |el| {
-                el.pl(px(10.)).pr(if show_close { px(4.) } else { px(10.) })
+                el.pl(px(8.)).pr(if show_close { px(4.) } else { px(8.) })
             })
             .when(!active, |el| {
                 el.hover(move |style| style.bg(hover_bg).text_color(hover_ink))
             })
             .when_some(self.icon, |el, icon| {
-                el.child(icon.size(px(14.)).flex_none())
+                el.child(icon.size(px(13.)).flex_none())
             })
             .when(!compact_inactive, |el| {
                 el.child(
@@ -427,13 +428,9 @@ impl TopBarTab {
                         .whitespace_nowrap()
                         .truncate()
                         .font(ui_font())
-                        .text_size(theme.body_size())
-                        .line_height(theme.control_line_height())
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
+                        .text_size(caption.size)
+                        .line_height(caption.line_height)
+                        .font_weight(FontWeight::NORMAL)
                         .child(self.label),
                 )
             })

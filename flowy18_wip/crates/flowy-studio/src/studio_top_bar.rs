@@ -272,19 +272,38 @@ impl StudioPanel {
             .gap(self.theme.space(8.))
             .occlude()
             .when(can_return_to_chat, |row| {
+                let colors =
+                    self.theme.control_colors(theme::ControlVariant::Secondary);
+                let caption = self.theme.text_metrics(theme::TextRole::Caption);
+                let label = self.t("studio.return_to_chat");
                 row.child(
-                    theme::Button::new(
+                    theme::interactive(
                         "return-to-chat",
-                        self.t("studio.return_to_chat"),
-                    )
-                    .size(theme::ControlSize::Small)
-                    .height(control_h)
-                    .render(
+                        label.clone(),
                         &self.theme,
-                        cx.listener(|panel, _, _, cx| {
-                            panel.set_surface(StudioSurface::Chat, cx);
-                        }),
-                    ),
+                    )
+                    .h(control_h)
+                    .px(self.theme.control_padding(theme::ControlSize::Small))
+                    .rounded(self.theme.radius_control())
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.background)
+                    .text_color(colors.foreground)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .font(theme::ui_font())
+                    .text_size(caption.size)
+                    .line_height(caption.line_height)
+                    .font_weight(FontWeight::NORMAL)
+                    .hover(move |style| {
+                        style.bg(colors.hover).border_color(colors.hover_border)
+                    })
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.set_surface(StudioSurface::Chat, cx);
+                    }))
+                    .child(label),
                 )
             })
             .when(in_chat, |row| {
@@ -376,6 +395,7 @@ impl StudioPanel {
     fn env_status_pill(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let dot_color = self.theme.status_attention();
         let label = self.t("env.pill_attention");
+        let caption = self.theme.text_metrics(theme::TextRole::Caption);
         theme::anchor_trigger(
             theme::interactive("env-status-pill", label.clone(), &self.theme)
                 .h(theme::top_bar_control_height(&self.theme))
@@ -386,8 +406,9 @@ impl StudioPanel {
                 .items_center()
                 .gap(px(6.))
                 .font(theme::ui_font())
-                .text_size(self.theme.caption_size())
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(caption.size)
+                .line_height(caption.line_height)
+                .font_weight(FontWeight::NORMAL)
                 .text_color(self.theme.status_attention())
                 .cursor_pointer()
                 .hover(|style| style.bg(self.theme.dock_hover()))
@@ -443,6 +464,7 @@ impl StudioPanel {
     }
 
     fn credit_pill(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let caption = self.theme.text_metrics(theme::TextRole::Caption);
         theme::anchor_trigger(
             theme::interactive(
                 "credit-pill",
@@ -469,9 +491,9 @@ impl StudioPanel {
             .child(
                 div()
                     .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .line_height(self.theme.control_line_height())
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(caption.size)
+                    .line_height(caption.line_height)
+                    .font_weight(FontWeight::NORMAL)
                     .child(self.credits_label()),
             ),
             "credit-pill-trigger",

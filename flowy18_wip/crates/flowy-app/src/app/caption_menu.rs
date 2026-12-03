@@ -168,7 +168,7 @@ impl FlowyApp {
                 .font(theme::ui_font())
                 .text_size(caption.size)
                 .line_height(caption.line_height)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::NORMAL)
                 .text_color(if open { hover_ink } else { default_ink })
                 .when(open, |el| el.bg(hover_bg))
                 .hover(move |style| style.bg(hover_bg).text_color(hover_ink))
