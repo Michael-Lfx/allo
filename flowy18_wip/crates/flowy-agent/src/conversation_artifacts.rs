@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use flowy_agent_core::tools::is_windows_reparse_point;
 use flowy_agent_core::{
     ContentBlock, DeliveryCommit, Message, MessageSource, Role, SessionOrigin,
     SessionRecord, SessionRole, WorkAccessMode,
@@ -503,10 +504,6 @@ fn hex(bytes: &[u8]) -> String {
 
 fn now_ms() -> u64 {
     crate::handle::now_ms()
-}
-
-fn is_windows_reparse_point(metadata: &fs::Metadata) -> bool {
-    flowy_agent_core::tools::is_windows_reparse_point(metadata)
 }
 
 #[cfg(test)]
