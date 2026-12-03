@@ -24,9 +24,26 @@ const PLAIN_KEYS: Record<string, { zh: string; en: string }> = {
     zh: '这些自测题对应的知识组：能答上来 = 这部分你已会。',
     en: 'Each self-check question maps to a group of knowledge: if you can answer it, you already know that part.',
   },
-  learningGraphGateDoorCoversNone: {
-    zh: '暂无对应知识组',
-    en: 'No knowledge groups mapped yet',
+  // ac5-1（grill Q26）：零覆盖门口 = 前提自检参考项——不可勾选、不在已会
+  // 声明范围内；旧「暂无对应知识组」随参考项分支退场。
+  learningGraphGateDoorReferenceTitle: {
+    zh: '前提自检参考项',
+    en: 'Prerequisite self-check',
+  },
+  learningGraphGateDoorReferenceHint: {
+    zh: '入门前的自检项，不属于本课内容，也不在已会声明范围内。',
+    en: 'A self-check before you start — not part of this course and not part of the declared-known set.',
+  },
+  learningGraphGateDoorReferenceAria: {
+    zh: '前提自检参考项，不可勾选',
+    en: 'Prerequisite self-check, not selectable',
+  },
+  // ac5-1 Q35（option a）：参考项在场 + 未带基础声明时的指路句——正当出路
+  // 是建课时填基础声明抬起点；引号内 label 与 ac10 建课弹窗输入口的文案
+  // 「已经学过一些？」/ "Already know some of this?" 同源。
+  learningGraphGateDoorReferenceBasisHint: {
+    zh: '这些你已经会？建课时在「已经学过一些？」里填上学过什么，起点会抬高。',
+    en: 'Already know these? Fill in what you\'ve learned under "Already know some of this?" when you create the course — the starting point will rise.',
   },
   learningGraphBasisConfirmContent: {
     zh: '确认后，勾选的 {{count}} 项内容视为你已掌握：不再生成或安排这部分学习，也不计 XP。声明只能进行一次，确认后不可修改。',

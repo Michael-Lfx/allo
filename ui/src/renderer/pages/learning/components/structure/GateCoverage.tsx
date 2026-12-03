@@ -15,6 +15,21 @@ export function criterionSummary(criterion: string, max = 20): string {
   return chars.length <= max ? criterion : `${chars.slice(0, max).join('')}…`;
 }
 
+/** 后端建课未带基础声明时的地形回执占位文案（structure_gen / structure_view
+ * 缺省口径，与 ac10 病历同源）：回执是「假定起点」，占位不是学习者的声明。 */
+export const LEARNER_BASIS_UNDECLARED_RECEIPT = '纯零基础（未声明）';
+
+/**
+ * 地形回执 `learner_basis_assumed` 是否承载学习者真实声明过的基础
+ * （ac5-1 Q35 提示线的开关判据）：空/缺席、或恰为「纯零基础（未声明）」
+ * 占位都算未声明——只有真实声明过的课才把参考项落在声明地板上，此时
+ * 「去建课带基础声明」的指路句会是误导，不渲染。导出供渲染测试断言。
+ */
+export function learnerBasisDeclared(receipt: string | undefined | null): boolean {
+  const text = (receipt ?? '').trim();
+  return text.length > 0 && text !== LEARNER_BASIS_UNDECLARED_RECEIPT;
+}
+
 /**
  * 过门自检读侧（m1，learnhub #165 契约 v2.14）+ 已会声明写侧（m2，ADR-0032
  * 移植）：「门口 → 覆盖块」映射展示；勾选满足的门口 → 确认（三后果如实：
@@ -67,12 +82,27 @@ export function GateCoverage({
   const declaredDoors = useMemo(() => new Set(basis?.doors ?? []), [basis]);
   const frozen = basis !== null && basis.declarations > 0;
   const interactive = !frozen && onDeclare !== undefined && onCheckedChange !== undefined;
+  // 前提自检参考项（ac5-1，grill Q26）：零覆盖门口是地板以下的硬前置——
+  // 勾了也零概念入账（door_refs AND 命中零块），属哑巴勾选。这类门改为
+  // 不可勾选的参考项：不进勾选态、不进待声明集、不计入按钮数。集合从
+  // 结构块表推出（读侧同源，与覆盖数同一真相）。
+  const referenceDoors = useMemo(
+    () =>
+      new Set(
+        terrain.doors
+          .filter((door) => (blocksByDoor.get(door.id) ?? []).length === 0)
+          .map((door) => door.id)
+      ),
+    [terrain.doors, blocksByDoor]
+  );
   // 提交防御（sf3 R-b）：待声明 = 当前候选门口集内的勾选。勾选集由工作区
   // 持有并跨挂载点共享——上游状态若残留了不属于本课地形的门口编号，不随
-  // 声明外发；只剩外来编号时无可声明项（确认钮禁用）。
+  // 声明外发；只剩外来编号时无可声明项（确认钮禁用）。参考项（ac5-1）同
+  // 口径防御：上游传进来的零覆盖门勾选一并剔除。
   const candidateDoors = useMemo(() => new Set(terrain.doors.map((door) => door.id)), [terrain.doors]);
   const pendingSelection = checked.filter(
-    (door) => candidateDoors.has(door) && !declaredDoors.has(door)
+    (door) =>
+      candidateDoors.has(door) && !declaredDoors.has(door) && !referenceDoors.has(door)
   );
 
   const confirmDeclare = () => {
@@ -118,15 +148,29 @@ export function GateCoverage({
         {terrain.doors.map((door) => {
           const blocks = blocksByDoor.get(door.id) ?? [];
           const declared = declaredDoors.has(door.id);
+          const isReference = referenceDoors.has(door.id);
           // sf22 R-c（R11 同口径）：aria 与 Tooltip 一并改判据摘要句——机器
           // id 连诊断通道一起退场，可访问性面读人话。
           const doorAria = `${t('learning.learningGraphBasisDoorAria')}: ${door.criterion}`;
+          // 参考项 aria（ac5-1）：读判据并如实说明「不可勾选」，不上勾选语义。
+          const referenceAria = `${t('learning.learningGraphGateDoorReferenceAria')}: ${door.criterion}`;
           return (
             <div
               key={door.id}
               className='flex flex-wrap items-center gap-6px text-11px'
             >
-              {interactive ? (
+              {isReference ? (
+                // 前提自检参考项：恒禁用、恒不勾选（ac5-1）——即使上游把它的
+                // 编号残留在勾选集里，这里也不显勾选态。
+                <input
+                  type='checkbox'
+                  className='shrink-0'
+                  aria-label={referenceAria}
+                  checked={false}
+                  disabled
+                  readOnly
+                />
+              ) : interactive ? (
                 <input
                   type='checkbox'
                   className='shrink-0 cursor-pointer'
@@ -171,7 +215,10 @@ export function GateCoverage({
                   ? t('learning.learningGraphGateKindHard')
                   : t('learning.learningGraphGateKindSelfCheck')}
               </Tag>
-              {declared ? (
+              {/* 参考项不出声明态标（ac5-1）：它本就不在可声明集合里，
+                  「已声明 / 未声明」都是假话——历史锚行即便残留它的编号
+                  也不在此渲染。 */}
+              {isReference ? null : declared ? (
                 <Tag size='small' color='green' className='!mx-0'>
                   {t('learning.learningGraphBasisDeclaredTag')}
                 </Tag>
@@ -184,18 +231,36 @@ export function GateCoverage({
               )}
               <span className='text-[var(--color-text-2)]'>{door.criterion}</span>
               <span className='flex-1' />
-              <Text type='secondary' className='text-11px leading-16px'>
-                {blocks.length > 0
-                  ? t('learning.learningGraphGateDoorCovers', {
-                      count: blocks.length,
-                      blocks: blocks.join(t('learning.listSeparator')),
-                    })
-                  : t('learning.learningGraphGateDoorCoversNone')}
-              </Text>
+              {isReference ? (
+                <>
+                  <Tag size='small' className='!mx-0'>
+                    {t('learning.learningGraphGateDoorReferenceTitle')}
+                  </Tag>
+                  <Text type='secondary' className='text-11px leading-16px'>
+                    {t('learning.learningGraphGateDoorReferenceHint')}
+                  </Text>
+                </>
+              ) : (
+                <Text type='secondary' className='text-11px leading-16px'>
+                  {t('learning.learningGraphGateDoorCovers', {
+                    count: blocks.length,
+                    blocks: blocks.join(t('learning.listSeparator')),
+                  })}
+                </Text>
+              )}
             </div>
           );
         })}
       </div>
+      {/* 指路句（ac5-1 Q35 落定 = option a）：参考项在场 + 本课未带基础
+          声明时，如实指出正当出路是建课时填基础声明抬起点——中间态学习者
+          不必勾哑巴勾选。已声明课（参考项已落在声明地板上）与冻结视图
+          （声明已定）都不渲染，免得误导。 */}
+      {interactive && referenceDoors.size > 0 && !learnerBasisDeclared(terrain.learner_basis_assumed) && (
+        <Text type='secondary' className='text-11px leading-16px'>
+          {t('learning.learningGraphGateDoorReferenceBasisHint')}
+        </Text>
+      )}
       {onDeclare && (
         <div className='flex flex-wrap items-center gap-8px'>
           {basis !== null && !basis.enabled && (

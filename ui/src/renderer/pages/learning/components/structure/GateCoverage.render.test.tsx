@@ -17,7 +17,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import learningEn from '@/renderer/services/i18n/locales/en-US/learning.json';
 import learningZh from '@/renderer/services/i18n/locales/zh-CN/learning.json';
 import type { BasisView, StructureView, TerrainView } from '../../types';
-import { criterionSummary, GateCoverage } from './GateCoverage';
+import { criterionSummary, GateCoverage, learnerBasisDeclared } from './GateCoverage';
 
 const initTestI18n = async (locale: 'zh-CN' | 'en-US') => {
   const instance = createInstance();
@@ -106,6 +106,7 @@ const renderCard = async (
     terrain: TerrainView;
     structure: StructureView;
     basis?: BasisView | null;
+    checked?: string[];
     interactive?: boolean;
     declaring?: boolean;
     cancelling?: boolean;
@@ -119,7 +120,7 @@ const renderCard = async (
         structure={props.structure}
         terrain={props.terrain}
         basis={props.basis ?? null}
-        checked={[]}
+        checked={props.checked ?? []}
         onCheckedChange={props.interactive ? () => undefined : undefined}
         onDeclare={props.interactive ? () => undefined : undefined}
         declaring={props.declaring}
@@ -129,6 +130,10 @@ const renderCard = async (
     </I18nextProvider>
   );
 };
+
+/** SSR 面的 checkbox input 标签清单（断言可勾选 / 禁用 / 勾选态用）。 */
+const checkboxInputs = (html: string): string[] =>
+  (html.match(/<input[^>]*>/g) ?? []).filter((tag) => tag.includes('type="checkbox"'));
 
 describe('GateCoverage render (o4)', () => {
   test('门口 Tag 出判据摘要句：机器 id 不再直出（zh）', async () => {
@@ -212,6 +217,212 @@ describe('GateCoverage render (o4)', () => {
     const source = readFileSync(new URL('./GateCoverage.tsx', import.meta.url), 'utf8');
     expect(source).not.toContain('pendingSelection.join');
     expect(source).not.toContain('basis.doors.join');
+  });
+});
+
+describe('GateCoverage 零覆盖门口的前提自检参考项（ac5-1，grill Q26）', () => {
+  /** 一门覆盖两块、一门零覆盖的地形 + 结构（G1 标两块，G2 不标任何块）。 */
+  const twoBlockStructure = (): StructureView => {
+    const base = structure(['G1']);
+    base.blocks.push({ ...base.blocks[0], name: '受力分析', slug: 'block-02' });
+    base.block_names = ['项目起步', '受力分析'];
+    return base;
+  };
+
+  test('零覆盖门不可勾选：渲染前提自检参考项标题与说明句，不勾选项只剩一个（zh）', async () => {
+    const html = await renderCard('zh-CN', {
+      terrain: terrain([
+        { id: 'G1', criterion: '能独立完成项目起步' },
+        { id: 'G2', criterion: '能分解三维受力矢量' },
+      ]),
+      structure: twoBlockStructure(),
+      interactive: true,
+    });
+    // 参考项标题 + 人话说明句上屏；旧「暂无对应知识组」退场。
+    expect(html).toContain('前提自检参考项');
+    expect(html).toContain('入门前的自检项，不属于本课内容，也不在已会声明范围内。');
+    expect(html).not.toContain('暂无对应知识组');
+    // 两个门口行各有一个 checkbox；可勾选（无 disabled）的只剩覆盖块的 G1。
+    const inputs = checkboxInputs(html);
+    expect(inputs.length).toBe(2);
+    expect(inputs.filter((tag) => !tag.includes('disabled')).length).toBe(1);
+    // 参考项 checkbox 恒禁用且未勾选，aria 读判据并说明不可勾选。
+    const referenceInput = inputs.find((tag) =>
+      tag.includes('前提自检参考项，不可勾选: 能分解三维受力矢量')
+    );
+    expect(referenceInput).toBeDefined();
+    expect(referenceInput!).toContain('disabled');
+    expect(referenceInput!).not.toContain('checked');
+    // 覆盖门照旧报覆盖块数。
+    expect(html).toContain('覆盖 2 块：项目起步、受力分析');
+  });
+
+  test('en 同口径：Prerequisite self-check 标题与说明句，参考项不可勾选', async () => {
+    const html = await renderCard('en-US', {
+      terrain: terrain([
+        { id: 'G1', criterion: 'Can set up a project from scratch' },
+        { id: 'G2', criterion: 'Can resolve a 3D force vector' },
+      ]),
+      structure: twoBlockStructure(),
+      interactive: true,
+    });
+    expect(html).toContain('Prerequisite self-check');
+    expect(html).toContain(
+      'A self-check before you start — not part of this course and not part of the declared-known set.'
+    );
+    expect(html).not.toContain('No knowledge groups mapped yet');
+    const inputs = checkboxInputs(html);
+    expect(inputs.filter((tag) => !tag.includes('disabled')).length).toBe(1);
+    expect(
+      inputs.find((tag) => tag.includes('Prerequisite self-check, not selectable: Can resolve a 3D force vector'))
+    ).toBeDefined();
+  });
+
+  test('防御：上游把零覆盖门传进 checked——按钮计数不含它，参考项 checkbox 不显勾选态', async () => {
+    const html = await renderCard('zh-CN', {
+      terrain: terrain([
+        { id: 'G1', criterion: '能独立完成项目起步' },
+        { id: 'G2', criterion: '能分解三维受力矢量' },
+      ]),
+      structure: twoBlockStructure(),
+      checked: ['G1', 'G2'],
+      interactive: true,
+    });
+    expect(html).toContain('声明已会（1）');
+    const inputs = checkboxInputs(html);
+    const referenceInput = inputs.find((tag) =>
+      tag.includes('前提自检参考项，不可勾选: 能分解三维受力矢量')
+    );
+    expect(referenceInput).toBeDefined();
+    expect(referenceInput!).toContain('disabled');
+    expect(referenceInput!).not.toContain('checked');
+    // G1 照常显勾选态。
+    const coveredInput = inputs.find((tag) =>
+      tag.includes('勾选你已经掌握的内容: 能独立完成项目起步')
+    );
+    expect(coveredInput).toBeDefined();
+    expect(coveredInput!).toContain('checked');
+  });
+
+  test('冻结视图：零覆盖门渲染参考项、不出「未声明」灰标；已声明门照旧出已声明标', async () => {
+    const html = await renderCard('zh-CN', {
+      terrain: terrain([
+        { id: 'G1', criterion: '能独立完成项目起步' },
+        { id: 'G2', criterion: '能分解三维受力矢量' },
+      ]),
+      structure: twoBlockStructure(),
+      basis: basis({
+        doors: ['G1'],
+        concepts: [
+          { concept_id: 'c1', canonical: '概念一', source: 'basis-declaration', declaration_count: 1 },
+        ],
+        declarations: 1,
+      }),
+    });
+    // 参考项照常上屏；「未声明」灰标不再出现（它不在可声明集合里）。
+    expect(html).toContain('前提自检参考项');
+    expect(html).toContain('入门前的自检项，不属于本课内容，也不在已会声明范围内。');
+    expect(html).not.toContain('未声明');
+    const inputs = checkboxInputs(html);
+    // 冻结视图全是禁用 checkbox：已声明门显勾选态，参考项恒不显。
+    expect(inputs.length).toBe(2);
+    expect(inputs.every((tag) => tag.includes('disabled'))).toBe(true);
+    const referenceInput = inputs.find((tag) =>
+      tag.includes('前提自检参考项，不可勾选: 能分解三维受力矢量')
+    );
+    expect(referenceInput).toBeDefined();
+    expect(referenceInput!).not.toContain('checked');
+    const declaredInput = inputs.find((tag) =>
+      tag.includes('勾选你已经掌握的内容: 能独立完成项目起步')
+    );
+    expect(declaredInput).toBeDefined();
+    expect(declaredInput!).toContain('checked');
+  });
+
+  test('Q35 指路句：参考项在场 + 回执未声明（空 / 占位）→ 提示线渲染（zh）', async () => {
+    const zhHint = '这些你已经会？建课时在「已经学过一些？」里填上学过什么，起点会抬高。';
+    for (const receipt of ['', '纯零基础（未声明）']) {
+      const html = await renderCard('zh-CN', {
+        terrain: {
+          ...terrain([
+            { id: 'G1', criterion: '能独立完成项目起步' },
+            { id: 'G2', criterion: '能分解三维受力矢量' },
+          ]),
+          learner_basis_assumed: receipt,
+        },
+        structure: twoBlockStructure(),
+        interactive: true,
+      });
+      expect(html).toContain(zhHint);
+    }
+    // 判据函数本身：占位 / 空 / 缺席 = 未声明；真实声明 = 已声明。
+    expect(learnerBasisDeclared('')).toBe(false);
+    expect(learnerBasisDeclared('  ')).toBe(false);
+    expect(learnerBasisDeclared(undefined)).toBe(false);
+    expect(learnerBasisDeclared('纯零基础（未声明）')).toBe(false);
+    expect(learnerBasisDeclared('微积分与矢量运算已熟练')).toBe(true);
+  });
+
+  test('Q35 指路句：回执带真实基础声明 → 不渲染（参考项已落在声明地板上）', async () => {
+    const html = await renderCard('zh-CN', {
+      terrain: {
+        ...terrain([
+          { id: 'G1', criterion: '能独立完成项目起步' },
+          { id: 'G2', criterion: '能分解三维受力矢量' },
+        ]),
+        learner_basis_assumed: '微积分与矢量运算已熟练',
+      },
+      structure: twoBlockStructure(),
+      interactive: true,
+    });
+    expect(html).not.toContain('建课时在「已经学过一些？」里填上学过什么');
+    // 参考项本身照常渲染（它仍不在可声明集合里）。
+    expect(html).toContain('前提自检参考项');
+  });
+
+  test('Q35 指路句：冻结视图与无参考项场景不渲染', async () => {
+    const frozenHtml = await renderCard('zh-CN', {
+      terrain: {
+        ...terrain([
+          { id: 'G1', criterion: '能独立完成项目起步' },
+          { id: 'G2', criterion: '能分解三维受力矢量' },
+        ]),
+        learner_basis_assumed: '纯零基础（未声明）',
+      },
+      structure: twoBlockStructure(),
+      basis: basis({
+        doors: ['G1'],
+        concepts: [
+          { concept_id: 'c1', canonical: '概念一', source: 'basis-declaration', declaration_count: 1 },
+        ],
+        declarations: 1,
+      }),
+    });
+    expect(frozenHtml).not.toContain('建课时在「已经学过一些？」里填上学过什么');
+    const noReferenceHtml = await renderCard('zh-CN', {
+      terrain: terrain([{ id: 'G1', criterion: '能独立完成项目起步' }]),
+      structure: structure(['G1']),
+      interactive: true,
+    });
+    expect(noReferenceHtml).not.toContain('建课时在「已经学过一些？」里填上学过什么');
+  });
+
+  test('Q35 指路句：en 同口径（回执占位 → 提示线上屏）', async () => {
+    const html = await renderCard('en-US', {
+      terrain: {
+        ...terrain([
+          { id: 'G1', criterion: 'Can set up a project from scratch' },
+          { id: 'G2', criterion: 'Can resolve a 3D force vector' },
+        ]),
+        learner_basis_assumed: '纯零基础（未声明）',
+      },
+      structure: twoBlockStructure(),
+      interactive: true,
+    });
+    // SSR 把撇号 / 双引号转义成实体（&#x27; / &quot;）——按出屏形态断言。
+    expect(html).toContain(
+      'Already know these? Fill in what you&#x27;ve learned under &quot;Already know some of this?&quot; when you create the course — the starting point will rise.'
+    );
   });
 });
 

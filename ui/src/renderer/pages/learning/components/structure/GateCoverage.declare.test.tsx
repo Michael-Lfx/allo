@@ -260,4 +260,28 @@ describe('GateCoverage 已会声明的提交防御（sf3 R-b）', () => {
     expect(win.document.body.querySelectorAll('.arco-modal').length).toBe(modalsBefore);
     expect(declared).toEqual([]);
   });
+
+  // ac5-1（grill Q26）：夹具里 G2 零覆盖（structure 只有 block-01 标 G1）——
+  // 零覆盖门是前提自检参考项：上游残留的勾选不计数、不随声明外发。
+  test('勾选集里的零覆盖门口（参考项）不外发：只提交覆盖块的勾选', async () => {
+    const declared = await mountGate(['G1', 'G2']);
+    expect(declareButton()?.textContent).toContain('声明已会（1）');
+    await confirmDeclare();
+    expect(declared).toEqual([['G1']]);
+  });
+
+  test('只勾了零覆盖门口（参考项）：无可声明项，确认钮禁用', async () => {
+    const declared = await mountGate(['G2']);
+    const button = declareButton();
+    expect(button).not.toBeNull();
+    expect(button!.textContent).toContain('声明已会（0）');
+    expect(button!.disabled).toBe(true);
+    const modalsBefore = win.document.body.querySelectorAll('.arco-modal').length;
+    await act(async () => {
+      button!.click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(win.document.body.querySelectorAll('.arco-modal').length).toBe(modalsBefore);
+    expect(declared).toEqual([]);
+  });
 });
