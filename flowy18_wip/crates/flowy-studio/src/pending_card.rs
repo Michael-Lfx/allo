@@ -285,6 +285,33 @@ impl StudioPanel {
             .any(|(sid, _)| sid == session_id)
     }
 
+    fn tool_approval_args_hash(&self, session_id: &str, card_id: &str) -> Option<String> {
+        self.agent
+            .session_pending_cards(session_id)
+            .into_iter()
+            .find(|card| card.card_id() == card_id)
+            .and_then(|card| match card {
+                PendingCard::ToolApproval { args_hash, .. } => {
+                    (!args_hash.is_empty()).then(|| args_hash)
+                }
+                PendingCard::Disambiguation { .. } => None,
+            })
+    }
+
+    fn card_resolve_should_surface_notice(
+        &self,
+        owner_session_id: &str,
+        root_session_id: &str,
+    ) -> bool {
+        let active = self.agent.active_session_id();
+        let Some(active) = active.as_deref() else {
+            return true;
+        };
+        active == owner_session_id
+            || active == root_session_id
+            || self.agent.root_session_id(owner_session_id).as_str() == active
+    }
+
     fn pending_card_shell(
         &self,
         id: (&'static str, u64),
@@ -1502,20 +1529,45 @@ impl StudioPanel {
                     .variant(theme::ControlVariant::Primary)
                     .size(theme::ControlSize::Small)
                     .min_width(px(72.))
+                    .disabled(resolving)
                     .loading(resolving)
                     .render(
                         &self.theme,
                         cx.listener(move |panel, _, _, cx| {
                             if panel.is_session_resolving(&sid_ok) {
+                                tracing::debug!(
+                                    target: "flowy.studio.pending_card",
+                                    session_id = %sid_ok,
+                                    card_id = %cid_ok,
+                                    "tool_approval_approve skipped: session resolving"
+                                );
                                 return;
                             }
+                            let args_hash = panel
+                                .tool_approval_args_hash(&sid_ok, &cid_ok)
+                                .unwrap_or_else(|| hash_ok.clone());
+                            if args_hash.is_empty() {
+                                tracing::warn!(
+                                    target: "flowy.studio.pending_card",
+                                    session_id = %sid_ok,
+                                    card_id = %cid_ok,
+                                    "tool_approval_approve: no pending approval card"
+                                );
+                                panel.emit_notice(Some("notice.card_not_found"), cx);
+                                return;
+                            }
+                            tracing::info!(
+                                target: "flowy.studio.pending_card",
+                                session_id = %sid_ok,
+                                root_session_id = %root_ok,
+                                card_id = %cid_ok,
+                                "tool_approval_approve_click"
+                            );
                             panel.resolve_pending_card(
                                 sid_ok.clone(),
                                 root_ok.clone(),
                                 cid_ok.clone(),
-                                CardSelection::ApproveTool {
-                                    args_hash: hash_ok.clone(),
-                                },
+                                CardSelection::ApproveTool { args_hash },
                                 cx,
                             );
                         }),
@@ -1663,13 +1715,49 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         if self.is_session_resolving(&session_id) {
+            tracing::debug!(
+                target: "flowy.studio.pending_card",
+                session_id = %session_id,
+                card_id = %card_id,
+                "resolve_pending_card skipped: session resolving"
+            );
             return;
         }
         let guard_key = (session_id.clone(), card_id.clone());
         if !self.resolving_cards.insert(guard_key.clone()) {
+            tracing::debug!(
+                target: "flowy.studio.pending_card",
+                session_id = %session_id,
+                card_id = %card_id,
+                "resolve_pending_card skipped: duplicate in-flight"
+            );
             return;
         }
+        let selection = match selection {
+            CardSelection::ApproveTool { args_hash } => {
+                let args_hash = self
+                    .tool_approval_args_hash(&session_id, &card_id)
+                    .unwrap_or(args_hash);
+                CardSelection::ApproveTool { args_hash }
+            }
+            other => other,
+        };
+        let selection_kind = match &selection {
+            CardSelection::ApproveTool { .. } => "approve_tool",
+            CardSelection::DenyTool { .. } => "deny_tool",
+            CardSelection::Disambiguate { .. } => "disambiguate",
+        };
+        tracing::info!(
+            target: "flowy.studio.pending_card",
+            session_id = %session_id,
+            root_session_id = %root_session_id,
+            card_id = %card_id,
+            selection = selection_kind,
+            "resolve_pending_card_start"
+        );
         let agent = self.agent.clone();
+        let card_id_for_job = card_id.clone();
+        let selection_kind = selection_kind.to_owned();
         cx.notify();
         cx.spawn(async move |panel, cx| {
             let sid_for_job = session_id.clone();
@@ -1680,21 +1768,63 @@ impl StudioPanel {
                         std::panic::AssertUnwindSafe(|| {
                             agent.apply_card_action(CardAction::ResolveCard {
                                 session_id: sid_for_job,
-                                card_id,
+                                card_id: card_id_for_job,
                                 selection,
                             })
                         }),
                     )
                     .unwrap_or(Err("notice.agent_failed"));
-                    let updates = agent.drain_updates();
+                    let updates = std::panic::catch_unwind(
+                        std::panic::AssertUnwindSafe(|| agent.drain_updates()),
+                    )
+                    .unwrap_or_default();
                     (outcome, updates)
                 })
                 .await;
+
+            // Clear the in-flight guard before processing so a later panic in
+            // process/refresh cannot leave the session permanently resolving.
+            let cleared = panel
+                .update(cx, |panel, cx| {
+                    panel.resolving_cards.remove(&guard_key);
+                    cx.notify();
+                })
+                .is_ok();
+            if !cleared {
+                tracing::warn!(
+                    target: "flowy.studio.pending_card",
+                    session_id = %guard_key.0,
+                    card_id = %guard_key.1,
+                    "resolve_pending_card: primary clear failed; retrying"
+                );
+                let retried = panel
+                    .update(cx, |panel, cx| {
+                        panel.resolving_cards.remove(&guard_key);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !retried {
+                    tracing::warn!(
+                        target: "flowy.studio.pending_card",
+                        session_id = %guard_key.0,
+                        card_id = %guard_key.1,
+                        "resolve_pending_card: resolving_cards left uncleared (panel gone)"
+                    );
+                    return;
+                }
+            }
+
             let _ = panel.update(cx, |panel, cx| {
-                panel.resolving_cards.remove(&guard_key);
                 panel.process_agent_updates(updates, cx);
-                match result {
+                match &result {
                     Ok(_) => {
+                        tracing::info!(
+                            target: "flowy.studio.pending_card",
+                            session_id = %guard_key.0,
+                            card_id = %guard_key.1,
+                            selection = selection_kind,
+                            "resolve_pending_card_ok"
+                        );
                         panel.pending_card_selected.remove(&guard_key);
                         if panel.pending_card_focus.as_deref()
                             == Some(guard_key.1.as_str())
@@ -1705,14 +1835,21 @@ impl StudioPanel {
                         panel.refresh_board_snapshot();
                     }
                     Err(notice) => {
-                        if notice == "notice.card_not_found" {
+                        tracing::warn!(
+                            target: "flowy.studio.pending_card",
+                            session_id = %guard_key.0,
+                            card_id = %guard_key.1,
+                            selection = selection_kind,
+                            notice,
+                            "resolve_pending_card_err"
+                        );
+                        if *notice == "notice.card_not_found" {
                             panel.pending_card_selected.remove(&guard_key);
                         }
-                        let active = panel.agent.active_session_id();
-                        if active.as_deref() == Some(guard_key.0.as_str())
-                            || active.as_deref()
-                                == Some(root_session_id.as_str())
-                        {
+                        if panel.card_resolve_should_surface_notice(
+                            &guard_key.0,
+                            &root_session_id,
+                        ) {
                             panel.emit_notice(Some(notice), cx);
                         }
                     }

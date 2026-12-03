@@ -1040,10 +1040,61 @@ impl AgentHandle {
         else {
             return Err("notice.card_not_found");
         };
-        if record.role != SessionRole::Router
-            && self.inner.is_session_busy_or_active(session_id)
-        {
-            return Err("notice.agent_busy");
+        if record.role != SessionRole::Router {
+            self.inner.settle_finishing_fence(&engine, session_id);
+            let awaiting_this_card = record.status
+                == flowy_agent_core::TurnState::WaitingForUser
+                && record
+                    .pending_cards
+                    .iter()
+                    .any(|item| item.card_id() == card_id);
+            if awaiting_this_card {
+                // Engine already parked for this card; live may still show
+                // Running while the fence is microseconds from release. Wait
+                // for either live-busy lag or an active fence before deciding.
+                let live_busy = lock(&self.inner.state.live)
+                    .get(session_id)
+                    .is_some_and(|session| session.status.is_busy());
+                if live_busy || engine.is_active(session_id) {
+                    let _ = engine.wait_until_idle(
+                        session_id,
+                        std::time::Duration::from_millis(200),
+                    );
+                }
+                let fence_active = engine.is_active(session_id);
+                let live_busy = lock(&self.inner.state.live)
+                    .get(session_id)
+                    .is_some_and(|session| session.status.is_busy());
+                if fence_active {
+                    tracing::warn!(
+                        target: "flowy.agent.card",
+                        session_id = %session_id,
+                        card_id = %card_id,
+                        status = ?record.status,
+                        live_busy,
+                        "resolve_card_action rejected: fence still active"
+                    );
+                    return Err("notice.agent_busy");
+                }
+                if live_busy {
+                    // Prefer engine WaitingForUser over a lagging live Busy.
+                    tracing::debug!(
+                        target: "flowy.agent.card",
+                        session_id = %session_id,
+                        card_id = %card_id,
+                        "resolve_card_action: ignoring live busy lag under WaitingForUser"
+                    );
+                }
+            } else if self.inner.is_session_busy_or_active(session_id) {
+                tracing::warn!(
+                    target: "flowy.agent.card",
+                    session_id = %session_id,
+                    card_id = %card_id,
+                    status = ?record.status,
+                    "resolve_card_action rejected: session still busy"
+                );
+                return Err("notice.agent_busy");
+            }
         }
         let card_origin = engine.card_origin_message_id(session_id, card_id);
         let resume_identity = Some(format!("resume:{card_id}"));
