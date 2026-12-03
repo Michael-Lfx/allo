@@ -385,10 +385,14 @@ impl FlowyApp {
         };
         let subscriptions = vec![
             cx.on_app_quit(|app, cx| {
+                // Stop scheduled automation runs and drop the worker before
+                // flushing agent state so no background run races shutdown.
+                app.stop_automation_runtime();
                 // Run bounded graceful shutdown synchronously inside `on_app_quit`
                 // so GPUI's 200ms async `SHUTDOWN_TIMEOUT` does not abort
                 // `persist_index()` or finalizing delivery commits mid-flight.
                 let agent = app.studio.read(cx).agent.clone();
+                agent.set_automation_service(None);
                 agent
                     .prepare_shutdown_with_timeout(Duration::from_millis(1200));
                 async {}

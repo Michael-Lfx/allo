@@ -80,6 +80,14 @@ impl FlowyApp {
         }
     }
 
+    /// Stops scheduled runs, cancels in-flight runs, and drops the worker and
+    /// refresh task before agent shutdown flushes session state.
+    pub(super) fn stop_automation_runtime(&mut self) {
+        self.set_automation_signed_in(false);
+        self.automations.watch = None;
+        self.automations.service = None;
+    }
+
     /// A deleted conversation takes its automations with it.
     pub(super) fn delete_conversation_automations(&self, conversation: &str) {
         if let Some(service) = &self.automations.service

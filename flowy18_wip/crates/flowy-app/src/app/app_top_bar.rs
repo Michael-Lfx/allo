@@ -108,6 +108,7 @@ impl FlowyApp {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> impl IntoElement {
+        let is_login = self.screen == super::Screen::Login;
         theme::WindowCaptionBar::new(
             "window-caption-bar",
             theme::WindowCaptionLabels {
@@ -119,8 +120,8 @@ impl FlowyApp {
             },
         )
         .brand_mark(super::product_mark(16.))
-        .on_close(|window, cx| {
-            super::bootstrap::handle_main_window_close(window, cx);
+        .on_close(move |window, cx| {
+            super::bootstrap::handle_main_window_close(is_login, window, cx);
         })
         .render(window, cx, &self.theme)
         .debug_selector(|| "window-caption-bar".to_owned())
