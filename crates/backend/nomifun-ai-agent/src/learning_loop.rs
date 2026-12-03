@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use crate::loop_core::{
     GENERATE_REASONING_EFFORT, LoopEventSink, REPAIR_LOOP_LIMIT, REPAIR_MAX_ROUNDS,
-    REPAIR_REASONING_EFFORT, log_text, run_agent_loop,
+    REPAIR_REASONING_EFFORT, event_output_chars, log_text, request_char_volume, run_agent_loop,
 };
 // u06：压缩钩子类型随 FlowCycle::history_compaction 的签名外露（本 crate
 // 内的流实现都要引用它），私有 use 不够——crate 级再导出。
@@ -91,38 +91,6 @@ impl LlmProvider for CancellableProvider {
             }
         });
         Ok(out)
-    }
-}
-
-/// 请求侧的字符量（e1 相位耗时读数口径）：system + 全部消息的文本面
-/// （文本块逐块 + 工具调用参数序列化 + 工具结果正文）。体量代理，不是
-/// token 计量。
-fn request_char_volume(request: &LlmRequest) -> u64 {
-    let mut chars = request.system.chars().count() as u64;
-    for message in &request.messages {
-        for block in &message.content {
-            chars += match block {
-                nomi_types::message::ContentBlock::Text { text } => text.chars().count() as u64,
-                nomi_types::message::ContentBlock::ToolUse { input, .. } => {
-                    input.to_string().chars().count() as u64
-                }
-                nomi_types::message::ContentBlock::ToolResult { content, .. } => {
-                    content.chars().count() as u64
-                }
-                _ => 0,
-            };
-        }
-    }
-    chars
-}
-
-/// 流事件的输出字符量（e1 口径）：文本增量 + 完整工具调用参数的序列化长
-/// 度。中途 Error/截断事件不计——没走完的输出不算产出。
-fn event_output_chars(event: &LlmEvent) -> u64 {
-    match event {
-        LlmEvent::TextDelta(text) => text.chars().count() as u64,
-        LlmEvent::ToolUse { input, .. } => input.to_string().chars().count() as u64,
-        _ => 0,
     }
 }
 

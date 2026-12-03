@@ -163,6 +163,50 @@ pub(crate) fn log_text(text: &str) -> String {
     format!("{truncated}…")
 }
 
+/// Truncate metadata error strings to strictly `<= cap` Unicode scalar values
+/// (UTF-8 safe, appending `…` when truncated).
+pub(crate) fn truncate_metadata(text: &str, cap: usize) -> String {
+    if cap == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= cap {
+        return text.to_owned();
+    }
+    if cap == 1 {
+        return "…".to_owned();
+    }
+    let truncated: String = text.chars().take(cap - 1).collect();
+    format!("{truncated}…")
+}
+
+/// 请求侧的字符量（e1 相位耗时读数与 ac3 轮次观测共用口径）：system + 全部
+/// 消息的文本面（文本块逐块 + 工具调用参数序列化 + 工具结果正文）。体量代理，
+/// 不是 token 计量。
+pub(crate) fn request_char_volume(request: &LlmRequest) -> u64 {
+    let mut chars = request.system.chars().count() as u64;
+    for message in &request.messages {
+        for block in &message.content {
+            chars += match block {
+                ContentBlock::Text { text } => text.chars().count() as u64,
+                ContentBlock::ToolUse { input, .. } => input.to_string().chars().count() as u64,
+                ContentBlock::ToolResult { content, .. } => content.chars().count() as u64,
+                _ => 0,
+            };
+        }
+    }
+    chars
+}
+
+/// 流事件的输出字符量（e1 与 ac3 共用口径）：文本增量 + 完整工具调用参数的
+/// 序列化长度。中途 Error/截断事件不计——没走完的输出不算产出。
+pub(crate) fn event_output_chars(event: &LlmEvent) -> u64 {
+    match event {
+        LlmEvent::TextDelta(text) => text.chars().count() as u64,
+        LlmEvent::ToolUse { input, .. } => input.to_string().chars().count() as u64,
+        _ => 0,
+    }
+}
+
 /// Human-readable stop reason for log events (distinguishes a model that
 /// finished naturally from one that hit the token cap mid-generation).
 pub(crate) fn stop_reason_name(reason: Option<StopReason>) -> String {
@@ -228,6 +272,7 @@ pub(crate) async fn run_agent_loop(
     let mut retried_round: Option<usize> = None;
         let mut corrupt_feedbacks: usize = 0;
     while round < max_rounds {
+        let round_started = std::time::Instant::now();
         let request = LlmRequest {
             model: model.to_owned(),
             system: system.to_owned(),
@@ -248,6 +293,14 @@ pub(crate) async fn run_agent_loop(
             isolate_malformed_tool_calls: false,
             json_object: false,
         };
+        let input_chars = request_char_volume(&request);
+        let mut output_chars: u64 = 0;
+        if let Some(sink) = sink {
+            sink.log("agent_round_start", serde_json::json!({
+                "loop": loop_label,
+                "round": round + 1,
+            }));
+        }
         let mut rx = open_stream_with_retry(provider.as_ref(), &request, sink).await?;
 
         let mut text = String::new();
@@ -258,6 +311,7 @@ pub(crate) async fn run_agent_loop(
         let mut retry_round = false;
         let mut feedback_round = false;
         while let Some(event) = rx.recv().await {
+            output_chars += event_output_chars(&event);
             match event {
                 LlmEvent::TextDelta(delta) => text.push_str(&delta),
                 LlmEvent::ToolUse { id, name, input, extra } => {
@@ -274,6 +328,7 @@ pub(crate) async fn run_agent_loop(
                     break;
                 }
                 LlmEvent::Error(message) => {
+                    let elapsed_ms = round_started.elapsed().as_millis() as u64;
                     // One same-round retry for a corrupted tool-call
                     // arguments JSON: the failed round executed nothing
                     // (fail-closed parse), so the identical request is
@@ -291,6 +346,9 @@ pub(crate) async fn run_agent_loop(
                                 "round": round + 1,
                                 "retries_used": round_retries,
                                 "error": message,
+                                "input_chars": input_chars,
+                                "output_chars": output_chars,
+                                "elapsed_ms": elapsed_ms,
                             }));
                         }
                         retry_round = true;
@@ -320,6 +378,9 @@ pub(crate) async fn run_agent_loop(
                                 "round": round + 1,
                                 "feedbacks_used": corrupt_feedbacks,
                                 "error": message,
+                                "input_chars": input_chars,
+                                "output_chars": output_chars,
+                                "elapsed_ms": elapsed_ms,
                             }));
                         }
                         feedback_round = true;
@@ -351,6 +412,7 @@ pub(crate) async fn run_agent_loop(
             // No tool calls this round: log what the model said and why the
             // loop ended (the repair loop's idle replies were invisible
             // before — this is how we see a model refusing to work).
+            let elapsed_ms = round_started.elapsed().as_millis() as u64;
             if let Some(sink) = sink {
                 sink.log("agent_round", serde_json::json!({
                     "loop": loop_label,
@@ -358,6 +420,10 @@ pub(crate) async fn run_agent_loop(
                     "text": log_text(&text),
                     "stop_reason": stop_reason_name(stop_reason),
                     "tool_calls": Vec::<serde_json::Value>::new(),
+                    "tool_errors": Vec::<String>::new(),
+                    "input_chars": input_chars,
+                    "output_chars": output_chars,
+                    "elapsed_ms": elapsed_ms,
                 }));
                 sink.log("agent_loop_end", serde_json::json!({
                     "loop": loop_label,
@@ -394,6 +460,7 @@ pub(crate) async fn run_agent_loop(
         // error result and NEVER reaches any other execution surface.
         let mut result_blocks: Vec<ContentBlock> = Vec::new();
         let mut outcomes: Vec<(String, bool)> = Vec::new();
+        let mut tool_errors: Vec<String> = Vec::new();
         for (id, name, input, _extra) in tool_uses {
             let outcome = match tools.iter().find(|tool| tool.name == name) {
                 Some(tool) => (tool.handler)(input).await,
@@ -401,7 +468,10 @@ pub(crate) async fn run_agent_loop(
             };
             let (content, is_error) = match outcome {
                 Ok(content) => (content, false),
-                Err(message) => (message, true),
+                Err(message) => {
+                    tool_errors.push(truncate_metadata(&format!("{name}: {message}"), 200));
+                    (message, true)
+                }
             };
             outcomes.push((name.clone(), is_error));
             result_blocks.push(ContentBlock::ToolResult {
@@ -412,6 +482,7 @@ pub(crate) async fn run_agent_loop(
             });
         }
         if let Some(sink) = sink {
+            let elapsed_ms = round_started.elapsed().as_millis() as u64;
             let calls: Vec<serde_json::Value> = outcomes
                 .iter()
                 .map(|(name, is_error)| serde_json::json!({ "name": name, "is_error": is_error }))
@@ -422,6 +493,10 @@ pub(crate) async fn run_agent_loop(
                 "text": log_text(&text),
                 "stop_reason": stop_reason_name(stop_reason),
                 "tool_calls": calls,
+                "tool_errors": tool_errors,
+                "input_chars": input_chars,
+                "output_chars": output_chars,
+                "elapsed_ms": elapsed_ms,
             }));
         }
         messages.push(Message::new(Role::User, result_blocks));

@@ -166,7 +166,7 @@ pub use coach_loop_replay::{
     COACH_LOOP_MAX_TURNS,
 };
 pub use course_outline_loop::LiveCourseOutlineAgentEngine;
-pub use lesson_content_loop::LiveLessonContentAgentEngine;
+pub use lesson_content_loop::{LiveLessonContentAgentEngine, lesson_rounds_file_observer};
 pub use knowledge_retrieval::LiveKnowledgeRetrievalSink;
 pub use knowledge_writeback::LiveKnowledgeWritebackSink;
 pub use learning_course::LiveLearningCourseSink;
