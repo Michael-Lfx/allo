@@ -161,7 +161,6 @@ lucide_icons! {
     chevron_left => "chevron-left.svg",
     chevron_right => "chevron-right.svg",
     chevron_up => "chevron-up.svg",
-    chevrons_up_down => "chevrons-up-down.svg",
     circle_alert => "circle-exclamation-point.svg",
     circle_help => "circle-question-mark.svg",
     clock => "clock.svg",

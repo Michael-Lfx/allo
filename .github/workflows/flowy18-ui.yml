@@ -104,6 +104,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
+          components: clippy
       - name: Use crates.io from GitHub
         working-directory: .
         run: bun scripts/ci-use-crates-io.mjs
@@ -115,6 +116,8 @@ jobs:
         run: cargo test -p flowy-agent-core --locked
       - name: Agent orchestration tests
         run: cargo test -p flowy-agent --locked
+      - name: Agent production library clippy (without test-support)
+        run: cargo clippy -p flowy-agent --lib --locked -- -D warnings
 
   linux-sandbox:
     name: Flowy Linux Bubblewrap integration
@@ -229,6 +232,8 @@ jobs:
         run: cargo test -p flowy-agent --locked -- --test-threads=1
       - name: Core and agent clippy
         run: cargo clippy -p flowy-core -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-agent-core -p flowy-agent --all-targets --locked -- -D warnings
+      - name: Agent production library clippy (without test-support)
+        run: cargo clippy -p flowy-agent --lib --locked -- -D warnings
 
   windows-ui:
     name: GPUI Windows tests and compile

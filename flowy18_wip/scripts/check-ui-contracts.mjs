@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import {
   closing,
+  codeOnly,
   collectCrateProductionSources,
   resolveTestOnlyPaths,
   scanProduction,
@@ -472,6 +473,181 @@ function localeIssues(baseState = loadBaseLocale()) {
   return issues;
 }
 
+function parseIconMacro(production, code, macroName) {
+  const entries = [];
+  let found = false;
+  const invokeRe = new RegExp(`\\b${macroName}\\s*!\\s*\\{`, "g");
+  for (const match of code.matchAll(invokeRe)) {
+    found = true;
+    const open = match.index + match[0].length - 1;
+    const close = closing(code, open);
+    const bodyCode = code.slice(open + 1, close);
+    const bodyProd = production.slice(open + 1, close);
+    for (const item of bodyCode.matchAll(/\b(\w+)\s*=>/g)) {
+      const afterOffset = item.index + item[0].length;
+      const literal = bodyProd
+        .slice(afterOffset)
+        .match(/^\s*(?:(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*"([^"\n]+)"/);
+      if (literal) entries.push({ name: item[1], file: literal[1] });
+    }
+  }
+  return { found, entries };
+}
+
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}") depth--;
+    else if (text[i] === "," && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts.map(part => part.trim()).filter(Boolean);
+}
+
+function parseIconUseTree(tree, underIcons, moduleAliases, symbolBindings) {
+  for (const item of splitTopLevel(tree)) {
+    const brace = item.indexOf("{");
+    if (brace >= 0) {
+      const close = closing(item, brace);
+      const prefix = item.slice(0, brace).replace(/::\s*$/, "").trim();
+      const inner = item.slice(brace + 1, close);
+      const segments = prefix ? prefix.split("::").map(s => s.trim()).filter(Boolean) : [];
+      const nextUnderIcons = segments.length ? (!underIcons && segments.at(-1) === "icons") : underIcons;
+      parseIconUseTree(inner, nextUnderIcons, moduleAliases, symbolBindings);
+      continue;
+    }
+    const asMatch = item.match(/^(.*?)\s+as\s+(\w+)$/);
+    const pathPart = (asMatch ? asMatch[1] : item).trim();
+    const alias = asMatch ? asMatch[2] : null;
+    if (alias === "_") continue;
+    const segments = pathPart.split("::").map(s => s.trim()).filter(Boolean);
+    if (!segments.length) continue;
+    const last = segments.at(-1);
+    if (last === "*") continue;
+    if (underIcons) {
+      if (last === "self") moduleAliases.add(alias ?? "icons");
+      else if (segments.length === 1) symbolBindings.set(alias ?? last, last);
+    } else if (last === "icons") {
+      moduleAliases.add(alias ?? "icons");
+    } else if (segments.length >= 2 && segments.at(-2) === "icons") {
+      symbolBindings.set(alias ?? last, last);
+    }
+  }
+}
+
+function collectIconReferences(productionSources) {
+  const referenced = new Set();
+  for (const entry of productionSources) {
+    if (entry.relPath === "flowy-ui/src/icons.rs") continue;
+    const production = entry.prepared?.production ?? stripTestCode(entry.source);
+    const code = entry.prepared ? (entry.prepared.code ??= codeOnly(production)) : codeOnly(production);
+    const moduleAliases = new Set(["icons"]);
+    const symbolBindings = new Map();
+    const bodyChars = code.split("");
+
+    for (const match of code.matchAll(/\b(?:pub(?:\s*\([^)]*\))?\s+)?use\s+([^;<][^;]*);/g)) {
+      const before = code.slice(Math.max(0, match.index - 8), match.index).trimEnd();
+      if (before.endsWith("r#") || before.endsWith("+")) continue;
+      parseIconUseTree(match[1], false, moduleAliases, symbolBindings);
+      for (let i = match.index; i < match.index + match[0].length; i++) {
+        if (bodyChars[i] !== "\n") bodyChars[i] = " ";
+      }
+    }
+
+    const bodyCode = bodyChars.join("");
+    for (const alias of moduleAliases) {
+      const qualifiedRe = new RegExp(`\\b${alias}\\s*::\\s*([A-Za-z_]\\w*)\\b`, "g");
+      for (const match of bodyCode.matchAll(qualifiedRe)) {
+        referenced.add(match[1]);
+      }
+    }
+    for (const [localName, iconName] of symbolBindings) {
+      const localRe = new RegExp(`\\b${localName}\\b`, "g");
+      for (const match of bodyCode.matchAll(localRe)) {
+        const before = bodyCode.slice(Math.max(0, match.index - 32), match.index).trimEnd();
+        if (before.endsWith(".")) continue;
+        if (before.endsWith("::") && !/\bself\s*::$/.test(before)) continue;
+        if (/(?:^|[^\w])(?:fn|struct|enum|trait|type|mod|const|static|let|mut)$/.test(before)) continue;
+        const after = bodyCode.slice(match.index + match[0].length, match.index + match[0].length + 16).trimStart();
+        if (/^:(?!:)/.test(after)) continue;
+        referenced.add(iconName);
+        break;
+      }
+    }
+  }
+  return referenced;
+}
+
+/**
+ * Inspect `flowy-ui/src/icons.rs` macro declarations (`lucide_icons!` and
+ * `file_type_icons!`), disk SVG symmetry (`assets/icons` and `assets/file-types`),
+ * and non-test production references across workspace crates.
+ */
+function inspectIcons({ iconsSource, lucideSvgs, fileTypeSvgs, productionSources }) {
+  const issues = [];
+  const production = stripTestCode(iconsSource);
+  const code = codeOnly(production);
+  const referenced = collectIconReferences(productionSources);
+  const seenNames = new Set();
+
+  const groups = [
+    { macroName: "lucide_icons", assetDir: "assets/icons", diskSvgs: lucideSvgs },
+    { macroName: "file_type_icons", assetDir: "assets/file-types", diskSvgs: fileTypeSvgs },
+  ];
+
+  for (const { macroName, assetDir, diskSvgs } of groups) {
+    const { found, entries } = parseIconMacro(production, code, macroName);
+    if (!found) {
+      issues.push(`flowy-ui/src/icons.rs: missing ${macroName}! macro invocation`);
+      continue;
+    }
+    const diskSet = new Set(diskSvgs);
+    const declaredFiles = new Set();
+    for (const { name, file } of entries) {
+      if (seenNames.has(name)) {
+        issues.push(`flowy-ui/src/icons.rs: duplicate icon declaration ${name}`);
+      }
+      seenNames.add(name);
+      declaredFiles.add(file);
+      if (!diskSet.has(file)) {
+        issues.push(`flowy-ui/src/icons.rs: ${macroName}! entry ${name} references missing SVG ${assetDir}/${file}`);
+      }
+      if (!referenced.has(name)) {
+        issues.push(`flowy-ui/src/icons.rs: ${macroName}! icon ${name} (${file}) has 0 production references`);
+      }
+    }
+    for (const file of [...diskSet].sort()) {
+      if (!declaredFiles.has(file)) {
+        issues.push(`flowy-ui/${assetDir}/${file}: orphan SVG is not declared in ${macroName}! (flowy-ui/src/icons.rs)`);
+      }
+    }
+  }
+  return issues;
+}
+
+function svgFilesIn(directory) {
+  return readdirSync(directory).filter(name => name.endsWith(".svg")).sort();
+}
+
+function iconIssues(workspaceSources) {
+  const iconsEntry = workspaceSources.find(entry => entry.relPath === "flowy-ui/src/icons.rs");
+  const iconsSource = iconsEntry?.source ?? readFileSync(join(root, "crates", "flowy-ui", "src", "icons.rs"), "utf8");
+  const lucideSvgs = svgFilesIn(join(root, "crates", "flowy-ui", "assets", "icons"));
+  const fileTypeSvgs = svgFilesIn(join(root, "crates", "flowy-ui", "assets", "file-types"));
+  return inspectIcons({
+    iconsSource,
+    lucideSvgs,
+    fileTypeSvgs,
+    productionSources: workspaceSources,
+  });
+}
+
 function selfTest() {
   let count = 0;
   const check = (fn) => { fn(); count++; };
@@ -632,36 +808,197 @@ function selfTest() {
   check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self) { let _ = self.t("plain"); }`, { plain: 123 }), []));
   check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `#[cfg(test)]\nfn test_f(&self) { let _ = self.t("count"); }`, sampleLocale), []));
 
+  // Icon & SVG symmetry + production-usage contracts (lucide_icons! + file_type_icons!)
+  const sampleIconsRs = [
+    "macro_rules! lucide_icons { ($($n:ident => $f:literal),+) => {} }",
+    "lucide_icons! {",
+    "    check => \"check.svg\",",
+    "    bell => \"bell.svg\",",
+    "}",
+    "macro_rules! file_type_icons { ($($n:ident => $f:literal),+) => {} }",
+    "file_type_icons! {",
+    "    pdf_file => \"PDF.svg\",",
+    "}",
+  ].join("\n");
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        { relPath: "flowy-ui/src/icons.rs", source: sampleIconsRs },
+        { relPath: "flowy-app/src/a.rs", source: "fn a() { theme::icons::check(); icons::bell(); flowy_ui::icons::pdf_file(); }" },
+      ],
+    }),
+    [],
+    "symmetric icons with production callers pass",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg", "orphan.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::bell(); icons::pdf_file(); }" },
+      ],
+    }),
+    ["flowy-ui/assets/icons/orphan.svg: orphan SVG is not declared in lucide_icons! (flowy-ui/src/icons.rs)"],
+    "orphan Lucide SVG fails",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::bell(); icons::pdf_file(); }" },
+      ],
+    }),
+    ["flowy-ui/src/icons.rs: lucide_icons! entry bell references missing SVG assets/icons/bell.svg"],
+    "missing Lucide SVG fails",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        { relPath: "flowy-ui/src/icons.rs", source: sampleIconsRs },
+        { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::pdf_file(); }" },
+      ],
+    }),
+    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    "zero-caller icon fails even when icons.rs itself is in productionSources",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        {
+          relPath: "flowy-app/src/a.rs",
+          source: "use flowy_ui::icons::bell;\nfn a() { icons::check(); icons::pdf_file(); }\n#[cfg(test)]\nmod tests { fn t() { icons::bell(); bell(); } }",
+        },
+      ],
+    }),
+    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    "test-only caller and unused use import cannot satisfy production usage",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        {
+          relPath: "flowy-app/src/a.rs",
+          source: "// flowy_ui::icons::bell()\nfn a() { let _ = \"icons::bell()\"; icons::check(); icons::pdf_file(); }",
+        },
+      ],
+    }),
+    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    "comment and string mentions cannot satisfy production usage",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        {
+          relPath: "flowy-app/src/a.rs",
+          source: "use flowy_ui::icons::{bell};\nuse flowy_ui::icons::check as tick;\nuse flowy_ui::{icons as ic};\nfn a() { bell(); tick(); ic::pdf_file(); }",
+        },
+      ],
+    }),
+    [],
+    "valid imported use flowy_ui::icons::{...}, alias, and module alias pass",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        {
+          relPath: "flowy-app/src/a.rs",
+          source: "use flowy_ui::icons::bell;\nfn bell() {}\nfn a(x: S, bell: i32) { x.bell(); other::bell(); icons::check(); icons::pdf_file(); }",
+        },
+      ],
+    }),
+    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    "method calls, other module paths, declarations, and param names do not falsely satisfy imported icon usage",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs,
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["EXTRA.svg"],
+      productionSources: [
+        { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::bell(); }" },
+      ],
+    }),
+    [
+      "flowy-ui/src/icons.rs: file_type_icons! entry pdf_file references missing SVG assets/file-types/PDF.svg",
+      "flowy-ui/src/icons.rs: file_type_icons! icon pdf_file (PDF.svg) has 0 production references",
+      "flowy-ui/assets/file-types/EXTRA.svg: orphan SVG is not declared in file_type_icons! (flowy-ui/src/icons.rs)",
+    ],
+    "file_type_icons! missing SVG, zero-caller, and orphan SVG all fail",
+  ));
+  check(() => assert.deepEqual(
+    inspectIcons({
+      iconsSource: sampleIconsRs.replace("bell => \"bell.svg\",", "// bell => \"bell.svg\","),
+      lucideSvgs: ["bell.svg", "check.svg"],
+      fileTypeSvgs: ["PDF.svg"],
+      productionSources: [
+        { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::pdf_file(); }" },
+      ],
+    }),
+    ["flowy-ui/assets/icons/bell.svg: orphan SVG is not declared in lucide_icons! (flowy-ui/src/icons.rs)"],
+    "commented-out macro entry does not hide an orphan SVG",
+  ));
+
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
 
 const uiCrates = new Set(["flowy-ui", "flowy-app", "flowy-studio"]);
 
-function crateSourceIssues(crateName, baseLocale) {
+function loadWorkspaceProductionSources() {
   const cratesRoot = join(root, "crates");
+  const crates = readdirSync(cratesRoot, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .sort();
+  return crates.flatMap(crateName =>
+    collectCrateProductionSources(cratesRoot, crateName).map(({ relPath, source }) => ({
+      crateName,
+      relPath,
+      source,
+      prepared: { production: stripTestCode(source) },
+    })),
+  );
+}
+
+function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale) {
   const checkUi = uiCrates.has(crateName);
-  return collectCrateProductionSources(cratesRoot, crateName).flatMap(({ relPath, source }) => {
-    const prepared = { production: stripTestCode(source) };
-    return [
-      ...(checkUi ? inspect(relPath, source, prepared) : []),
-      ...inspectI18nCalls(relPath, source, baseLocale, prepared),
-      ...inspectWildcards(relPath, source, prepared),
-      ...inspectUnwraps(relPath, source, prepared),
-    ];
-  });
+  return [
+    ...(checkUi ? inspect(relPath, source, prepared) : []),
+    ...inspectI18nCalls(relPath, source, baseLocale, prepared),
+    ...inspectWildcards(relPath, source, prepared),
+    ...inspectUnwraps(relPath, source, prepared),
+  ];
 }
 
 if (process.argv.includes("--self-test")) {
   selfTest();
 } else {
   const baseState = loadBaseLocale();
-  const crates = readdirSync(join(root, "crates"), { withFileTypes: true })
-    .filter(entry => entry.isDirectory())
-    .map(entry => entry.name)
-    .sort();
+  const workspaceSources = loadWorkspaceProductionSources();
   const issues = [
-    ...crates.flatMap(crateName => crateSourceIssues(crateName, baseState.base)),
+    ...workspaceSources.flatMap(entry => sourceEntryIssues(entry, baseState.base)),
     ...localeIssues(baseState),
+    ...iconIssues(workspaceSources),
   ];
   if (issues.length) {
     console.error(issues.join("\n"));
