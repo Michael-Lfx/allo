@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flowy_agent_core::SessionOrigin;
+pub(super) use flowy_agent_core::tools::is_windows_reparse_point;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -109,10 +110,6 @@ pub(super) fn reject_link(path: &Path) -> io::Result<()> {
         ));
     }
     Ok(())
-}
-
-pub(super) fn is_windows_reparse_point(metadata: &fs::Metadata) -> bool {
-    flowy_agent_core::tools::is_windows_reparse_point(metadata)
 }
 
 pub(super) fn validate_identifier(value: &str) -> io::Result<()> {
