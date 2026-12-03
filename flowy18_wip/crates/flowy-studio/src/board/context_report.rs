@@ -420,9 +420,13 @@ impl StudioPanel {
         reports
     }
 
-    /// Renders the Single-Session Band 2 right card: Active Agent Independent Context Report.
+    /// Renders the Single-Session Band 3 right card: Active Agent Independent Context Report.
+    ///
+    /// Keeps all 5 category rows permanently single-line (zero inline accordion
+    /// jitter); clicking any category opens the window-root `BoardModal::ContextDetail`.
     pub(crate) fn render_agent_context_report_card(
         &self,
+        session_id: &str,
         report: &AgentContextReport,
         agent_dot_color: Rgba,
         wide: bool,
@@ -487,7 +491,7 @@ impl StudioPanel {
         .fill_ratio(fill_ratio);
 
         let left_visual = div()
-            .w(if wide { px(164.) } else { px(148.) })
+            .w(px(148.))
             .flex_none()
             .py(px(4.))
             .flex()
@@ -525,16 +529,26 @@ impl StudioPanel {
             );
 
         let total_used_f = (report.used_tokens.max(1)) as f32;
-        let mut tree = div().flex_1().min_w_0().flex().flex_col().gap(px(6.));
+        let mut tree = if wide {
+            div().flex_1().min_w_0()
+        } else {
+            div().w_full().min_w_0()
+        }
+        .flex()
+        .flex_col()
+        .gap(px(6.));
 
         for (cat_idx, cat) in report.categories.iter().enumerate() {
-            let toggle_key = format!("{}:{}", report.agent_id, cat.kind.key());
-            let open = self.board_state.expanded_ctx_cats.contains(&toggle_key);
             let cat_name = self.t(cat.kind.label_key());
             let cat_color = cat.kind.color(self.theme);
             let share = ((cat.tokens as f32) / total_used_f).clamp(0.03, 1.0);
+            let aid = report.agent_id.clone();
+            let sid = session_id.to_owned();
+            let kind = cat.kind;
+            let hover_bg = self.theme.soft();
+            let hover_border = self.theme.control_border_hover();
 
-            let head_btn = theme::interactive(
+            let cat_row = theme::interactive(
                 ("board-ctx-cat", cat_idx as u64),
                 cat_name.clone(),
                 &self.theme,
@@ -542,23 +556,14 @@ impl StudioPanel {
             .w_full()
             .px(px(10.))
             .py(px(7.))
+            .rounded(self.theme.radius_control())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.canvas())
+            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
             .flex()
             .items_center()
             .gap(px(8.))
-            .hover({
-                let hover_bg = self.theme.soft().opacity(0.65);
-                move |s| s.bg(hover_bg)
-            })
-            .child(
-                (if open {
-                    theme::icons::chevron_down()
-                } else {
-                    theme::icons::chevron_right()
-                })
-                .size(px(12.))
-                .flex_none()
-                .text_color(self.theme.muted()),
-            )
             .child(div().size(px(8.)).flex_none().rounded(px(2.)).bg(cat_color))
             .child(
                 div()
@@ -578,7 +583,7 @@ impl StudioPanel {
                     .h(px(6.))
                     .flex_none()
                     .rounded(self.theme.radius_pill())
-                    .bg(self.theme.canvas())
+                    .bg(self.theme.line())
                     .overflow_hidden()
                     .child(
                         div()
@@ -594,105 +599,59 @@ impl StudioPanel {
             )
             .child(
                 div()
-                    .w(px(54.))
+                    .w(px(48.))
                     .flex_none()
                     .text_right()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
                     .child(format_tokens_compact(cat.tokens)),
             )
+            .child(
+                theme::icons::chevron_right()
+                    .size(px(12.))
+                    .flex_none()
+                    .text_color(self.theme.muted()),
+            )
             .on_click(cx.listener(move |panel, _, _, cx| {
-                panel.board_state.toggle_ctx_category(toggle_key.clone());
-                cx.notify();
+                panel.open_board_context_detail(
+                    aid.clone(),
+                    sid.clone(),
+                    kind,
+                    cx,
+                );
             }));
 
-            let mut cat_card = div()
-                .w_full()
-                .rounded(self.theme.radius_control())
-                .border_1()
-                .border_color(self.theme.hairline())
-                .bg(self.theme.canvas())
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(head_btn);
-
-            if open {
-                let mut body = div()
-                    .w_full()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .bg(self.theme.card())
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.));
-                body = body.child(theme::h_divider(&self.theme));
-                if cat.items.is_empty() {
-                    body = body.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(self.theme.muted())
-                            .child(self.t("board.ctx_category_empty")),
-                    );
-                } else {
-                    for (item_label, item_tok) in &cat.items {
-                        body = body.child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.))
-                                .text_size(px(11.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .text_color(self.theme.muted())
-                                        .child(item_label.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(self.theme.ink())
-                                        .child(format_tokens_compact(
-                                            *item_tok,
-                                        )),
-                                ),
-                        );
-                    }
-                }
-                cat_card = cat_card.child(body);
-            }
-
-            tree = tree.child(cat_card);
+            tree = tree.child(cat_row);
         }
 
         let body_layout = if wide {
             div()
+                .debug_selector(|| "board-context-report-body".to_owned())
                 .w_full()
                 .flex()
                 .flex_row()
                 .items_start()
+                .justify_start()
                 .gap(self.theme.space(16.))
                 .child(left_visual)
                 .child(tree)
         } else {
             div()
+                .debug_selector(|| "board-context-report-body".to_owned())
                 .w_full()
                 .flex()
                 .flex_col()
-                .items_center()
+                .items_start()
+                .justify_start()
                 .gap(self.theme.space(12.))
                 .child(left_visual)
                 .child(tree)
         };
 
         div()
+            .debug_selector(|| "board-context-report-card".to_owned())
             .w_full()
+            .h_full()
             .p(self.theme.space(14.))
             .rounded(self.theme.radius_card())
             .border_1()
@@ -700,22 +659,24 @@ impl StudioPanel {
             .bg(self.theme.card())
             .flex()
             .flex_col()
+            .justify_start()
             .gap(self.theme.space(12.))
             .child(
                 div()
                     .w_full()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
+                    .flex_col()
+                    .gap(px(4.))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(8.))
                             .child(
                                 div()
+                                    .flex_none()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
@@ -723,6 +684,9 @@ impl StudioPanel {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .overflow_hidden()
                                     .px(px(8.))
                                     .py(px(2.))
                                     .rounded(self.theme.radius_pill())
@@ -735,11 +699,16 @@ impl StudioPanel {
                                     .child(
                                         div()
                                             .size(px(6.))
+                                            .flex_none()
                                             .rounded(self.theme.radius_pill())
                                             .bg(agent_dot_color),
                                     )
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .truncate()
                                             .text_size(px(11.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
@@ -749,6 +718,10 @@ impl StudioPanel {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
                             .child(header_right),

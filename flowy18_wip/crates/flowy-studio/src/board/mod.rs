@@ -5,8 +5,7 @@
 //!   * Scope dropdown (`全部总览` / each session) via measured `anchor_trigger`
 //!     + `ActivePopover::BoardScope`.
 //!   * `← 返回总览` button when viewing a single session.
-//!   * Persistent `日 | 周 | 月` granularity switcher.
-//!   * Honest 4-tier billing mode / balance badge + primary action.
+//!   * Persistent `日 | 周 | 月` granularity switcher (Global) + primary action.
 //! - Scrollable body (`flowy_ui::scroll_area`) backed by `BoardState::board_scroll_handle`,
 //!   automatically resetting scroll offset to `(0, 0)` on scope switches.
 //! - In-place routing between [`global_view`] and [`session_view`] (zero overlay
@@ -15,6 +14,7 @@
 pub mod charts;
 pub mod context_report;
 mod global_view;
+mod modal;
 mod session_view;
 pub mod state;
 mod trace_panel;
@@ -23,20 +23,176 @@ mod trace_panel;
 mod tests;
 
 use flowy_ui as theme;
-use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, FontWeight, Rgba, Window, div, prelude::*, px,
+};
 
 use crate::board::state::{BoardGranularity, BoardScope};
-use crate::credits::{BillingMode, CreditsViewState, grouped};
 use crate::panel::{ActivePopover, StudioEvent, StudioPanel};
 use crate::ports::{
-    DeliverableFormat, SessionBoardGroup, civil_month_day_in_tz,
-    local_days_ago, local_tz_offset_secs, normalize_epoch_ms, now_epoch_ms,
+    AgentActionKind, AgentPersonaRole, DeliverableFormat, SessionBoardGroup,
+    civil_month_day_in_tz, local_days_ago, local_tz_offset_secs,
+    normalize_epoch_ms, now_epoch_ms,
 };
 
 pub use state::BoardState;
 pub use trace_panel::TraceFilter;
 
+/// Localized role label key for one persona role (shared by topology, crew rows, and modals).
+#[must_use]
+pub const fn persona_role_label_key(role: AgentPersonaRole) -> &'static str {
+    match role {
+        AgentPersonaRole::Lead => "board.role_lead",
+        AgentPersonaRole::Data => "board.role_data",
+        AgentPersonaRole::Researcher => "board.role_researcher",
+        AgentPersonaRole::Qa => "board.role_qa",
+        AgentPersonaRole::Security => "board.role_security",
+        AgentPersonaRole::Designer => "board.role_designer",
+        AgentPersonaRole::Docs => "board.role_docs",
+        AgentPersonaRole::Engineer => "board.role_engineer",
+        AgentPersonaRole::Operator => "board.role_operator",
+        AgentPersonaRole::Helper => "board.role_helper",
+    }
+}
+
 impl StudioPanel {
+    /// Renders a restrained dual-layer monochrome SVG avatar (role glyph +
+    /// corner live-action badge) tinted purely with Botanical `ResolvedTheme`
+    /// tokens (zero raw Unicode Emoji).
+    pub(super) fn render_persona_avatar(
+        &self,
+        role: AgentPersonaRole,
+        action: AgentActionKind,
+        size_px: f32,
+    ) -> AnyElement {
+        let icon_px = (size_px * 0.52).round();
+        let (role_icon, role_bg, role_fg): (theme::icons::Icon, Rgba, Rgba) =
+            match role {
+                AgentPersonaRole::Lead => (
+                    theme::icons::sparkles(),
+                    self.theme.viz_blue_bg(),
+                    self.theme.viz_blue_ink(),
+                ),
+                AgentPersonaRole::Data => (
+                    theme::icons::sliders_horizontal(),
+                    self.theme.viz_teal_bg(),
+                    self.theme.viz_teal_ink(),
+                ),
+                AgentPersonaRole::Researcher => (
+                    theme::icons::globe(),
+                    self.theme.viz_blue_bg(),
+                    self.theme.viz_blue_ink(),
+                ),
+                AgentPersonaRole::Qa => (
+                    theme::icons::list_check(),
+                    self.theme.viz_green_bg(),
+                    self.theme.viz_green_ink(),
+                ),
+                AgentPersonaRole::Security => (
+                    theme::icons::eye(),
+                    self.theme.viz_warn_bg(),
+                    self.theme.viz_warn_ink(),
+                ),
+                AgentPersonaRole::Designer => (
+                    theme::icons::square_pen(),
+                    self.theme.viz_purple().opacity(0.14),
+                    self.theme.viz_purple_ink(),
+                ),
+                AgentPersonaRole::Docs => (
+                    theme::icons::book(),
+                    self.theme.viz_teal_bg(),
+                    self.theme.viz_teal_ink(),
+                ),
+                AgentPersonaRole::Engineer => (
+                    theme::icons::workflow(),
+                    self.theme.viz_blue_bg(),
+                    self.theme.viz_blue_ink(),
+                ),
+                AgentPersonaRole::Operator => (
+                    theme::icons::sliders_horizontal(),
+                    self.theme.soft(),
+                    self.theme.ink(),
+                ),
+                AgentPersonaRole::Helper => (
+                    theme::icons::user(),
+                    self.theme.soft(),
+                    self.theme.muted(),
+                ),
+            };
+
+        let policy = self.theme.motion_policy();
+        let badge_sz = (size_px * 0.46).clamp(13.0, 16.0);
+        let badge_icon_sz = (badge_sz * 0.62).round();
+        let (badge_icon, badge_bg, badge_fg): (theme::icons::Icon, Rgba, Rgba) =
+            match action {
+                AgentActionKind::Thinking { .. } => (
+                    theme::icons::sparkles(),
+                    self.theme.viz_blue_bg(),
+                    self.theme.viz_blue_ink(),
+                ),
+                AgentActionKind::ActingTool(_) => (
+                    theme::icons::loader_circle().spinning(policy),
+                    self.theme.viz_blue_bg(),
+                    self.theme.viz_blue_ink(),
+                ),
+                AgentActionKind::Verifying => (
+                    theme::icons::eye(),
+                    self.theme.viz_teal_bg(),
+                    self.theme.viz_teal_ink(),
+                ),
+                AgentActionKind::NeedsApproval => (
+                    theme::icons::circle_alert(),
+                    self.theme.viz_warn_bg(),
+                    self.theme.viz_warn_ink(),
+                ),
+                AgentActionKind::Error => (
+                    theme::icons::x(),
+                    self.theme.viz_danger_bg(),
+                    self.theme.danger(),
+                ),
+                AgentActionKind::Completed => (
+                    theme::icons::check(),
+                    self.theme.viz_green_bg(),
+                    self.theme.viz_green_ink(),
+                ),
+                AgentActionKind::Idle => (
+                    theme::icons::moon(),
+                    self.theme.soft(),
+                    self.theme.muted(),
+                ),
+            };
+
+        div()
+            .relative()
+            .size(px(size_px))
+            .flex_none()
+            .rounded(self.theme.radius_pill())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(role_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(role_icon.size(px(icon_px)).text_color(role_fg))
+            .child(
+                div()
+                    .size(px(badge_sz))
+                    .rounded(self.theme.radius_pill())
+                    .border_1()
+                    .border_color(self.theme.card())
+                    .bg(badge_bg)
+                    .absolute()
+                    .bottom(px(-2.))
+                    .right(px(-2.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        badge_icon.size(px(badge_icon_sz)).text_color(badge_fg),
+                    ),
+            )
+            .into_any_element()
+    }
     pub(crate) fn format_tag_label(&self, format: DeliverableFormat) -> String {
         match format {
             DeliverableFormat::Pdf => self.t("board.format_pdf"),
@@ -267,37 +423,6 @@ impl StudioPanel {
         active_session: Option<&SessionBoardGroup>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let gran = self.board_state.granularity;
-        let gran_tabs = self.render_segmented_control(
-            vec![
-                (
-                    "board-gran-day",
-                    self.t("board.gran_day"),
-                    gran == BoardGranularity::Day,
-                    false,
-                    BoardGranularity::Day,
-                ),
-                (
-                    "board-gran-week",
-                    self.t("board.gran_week"),
-                    gran == BoardGranularity::Week,
-                    false,
-                    BoardGranularity::Week,
-                ),
-                (
-                    "board-gran-month",
-                    self.t("board.gran_month"),
-                    gran == BoardGranularity::Month,
-                    false,
-                    BoardGranularity::Month,
-                ),
-            ],
-            |panel, next, cx| {
-                panel.set_board_granularity(next, cx);
-            },
-            cx,
-        );
-
         let scope_label = match active_session {
             None => self.t("board.scope_global"),
             Some(group) => {
@@ -323,6 +448,8 @@ impl StudioPanel {
             }
         };
 
+        let trigger_hover_bg = self.theme.soft();
+        let trigger_hover_bd = self.theme.control_border_hover();
         let scope_trigger = theme::anchor_trigger(
             theme::interactive(
                 "board-scope-trigger-btn",
@@ -331,8 +458,8 @@ impl StudioPanel {
             )
             .min_w(px(210.))
             .max_w(px(300.))
+            .h(self.theme.control_height(theme::ControlSize::Small))
             .px(px(10.))
-            .py(px(5.))
             .rounded(self.theme.radius_control())
             .border_1()
             .border_color(if self.popover == ActivePopover::BoardScope {
@@ -341,6 +468,9 @@ impl StudioPanel {
                 self.theme.control_border()
             })
             .bg(self.theme.card())
+            .hover(move |s| {
+                s.bg(trigger_hover_bg).border_color(trigger_hover_bd)
+            })
             .flex()
             .items_center()
             .justify_between()
@@ -352,7 +482,11 @@ impl StudioPanel {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(self.theme.helper_size())
+                    .line_height(
+                        self.theme
+                            .control_line_height_for(theme::ControlSize::Small),
+                    )
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .child(scope_label),
@@ -379,7 +513,7 @@ impl StudioPanel {
                 .gap(px(10.))
                 .child(
                     div()
-                        .text_size(px(15.5))
+                        .text_size(self.theme.section_title_size())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(self.theme.ink())
                         .child(self.t("board.title")),
@@ -448,37 +582,64 @@ impl StudioPanel {
         };
 
         let right_group = match active_session {
-            None => div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.))
-                .child(gran_tabs)
-                .child(self.render_header_billing_pill())
-                .child(
-                    theme::Button::new(
-                        "board-header-new-task",
-                        self.t("dock.new_task"),
-                    )
-                    .variant(theme::ControlVariant::Primary)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(|panel, _, _, cx| {
-                            panel.new_task(cx);
-                        }),
-                    ),
-                ),
-            Some(group) => {
-                let sid_open = group.session_id.clone();
-                let is_synthetic = group.is_synthetic();
+            None => {
+                let gran = self.board_state.granularity;
+                let gran_tabs = self.render_segmented_control(
+                    vec![
+                        (
+                            "board-gran-day",
+                            self.t("board.gran_day"),
+                            gran == BoardGranularity::Day,
+                            false,
+                            BoardGranularity::Day,
+                        ),
+                        (
+                            "board-gran-week",
+                            self.t("board.gran_week"),
+                            gran == BoardGranularity::Week,
+                            false,
+                            BoardGranularity::Week,
+                        ),
+                        (
+                            "board-gran-month",
+                            self.t("board.gran_month"),
+                            gran == BoardGranularity::Month,
+                            false,
+                            BoardGranularity::Month,
+                        ),
+                    ],
+                    |panel, next, cx| {
+                        panel.set_board_granularity(next, cx);
+                    },
+                    cx,
+                );
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
                     .child(gran_tabs)
-                    .when(!is_synthetic, |row| {
+                    .child(
+                        theme::Button::new(
+                            "board-header-new-task",
+                            self.t("dock.new_task"),
+                        )
+                        .variant(theme::ControlVariant::Primary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(|panel, _, _, cx| {
+                                panel.new_task(cx);
+                            }),
+                        ),
+                    )
+            }
+            Some(group) => {
+                let sid_open = group.session_id.clone();
+                let is_synthetic = group.is_synthetic();
+                div().flex().flex_wrap().items_center().gap(px(8.)).when(
+                    !is_synthetic,
+                    |row| {
                         row.child(
                             theme::Button::new(
                                 "board-header-open-chat",
@@ -496,7 +657,8 @@ impl StudioPanel {
                                 }),
                             ),
                         )
-                    })
+                    },
+                )
             }
         };
 
@@ -517,70 +679,6 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    fn render_header_billing_pill(&self) -> AnyElement {
-        let (bg, border, fg, text) = match &self.board_credits.billing_mode {
-            BillingMode::FlowyCloudJwt => {
-                let bal = match &self.board_credits.balance {
-                    CreditsViewState::Ready { total, .. } => self.tf(
-                        "board.header_credits_available",
-                        &[("count", &grouped(*total))],
-                    ),
-                    other => other.label(&self.i18n),
-                };
-                (
-                    self.theme.soft(),
-                    self.theme.hairline(),
-                    self.theme.ink(),
-                    bal,
-                )
-            }
-            BillingMode::FlowyApiKey => {
-                let bal = self.board_credits.balance.label(&self.i18n);
-                (
-                    self.theme.viz_teal_bg(),
-                    self.theme.viz_teal().opacity(0.35),
-                    self.theme.viz_teal_ink(),
-                    self.tf(
-                        "board.header_credits_balance_only",
-                        &[("balance", &bal)],
-                    ),
-                )
-            }
-            BillingMode::CustomThirdPartyKey { provider } => {
-                let p = if provider.trim().is_empty() {
-                    self.t("board.billing_byok_generic")
-                } else {
-                    provider.clone()
-                };
-                (
-                    self.theme.viz_warn_bg(),
-                    self.theme.viz_warn().opacity(0.35),
-                    self.theme.viz_warn_ink(),
-                    self.tf("board.billing_byok_short", &[("provider", &p)]),
-                )
-            }
-            BillingMode::SignedOut => (
-                self.theme.soft(),
-                self.theme.hairline(),
-                self.theme.muted(),
-                self.t("board.billing_signed_out"),
-            ),
-        };
-
-        div()
-            .px(px(9.))
-            .py(px(3.))
-            .rounded(self.theme.radius_pill())
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg)
-            .child(text)
-            .into_any_element()
-    }
-
     /// Dropdown popover listing Global overview + every active session.
     pub(crate) fn board_scope_popover(
         &self,
@@ -589,6 +687,8 @@ impl StudioPanel {
         let is_global = self.board_state.scope == BoardScope::Global;
         let mut list = div().w_full().flex().flex_col().gap(px(2.));
 
+        let opt_hover_bg = self.theme.soft();
+        let opt_hover_bd = self.theme.control_border_hover();
         list = list.child(
             theme::interactive(
                 "board-scope-opt-global",
@@ -599,15 +699,18 @@ impl StudioPanel {
             .px(px(10.))
             .py(px(7.))
             .rounded(self.theme.radius_control())
-            .bg(if is_global {
-                self.theme.dock_selected()
+            .border_1()
+            .border_color(if is_global {
+                self.theme.control_border()
             } else {
                 self.theme.card().opacity(0.)
             })
-            .hover({
-                let hover_bg = self.theme.dock_hover();
-                move |s| s.bg(hover_bg)
+            .bg(if is_global {
+                self.theme.soft()
+            } else {
+                self.theme.card().opacity(0.)
             })
+            .hover(move |s| s.bg(opt_hover_bg).border_color(opt_hover_bd))
             .flex()
             .items_center()
             .justify_between()
@@ -670,15 +773,18 @@ impl StudioPanel {
                 .px(px(10.))
                 .py(px(7.))
                 .rounded(self.theme.radius_control())
-                .bg(if selected {
-                    self.theme.dock_selected()
+                .border_1()
+                .border_color(if selected {
+                    self.theme.control_border()
                 } else {
                     self.theme.card().opacity(0.)
                 })
-                .hover({
-                    let hover_bg = self.theme.dock_hover();
-                    move |s| s.bg(hover_bg)
+                .bg(if selected {
+                    self.theme.soft()
+                } else {
+                    self.theme.card().opacity(0.)
                 })
+                .hover(move |s| s.bg(opt_hover_bg).border_color(opt_hover_bd))
                 .flex()
                 .items_center()
                 .gap(px(8.))

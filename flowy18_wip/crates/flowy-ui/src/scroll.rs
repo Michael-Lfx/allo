@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, EntityId, GlobalElementId,
-    Hsla, InspectorElementId, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Size, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit,
-    div, point, prelude::*, px,
+    Hsla, InspectorElementId, InteractiveElement, IntoElement, IsZero,
+    ParentElement, Pixels, Point, ScrollEvent, ScrollHandle, SharedString,
+    Size, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, accesskit, div, point, prelude::*, px,
 };
 use gpui_kit::base::{
     Scrollbar, ScrollbarMotion, ScrollbarStyles, ScrollbarTheme,
@@ -725,6 +725,7 @@ pub struct ScrollArea {
     a11y_label: Option<SharedString>,
     max_h: Option<Pixels>,
     inset_y: Pixels,
+    contain_scroll: bool,
     shell_style: StyleRefinement,
     viewport_modifier: Option<ViewportModifier>,
     on_scroll: Option<ScrollListener>,
@@ -741,6 +742,7 @@ impl fmt::Debug for ScrollArea {
             .field("a11y_label", &self.a11y_label)
             .field("max_h", &self.max_h)
             .field("inset_y", &self.inset_y)
+            .field("contain_scroll", &self.contain_scroll)
             .finish_non_exhaustive()
     }
 }
@@ -759,6 +761,7 @@ pub fn scroll_area(
         a11y_label: None,
         max_h: None,
         inset_y: px(0.),
+        contain_scroll: false,
         shell_style: StyleRefinement::default(),
         viewport_modifier: None,
         on_scroll: None,
@@ -809,6 +812,15 @@ impl ScrollArea {
     /// thumb clear of rounded container corners such as `modal_radius()`.
     pub const fn scrollbar_inset(mut self, inset_y: Pixels) -> Self {
         self.inset_y = inset_y;
+        self
+    }
+
+    /// Prevents wheel events from bubbling to outer scroll containers whenever
+    /// this pane overflows along the incoming scroll axis (`overscroll-behavior: contain`).
+    ///
+    /// When the pane fits without overflow, wheel events pass through normally.
+    pub const fn contain_scroll(mut self) -> Self {
+        self.contain_scroll = true;
         self
     }
 
@@ -916,8 +928,25 @@ impl RenderOnce for ScrollArea {
             viewport = viewport.flex_1();
         }
 
-        if let Some(listener) = self.on_scroll {
-            viewport = viewport.on_scroll(listener);
+        if self.contain_scroll || self.on_scroll.is_some() {
+            let contain = self.contain_scroll;
+            let contain_handle = handle.clone();
+            let contain_axis = self.axis;
+            let user_listener = self.on_scroll;
+            viewport = viewport.on_scroll(move |event, window, cx| {
+                if contain
+                    && should_contain_scroll_event(
+                        contain_handle.max_offset(),
+                        contain_axis,
+                        event.delta.pixel_delta(window.line_height()),
+                    )
+                {
+                    cx.stop_propagation();
+                }
+                if let Some(listener) = &user_listener {
+                    listener(event, window, cx);
+                }
+            });
         }
 
         let viewport = attach_parent_scroll_actions(
@@ -947,6 +976,22 @@ impl RenderOnce for ScrollArea {
         );
 
         shell.child(a11y_host).child(scrollbar)
+    }
+}
+
+fn should_contain_scroll_event(
+    max_offset: Point<Pixels>,
+    axis: ScrollbarAxis,
+    delta: Point<Pixels>,
+) -> bool {
+    let can_y = max_offset.y > px(MIN_SCROLL_OVERFLOW_PX);
+    let can_x = max_offset.x > px(MIN_SCROLL_OVERFLOW_PX);
+    let has_y = !delta.y.is_zero();
+    let has_x = !delta.x.is_zero();
+    match axis {
+        ScrollbarAxis::Vertical => can_y && has_y,
+        ScrollbarAxis::Horizontal => can_x && (has_x || has_y),
+        ScrollbarAxis::Both => (can_y && has_y) || (can_x && has_x),
     }
 }
 
@@ -1539,5 +1584,240 @@ mod tests {
         let scrolling_area = scroll_area("scrolling-vis", &theme)
             .scrollbar_mode(ScrollbarMode::Scrolling);
         assert_eq!(scrolling_area.mode, ScrollbarMode::Scrolling);
+    }
+
+    #[gpui::test]
+    fn nested_contain_scroll_blocks_outer_wheel_in_both_directions_and_at_bounds(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
+
+        struct NestedHarness {
+            theme: ResolvedTheme,
+            outer: ScrollHandle,
+            inner: ScrollHandle,
+            inner_content_h: Pixels,
+        }
+
+        impl gpui::Render for NestedHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui::Context<'_, Self>,
+            ) -> impl IntoElement {
+                div().w(px(320.)).h(px(260.)).flex().flex_col().child(
+                    scroll_area("nested-outer", &self.theme)
+                        .track_scroll(&self.outer)
+                        .a11y_label("Outer board")
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .child(div().w_full().h(px(300.)))
+                                .child(
+                                    div().w_full().h(px(140.)).child(
+                                        scroll_area(
+                                            "nested-inner",
+                                            &self.theme,
+                                        )
+                                        .track_scroll(&self.inner)
+                                        .a11y_label("Inner ledger")
+                                        .w_full()
+                                        .h_full()
+                                        .contain_scroll()
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(self.inner_content_h),
+                                        ),
+                                    ),
+                                ),
+                        ),
+                )
+            }
+        }
+
+        let dark = ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: ThemeMode::Dark,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+
+        // 1. Overflowing inner pane: traps wheel down, wheel up from bottom,
+        //    and wheel up at top boundary without moving outer pane.
+        let (view, vcx) = cx.add_window_view(|_, _| NestedHarness {
+            theme: dark,
+            outer: ScrollHandle::new(),
+            inner: ScrollHandle::new(),
+            inner_content_h: px(600.),
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let outer_max_y = view.read_with(vcx, |h, _| h.outer.max_offset().y);
+        let inner_max_y = view.read_with(vcx, |h, _| h.inner.max_offset().y);
+        assert!(outer_max_y > px(100.), "outer must overflow");
+        assert!(inner_max_y > px(200.), "inner must overflow");
+
+        // Scroll outer all the way to bottom so inner is centered in viewport.
+        view.read_with(vcx, |h, _| {
+            h.outer.set_offset(point(px(0.), -outer_max_y));
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let inner_center =
+            view.read_with(vcx, |h, _| h.inner.bounds().center());
+
+        // Wheel down over inner -> inner moves down, outer stays pinned.
+        vcx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: inner_center,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-96.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+        let (outer_y, inner_y) = view
+            .read_with(vcx, |h, _| (h.outer.offset().y, h.inner.offset().y));
+        assert!(inner_y < px(-40.), "inner should scroll down: {inner_y:?}");
+        assert!(
+            (outer_y + outer_max_y).abs() <= px(0.5),
+            "outer must stay pinned on inner wheel down: {outer_y:?}"
+        );
+
+        // Pin inner to bottom, then wheel UP over inner -> inner scrolls up,
+        // outer MUST NOT scroll up (reproduces ledger bug).
+        view.read_with(vcx, |h, _| {
+            h.inner.set_offset(point(px(0.), -inner_max_y));
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: inner_center,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(64.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+        let (outer_y, inner_y) = view
+            .read_with(vcx, |h, _| (h.outer.offset().y, h.inner.offset().y));
+        assert!(
+            inner_y > -inner_max_y + px(20.),
+            "inner must scroll up from bottom: {inner_y:?} vs -{inner_max_y:?}"
+        );
+        assert!(
+            (outer_y + outer_max_y).abs() <= px(0.5),
+            "outer must stay pinned on inner wheel up: {outer_y:?} vs -{outer_max_y:?}"
+        );
+
+        // Pin inner to top (0), then wheel UP again -> locked at boundary,
+        // outer STILL must not move.
+        view.read_with(vcx, |h, _| {
+            h.inner.set_offset(point(px(0.), px(0.)));
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: inner_center,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(64.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+        let (outer_y, inner_y) = view
+            .read_with(vcx, |h, _| (h.outer.offset().y, h.inner.offset().y));
+        assert_eq!(inner_y, px(0.), "inner stays clamped at top");
+        assert!(
+            (outer_y + outer_max_y).abs() <= px(0.5),
+            "outer must stay locked at inner top boundary: {outer_y:?}"
+        );
+
+        // 2. Non-overflowing inner pane: wheel passes through to outer board.
+        let (view2, vcx2) = cx.add_window_view(|_, _| NestedHarness {
+            theme: dark,
+            outer: ScrollHandle::new(),
+            inner: ScrollHandle::new(),
+            inner_content_h: px(60.),
+        });
+        vcx2.update(|window, cx| window.draw(cx).clear(cx));
+        let outer_max2 = view2.read_with(vcx2, |h, _| h.outer.max_offset().y);
+        assert_eq!(
+            view2.read_with(vcx2, |h, _| h.inner.max_offset().y),
+            px(0.),
+            "short inner should not overflow"
+        );
+        view2.read_with(vcx2, |h, _| {
+            h.outer.set_offset(point(px(0.), -outer_max2));
+        });
+        vcx2.update(|window, cx| window.draw(cx).clear(cx));
+        let inner_center2 =
+            view2.read_with(vcx2, |h, _| h.inner.bounds().center());
+        vcx2.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: inner_center2,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(64.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        });
+        let outer_y2 = view2.read_with(vcx2, |h, _| h.outer.offset().y);
+        assert!(
+            outer_y2 > -outer_max2 + px(20.),
+            "non-overflowing inner must let wheel scroll outer: {outer_y2:?} vs -{outer_max2:?}"
+        );
+    }
+
+    #[test]
+    fn should_contain_scroll_event_respects_overflow_and_axis() {
+        assert!(should_contain_scroll_event(
+            point(px(0.), px(120.)),
+            ScrollbarAxis::Vertical,
+            point(px(0.), px(-24.)),
+        ));
+        assert!(!should_contain_scroll_event(
+            point(px(0.), px(0.5)),
+            ScrollbarAxis::Vertical,
+            point(px(0.), px(-24.)),
+        ));
+        assert!(!should_contain_scroll_event(
+            point(px(0.), px(120.)),
+            ScrollbarAxis::Vertical,
+            point(px(24.), px(0.)),
+        ));
+        assert!(should_contain_scroll_event(
+            point(px(120.), px(0.)),
+            ScrollbarAxis::Horizontal,
+            point(px(0.), px(-24.)),
+        ));
+        assert!(should_contain_scroll_event(
+            point(px(120.), px(0.)),
+            ScrollbarAxis::Both,
+            point(px(-16.), px(0.)),
+        ));
+        assert!(!should_contain_scroll_event(
+            point(px(120.), px(0.)),
+            ScrollbarAxis::Both,
+            point(px(0.), px(-16.)),
+        ));
+        assert!(!should_contain_scroll_event(
+            point(px(120.), px(120.)),
+            ScrollbarAxis::Both,
+            point(px(0.), px(0.)),
+        ));
     }
 }

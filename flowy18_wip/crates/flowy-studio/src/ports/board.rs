@@ -471,6 +471,591 @@ pub struct LocalActivityPeriod {
     pub deliverables: usize,
 }
 
+/// Extensible persona role inferred from real task/work intent (compound roles
+/// matched before broad `Engineer` so teammates stay visually distinct).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentPersonaRole {
+    Lead,
+    Data,
+    Researcher,
+    Qa,
+    Security,
+    Designer,
+    Docs,
+    Engineer,
+    Operator,
+    #[default]
+    Helper,
+}
+
+/// Coarse real-time tool activity group derived from `ChatLine::ToolCall`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolActivityGroup {
+    WebSearch,
+    WorkspaceRead,
+    WorkspaceWrite,
+    Shell,
+    SkillMcp,
+    #[default]
+    Generic,
+}
+
+/// Live action state driving corner badges and single-line speech utterances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentActionKind {
+    Thinking {
+        duration_secs: u64,
+    },
+    ActingTool(ToolActivityGroup),
+    Verifying,
+    NeedsApproval,
+    Error,
+    Completed,
+    #[default]
+    Idle,
+}
+
+/// Honest 4/5-step stage track (`has_verify_stage == false` for pure direct Q&A).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AgentStageTrack {
+    pub received: bool,
+    pub thought: bool,
+    pub acted: bool,
+    pub has_verify_stage: bool,
+    pub verified_ok: bool,
+    pub verified_warn: bool,
+    pub delivered: bool,
+}
+
+/// Single authoritative read-only telemetry projection for Router & Child Work.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentLiveActivity {
+    pub role: AgentPersonaRole,
+    pub action: AgentActionKind,
+    pub stages: AgentStageTrack,
+    /// Latest redacted, single-line real reasoning excerpt or tool target.
+    pub live_excerpt: Option<String>,
+    pub tool_call_count: usize,
+    pub provenance_warning_count: usize,
+}
+
+fn has_ascii_token(lower: &str, candidates: &[&str]) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            candidates.iter().any(|cand| {
+                tok == *cand || (cand.len() >= 4 && tok.starts_with(cand))
+            })
+        })
+}
+
+fn has_any_cjk(text: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|kw| text.contains(kw))
+}
+
+const PERSONA_ROLE_RULES: &[(AgentPersonaRole, &[&str], &[&str])] = &[
+    (
+        AgentPersonaRole::Security,
+        &["安全", "审计", "风控", "漏洞", "合规", "鉴权", "加密"],
+        &[
+            "security",
+            "secops",
+            "audit",
+            "vuln",
+            "cve",
+            "compliance",
+            "pentest",
+            "auth",
+        ],
+    ),
+    (
+        AgentPersonaRole::Qa,
+        &["测试", "核验", "验收", "质检", "校验", "回归", "单测"],
+        &[
+            "qa",
+            "test",
+            "verify",
+            "verification",
+            "e2e",
+            "regression",
+            "assert",
+            "lint",
+            "quality",
+        ],
+    ),
+    (
+        AgentPersonaRole::Data,
+        &[
+            "数据", "报表", "表格", "财务", "财报", "统计", "指标", "分析",
+        ],
+        &[
+            "data",
+            "excel",
+            "xlsx",
+            "csv",
+            "sql",
+            "analytics",
+            "sheet",
+            "spreadsheet",
+            "finance",
+            "metric",
+            "chart",
+            "kpi",
+            "bi",
+        ],
+    ),
+    (
+        AgentPersonaRole::Researcher,
+        &[
+            "调研", "情报", "检索", "搜索", "研究", "竞品", "文献", "资料",
+            "排查", "探索",
+        ],
+        &[
+            "research",
+            "search",
+            "explore",
+            "investigate",
+            "survey",
+            "intel",
+            "crawl",
+            "fetch",
+            "benchmark",
+            "scout",
+        ],
+    ),
+    (
+        AgentPersonaRole::Designer,
+        &[
+            "设计",
+            "排版",
+            "视觉",
+            "界面",
+            "原型",
+            "海报",
+            "幻灯片",
+            "演示",
+        ],
+        &[
+            "design", "ui", "ux", "layout", "style", "theme", "css", "visual",
+            "figma", "pptx", "slide", "slides", "deck",
+        ],
+    ),
+    (
+        AgentPersonaRole::Docs,
+        &[
+            "文档", "档案", "撰写", "写作", "总结", "纪要", "方案", "手册",
+            "报告",
+        ],
+        &[
+            "doc",
+            "docs",
+            "docx",
+            "pdf",
+            "markdown",
+            "readme",
+            "write",
+            "summary",
+            "spec",
+            "prd",
+            "guide",
+            "manual",
+            "notes",
+            "changelog",
+            "report",
+        ],
+    ),
+    (
+        AgentPersonaRole::Operator,
+        &[
+            "运维",
+            "部署",
+            "发布",
+            "上线",
+            "流水线",
+            "监控",
+            "日志",
+            "定时",
+            "自动化",
+            "脚本",
+        ],
+        &[
+            "ops",
+            "devops",
+            "deploy",
+            "release",
+            "ci",
+            "cd",
+            "docker",
+            "k8s",
+            "infra",
+            "monitor",
+            "cron",
+            "pipeline",
+            "automation",
+            "script",
+        ],
+    ),
+    (
+        AgentPersonaRole::Engineer,
+        &[
+            "工程", "开发", "代码", "编程", "重构", "修复", "实现", "接口",
+            "前端", "后端", "架构", "编译", "构建",
+        ],
+        &[
+            "code", "dev", "engineer", "build", "impl", "fix", "refactor",
+            "rust", "ts", "js", "py", "python", "api", "backend", "frontend",
+            "bug", "patch", "crate", "cli",
+        ],
+    ),
+];
+
+/// Priority role classifier matching compound roles (Security / QA / Data /
+/// Researcher / Designer / Docs / Operator) before broad `Engineer`.
+#[must_use]
+pub(super) fn classify_persona_role(
+    title: &str,
+    access_mode: WorkAccessMode,
+) -> AgentPersonaRole {
+    let lower = title.to_ascii_lowercase();
+    for &(role, cjk, ascii) in PERSONA_ROLE_RULES {
+        if has_any_cjk(&lower, cjk) || has_ascii_token(&lower, ascii) {
+            return role;
+        }
+    }
+    if access_mode == WorkAccessMode::ReadOnly
+        && (has_any_cjk(&lower, &["查看", "读取", "只读", "审阅", "巡检"])
+            || has_ascii_token(&lower, &["read", "inspect", "browse", "check"]))
+    {
+        return AgentPersonaRole::Researcher;
+    }
+    AgentPersonaRole::Helper
+}
+
+fn classify_tool_group(name: &str) -> ToolActivityGroup {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.starts_with("mcp__")
+        || trimmed.contains(':')
+        || lower.contains("skill")
+    {
+        ToolActivityGroup::SkillMcp
+    } else if lower.contains("web")
+        || lower.contains("fetch")
+        || lower.contains("curl")
+        || lower.contains("http")
+        || lower.contains("browser")
+    {
+        ToolActivityGroup::WebSearch
+    } else if matches!(
+        lower.as_str(),
+        "powershell" | "bash" | "shell" | "sh" | "cmd" | "exec" | "run_command"
+    ) || lower.contains("shell")
+        || lower.contains("terminal")
+        || lower.contains("command")
+    {
+        ToolActivityGroup::Shell
+    } else if lower.contains("write")
+        || lower.contains("edit")
+        || lower.contains("patch")
+        || lower.contains("create")
+        || lower.contains("delete")
+        || lower.contains("save")
+        || lower.contains("apply")
+        || lower.contains("mkdir")
+    {
+        ToolActivityGroup::WorkspaceWrite
+    } else if lower.contains("read")
+        || lower.contains("glob")
+        || lower.contains("grep")
+        || lower.contains("list")
+        || lower.contains("find")
+        || lower.contains("stat")
+        || lower.contains("view")
+        || lower.contains("search")
+    {
+        ToolActivityGroup::WorkspaceRead
+    } else {
+        ToolActivityGroup::Generic
+    }
+}
+
+fn sanitize_single_line_excerpt(raw: &str, max_chars: usize) -> Option<String> {
+    let last_line = raw
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    if last_line.is_empty() {
+        return None;
+    }
+    let stripped = flowy_agent::strip_markdown_inline(last_line);
+    let redacted = redact_trace_text(stripped.trim());
+    let clipped = clip_label(&redacted, max_chars);
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+/// Pure telemetry projection deriving live persona activity, stage completion,
+/// redacted excerpt, and provenance warnings strictly from real session state.
+#[must_use]
+pub(super) fn project_agent_live_activity(
+    role: AgentPersonaRole,
+    lines: &[ChatLine],
+    is_running: bool,
+    has_blocker: bool,
+    has_error: bool,
+    contract: Option<&WorkContractProgress>,
+    branches: &[WorkBranchSummary],
+) -> AgentLiveActivity {
+    let tool_call_count = lines
+        .iter()
+        .filter(|line| {
+            matches!(line, ChatLine::ToolCall { .. } | ChatLine::Tool { .. })
+        })
+        .count();
+
+    let branch_warnings: usize = branches
+        .iter()
+        .map(|branch| match &branch.phase {
+            BranchPhase::Delivered {
+                provenance_warnings,
+                ..
+            }
+            | BranchPhase::NeedsApproval {
+                provenance_warnings,
+                ..
+            } => provenance_warnings.len(),
+            _ => 0,
+        })
+        .sum();
+    let provenance_warning_count = if branch_warnings > 0 {
+        branch_warnings
+    } else {
+        let mut seen_paths = HashSet::new();
+        let mut count = 0_usize;
+        for line in lines.iter().rev() {
+            if let ChatLine::Verification {
+                artifact_path,
+                provenance_warnings,
+                ..
+            } = line
+            {
+                let norm = display_path_str(artifact_path);
+                if seen_paths.insert(norm) {
+                    count += provenance_warnings.len();
+                }
+            }
+        }
+        count
+    };
+
+    let last_user = lines
+        .iter()
+        .rposition(|line| matches!(line, ChatLine::User { .. }))
+        .unwrap_or(0);
+    let turn_lines = &lines[last_user..];
+
+    let running_tool = turn_lines.iter().rev().find_map(|line| match line {
+        ChatLine::ToolCall {
+            name,
+            target,
+            running: true,
+            ..
+        } => Some((name.as_str(), target.as_str())),
+        _ => None,
+    });
+    let live_reasoning = turn_lines.iter().rev().find_map(|line| match line {
+        ChatLine::Reasoning {
+            text,
+            duration_secs,
+            live: true,
+        } => Some((text.as_str(), *duration_secs)),
+        _ => None,
+    });
+    let latest_reasoning =
+        turn_lines.iter().rev().find_map(|line| match line {
+            ChatLine::Reasoning {
+                text,
+                duration_secs,
+                ..
+            } if !text.trim().is_empty() => {
+                Some((text.as_str(), *duration_secs))
+            }
+            _ => None,
+        });
+
+    let has_delivered_branch = branches
+        .iter()
+        .any(|branch| matches!(branch.phase, BranchPhase::Delivered { .. }));
+    let has_contract_delivered = contract.is_some_and(|c| {
+        c.delivered_count > 0
+            || matches!(c.outcome, Some(SubmissionOutcome::Completed))
+    });
+    let has_assistant_text = lines.iter().any(|line| {
+        matches!(
+            line,
+            ChatLine::Assistant { text } | ChatLine::ArtifactText { text }
+                if !text.trim().is_empty()
+        )
+    });
+
+    let action = if has_error {
+        AgentActionKind::Error
+    } else if has_blocker {
+        AgentActionKind::NeedsApproval
+    } else if is_running {
+        if let Some((name, _)) = running_tool {
+            if name.to_ascii_lowercase().contains("verify") {
+                AgentActionKind::Verifying
+            } else {
+                AgentActionKind::ActingTool(classify_tool_group(name))
+            }
+        } else if let Some((_, secs)) = live_reasoning {
+            AgentActionKind::Thinking {
+                duration_secs: secs,
+            }
+        } else if branches.iter().any(|b| {
+            matches!(
+                &b.phase,
+                BranchPhase::Running { step_label, .. }
+                    if step_label.to_ascii_lowercase().contains("verif")
+            )
+        }) {
+            AgentActionKind::Verifying
+        } else {
+            let secs = latest_reasoning.map_or(0, |(_, s)| s);
+            AgentActionKind::Thinking {
+                duration_secs: secs,
+            }
+        }
+    } else if has_delivered_branch
+        || has_contract_delivered
+        || has_assistant_text
+    {
+        AgentActionKind::Completed
+    } else {
+        AgentActionKind::Idle
+    };
+
+    let has_verify_stage = contract.is_some()
+        || lines
+            .iter()
+            .any(|line| matches!(line, ChatLine::Verification { .. }))
+        || branches.iter().any(|branch| {
+            matches!(branch.phase, BranchPhase::NeedsApproval { .. })
+                || matches!(
+                    &branch.phase,
+                    BranchPhase::Delivered {
+                        hash_short,
+                        override_used,
+                        provenance_warnings,
+                    } if !hash_short.is_empty()
+                        || *override_used
+                        || !provenance_warnings.is_empty()
+                )
+        });
+    let verified_warn = has_verify_stage
+        && (provenance_warning_count > 0
+            || has_blocker
+            || branches.iter().any(|branch| {
+                matches!(
+                    branch.phase,
+                    BranchPhase::Delivered {
+                        override_used: true,
+                        ..
+                    }
+                )
+            }));
+    let verified_ok = has_verify_stage
+        && !verified_warn
+        && !has_error
+        && (lines.iter().any(|line| {
+            matches!(line, ChatLine::Verification { ok: true, .. })
+        }) || branches.iter().any(|branch| {
+            matches!(
+                &branch.phase,
+                BranchPhase::Delivered {
+                    override_used: false,
+                    hash_short,
+                    provenance_warnings,
+                } if !hash_short.is_empty() && provenance_warnings.is_empty()
+            )
+        }) || contract.is_some_and(|c| {
+            matches!(c.outcome, Some(SubmissionOutcome::Completed))
+        }));
+    let received = !lines.is_empty()
+        || is_running
+        || has_blocker
+        || has_error
+        || contract.is_some()
+        || branches
+            .iter()
+            .any(|branch| !matches!(branch.phase, BranchPhase::Idle));
+    let acted = tool_call_count > 0
+        || lines.iter().any(|line| {
+            matches!(
+                line,
+                ChatLine::FileChange { .. }
+                    | ChatLine::FileChanges { .. }
+                    | ChatLine::ToolResult { .. }
+                    | ChatLine::Artifact { .. }
+            )
+        });
+    let thought = acted
+        || has_assistant_text
+        || lines
+            .iter()
+            .any(|line| matches!(line, ChatLine::Reasoning { .. }));
+    let delivered = !is_running
+        && !has_error
+        && !has_blocker
+        && (has_delivered_branch
+            || has_contract_delivered
+            || has_assistant_text);
+
+    let stages = AgentStageTrack {
+        received,
+        thought,
+        acted,
+        has_verify_stage,
+        verified_ok,
+        verified_warn,
+        delivered,
+    };
+
+    let live_excerpt = if is_running {
+        if let Some((name, target)) = running_tool {
+            let raw = if target.trim().is_empty() {
+                name.to_owned()
+            } else {
+                display_path_str(target)
+            };
+            sanitize_single_line_excerpt(&raw, 64)
+        } else if let Some((text, _)) = live_reasoning {
+            sanitize_single_line_excerpt(text, 72)
+        } else {
+            None
+        }
+    } else {
+        turn_lines.iter().rev().find_map(|line| match line {
+            ChatLine::Assistant { text } if !text.trim().is_empty() => {
+                sanitize_single_line_excerpt(text, 72)
+            }
+            _ => None,
+        })
+    };
+
+    AgentLiveActivity {
+        role,
+        action,
+        stages,
+        live_excerpt,
+        tool_call_count,
+        provenance_warning_count,
+    }
+}
+
 /// Concise delegation summary for one child Worker owned by a Router session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChildWorkDelegation {
@@ -489,6 +1074,7 @@ pub struct ChildWorkDelegation {
     pub primary_deliverable_path: Option<String>,
     pub primary_error_code: Option<String>,
     pub context_stats: AgentContextStats,
+    pub live_activity: AgentLiveActivity,
 }
 
 /// One visual flow branch inside a session swimlane / modal flowchart.
@@ -541,6 +1127,8 @@ pub struct SessionBoardGroup {
     pub group_kpi: BoardKpiSummary,
     /// Local context estimation stats for the Router / root conversation itself.
     pub router_context_stats: AgentContextStats,
+    /// Read-only live persona telemetry projected for the Router / direct turn.
+    pub router_activity: AgentLiveActivity,
     /// Persisted `turn_id` coverage across the root session and its child Works.
     pub turn_usage_index: SessionTurnUsageIndex,
 }
@@ -938,6 +1526,24 @@ fn finalize_session_group(
         fold_group_updated_at(summary.updated_at, child_works);
     let router_context_stats =
         extract_agent_context_stats(lines, session_contract.as_ref());
+    let router_owned_branches: Vec<WorkBranchSummary> = branches
+        .iter()
+        .filter(|branch| {
+            branch.owner_session_id.is_none()
+                || branch.owner_session_id.as_deref()
+                    == Some(summary.id.as_str())
+        })
+        .cloned()
+        .collect();
+    let router_activity = project_agent_live_activity(
+        AgentPersonaRole::Lead,
+        lines,
+        is_running,
+        has_blocker,
+        has_error,
+        session_contract.as_ref(),
+        &router_owned_branches,
+    );
 
     SessionBoardGroup {
         session_id: summary.id.clone(),
@@ -962,6 +1568,7 @@ fn finalize_session_group(
         is_active,
         group_kpi,
         router_context_stats,
+        router_activity,
         turn_usage_index: SessionTurnUsageIndex::default(),
     }
 }
@@ -1095,6 +1702,8 @@ impl BoardDataSource for AgentHandle {
                 default_space_label,
             );
             group.turn_usage_index = self.session_turn_usage_index(&summary.id);
+            let prev_has_error = group.has_error;
+            let prev_has_blocker = group.has_blocker;
             if matches!(status, TurnStatus::Error { .. }) {
                 group.has_error = true;
             }
@@ -1112,6 +1721,29 @@ impl BoardDataSource for AgentHandle {
             } else {
                 group.has_blocker = true;
                 group.is_active = true;
+            }
+            if group.has_error != prev_has_error
+                || group.has_blocker != prev_has_blocker
+            {
+                let router_owned_branches: Vec<WorkBranchSummary> = group
+                    .branches
+                    .iter()
+                    .filter(|branch| {
+                        branch.owner_session_id.is_none()
+                            || branch.owner_session_id.as_deref()
+                                == Some(summary.id.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                group.router_activity = project_agent_live_activity(
+                    AgentPersonaRole::Lead,
+                    &lines,
+                    group.is_running,
+                    group.has_blocker,
+                    group.has_error,
+                    group.session_contract.as_ref(),
+                    &router_owned_branches,
+                );
             }
             groups.push(group);
         }
@@ -1168,6 +1800,15 @@ impl BoardDataSource for AgentHandle {
                     }
                 )
             });
+            let router_activity = project_agent_live_activity(
+                AgentPersonaRole::Lead,
+                &[],
+                is_running,
+                has_blocker,
+                has_error,
+                None,
+                &branches,
+            );
             groups.insert(
                 0,
                 SessionBoardGroup {
@@ -1197,6 +1838,7 @@ impl BoardDataSource for AgentHandle {
                     is_active,
                     group_kpi,
                     router_context_stats: AgentContextStats::default(),
+                    router_activity,
                     turn_usage_index: SessionTurnUsageIndex::default(),
                 },
             );
@@ -3612,5 +4254,240 @@ mod tests {
         assert_eq!(kpi.markdown_count, 1);
         assert_eq!(kpi.formal_deliverable_count, 2);
         assert_eq!(kpi.workspace_change_count, 1);
+    }
+
+    #[test]
+    fn classify_persona_role_matches_compound_roles_before_engineer() {
+        assert_eq!(
+            classify_persona_role("QA 测试工程师", WorkAccessMode::ReadWrite),
+            AgentPersonaRole::Qa
+        );
+        assert_eq!(
+            classify_persona_role("安全审计工程师", WorkAccessMode::ReadOnly),
+            AgentPersonaRole::Security
+        );
+        assert_eq!(
+            classify_persona_role("数据分析工程师", WorkAccessMode::ReadWrite),
+            AgentPersonaRole::Data
+        );
+        assert_eq!(
+            classify_persona_role("竞品情报调研", WorkAccessMode::ReadOnly),
+            AgentPersonaRole::Researcher
+        );
+        assert_eq!(
+            classify_persona_role(
+                "Build slides deck",
+                WorkAccessMode::ReadWrite
+            ),
+            AgentPersonaRole::Designer
+        );
+        assert_eq!(
+            classify_persona_role("Write API docs", WorkAccessMode::ReadWrite),
+            AgentPersonaRole::Docs
+        );
+        assert_eq!(
+            classify_persona_role(
+                "Docker CI deploy",
+                WorkAccessMode::ReadWrite
+            ),
+            AgentPersonaRole::Operator
+        );
+        assert_eq!(
+            classify_persona_role(
+                "Build backend API",
+                WorkAccessMode::ReadWrite
+            ),
+            AgentPersonaRole::Engineer
+        );
+        assert_eq!(
+            classify_persona_role("只读查看项目结构", WorkAccessMode::ReadOnly),
+            AgentPersonaRole::Researcher
+        );
+        assert_eq!(
+            classify_persona_role("常规事项处理", WorkAccessMode::ReadWrite),
+            AgentPersonaRole::Helper
+        );
+    }
+
+    #[test]
+    fn project_agent_live_activity_tracks_thinking_tools_stages_and_provenance()
+    {
+        let thinking_lines = vec![
+            ChatLine::User {
+                text: "Summarize revenue".into(),
+            },
+            ChatLine::Reasoning {
+                text: "Line one\nChecking Q3 figures sk-live-secret-999999"
+                    .into(),
+                duration_secs: 6,
+                live: true,
+            },
+        ];
+        let thinking = project_agent_live_activity(
+            AgentPersonaRole::Lead,
+            &thinking_lines,
+            true,
+            false,
+            false,
+            None,
+            &[],
+        );
+        assert_eq!(thinking.role, AgentPersonaRole::Lead);
+        assert_eq!(
+            thinking.action,
+            AgentActionKind::Thinking { duration_secs: 6 }
+        );
+        assert!(thinking.stages.received && thinking.stages.thought);
+        assert!(!thinking.stages.has_verify_stage);
+        assert!(!thinking.stages.delivered);
+        let excerpt = thinking.live_excerpt.as_deref().unwrap_or("");
+        assert!(excerpt.contains("Checking Q3 figures"));
+        assert!(!excerpt.contains("sk-live-secret-999999"));
+        assert!(!excerpt.contains('\n'));
+
+        let tool_lines = vec![
+            ChatLine::User {
+                text: "Search competitors".into(),
+            },
+            ChatLine::ToolCall {
+                name: "web_search".into(),
+                target: "Flowy desktop benchmarks".into(),
+                call_id: "c1".into(),
+                running: true,
+            },
+        ];
+        let acting = project_agent_live_activity(
+            AgentPersonaRole::Researcher,
+            &tool_lines,
+            true,
+            false,
+            false,
+            None,
+            &[],
+        );
+        assert_eq!(
+            acting.action,
+            AgentActionKind::ActingTool(ToolActivityGroup::WebSearch)
+        );
+        assert_eq!(acting.tool_call_count, 1);
+        assert!(acting.stages.acted);
+        assert_eq!(
+            acting.live_excerpt.as_deref(),
+            Some("Flowy desktop benchmarks")
+        );
+
+        let direct_qa = project_agent_live_activity(
+            AgentPersonaRole::Lead,
+            &[
+                ChatLine::User { text: "Hi".into() },
+                ChatLine::Assistant {
+                    text: "Hello there!".into(),
+                },
+            ],
+            false,
+            false,
+            false,
+            None,
+            &[],
+        );
+        assert_eq!(direct_qa.action, AgentActionKind::Completed);
+        assert!(!direct_qa.stages.has_verify_stage);
+        assert!(direct_qa.stages.delivered);
+
+        let provenance_branches = vec![WorkBranchSummary {
+            id: "b-prov".into(),
+            owner_session_id: Some("w-data".into()),
+            skill_label: SkillLabel::Key("board.skill_work"),
+            phase: BranchPhase::Delivered {
+                override_used: false,
+                hash_short: "abcdef12".into(),
+                provenance_warnings: vec![
+                    "Source file changed after generation".into(),
+                    "Row count drift detected".into(),
+                ],
+            },
+            deliverable_name: "q3.xlsx".into(),
+            deliverable_path: Some("D:/Work/q3.xlsx".into()),
+            format: DeliverableFormat::Sheet,
+            is_workspace_change: false,
+            progress_pct: 100.0,
+            detail: "D:/Work/q3.xlsx".into(),
+            work_progress: None,
+        }];
+        let prov = project_agent_live_activity(
+            AgentPersonaRole::Data,
+            &[],
+            false,
+            false,
+            false,
+            None,
+            &provenance_branches,
+        );
+        assert_eq!(prov.provenance_warning_count, 2);
+        assert!(prov.stages.has_verify_stage);
+        assert!(prov.stages.verified_warn);
+        assert!(!prov.stages.verified_ok);
+    }
+
+    #[test]
+    fn completed_turn_never_leaks_reasoning_into_live_excerpt() {
+        let reasoning_only_lines = vec![
+            ChatLine::User {
+                text: "Dispatch background audit".into(),
+            },
+            ChatLine::Reasoning {
+                text:
+                    "Per discipline: after dispatching background work, stop."
+                        .into(),
+                duration_secs: 4,
+                live: false,
+            },
+            ChatLine::ToolCall {
+                name: "dispatch_work".into(),
+                target: "internal-worker-id".into(),
+                call_id: "c-bg-1".into(),
+                running: false,
+            },
+        ];
+        let done_no_reply = project_agent_live_activity(
+            AgentPersonaRole::Lead,
+            &reasoning_only_lines,
+            false,
+            false,
+            false,
+            None,
+            &[],
+        );
+        assert!(
+            done_no_reply.live_excerpt.is_none(),
+            "completed turn without assistant text must not leak reasoning or raw tool target"
+        );
+
+        let with_assistant_lines = vec![
+            ChatLine::User {
+                text: "Summarize status".into(),
+            },
+            ChatLine::Reasoning {
+                text: "Keep concise, no files created.".into(),
+                duration_secs: 2,
+                live: true,
+            },
+            ChatLine::Assistant {
+                text: "  Final summary ready.\nAll checks passed.".into(),
+            },
+        ];
+        let done_with_reply = project_agent_live_activity(
+            AgentPersonaRole::Engineer,
+            &with_assistant_lines,
+            false,
+            false,
+            false,
+            None,
+            &[],
+        );
+        assert_eq!(
+            done_with_reply.live_excerpt.as_deref(),
+            Some("All checks passed.")
+        );
     }
 }

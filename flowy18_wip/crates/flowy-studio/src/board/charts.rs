@@ -483,7 +483,7 @@ pub fn compute_heatmap_layout(stage_width_px: f32) -> HeatmapLayout {
     } else {
         220.0
     };
-    let avail = (safe_width - 22.0).max(220.0);
+    let avail = (safe_width - 28.0).max(220.0);
     let gap_px = 3.0_f32;
     let raw_cols = ((avail + gap_px) / 15.0).floor() as i32;
     let cols = raw_cols.clamp(18, 42) as usize;
@@ -1432,8 +1432,10 @@ pub enum EdgeTone {
 /// GPU-painted cubic bezier connector column bridging Router -> Child Works.
 pub struct OrchestrationEdgeColumn {
     tones: Vec<EdgeTone>,
+    selected_index: Option<usize>,
     theme: ResolvedTheme,
     pulse_alpha: f32,
+    bead_progress: Option<f32>,
 }
 
 impl OrchestrationEdgeColumn {
@@ -1450,9 +1452,23 @@ impl OrchestrationEdgeColumn {
         };
         Self {
             tones,
+            selected_index: None,
             theme,
             pulse_alpha: safe_alpha,
+            bead_progress: None,
         }
+    }
+
+    #[must_use]
+    pub const fn selected_index(mut self, index: Option<usize>) -> Self {
+        self.selected_index = index;
+        self
+    }
+
+    #[must_use]
+    pub const fn bead_progress(mut self, progress: Option<f32>) -> Self {
+        self.bead_progress = progress;
+        self
     }
 }
 
@@ -1479,7 +1495,7 @@ impl Element for OrchestrationEdgeColumn {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let style = Style {
             size: Size {
-                width: px(40.).into(),
+                width: px(44.).into(),
                 height: gpui::Length::Auto,
             },
             flex_grow: 1.0,
@@ -1524,7 +1540,8 @@ impl Element for OrchestrationEdgeColumn {
         for (idx, tone) in self.tones.iter().enumerate() {
             let target_y =
                 (((idx as f32) + 0.5) / (count as f32)).mul_add(h, y0);
-            let (stroke_w, color) = match tone {
+            let is_selected = self.selected_index == Some(idx);
+            let (base_w, base_color) = match tone {
                 EdgeTone::Running => {
                     (2.0_f32, self.theme.viz_blue().opacity(self.pulse_alpha))
                 }
@@ -1534,15 +1551,67 @@ impl Element for OrchestrationEdgeColumn {
                 EdgeTone::Error => (1.8_f32, self.theme.danger().opacity(0.85)),
                 EdgeTone::Calm => (1.3_f32, self.theme.control_border()),
             };
+            let (stroke_w, color) = if is_selected {
+                let hi = match tone {
+                    EdgeTone::Running => self.theme.viz_blue(),
+                    EdgeTone::Decision => self.theme.viz_warn(),
+                    EdgeTone::Error => self.theme.danger(),
+                    EdgeTone::Calm => self.theme.ink(),
+                };
+                (base_w + 1.0, hi)
+            } else {
+                (base_w, base_color)
+            };
+
+            let p1x = x0 + ctrl_dx;
+            let p2x = x1 - ctrl_dx;
             let mut builder = PathBuilder::stroke(px(stroke_w));
             builder.move_to(point(px(x0), px(mid_y)));
             builder.cubic_bezier_to(
                 point(px(x1), px(target_y)),
-                point(px(x0 + ctrl_dx), px(mid_y)),
-                point(px(x1 - ctrl_dx), px(target_y)),
+                point(px(p1x), px(mid_y)),
+                point(px(p2x), px(target_y)),
             );
             if let Ok(path) = builder.build() {
                 window.paint_path(path, Hsla::from(color));
+            }
+
+            // Flowing light bead along running Bezier edges (suppressed under
+            // MotionPolicy::Reduced because caller passes `None`).
+            if matches!(tone, EdgeTone::Running)
+                && let Some(raw_t) = self.bead_progress
+                && raw_t.is_finite()
+            {
+                let t = (idx as f32).mul_add(0.17, raw_t).rem_euclid(1.0);
+                let mt = 1.0 - t;
+                let mt2 = mt * mt;
+                let t2 = t * t;
+                let bx = (t2 * t).mul_add(
+                    x1,
+                    (3.0 * mt * t2).mul_add(
+                        p2x,
+                        (3.0 * mt2 * t).mul_add(p1x, mt2 * mt * x0),
+                    ),
+                );
+                let by = (t2 * t).mul_add(
+                    target_y,
+                    (3.0 * mt * t2).mul_add(
+                        target_y,
+                        (3.0 * mt2 * t).mul_add(mid_y, mt2 * mt * mid_y),
+                    ),
+                );
+                let bead_r = 2.6_f32;
+                window.paint_quad(quad(
+                    Bounds::new(
+                        point(px(bx - bead_r), px(by - bead_r)),
+                        size(px(bead_r * 2.0), px(bead_r * 2.0)),
+                    ),
+                    px(bead_r),
+                    Hsla::from(self.theme.viz_blue()),
+                    px(1.0),
+                    Hsla::from(self.theme.card()),
+                    BorderStyle::Solid,
+                ));
             }
         }
     }

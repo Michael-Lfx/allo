@@ -1,26 +1,30 @@
 //! Global Overview surface for the Progress Board (`BoardScope::Global`).
 //!
-//! Structured in 5 visually balanced bands aligned with `DESIGN.md`:
-//! - Band 1: 4 causal icon-free KPI cards with interactive X/Y sparklines.
-//! - Band 2: Responsive Activity Heatmap + 4-stat summary / period bars (left)
-//!   and Automatic Check-in Calendar with 4-tier honest degradation (right).
-//! - Band 3: 3 equal-height visual analytics cards (Model Distribution / Work
-//!   Access Mix, Deliverable Formats / Top Skills monochrome tonal bars,
-//!   and PR #712 Spendable Credits Mix + expired audit footer).
-//! - Band 4: Multi-Task Status strip (1px neutral rows, zero `.border_l_2()`,
-//!   work mini-blocks, peak context gauge, honest per-session credit tag)
-//!   paired with Workspace Health & 24-Hour Active Rhythm histogram.
-//! - Band 5 (`FlowyCloudJwt` only): Dedicated full-width `224px` fixed-height
-//!   credits ledger with zero tab-switch layout jitter.
+//! Structured in 6 semantically grouped, height-balanced bands aligned with `DESIGN.md`:
+//! - Band 1: 4 equal-height causal icon-free KPI cards with interactive X/Y sparklines.
+//! - Band 2: 1:1:1 equal-height Visualization Trio (Model Call Distribution /
+//!   Work Access Mix + Spendable Credits Mix + 24-Hour Active Rhythm).
+//! - Band 3: Activity Heatmap + 4-stat summary / period bars (left) paired with
+//!   Automatic Check-in Calendar (right, local `HH:MM` timestamp & 2-char English weekdays).
+//! - Band 4: 1:1 equal-height Local Insights Duo (Workspace Health +
+//!   Deliverable Formats / Top Skills).
+//! - Band 5: Dedicated full-width Multi-Task Status card (default 5 rows with
+//!   Expand/Collapse toggle and fixed-width right-hand status/work/context/credit ruler columns).
+//! - Band 6 (`FlowyCloudJwt` only): Dedicated full-width `224px` fixed-height
+//!   credits ledger with contained nested scroll, local timestamps, and localized reasons.
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{
+    DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Utc,
+};
 use flowy_agent::SessionTurnTracking;
 use flowy_ui as theme;
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, Rgba, div, prelude::*, px,
+    AnyElement, Context, FontWeight, MouseButton, Rgba, Role, div, prelude::*,
+    px,
 };
+use gpui_kit::base::TestSupportExt as _;
 
 use crate::board::charts::{
     BarDatum, DonutSlice, HeatmapCell, InteractiveBarChart, InteractiveDonut,
@@ -43,6 +47,119 @@ use crate::panel::{StudioEvent, StudioPanel};
 use crate::ports::{DeliverableFormat, SessionBoardGroup};
 
 const LEDGER_FIXED_HEIGHT_PX: f32 = 224.0;
+pub(super) const MULTI_TASK_DEFAULT_VISIBLE: usize = 5;
+
+/// Parses RFC3339 (with explicit offset/`Z`) or naive UTC ISO-8601 timestamps
+/// returned by `FlowyClaw` (e.g. `2026-12-03T01:25:16.247496`) into local time.
+pub(super) fn parse_cloud_timestamp_to_local(
+    raw: &str,
+) -> Option<DateTime<Local>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Local));
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Some(Utc.from_utc_datetime(&naive).with_timezone(&Local));
+        }
+    }
+    None
+}
+
+/// Formats a check-in timestamp into compact local `HH:MM` so the green status
+/// banner never overflows across narrow viewports or verbose locales.
+pub(super) fn format_checkin_local_hm(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(local) = parse_cloud_timestamp_to_local(trimmed) {
+        return local.format("%H:%M").to_string();
+    }
+    if trimmed
+        .as_bytes()
+        .get(10)
+        .is_some_and(|b| *b == b'T' || *b == b' ')
+        && let Some(hm) = trimmed.get(11..16)
+    {
+        return hm.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+/// Formats a ledger event timestamp into compact local `MM-DD HH:MM` (or
+/// `YYYY-MM-DD HH:MM` when from another year).
+pub(super) fn format_ledger_local_time(raw: &str, current_year: i32) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "—".to_owned();
+    }
+    if let Some(local) = parse_cloud_timestamp_to_local(trimmed) {
+        return if local.year() == current_year {
+            local.format("%m-%d %H:%M").to_string()
+        } else {
+            local.format("%Y-%m-%d %H:%M").to_string()
+        };
+    }
+    if NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok() {
+        return trimmed.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+/// Formats an optional batch expiry date/timestamp into compact local display.
+pub(super) fn format_ledger_expire_time(
+    raw: Option<&str>,
+    current_year: i32,
+) -> String {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "—".to_owned();
+    };
+    if NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok() {
+        return trimmed.to_owned();
+    }
+    format_ledger_local_time(trimmed, current_year)
+}
+
+/// Maps known `FlowyClaw` ledger reason codes to localized i18n keys.
+pub(super) fn ledger_reason_i18n_key(raw: &str) -> Option<&'static str> {
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "consume" | "consume_model" | "model_consume" | "model_call"
+        | "llm_consume" => Some("board.ledger_reason_consume_model"),
+        "daily_checkin" | "checkin" | "check_in" | "checkin_grant" => {
+            Some("board.ledger_reason_daily_checkin")
+        }
+        "plan_grant" | "subscription_grant" | "membership_grant" => {
+            Some("board.ledger_reason_plan_grant")
+        }
+        "pack_grant" | "topup" | "top_up" | "recharge" | "addon_grant" => {
+            Some("board.ledger_reason_pack_grant")
+        }
+        "signup_grant" | "register_grant" | "welcome_grant" => {
+            Some("board.ledger_reason_signup_grant")
+        }
+        "invite_reward" | "referral_reward" | "invite_grant" => {
+            Some("board.ledger_reason_invite_reward")
+        }
+        "refund" | "credit_refund" => Some("board.ledger_reason_refund"),
+        "expire" | "expired" | "batch_expire" => {
+            Some("board.ledger_reason_expire")
+        }
+        "admin_adjust" | "manual_adjust" | "adjust" => {
+            Some("board.ledger_reason_adjust")
+        }
+        _ => None,
+    }
+}
 
 fn days_in_month(year: i32, month: u32) -> u32 {
     let (next_y, next_m) = if month >= 12 {
@@ -156,14 +273,16 @@ impl StudioPanel {
             .collect();
 
         let attention_strip = self.render_global_attention_strip(&sessions, cx);
-        let band1 = self.render_global_kpi_band(&sessions, wide);
-        let band2 = self.render_global_activity_and_checkin_band(wide, cx);
-        let band3 = self.render_global_analytics_trio_band(wide, cx);
-        let band4 = self.render_global_tasks_and_rhythm_band(
+        let band1_kpis = self.render_global_kpi_band(&sessions, wide);
+        let band2_charts = self.render_global_charts_trio_band(wide);
+        let band3_activity =
+            self.render_global_activity_and_checkin_band(wide, cx);
+        let band4_local_duo =
+            self.render_global_local_insights_duo_band(&sessions, wide, cx);
+        let band5_tasks = self.render_multi_task_status_card(
             &sessions,
             now_ms,
             tz_offset_secs,
-            wide,
             cx,
         );
 
@@ -174,10 +293,11 @@ impl StudioPanel {
             .flex_col()
             .gap(self.theme.space(14.))
             .when_some(attention_strip, gpui::ParentElement::child)
-            .child(band1)
-            .child(band2)
-            .child(band3)
-            .child(band4);
+            .child(band1_kpis)
+            .child(band2_charts)
+            .child(band3_activity)
+            .child(band4_local_duo)
+            .child(band5_tasks);
 
         if self.board_credits.billing_mode.supports_full_billing() {
             root = root.child(self.render_global_dedicated_ledger_band(cx));
@@ -268,9 +388,13 @@ impl StudioPanel {
                 .rounded_full()
                 .border_1()
                 .border_color(dot_fg.opacity(0.45))
-                .bg(self.theme.soft())
+                .bg(self.theme.canvas())
                 .cursor_pointer()
-                .hover(|s| s.opacity(0.85))
+                .hover({
+                    let hover_bg = self.theme.soft();
+                    let hover_border = self.theme.control_border_hover();
+                    move |s| s.bg(hover_bg).border_color(hover_border)
+                })
                 .flex()
                 .items_center()
                 .gap(px(5.))
@@ -539,6 +663,7 @@ impl StudioPanel {
                 .w_full()
                 .flex()
                 .flex_row()
+                .items_stretch()
                 .gap(self.theme.space(12.))
                 .child(div().flex_1().min_w_0().child(kpi_tasks))
                 .child(div().flex_1().min_w_0().child(kpi_works))
@@ -556,6 +681,7 @@ impl StudioPanel {
                         .w_full()
                         .flex()
                         .flex_row()
+                        .items_stretch()
                         .gap(self.theme.space(10.))
                         .child(div().flex_1().min_w_0().child(kpi_tasks))
                         .child(div().flex_1().min_w_0().child(kpi_works)),
@@ -565,6 +691,7 @@ impl StudioPanel {
                         .w_full()
                         .flex()
                         .flex_row()
+                        .items_stretch()
                         .gap(self.theme.space(10.))
                         .child(div().flex_1().min_w_0().child(kpi_deliv))
                         .child(div().flex_1().min_w_0().child(kpi_credits)),
@@ -601,15 +728,21 @@ impl StudioPanel {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
                             .child(title),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(10.5))
                             .text_color(self.theme.muted())
                             .child(period_tag),
@@ -617,11 +750,14 @@ impl StudioPanel {
             )
             .child(
                 div()
+                    .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_baseline()
                     .gap(px(7.))
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(21.))
                             .line_height(px(26.))
                             .font_weight(FontWeight::BOLD)
@@ -631,6 +767,10 @@ impl StudioPanel {
                     .when(!sub_value.is_empty(), |row| {
                         row.child(
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
                                 .text_size(px(11.5))
                                 .text_color(self.theme.muted())
                                 .child(sub_value),
@@ -928,7 +1068,7 @@ impl StudioPanel {
     }
 
     // -----------------------------------------------------------------------
-    // Band 2: Responsive Activity Heatmap / Period Bars + Auto Check-in Calendar
+    // Band 3: Responsive Activity Heatmap / Period Bars + Auto Check-in Calendar
     // -----------------------------------------------------------------------
 
     fn render_global_activity_and_checkin_band(
@@ -1150,7 +1290,7 @@ impl StudioPanel {
                 self.t("board.dow_sun"),
             ];
             let mut dow_col = div()
-                .w(px(16.))
+                .w(px(22.))
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -1379,11 +1519,13 @@ impl StudioPanel {
                         div()
                             .w_full()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
                                     .child(self.t("board.heatmap_hover_hint")),
@@ -1411,6 +1553,9 @@ impl StudioPanel {
                 div()
                     .text_size(px(10.5))
                     .text_color(self.theme.muted())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
                     .child(label),
             )
             .child(
@@ -1577,6 +1722,10 @@ impl StudioPanel {
 
         let checked_in_month = day_records.len();
         let total_days_label = match self.board_credits.total_checkin_days {
+            Some(total) if checked_in_month == 1 => self.tf(
+                "board.checkin_month_and_total_one",
+                &[("total", &total.max(0).to_string())],
+            ),
             Some(total) => self.tf(
                 "board.checkin_month_and_total",
                 &[
@@ -1584,6 +1733,9 @@ impl StudioPanel {
                     ("total", &total.max(0).to_string()),
                 ],
             ),
+            None if checked_in_month == 1 => {
+                self.t("board.checkin_month_only_one")
+            }
             None => self.tf(
                 "board.checkin_month_only",
                 &[("month", &checked_in_month.to_string())],
@@ -1604,8 +1756,9 @@ impl StudioPanel {
                 } else {
                     self.t("board.checkin_auto_done")
                 };
-                let time_hint =
-                    checked_at.as_deref().unwrap_or_default().trim().to_owned();
+                let time_hint = checked_at
+                    .as_deref()
+                    .map_or_default(format_checkin_local_hm);
                 div()
                     .w_full()
                     .px(px(10.))
@@ -1614,22 +1767,29 @@ impl StudioPanel {
                     .border_1()
                     .border_color(self.theme.viz_green().opacity(0.32))
                     .bg(self.theme.viz_green_bg())
+                    .overflow_hidden()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(6.))
                             .child(
                                 theme::icons::check()
                                     .size(px(13.))
+                                    .flex_none()
                                     .text_color(self.theme.viz_green_ink()),
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.viz_green_ink())
@@ -1639,6 +1799,7 @@ impl StudioPanel {
                     .when(!time_hint.is_empty(), |row| {
                         row.child(
                             div()
+                                .flex_none()
                                 .text_size(px(10.5))
                                 .text_color(self.theme.muted())
                                 .child(time_hint),
@@ -1654,12 +1815,16 @@ impl StudioPanel {
                 .border_1()
                 .border_color(self.theme.viz_warn().opacity(0.36))
                 .bg(self.theme.viz_warn_bg())
+                .overflow_hidden()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.viz_warn_ink())
@@ -1868,6 +2033,8 @@ impl StudioPanel {
                     .gap(px(8.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(2.))
@@ -1880,13 +2047,22 @@ impl StudioPanel {
                             )
                             .child(
                                 div()
+                                    .id("board-checkin-total-days")
+                                    .role(Role::Status)
+                                    .aria_label(total_days_label.clone())
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(total_days_label),
+                                    .child(total_days_label)
+                                    .test_support(),
                             ),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(4.))
@@ -1993,17 +2169,13 @@ impl StudioPanel {
     }
 
     // -----------------------------------------------------------------------
-    // Band 3: 3 Equal-Height Visual Analytics Cards
+    // Band 2: 1:1:1 Equal-Height Visualization Trio (Model + Credits + 24h Rhythm)
     // -----------------------------------------------------------------------
 
-    fn render_global_analytics_trio_band(
-        &self,
-        wide: bool,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let card1 = self.render_model_or_work_mix_card();
-        let card2 = self.render_deliverables_and_skills_card(cx);
-        let card3 = self.render_credits_mix_card();
+    fn render_global_charts_trio_band(&self, wide: bool) -> AnyElement {
+        let model_card = self.render_model_or_work_mix_card();
+        let credits_card = self.render_credits_mix_card();
+        let rhythm_card = self.render_rhythm_24h_card();
 
         if wide {
             div()
@@ -2012,9 +2184,9 @@ impl StudioPanel {
                 .flex_row()
                 .items_stretch()
                 .gap(self.theme.space(14.))
-                .child(div().flex_1().min_w_0().child(card1))
-                .child(div().flex_1().min_w_0().child(card2))
-                .child(div().flex_1().min_w_0().child(card3))
+                .child(div().flex_1().min_w_0().child(model_card))
+                .child(div().flex_1().min_w_0().child(credits_card))
+                .child(div().flex_1().min_w_0().child(rhythm_card))
                 .into_any_element()
         } else {
             div()
@@ -2022,9 +2194,9 @@ impl StudioPanel {
                 .flex()
                 .flex_col()
                 .gap(self.theme.space(14.))
-                .child(card1)
-                .child(card2)
-                .child(card3)
+                .child(model_card)
+                .child(credits_card)
+                .child(rhythm_card)
                 .into_any_element()
         }
     }
@@ -2293,11 +2465,13 @@ impl StudioPanel {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
@@ -2305,6 +2479,7 @@ impl StudioPanel {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
                             .child(subtitle),
@@ -2606,6 +2781,7 @@ impl StudioPanel {
                         div()
                             .w_full()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(px(6.))
@@ -2695,11 +2871,13 @@ impl StudioPanel {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
@@ -2708,6 +2886,7 @@ impl StudioPanel {
                     .when(!sub_label.is_empty(), |row| {
                         row.child(
                             div()
+                                .flex_none()
                                 .text_size(px(11.))
                                 .text_color(self.theme.muted())
                                 .child(sub_label),
@@ -2719,48 +2898,27 @@ impl StudioPanel {
     }
 
     // -----------------------------------------------------------------------
-    // Band 4: Multi-Task Status (wide left) + Workspace & 24h Rhythm (right)
+    // Band 4: 1:1 Equal-Height Local Insights Duo (Workspace + Deliverables)
     // -----------------------------------------------------------------------
 
-    fn render_global_tasks_and_rhythm_band(
+    fn render_global_local_insights_duo_band(
         &self,
         sessions: &[&SessionBoardGroup],
-        now_ms: u64,
-        tz_offset_secs: i32,
         wide: bool,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let tasks_card = self.render_multi_task_status_card(
-            sessions,
-            now_ms,
-            tz_offset_secs,
-            cx,
-        );
         let ws_card = self.render_workspace_health_card(sessions);
-        let rhythm_card = self.render_rhythm_24h_card();
-
-        let right_col = div()
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(14.))
-            .child(ws_card)
-            .child(rhythm_card);
+        let deliv_card = self.render_deliverables_and_skills_card(cx);
 
         if wide {
             div()
                 .w_full()
                 .flex()
                 .flex_row()
-                .items_start()
+                .items_stretch()
                 .gap(self.theme.space(14.))
-                .child(
-                    div()
-                        .flex_grow(1.0)
-                        .flex_basis(px(0.))
-                        .min_w_0()
-                        .child(tasks_card),
-                )
-                .child(div().w(px(330.)).flex_none().child(right_col))
+                .child(div().flex_1().min_w_0().child(ws_card))
+                .child(div().flex_1().min_w_0().child(deliv_card))
                 .into_any_element()
         } else {
             div()
@@ -2768,11 +2926,15 @@ impl StudioPanel {
                 .flex()
                 .flex_col()
                 .gap(self.theme.space(14.))
-                .child(tasks_card)
-                .child(right_col)
+                .child(ws_card)
+                .child(deliv_card)
                 .into_any_element()
         }
     }
+
+    // -----------------------------------------------------------------------
+    // Band 5: Dedicated Full-Width Multi-Task Status Card
+    // -----------------------------------------------------------------------
 
     fn render_multi_task_status_card(
         &self,
@@ -2846,10 +3008,19 @@ impl StudioPanel {
             ],
             |panel, next, cx| {
                 panel.board_state.task_filter = next;
+                panel.board_state.tasks_expanded = false;
                 cx.notify();
             },
             cx,
         );
+
+        let total_filtered = filtered.len();
+        let has_overflow_tasks = total_filtered > MULTI_TASK_DEFAULT_VISIBLE;
+        let visible_limit = if self.board_state.tasks_expanded {
+            total_filtered
+        } else {
+            total_filtered.min(MULTI_TASK_DEFAULT_VISIBLE)
+        };
 
         let ctx_window = self.active_context_window_tokens();
         let mut list = div().w_full().flex().flex_col().gap(px(6.));
@@ -2880,7 +3051,8 @@ impl StudioPanel {
                     ),
             );
         } else {
-            for (idx, group) in filtered.iter().enumerate() {
+            for (idx, group) in filtered.iter().take(visible_limit).enumerate()
+            {
                 list = list.child(self.render_task_strip_row(
                     idx,
                     group,
@@ -2892,7 +3064,39 @@ impl StudioPanel {
             }
         }
 
+        let toggle_footer = has_overflow_tasks.then(|| {
+            let expanded = self.board_state.tasks_expanded;
+            let label = if expanded {
+                self.t("board.tasks_collapse")
+            } else {
+                self.tf(
+                    "board.tasks_expand_all",
+                    &[("count", &total_filtered.to_string())],
+                )
+            };
+            div()
+                .w_full()
+                .pt(px(4.))
+                .flex()
+                .justify_center()
+                .child(
+                    theme::Button::new("board-tasks-toggle-expand", label)
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(|panel, _, _, cx| {
+                                panel.board_state.tasks_expanded =
+                                    !panel.board_state.tasks_expanded;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .into_any_element()
+        });
+
         div()
+            .id("board-multi-task-band")
             .w_full()
             .p(self.theme.space(14.))
             .rounded(self.theme.radius_card())
@@ -2912,7 +3116,9 @@ impl StudioPanel {
                     .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.))
                             .child(
@@ -2932,6 +3138,7 @@ impl StudioPanel {
                     .child(seg),
             )
             .child(list)
+            .when_some(toggle_footer, gpui::ParentElement::child)
             .into_any_element()
     }
 
@@ -2976,14 +3183,18 @@ impl StudioPanel {
 
         let work_blocks: AnyElement = if group.child_workers.is_empty() {
             div()
-                .flex_none()
+                .max_w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
                 .text_size(px(11.))
                 .text_color(self.theme.muted())
                 .child(self.t("board.direct_turn_tag"))
                 .into_any_element()
         } else {
-            let mut row = div().flex_none().flex().items_center().gap(px(4.));
-            for worker in group.child_workers.iter().take(6) {
+            let mut row =
+                div().flex().items_center().justify_center().gap(px(4.));
+            for worker in group.child_workers.iter().take(5) {
                 let block_color =
                     AgentVisualState::from_worker(worker).dot_color(self.theme);
                 row = row
@@ -3012,7 +3223,7 @@ impl StudioPanel {
         .bg(self.theme.canvas())
         .hover({
             let hover_bg = self.theme.soft();
-            let hover_border = self.theme.control_border();
+            let hover_border = self.theme.control_border_hover();
             move |s| s.bg(hover_bg).border_color(hover_border)
         })
         .flex()
@@ -3035,46 +3246,62 @@ impl StudioPanel {
                 .child(
                     div()
                         .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(self.theme.ink())
-                                .child(group.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(7.))
-                                .py(px(1.))
-                                .rounded(self.theme.radius_pill())
-                                .bg(badge_bg)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(badge_fg)
-                                .child(badge_text),
-                        ),
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.theme.ink())
+                        .child(group.title.clone()),
                 )
                 .child(
                     div()
+                        .id(("board-task-sub", idx as u64))
+                        .role(Role::Status)
+                        .aria_label(sub_line.clone())
                         .w_full()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(sub_line),
+                        .child(sub_line)
+                        .test_support(),
                 ),
         )
-        .child(work_blocks)
+        .child(
+            div()
+                .w(px(90.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(self.theme.radius_pill())
+                        .bg(badge_bg)
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(badge_fg)
+                        .child(badge_text),
+                ),
+        )
+        .child(
+            div()
+                .w(px(68.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .child(work_blocks),
+        )
         .child(
             div()
                 .flex_none()
@@ -3102,7 +3329,7 @@ impl StudioPanel {
                 )
                 .child(
                     div()
-                        .w(px(28.))
+                        .w(px(30.))
                         .text_right()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
@@ -3111,18 +3338,28 @@ impl StudioPanel {
         )
         .child(
             div()
-                .min_w(px(56.))
+                .w(px(58.))
                 .flex_none()
                 .text_right()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
                 .text_size(px(11.))
                 .text_color(self.theme.muted())
                 .child(credit_label),
         )
         .child(
-            theme::icons::arrow_right()
-                .size(px(13.))
+            div()
+                .w(px(14.))
                 .flex_none()
-                .text_color(self.theme.muted()),
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(
+                    theme::icons::arrow_right()
+                        .size(px(13.))
+                        .text_color(self.theme.muted()),
+                ),
         )
         .on_click(cx.listener(move |panel, _, _, cx| {
             panel.enter_board_session(sid_click.clone(), cx);
@@ -3313,6 +3550,7 @@ impl StudioPanel {
 
         div()
             .w_full()
+            .h_full()
             .p(self.theme.space(14.))
             .rounded(self.theme.radius_card())
             .border_1()
@@ -3325,10 +3563,13 @@ impl StudioPanel {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(6.))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
@@ -3336,6 +3577,7 @@ impl StudioPanel {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
                             .child(self.t("board.workspace_dist_sub")),
@@ -3386,7 +3628,7 @@ impl StudioPanel {
         let chart = InteractiveBarChart::new(
             "board-rhythm-24h",
             bars,
-            px(64.),
+            px(88.),
             self.theme,
         )
         .gap(2.5)
@@ -3394,6 +3636,7 @@ impl StudioPanel {
 
         div()
             .w_full()
+            .h_full()
             .p(self.theme.space(14.))
             .rounded(self.theme.radius_card())
             .border_1()
@@ -3401,15 +3644,19 @@ impl StudioPanel {
             .bg(self.theme.card())
             .flex()
             .flex_col()
+            .justify_between()
             .gap(self.theme.space(10.))
             .child(
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(6.))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
@@ -3417,6 +3664,7 @@ impl StudioPanel {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
                             .child(peak_label),
@@ -3448,7 +3696,7 @@ impl StudioPanel {
     }
 
     // -----------------------------------------------------------------------
-    // Band 5: Dedicated Full-Width Recent Credits Ledger (Fixed 224px Height)
+    // Band 6: Dedicated Full-Width Recent Credits Ledger (Fixed 224px Height)
     // -----------------------------------------------------------------------
 
     fn render_global_dedicated_ledger_band(
@@ -3555,7 +3803,7 @@ impl StudioPanel {
                         .px(px(12.))
                         .py(px(7.))
                         .rounded_t(self.theme.radius_tile())
-                        .bg(self.theme.soft().opacity(0.65))
+                        .bg(self.theme.soft())
                         .flex()
                         .items_center()
                         .gap(px(10.))
@@ -3596,19 +3844,22 @@ impl StudioPanel {
                 );
                 rows = rows.child(theme::h_divider(&self.theme));
 
+                let current_year = Local::now().year();
                 for (row_idx, entry) in visible.iter().enumerate() {
                     if row_idx > 0 {
                         rows = rows.child(theme::h_divider(&self.theme));
                     }
-                    let time_str =
-                        entry.occurred_at.as_deref().unwrap_or("—").to_owned();
+                    let time_str = entry.occurred_at.as_deref().map_or_else(
+                        || "—".to_owned(),
+                        |raw| format_ledger_local_time(raw, current_year),
+                    );
                     let desc = localized_ledger_explanation(entry, locale);
-                    let expire_str = entry
-                        .expire_at
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("—")
-                        .to_owned();
+                    let reason_str = ledger_reason_i18n_key(&entry.reason)
+                        .map_or_else(|| entry.reason.clone(), |k| self.t(k));
+                    let expire_str = format_ledger_expire_time(
+                        entry.expire_at.as_deref(),
+                        current_year,
+                    );
                     let delta_color = if entry.delta > 0 {
                         self.theme.status_verified()
                     } else {
@@ -3654,7 +3905,7 @@ impl StudioPanel {
                                     .whitespace_nowrap()
                                     .truncate()
                                     .text_color(self.theme.muted())
-                                    .child(entry.reason.clone()),
+                                    .child(reason_str),
                             )
                             .child(
                                 div()
@@ -3696,6 +3947,7 @@ impl StudioPanel {
                     .w_full()
                     .h_full()
                     .scrollbar_inset(self.theme.radius_tile())
+                    .contain_scroll()
                     .child(scroll_content),
             );
 
@@ -3720,7 +3972,9 @@ impl StudioPanel {
                     .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.))
                             .child(
@@ -3854,6 +4108,7 @@ impl StudioPanel {
     {
         let mut track = div()
             .flex_none()
+            .h(self.theme.control_height(theme::ControlSize::Small))
             .p(px(2.))
             .rounded(self.theme.radius_control())
             .border_1()
@@ -3863,24 +4118,35 @@ impl StudioPanel {
             .items_center()
             .gap(px(2.));
 
+        let seg_text = self.theme.helper_size();
+        let seg_line_h = self
+            .theme
+            .control_line_height_for(theme::ControlSize::Small);
         for (id, label, active, disabled, value) in items {
             if disabled {
                 track = track.child(
                     div()
                         .id(id)
+                        .h_full()
                         .px(px(8.))
-                        .py(px(3.))
                         .rounded(px(6.))
-                        .text_size(px(11.5))
+                        .flex()
+                        .items_center()
+                        .text_size(seg_text)
+                        .line_height(seg_line_h)
                         .text_color(self.theme.muted().opacity(0.42))
                         .child(label),
                 );
             } else {
                 let btn = theme::interactive(id, label.clone(), &self.theme)
+                    .h_full()
                     .px(px(8.))
-                    .py(px(3.))
+                    .border_1()
                     .rounded(px(6.))
-                    .text_size(px(11.5))
+                    .flex()
+                    .items_center()
+                    .text_size(seg_text)
+                    .line_height(seg_line_h)
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {

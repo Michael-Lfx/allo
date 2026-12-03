@@ -396,6 +396,19 @@ impl ResolvedTheme {
         };
         px(base + adjustment)
     }
+    /// Typography size for controls sized by [`ControlSize`] (`Small` tracks
+    /// [`Self::helper_size`], while `Medium` and `Large` track [`Self::body_size`]).
+    pub fn control_text_size(self, size: ControlSize) -> Pixels {
+        match size {
+            ControlSize::Small => self.helper_size(),
+            ControlSize::Medium | ControlSize::Large => self.body_size(),
+        }
+    }
+    /// Single-line control line height paired with [`Self::control_text_size`]
+    /// (`text_size + 6px`: `18px` for `Small`, `20px` for `Medium`/`Large` at `14px`).
+    pub fn control_line_height_for(self, size: ControlSize) -> Pixels {
+        self.control_text_size(size) + px(6.)
+    }
     /// Backdrop scrim behind centered modal shells when no blurred snapshot is
     /// available (headless tests, non-Windows platforms, or after live resize /
     /// theme switches).
@@ -1520,6 +1533,31 @@ mod reference_tests {
             assert_eq!(theme.control_height(ControlSize::Small), px(28.));
             assert_eq!(theme.control_height(ControlSize::Medium), px(32.));
             assert_eq!(theme.control_height(ControlSize::Large), px(36.));
+
+            assert_eq!(
+                theme.control_text_size(ControlSize::Small),
+                theme.helper_size()
+            );
+            assert_eq!(
+                theme.control_text_size(ControlSize::Medium),
+                theme.body_size()
+            );
+            assert_eq!(
+                theme.control_text_size(ControlSize::Large),
+                theme.body_size()
+            );
+            assert_eq!(
+                theme.control_line_height_for(ControlSize::Small),
+                px(18.)
+            );
+            assert_eq!(
+                theme.control_line_height_for(ControlSize::Medium),
+                px(20.)
+            );
+            assert_eq!(
+                theme.control_line_height_for(ControlSize::Large),
+                px(20.)
+            );
 
             assert_eq!(theme.control_line_height(), px(20.));
             assert_eq!(theme.multiline_line_height(), px(21.));

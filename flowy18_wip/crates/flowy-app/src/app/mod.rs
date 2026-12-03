@@ -1195,6 +1195,11 @@ impl Render for FlowyApp {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         self.apply_pending_input_text(window, cx);
+        let board_modal_scope = (self.screen == Screen::Main
+            && self.section == Section::Board)
+            .then(|| self.studio.read(cx).active_board_modal_scope())
+            .flatten()
+            .map(gpui::SharedString::from);
         let dialog_modal = self
             .active_dialog
             .scope()
@@ -1204,7 +1209,8 @@ impl Render for FlowyApp {
                     && self.section == Section::Library)
                     .then(|| self.library.read(cx).modal_scope())
                     .flatten()
-            });
+            })
+            .or_else(|| board_modal_scope.clone());
         let drawer_modal = (self.screen == Screen::Main
             && self.section != Section::More
             && self.section != Section::Library
@@ -1239,7 +1245,8 @@ impl Render for FlowyApp {
                 Some("skills-create-menu")
             }
             settings::Picker::None
-                if self.active_dialog == state::ActiveDialog::None
+                if !modal_open
+                    && self.active_dialog == state::ActiveDialog::None
                     && self.screen == Screen::Main
                     && !matches!(
                         self.section,
@@ -1419,6 +1426,13 @@ impl Render for FlowyApp {
                 root.child(self.quick_search_layer(window, cx))
             }
         };
+        if self.active_dialog == state::ActiveDialog::None
+            && board_modal_scope.is_some()
+            && let Some(board_modal) =
+                self.studio.read(cx).board_modal_layer(&self.studio, cx)
+        {
+            root = root.child(board_modal);
+        }
         let menu = match self.settings.picker {
             settings::Picker::Language => Some((
                 "language-menu",
