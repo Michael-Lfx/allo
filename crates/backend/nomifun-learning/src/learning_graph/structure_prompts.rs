@@ -86,6 +86,34 @@ pub static GOAL_DECOMPOSITION: PromptSpec = PromptSpec {
     fence_words: FENCE_DEV_FACE,
 };
 
+/// ac5-2（grill Q24）条件化句对（仅测试构建存在）：goal-decomposition 两份
+/// 资产全文的唯一差异区，逐字节。测试闸双职——资产句面漂移必先红；改句先
+/// 改这里再动两份资产（基准句住 goal-decomposition.md，地板句住
+/// goal-decomposition-floor.md；语义 = 起点地板，见仓库 GLOSSARY）。
+#[cfg(test)]
+pub(crate) const BASIC_TIER_SENTENCE_BASELINE: &str =
+    "basic 档从零基础**可直接上手的具体对象**起步——数的运算、式的化简、图形的识别，能当场做、当场对的内容";
+#[cfg(test)]
+pub(crate) const BASIC_TIER_SENTENCE_FLOOR: &str =
+    "basic 档从**假定起点**可直接上手的具体对象起步——以门口清单的最后一级为第一步；起点以下的具象对象（数的运算、式的化简、图形的识别一类）不再进 basic 档";
+
+/// 知识结构 prompt 资产的地板相对变体（ac5-2，grill Q24 措辞条件化）：与
+/// [`GOAL_DECOMPOSITION`] 全文逐字节同源，唯一差异 = basic 档排序纪律首句
+/// 改地板相对措辞（从假定起点起步、以门口清单最后一级为第一步；起点地板
+/// 语义见仓库 GLOSSARY）。资产文件名主干带 `-floor` 后缀自描述，但 id/task
+/// 刻意与基线共用「goal-decomposition」——观测面任务名跨两臂不变（A/B 归档
+/// 按任务对齐、只比 prompt 文本），头注 id 互锁因此同值。选材缝在
+/// `structure_gen::goal_decomposition_spec`：措辞开关 on 且课程声明了基础
+/// 声明（learner_basis 非空）才装配本变体，开关 off/未声明逐字节回基线。
+pub static GOAL_DECOMPOSITION_FLOOR: PromptSpec = PromptSpec {
+    id: "goal-decomposition",
+    template: include_str!("../../prompts/structure/goal-decomposition-floor.md"),
+    placeholders: &["goal", "proficiency_statement", "door_list", "retry_feedback"],
+    task: "goal-decomposition",
+    temperature: 0.2,
+    fence_words: FENCE_DEV_FACE,
+};
+
 /// 前置地形 prompt 资产（任务名 = 归档面标识）。
 pub static PREREQUISITE_TERRAIN: PromptSpec = PromptSpec {
     id: "prerequisite-terrain",
@@ -150,6 +178,7 @@ pub static NAME_BUNDLE: PromptSpec = PromptSpec {
 /// 全部已注册 prompt 资产（完备性与互锁测试的迭代面）。
 pub static REGISTRY: &[&PromptSpec] = &[
     &GOAL_DECOMPOSITION,
+    &GOAL_DECOMPOSITION_FLOOR,
     &PREREQUISITE_TERRAIN,
     &STRUCTURE_MOUNT,
     &STRUCTURE_REPAIR,
@@ -579,6 +608,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// ac5-2 资产对偶闸（grill Q24 措辞条件化）：地板变体与基线全文逐字节
+    /// 同源——把地板句换回基线句后两份资产（含头注）全等，即除该句外零差异；
+    /// 句面互锁四个方向（基线含基线句/不含地板句、地板含地板句/不含基线句）。
+    /// 观测面（id/task/placeholders/temperature）跨两资产一致——A/B 归档按
+    /// 任务名对齐、只比 prompt 文本。地板变体不设金样：基线金样 + 本测试的
+    /// 换句全等已把地板装配文本逐字节钉死，复制一份金样只会漂移不会加闸。
+    #[test]
+    fn floor_variant_differs_from_baseline_only_in_the_basic_tier_sentence() {
+        assert!(
+            GOAL_DECOMPOSITION.template.contains(BASIC_TIER_SENTENCE_BASELINE),
+            "基线资产漂移：句对常量必须与资产同步改"
+        );
+        assert!(
+            !GOAL_DECOMPOSITION.template.contains(BASIC_TIER_SENTENCE_FLOOR),
+            "基线资产不得混入地板句"
+        );
+        assert!(
+            GOAL_DECOMPOSITION_FLOOR.template.contains(BASIC_TIER_SENTENCE_FLOOR),
+            "地板资产漂移：句对常量必须与资产同步改"
+        );
+        assert!(
+            !GOAL_DECOMPOSITION_FLOOR.template.contains(BASIC_TIER_SENTENCE_BASELINE),
+            "地板资产不得残留基线句"
+        );
+        assert_eq!(
+            GOAL_DECOMPOSITION_FLOOR
+                .template
+                .replace(BASIC_TIER_SENTENCE_FLOOR, BASIC_TIER_SENTENCE_BASELINE),
+            GOAL_DECOMPOSITION.template,
+            "地板变体必须与基线全文逐字节同源（唯一差异 = basic 档排序纪律首句，头注在内）"
+        );
+        assert_eq!(
+            GOAL_DECOMPOSITION_FLOOR.id, GOAL_DECOMPOSITION.id,
+            "观测面 id 跨两臂一致"
+        );
+        assert_eq!(
+            GOAL_DECOMPOSITION_FLOOR.task, GOAL_DECOMPOSITION.task,
+            "观测面任务名跨两臂一致"
+        );
+        assert_eq!(
+            GOAL_DECOMPOSITION_FLOOR.placeholders, GOAL_DECOMPOSITION.placeholders,
+            "占位符声明跨两资产一致"
+        );
+        assert_eq!(
+            GOAL_DECOMPOSITION_FLOOR.temperature, GOAL_DECOMPOSITION.temperature,
+            "采样温度跨两资产一致"
+        );
     }
 
     /// 金样快照：装配产物逐字节锁定；模板改动 → 金样 diff（人工复核）。

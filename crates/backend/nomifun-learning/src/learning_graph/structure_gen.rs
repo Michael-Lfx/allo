@@ -218,6 +218,25 @@ pub fn count_door_labeled_blocks(structure: &Value) -> usize {
         .unwrap_or(0)
 }
 
+/// 结构 prompt 选材缝（ac5-2，grill Q24 措辞条件化）：地板相对变体仅在
+/// 措辞开关 on **且**课程声明了基础声明（learner_basis 非空）时装配；开关
+/// off 或未声明 → 基线资产（未声明面逐字节，零基础行为机械不变）。
+/// `floor_wording_enabled` = 措辞开关进程读数注入面（纯函数——测试不触进程
+/// env；读数与 off 系取值语义单源在 `crate::switches`）。
+pub(crate) fn goal_decomposition_spec(
+    floor_wording_enabled: bool,
+    learner_basis: Option<&str>,
+) -> &'static structure_prompts::PromptSpec {
+    let basis_declared = learner_basis
+        .map(str::trim)
+        .is_some_and(|basis| !basis.is_empty());
+    if basis_declared && floor_wording_enabled {
+        &structure_prompts::GOAL_DECOMPOSITION_FLOOR
+    } else {
+        &structure_prompts::GOAL_DECOMPOSITION
+    }
+}
+
 /// 单次尝试：地形 → 结构 串行（e2 判定输入通道：结构生成必须看见门口清单
 /// ——编号+判据是 door_refs 门位标签与课程门逐字全收的判定源，learnhub #161
 /// 同构），双契约门 + 门口对账，全成才算过。失败分桶（y02）：LLM 调用/
@@ -270,7 +289,10 @@ async fn attempt_once(
     };
     let door_list = door_list_markdown(&terrain);
     let structure_prompt = structure_prompts::assemble(
-        &structure_prompts::GOAL_DECOMPOSITION,
+        goal_decomposition_spec(
+            crate::switches::structure_floor_wording_enabled(),
+            input.learner_basis.as_deref(),
+        ),
         &[
             ("goal", input.goal.as_str()),
             ("proficiency_statement", proficiency.as_str()),
@@ -857,6 +879,169 @@ pub(crate) mod tests {
         );
         assert_eq!(door_list_markdown(&json!({ "doors": [] })), "（无：前置地形未产出门口清单）");
         assert_eq!(door_list_markdown(&json!({})), "（无：前置地形未产出门口清单）");
+    }
+
+    // ── ac5-2 地板相对措辞（basic 档排序纪律首句按基础声明条件化）──────────
+
+    /// 结构装配四值（与金样同源）：两臂逐字节对比的公共装配面。
+    fn floor_wording_prompt_values() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("goal", "能独立完成一元二次方程的求解与检验"),
+            (
+                "proficiency_statement",
+                "达成后能独立解任意一元二次方程并讲解每一步依据",
+            ),
+            ("door_list", "- [G1]（硬前置）能用配方法解形如 x²=p 的方程"),
+            ("retry_feedback", "(无:首次)"),
+        ]
+    }
+
+    /// ac5-2 红①②（纯函数选材面，不触进程 env）：开关关（进程读数 false
+    /// ——未设/显式 off 系的取值语义单源钉在 switches）或基础声明未声明
+    /// （None/空白）→ 选材恒基线资产，装配文本与基线逐字节一致——零基础
+    /// 行为任何开关状态机械不变。
+    #[test]
+    fn floor_wording_off_or_undeclared_selects_baseline_byte_identical() {
+        let values = floor_wording_prompt_values();
+        let baseline = structure_prompts::assemble(&structure_prompts::GOAL_DECOMPOSITION, &values)
+            .expect("baseline values assemble")
+            .text;
+        for enabled in [false, true] {
+            for basis in [None, Some(""), Some("   ")] {
+                let spec = goal_decomposition_spec(enabled, basis);
+                let text = structure_prompts::assemble(spec, &values)
+                    .expect("values assemble")
+                    .text;
+                assert_eq!(text, baseline, "enabled={enabled} basis={basis:?} 必须逐字节回基线");
+                assert_eq!(spec.id, "goal-decomposition", "观测面任务名不因选材漂移");
+            }
+        }
+        // 开关关 + 已声明 = 基线（对照臂——声明了基础也不走地板变体）。
+        for basis in [Some("工科本科，已会理论力学"), Some("  ")] {
+            let spec = goal_decomposition_spec(false, basis);
+            let text = structure_prompts::assemble(spec, &values)
+                .expect("values assemble")
+                .text;
+            assert_eq!(text, baseline, "enabled=false basis={basis:?} 必须逐字节回基线");
+        }
+    }
+
+    /// ac5-2 红③（纯函数选材面）：开关 on + 已声明基础声明 → 装配文本恰差
+    /// basic 档排序纪律首句——地板句在场、基线句缺席，句区换回基线句后与
+    /// 基线装配逐字节一致（其余全文零漂移）。
+    #[test]
+    fn floor_wording_on_with_declared_basis_swaps_only_the_sentence() {
+        let values = floor_wording_prompt_values();
+        let baseline = structure_prompts::assemble(&structure_prompts::GOAL_DECOMPOSITION, &values)
+            .expect("baseline values assemble")
+            .text;
+        let spec = goal_decomposition_spec(true, Some(" 工科本科，已会理论力学 "));
+        let floor = structure_prompts::assemble(spec, &values)
+            .expect("floor values assemble")
+            .text;
+        assert!(
+            floor.contains(structure_prompts::BASIC_TIER_SENTENCE_FLOOR),
+            "地板句必须在场"
+        );
+        assert!(
+            !floor.contains(structure_prompts::BASIC_TIER_SENTENCE_BASELINE),
+            "基线句必须缺席"
+        );
+        assert_eq!(
+            floor.replace(
+                structure_prompts::BASIC_TIER_SENTENCE_FLOOR,
+                structure_prompts::BASIC_TIER_SENTENCE_BASELINE,
+            ),
+            baseline,
+            "唯一差异必须是那一句；句区外逐字节一致"
+        );
+    }
+
+    /// ac5-2 门面回路（选材点 = `attempt_once` 的结构装配行；env 是进程全局
+    /// 态：`#[serial]` + 守卫恢复——仓库铁律）。同一脚本四跑：未设开关 +
+    /// 已声明 = 基线逐字节；开关 on + 已声明 = 恰差一句；开关 on + 未声明 =
+    /// 基线逐字节；显式 off + 已声明 = 基线逐字节。Scripted 留存的 prompt
+    /// 全文（第 2 次 json 调用 = 结构装配）为断言面。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn floor_wording_facade_selection_matrix() {
+        async fn run_once(basis: Option<&str>) -> String {
+            let completer = scripted(vec![golden_terrain(), golden_structure()]);
+            generate_structure_artifacts(
+                &completer,
+                None,
+                &StructureInput {
+                    goal: "能独立完成一元二次方程的求解与检验".into(),
+                    proficiency_statement: None,
+                    learner_basis: basis.map(str::to_owned),
+                },
+                None,
+                &|_| {},
+            )
+            .await
+            .expect("golden artifacts pass");
+            completer.1.lock().unwrap()[1].clone()
+        }
+        let baseline_assembled = structure_prompts::assemble(
+            &structure_prompts::GOAL_DECOMPOSITION,
+            &[
+                ("goal", "能独立完成一元二次方程的求解与检验"),
+                (
+                    "proficiency_statement",
+                    "（未提供——请依据目标扩写一句可检验的程度声明，写进 proficiency_statement）",
+                ),
+                ("door_list", "- [G1]（硬前置）能用配方法解形如 x²=p 的方程"),
+                ("retry_feedback", "(无:首次)"),
+            ],
+        )
+        .expect("baseline values assemble")
+        .text;
+
+        // 未设开关 + 已声明基础声明 = 缺省臂：基线逐字节（选材点不生效）。
+        let unset_declared = run_once(Some("工科本科，已会理论力学")).await;
+        assert_eq!(
+            unset_declared, baseline_assembled,
+            "未设开关 = 结构装配逐字节基线（含已声明基础声明）"
+        );
+
+        // 开关 on + 已声明 = 恰差一句；句区换回基线句后逐字节一致。
+        let on_guard = crate::switches::switch_env_guard(
+            crate::switches::STRUCTURE_FLOOR_WORDING_SWITCH_ENV,
+            Some("on"),
+        );
+        let on_declared = run_once(Some("工科本科，已会理论力学")).await;
+        drop(on_guard);
+        assert!(on_declared.contains(structure_prompts::BASIC_TIER_SENTENCE_FLOOR));
+        assert!(!on_declared.contains(structure_prompts::BASIC_TIER_SENTENCE_BASELINE));
+        assert_eq!(
+            on_declared.replace(
+                structure_prompts::BASIC_TIER_SENTENCE_FLOOR,
+                structure_prompts::BASIC_TIER_SENTENCE_BASELINE,
+            ),
+            unset_declared,
+            "on 臂唯一差异 = basic 档排序纪律首句"
+        );
+
+        // 开关 on + 未声明 = 基线逐字节（零基础行为任何开关状态机械不变）。
+        let on_guard = crate::switches::switch_env_guard(
+            crate::switches::STRUCTURE_FLOOR_WORDING_SWITCH_ENV,
+            Some("on"),
+        );
+        let on_undeclared = run_once(None).await;
+        drop(on_guard);
+        assert_eq!(
+            on_undeclared, unset_declared,
+            "未声明基础声明 = 任何开关状态逐字节基线"
+        );
+
+        // 显式 off + 已声明 = 基线逐字节（对照臂锁死）。
+        let off_guard = crate::switches::switch_env_guard(
+            crate::switches::STRUCTURE_FLOOR_WORDING_SWITCH_ENV,
+            Some("off"),
+        );
+        let off_declared = run_once(Some("工科本科，已会理论力学")).await;
+        drop(off_guard);
+        assert_eq!(off_declared, unset_declared, "显式 off = 基线对照臂逐字节");
     }
 
     /// 首轮门口对账失败（结构引用了地形未定义的 G9）→ 报告进反馈 → 第二轮
