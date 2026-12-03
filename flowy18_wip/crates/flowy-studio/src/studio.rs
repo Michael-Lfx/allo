@@ -1,4 +1,5 @@
 use flowy_ui as theme;
+use flowy_ui::drawn_icon::{DrawnIcon, DrawnIconController, StrokeGlyph};
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
 
 use crate::panel::ActivePopover;
@@ -118,37 +119,55 @@ impl crate::panel::StudioPanel {
                     ));
                 }
                 ActivePopover::ModelMenu => {
-                    workspace = workspace.child(theme::popover_above(
-                        "model-list",
+                    let max_h = self.composer_popover_max_height(
                         "composer-model-trigger",
-                        self.model_menu(cx),
-                        &self.ui,
-                        window,
+                        320.0,
                         cx,
-                        rtl,
-                    ));
+                    );
+                    let menu = self.model_menu(max_h, window, cx);
+                    workspace =
+                        workspace.child(self.composer_trigger_popover_above(
+                            "model-list",
+                            "composer-model-trigger",
+                            320.0,
+                            menu,
+                            rtl,
+                            cx,
+                        ));
                 }
                 ActivePopover::AddMenu => {
-                    workspace = workspace.child(theme::popover_above(
-                        "composer-add-menu",
+                    let max_h = self.composer_popover_max_height(
                         "composer-add-trigger",
-                        self.composer_add_menu(cx),
-                        &self.ui,
-                        window,
+                        320.0,
                         cx,
-                        rtl,
-                    ));
+                    );
+                    let menu = self.composer_add_menu(max_h, window, cx);
+                    workspace =
+                        workspace.child(self.composer_trigger_popover_above(
+                            "composer-add-menu",
+                            "composer-add-trigger",
+                            320.0,
+                            menu,
+                            rtl,
+                            cx,
+                        ));
                 }
                 ActivePopover::WorkspacePicker => {
-                    workspace = workspace.child(theme::popover_above(
-                        "composer-workspace-picker",
+                    let max_h = self.composer_popover_max_height(
                         "composer-workspace-trigger",
-                        self.workspace_picker_menu(cx),
-                        &self.ui,
-                        window,
+                        300.0,
                         cx,
-                        rtl,
-                    ));
+                    );
+                    let menu = self.workspace_picker_menu(max_h, window, cx);
+                    workspace =
+                        workspace.child(self.composer_trigger_popover_above(
+                            "composer-workspace-picker",
+                            "composer-workspace-trigger",
+                            300.0,
+                            menu,
+                            rtl,
+                            cx,
+                        ));
                 }
                 ActivePopover::EnvStatus | ActivePopover::Credits => {
                     if !self.host_owns_global_popovers
@@ -241,15 +260,189 @@ impl crate::panel::StudioPanel {
         let weak_panel = cx.entity().downgrade();
         theme::PrepaintBounds::new(workspace, move |bounds, cx| {
             let next_w = f32::from(bounds.size.width);
-            if next_w >= 200.0 {
+            let next_h = f32::from(bounds.size.height);
+            if next_w >= 200.0 || next_h >= 120.0 {
                 let _ = weak_panel.update(cx, |panel, cx| {
-                    if (panel.workspace_width_px - next_w).abs() > 2.0 {
+                    let width_changed = next_w >= 200.0
+                        && (panel.workspace_width_px - next_w).abs() > 2.0;
+                    if width_changed {
                         panel.workspace_width_px = next_w;
+                    }
+                    let height_changed = next_h >= 120.0
+                        && (panel.workspace_height_px - next_h).abs() > 2.0;
+                    if height_changed {
+                        panel.workspace_height_px = next_h;
+                    }
+                    if width_changed || height_changed {
                         cx.notify();
                     }
                 });
             }
         })
+    }
+
+    /// Anchors composer toolbar popovers (`+`, workspace picker, model menu)
+    /// tightly `6px` directly above their own trigger icon buttons with compact
+    /// max height so they never float high above the composer card or clip at
+    /// the top edge.
+    fn popover_above_metrics(
+        &self,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        max_height_px: f32,
+    ) -> (bool, f32) {
+        const ICON_GAP: f32 = 6.0;
+        const EDGE_MARGIN: f32 = 8.0;
+        let space_above =
+            (f32::from(bounds.top()) - EDGE_MARGIN - ICON_GAP).max(0.0);
+        let space_below = if self.workspace_height_px > 120.0 {
+            (self.workspace_height_px
+                - f32::from(bounds.bottom())
+                - EDGE_MARGIN
+                - ICON_GAP)
+                .max(0.0)
+        } else {
+            max_height_px
+        };
+        let open_above = space_above >= 160.0 || space_above >= space_below;
+        let max_h = if open_above {
+            space_above.min(max_height_px).max(48.0)
+        } else {
+            space_below.min(max_height_px).max(48.0)
+        };
+        (open_above, max_h)
+    }
+
+    fn composer_popover_max_height(
+        &self,
+        anchor_id: &str,
+        max_height_px: f32,
+        cx: &Context<'_, Self>,
+    ) -> f32 {
+        self.ui
+            .overlays
+            .read(cx)
+            .anchor_bounds(anchor_id)
+            .map_or(max_height_px, |bounds| {
+                self.popover_above_metrics(bounds, max_height_px).1
+            })
+    }
+
+    fn composer_trigger_popover_above(
+        &self,
+        id: &'static str,
+        anchor_id: &'static str,
+        max_height_px: f32,
+        content: impl IntoElement,
+        rtl: bool,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        const ICON_GAP: f32 = 6.0;
+        const EDGE_MARGIN: f32 = 8.0;
+        let host = self.ui.overlays.read(cx);
+        let anchor_missing = (self.popover == ActivePopover::WorkspacePicker
+            && self.surface != crate::panel::StudioSurface::Home)
+            || host.anchor_bounds(anchor_id).is_none();
+        if anchor_missing {
+            let overlay_host = self.ui.overlays.downgrade();
+            let scope = SharedString::from(id);
+            return theme::PrepaintBounds::new(div().id(id), move |_, cx| {
+                let _ = overlay_host.update(cx, |_, cx| {
+                    cx.emit(theme::OverlayEvent::CloseRequested {
+                        scope: scope.clone(),
+                        reason: theme::CloseReason::AnchorRemoved,
+                    });
+                });
+            })
+            .into_any_element();
+        }
+        let Some(bounds) = host.anchor_bounds(anchor_id) else {
+            return div().id(id).into_any_element();
+        };
+        let focus = host.popup_focus();
+        let (open_above, max_h) =
+            self.popover_above_metrics(bounds, max_height_px);
+        let position = if open_above {
+            if rtl {
+                gpui::point(bounds.right(), bounds.top())
+            } else {
+                gpui::point(bounds.left(), bounds.top())
+            }
+        } else if rtl {
+            gpui::point(bounds.right(), bounds.bottom())
+        } else {
+            gpui::point(bounds.left(), bounds.bottom())
+        };
+        let anchor = if open_above && rtl {
+            gpui::Anchor::BottomRight
+        } else if open_above {
+            gpui::Anchor::BottomLeft
+        } else if rtl {
+            gpui::Anchor::TopRight
+        } else {
+            gpui::Anchor::TopLeft
+        };
+        let offset = gpui::point(
+            px(0.),
+            if open_above {
+                px(-ICON_GAP)
+            } else {
+                px(ICON_GAP)
+            },
+        );
+        let outside_host = self.ui.overlays.downgrade();
+        let outside_scope = SharedString::from(id);
+        let mut panel = div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .key_context("FlowyPopover")
+            .occlude()
+            .max_h(px(max_h))
+            .when_some(focus, |panel, focus| {
+                panel.track_focus(&focus).tab_stop(true)
+            })
+            .on_mouse_down_out(move |event, _, cx| {
+                if bounds.contains(&event.position) {
+                    return;
+                }
+                let _ = outside_host.update(cx, |_, cx| {
+                    cx.emit(theme::OverlayEvent::CloseRequested {
+                        scope: outside_scope.clone(),
+                        reason: theme::CloseReason::Outside,
+                    });
+                });
+                cx.stop_propagation();
+            })
+            .child(content);
+        let travel_y = if open_above { 6.0_f32 } else { -6.0_f32 };
+        let animated =
+            if crate::motion::travel_scale(self.theme.motion_policy()) > 0.0 {
+                gpui::AnimationExt::with_spring(
+                    panel,
+                    SharedString::from(format!("{id}-spring")),
+                    gpui::SpringAnimation::new(crate::motion::spring_snappy())
+                        .to(1.0_f32)
+                        .from(0.0_f32),
+                    move |el, phase| {
+                        let remain = 1.0 - phase;
+                        el.opacity(phase.clamp(0.0, 1.0))
+                            .relative()
+                            .top(px(travel_y * remain))
+                    },
+                )
+                .into_any_element()
+            } else {
+                panel = panel.opacity(1.0);
+                panel.into_any_element()
+            };
+        gpui::deferred(
+            gpui::anchored()
+                .anchor(anchor)
+                .position(position)
+                .offset(offset)
+                .snap_to_window_with_margin(px(EDGE_MARGIN))
+                .child(animated),
+        )
+        .into_any_element()
     }
 
     fn model_info(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -324,7 +517,12 @@ impl crate::panel::StudioPanel {
             )
     }
 
-    fn model_menu(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn model_menu(
+        &self,
+        max_height_px: f32,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
         let outer = theme::menu(
             "model-list-content",
             self.t("model.menu_title"),
@@ -333,17 +531,18 @@ impl crate::panel::StudioPanel {
             cx,
         )
         .occlude()
-        .w(px(400.))
+        .w(px(368.))
         .p_0()
         .overflow_hidden();
 
         let pad = self.theme.space(8.);
         let gap = self.theme.space(4.);
+        let policy = self.theme.motion_policy();
         let mut menu = theme::scroll_area("model-menu-scroll", &self.theme)
             .a11y_label(self.t("a11y.scroll_model_menu"))
             .debug_selector(|| "model-menu-scroll".to_owned())
             .w_full()
-            .max_h_viewport(px(420.))
+            .max_h_viewport(px(max_height_px))
             .scrollbar_inset(px(6.))
             .viewport_style(move |s| s.p(pad).flex().flex_col().gap(gap));
         for row in &self.tiers {
@@ -360,10 +559,31 @@ impl crate::panel::StudioPanel {
             } else {
                 self.t(tier.detail_key())
             };
+            let row_id = SharedString::from(format!("tier-{}", tier_key(tier)));
+            let icon_id =
+                SharedString::from(format!("tier-{}-icon", tier_key(tier)));
+            let check_id =
+                SharedString::from(format!("tier-{}-check", tier_key(tier)));
+            let icon_ctrl =
+                DrawnIconController::use_for(icon_id.clone(), window, cx);
+            let hover_ctrl = icon_ctrl.clone();
             let title = div()
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
+                .child(
+                    DrawnIcon::new(icon_id, StrokeGlyph::Sliders)
+                        .size(px(13.))
+                        .color(if locked {
+                            self.theme.muted()
+                        } else if selected {
+                            self.theme.status_active()
+                        } else {
+                            self.theme.muted()
+                        })
+                        .policy(policy)
+                        .controller(icon_ctrl),
+                )
                 .child(
                     div()
                         .font(theme::ui_font())
@@ -395,8 +615,14 @@ impl crate::panel::StudioPanel {
                 .items_center()
                 .justify_between()
                 .child(title)
-                .when(selected, |row| row.child(theme::icons::check()));
-            let row_id = SharedString::from(format!("tier-{}", tier_key(tier)));
+                .when(selected, |row| {
+                    row.child(
+                        DrawnIcon::new(check_id, StrokeGlyph::Check)
+                            .size(px(13.))
+                            .color(self.theme.status_active())
+                            .policy(policy),
+                    )
+                });
             menu = menu.child(
                 // Omit `Role::MenuItemRadio` and `.aria_selected(...)`: in
                 // accesskit_consumer 0.38, `is_invocable()` requires
@@ -413,6 +639,9 @@ impl crate::panel::StudioPanel {
                     .when(!locked, |row| {
                         row.cursor_pointer()
                             .hover(|row| row.bg(self.theme.soft()))
+                            .on_hover(move |hovered, _, cx| {
+                                hover_ctrl.set_hovered(*hovered, cx);
+                            })
                     })
                     .child(title_row)
                     .child(

@@ -8,7 +8,6 @@ pub use automation_page::{
 mod board;
 mod chat;
 mod composer;
-mod composer_add_menu;
 mod credits;
 mod drawer;
 mod feed;

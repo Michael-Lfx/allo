@@ -1,7 +1,5 @@
-//! Home starter suggestions.
-//!
-//! Four quiet one-click prompt pills below the composer. Picking a pill fills
-//! the composer so the prompt can be reviewed or adjusted before sending.
+//! Home starter suggestions with non-empty draft guard and optional
+//! installed-Skill inline token pre-mounting.
 
 pub mod catalog;
 
@@ -33,7 +31,7 @@ impl StudioPanel {
             .items_center()
             .gap(self.theme.space(8.));
         for (index, starter) in CURATED.iter().enumerate() {
-            row = row.child(self.starter_pill(starter, index as u64, cx));
+            row = row.child(self.starter_pill(starter, index, cx));
         }
         row
     }
@@ -41,34 +39,55 @@ impl StudioPanel {
     fn starter_pill(
         &self,
         starter: &Starter,
-        index: u64,
+        index: usize,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let title = self.t(starter.title_key);
+        let index_u64 = index as u64;
+        let confirming = self.starter_confirm == Some(index);
+        let title = if confirming {
+            self.t("home.starter_confirm_replace")
+        } else {
+            self.t(starter.title_key)
+        };
         let prompt = self.t(starter.prompt_key);
+        let skill_hint = starter.skill_hint;
         let scale = crate::motion::travel_scale(self.theme.motion_policy());
-        let delay = crate::motion::stagger(index, 24, crate::motion::MODERATE);
+        let delay =
+            crate::motion::stagger(index_u64, 24, crate::motion::MODERATE);
         let soft = self.theme.soft();
         let hover_border = self.theme.control_border_hover();
         let starter_ink = self.theme.starter_ink();
-        let icon_muted = self.theme.muted();
+        let icon_muted = if confirming {
+            self.theme.status_attention()
+        } else {
+            self.theme.muted()
+        };
         let hover_group =
             SharedString::from(format!("home-starter-pill-{index}"));
         let helper_size = self.theme.helper_size();
         // Constant `FontWeight::MEDIUM` at rest and on hover avoids horizontal
         // text-width reflow jitter when the pointer crosses chips.
         let pill = theme::interactive(
-            ("home-starter-pill", index),
+            ("home-starter-pill", index_u64),
             SharedString::from(title.clone()),
             &self.theme,
         )
+        .debug_selector(move || format!("home-starter-pill-{index}"))
         .group(hover_group.clone())
         .px(self.theme.space(12.))
         .py(self.theme.space(8.))
         .rounded(self.theme.radius_card())
         .border_1()
-        .border_color(self.theme.hairline())
-        .bg(self.theme.card())
+        .border_color(if confirming {
+            self.theme.status_attention().opacity(0.65)
+        } else {
+            self.theme.hairline()
+        })
+        .bg(if confirming {
+            self.theme.status_attention_bg()
+        } else {
+            self.theme.card()
+        })
         .flex()
         .items_center()
         .gap(self.theme.space(8.))
@@ -76,7 +95,11 @@ impl StudioPanel {
         .text_size(helper_size)
         .line_height(helper_size * 1.5)
         .font_weight(FontWeight::MEDIUM)
-        .text_color(self.theme.ink())
+        .text_color(if confirming {
+            self.theme.status_attention()
+        } else {
+            self.theme.ink()
+        })
         .cursor_pointer()
         .hover(move |style| {
             style
@@ -95,14 +118,15 @@ impl StudioPanel {
         )
         .child(title)
         .on_click(cx.listener(move |panel, _, _, cx| {
-            // Picking fills the prompt for review; it never sends automatically.
-            panel.request_fill_prompt(prompt.clone(), cx);
+            // Picking fills the prompt for review (never sends), guarding any
+            // non-empty draft behind an explicit second confirmation click.
+            panel.request_fill_starter(index, prompt.clone(), skill_hint, cx);
         }));
         if scale <= 0.0 {
             return pill.into_any_element();
         }
         pill.with_animation(
-            ("home-starter-pill-enter", index),
+            ("home-starter-pill-enter", index_u64),
             Animation::new(crate::motion::MODERATE).with_easing(
                 crate::motion::delayed(delay, crate::motion::out_quint()),
             ),
@@ -113,6 +137,60 @@ impl StudioPanel {
             },
         )
         .into_any_element()
+    }
+
+    pub(crate) fn has_non_empty_composer_draft(&self, cx: &gpui::App) -> bool {
+        if let Some(pending) = self.pending_prompt_content()
+            && (!pending.text().trim().is_empty()
+                || !pending.tokens().is_empty())
+        {
+            return true;
+        }
+        let editor = self.prompt.read(cx);
+        !editor.value().trim().is_empty() || !editor.tokens().is_empty()
+    }
+
+    pub(crate) fn find_matching_installed_skill(
+        &self,
+        hint: &str,
+    ) -> Option<crate::ports::SkillChip> {
+        let prefix = format!("{hint}@");
+        self.installed_skills
+            .iter()
+            .find(|chip| chip.id == hint || chip.id.starts_with(&prefix))
+            .cloned()
+    }
+
+    /// Fills the composer from a Home Starter pill. If the composer already
+    /// holds a non-empty draft, the first click arms confirmation without
+    /// modifying the draft; a second click on the same Starter replaces it and
+    /// optionally mounts the Starter's installed Skill inline token.
+    pub(crate) fn request_fill_starter(
+        &mut self,
+        index: usize,
+        prompt: String,
+        skill_hint: Option<&'static str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.has_non_empty_composer_draft(cx)
+            && self.starter_confirm != Some(index)
+        {
+            self.starter_confirm = Some(index);
+            cx.notify();
+            return;
+        }
+        self.starter_confirm = None;
+        self.home_sparkle_epoch = self.home_sparkle_epoch.wrapping_add(1);
+        if let Some(hint) = skill_hint
+            && let Some(skill) = self.find_matching_installed_skill(hint)
+        {
+            let content = self.composer.update(cx, |composer, _| {
+                composer.prepare_skill_prefill_content(&skill, &prompt)
+            });
+            self.set_prompt_content(content, cx);
+            return;
+        }
+        self.fill_prompt(&prompt, cx);
     }
 }
 
@@ -135,10 +213,10 @@ mod tests {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .expect("clock")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root).expect("temp dir");
         let (panel, _) = cx.add_window_view(|window, cx| {
             let ui =
                 UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
@@ -169,16 +247,48 @@ mod tests {
     }
 
     #[gpui::test]
-    fn picking_an_example_overwrites_the_draft(cx: &mut TestAppContext) {
-        let (panel, root) = test_panel(cx, "overwrite");
+    fn non_empty_draft_guard_requires_explicit_second_click_and_mounts_skill(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, root) = test_panel(cx, "guard");
         panel.update(cx, |panel, cx| {
-            panel.fill_prompt("my draft", cx);
-            panel.request_fill_prompt("starter copy".into(), cx);
-        });
-        cx.read_entity(&panel, |panel, cx| {
-            // The click means "show me this prompt", so the draft is replaced
-            // without asking.
-            assert_eq!(panel.prompt.read(cx).value(), "starter copy");
+            panel.set_installed_skills(
+                vec![crate::ports::SkillChip {
+                    id: "flowy/excel@1.0.0".into(),
+                    title: "Excel".into(),
+                    summary: "Spreadsheets".into(),
+                    official: true,
+                }],
+                cx,
+            );
+            // Empty draft -> single click fills immediately and mounts matching skill.
+            panel.request_fill_starter(
+                1,
+                "starter csv".into(),
+                Some("flowy/excel"),
+                cx,
+            );
+            let pending = panel
+                .pending_prompt_content()
+                .expect("queued rich skill content");
+            assert_eq!(pending.tokens().len(), 1);
+            assert!(pending.text().ends_with("starter csv"));
+
+            // Non-empty draft -> first click arms confirmation without overwriting.
+            panel.fill_prompt("my existing draft", cx);
+            panel.request_fill_starter(0, "starter zero".into(), None, cx);
+            assert_eq!(panel.starter_confirm, Some(0));
+            assert_eq!(panel.prompt_text(cx), "my existing draft");
+
+            // Clicking a different starter switches guard without overwriting.
+            panel.request_fill_starter(2, "starter two".into(), None, cx);
+            assert_eq!(panel.starter_confirm, Some(2));
+            assert_eq!(panel.prompt_text(cx), "my existing draft");
+
+            // Explicit second click on the same armed starter replaces draft cleanly.
+            panel.request_fill_starter(2, "starter two".into(), None, cx);
+            assert_eq!(panel.starter_confirm, None);
+            assert_eq!(panel.prompt_text(cx), "starter two");
         });
         drop(panel);
         let _ = std::fs::remove_dir_all(root);

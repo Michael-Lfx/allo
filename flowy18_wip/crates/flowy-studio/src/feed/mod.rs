@@ -250,6 +250,15 @@ impl ChatFeed {
         cx.notify();
     }
 
+    /// Snapshot of known deliverable artifacts for `@` mention search.
+    #[must_use]
+    pub(crate) fn artifact_items(&self) -> Vec<LibraryItem> {
+        let mut items: Vec<LibraryItem> =
+            self.artifacts.values().cloned().collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.delivered_at_ms));
+        items
+    }
+
     pub fn artifact_title(&self, artifact_id: &str) -> Option<String> {
         self.artifacts
             .get(artifact_id)

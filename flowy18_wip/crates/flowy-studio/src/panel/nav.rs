@@ -12,6 +12,11 @@ impl StudioPanel {
             self.session_opened_by_user = true;
         }
         if self.surface != surface {
+            if surface != StudioSurface::Home
+                && self.popover == ActivePopover::WorkspacePicker
+            {
+                self.close_all_popovers();
+            }
             self.invalidate_submission(cx);
             self.close_all_popovers();
             self.surface = surface;
@@ -50,8 +55,16 @@ impl StudioPanel {
         let _ = self.agent.clear_active();
         self.apply_draft_workspace(None);
         self.surface = StudioSurface::Home;
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::HomeDraft,
+                None,
+            );
+        });
         self.refresh_chat(cx);
         self.refresh_board_snapshot();
+        self.refresh_mention_threads();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
         cx.notify();
@@ -89,12 +102,28 @@ impl StudioPanel {
                 self.reset_drawer();
                 self.apply_draft_workspace(None);
                 self.surface = StudioSurface::Home;
+                self.composer.update(cx, |composer, _| {
+                    composer.clear_transient_state();
+                    composer.sync_draft_context(
+                        crate::composer::ComposerSurfaceMode::HomeDraft,
+                        None,
+                    );
+                });
                 self.refresh_chat(cx);
                 self.refresh_board_snapshot();
+                self.refresh_mention_threads();
                 self.emit_notice(None, cx);
-                self.set_prompt_text("", cx);
+                self.starter_confirm = None;
+                self.home_sparkle_clicks = 0;
+                self.home_recovery_available = false;
+                self.pending_picked_files.clear();
                 if let Some(skill) = skill {
-                    self.selected_skill = Some(skill);
+                    let content = self.composer.update(cx, |composer, _| {
+                        composer.prepare_skill_prefill_content(&skill, "")
+                    });
+                    self.set_prompt_content(content, cx);
+                } else {
+                    self.set_prompt_text("", cx);
                 }
                 cx.emit(StudioEvent::SessionsChanged);
                 cx.notify();
@@ -215,9 +244,17 @@ impl StudioPanel {
         self.draft_workspace = None;
         self.submission = None;
         self.surface = StudioSurface::Home;
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::HomeDraft,
+                None,
+            );
+        });
         self.set_prompt_text("", cx);
         self.refresh_chat(cx);
         self.refresh_board_snapshot();
+        self.refresh_mention_threads();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
         cx.notify();
@@ -448,6 +485,16 @@ impl StudioPanel {
         if let Some(current) = &previous_session {
             let draft = self.prompt_text(cx);
             self.drafts.insert(current.clone(), draft);
+            let quote = self.active_quote.clone();
+            let pending_override = self.pending_prompt_content();
+            self.composer.update(cx, |composer, cx| {
+                composer.stash_current_draft(
+                    current,
+                    pending_override.as_ref(),
+                    quote,
+                    cx,
+                );
+            });
         }
         match self.agent.select_session(id) {
             Ok(()) => {
@@ -457,16 +504,35 @@ impl StudioPanel {
                 }
                 if !same {
                     self.sync_quote_session();
+                    self.starter_confirm = None;
+                    self.home_sparkle_clicks = 0;
                     if !preserve_card_focus {
                         self.pending_card_focus = None;
                         self.pending_card_scroll_target = None;
                         self.pending_card_focus_target = None;
                         self.stale_attention_notice = None;
                     }
-                    // Restore whatever this session had typed before.
-                    let draft =
-                        self.drafts.get(id).cloned().unwrap_or_default();
-                    self.fill_prompt(&draft, cx);
+                    // Restore whatever this session had typed before (preserving
+                    // persisted inline tokens + quote across restarts).
+                    if let Some((content, persisted_quote)) =
+                        self.composer.update(cx, |composer, _| {
+                            composer.restore_chat_draft(id)
+                        })
+                    {
+                        self.set_prompt_content(content, cx);
+                        if self.active_quote.is_none()
+                            && let Some(quote) = persisted_quote
+                        {
+                            self.active_quote = Some(quote);
+                        }
+                    } else {
+                        self.composer.update(cx, |composer, _| {
+                            composer.clear_transient_state();
+                        });
+                        let draft =
+                            self.drafts.get(id).cloned().unwrap_or_default();
+                        self.fill_prompt(&draft, cx);
+                    }
                     self.reset_drawer();
                 }
                 self.invalidate_submission(cx);
@@ -484,9 +550,28 @@ impl StudioPanel {
                 } else {
                     StudioSurface::Home
                 };
+                if self.surface != StudioSurface::Home
+                    && self.popover == ActivePopover::WorkspacePicker
+                {
+                    self.close_all_popovers();
+                }
+                let draft_mode = match self.surface {
+                    StudioSurface::Home => {
+                        crate::composer::ComposerSurfaceMode::HomeDraft
+                    }
+                    StudioSurface::Chat
+                    | StudioSurface::Board
+                    | StudioSurface::Automation => {
+                        crate::composer::ComposerSurfaceMode::ActiveChat
+                    }
+                };
+                self.composer.update(cx, |composer, _| {
+                    composer.sync_draft_context(draft_mode, Some(id));
+                });
                 self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
                 self.refresh_trace_cache();
+                self.refresh_mention_threads();
                 self.emit_notice(
                     bound_root
                         .as_ref()
@@ -513,6 +598,7 @@ impl StudioPanel {
     ) {
         self.feed
             .update(cx, |feed, cx| feed.set_artifacts(artifacts, cx));
+        self.refresh_mention_deliverables(cx);
         if self.drawer_open {
             self.refresh_drawer_metadata(cx);
             cx.notify();
@@ -608,6 +694,13 @@ impl StudioPanel {
             self.reset_drawer();
             self.surface = StudioSurface::Home;
             self.apply_draft_workspace(None);
+            self.composer.update(cx, |composer, _| {
+                composer.clear_transient_state();
+                composer.sync_draft_context(
+                    crate::composer::ComposerSurfaceMode::HomeDraft,
+                    None,
+                );
+            });
             self.set_prompt_text("", cx);
         } else {
             let still_exists = |id: &str| {

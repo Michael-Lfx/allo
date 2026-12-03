@@ -1,0 +1,542 @@
+//! Smart drop/file routing (`ExternalPaths` & `+` menu), clipboard image
+//! staging, long-paste folding (`>=32 KB` or `>=400 lines`), `Ctrl+Shift+V`
+//! raw paste, and lightweight `PastedSnippet` preview popover.
+
+use std::path::PathBuf;
+
+use flowy_agent::{AttachmentReference, ContextReference};
+use flowy_ui as theme;
+use gpui::{
+    Anchor, AnyElement, ClipboardEntry, ClipboardItem, Context,
+    EntityInputHandler as _, FontWeight, SharedString, Window, anchored,
+    deferred, div, point, prelude::*, px,
+};
+
+use crate::composer::attachment_tray::mime_from_path;
+use crate::composer::host::ComposerEvent;
+use crate::composer::staged_storage::{
+    read_staged_text, should_fold_long_paste, stage_clipboard_image,
+    stage_pasted_text,
+};
+use crate::composer::token_catalog::{
+    ComposerTokenCatalog, ComposerTokenKind, ComposerTokenMetadata,
+};
+use crate::composer::view::ComposerView;
+use crate::file_kind::{self, FileKind};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnippetPreviewState {
+    pub staging_id: String,
+    pub label: String,
+    pub body: String,
+    pub byte_len: usize,
+    pub line_count: usize,
+}
+
+impl ComposerView {
+    /// Routes validated local files (from `+` menu, drag-drop `ExternalPaths`,
+    /// or clipboard `ExternalPaths`): non-image files inside the active bound
+    /// workspace become inline `@file` pills; images and outside-workspace
+    /// files route to the top `AttachmentTray`. Symlinks/reparse points fail
+    /// closed.
+    pub(crate) fn ingest_local_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let workspace_key = self
+            .state
+            .mention_workspace_root
+            .as_ref()
+            .map(|r| crate::ports::canonical_path_key(&r.to_string_lossy()))
+            .filter(|k| !k.is_empty());
+        let mut changed = false;
+        let mut rejected_unsafe = false;
+
+        for raw_path in paths {
+            let Some(safe_path) = crate::ports::resolve_safe_local_file(
+                &raw_path.to_string_lossy(),
+            ) else {
+                rejected_unsafe = true;
+                continue;
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&safe_path) else {
+                rejected_unsafe = true;
+                continue;
+            };
+            if meta.file_type().is_symlink()
+                || crate::ports::is_link_or_unsafe_reparse(&safe_path, &meta)
+                || !meta.is_file()
+            {
+                rejected_unsafe = true;
+                continue;
+            }
+            let display_name = safe_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map_or_else(|| safe_path.display().to_string(), str::to_owned);
+            let is_image =
+                file_kind::from_path(&display_name) == Some(FileKind::Image);
+            let safe_key =
+                crate::ports::canonical_path_key(&safe_path.to_string_lossy());
+            let inside_workspace =
+                workspace_key.as_deref().is_some_and(|root| {
+                    let prefix = if root.ends_with('/') {
+                        root.to_owned()
+                    } else {
+                        format!("{root}/")
+                    };
+                    safe_key.starts_with(&prefix)
+                });
+
+            if !is_image && inside_workspace {
+                let rel_label = self
+                    .state
+                    .mention_workspace_root
+                    .as_ref()
+                    .and_then(|root| safe_path.strip_prefix(root).ok())
+                    .map_or_else(
+                        || display_name.clone(),
+                        |p| p.to_string_lossy().replace('\\', "/"),
+                    );
+                let token_id = format!("file:{safe_key}");
+                let token_meta = ComposerTokenMetadata {
+                    kind: ComposerTokenKind::WorkspaceFile,
+                    display_label: rel_label.clone(),
+                    canonical_text: format!("@{rel_label}"),
+                    skill: None,
+                    reference: Some(ContextReference::WorkspaceFile {
+                        path: safe_path,
+                        display_label: Some(rel_label),
+                        is_dir: false,
+                    }),
+                    attachment: None,
+                };
+                let token = ComposerTokenCatalog::build_inline_token(
+                    &token_id,
+                    &token_meta,
+                );
+                if matches!(
+                    theme::RichTextarea::insert_token(
+                        &self.prompt,
+                        None,
+                        token,
+                        window,
+                        cx,
+                    ),
+                    Ok(true)
+                ) {
+                    self.host
+                        .register_token_entries(vec![(token_id, token_meta)]);
+                    changed = true;
+                }
+            } else {
+                let att = AttachmentReference {
+                    mime: mime_from_path(&safe_path),
+                    display_name,
+                    byte_len: meta.len(),
+                    staged: false,
+                    path: safe_path,
+                };
+                if self.host.attachment_tray_mut().add_verified(att) {
+                    changed = true;
+                }
+            }
+        }
+
+        if rejected_unsafe {
+            cx.emit(ComposerEvent::Notice("composer.attachment_invalid"));
+        }
+        if changed {
+            let content = theme::RichTextarea::read_content(&self.prompt, cx);
+            self.host
+                .record_draft_edit(&content, self.state.active_quote.clone());
+            self.schedule_debounced_draft_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove_attachment(
+        &mut self,
+        id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.host.attachment_tray_mut().remove(id) {
+            let content = theme::RichTextarea::read_content(&self.prompt, cx);
+            self.host
+                .record_draft_edit(&content, self.state.active_quote.clone());
+            self.schedule_debounced_draft_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// Handles normal Paste: routes clipboard images into `<data_dir>/composer_staged/`,
+    /// external file paths through smart drop routing, and long text (`>=32KB`
+    /// or `>=400 lines`) into a folded `PastedSnippet` inline pill.
+    pub(super) fn handle_composer_paste(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(item) = cx.read_from_clipboard() else {
+            self.pending_paste_linkify = true;
+            return;
+        };
+
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(img) = entry
+                && let Some(root) = self.host.store_root()
+                && let Ok((_, path, byte_len)) =
+                    stage_clipboard_image(root, img)
+            {
+                let display_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("pasted.png")
+                    .to_owned();
+                let att = AttachmentReference {
+                    path,
+                    mime: "image/png".to_owned(),
+                    display_name,
+                    byte_len,
+                    staged: true,
+                };
+                if self.host.attachment_tray_mut().add_verified(att) {
+                    let content =
+                        theme::RichTextarea::read_content(&self.prompt, cx);
+                    self.host.record_draft_edit(
+                        &content,
+                        self.state.active_quote.clone(),
+                    );
+                    self.schedule_debounced_draft_save(cx);
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if let ClipboardEntry::ExternalPaths(ext) = entry {
+                self.ingest_local_paths(ext.paths().to_vec(), window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        if let Some(text) = item.text()
+            && should_fold_long_paste(&text)
+            && self.fold_long_pasted_text(&text, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        self.pending_paste_linkify = true;
+    }
+
+    /// Handles `Ctrl+Shift+V` raw paste: inserts clipboard text verbatim
+    /// bypassing long-paste folding.
+    pub(super) fn handle_composer_paste_raw(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text())
+        else {
+            return;
+        };
+        if raw.is_empty() {
+            return;
+        }
+        self.pending_paste_linkify = true;
+        self.prompt.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, &raw, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn fold_long_pasted_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(root) = self.host.store_root() else {
+            return false;
+        };
+        let Ok((staging_id, staged_path, byte_len, line_count)) =
+            stage_pasted_text(root, text)
+        else {
+            return false;
+        };
+        let preview_excerpt: String = text.chars().take(180).collect();
+        let display_label =
+            format!("{} ({line_count})", self.t("composer.pasted_label"));
+        let token_id = format!("pasted:{staging_id}");
+        let meta = ComposerTokenMetadata {
+            kind: ComposerTokenKind::PastedSnippet,
+            display_label,
+            canonical_text: format!("[pasted:{staging_id}]"),
+            skill: None,
+            reference: Some(ContextReference::PastedSnippet {
+                staging_id,
+                staged_path: Some(staged_path),
+                byte_len: byte_len as u64,
+                line_count,
+                preview: Some(preview_excerpt),
+            }),
+            attachment: None,
+        };
+        let token = ComposerTokenCatalog::build_inline_token(&token_id, &meta);
+        if matches!(
+            theme::RichTextarea::insert_token(
+                &self.prompt,
+                None,
+                token,
+                window,
+                cx,
+            ),
+            Ok(true)
+        ) {
+            self.host.register_token_entries(vec![(token_id, meta)]);
+            let content = theme::RichTextarea::read_content(&self.prompt, cx);
+            self.host
+                .record_draft_edit(&content, self.state.active_quote.clone());
+            self.schedule_debounced_draft_save(cx);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn open_pasted_snippet_preview(
+        &mut self,
+        staging_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let token_id = format!("pasted:{staging_id}");
+        let meta = self.host.token_catalog().get(&token_id).cloned();
+        let (label, byte_len, line_count, preview_fallback) =
+            match meta.as_ref().and_then(|m| m.reference.as_ref()) {
+                Some(ContextReference::PastedSnippet {
+                    byte_len,
+                    line_count,
+                    preview,
+                    ..
+                }) => (
+                    meta.as_ref().map_or_else(
+                        || token_id.clone(),
+                        |m| m.display_label.clone(),
+                    ),
+                    *byte_len as usize,
+                    *line_count,
+                    preview.clone().unwrap_or_default(),
+                ),
+                _ => (token_id, 0, 0, String::new()),
+            };
+        let body = self
+            .host
+            .store_root()
+            .and_then(|root| read_staged_text(root, staging_id))
+            .unwrap_or(preview_fallback);
+        self.active_snippet_preview = Some(SnippetPreviewState {
+            staging_id: staging_id.to_owned(),
+            label,
+            body,
+            byte_len,
+            line_count,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn pasted_snippet_preview_popover(
+        &self,
+        snippet: &SnippetPreviewState,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let staging_id = snippet.staging_id.clone();
+        let copy_body = snippet.body.clone();
+        let anchor_pos =
+            theme::TextareaCaretAnchor::from_state_caret(&self.prompt, cx)
+                .map_or_else(
+                    || {
+                        let bounds = self.prompt.read(cx).input_bounds();
+                        point(bounds.origin.x, bounds.origin.y - px(6.))
+                    },
+                    |anchor| anchor.origin_above(px(6.)),
+                );
+        let meta_line = format!(
+            "{} · {} lines · {} B",
+            snippet.label, snippet.line_count, snippet.byte_len
+        );
+        let card = div()
+            .id("composer-pasted-snippet-preview")
+            .debug_selector(|| "composer-pasted-snippet-preview".to_owned())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.active_snippet_preview = None;
+                cx.notify();
+            }))
+            .w(px(360.))
+            .max_h(px(240.))
+            .p(self.theme.space(10.))
+            .rounded(self.theme.radius_card())
+            .border_1()
+            .border_color(self.theme.modal_border())
+            .bg(self.theme.card())
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .font(theme::ui_font())
+                            .text_size(self.theme.helper_size())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.ink())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(meta_line),
+                    )
+                    .child(
+                        theme::interactive(
+                            "composer-snippet-close",
+                            self.t("composer.pasted_preview_title"),
+                            &self.theme,
+                        )
+                        .size(px(20.))
+                        .rounded(self.theme.radius_pill())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(self.theme.muted())
+                        .cursor_pointer()
+                        .child(theme::icons::x().size(px(11.)))
+                        .on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.active_snippet_preview = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .rounded(self.theme.radius_control())
+                    .bg(self.theme.soft())
+                    .overflow_hidden()
+                    .child(
+                        theme::scroll_area(
+                            "composer-snippet-body",
+                            &self.theme,
+                        )
+                        .a11y_label(self.t("a11y.scroll_source_code"))
+                        .debug_selector(|| "composer-snippet-body".to_owned())
+                        .w_full()
+                        .max_h_viewport(px(136.))
+                        .scrollbar_inset(px(4.))
+                        .viewport_style(|s| s.p(px(8.)))
+                        .child(
+                            div()
+                                .w_full()
+                                .font(theme::mono_font())
+                                .text_size(self.theme.caption_size())
+                                .text_color(self.theme.ink())
+                                .whitespace_normal()
+                                .child(SharedString::from(
+                                    snippet.body.clone(),
+                                )),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(
+                        theme::Button::new(
+                            "composer-snippet-copy",
+                            self.t("composer.pasted_copy"),
+                        )
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(
+                                    ClipboardItem::new_string(
+                                        copy_body.clone(),
+                                    ),
+                                );
+                            }),
+                        ),
+                    )
+                    .child(
+                        theme::Button::new(
+                            "composer-snippet-remove",
+                            self.t("composer.pasted_remove"),
+                        )
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(move |this, _, window, cx| {
+                                this.remove_pasted_snippet_token(
+                                    &staging_id,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                    ),
+            );
+
+        deferred(
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .position(anchor_pos)
+                .snap_to_window_with_margin(px(8.))
+                .child(card),
+        )
+        .into_any_element()
+    }
+
+    fn remove_pasted_snippet_token(
+        &mut self,
+        staging_id: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let token_id = format!("pasted:{staging_id}");
+        let content = theme::RichTextarea::read_content(&self.prompt, cx);
+        if let Some(span) = content
+            .tokens()
+            .iter()
+            .find(|s| s.token().id().as_ref() == token_id)
+        {
+            crate::composer::host::ComposerHost::remove_token_range(
+                &self.prompt,
+                span.range(),
+                window,
+                cx,
+            );
+            let next = theme::RichTextarea::read_content(&self.prompt, cx);
+            self.host
+                .record_draft_edit(&next, self.state.active_quote.clone());
+            self.schedule_debounced_draft_save(cx);
+        }
+        self.active_snippet_preview = None;
+        cx.notify();
+    }
+}

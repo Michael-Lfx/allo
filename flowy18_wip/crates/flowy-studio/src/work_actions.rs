@@ -138,7 +138,6 @@ impl StudioPanel {
         self.credits = crate::CreditsViewState::Unavailable;
         self.board_credits
             .reset_for_mode(crate::BillingMode::SignedOut);
-        self.selected_skill = None;
         self.retrying_receipts.clear();
         self.pending_card_selected.clear();
         self.resolving_cards.clear();
@@ -1182,13 +1181,6 @@ impl StudioPanel {
     ) {
         if self.installed_skills != skills {
             self.installed_skills = skills;
-            if let Some(selected) = &self.selected_skill {
-                self.selected_skill = self
-                    .installed_skills
-                    .iter()
-                    .find(|chip| chip.id == selected.id)
-                    .cloned();
-            }
             self.refresh_local_env();
             cx.notify();
         }
