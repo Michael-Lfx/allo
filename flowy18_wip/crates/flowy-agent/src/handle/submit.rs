@@ -1510,6 +1510,10 @@ impl Harness {
                         kind,
                         committed.as_ref().map(|res| &res.record),
                     );
+                let goal_wake = !run_worker
+                    && work_events::worker_goal_needs_wake(
+                        &engine, &root_id, &id,
+                    );
                 if needs_optional_summary {
                     work_events::push_work_event(
                         &state,
@@ -1524,6 +1528,8 @@ impl Harness {
                             observed_at_ms: now_ms(),
                         },
                     );
+                    inbox_flush_target = Some(root_id);
+                } else if goal_wake {
                     inbox_flush_target = Some(root_id);
                 }
             } else if session_role == SessionRole::Router {
