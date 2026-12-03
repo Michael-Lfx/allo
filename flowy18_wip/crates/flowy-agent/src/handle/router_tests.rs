@@ -91,6 +91,69 @@ fn review_attention_blocks_existing_worker_continuation_and_revision() {
 }
 
 #[test]
+fn read_only_dispatch_with_deliverables_is_rejected_before_queueing() {
+    let root = temp_dir("read-only-deliverable-conflict");
+    let handle = AgentHandle::new(root.to_path_buf());
+    let router_id = handle.create_router_session().unwrap();
+
+    let new_worker = super::router::DispatchWorkRequest {
+        brief: "write report.md".into(),
+        requested_mode: Some(WorkAccessMode::ReadOnly),
+        target_work_id: None,
+        target_object_ids: Vec::new(),
+        expected_files: vec!["report.md".into()],
+        request_id: Some("ro-deliverable-new".into()),
+        call_id: None,
+        caller_submission_id: None,
+        dependency: None,
+    };
+    let err = handle
+        .inner
+        .dispatch_work_from_router(&router_id, new_worker)
+        .unwrap_err();
+    assert!(err.contains("READ_ONLY_WORKER_CANNOT_DELIVER_FILES"));
+    assert!(err.contains("read_write"));
+    assert_eq!(handle.child_works(&router_id).len(), 0);
+
+    let ro = handle
+        .inner
+        .dispatch_work_from_router(
+            &router_id,
+            super::router::DispatchWorkRequest {
+                brief: "search only".into(),
+                requested_mode: Some(WorkAccessMode::ReadOnly),
+                target_work_id: None,
+                target_object_ids: Vec::new(),
+                expected_files: Vec::new(),
+                request_id: Some("ro-search".into()),
+                call_id: None,
+                caller_submission_id: None,
+                dependency: None,
+            },
+        )
+        .unwrap();
+    let err = handle
+        .inner
+        .dispatch_work_from_router(
+            &router_id,
+            super::router::DispatchWorkRequest {
+                brief: "write report.md".into(),
+                requested_mode: None,
+                target_work_id: Some(ro.work_id),
+                target_object_ids: Vec::new(),
+                expected_files: Vec::new(),
+                request_id: Some("ro-deliverable-reuse".into()),
+                call_id: None,
+                caller_submission_id: None,
+                dependency: None,
+            },
+        )
+        .unwrap_err();
+    assert!(err.contains("READ_ONLY_WORKER_CANNOT_DELIVER_FILES"));
+    assert!(err.contains("new read_write task"));
+}
+
+#[test]
 fn review_attention_orphan_receipt_is_dismissible_and_stale_target_stays_stale()
 {
     let root = temp_dir("attention-orphan-receipt");
@@ -778,10 +841,17 @@ impl RouterMockServer {
                                 .iter()
                                 .rev()
                                 .find_map(|m| {
-                                    (m["role"].as_str() == Some("user"))
+                                    let text = (m["role"].as_str() == Some("user"))
                                         .then(|| m["content"].as_str())
-                                        .flatten()
-                                        .map(str::to_owned)
+                                        .flatten()?;
+                                    // Core steering is provider-facing control input; keep
+                                    // router-test routing keyed to the original user turn.
+                                    if text.starts_with(
+                                        "Turn 20 reached. Stop broad discovery.",
+                                    ) {
+                                        return None;
+                                    }
+                                    Some(text.to_owned())
                                 })
                                 .unwrap_or_default();
                             let last_tool_result = messages
