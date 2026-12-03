@@ -1,7 +1,7 @@
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
-  Collapse,
   Input,
   Modal,
   Select,
@@ -91,8 +91,26 @@ export function CreateCourseDialog({
   onStartLearning: (courseId: string) => void;
 }) {
   const { t } = useTranslation();
+  const [basisExpanded, setBasisExpanded] = useState(false);
   const generating = creationPhase === 'generating';
   const graphWizard = creationTab === 'graph' && !generating;
+
+  useEffect(() => {
+    if (!visible && !graphBasis.trim()) {
+      setBasisExpanded(false);
+    }
+  }, [visible, graphBasis]);
+
+  const handleToggleBasis = () => {
+    if (basisExpanded) {
+      setBasisExpanded(false);
+      if (!graphBasis.trim() && graphBasis !== '') {
+        onGraphBasisChange('');
+      }
+      return;
+    }
+    setBasisExpanded(true);
+  };
 
   // 主按钮语义按 tab 分流：学习图单步向导不走 onOk（默认提交）。
   const handleOk = () => {
@@ -250,24 +268,29 @@ export function CreateCourseDialog({
                     autoSize={{ minRows: 3, maxRows: 6 }}
                   />
                 </div>
-                {/* 我的基础（可选，ac10 / ADR-0020）：单一折叠区默认收起——
-                    零基础用户零感知（不展开即可建课）；展开后写基础声明，
-                    声明由后端落课程行。程度声明不暴露：留空由结构生成依据
-                    目标扩写。maxLength 与后端 500 字校验同一口径。 */}
-                <Collapse bordered={false}>
-                  <Collapse.Item
-                    name='graph-basis'
-                    header={t('learning.learningGraphBasisSection')}
+                {/* 基础声明入口（ac10 Q35=a + Q36 / ADR-0020）：目标框下方一行安静
+                    的灰色文字链，默认收起——零基础用户零感知（不点开即可建课）；点开
+                    露出单行 Input（maxLength 与后端 500 字校验同一口径），文字链保留
+                    为上方轻标签并可再次收起（仅在空白时清空，绝不静默丢弃已输入文本）。 */}
+                <div className='flex flex-col gap-6px'>
+                  <button
+                    type='button'
+                    aria-expanded={basisExpanded}
+                    onClick={handleToggleBasis}
+                    className='self-start bg-transparent border-none p-0 text-13px leading-20px text-t-secondary hover:text-t-primary cursor-pointer text-left'
                   >
-                    <Input.TextArea
+                    {t('learning.learningGraphBasisLink')}
+                  </button>
+                  {basisExpanded && (
+                    <Input
                       value={graphBasis}
                       placeholder={t('learning.learningGraphBasisPlaceholder')}
+                      aria-label={t('learning.learningGraphBasisLink')}
                       maxLength={500}
                       onChange={onGraphBasisChange}
-                      autoSize={{ minRows: 2, maxRows: 4 }}
                     />
-                  </Collapse.Item>
-                </Collapse>
+                  )}
+                </div>
                 <Paragraph className='mt-0 text-t-secondary'>{t('learning.learningGraphCreateHint')}</Paragraph>
               </div>
             </Tabs.TabPane>

@@ -83,13 +83,21 @@ describe('buildPlanRequest（三入口共用构造）', () => {
     expect('learner_basis' in blank.request).toBe(false);
   });
 
-  test('基础声明折叠区文案双语对称（ac10：zh-CN 与 en-US 同时在场）', () => {
-    for (const [dictionary, section, placeholder] of [
-      [learningZh, '我的基础（可选）', '写清你已有的基础与经验'],
-      [learningEn, 'My background (optional)', 'Describe your existing knowledge and experience'],
+  test('基础声明文字链文案双语对称（ac10 Q35=a + Q36：zh-CN 与 en-US 同时在场）', () => {
+    for (const [dictionary, link, placeholder] of [
+      [
+        learningZh,
+        '已经学过一些？（可选）',
+        '一句话就行，例如：工科本科，学过流体力学，没学过可压缩流动',
+      ],
+      [
+        learningEn,
+        'Already know some of this? (optional)',
+        'One sentence is enough — e.g. engineering undergrad, took fluid mechanics, no compressible flow',
+      ],
     ] as const) {
-      expect(dictionary.learningGraphBasisSection).toBe(section);
-      expect(dictionary.learningGraphBasisPlaceholder).toContain(placeholder);
+      expect(dictionary.learningGraphBasisLink).toBe(link);
+      expect(dictionary.learningGraphBasisPlaceholder).toBe(placeholder);
     }
   });
 
