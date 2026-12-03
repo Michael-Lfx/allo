@@ -31,7 +31,10 @@ use nomifun_learning::{
 
 use crate::factory::provider_config::resolve_provider_config;
 use crate::knowledge_completer::resolve_default_model;
-use crate::learning_loop::{FlowCycle, HistoryCompaction, LoopBudgets, LoopChannel, WireConfig, run_loops};
+use crate::learning_loop::{
+    EarlyHandoffCheck, FlowCycle, HistoryCompaction, LoopBudgets, LoopChannel, WireConfig,
+    run_loops,
+};
 use crate::loop_core::{LoopEventSink, json_compact, sanitize_round_tool_error};
 use crate::one_shot::{OneShotDeps, OneShotTool, one_shot_handler};
 
@@ -738,6 +741,32 @@ impl FlowCycle for LiveLessonContentAgentEngine {
         }
     }
 
+    fn generate_early_handoff(&self, ctx: &Arc<LoopContext>) -> Option<Arc<EarlyHandoffCheck>> {
+        // ac3 Step 2：生成环连续 3 轮无进度（revision > 0 未推进且至少一轮命中
+        // 审计 danger / 幂等跳过 / 拒绝操作）时提前退出生成环，立即把存活草稿
+        // 交接给干净上下文的修复循环，避免在膨胀历史上空烧 50 轮。
+        let ctx = Arc::clone(ctx);
+        Some(Arc::new(move || {
+            let published = ctx
+                .published_slot
+                .lock()
+                .ok()
+                .is_some_and(|slot| slot.is_some());
+            if published || ctx.current_draft_id().is_none() {
+                return None;
+            }
+            let stalled = ctx.round_trace.lock().ok().is_some_and(|state| {
+                state.generate_stalled_rounds >= GENERATE_STALL_HANDOFF_ROUNDS
+                    && state.generate_stall_had_friction
+            });
+            stalled.then(|| {
+                format!(
+                    "生成循环连续 {GENERATE_STALL_HANDOFF_ROUNDS} 轮无进度（revision 未推进且命中审计/跳过/拒绝），提前转入干净上下文修复循环"
+                )
+            })
+        }))
+    }
+
     fn repair_opening_context(&self, ctx: &Arc<LoopContext>) -> Option<String> {
         // u07 机械（修复轮带课时上下文，不挂开关——票面正确性/上下文补
         // 全）：修复轮是全新对话，开场注入 lesson_user_text 同源上下文
@@ -872,15 +901,25 @@ impl StoredWrites {
     }
 }
 
-/// Per-round metadata scratchpad for `lesson-rounds.jsonl` (ac3 Step 1):
-/// holds revision snapshots, rejected op summaries, audit danger codes and
-/// total round count without ever storing prose bodies or prompt text.
+/// ac3 Step 2: consecutive zero-revision `generate`-loop rounds (with at least
+/// one audit/finish danger, idempotent skip, or rejected op) before exiting
+/// `generate` early and handing off to the fresh-context `repair` loop.
+const GENERATE_STALL_HANDOFF_ROUNDS: usize = 3;
+
+/// Per-round metadata scratchpad for `lesson-rounds.jsonl` (ac3 Step 1) and
+/// generate-loop no-progress early handoff tracking (ac3 Step 2): holds
+/// revision snapshots, rejected op summaries, audit danger codes, stall
+/// counters, and total round count without ever storing prose bodies or prompt
+/// text.
 #[derive(Default)]
 struct RoundTraceState {
     revision_before: Option<u64>,
     published_revision: Option<u64>,
     rejected_errors: Vec<String>,
     audit_danger_codes: Vec<String>,
+    idempotent_skip: bool,
+    generate_stalled_rounds: usize,
+    generate_stall_had_friction: bool,
     total_rounds: usize,
 }
 
@@ -1044,6 +1083,13 @@ impl LoopContext {
             state.published_revision = None;
             state.rejected_errors.clear();
             state.audit_danger_codes.clear();
+            state.idempotent_skip = false;
+        }
+    }
+
+    fn record_idempotent_skip(&self) {
+        if let Ok(mut state) = self.round_trace.lock() {
+            state.idempotent_skip = true;
         }
     }
 
@@ -1082,22 +1128,29 @@ impl LoopContext {
                 self.on_round_start();
             }
             "agent_round" => {
-                let (revision_before, published_revision, rejected_errors, audit_danger_codes) =
-                    if let Ok(mut state) = self.round_trace.lock() {
-                        state.total_rounds += 1;
-                        (
-                            state.revision_before,
-                            state.published_revision.take(),
-                            std::mem::take(&mut state.rejected_errors),
-                            std::mem::take(&mut state.audit_danger_codes),
-                        )
-                    } else {
-                        (None, None, Vec::new(), Vec::new())
-                    };
-                let Some(observer) = self.round_observer.as_ref() else {
-                    return;
+                let (
+                    revision_before,
+                    published_revision,
+                    rejected_errors,
+                    audit_danger_codes,
+                    idempotent_skip,
+                ) = if let Ok(mut state) = self.round_trace.lock() {
+                    state.total_rounds += 1;
+                    (
+                        state.revision_before,
+                        state.published_revision.take(),
+                        std::mem::take(&mut state.rejected_errors),
+                        std::mem::take(&mut state.audit_danger_codes),
+                        std::mem::replace(&mut state.idempotent_skip, false),
+                    )
+                } else {
+                    (None, None, Vec::new(), Vec::new(), false)
                 };
                 let revision_after = self.current_revision().or(published_revision);
+                let loop_name = fields
+                    .get("loop")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
                 let tool_names: Vec<String> = fields
                     .get("tool_calls")
                     .and_then(serde_json::Value::as_array)
@@ -1121,13 +1174,45 @@ impl LoopContext {
                     })
                     .unwrap_or_default();
                 tool_errors.extend(rejected_errors);
+
+                // ac3 Step 2: update generate-loop stall tracker unconditionally
+                // (independent of whether `round_observer` is mounted).
+                if loop_name == nomifun_learning::phase::GENERATE && !tool_names.is_empty() {
+                    let published = self
+                        .published_slot
+                        .lock()
+                        .ok()
+                        .is_some_and(|slot| slot.is_some());
+                    let has_friction = !audit_danger_codes.is_empty()
+                        || !tool_errors.is_empty()
+                        || idempotent_skip;
+                    if let Ok(mut state) = self.round_trace.lock() {
+                        if !published
+                            && self.current_draft_id().is_some()
+                            && revision_before.is_some_and(|rev| rev > 0)
+                            && revision_after == revision_before
+                        {
+                            state.generate_stalled_rounds += 1;
+                            if has_friction {
+                                state.generate_stall_had_friction = true;
+                            }
+                        } else {
+                            state.generate_stalled_rounds = 0;
+                            state.generate_stall_had_friction = false;
+                        }
+                    }
+                }
+
+                let Some(observer) = self.round_observer.as_ref() else {
+                    return;
+                };
                 observer(serde_json::json!({
                     "event": "round",
                     "ts": nomifun_common::now_ms(),
                     "lesson_id": self.context.lesson_id,
                     "draft_id": self.current_draft_id(),
                     "resumed": self.resumed,
-                    "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "loop": loop_name,
                     "round": fields.get("round").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "tool_names": tool_names,
                     "tool_errors": tool_errors,
@@ -1229,6 +1314,25 @@ impl LoopContext {
                     "input_chars": fields.get("input_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "output_chars": fields.get("output_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                }));
+            }
+            "agent_loop_end"
+                if fields.get("exit").and_then(serde_json::Value::as_str)
+                    == Some("early_handoff_repair") =>
+            {
+                let Some(observer) = self.round_observer.as_ref() else {
+                    return;
+                };
+                observer(serde_json::json!({
+                    "event": "agent_loop_end",
+                    "ts": nomifun_common::now_ms(),
+                    "lesson_id": self.context.lesson_id,
+                    "draft_id": self.current_draft_id(),
+                    "resumed": self.resumed,
+                    "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "rounds": fields.get("rounds").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "exit": "early_handoff_repair",
+                    "revision_after": self.current_revision(),
                 }));
             }
             "session_end" => {
@@ -1921,7 +2025,7 @@ fn ls_set_section_body(ctx: Arc<LoopContext>, repair_face: bool) -> OneShotTool 
     let rewrite_clause = if repair_face {
         "每节可多次调用，重复调用即整节重写（修复面按审计报告改稿）。"
     } else {
-        "每节调用一次；已写好正文的节再调用即幂等跳过（已落库的节不重写——断点续跑纪律），该节需要改动时走审计报告驱动的修复轮。"
+        "每节调用一次；已写好且无本节 danger 审计问题的节再调用即幂等跳过（断点续跑纪律），若该节被审计标为 danger（如 scope_boundary_hit / section_invalid）可直接就地重写。"
     };
     OneShotTool {
         name: "ls_set_section_body".into(),
@@ -1952,7 +2056,9 @@ fn ls_set_section_body(ctx: Arc<LoopContext>, repair_face: bool) -> OneShotTool 
                     .filter(|body| !body.trim().is_empty())
                     .ok_or_else(|| "ls_set_section_body: body 必须是非空 Markdown 文本".to_owned())?
                     .to_owned();
-                // 段级幂等跳过（生成面）：已落库的节原样保留，短路返回。
+                // 段级幂等跳过（生成面）：已落库且无本节 danger finding 的节原样
+                // 保留、短路返回；若该节存在 danger finding（如 scope_boundary_hit
+                // / section_invalid），放行就地重写以打破生成环死锁（ac3 Step 2）。
                 if !repair_face {
                     let view = ctx
                         .service
@@ -1962,7 +2068,9 @@ fn ls_set_section_body(ctx: Arc<LoopContext>, repair_face: bool) -> OneShotTool 
                         .section_bodies
                         .iter()
                         .find(|body| body.section_key == section_key)
+                        && !view.has_section_danger(&section_key)
                     {
+                        ctx.record_idempotent_skip();
                         return Ok(format!(
                             "section {section_key} 正文已在库（{} 非空字符）——幂等跳过，未重写（已落库的节不重写）。\
                              继续写未完成的节，或 ls_audit 自查后 ls_finish。",
@@ -2092,7 +2200,7 @@ fn ls_set_document(ctx: Arc<LoopContext>) -> OneShotTool {
 /// pf2：classify 进题型规则（判别题，接替 matching 的位置语义——第 9 种）。
 /// sq4 绑定退役：字段规则的「每题带 section_key 绑定来源节（跨节综合题用
 /// "general"）」句删除——落库恒 NULL，模型不再写该字段（删句断言测试钉）。
-const PATCH_ACTIVITIES_DESCRIPTION: &str = "批量应用活动操作（add_activity / update_activity / remove_activity / set_estimated_minutes），一次调用就是一个批次；操作按数组顺序执行，先执行的操作会改变后续操作的 position。返回每个操作的成功/拒绝明细 + 最新审计 findings。\n\n调用示例：\n{\"operations\": [\n  {\"op\": \"add_activity\", \"activity\": {\"kind\": \"single_choice\", \"prompt\": \"期权的本质是什么？\", \"options\": [\"权利\", \"义务\", \"债务\"], \"answer\": \"权利\", \"explanation\": \"买方持有的是权利\"}},\n  {\"op\": \"set_estimated_minutes\", \"minutes\": 15}\n]}\n\n字段规则（9 种题型）：single_choice 3-5 选项且 answer 恰等于其一；multi_choice 是 2+ 选项数组（顺序无关）；numeric 是数字（可带 tol 容差）；ordering 的 options 是打乱条目、answer 是正确顺序数组；classify 的 objects 是对象左列、categories 是短规范类别标签集合（2-6 个、互不相同）、answer 是逐对象类别数组；open_question 与 reflection 的 answer 必须是 null。原四种：single_choice 3-5 个选项且 answer 恰等于其一；true_false 的 answer 是布尔；fill_in_blank 的 prompt 恰含一个 \"___\"、answer 是 1-3 个等价答案的数组且必须带 distractors；reflection 的 answer 必须是 null。每批 ≤10 个操作；写正文请用 ls_set_section_body。";
+const PATCH_ACTIVITIES_DESCRIPTION: &str = "批量应用活动操作（add_activity / update_activity / remove_activity / set_estimated_minutes），一次调用就是一个批次；操作按数组顺序执行，先执行的操作会改变后续操作的 position。返回每个操作的成功/拒绝明细 + 最新审计 findings。\n\n调用示例（扁平单层，无需再套 activity 对象）：\n{\"operations\": [\n  {\"op\": \"add_activity\", \"kind\": \"single_choice\", \"prompt\": \"期权的本质是什么？\", \"options\": [\"权利\", \"义务\", \"债务\"], \"answer\": \"权利\", \"explanation\": \"买方持有的是权利\", \"evidence\": \"买方持有权利，卖方负有义务。\"},\n  {\"op\": \"update_activity\", \"position\": 0, \"kind\": \"true_false\", \"prompt\": \"期权买方享有权利。\", \"answer\": true, \"explanation\": \"买方持有权利\", \"evidence\": \"买方持有权利。\"},\n  {\"op\": \"set_estimated_minutes\", \"minutes\": 15}\n]}\n\n字段规则（9 种题型）：single_choice 3-5 选项且 answer 恰等于其一；multi_choice 是 2+ 选项数组（顺序无关）；numeric 是数字（可带 tol 容差）；ordering 的 options 是打乱条目、answer 是正确顺序数组；classify 的 objects 是对象左列、categories 是短规范类别标签集合（2-6 个、互不相同）、answer 是逐对象类别数组；open_question 与 reflection 的 answer 必须是 null。原四种：single_choice 3-5 个选项且 answer 恰等于其一；true_false 的 answer 是布尔；fill_in_blank 的 prompt 恰含一个 \"___\"、answer 是 1-3 个等价答案的数组且必须带 distractors；reflection 的 answer 必须是 null。每批 ≤10 个操作；写正文请用 ls_set_section_body。";
 
 /// y06（learnhub #201）：工具面只补一句负例总闸——长菜单进系统提示词的
 /// 活动契约，不塞工具描述（避免工具面注意力被五型菜单挤占）。
@@ -3203,6 +3311,15 @@ mod tests {
             !PATCH_ACTIVITIES_DESCRIPTION.contains("section_key"),
             "工具描述 section_key 字样残留（绑定退役后模型不再写该字段）：{PATCH_ACTIVITIES_DESCRIPTION}"
         );
+        // ac3 Step 2 (Fix 2): 示例采用扁平单层形状，消除双层 `}}` 漏闭合诱因。
+        assert!(
+            !PATCH_ACTIVITIES_DESCRIPTION.contains("\"activity\":"),
+            "ls_patch_activities 示例不应再展示嵌套 activity 壳：{PATCH_ACTIVITIES_DESCRIPTION}"
+        );
+        assert!(
+            PATCH_ACTIVITIES_DESCRIPTION.contains("\"op\": \"add_activity\", \"kind\":"),
+            "ls_patch_activities 示例必须展示扁平单层形状：{PATCH_ACTIVITIES_DESCRIPTION}"
+        );
         assert!(
             system.contains(QUESTION_GROUP_ORIENTATION_CN),
             "agent 线【活动契约】缺题组取向条款：{system}"
@@ -3533,6 +3650,7 @@ mod tests {
             nomifun_learning::phase::GENERATE,
             Some(ctx.as_ref()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -3633,6 +3751,229 @@ mod tests {
         assert_ne!(
             after_repair.section_bodies[0].chars, original_chars,
             "the repair face must be able to rewrite a flagged section"
+        );
+    }
+
+    /// ac3 Step 2 (Fix 1A): in the `generate` loop (`!repair_face`),
+    /// `ls_set_section_body` still idempotently skips a clean written section,
+    /// while permitting in-place rewrites whenever that section carries a
+    /// `danger` audit finding (`scope_boundary_hit` or `section_invalid`) —
+    /// breaking the generate-loop deadlock without hurting resume idempotency.
+    #[tokio::test]
+    async fn generation_face_rewrites_section_with_danger_finding_in_place_while_skipping_clean_sections() {
+        let (service, _dir) = test_service().await;
+        let mut lesson_ctx = lesson_context();
+        lesson_ctx.graph = Some(GraphLessonContext {
+            goal: "理解边界层基础".into(),
+            degree_statement: "掌握贴壁无滑移条件与速度梯度概念".into(),
+            prerequisite_path: String::new(),
+            upcoming_nodes: String::new(),
+            concept_faces: None,
+            est_minutes: Some(15),
+            known_names: None,
+            teaches_tiers: Vec::new(),
+            precedents: Vec::new(),
+            intent: Some("建立边界层贴壁黏性直观".into()),
+            scope: Some("只教层流边界层概念；不展开湍流转捩".into()),
+        });
+        let draft_slot = Arc::new(Mutex::new(None));
+        let published_slot = Arc::new(Mutex::new(None));
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: lesson_ctx,
+            draft_slot: Arc::clone(&draft_slot),
+            published_slot,
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: None,
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+
+        let view = service.create_lesson_draft(ctx.context.clone()).unwrap();
+        *draft_slot.lock().unwrap() = Some(view.draft_id.clone());
+
+        let manifest = vec![
+            nomifun_learning::SectionPack {
+                section_key: "s1".into(),
+                kind: nomifun_learning::SectionKind::Concept,
+                title: "概念：无滑移条件".into(),
+                points: "壁面速度为零".into(),
+                visual: "表格".into(),
+                body_md: String::new(),
+                degraded: false,
+            },
+            nomifun_learning::SectionPack {
+                section_key: "s2".into(),
+                kind: nomifun_learning::SectionKind::Concept,
+                title: "概念：贴壁速度梯度".into(),
+                points: "近壁黏性主导".into(),
+                visual: "表格".into(),
+                body_md: String::new(),
+                degraded: false,
+            },
+            nomifun_learning::SectionPack {
+                section_key: "s3".into(),
+                kind: nomifun_learning::SectionKind::Practice,
+                title: "练习：基础判断".into(),
+                points: "判断边界层特征".into(),
+                visual: "无".into(),
+                body_md: String::new(),
+                degraded: false,
+            },
+        ];
+        let clean_s1 = format!(
+            "## 概念：无滑移条件\n\n| 位置 | 速度 |\n| --- | --- |\n| 壁面 | 0 |\n\n{}\n",
+            "流体紧贴壁面时相对速度为零，黏性力在贴壁薄层内主导动量输运。".repeat(8)
+        );
+        let scope_violating_s2 = format!(
+            "## 概念：贴壁速度梯度\n\n| 区域 | 特征 |\n| --- | --- |\n| 近壁 | 梯度大 |\n\n{}\n随后流动进入湍流转捩并产生剧烈脉动。\n",
+            "近壁处速度从零快速上升到外流速度，形成显著的速度梯度与切应力。".repeat(8)
+        );
+        service
+            .patch_lesson_draft(
+                &view.draft_id,
+                vec![
+                    nomifun_learning::LessonOp::SetSectionManifest {
+                        sections: manifest,
+                        capacity_note: None,
+                    },
+                    nomifun_learning::LessonOp::SetSectionBody {
+                        section_key: "s1".into(),
+                        body: clean_s1.clone(),
+                    },
+                    nomifun_learning::LessonOp::SetSectionBody {
+                        section_key: "s2".into(),
+                        body: scope_violating_s2,
+                    },
+                ],
+            )
+            .unwrap();
+
+        let before = service.inspect_lesson_draft(&view.draft_id).unwrap();
+        assert!(
+            before
+                .findings
+                .iter()
+                .any(|f| f.severity == "danger" && f.kind == "scope_boundary_hit"),
+            "s2 must trigger scope_boundary_hit danger: {:?}",
+            before.findings
+        );
+
+        let generation_face = lesson_content_tools(Arc::clone(&ctx), false)
+            .into_iter()
+            .find(|tool| tool.name == "ls_set_section_body")
+            .unwrap();
+
+        // 1) Clean section `s1` STILL skips idempotently.
+        let s1_skip = (generation_face.handler)(serde_json::json!({
+            "section_key": "s1",
+            "body": format!("## 概念：无滑移条件\n\n| 位置 | 速度 |\n| --- | --- |\n| 壁面 | 0 |\n\n{}\n", "试图改写干净节。".repeat(30)),
+        }))
+        .await
+        .unwrap();
+        assert!(s1_skip.contains("幂等跳过"), "clean s1 must skip: {s1_skip}");
+        let after_s1_skip = service.inspect_lesson_draft(&view.draft_id).unwrap();
+        assert_eq!(after_s1_skip.revision, before.revision);
+
+        // 2) Flagged section `s2` (scope_boundary_hit) IS rewritten in place and bumps revision.
+        let fixed_s2 = format!(
+            "## 概念：贴壁速度梯度\n\n| 区域 | 特征 |\n| --- | --- |\n| 近壁 | 梯度大 |\n\n{}\n本节点不展开湍流转捩。\n",
+            "近壁处速度从零快速上升到外流速度，形成显著的速度梯度与切应力。".repeat(8)
+        );
+        let s2_rewrite = (generation_face.handler)(serde_json::json!({
+            "section_key": "s2",
+            "body": fixed_s2,
+        }))
+        .await
+        .unwrap();
+        assert!(
+            s2_rewrite.contains("replaced"),
+            "s2 with scope_boundary_hit danger must be rewritten in place: {s2_rewrite}"
+        );
+        let after_s2_fix = service.inspect_lesson_draft(&view.draft_id).unwrap();
+        assert!(after_s2_fix.revision > after_s1_skip.revision);
+        assert!(
+            !after_s2_fix
+                .findings
+                .iter()
+                .any(|f| f.severity == "danger" && f.kind == "scope_boundary_hit"),
+            "scope_boundary_hit danger must clear after in-place rewrite: {:?}",
+            after_s2_fix.findings
+        );
+
+        // 3) Replan `s1` visual from 表格 -> 公式 so existing `s1` body now has `section_invalid` danger,
+        //    then verify generation-face `ls_set_section_body` rewrites `s1` in place too.
+        service
+            .patch_lesson_draft(
+                &view.draft_id,
+                vec![nomifun_learning::LessonOp::SetSectionManifest {
+                    sections: vec![
+                        nomifun_learning::SectionPack {
+                            section_key: "s1".into(),
+                            kind: nomifun_learning::SectionKind::Concept,
+                            title: "概念：无滑移条件".into(),
+                            points: "壁面速度为零".into(),
+                            visual: "公式".into(),
+                            body_md: String::new(),
+                            degraded: false,
+                        },
+                        nomifun_learning::SectionPack {
+                            section_key: "s2".into(),
+                            kind: nomifun_learning::SectionKind::Concept,
+                            title: "概念：贴壁速度梯度".into(),
+                            points: "近壁黏性主导".into(),
+                            visual: "表格".into(),
+                            body_md: String::new(),
+                            degraded: false,
+                        },
+                        nomifun_learning::SectionPack {
+                            section_key: "s3".into(),
+                            kind: nomifun_learning::SectionKind::Practice,
+                            title: "练习：基础判断".into(),
+                            points: "判断边界层特征".into(),
+                            visual: "无".into(),
+                            body_md: String::new(),
+                            degraded: false,
+                        },
+                    ],
+                    capacity_note: None,
+                }],
+            )
+            .unwrap();
+        let before_s1_fix = service.inspect_lesson_draft(&view.draft_id).unwrap();
+        assert!(
+            before_s1_fix
+                .findings
+                .iter()
+                .any(|f| f.severity == "danger" && f.kind == "section_invalid"),
+            "s1 must now carry section_invalid danger: {:?}",
+            before_s1_fix.findings
+        );
+        let fixed_s1 = format!(
+            "## 概念：无滑移条件\n\n$$u(y=0) = 0$$\n\n{}\n",
+            "流体紧贴壁面时相对速度为零，黏性力在贴壁薄层内主导动量输运。".repeat(8)
+        );
+        let s1_rewrite = (generation_face.handler)(serde_json::json!({
+            "section_key": "s1",
+            "body": fixed_s1,
+        }))
+        .await
+        .unwrap();
+        assert!(
+            s1_rewrite.contains("replaced"),
+            "s1 with section_invalid danger must be rewritten in place: {s1_rewrite}"
+        );
+        let after_s1_fix = service.inspect_lesson_draft(&view.draft_id).unwrap();
+        assert!(after_s1_fix.revision > before_s1_fix.revision);
+        assert!(
+            !after_s1_fix
+                .findings
+                .iter()
+                .any(|f| f.severity == "danger" && f.kind == "section_invalid"),
+            "section_invalid danger must clear after in-place rewrite: {:?}",
+            after_s1_fix.findings
         );
     }
 
@@ -5539,9 +5880,7 @@ mod tests {
                 ),
                 done(StopReason::ToolUse),
             ],
-            // Round 3 attempt 1: malformed JSON -> round_retry
-            vec![LlmEvent::Error(malformed_err.into())],
-            // Round 3 attempt 2 (same round replayed): malformed JSON again -> round_feedback
+            // Round 3: malformed JSON -> straight to round_feedback (ac3 Step 2 skips cache-hitting round_retry)
             vec![LlmEvent::Error(malformed_err.into())],
             // Round 4: ls_audit + ls_finish (blocked with danger codes)
             vec![
@@ -5645,15 +5984,11 @@ mod tests {
             assert!(!text.contains('\n') && !text.contains('\r'), "no newlines: {err}");
         }
 
-        // Round 3: round_retry then round_feedback
-        let retry_ev = lines
-            .iter()
-            .find(|row| row["event"] == "round_retry")
-            .expect("round_retry event must be recorded");
-        assert_eq!(retry_ev["round"], 3);
-        assert_eq!(retry_ev["revision_before"], 2);
-        assert_eq!(retry_ev["revision_after"], 2);
-        assert!(!retry_ev["tool_errors"].as_array().unwrap().is_empty());
+        // Round 3: skips verbatim round_retry and goes straight to round_feedback (ac3 Step 2)
+        assert!(
+            lines.iter().all(|row| row["event"] != "round_retry"),
+            "malformed JSON must skip cache-hitting round_retry: {lines:?}"
+        );
 
         let feedback_ev = lines
             .iter()
@@ -5662,6 +5997,7 @@ mod tests {
         assert_eq!(feedback_ev["round"], 3);
         assert_eq!(feedback_ev["revision_before"], 2);
         assert_eq!(feedback_ev["revision_after"], 2);
+        assert!(!feedback_ev["tool_errors"].as_array().unwrap().is_empty());
 
         // Round 4: ls_audit + blocked ls_finish -> audit_danger_codes non-empty + tool_errors non-empty
         let r4 = lines
@@ -5845,5 +6181,225 @@ mod tests {
         let capped = sanitize_round_tool_error(&long);
         assert_eq!(capped.chars().count(), ROUND_TOOL_ERROR_MAX_CHARS);
         assert!(capped.ends_with('…'));
+    }
+
+    /// ac3 Step 2 (Fix 1B): 3 consecutive stalled rounds in `generate`
+    /// (`draft_exists && revision > 0 && revision_after == revision_before` with
+    /// at least one audit/finish danger, idempotent skip, or rejected op) must
+    /// exit `generate` early with `agent_loop_end(exit: "early_handoff_repair")`
+    /// and immediately hand off the surviving draft to fresh-context `repair`.
+    #[tokio::test]
+    async fn generate_loop_hands_off_early_to_repair_after_three_stalled_rounds() {
+        let (service, _dir) = test_service().await;
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |value| {
+                recorded_sink.lock().unwrap().push(value);
+            });
+
+        let mut eng = engine(Arc::clone(&service));
+        eng.round_observer = Some(Arc::clone(&round_observer));
+
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: lesson_context(),
+            draft_slot: Arc::new(Mutex::new(None)),
+            published_slot: Arc::new(Mutex::new(None)),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(round_observer),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+
+        let provider = ScriptedProvider::new(vec![
+            // Generate Round 1: ls_start + ls_set_section_manifest (rev -> 1)
+            vec![
+                tool_use("ls_start", serde_json::json!({})),
+                tool_use("ls_set_section_manifest", section_manifest_ops()),
+                done(StopReason::ToolUse),
+            ],
+            // Generate Round 2: ls_set_section_body(s1) (rev 1 -> 2)
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s1", "body": concept_body() }),
+                ),
+                done(StopReason::ToolUse),
+            ],
+            // Generate Round 3 (stalled 1/3): ls_audit returns danger, rev stays 2
+            vec![
+                tool_use("ls_audit", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            // Generate Round 4 (stalled 2/3): idempotent skip on clean s1, rev stays 2
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s1", "body": concept_body() }),
+                ),
+                done(StopReason::ToolUse),
+            ],
+            // Generate Round 5 (stalled 3/3): ls_finish blocked with danger, rev stays 2
+            // -> MUST trigger early_handoff_repair right after this round!
+            vec![
+                tool_use("ls_finish", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            // Repair Loop Round 1 (fresh context, high reasoning effort):
+            // finish remaining s2 + activities + ls_finish -> publish!
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s2", "body": practice_body() }),
+                ),
+                tool_use("ls_patch_activities", valid_activity_ops()),
+                tool_use("ls_finish", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            vec![LlmEvent::TextDelta("修复完成".into()), done(StopReason::EndTurn)],
+        ]);
+
+        let output = run_loops(
+            &eng,
+            provider.clone(),
+            "test-model",
+            &lesson_user_text(&ctx.context),
+            Arc::clone(&ctx),
+            BUDGETS.round_tokens,
+        )
+        .await
+        .expect("early handoff to repair must publish cleanly");
+        assert_eq!(output.activities.len(), 3);
+
+        // Call 6 (index 5) MUST be the fresh-context repair loop (not generate round 6).
+        let efforts = provider.seen_effort.lock().unwrap().clone();
+        assert_eq!(efforts.len(), 7, "5 generate + 2 repair calls: {efforts:?}");
+        assert!(
+            efforts[..5].iter().all(|e| e.is_none()),
+            "first 5 calls are generate: {efforts:?}"
+        );
+        assert_eq!(
+            efforts[5].as_deref(),
+            crate::loop_core::REPAIR_REASONING_EFFORT,
+            "6th call must already be inside the fresh-context repair loop: {efforts:?}"
+        );
+        let seen_messages = provider.seen_messages.lock().unwrap();
+        assert_eq!(
+            seen_messages[5].len(),
+            1,
+            "repair loop must start with fresh 1-message context"
+        );
+
+        let lines = recorded.lock().unwrap().clone();
+        let handoff = lines
+            .iter()
+            .find(|row| row["event"] == "agent_loop_end" && row["exit"] == "early_handoff_repair")
+            .expect("lesson-rounds.jsonl must record early_handoff_repair");
+        assert_eq!(handoff["loop"], "generate");
+        assert_eq!(handoff["rounds"], 5);
+    }
+
+    /// ac3 Step 2 (Fix 1B negative control): consecutive clean research /
+    /// verification rounds (`verify_math`, `ls_inspect`, `search_concepts`) with
+    /// zero danger, zero skip, and zero rejected ops must NEVER trigger early
+    /// handoff, even when `revision` stays unchanged for 3+ rounds.
+    #[tokio::test]
+    async fn generate_loop_does_not_early_handoff_during_clean_verify_math_or_research_rounds() {
+        let (service, _dir) = test_service().await;
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |value| {
+                recorded_sink.lock().unwrap().push(value);
+            });
+
+        let mut eng = engine(Arc::clone(&service));
+        eng.round_observer = Some(Arc::clone(&round_observer));
+
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: lesson_context(),
+            draft_slot: Arc::new(Mutex::new(None)),
+            published_slot: Arc::new(Mutex::new(None)),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(round_observer),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+
+        let provider = ScriptedProvider::new(vec![
+            // Round 1: ls_start + ls_set_section_manifest (rev -> 1)
+            vec![
+                tool_use("ls_start", serde_json::json!({})),
+                tool_use("ls_set_section_manifest", section_manifest_ops()),
+                done(StopReason::ToolUse),
+            ],
+            // Rounds 2-5: 4 consecutive clean non-mutating rounds (rev stays 1)
+            vec![
+                tool_use(
+                    "verify_math",
+                    serde_json::json!({ "kind": "eval", "expr": "2 + 3", "expected": 5.0 }),
+                ),
+                done(StopReason::ToolUse),
+            ],
+            vec![
+                tool_use("ls_inspect", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            vec![
+                tool_use(
+                    "verify_math",
+                    serde_json::json!({ "kind": "eval", "expr": "4 * 5", "expected": 20.0 }),
+                ),
+                done(StopReason::ToolUse),
+            ],
+            vec![
+                tool_use("ls_inspect", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            // Round 6: write both sections + activities + publish directly inside generate!
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s1", "body": concept_body() }),
+                ),
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s2", "body": practice_body() }),
+                ),
+                tool_use("ls_patch_activities", valid_activity_ops()),
+                tool_use("ls_finish", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)],
+        ]);
+
+        let output = run_loops(
+            &eng,
+            provider.clone(),
+            "test-model",
+            &lesson_user_text(&ctx.context),
+            Arc::clone(&ctx),
+            BUDGETS.round_tokens,
+        )
+        .await
+        .expect("clean research rounds must publish inside generate");
+        assert_eq!(output.activities.len(), 3);
+
+        let efforts = provider.seen_effort.lock().unwrap().clone();
+        assert!(
+            efforts.iter().all(|e| e.is_none()),
+            "all calls must stay in generate loop (no repair handoff): {efforts:?}"
+        );
+        let lines = recorded.lock().unwrap().clone();
+        assert!(
+            lines.iter().all(|row| row.get("exit").and_then(serde_json::Value::as_str) != Some("early_handoff_repair")),
+            "clean research rounds must not emit early_handoff_repair: {lines:?}"
+        );
     }
 }

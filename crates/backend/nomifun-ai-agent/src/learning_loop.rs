@@ -28,9 +28,8 @@ use crate::loop_core::{
     GENERATE_REASONING_EFFORT, LoopEventSink, REPAIR_LOOP_LIMIT, REPAIR_MAX_ROUNDS,
     REPAIR_REASONING_EFFORT, event_output_chars, log_text, request_char_volume, run_agent_loop,
 };
-// u06：压缩钩子类型随 FlowCycle::history_compaction 的签名外露（本 crate
-// 内的流实现都要引用它），私有 use 不够——crate 级再导出。
-pub(crate) use crate::loop_core::HistoryCompaction;
+// u06 / ac3 Step 2：压缩钩子与生成早切钩子随 FlowCycle 签名外露，crate 级再导出。
+pub(crate) use crate::loop_core::{EarlyHandoffCheck, HistoryCompaction};
 use crate::one_shot::OneShotTool;
 
 /// 取消提示语：以 `LlmEvent::Error` / `ProviderError::Api` 注入。循环的
@@ -345,6 +344,12 @@ pub(crate) trait FlowCycle: Send + Sync {
     fn history_compaction(&self, _ctx: &Arc<Self::Ctx>) -> Option<Arc<HistoryCompaction>> {
         None
     }
+    /// ac3 Step 2：生成循环无进展早切钩子（缺省 `None`——课程大纲循环零变化）。
+    /// 仅课时内容循环在生成环装配：连续多轮无 revision 推进且命中审计/跳过/
+    /// 拒绝时提前结束生成环，立即转入干净上下文的修复循环。
+    fn generate_early_handoff(&self, _ctx: &Arc<Self::Ctx>) -> Option<Arc<EarlyHandoffCheck>> {
+        None
+    }
     /// u07 修复轮开场上下文（缺省 `None`——课程大纲循环零变化，单测钉住
     /// `outline_flow_never_carries_history_compaction`）。仅课时内容循环
     /// 返回 Some（lesson_user_text 同源——修复轮是全新对话，概念面/档位/
@@ -407,6 +412,7 @@ pub(crate) async fn run_loops<F: FlowCycle>(
     // u06：压缩钩子每循环解析一次（仅课时内容循环返回 Some；大纲/学习
     // 循环恒 None——零变化面）。
     let compaction = flow.history_compaction(&ctx);
+    let generate_early_handoff = flow.generate_early_handoff(&ctx);
 
     // ── 生成循环：全工具面，注入的开场消息作为 user 轮 ──────────────────
     let generate_tools = flow.tools(Arc::clone(&ctx), false);
@@ -431,6 +437,7 @@ pub(crate) async fn run_loops<F: FlowCycle>(
         nomifun_learning::phase::GENERATE,
         Some(ctx.as_ref()),
         compaction.as_deref(),
+        generate_early_handoff.as_deref(),
     )
     .await;
     // 发布优先级是显式差异（`publish_before_error`）：发布可能落在循环的
@@ -514,6 +521,7 @@ pub(crate) async fn run_loops<F: FlowCycle>(
             nomifun_learning::phase::REPAIR,
             Some(ctx.as_ref()),
             compaction.as_deref(),
+            None,
         )
         .await;
         // 发布优先于循环错误（同生成循环，按流的显式声明）。

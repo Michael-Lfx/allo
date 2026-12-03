@@ -44,27 +44,19 @@ pub(crate) const AGENT_MAX_TOKENS: u32 = 8192;
 pub(crate) const GENERATE_REASONING_EFFORT: Option<&str> = None;
 pub(crate) const REPAIR_REASONING_EFFORT: Option<&str> = Some("high");
 
-/// Total same-round retries per loop for a corrupted tool-call arguments
-/// JSON (see [`is_round_retryable_stream_error`]). A long multi-round
-/// generation dies as a whole when ANY round hits it — one retry squares
-/// that per-round probability; the cap bounds the cost when a provider is
-/// systematically broken.
-const ROUND_RETRY_LIMIT: usize = 3;
-
-/// 同轮重试耗尽后的降级上限：把损坏作为轮内反馈注入对话（模型重发/拆小
-/// 批次），而不是判死整个会话。连续超过该次数说明网关系统性损坏，继续只
-/// 是烧钱——以原错误失败（轮次上限是另一道兜底）。
+/// 坏工具参数 JSON 的轮内反馈上限：每次损坏轮零副作用（fail-closed 解析，
+/// 历史未污染），跳过会 100% 撞服务端缓存的原样同轮重试，直接把纠偏提示作
+/// 为用户反馈注入对话以破缓存并让模型重发/拆小批次（ac3 Step 2）。连续超过
+/// 该次数说明网关或模型系统性损坏，以原错误失败（轮次上限是另一道兜底）。
 const CORRUPT_FEEDBACK_LIMIT: usize = 5;
 
-/// Whether a mid-stream `LlmEvent::Error` may be answered by re-sending the
-/// identical round request. Malformed tool-call arguments JSON (a model
-/// syntax slip, or a gateway dropping a delta chunk while still finishing
-/// cleanly) is safe to replay: the fail-closed argument parser guarantees
-/// the failed round produced NO executable tool call, so the conversation
-/// state is unchanged and the request goes out verbatim. Transport-level
-/// stream failures stay fatal — replaying those is deliberately outside the
-/// contract (`ProviderError::StreamTruncated`).
-fn is_round_retryable_stream_error(message: &str) -> bool {
+/// Whether a mid-stream `LlmEvent::Error` is a fail-closed malformed tool-call
+/// arguments error that can be recovered via an in-loop `round_feedback` user
+/// turn (busting exact-match provider response caches instead of replaying the
+/// identical broken request). Transport-level stream failures stay fatal —
+/// replaying those is deliberately outside the contract
+/// (`ProviderError::StreamTruncated`).
+fn is_malformed_tool_arguments_stream_error(message: &str) -> bool {
     nomi_providers::is_malformed_tool_arguments_text(message)
 }
 
@@ -76,7 +68,7 @@ fn is_round_retryable_stream_error(message: &str) -> bool {
 /// produced events is never replayed and transport-level stream failures
 /// stay fatal (replay safety — see `ProviderError::StreamTruncated`'s
 /// contract). The one mid-stream exception is a corrupted tool-call
-/// arguments JSON — see [`is_round_retryable_stream_error`].
+/// arguments JSON — see [`is_malformed_tool_arguments_stream_error`].
 const STREAM_OPEN_RETRY_DELAY_MS: u64 = 2_000;
 const STREAM_OPEN_RETRY_MAX_DELAY_MS: u64 = 30_000;
 
@@ -150,6 +142,14 @@ pub(crate) fn json_compact<T: serde::Serialize>(value: &T) -> String {
 /// （缺省 None，单测钉住）。钩子必须幂等且不改写未落库/最近写入的正文
 /// （语义契约见课时循环的钩子构造处）。
 pub(crate) type HistoryCompaction = dyn Fn(&mut [Message]) + Send + Sync;
+
+/// Optional post-round early-handoff check (ac3 Step 2): invoked after each
+/// completed tool round (`agent_round` logged and compaction applied). Returning
+/// `Some(reason)` cleanly exits `run_agent_loop` with `Ok(reason)` and logs
+/// `agent_loop_end` (`exit: "early_handoff_repair"`), handing off a stalled
+/// generate-loop draft to the fresh-context repair loop. Default `None` —
+/// `course_outline_loop` and `repair` loops never opt in.
+pub(crate) type EarlyHandoffCheck = dyn Fn() -> Option<String> + Send + Sync;
 
 /// Truncate model text for log events (the full text stays in the message
 /// window; logs only need a fingerprint of what the model said).
@@ -250,9 +250,10 @@ pub(crate) fn stop_reason_name(reason: Option<StopReason>) -> String {
 /// so a failed run stays diagnosable offline. Transient provider faults at
 /// the stream open get one retry (see [`open_stream_with_retry`]). A
 /// corrupted tool-call arguments JSON is shared-loop resilience, applied
-/// uniformly to every consumer: first retried verbatim (same round), then —
-/// once the retry budget is spent — downgraded to an in-loop feedback
-/// message so the model can re-plan (see [`CORRUPT_FEEDBACK_LIMIT`]).
+/// uniformly to every consumer: it skips cache-hitting verbatim replay and
+/// injects an in-loop `round_feedback` user message immediately so the
+/// provider cache is busted and the model can re-emit (see
+/// [`CORRUPT_FEEDBACK_LIMIT`]).
 pub(crate) async fn run_agent_loop(
     provider: Arc<dyn LlmProvider>,
     model: &str,
@@ -266,6 +267,7 @@ pub(crate) async fn run_agent_loop(
     loop_label: &str,
     sink: Option<&dyn LoopEventSink>,
     compaction: Option<&HistoryCompaction>,
+    early_handoff: Option<&EarlyHandoffCheck>,
 ) -> Result<String, AppError> {
     // The tool defs sent to the model and the handler table derive from the
     // SAME whitelist; there is no other tool source in this code path.
@@ -284,12 +286,8 @@ pub(crate) async fn run_agent_loop(
         vec![ContentBlock::Text { text: user_text.to_owned() }],
     )];
 
-    // Manual round counter (not a `for` loop): a corrupted-arguments retry
-    // re-runs the SAME round, so the round index must not advance on retry.
     let mut round = 0usize;
-    let mut round_retries: usize = 0;
-    let mut retried_round: Option<usize> = None;
-        let mut corrupt_feedbacks: usize = 0;
+    let mut corrupt_feedbacks: usize = 0;
     while round < max_rounds {
         let round_started = std::time::Instant::now();
         let request = LlmRequest {
@@ -327,7 +325,6 @@ pub(crate) async fn run_agent_loop(
             Vec::new();
         let mut stop_reason: Option<StopReason> = None;
         let mut done = false;
-        let mut retry_round = false;
         let mut feedback_round = false;
         while let Some(event) = rx.recv().await {
             output_chars += event_output_chars(&event);
@@ -348,39 +345,13 @@ pub(crate) async fn run_agent_loop(
                 }
                 LlmEvent::Error(message) => {
                     let elapsed_ms = round_started.elapsed().as_millis() as u64;
-                    // One same-round retry for a corrupted tool-call
-                    // arguments JSON: the failed round executed nothing
-                    // (fail-closed parse), so the identical request is
-                    // re-sent and the round index stays put. This is shared
-                    // loop resilience — every consumer benefits equally.
-                    if round_retries < ROUND_RETRY_LIMIT
-                        && retried_round != Some(round)
-                        && is_round_retryable_stream_error(&message)
-                    {
-                        round_retries += 1;
-                        retried_round = Some(round);
-                        if let Some(sink) = sink {
-                            sink.log("round_retry", serde_json::json!({
-                                "loop": loop_label,
-                                "round": round + 1,
-                                "retries_used": round_retries,
-                                "error": message,
-                                "input_chars": input_chars,
-                                "output_chars": output_chars,
-                                "elapsed_ms": elapsed_ms,
-                            }));
-                        }
-                        retry_round = true;
-                        break;
-                    }
-                    // 降级路径（同轮重试不可用时）：损坏轮零副作用（fail-
-                    // closed 解析，历史未污染），把故障作为反馈注入对话让模
-                    // 型自己调整——重发这批操作或拆成更小的批次——而不是
-                    // 判死整个会话。这是共享循环韧性的下半段（与同轮重试同
-                    // 一故障的两级处置，所有循环一致）；独立的注入上限防止
+                    // 坏工具参数 JSON 跳过原样同轮重试（ac3 Step 2：原样重发会
+                    // 100% 撞服务端缓存并复现同一坏 call_id），直接把纠偏提示
+                    // 作为用户反馈注入对话——既破缓存又给模型纠偏上下文（损坏
+                    // 轮 fail-closed 解析零副作用，历史未污染）。独立上限防止
                     // 系统性损坏时无限烧钱。
                     if corrupt_feedbacks < CORRUPT_FEEDBACK_LIMIT
-                        && is_round_retryable_stream_error(&message)
+                        && is_malformed_tool_arguments_stream_error(&message)
                     {
                         corrupt_feedbacks += 1;
                         messages.push(Message::new(
@@ -420,9 +391,6 @@ pub(crate) async fn run_agent_loop(
                 }
                 _ => {}
             }
-        }
-        if retry_round {
-            continue;
         }
         if feedback_round {
             // 反馈轮是一次真实的模型交互：推进轮次预算，模型基于反馈重新
@@ -528,6 +496,20 @@ pub(crate) async fn run_agent_loop(
         if let Some(compaction) = compaction {
             compaction(&mut messages);
         }
+        // ac3 Step 2: optional early-handoff check (e.g. lesson generate loop
+        // stalling for 3 consecutive rounds with no revision advance) exits
+        // cleanly so `run_loops` hands off the surviving draft to `repair`.
+        if let Some(reason) = early_handoff.and_then(|check| check()) {
+            if let Some(sink) = sink {
+                sink.log("agent_loop_end", serde_json::json!({
+                    "loop": loop_label,
+                    "rounds": round + 1,
+                    "exit": "early_handoff_repair",
+                    "reason": reason,
+                }));
+            }
+            return Ok(reason);
+        }
         round += 1;
     }
 
@@ -541,4 +523,93 @@ pub(crate) async fn run_agent_loop(
     Err(AppError::BadGateway(format!(
         "agent loop exceeded {max_rounds} tool rounds without a final answer"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use nomi_types::llm::{LlmEvent, ThinkingConfig};
+    use nomi_types::message::{ContentBlock, Role, StopReason};
+
+    use super::{LoopEventSink, run_agent_loop};
+    use crate::learning_loop::test_support::{ScriptedProvider, done};
+
+    #[derive(Default)]
+    struct EventRecorder(Mutex<Vec<(String, serde_json::Value)>>);
+
+    impl EventRecorder {
+        fn events(&self) -> Vec<(String, serde_json::Value)> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl LoopEventSink for EventRecorder {
+        fn log(&self, event: &str, fields: serde_json::Value) {
+            self.0.lock().unwrap().push((event.to_owned(), fields));
+        }
+    }
+
+    /// ac3 Step 2 (Fix 3): malformed tool-call JSON arguments must skip
+    /// cache-hitting verbatim `round_retry` and go straight to `round_feedback`
+    /// (appending a corrective user message to bust provider response cache).
+    #[tokio::test]
+    async fn malformed_tool_arguments_skips_verbatim_round_retry_and_goes_straight_to_feedback() {
+        let malformed = "OpenAI-compatible provider returned malformed JSON arguments for tool `ls_patch_activities` (call `c1`): key must be a string at line 1 column 4272";
+        let provider = ScriptedProvider::new(vec![
+            vec![LlmEvent::Error(malformed.into())],
+            vec![LlmEvent::TextDelta("recovered".into()), done(StopReason::EndTurn)],
+        ]);
+        let sink = EventRecorder::default();
+
+        let reply = run_agent_loop(
+            provider.clone(),
+            "test-model",
+            "sys",
+            "initial prompt",
+            &[],
+            10,
+            1024,
+            ThinkingConfig::Disabled,
+            None,
+            "generate",
+            Some(&sink),
+            None,
+            None,
+        )
+        .await
+        .expect("loop must recover immediately via round_feedback");
+        assert_eq!(reply, "recovered");
+
+        let events = sink.events();
+        let retry_count = events.iter().filter(|(name, _)| name == "round_retry").count();
+        let feedback_events: Vec<&serde_json::Value> = events
+            .iter()
+            .filter(|(name, _)| name == "round_feedback")
+            .map(|(_, fields)| fields)
+            .collect();
+        assert_eq!(
+            retry_count, 0,
+            "malformed JSON must NOT emit cache-hitting verbatim round_retry: {events:?}"
+        );
+        assert_eq!(
+            feedback_events.len(),
+            1,
+            "malformed JSON must emit immediate round_feedback: {events:?}"
+        );
+        assert_eq!(feedback_events[0]["round"], 1);
+        assert_eq!(feedback_events[0]["feedbacks_used"], 1);
+
+        // Second request must carry the injected user feedback message so the
+        // provider cache key changes immediately.
+        let seen_messages = provider.seen_messages.lock().unwrap();
+        assert_eq!(seen_messages.len(), 2, "exactly 2 provider calls (no wasted retry)");
+        assert_eq!(seen_messages[0].len(), 1);
+        assert_eq!(seen_messages[1].len(), 2);
+        assert_eq!(seen_messages[1][1].role, Role::User);
+        assert!(matches!(
+            &seen_messages[1][1].content[0],
+            ContentBlock::Text { text } if text.contains("工具调用参数格式有误")
+        ));
+    }
 }

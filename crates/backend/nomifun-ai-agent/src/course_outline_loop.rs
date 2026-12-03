@@ -983,6 +983,7 @@ mod tests {
             nomifun_learning::phase::GENERATE,
             Some(ctx.as_ref()),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -1024,6 +1025,10 @@ mod tests {
         assert!(
             crate::learning_loop::FlowCycle::repair_opening_context(&flow, &ctx).is_none(),
             "大纲修复轮开场必须不注入上下文（u07 缺省 None 的零变化面）"
+        );
+        assert!(
+            crate::learning_loop::FlowCycle::generate_early_handoff(&flow, &ctx).is_none(),
+            "大纲生成循环必须不挂早切钩子（ac3 Step 2 缺省 None 的零变化面）"
         );
     }
 

@@ -483,11 +483,16 @@ impl LessonGenerationContext {
 
 /// One deterministic audit finding. `severity` uses the shared vocabulary
 /// (`SEV_DANGER` blocks the finish gate, `SEV_WARNING` is advisory).
+/// `section_key` is populated whenever the finding targets a specific planned
+/// section (e.g. `section_invalid`, `scope_boundary_hit`, `section_body_missing`),
+/// giving consumers an exact single-source match instead of message parsing.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LessonFinding {
     pub severity: &'static str,
     pub kind: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_key: Option<String>,
 }
 
 /// One lesson's in-memory draft. Short-lived (same lifecycle as the outline
@@ -524,8 +529,12 @@ pub struct LessonDraft {
 /// Patch ops for a lesson draft. Tagged `{"op": "..."}` over the wire like
 /// the outline ops. Activity positions are 0-based indices into the list at
 /// the moment the op applies; ops execute in array order.
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+///
+/// `add_activity` and `update_activity` accept BOTH the flattened single-level
+/// shape (`{"op": "add_activity", "kind": "...", ...}` — recommended, avoids
+/// nested `}}` drops on flash models) and the legacy nested shape
+/// (`{"op": "add_activity", "activity": {"kind": "...", ...}}`).
+#[derive(Debug, Clone)]
 pub enum LessonOp {
     SetDocument {
         document: String,
@@ -536,7 +545,6 @@ pub enum LessonOp {
         /// 节点意图超载信号（k03/#178 换血）：先砍雄心再砍内容仍收敛不住
         /// 「时长预算」时必写、指名超载原因（上游 est 复议的信号）；预算内
         /// 收敛整键省略（缺席合法，形状面照旧只查非空）。
-        #[serde(default)]
         capacity_note: Option<String>,
     },
     /// 写入一节正文；该节已存在时整体替换。
@@ -557,6 +565,115 @@ pub enum LessonOp {
     RemoveActivity {
         position: usize,
     },
+}
+
+impl<'de> serde::Deserialize<'de> for LessonOp {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        let op = map
+            .remove("op")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or_else(|| serde::de::Error::missing_field("op"))?;
+        match op.as_str() {
+            "set_document" => {
+                #[derive(serde::Deserialize)]
+                struct Args {
+                    document: String,
+                }
+                let Args { document } = serde_json::from_value(serde_json::Value::Object(map))
+                    .map_err(serde::de::Error::custom)?;
+                Ok(Self::SetDocument { document })
+            }
+            "set_section_manifest" => {
+                #[derive(serde::Deserialize)]
+                struct Args {
+                    sections: Vec<SectionPack>,
+                    #[serde(default)]
+                    capacity_note: Option<String>,
+                }
+                let Args {
+                    sections,
+                    capacity_note,
+                } = serde_json::from_value(serde_json::Value::Object(map))
+                    .map_err(serde::de::Error::custom)?;
+                Ok(Self::SetSectionManifest {
+                    sections,
+                    capacity_note,
+                })
+            }
+            "set_section_body" => {
+                #[derive(serde::Deserialize)]
+                struct Args {
+                    section_key: String,
+                    body: String,
+                }
+                let Args { section_key, body } =
+                    serde_json::from_value(serde_json::Value::Object(map))
+                        .map_err(serde::de::Error::custom)?;
+                Ok(Self::SetSectionBody { section_key, body })
+            }
+            "set_estimated_minutes" => {
+                #[derive(serde::Deserialize)]
+                struct Args {
+                    minutes: i64,
+                }
+                let Args { minutes } = serde_json::from_value(serde_json::Value::Object(map))
+                    .map_err(serde::de::Error::custom)?;
+                Ok(Self::SetEstimatedMinutes { minutes })
+            }
+            "add_activity" => {
+                // Accept both legacy nested `{"op":"add_activity","activity":{...}}`
+                // and flattened single-level `{"op":"add_activity","kind":...}`.
+                // Stray unknown keys like `position` are ignored naturally by
+                // `ActivityPack` while required fields (e.g. `kind`) stay strict.
+                let activity_value = match map.remove("activity").filter(|value| !value.is_null()) {
+                    Some(nested) => nested,
+                    None => serde_json::Value::Object(map),
+                };
+                let activity: ActivityPack =
+                    serde_json::from_value(activity_value).map_err(serde::de::Error::custom)?;
+                Ok(Self::AddActivity { activity })
+            }
+            "update_activity" => {
+                let position_value = map
+                    .remove("position")
+                    .ok_or_else(|| serde::de::Error::missing_field("position"))?;
+                let position: usize =
+                    serde_json::from_value(position_value).map_err(serde::de::Error::custom)?;
+                let activity_value = match map.remove("activity").filter(|value| !value.is_null()) {
+                    Some(nested) => nested,
+                    None => serde_json::Value::Object(map),
+                };
+                let activity: ActivityPack =
+                    serde_json::from_value(activity_value).map_err(serde::de::Error::custom)?;
+                Ok(Self::UpdateActivity { position, activity })
+            }
+            "remove_activity" => {
+                #[derive(serde::Deserialize)]
+                struct Args {
+                    position: usize,
+                }
+                let Args { position } = serde_json::from_value(serde_json::Value::Object(map))
+                    .map_err(serde::de::Error::custom)?;
+                Ok(Self::RemoveActivity { position })
+            }
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &[
+                    "set_document",
+                    "set_section_manifest",
+                    "set_section_body",
+                    "set_estimated_minutes",
+                    "add_activity",
+                    "update_activity",
+                    "remove_activity",
+                ],
+            )),
+        }
+    }
 }
 
 impl LessonOp {
@@ -626,6 +743,18 @@ pub struct LessonInspectView {
     pub section_bodies: Vec<LessonSectionBodySummary>,
     pub activities: Vec<LessonActivitySummary>,
     pub findings: Vec<LessonFinding>,
+}
+
+impl LessonInspectView {
+    /// Whether `section_key` currently carries any `danger`-level audit finding
+    /// (e.g. `scope_boundary_hit` or `section_invalid`). Used by the generation
+    /// loop's `ls_set_section_body` to permit in-place fixes on flagged sections
+    /// while keeping clean written sections idempotently skipped (ac3 Step 2).
+    pub fn has_section_danger(&self, section_key: &str) -> bool {
+        self.findings.iter().any(|finding| {
+            finding.severity == SEV_DANGER && finding.section_key.as_deref() == Some(section_key)
+        })
+    }
 }
 
 /// One rejected op with its reason (accepted ops summarize what changed).
@@ -1151,6 +1280,7 @@ impl LessonDraft {
                     "节 {key} 的 {removed} 个坏可视化块已由终检系统剔除，visual 声明降为\
                      「{downgraded}」——修复该围栏块语法或改用表格/公式承载后可恢复原声明"
                 ),
+                section_key: Some(key.clone()),
             });
             tracing::warn!(
                 target: "nomifun_learning",
@@ -1181,11 +1311,25 @@ fn audit_findings(
         severity: SEV_DANGER,
         kind: kind.to_owned(),
         message,
+        section_key: None,
+    };
+    let section_danger = |section_key: &str, kind: &str, message: String| LessonFinding {
+        severity: SEV_DANGER,
+        kind: kind.to_owned(),
+        message,
+        section_key: Some(section_key.to_owned()),
     };
     let warning = |kind: &str, message: String| LessonFinding {
         severity: SEV_WARNING,
         kind: kind.to_owned(),
         message,
+        section_key: None,
+    };
+    let section_warning = |section_key: &str, kind: &str, message: String| LessonFinding {
+        severity: SEV_WARNING,
+        kind: kind.to_owned(),
+        message,
+        section_key: Some(section_key.to_owned()),
     };
 
     // ── Content contract: sectioned drafts are the ADR-0002 shape; a
@@ -1201,7 +1345,8 @@ fn audit_findings(
             Some(manifest) => {
                 for section in manifest {
                     match section_bodies.get(&section.section_key) {
-                        None => findings.push(danger(
+                        None => findings.push(section_danger(
+                            &section.section_key,
                             "section_body_missing",
                             format!(
                                 "节 {} [{}] 「{}」还没有正文（ls_set_section_body）",
@@ -1221,7 +1366,11 @@ fn audit_findings(
                                 degraded: section.degraded,
                             };
                             if let Err(error) = candidate.validate_body() {
-                                findings.push(danger("section_invalid", error));
+                                findings.push(section_danger(
+                                    &section.section_key,
+                                    "section_invalid",
+                                    error,
+                                ));
                             }
                             // f3 观察条（viz_block_lint warning，4.5）：存量正文
                             // 里的坏可视化块点名——修复对照行的触发源。正常路径
@@ -1230,7 +1379,8 @@ fn audit_findings(
                             let issues = crate::models::lint_visual_blocks(body);
                             if !issues.is_empty() {
                                 let details = crate::models::lint_issue_details(&issues);
-                                findings.push(warning(
+                                findings.push(section_warning(
+                                    &section.section_key,
                                     "viz_block_lint",
                                     format!(
                                         "节 {} 的正文存在可视化块语法问题：{details}——\
@@ -1401,7 +1551,8 @@ fn audit_findings(
             let Some(planned) = planned else { continue };
             let counted = crate::models::prose_char_count(body.trim());
             if counted > cap {
-                findings.push(warning(
+                findings.push(section_warning(
+                    key,
                     "section_over_budget",
                     format!(
                         "section {key}（{}）纯文字 {counted} 字，超过节长预算锚 2 倍\
@@ -1611,7 +1762,11 @@ fn audit_findings(
                     &section.title,
                     body,
                 ) {
-                    findings.push(danger("scope_boundary_hit", message));
+                    findings.push(section_danger(
+                        &section.section_key,
+                        "scope_boundary_hit",
+                        message,
+                    ));
                 }
             }
             if let Some(document) = document {
@@ -3441,6 +3596,177 @@ mod tests {
         assert!(
             !findings.iter().any(|finding| finding.kind == "section_over_budget"),
             "off 臂零该 finding（基线行为）：{findings:?}"
+        );
+    }
+
+    /// ac3 Step 2 (Fix 2): `LessonOp` dual deserialization — accepts both the new
+    /// single-level flat shape (`{"op":"add_activity","kind":...}`) and the legacy
+    /// nested shape (`{"op":"add_activity","activity":{...}}`), for both
+    /// `add_activity` and `update_activity`, across activity kinds including
+    /// `fill_in_blank`, `classify` (`objects` alias), `numeric` (`tol`), and
+    /// `reflection`, while tolerating a stray `position` key on `add_activity`
+    /// and still rejecting missing required fields.
+    #[test]
+    fn lesson_op_deserializes_both_flat_and_legacy_nested_activity_shapes() {
+        let flat_ops: Vec<LessonOp> = serde_json::from_value(serde_json::json!([
+            {
+                "op": "add_activity",
+                "kind": "single_choice",
+                "prompt": "边界层内主导输运机制是什么？",
+                "options": ["黏性剪切", "纯惯性", "辐射"],
+                "answer": "黏性剪切",
+                "explanation": "近壁处速度梯度大，黏性不可忽略。",
+                "evidence": "黏性效应集中在贴壁薄层内。",
+                "position": 4
+            },
+            {
+                "op": "add_activity",
+                "kind": "fill_in_blank",
+                "prompt": "壁面处流体速度为零称为___条件。",
+                "answer": ["无滑移", "no-slip"],
+                "distractors": ["绝热", "等温"],
+                "explanation": "黏性流体在固体壁面满足无滑移条件。",
+                "evidence": "流体紧贴壁面时相对速度为零（无滑移条件）。"
+            },
+            {
+                "op": "add_activity",
+                "kind": "classify",
+                "prompt": "将以下流动区域归类。",
+                "objects": ["贴壁薄层", "远场来流"],
+                "categories": ["黏性主导", "无黏近似"],
+                "answer": ["黏性主导", "无黏近似"],
+                "explanation": "边界层内黏性主导，外流区可作无黏近似。",
+                "evidence": "边界层内黏性主导，外流区可作无黏近似。"
+            },
+            {
+                "op": "add_activity",
+                "kind": "numeric",
+                "prompt": "若特征厚度为 2 mm，其一半是多少 mm？",
+                "answer": 1.0,
+                "tol": 0.05,
+                "explanation": "2 / 2 = 1.0。",
+                "evidence": "特征厚度按半值估算。"
+            },
+            {
+                "op": "add_activity",
+                "kind": "reflection",
+                "prompt": "为什么边界层很薄却决定壁面摩阻？",
+                "answer": null,
+                "explanation": "速度在极薄厚度内从零升至来流速度，梯度极大。"
+            },
+            {
+                "op": "update_activity",
+                "position": 0,
+                "kind": "single_choice",
+                "prompt": "更新后的题干",
+                "options": ["A", "B", "C"],
+                "answer": "A",
+                "explanation": "解析",
+                "evidence": "逐字引用"
+            }
+        ]))
+        .expect("flat activity ops must deserialize cleanly");
+
+        assert_eq!(flat_ops.len(), 6);
+        match &flat_ops[0] {
+            LessonOp::AddActivity { activity } => {
+                assert_eq!(activity.kind, ActivityKind::SingleChoice);
+                assert_eq!(activity.options.len(), 3);
+                assert_eq!(activity.evidence.as_deref(), Some("黏性效应集中在贴壁薄层内。"));
+            }
+            other => panic!("expected AddActivity, got {other:?}"),
+        }
+        match &flat_ops[1] {
+            LessonOp::AddActivity { activity } => {
+                assert_eq!(activity.kind, ActivityKind::FillInBlank);
+                assert_eq!(activity.distractors, vec!["绝热", "等温"]);
+            }
+            other => panic!("expected AddActivity, got {other:?}"),
+        }
+        match &flat_ops[2] {
+            LessonOp::AddActivity { activity } => {
+                assert_eq!(activity.kind, ActivityKind::Classify);
+                assert_eq!(activity.options, vec!["贴壁薄层", "远场来流"]);
+                assert_eq!(activity.categories, vec!["黏性主导", "无黏近似"]);
+            }
+            other => panic!("expected AddActivity, got {other:?}"),
+        }
+        match &flat_ops[3] {
+            LessonOp::AddActivity { activity } => {
+                assert_eq!(activity.kind, ActivityKind::Numeric);
+                assert_eq!(activity.tol, Some(0.05));
+            }
+            other => panic!("expected AddActivity, got {other:?}"),
+        }
+        match &flat_ops[4] {
+            LessonOp::AddActivity { activity } => {
+                assert_eq!(activity.kind, ActivityKind::Reflection);
+                assert!(activity.answer.is_null());
+            }
+            other => panic!("expected AddActivity, got {other:?}"),
+        }
+        match &flat_ops[5] {
+            LessonOp::UpdateActivity { position, activity } => {
+                assert_eq!(*position, 0);
+                assert_eq!(activity.kind, ActivityKind::SingleChoice);
+                assert_eq!(activity.prompt, "更新后的题干");
+            }
+            other => panic!("expected UpdateActivity, got {other:?}"),
+        }
+
+        // Legacy nested shape must remain 100% backward-compatible.
+        let nested_ops: Vec<LessonOp> = serde_json::from_value(serde_json::json!([
+            {
+                "op": "add_activity",
+                "activity": {
+                    "kind": "true_false",
+                    "prompt": "壁面处满足无滑移条件。",
+                    "answer": true,
+                    "explanation": "黏性流体附着于壁面。",
+                    "evidence": "无滑移条件。"
+                }
+            },
+            {
+                "op": "update_activity",
+                "position": 1,
+                "activity": {
+                    "kind": "numeric",
+                    "prompt": "数值题",
+                    "answer": 3.5,
+                    "tol": 0.1,
+                    "explanation": "直接读数",
+                    "evidence": "数值为 3.5。"
+                }
+            }
+        ]))
+        .expect("legacy nested activity ops must still deserialize");
+        assert_eq!(nested_ops.len(), 2);
+        assert!(matches!(
+            &nested_ops[0],
+            LessonOp::AddActivity { activity } if activity.kind == ActivityKind::TrueFalse
+        ));
+        assert!(matches!(
+            &nested_ops[1],
+            LessonOp::UpdateActivity { position: 1, activity } if activity.kind == ActivityKind::Numeric && activity.tol == Some(0.1)
+        ));
+
+        // Strict required-field validation: missing `kind` or missing `position` still fails.
+        assert!(
+            serde_json::from_value::<LessonOp>(serde_json::json!({
+                "op": "add_activity",
+                "prompt": "缺 kind"
+            }))
+            .is_err(),
+            "add_activity without kind must fail"
+        );
+        assert!(
+            serde_json::from_value::<LessonOp>(serde_json::json!({
+                "op": "update_activity",
+                "kind": "true_false",
+                "prompt": "缺 position"
+            }))
+            .is_err(),
+            "update_activity without position must fail"
         );
     }
 }

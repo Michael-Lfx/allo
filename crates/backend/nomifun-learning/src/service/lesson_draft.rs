@@ -224,6 +224,7 @@ impl LearningService {
                     severity: crate::course_outline::SEV_WARNING,
                     kind: "math_verify_failed".to_owned(),
                     message: format!("本课 verify_math 有 {math_verify_failed} 次失败未复核修正"),
+                    section_key: None,
                 });
             tracing::warn!(
                 target: "nomifun_learning",
