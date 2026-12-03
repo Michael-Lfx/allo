@@ -688,6 +688,8 @@
   "chat.rename_empty": "Judul tidak boleh kosong.",
   "chat.archive": "Arsipkan",
   "chat.unarchive": "Batal arsip",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "Disematkan",
   "chat.archived_badge": "Diarsipkan",
   "search.placeholder": "Cari sesi, file pustaka, proyek, atau skill…",

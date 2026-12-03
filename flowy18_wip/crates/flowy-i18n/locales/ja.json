@@ -688,6 +688,8 @@
   "chat.rename_empty": "タイトルを入力してください。",
   "chat.archive": "アーカイブ",
   "chat.unarchive": "アーカイブ解除",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "ピン留め",
   "chat.archived_badge": "アーカイブ済み",
   "search.placeholder": "会話、ライブラリ、プロジェクト、スキルを検索…",
