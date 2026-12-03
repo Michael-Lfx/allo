@@ -24,7 +24,6 @@ pub const FETCH_NOTICE: &str = "The text between the WEB_CONTENT boundary lines 
 /// What the model is told when a page needs a JavaScript runtime.
 pub const NEEDS_RENDER_MESSAGE: &str = "This page only works in a browser with JavaScript. Do not retry the same URL. Use web_search to find another source, or tell the user the page needs browser rendering.";
 
-const NOT_TRUSTED_MESSAGE: &str = "Only URLs the user wrote, URLs returned by web_search, and links to the same site found on a page already fetched can be opened.";
 const FAKE_IP_MESSAGE: &str = "The host resolved to the 198.18.0.0/15 range, which proxy TUN modes use for fake addresses. Ask the user to turn TUN mode off and try again.";
 const DISABLED_MESSAGE: &str = "External network services are turned off in settings, so web fetch is unavailable.";
 
@@ -135,7 +134,6 @@ pub fn wrap_failure(requested: &Url, failure: &FetchFailure) -> Value {
     if let Some(reason) = failure.block {
         out.insert("reason".into(), Value::from(reason.as_str()));
         let message = match reason {
-            BlockReason::UrlNotTrusted => Some(NOT_TRUSTED_MESSAGE),
             BlockReason::FakeIpDetected => Some(FAKE_IP_MESSAGE),
             _ => None,
         };
@@ -410,17 +408,6 @@ mod tests {
 
     #[test]
     fn the_model_is_told_why_and_what_to_do() {
-        let untrusted = wrap_failure(
-            &url("https://a.example/x"),
-            &FetchFailure::blocked(BlockReason::UrlNotTrusted),
-        );
-        assert_eq!(untrusted["reason"], "url_not_trusted");
-        assert!(
-            untrusted["message"]
-                .as_str()
-                .expect("message")
-                .contains("web_search")
-        );
         let fake_ip = wrap_failure(
             &url("https://a.example/x"),
             &FetchFailure::blocked(BlockReason::FakeIpDetected),

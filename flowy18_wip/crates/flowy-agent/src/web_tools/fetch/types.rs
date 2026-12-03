@@ -46,8 +46,8 @@ impl FetchStatus {
     }
 }
 
-/// Why a URL was refused. Transport reasons come from `flowy-net`; the last
-/// two are decided by the fetch service.
+/// Why a URL was refused. Transport reasons come from `flowy-net`;
+/// [`Self::RedirectLimit`] is decided by the fetch service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockReason {
     PrivateAddress,
@@ -58,8 +58,6 @@ pub enum BlockReason {
     HostNotAllowed,
     /// More than the allowed number of redirect or meta-refresh hops.
     RedirectLimit,
-    /// The URL did not come from the user or a prior search result.
-    UrlNotTrusted,
 }
 
 impl BlockReason {
@@ -73,7 +71,6 @@ impl BlockReason {
             Self::UrlTooLong => "url_too_long",
             Self::HostNotAllowed => "host_not_allowed",
             Self::RedirectLimit => "redirect_limit",
-            Self::UrlNotTrusted => "url_not_trusted",
         }
     }
 }

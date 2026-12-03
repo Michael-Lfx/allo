@@ -5,7 +5,6 @@
 //! * [`shell_detect`]: recognise pages that need a JavaScript runtime;
 //! * [`robots`]: `robots.txt` lookup and cache;
 //! * [`service`]: the hop loop, limits and the result cache;
-//! * [`trust`]: which URLs the model may open;
 //! * [`envelope`]: the wrapped result the model sees;
 //! * [`tool`]: the tool definition.
 //!
@@ -19,7 +18,6 @@ pub mod robots;
 pub mod service;
 pub mod shell_detect;
 pub mod tool;
-pub mod trust;
 pub mod types;
 
 #[cfg(test)]
@@ -38,10 +36,7 @@ pub use service::{
     FetchedPage, MAX_HOPS, MAX_REFRESH_DELAY_SECS,
 };
 pub use shell_detect::{ShellReason, detect_js_shell};
-pub use tool::{
-    BaseTrust, SharedTrust, TrustContext, WEB_FETCH_TOOL, web_fetch_definition,
-};
-pub use trust::TrustedUrls;
+pub use tool::{WEB_FETCH_TOOL, web_fetch_definition};
 pub use types::{
     BlockReason, DomStats, ExtractError, ExtractedPage, Extractor, FetchStatus,
     MetaRefresh,
