@@ -264,11 +264,7 @@ pub(super) fn score_fields(query: &str, fields: &[&str]) -> u32 {
 }
 
 impl FlowyApp {
-    pub(super) fn open_quick_search(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub(super) fn open_quick_search(&mut self, cx: &mut Context<'_, Self>) {
         if self.active_dialog == ActiveDialog::QuickSearch {
             self.active_dialog = ActiveDialog::None;
             cx.notify();

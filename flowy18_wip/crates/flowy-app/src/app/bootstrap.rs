@@ -2,12 +2,14 @@
 //! and OS task notifications.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, KeyBinding, WindowAppearance,
-    WindowBounds, WindowOptions, px, size,
+    Action, App, AppContext as _, Bounds, Context, KeyBinding,
+    KeyBindingContextPredicate, WindowAppearance, WindowBounds, WindowOptions,
+    px, size,
 };
 use gpui_kit::base::input::Enter;
 
@@ -173,24 +175,27 @@ struct DesktopDataRoot(PathBuf);
 
 impl gpui::Global for DesktopDataRoot {}
 
-pub fn run(cx: &mut App, data_root: PathBuf) {
-    cx.set_global(DesktopDataRoot(data_root));
-    tracing::debug!(
-        target: "flowy.boot",
-        stage = "app::run",
-        "enter"
-    );
-    cx.set_app_identity(crate::brand::bundle_id(), crate::brand::product());
-    // GPUI Kit owns the editing keymap: it registers backspace/arrow/enter/tab
-    // bindings for the `"Input"` key context its inputs render with. Install it
-    // first so the app's own bindings win at the same context depth.
-    gpui_kit::base::init(cx);
-    flowy_ui::init_system_fonts(cx);
-    flowy_ui::install_scrollbar_motion(
-        cx,
-        flowy_ui::ResolvedTheme::default().motion_policy(),
-    );
-    cx.bind_keys([
+fn shell_key_binding<A: Action>(
+    keystrokes: &str,
+    action: A,
+    context: Option<&str>,
+    cx: &App,
+) -> KeyBinding {
+    let predicate = context.map(|expr| {
+        Rc::new(
+            KeyBindingContextPredicate::parse(expr)
+                .expect("valid keybinding context predicate"),
+        )
+    });
+    // `KeyBinding::new` calls `Keystroke::parse` with `os: None` and rejects
+    // `secondary-`; `KeyBinding::load` resolves `secondary-` to Cmd on macOS
+    // and Ctrl on Windows/Linux using `cx.platform_info().os`.
+    KeyBinding::load(keystrokes, Box::new(action), predicate, false, None, cx)
+        .expect("valid shell keybinding")
+}
+
+fn global_key_bindings(cx: &App) -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("enter", SignIn, Some("Login")),
         // The composer submits on Enter; Shift+Enter reaches the editor's own
         // Enter action, which keeps inserting newlines.
@@ -215,23 +220,44 @@ pub fn run(cx: &mut App, data_root: PathBuf) {
         // there. The handler moves focus itself when no multi-line field holds
         // it, so single-line fields keep their old behaviour.
         KeyBinding::new("tab", InsertIndent, Some("Input")),
-        // Cursor / VS Code: toggle primary side bar
-        KeyBinding::new("ctrl-b", ToggleDock, None),
+        // Cursor / VS Code: toggle primary side bar (`Cmd+B` on macOS, `Ctrl+B` on Windows/Linux)
+        shell_key_binding("secondary-b", ToggleDock, None, cx),
         // Cursor / VS Code: navigate back / forward
         KeyBinding::new("ctrl--", NavigateBack, None),
         KeyBinding::new("alt-left", NavigateBack, None),
-        KeyBinding::new("ctrl-[", NavigateBack, None),
+        shell_key_binding("secondary-[", NavigateBack, None, cx),
         KeyBinding::new("ctrl-shift--", NavigateForward, None),
         KeyBinding::new("alt-right", NavigateForward, None),
-        KeyBinding::new("ctrl-]", NavigateForward, None),
-        // Global quick search (`Ctrl+K` and `Ctrl+Shift+F`), also reachable from inputs.
-        KeyBinding::new("ctrl-k", OpenSearch, None),
-        KeyBinding::new("ctrl-k", OpenSearch, Some("Input")),
-        KeyBinding::new("ctrl-shift-f", OpenSearch, None),
-        KeyBinding::new("ctrl-shift-f", OpenSearch, Some("Input")),
+        shell_key_binding("secondary-]", NavigateForward, None, cx),
+        // Global quick search (`Cmd/Ctrl+K` and `Cmd/Ctrl+Shift+F`), also reachable from inputs.
+        shell_key_binding("secondary-k", OpenSearch, None, cx),
+        shell_key_binding("secondary-k", OpenSearch, Some("Input"), cx),
+        shell_key_binding("secondary-shift-f", OpenSearch, None, cx),
+        shell_key_binding("secondary-shift-f", OpenSearch, Some("Input"), cx),
         // Keep the platform's quit shortcut available without a tray icon.
-        KeyBinding::new("ctrl-q", flowy_shell::QuitApp, None),
-    ]);
+        shell_key_binding("secondary-q", flowy_shell::QuitApp, None, cx),
+    ]
+}
+
+pub fn run(cx: &mut App, data_root: PathBuf) {
+    cx.set_global(DesktopDataRoot(data_root));
+    tracing::debug!(
+        target: "flowy.boot",
+        stage = "app::run",
+        "enter"
+    );
+    cx.set_app_identity(crate::brand::bundle_id(), crate::brand::product());
+    // GPUI Kit owns the editing keymap: it registers backspace/arrow/enter/tab
+    // bindings for the `"Input"` key context its inputs render with. Install it
+    // first so the app's own bindings win at the same context depth.
+    gpui_kit::base::init(cx);
+    flowy_ui::init_system_fonts(cx);
+    flowy_ui::install_scrollbar_motion(
+        cx,
+        flowy_ui::ResolvedTheme::default().motion_policy(),
+    );
+    let bindings = global_key_bindings(cx);
+    cx.bind_keys(bindings);
     cx.set_reduce_motion(
         flowy_ui::ResolvedTheme::default().motion_policy()
             == flowy_ui::MotionPolicy::Reduced,
@@ -280,8 +306,8 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(gpui::SharedString::from(crate::brand::product())),
-            appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.), px(12.))),
+            appears_transparent: false,
+            traffic_light_position: None,
         }),
         window_min_size: Some(size(px(900.), px(640.))),
         ..WindowOptions::default()
@@ -503,6 +529,40 @@ mod wake_tests {
         drop(app);
         vcx.run_until_parked();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn global_shell_key_bindings_resolve_secondary_cross_platform(
+        cx: &gpui::TestAppContext,
+    ) {
+        let bindings = cx.read(super::global_key_bindings);
+        assert!(
+            bindings.len() >= 15,
+            "expected all global shell bindings to load cleanly"
+        );
+        let mac = gpui::Keystroke::parse_with_os(
+            "secondary-b",
+            gpui::OperatingSystem::Mac,
+        )
+        .expect("macOS secondary-b");
+        assert!(mac.modifiers.platform && !mac.modifiers.control);
+        assert_eq!(mac.key, "b");
+
+        let win = gpui::Keystroke::parse_with_os(
+            "secondary-b",
+            gpui::OperatingSystem::Windows,
+        )
+        .expect("Windows secondary-b");
+        assert!(win.modifiers.control && !win.modifiers.platform);
+        assert_eq!(win.key, "b");
+
+        let mac_back = gpui::Keystroke::parse_with_os(
+            "secondary-[",
+            gpui::OperatingSystem::Mac,
+        )
+        .expect("macOS secondary-[");
+        assert!(mac_back.modifiers.platform && !mac_back.modifiers.control);
+        assert_eq!(mac_back.key, "[");
     }
 }
 

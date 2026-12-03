@@ -475,6 +475,7 @@ impl StudioPanel {
         let plan = self.plan_key();
         let mut card = div()
             .id("credit-card")
+            .debug_selector(|| "credit-card".to_owned())
             .occlude()
             .w(px(280.))
             .p(self.theme.space(16.))

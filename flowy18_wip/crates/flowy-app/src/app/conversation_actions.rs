@@ -183,6 +183,10 @@ impl FlowyApp {
         }
         let id = session_id.to_owned();
         self.close_dock_popovers();
+        self.studio.update(cx, |panel, cx| {
+            panel.close_all_popovers();
+            cx.notify();
+        });
         self.ui
             .overlays
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
@@ -210,6 +214,10 @@ impl FlowyApp {
         let id = session_id.to_owned();
         let anchor_id = format!("task-menu-point-{id}");
         self.close_dock_popovers();
+        self.studio.update(cx, |panel, cx| {
+            panel.close_all_popovers();
+            cx.notify();
+        });
         self.ui.overlays.update(cx, |host, cx| {
             host.set_point_anchor(anchor_id.clone(), position, cx);
         });

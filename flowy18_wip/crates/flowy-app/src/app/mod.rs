@@ -1,6 +1,7 @@
 #![allow(clippy::derive_partial_eq_without_eq)]
 
 mod account_menu;
+mod app_top_bar;
 mod appearance;
 mod artifact_preview;
 mod automation;
@@ -21,7 +22,6 @@ mod settings;
 mod skills;
 mod skills_jobs;
 mod state;
-mod titlebar;
 
 use crate::i18n::I18n;
 use crate::prefs::Preferences;
@@ -220,6 +220,19 @@ impl FlowyApp {
             "skills-create-menu" => {
                 self.skills.create_menu = false;
             }
+            "credit-card" => {
+                self.studio.update(cx, |panel, cx| {
+                    if panel.active_popup_scope().is_none() {
+                        panel.close_all_popovers();
+                        cx.notify();
+                    }
+                });
+            }
+            "env-status-popover" => {
+                self.studio.update(cx, |panel, cx| {
+                    panel.dismiss_overlay(scope, cx);
+                });
+            }
             "skill-unlock" => {
                 if let state::ActiveDialog::SkillUnlock(id) = self.active_dialog
                 {
@@ -355,13 +368,15 @@ impl FlowyApp {
                     llm,
                     drawer_width,
                 };
-                if cfg!(test) {
+                let mut panel = if cfg!(test) {
                     // The deterministic GPUI harness uses the synchronous
                     // constructor; production restores storage in the background.
                     StudioPanel::new(config, ui, window, cx)
                 } else {
                     StudioPanel::new_background(config, ui, window, cx)
-                }
+                };
+                panel.set_host_owns_global_popovers(true);
+                panel
             })
         };
         tracing::debug!(
@@ -676,6 +691,7 @@ impl FlowyApp {
             stage = "FlowyApp::new",
             "→ refresh_models / refresh_credits"
         );
+        app.sync_studio_shell_nav(cx);
         app.sync_billing_mode(cx);
         app.refresh_models(cx);
         app.refresh_credits(cx);
@@ -879,7 +895,7 @@ impl FlowyApp {
     /// sidebar selection and Back/Forward history synchronized.
     pub(super) fn sync_section_from_studio(
         &mut self,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> bool {
         if self.section == Section::Board
             && self.studio.read(cx).surface != StudioSurface::Board
@@ -887,6 +903,7 @@ impl FlowyApp {
             self.nav_back.push(Section::Board);
             self.nav_forward.clear();
             self.section = Section::Studio;
+            self.sync_studio_shell_nav(cx);
             return true;
         }
         false
@@ -1011,7 +1028,9 @@ impl FlowyApp {
             StudioEvent::FetchTurnUsage { turn_id } => {
                 self.fetch_turn_usage(turn_id.clone(), cx);
             }
-            StudioEvent::ShellNav(_) => {}
+            StudioEvent::ShellNav(cmd) => {
+                self.handle_shell_nav(*cmd, cx);
+            }
         }
         if section_synced {
             cx.notify();
@@ -1225,6 +1244,16 @@ impl Render for FlowyApp {
             (None, true)
         };
         let modal_open = modal.is_some();
+        let studio_popup_scope = self.studio.read(cx).active_popup_scope();
+        let studio_surface_active =
+            !matches!(
+                self.section,
+                Section::More
+                    | Section::Skills
+                    | Section::MySkills
+                    | Section::Library
+            ) && !self.studio.read(cx).has_board_drawer()
+                && self.studio.read(cx).surface != StudioSurface::Automation;
         let popup = match self.settings.picker {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
@@ -1247,18 +1276,12 @@ impl Render for FlowyApp {
             }
             settings::Picker::None
                 if !modal_open
-                    && self.active_dialog == state::ActiveDialog::None
                     && self.screen == Screen::Main
-                    && !matches!(
-                        self.section,
-                        Section::More | Section::Skills | Section::MySkills
-                    )
-                    && self.section != Section::Library
-                    && !self.studio.read(cx).has_board_drawer()
-                    && self.studio.read(cx).surface
-                        != StudioSurface::Automation =>
+                    && (studio_surface_active
+                        || studio_popup_scope
+                            == Some("env-status-popover")) =>
             {
-                self.studio.read(cx).active_popup_scope()
+                studio_popup_scope
             }
             settings::Picker::None => None,
         }
@@ -1356,7 +1379,7 @@ impl Render for FlowyApp {
                 }
                 app.open_search(window, cx);
             }));
-        root = root.relative().child(self.titlebar(window, cx));
+        root = root.relative();
         let background = if self.screen == Screen::Login {
             div()
                 .id("login-root")
@@ -1475,6 +1498,7 @@ impl Render for FlowyApp {
             }
             settings::Picker::None => None,
         };
+        let app_popover_open = menu.is_some() || self.task_menu.is_some();
         if let Some((id, anchor, content)) = menu {
             let popover = if id == "user-menu" {
                 flowy_ui::popover_above(
@@ -1520,6 +1544,15 @@ impl Render for FlowyApp {
                 cx,
                 self.i18n.locale().is_rtl(),
             ));
+        }
+        if self.screen == Screen::Main
+            && !modal_open
+            && !app_popover_open
+            && let Some(popover) = self.studio.update(cx, |panel, cx| {
+                panel.render_global_status_popover(window, cx)
+            })
+        {
+            root = root.child(popover);
         }
         if self.prefs.activity && self.screen == Screen::Main {
             root = root.child(self.activity_floater());
@@ -1618,6 +1651,7 @@ impl FlowyApp {
             .theme
             .update(cx, |state, cx| state.update(options, dark, cx));
         self.theme = self.ui.theme.read(cx).resolved();
+        flowy_ui::sync_native_titlebar_appearance(window, &self.theme);
         flowy_ui::install_scrollbar_motion(cx, self.theme.motion_policy());
         window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
     }
