@@ -237,7 +237,8 @@ impl FlowCycle for LiveCourseOutlineAgentEngine {
         WIRE
     }
 
-    fn generate_system(&self) -> &'static str {
+    fn generate_system(&self, _ctx: &Arc<LoopContext>) -> &'static str {
+        // 大纲循环无基础语域臂（ac6-1 只条件化课时流）——ctx 不读。
         GENERATE_AGENT_SYSTEM
     }
 

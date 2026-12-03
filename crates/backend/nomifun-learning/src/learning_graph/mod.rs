@@ -613,8 +613,48 @@ pub(crate) const COACH_SYSTEM: &str = r#"你是一名学习图教练：课程不
 /// [`COACH_SYSTEM`] 的装配面（t7）：数量契约段的 `{READY_TARGET}`/
 /// `{MAX_BATCH_NODES}` 占位符以单源注入——就绪目标随 rs7 开关读数
 ///（[`ready_target`]，模板已参数化自然跟随），批容量仍是常量（改批容量
-/// 只改常量），提示词不再手写数字。
+/// 只改常量），提示词不再手写数字。基础语域恒关臂（探针回放缝等拿不到
+/// 基础声明在场的调用点走这里；生产生长走 [`coach_system_for`]）。
 pub(crate) fn coach_system() -> String {
+    coach_system_armed(false)
+}
+
+/// 基础语域装配面（ac6-1）：`basis_present` = 课程行基础声明非空（生产
+/// 调用点自 [`CoachContext::learner_basis`] 折叠——trim 后非空）。开关
+/// `NOMI_LEARNING_BASIS_REGISTER`（[`crate::switches::basis_register_enabled`]）
+/// on 且声明在场 → 「日常经验切口」三段换领域切口（ac6 定案：教练语域
+/// 条件化）；开关 off **或**声明未声明 → 逐字节基线（零基础课不回归）。
+pub(crate) fn coach_system_for(basis_present: bool) -> String {
+    coach_system_armed(basis_register_enabled() && basis_present)
+}
+
+/// 基础语域开关 on 臂的三段替换锚与替换文（ac6-1；锚逐字取自
+/// [`COACH_SYSTEM`]——漂移即 replace 落空，差分钉测试会红）。替换只动
+/// 「切口来源 + 不合格判据」两件事：标题纪律尾段（类比不进标题）在两臂
+/// 逐字保留。
+const DAILY_PURPOSE_ANCHOR: &str = "\"purpose\": \"练什么 + 从哪段课程外日常经验切入（座位表定位/给物品分类/分食物看温度一类生活场景）；找不到日常经验切口的节点不合格\"";
+/// JSON 形状段 purpose 字段的领域切口版。
+const DAILY_PURPOSE_DOMAIN: &str = "\"purpose\": \"练什么 + 从学习者已熟悉的本领域现象、公式、工程场景或实验事实切入；不要求课程外日常经验；找不到领域切口不视为不合格\"";
+
+/// 节点纪律段「日常经验切口」整行锚（基础语域 on 臂整行换领域切口行）。
+const DAILY_BULLET_ANCHOR: &str = "- 日常经验切口：每个节点的 purpose 必须点出从哪段日常经验引入——但切口只是引入方式，节点内容永远是学科概念：教的是把日常能力升级为学科语言的那一格（例：围棋课把「把什么归为一类」的分类经验升级为棋子的死活与归属判断，手冲咖啡课把「看茶叶沉浮」的观察经验升级为萃取状态的判读）。成人已会的纯生活动作没有教学价值，不合格；「该领域教材的第一章」默认读者已带领域底子，越过学科底层直奔第一章同样不合格。**切口与类比只出现在 purpose 与正文，不得进标题**：标题以学科内容本身命名（主题 + 动作/角度，如「看涨期权：买方的权利与到期损益」），禁止「用X认出/理解Y」「从X看Y」一类类比句式，也不必套任何统一模板——正常课程的目录里找不到这种名字。";
+/// 节点纪律段「领域切口」版（on 臂）：引入来源换本领域已熟悉的现象/公式/
+/// 工程场景/实验事实；「教材第一章」守门句随零基础假设一并退场（已声明
+/// 专业基础，直奔第一章正是合适入口）；标题纪律尾段逐字保留。
+const DAILY_BULLET_DOMAIN: &str = "- 领域切口：每个节点的 purpose 必须点出从学习者已熟悉的本领域现象、公式、工程场景或实验事实引入——学习者已声明专业基础，直接使用领域语言，不要求课程外日常经验或生活类比；举例优先取自该领域已熟悉的现象、公式、工程场景或实验事实，找不到领域切口不视为不合格。切口只是引入方式，节点内容永远是学科概念：教的是学习者还需要教的学科格子，成人已会的纯生活动作没有教学价值，不合格。**切口与类比只出现在 purpose 与正文，不得进标题**：标题以学科内容本身命名（主题 + 动作/角度，如「看涨期权：买方的权利与到期损益」），禁止「用X认出/理解Y」「从X看Y」一类类比句式，也不必套任何统一模板——正常课程的目录里找不到这种名字。";
+
+/// 提交前自查第 6 条锚（on 臂换领域切口判据——原「都有日常经验切口」的
+/// 硬判据与「找不到领域切口不视为不合格」矛盾，必须同批换掉）。
+const DAILY_CHECK_ANCHOR: &str = "6. 每个节点的 purpose 都有日常经验切口，且教的是还需要教的学科概念——纯生活动作（成人已会的）和写不出切口的中层内容，都换掉。";
+/// 提交前自查第 6 条领域切口版。
+const DAILY_CHECK_DOMAIN: &str = "6. 每个节点教的是还需要教的学科概念——纯生活动作（成人已会的）换掉；purpose 的引入优先取自学习者已熟悉的本领域现象、公式、工程场景或实验事实，不要求课程外日常经验，写不出领域切口不视为不合格。";
+
+/// 装配面本体：`register_on` = 语域三处的开臂判定（开关与基础声明在场的
+/// 合取已由调用方折好）。scope 自洽条款（Q31）独立于语域——只看自己的
+/// 开关。替换锚互不重叠，且都晚于 u04（「边界只写一次」插在声明面条款
+/// 行尾，锚是「- 道位配平：道（本质理解）」——u04 插入后该锚仍恰一次
+/// 出现，先后顺序不影响两臂并存的字节形态）。
+fn coach_system_armed(register_on: bool) -> String {
     let mut text = COACH_SYSTEM
         .replace("{READY_TARGET}", &ready_target().to_string())
         .replace("{MAX_BATCH_NODES}", &MAX_BATCH_NODES.to_string());
@@ -642,6 +682,23 @@ pub(crate) fn coach_system() -> String {
              - scope/intent 里承诺要做的动作同样不得由批内兄弟供给——同批无先后，承诺的动作本批就要能自洽（教它、或留待下一批并从 scope 里如实收窄）。\n\
              - 缺前提的正路是分层长",
         );
+    }
+    // ac6-1 Q31 scope 自洽条款（独立开关，缺省 off；off 臂零插入 = 逐字节
+    // 基线）：落点在节点纪律段 scope 规则处（声明面条款与道位配平条之间
+    // ——排除项怎么写是 scope 规则的一部分）。条款与基础声明在场与否
+    // 无关（scope 卫生，不是语域）。
+    if scope_self_consistent_enabled() {
+        text = text.replace(
+            "- 道位配平：道（本质理解）",
+            "- scope 自洽：排除项不得是本节点正面内容绕不开的近邻概念；绕不开的概念写进正向范围，排除只写真正不教的侧面。\n- 道位配平：道（本质理解）",
+        );
+    }
+    // ac6-1 基础语域（on 臂三段换文；off 或未声明 = 零替换，逐字节基线）。
+    if register_on {
+        text = text
+            .replace(DAILY_PURPOSE_ANCHOR, DAILY_PURPOSE_DOMAIN)
+            .replace(DAILY_BULLET_ANCHOR, DAILY_BULLET_DOMAIN)
+            .replace(DAILY_CHECK_ANCHOR, DAILY_CHECK_DOMAIN);
     }
     text
 }
@@ -938,7 +995,9 @@ pub(crate) async fn coach_draft(
         completer,
         model_override,
         "growth_draft",
-        &coach_system(),
+        // ac6-1 基础语域：system 随课程行基础声明在场与否取臂（开关 off 或
+        // 未声明 = coach_system() 同款基线）。
+        &coach_system_for(!context.learner_basis.trim().is_empty()),
         &user,
         crate::generation::COACH_MAX_TOKENS,
         None,
@@ -986,7 +1045,8 @@ pub(crate) async fn coach_redraft(
         completer,
         model_override,
         "growth_redraft",
-        &coach_system(),
+        // ac6-1 基础语域：与起草同一取臂（开关 off 或未声明 = 基线）。
+        &coach_system_for(!context.learner_basis.trim().is_empty()),
         &user,
         crate::generation::COACH_MAX_TOKENS,
         None,
@@ -1288,9 +1348,10 @@ pub(crate) fn review_state_enabled() -> bool {
 // 三件套住 `crate::switches`（u 系开关收拢面），此处再导出保持旧路径
 //（growth_retry / service 与测试的 `crate::learning_graph::*` 引用零改动）。
 pub(crate) use crate::switches::{
-    ANTI_LOOP_SWITCH_ENV, NO_REFERENCE_SWAP_SWITCH_ENV, REDRAFT_SPLICE_SWITCH_ENV,
-    REVIEW_CONTEXT_V2_SWITCH_ENV, anti_loop_enabled, no_reference_swap_enabled,
-    redraft_splice_enabled, review_context_v2_enabled,
+    ANTI_LOOP_SWITCH_ENV, BASIS_REGISTER_SWITCH_ENV, NO_REFERENCE_SWAP_SWITCH_ENV,
+    REDRAFT_SPLICE_SWITCH_ENV, REVIEW_CONTEXT_V2_SWITCH_ENV, SCOPE_SELF_CONSISTENT_SWITCH_ENV,
+    anti_loop_enabled, basis_register_enabled, no_reference_swap_enabled,
+    redraft_splice_enabled, review_context_v2_enabled, scope_self_consistent_enabled,
 };
 
 /// u04 课程语境词块的渲染（教练每一批 prompt 与评审 user 共用单源）：
@@ -2544,15 +2605,19 @@ pub enum RawCallChannel {
 
 impl RawCallChannel {
     /// 该通道**正式 system 提示词**生成时读取的进程开关（环境变量名），探针
-    /// 读数的回印面。清单与 [`coach_system`] / [`concept_review_system`] 实际
-    /// 读的开关一一对应：正式提示词新读一个开关时同步加到这里，否则探针读数
-    /// 回印不到它。
+    /// 读数的回印面。清单与 [`coach_system`] / [`coach_system_for`] /
+    /// [`concept_review_system`] 实际读的开关一一对应：正式提示词新读一个
+    /// 开关时同步加到这里，否则探针读数回印不到它。（ac6-1 注：教练通道的
+    /// 基础语域臂还取决于课程行基础声明是否在场——那不是进程开关，回印面
+    /// 只列 env；声明在场的探针请传 `system_override` 取精确臂。）
     pub fn system_switch_envs(self) -> &'static [&'static str] {
         match self {
             RawCallChannel::Coach => &[
                 crate::switches::READY_TARGET_SWITCH_ENV,
                 ANTI_LOOP_SWITCH_ENV,
                 NO_REFERENCE_SWAP_SWITCH_ENV,
+                BASIS_REGISTER_SWITCH_ENV,
+                SCOPE_SELF_CONSISTENT_SWITCH_ENV,
             ],
             RawCallChannel::Review => &[
                 REVIEW_PROVENANCE_SWITCH_ENV,
@@ -4467,6 +4532,148 @@ mod tests {
             "sf14 两条照常在位"
         );
     }
+
+    // ── ac6-1 基础语域（NOMI_LEARNING_BASIS_REGISTER）与 scope 自洽条款
+    //（NOMI_LEARNING_SCOPE_SELF_CONSISTENT）──提示词四组合矩阵：开关×声明
+    // 在场。零基础不回归是机械保证：off 或未声明臂 = 逐字节基线（差分钉）。
+
+    /// scope 自洽条款（Q31）的逐字文本与插入弹（锚「- 道位配平：道（本质
+    /// 理解）」——u04 插入后仍恰一次出现）。
+    const SCOPE_SELF_CONSISTENT_BULLET: &str =
+        "- scope 自洽：排除项不得是本节点正面内容绕不开的近邻概念；绕不开的概念写进正向范围，排除只写真正不教的侧面。\n";
+
+    /// ac6-1 ①③（off 臂 / 未声明臂零回归）：开关 off（无论声明在与否）与
+    /// 开关 on 但声明未声明，system 与基线逐字节相同；基线本身含三段现行
+    /// 「日常经验切口」原文（字节锚）。
+    #[test]
+    #[serial_test::serial]
+    fn basis_register_off_and_undeclared_arms_are_byte_identical_baseline() {
+        let _anti = set_env(ANTI_LOOP_SWITCH_ENV, "on");
+        let _swap = set_env(NO_REFERENCE_SWAP_SWITCH_ENV, "on");
+        let _scope_off = crate::switch_env_guard(SCOPE_SELF_CONSISTENT_SWITCH_ENV, None);
+        let _basis_off = crate::switch_env_guard(BASIS_REGISTER_SWITCH_ENV, None);
+        let baseline = coach_system();
+        // 开关 off + 声明在场 == 基线（逐字节）。
+        assert_eq!(
+            coach_system_for(true),
+            baseline,
+            "开关 off + 声明在场 = 逐字节基线（零基础课不回归）"
+        );
+        // 开关 off + 声明缺席 == 基线。
+        assert_eq!(coach_system_for(false), baseline, "开关 off + 未声明 = 逐字节基线");
+        drop(_basis_off);
+        let _basis_on = crate::switch_env_guard(BASIS_REGISTER_SWITCH_ENV, Some("on"));
+        // 开关 on + 未声明 == 基线（ac6-1 测试③：未声明 + on 与 off 逐字节一致）。
+        assert_eq!(
+            coach_system_for(false),
+            baseline,
+            "开关 on + 未声明 = 逐字节基线（无基础可条件化）"
+        );
+        assert_eq!(coach_system(), baseline, "no-arg 入口恒基线（探针回放缝）");
+        // 基线含三段现行「日常经验切口」原文（字节锚——现行文案逐字在位）。
+        assert!(baseline.contains(DAILY_PURPOSE_ANCHOR), "{baseline}");
+        assert!(baseline.contains(DAILY_BULLET_ANCHOR), "{baseline}");
+        assert!(baseline.contains(DAILY_CHECK_ANCHOR), "{baseline}");
+        // 基线不含任何领域语域 / scope 自洽 / 领域切口词面。
+        for marker in ["领域切口", "不要求课程外日常经验", "面向已有该基础", "scope 自洽"] {
+            assert!(
+                !baseline.contains(marker),
+                "基线不得出现「{marker}」"
+            );
+        }
+    }
+
+    /// ac6-1 ①（on 臂 = 声明在场 + 开关 on）：三段「日常经验切口」换成领域
+    /// 切口——purpose 从学习者已熟悉的本领域现象/公式/工程场景/实验事实
+    /// 引入、不要求课程外日常经验、找不到领域切口不视为不合格；标题纪律
+    /// 尾段（类比不进标题）两臂逐字保留。差分钉：on 臂 = off 臂做恰三次
+    /// 锚替换（其余字节恒同）。
+    #[test]
+    #[serial_test::serial]
+    fn basis_register_on_with_declared_basis_swaps_daily_experience_for_domain() {
+        let _anti = set_env(ANTI_LOOP_SWITCH_ENV, "on");
+        let _swap = set_env(NO_REFERENCE_SWAP_SWITCH_ENV, "on");
+        let _scope_off = crate::switch_env_guard(SCOPE_SELF_CONSISTENT_SWITCH_ENV, None);
+        let _basis_on = crate::switch_env_guard(BASIS_REGISTER_SWITCH_ENV, Some("on"));
+        let off_arm = coach_system_for(false);
+        let on_arm = coach_system_for(true);
+        // on 臂含三段领域切口替换文，不含现行三段原文。
+        assert!(on_arm.contains(DAILY_PURPOSE_DOMAIN), "{}", on_arm);
+        assert!(on_arm.contains(DAILY_BULLET_DOMAIN), "{on_arm}");
+        assert!(on_arm.contains(DAILY_CHECK_DOMAIN), "{on_arm}");
+        assert!(!on_arm.contains(DAILY_PURPOSE_ANCHOR), "on 臂不得残留现行 purpose 字段原文");
+        assert!(!on_arm.contains(DAILY_BULLET_ANCHOR), "on 臂不得残留现行切口条原文");
+        assert!(!on_arm.contains(DAILY_CHECK_ANCHOR), "on 臂不得残留现行自查第 6 条原文");
+        assert!(
+            !on_arm.contains("找不到日常经验切口的节点不合格"),
+            "on 臂不得残留日常经验硬判据"
+        );
+        // 标题纪律尾段两臂都在（语域条件化不动标题纪律）。
+        assert!(on_arm.contains("不得进标题"), "{on_arm}");
+        // 差分钉：on 臂 = off 臂做恰三次锚替换——除三段外逐字节恒同。
+        assert_eq!(
+            on_arm,
+            off_arm
+                .replace(DAILY_PURPOSE_ANCHOR, DAILY_PURPOSE_DOMAIN)
+                .replace(DAILY_BULLET_ANCHOR, DAILY_BULLET_DOMAIN)
+                .replace(DAILY_CHECK_ANCHOR, DAILY_CHECK_DOMAIN),
+            "on 臂 = off 臂 + 恰三次锚替换（其余字节恒同）"
+        );
+    }
+
+    /// ac6-1 ④（scope 自洽条款开关独立生效，与语域开关和声明在场无关）：
+    /// SCOPE on → 教练 system（no-arg / 未声明 / 在场三入口）都含条款；off →
+    /// 都不含。差分钉：on 臂 = off 臂 + 恰一次条款插入；落点在 scope 规则
+    /// 处（声明面条款之后、道位配平条之前）；与 u04「边界只写一次」并存时
+    /// 两条款共存且语序不变。
+    #[test]
+    #[serial_test::serial]
+    fn scope_self_consistent_clause_is_switch_gated_and_basis_independent() {
+        let _anti = set_env(ANTI_LOOP_SWITCH_ENV, "on");
+        let _swap = set_env(NO_REFERENCE_SWAP_SWITCH_ENV, "on");
+        let _basis_on = crate::switch_env_guard(BASIS_REGISTER_SWITCH_ENV, Some("on"));
+        let _scope_on = crate::switch_env_guard(SCOPE_SELF_CONSISTENT_SWITCH_ENV, Some("on"));
+        let coach_no_arg = coach_system();
+        let for_false = coach_system_for(false);
+        let for_true = coach_system_for(true);
+        for (name, prompt) in [
+            ("no-arg", &coach_no_arg),
+            ("未声明", &for_false),
+            ("在场", &for_true),
+        ] {
+            assert!(
+                prompt.contains(SCOPE_SELF_CONSISTENT_BULLET),
+                "SCOPE on 时{name}臂须含 scope 自洽条款：{prompt}"
+            );
+        }
+        // 落点：声明面条款之后、道位配平条之前。
+        let declaration_idx = for_true.find("也不要堆砌同义边界表述").expect("声明面条款尾在场");
+        let clause_idx = for_true.find(SCOPE_SELF_CONSISTENT_BULLET).expect("条款在场");
+        let tier_idx = for_true.find("- 道位配平：道（本质理解）").expect("道位配平条在场");
+        assert!(
+            declaration_idx < clause_idx && clause_idx < tier_idx,
+            "条款插在 scope 规则处：declaration={declaration_idx} clause={clause_idx} tier={tier_idx}"
+        );
+        // 差分钉：off 臂 = on 臂减恰一次条款弹（其余字节恒同）。
+        drop(_scope_on);
+        let _scope_off = crate::switch_env_guard(SCOPE_SELF_CONSISTENT_SWITCH_ENV, None);
+        let off_arm = coach_system_for(true);
+        assert!(
+            !off_arm.contains(SCOPE_SELF_CONSISTENT_BULLET),
+            "off 臂零条款：{off_arm}"
+        );
+        assert_eq!(
+            for_true.replace(SCOPE_SELF_CONSISTENT_BULLET, ""),
+            off_arm,
+            "off 臂 = on 臂减恰一次条款插入（基线逐字节钉）"
+        );
+        // u04 交互场已固定 anti_loop=on：边界只写一次与 scope 自洽并存。
+        let _scope_on2 = crate::switch_env_guard(SCOPE_SELF_CONSISTENT_SWITCH_ENV, Some("on"));
+        let both = coach_system_for(true);
+        assert!(both.contains("边界只写一次"), "u04 条款照常在位：{both}");
+        assert!(both.contains(SCOPE_SELF_CONSISTENT_BULLET), "scope 自洽条款照常在位");
+    }
+
 
     /// m3 挂号表臂：评审系统提示词织入表格条款——判据①改「按表核对」（V2
     /// 框定/四入口措辞保留为表的语义说明）+ 输出契约段（来源四值/逐字规则/
@@ -7898,6 +8105,9 @@ mod tests {
                 "NOMI_LEARNING_READY_TARGET",
                 "NOMI_LEARNING_ANTI_LOOP",
                 "NOMI_LEARNING_NO_REFERENCE_SWAP",
+                // ac6-1：基础语域与 scope 自洽两开关进教练 system 装配。
+                "NOMI_LEARNING_BASIS_REGISTER",
+                "NOMI_LEARNING_SCOPE_SELF_CONSISTENT",
             ]
             .as_slice()
         );

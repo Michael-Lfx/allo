@@ -152,6 +152,14 @@ pub fn render_graph_goal_degree_lines(goal: &str, degree_statement: &str) -> Str
     lines
 }
 
+/// 「学习者基础声明」行（ac6-1）：课程行 `learner_basis` 进课时上下文的
+/// 唯一渲染面——未声明（空/空白）整行省略（受众行/known_names 行省行先例
+/// 同形）。行格式逐字固定（真机冒烟对观测存档机械 grep 这一串）。
+pub fn render_learner_basis_line(learner_basis: &str) -> Option<String> {
+    let basis = learner_basis.trim();
+    (!basis.is_empty()).then(|| format!("学习者基础声明：{basis}\n"))
+}
+
 /// 图线无简报尾注（p02 C，真机 L33）：列项动态拼装——学习目标/程度声明
 /// 各自在值非空（trim 后）时入列，空值项省略（不再指向空白程度声明）；
 /// 「前置/后续节点段落」恒在场。列项间「、」相连、末项前用「与」。
@@ -335,6 +343,11 @@ pub struct GraphLessonContext {
     /// 声明——声明优先条款的边界第一真相 + `scope_findings` 词面核对的
     /// 提取源；`None`/空 = 旧档未声明（行省略 + 零扫描）。
     pub scope: Option<String>,
+    /// 课程行基础声明（ac6-1，ADR-0020 单源）：学习者在建课时自述的已有
+    /// 基础——课时上下文「学习者基础声明：」行与基础语域（R11 换臂）的
+    /// 唯一事实源。空串 = 未声明（行省略，R11 恒基线）；**无兜底**：地形
+    /// 回执 `learner_basis_assumed` 是假定起点（呈现面），永不回灌作声明。
+    pub learner_basis: String,
 }
 
 /// 概念面读侧投影（二轮 g2 / j07）：首现判定（祖先闭包不动点，零新存储）
@@ -2237,6 +2250,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let mut draft = LessonDraft::new(ctx);
         // 正文同时出现引用名与正名（混用）+ 首现名在场 + R9 自称。
@@ -2296,6 +2310,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let mut draft = LessonDraft::new(ctx);
         let body = "这是一个用于测试的完整段落，覆盖课时要求的知识点并且足够长。".repeat(10);
@@ -2355,6 +2370,7 @@ mod tests {
                 precedents: Vec::new(),
                 intent: None,
                 scope: scope.map(str::to_owned),
+                learner_basis: String::new(),
             });
             ctx
         };
@@ -2452,6 +2468,7 @@ mod tests {
                 precedents: Vec::new(),
                 intent: None,
                 scope: scope.map(str::to_owned),
+                learner_basis: String::new(),
             });
             ctx
         };
@@ -3120,6 +3137,29 @@ mod tests {
         assert_eq!(all_empty, "", "全空两行全省");
     }
 
+    /// 「学习者基础声明」行（ac6-1）：声明非空（trim 后）渲染一行、格式
+    /// 逐字固定（真机冒烟机械 grep 面）；空/空白整行省略（`None`——受众
+    /// 行/known_names 行省行先例同形）。
+    #[test]
+    fn learner_basis_line_renders_only_when_declared() {
+        let declared = render_learner_basis_line("已修完宏观经济学与线性代数");
+        assert_eq!(
+            declared.as_deref(),
+            Some("学习者基础声明：已修完宏观经济学与线性代数\n"),
+            "{declared:?}"
+        );
+        // 首尾空白折叠（行值 trim 后原样）。
+        let padded = render_learner_basis_line("  已修完线性代数  ");
+        assert_eq!(
+            padded.as_deref(),
+            Some("学习者基础声明：已修完线性代数\n"),
+            "{padded:?}"
+        );
+        // 未声明臂：空与空白整行省略。
+        assert_eq!(render_learner_basis_line(""), None, "空串 = 未声明，整行省略");
+        assert_eq!(render_learner_basis_line("   "), None, "空白串 = 未声明，整行省略");
+    }
+
     /// 无简报尾注（p02 C，真机 L33）：列项动态拼装——空值项省略，不再
     /// 指向空白程度声明；两项齐全时逐字等于旧行（既有形态零变化）。
     #[test]
@@ -3226,6 +3266,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         assert_eq!(LessonDraft::new(ctx).estimated_minutes, 20, "节点 est 铸值");
 
@@ -3246,6 +3287,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         assert_eq!(LessonDraft::new(ctx).estimated_minutes, 10, "越界 est 回默认");
     }
@@ -3506,6 +3548,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
 
         // on 臂 + 超锚：warning 在案（severity warning、kind 点名、message

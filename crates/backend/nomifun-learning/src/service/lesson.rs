@@ -39,6 +39,15 @@ fn non_empty_column(value: String) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// 课程行基础声明（ac6-1，ADR-0020 单源）：课时链路读 `learning_courses.
+/// learner_basis` 的唯一入口。**无兜底**：与程度声明不同，结构快照回执
+///（`terrain.learner_basis_assumed`——假定起点占位文案「纯零基础（未声明）」）
+/// 永不回灌作声明；NULL/空/空白一律折叠为空串（= 未声明，R11 恒基线 +
+/// 「学习者基础声明」行省略）。
+fn learner_basis_column(value: Option<String>) -> String {
+    non_empty_column(value.unwrap_or_default()).unwrap_or_default()
+}
+
 /// 课时检索的整步预算（t3，票面 20s）：检索 + 扩读在这个预算内完成，超时
 /// 按「检索不可用」降级——只丢补充片段，不阻断课时生成。
 const LESSON_RETRIEVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
@@ -1166,7 +1175,7 @@ impl LearningService {
         let module_title: String = lesson.try_get("module_title").map_err(internal)?;
 
         let course = sqlx::query(
-            "SELECT title, learning_goal, structure_json, proficiency_statement \
+            "SELECT title, learning_goal, structure_json, learner_basis, proficiency_statement \
              FROM learning_courses WHERE course_id = ?",
         )
         .bind(course_id.as_str())
@@ -1223,6 +1232,13 @@ impl LearningService {
                 // 提取源；None = 旧档（行省略 + 零扫描）。
                 intent,
                 scope,
+                // 课程行基础声明（ac6-1，ADR-0020 单源）：只读课程行列，
+                // 无回执兜底（[`learner_basis_column`]）。
+                learner_basis: learner_basis_column(
+                    course
+                        .try_get::<Option<String>, _>("learner_basis")
+                        .map_err(internal)?,
+                ),
             }),
             // 学习图节点的目标在 graph.goal；本字段只承载传统课程目标。
             goal: None,
@@ -3075,6 +3091,126 @@ pub(super) fn validate_question_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── ac6-1：课程行基础声明进课时链路（ADR-0020 单源；无回执兜底）──────
+
+    /// 课程行基础声明折叠（ac6-1）：NULL/空/空白一律 = 空串（未声明）；
+    /// 非空 trim 原样透传。无兜底语义住本函数——地形回执永不参与。
+    #[test]
+    fn learner_basis_column_folds_null_and_blank_to_empty() {
+        assert_eq!(learner_basis_column(None), "", "NULL = 未声明");
+        assert_eq!(learner_basis_column(Some(String::new())), "", "空串 = 未声明");
+        assert_eq!(
+            learner_basis_column(Some("   ".to_owned())),
+            "",
+            "空白串 = 未声明"
+        );
+        assert_eq!(
+            learner_basis_column(Some("已修完宏观经济学与线性代数".to_owned())),
+            "已修完宏观经济学与线性代数",
+            "非空 trim 原样透传（声明是模型读的原文，零加工）"
+        );
+    }
+
+    /// ac6-1 上下文捕获引擎：记下 generate 收到的 context（基础声明链路
+    /// 断言面），恒成功发布最小合法产物。
+    #[derive(Default)]
+    struct BasisCapturingEngine {
+        context: std::sync::Mutex<Option<LessonGenerationContext>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LessonContentAgentEngine for BasisCapturingEngine {
+        async fn generate(
+            &self,
+            _user_id: &UserId,
+            context: &LessonGenerationContext,
+            _model_override: Option<(&str, &str)>,
+        ) -> Result<LessonOutput, AppError> {
+            *self.context.lock().unwrap() = Some(context.clone());
+            Ok(fake_output())
+        }
+
+        async fn resume(
+            &self,
+            _user_id: &UserId,
+            _draft_id: &str,
+            _context: &LessonGenerationContext,
+            _model_override: Option<(&str, &str)>,
+        ) -> Result<LessonOutput, AppError> {
+            Err(AppError::Internal("resume not expected".into()))
+        }
+    }
+
+    /// ac6-1 基础声明进课时链路（课程行 → `GraphLessonContext`）：声明在场
+    /// → `context.graph.learner_basis` 原样；列 NULL（哪怕快照回执里带假定
+    /// 起点占位文案）→ 空串——课程行是单一真相源，回执不回灌（ac10 病历
+    /// 回灌歧义的链路级钉）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn graph_lesson_context_carries_course_row_learner_basis() {
+        let (service, _knowledge, owner) = crate::service::tests::job_test_service().await;
+        let (course_id, lesson_a, lesson_b) =
+            crate::service::tests::seed_graph_course(&service).await;
+        let lesson_id = LearningLessonId::parse(&lesson_a).unwrap();
+        // 未声明臂用节点 B：generate 幂等短路（已生成课时直接回视图、不再
+        // 走引擎），节点 A 在第一臂后已 content_generated=1。
+        let lesson_id_undeclared = LearningLessonId::parse(&lesson_b).unwrap();
+
+        // 在场臂：课程行写入基础声明。
+        sqlx::query("UPDATE learning_courses SET learner_basis = ? WHERE course_id = ?")
+            .bind("已修完宏观经济学与线性代数")
+            .bind(&course_id)
+            .execute(&service.pool)
+            .await
+            .unwrap();
+        let engine = Arc::new(BasisCapturingEngine::default());
+        service.set_lesson_engine(engine.clone());
+        service
+            .generate_lesson_content(&owner, &lesson_id, &GenerateLessonRequest::default())
+            .await
+            .expect("declared basis generation succeeds");
+        let seen = engine
+            .context
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("engine saw the context");
+        let graph = seen.graph.expect("graph course carries graph context");
+        assert_eq!(
+            graph.learner_basis, "已修完宏观经济学与线性代数",
+            "课程行基础声明原样进课时上下文"
+        );
+
+        // 未声明臂：列 NULL，快照回执带假定起点占位文案——不得回灌。
+        sqlx::query(
+            "UPDATE learning_courses SET learner_basis = NULL, structure_json = ? \
+             WHERE course_id = ?",
+        )
+        .bind(r#"{"terrain":{"learner_basis_assumed":"纯零基础（未声明）"},"structure":{}}"#)
+        .bind(&course_id)
+        .execute(&service.pool)
+        .await
+        .unwrap();
+        let engine_undeclared = Arc::new(BasisCapturingEngine::default());
+        service.set_lesson_engine(engine_undeclared.clone());
+        service
+            .generate_lesson_content(&owner, &lesson_id_undeclared, &GenerateLessonRequest::default())
+            .await
+            .expect("undeclared basis generation succeeds");
+        let seen_undeclared = engine_undeclared
+            .context
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("engine saw the context");
+        let graph_undeclared = seen_undeclared
+            .graph
+            .expect("graph course carries graph context");
+        assert_eq!(
+            graph_undeclared.learner_basis, "",
+            "列 NULL = 未声明——回执占位文案不得回灌（ADR-0020 单源）"
+        );
+    }
 
     /// 前置段渲染（概念网口径，ADR-0009）：逐条 assumes 列「概念（应已掌
     /// 握到「档位」）」+ 跨课程教它的节点行（标题/课程）+ 已生成节的标题

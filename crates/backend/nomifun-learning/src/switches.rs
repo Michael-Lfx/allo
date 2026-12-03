@@ -535,6 +535,54 @@ pub fn no_reference_swap_enabled() -> bool {
     )
 }
 
+// ── ac6-1 基础语域条件化（learning-advanced-course-probe 波）──────────────
+// 两开关都**缺省 off**（取值语义与 [`lexicon_enforce_enabled_value`] 同款
+// 反向：未设 = 关；显式非 off 取值 = 开）。缺省值待真机 A/B（零基础课
+// off/on 双臂逐字节回放 + 研究生课切口语法改善）达标才翻 on——翻缺省
+// 只改这里，不在本票范围。
+
+/// 基础语域开关（ac6-1，`NOMI_LEARNING_BASIS_REGISTER`）：课程行基础声明
+/// 非空且本开关开时，**语域三处同开同关**——①教练 `COACH_SYSTEM` 的
+/// 「日常经验切口」要求换成领域切口（purpose 从学习者已熟悉的本领域现象/
+/// 公式/工程场景/实验事实引入，不要求课程外日常经验，找不到领域切口不视为
+/// 不合格）；②课时 R11 受众语域换成基础语域（直接用领域语言，举例取该
+/// 领域已熟悉的现象）；③基础声明进课时上下文一行。开关 off **或基础声明
+/// 未声明**时三处逐字节回基线（零基础课不回归的机械保证）。
+pub const BASIS_REGISTER_SWITCH_ENV: &str = "NOMI_LEARNING_BASIS_REGISTER";
+
+/// 基础语域开关判定（**缺省关**——取值注入面，纯函数，测试不触进程 env）：
+/// 未设 / off / 0 / false = 关；其它取值（on/1/true/…）= 开。
+pub fn basis_register_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 基础语域开关的进程读数（[`basis_register_enabled_value`] 同款语义）。
+pub fn basis_register_enabled() -> bool {
+    basis_register_enabled_value(std::env::var(BASIS_REGISTER_SWITCH_ENV).ok().as_deref())
+}
+
+/// scope 自洽条款开关（ac6-1 Q31，`NOMI_LEARNING_SCOPE_SELF_CONSISTENT`）：
+/// on 臂在教练提示词的 scope 规则处（声明面条款与道位配平条之间）织入一条
+/// scope 自洽条款——排除项不得是本节点正面内容绕不开的近邻概念；绕不开的
+/// 概念写进正向范围，排除只写真正不教的侧面。**与基础语域开关相互独立**：
+/// 条款是 scope 卫生，不随基础声明在场与否分叉（有基础/无基础、语域开关
+/// on/off 都照开关本臂生效）。off 臂提示词逐字节基线。
+pub const SCOPE_SELF_CONSISTENT_SWITCH_ENV: &str = "NOMI_LEARNING_SCOPE_SELF_CONSISTENT";
+
+/// scope 自洽条款开关判定（**缺省关**——取值注入面，纯函数，测试不触进程
+/// env）：未设 / off / 0 / false = 关；其它取值（on/1/true/…）= 开。
+pub fn scope_self_consistent_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// scope 自洽条款开关的进程读数（[`scope_self_consistent_enabled_value`]
+/// 同款语义）。
+pub fn scope_self_consistent_enabled() -> bool {
+    scope_self_consistent_enabled_value(
+        std::env::var(SCOPE_SELF_CONSISTENT_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,6 +968,39 @@ mod tests {
                 Some(good.trim().parse::<u64>().unwrap()),
                 "{good:?} 合法 = 直通"
             );
+        }
+    }
+
+    /// 基础语域开关（ac6-1）：**缺省 off**（零基础课不回归是机械保证——
+    /// 未设时语域三处必须逐字节基线）；显式非 off 取值 = 开（语域三处
+    /// 同开同关共用本开关）。纯函数面测试（不触进程 env）。
+    #[test]
+    fn basis_register_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !basis_register_enabled_value(None),
+            "未设 = 关（缺省 off——零基础课不回归）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!basis_register_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(basis_register_enabled_value(Some(value)), "{value:?} = 开（语域三处同开）");
+        }
+    }
+
+    /// scope 自洽条款开关（ac6-1 Q31）：**缺省 off**；显式非 off 取值 = 开。
+    /// 纯函数面测试（不触进程 env）。
+    #[test]
+    fn scope_self_consistent_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !scope_self_consistent_enabled_value(None),
+            "未设 = 关（缺省 off——提示词逐字节基线）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!scope_self_consistent_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(scope_self_consistent_enabled_value(Some(value)), "{value:?} = 开（scope 自洽条款在位）");
         }
     }
 }

@@ -88,6 +88,16 @@ const R14_BATCH_SENTENCE: &str = "一节写完后，把本节全部可算量一�
 /// R14 行尾锚（块内唯一出现——批量句的拼接点）。
 const R14_TAIL_ANCHOR: &str = "「≈」只许用在最后开方/极限步。";
 
+/// R11 现行条款锚（ac6-1；逐字取自 [`CONTENT_DISCIPLINE_V2_CN`]——锚漂移
+/// 即替换落空，锚钉测试会红）。
+const R11_AUDIENCE_CLAUSE_CN: &str = "受众语域（R11）：课程声明面向成人、职场等非低龄受众时，例子与情境的人物、场景取该受众的生活域——不幼态、不写低龄课堂情境；讲法保留实物与教具，情境不锁龄。";
+
+/// R11 基础语域条款（ac6-1 on 臂）：课程行基础声明在场时——直接使用领域
+/// 语言，不要求课程外日常经验或生活类比；举例优先取自该领域已熟悉的现
+/// 象、公式、工程场景或实验事实。「受众语域（R11）」标记保留（跨宿 R 编号
+/// 互钉不动）。
+const R11_BASIS_AUDIENCE_CLAUSE_CN: &str = "受众语域（R11）：课程面向已声明该基础的成人学习者——直接使用领域语言，不要求课程外日常经验或生活类比；举例优先取自该领域已熟悉的现象、公式、工程场景或实验事实。";
+
 /// u07 档位优先序条款（`NOMI_LEARNING_TIER_PRIORITY` on 臂注入「写作成色」
 /// 段的「档位决定内容形态」行之后；off 臂 = 空串，模板逐字节回基线）。
 /// 票面语义：知道档 = 认识性讲解、不引入需逐步实算的推导、数值例至多 1
@@ -106,19 +116,27 @@ fn tier_priority_clause(enabled: bool) -> &'static str {
     }
 }
 
-/// 写作成色块的开关装配面（纯函数——同进程双臂可测，env 不进单测；
+/// 写作成色块的开关装配面（纯函数——同进程多臂可测，env 不进单测；
 /// `graph_budget_line` 同款先例）。`verify_batch` off = 基线块逐字回退
 /// （直接回基线常量，结构保证）；on = 仅 R14 行尾追加批量句，其余条款
 /// 逐字节不动。`content_discipline_v2` off 时本函数不被调用（整块摘除）。
-fn discipline_v2_block(verify_batch: bool) -> String {
-    if !verify_batch {
-        return CONTENT_DISCIPLINE_V2_CN.to_owned();
+/// `basis_register`（ac6-1）= 课程行基础声明在场 ∩ `NOMI_LEARNING_BASIS_
+/// REGISTER` on——on 臂仅 R11 条款换基础语域版（[`R11_BASIS_AUDIENCE_
+/// CLAUSE_CN`]），其余条款逐字节不动；off/未声明臂 R11 逐字保留基线。
+fn discipline_v2_block(verify_batch: bool, basis_register: bool) -> String {
+    let block = if !verify_batch {
+        CONTENT_DISCIPLINE_V2_CN.to_owned()
+    } else {
+        CONTENT_DISCIPLINE_V2_CN.replacen(
+            R14_TAIL_ANCHOR,
+            &format!("{R14_TAIL_ANCHOR}{R14_BATCH_SENTENCE}"),
+            1,
+        )
+    };
+    if !basis_register {
+        return block;
     }
-    CONTENT_DISCIPLINE_V2_CN.replacen(
-        R14_TAIL_ANCHOR,
-        &format!("{R14_TAIL_ANCHOR}{R14_BATCH_SENTENCE}"),
-        1,
-    )
+    block.replacen(R11_AUDIENCE_CLAUSE_CN, R11_BASIS_AUDIENCE_CLAUSE_CN, 1)
 }
 
 /// 完备性三面的规划面（y06，learnhub #202）：节点规划时过三面并查覆盖缺口
@@ -237,13 +255,43 @@ const EST_LEGACY_CLAUSE_CN: &str = "- 时长预算：用户消息里有「时长
 /// deterministic audit enforces the same rules.
 /// 契约数值（节配比 / visual 菜单 / 文字预算）由 nomifun-learning 的渲染
 /// 函数从 owner 表格生成（ADR-0002 追加决策：唯一事实源，禁止手写字面量）。
-static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
+/// ac6-1 起两臂同源装配（[`generate_lesson_agent_system`]）：基线 static
+///（[`GENERATE_LESSON_AGENT_SYSTEM`]）与既有提示词逐字节恒同——零基础课
+/// 不回归的机械保证；基础语域臂只在声明在场 ∩ 开关 on 的课时取用
+///（[`lesson_generate_system`]）。
+static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> =
+    LazyLock::new(|| generate_lesson_agent_system(false));
+
+/// 基础语域臂 static（ac6-1）：R11 受众条款换基础语域版——其余字节与基线
+/// static 恒同（差分钉测试保证）。
+static GENERATE_LESSON_AGENT_SYSTEM_BASIS: LazyLock<String> =
+    LazyLock::new(|| generate_lesson_agent_system(true));
+
+/// ac6-1 基础语域取臂：开关 `NOMI_LEARNING_BASIS_REGISTER` on 且课程行基础
+/// 声明非空（trim 后）→ 基础语域 static；否则基线 static（与既有提示词
+/// 逐字节恒同）。开关读数每循环现取（与生产循环内每轮现取同款）。
+fn lesson_generate_system(
+    graph: Option<&nomifun_learning::GraphLessonContext>,
+) -> &'static str {
+    let basis_present = graph.is_some_and(|graph| !graph.learner_basis.trim().is_empty());
+    if basis_present && nomifun_learning::basis_register_enabled() {
+        GENERATE_LESSON_AGENT_SYSTEM_BASIS.as_str()
+    } else {
+        GENERATE_LESSON_AGENT_SYSTEM.as_str()
+    }
+}
+
+/// 生成循环 system 提示词的装配本体（两臂同源——ac6-1 前是单 static 字面
+/// 体，抽出后基线臂字节形态不变；`basis_register` = 课程行基础声明在场 ∩
+/// 开关 on，已由调用方折好）。
+fn generate_lesson_agent_system(basis_register: bool) -> String {
     let section_ranges = section_range_rules();
     let content_discipline_v2 = nomifun_learning::content_discipline_v2_enabled();
     // u05：写作成色块的装配走纯函数（R14 行按批量开关追加批量句；off 臂
-    // 逐字回基线常量——discipline_v2_block 注记）。
+    // 逐字回基线常量——discipline_v2_block 注记）。ac6-1：基础语域臂在此
+    // 换 R11 条款（其余条款两臂逐字节恒同）。
     let discipline_v2 = if content_discipline_v2 {
-        discipline_v2_block(nomifun_learning::verify_batch_enabled())
+        discipline_v2_block(nomifun_learning::verify_batch_enabled(), basis_register)
     } else {
         String::new()
     };
@@ -359,7 +407,7 @@ static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> = LazyLock::new(|| {
 【结束条件】
 - 只有 ls_audit 报告无 danger 时才调用 ls_finish；被门禁拒绝时按报告继续修复。"#
     )
-});
+}
 
 /// Repair-loop system prompt: the audit report is the ONLY repair basis;
 /// the model patches locally and never rewrites the lesson wholesale.
@@ -583,7 +631,9 @@ impl LiveLessonContentAgentEngine {
                 "ts": nomifun_common::now_ms(),
                 "method": "lesson_agent_turn",
                 "ok": true,
-                "system": GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+                // ac6-1：首轮回印取与本次调用同一臂（声明在场 ∩ 开关 on 的
+                // 课时回印基础语域 static）。
+                "system": lesson_generate_system(context.graph.as_ref()),
                 "user": user_text,
             }));
         }
@@ -719,8 +769,10 @@ impl FlowCycle for LiveLessonContentAgentEngine {
         WIRE
     }
 
-    fn generate_system(&self) -> &'static str {
-        GENERATE_LESSON_AGENT_SYSTEM.as_str()
+    fn generate_system(&self, ctx: &Arc<LoopContext>) -> &'static str {
+        // ac6-1 基础语域取臂：声明在场 ∩ 开关 on → 基础语域 static；否则
+        // 基线 static（逐字节）。
+        lesson_generate_system(ctx.context.graph.as_ref())
     }
 
     fn repair_system(&self) -> &'static str {
@@ -1615,6 +1667,16 @@ fn lesson_user_text(context: &LessonGenerationContext) -> String {
                 &graph.goal,
                 &graph.degree_statement,
             ));
+            // 学习者基础声明行（ac6-1，语域三处同开同关——票面定案）：开关
+            // off 或声明未声明整行省略 = 提示词逐字节基线（研究生课 off 臂
+            // 对照的机械保证）；行值 trim 折叠在渲染函数内单点收敛。
+            if nomifun_learning::basis_register_enabled() {
+                if let Some(line) =
+                    nomifun_learning::render_learner_basis_line(&graph.learner_basis)
+                {
+                    text.push_str(&line);
+                }
+            }
             // 时长预算（k03，learnhub #154）：结构阶段估的节点尺寸锚——
             // 规划节容量与写作都对照它；allo 图节点列恒有值。
             if let Some(line) =
@@ -2743,6 +2805,25 @@ mod tests {
         }
     }
 
+    // ac6-1 测试夹具：带课程行基础声明的图节点上下文（其余字段取最小
+    // 形——行渲染差分钉只看「学习者基础声明」行的有无）。
+    fn graph_context_with_basis(learner_basis: &str) -> GraphLessonContext {
+        GraphLessonContext {
+            goal: "通盘认识期权交易".into(),
+            degree_statement: "聚焦场内标准期权，不含结构性产品".into(),
+            prerequisite_path: String::new(),
+            upcoming_nodes: String::new(),
+            concept_faces: None,
+            est_minutes: Some(20),
+            known_names: None,
+            teaches_tiers: Vec::new(),
+            precedents: Vec::new(),
+            intent: None,
+            scope: None,
+            learner_basis: learner_basis.to_owned(),
+        }
+    }
+
     /// 学习图节点的用户回合：图语义段落（目标/范围/前置路径/后续节点）取代
     /// 课程目录/模块/下一课段；无摘录时以学习图专用「无简报」句兜底。
     #[test]
@@ -2761,6 +2842,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("学习图节点"));
@@ -2799,6 +2881,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("从零讲起"));
@@ -2824,6 +2907,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("学习目标：理解衍生品的基础计量工具\n"), "{text}");
@@ -2849,6 +2933,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("学习图节点（"), "{text}");
@@ -2879,6 +2964,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("概念面"));
@@ -2922,6 +3008,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("时长预算：20 分钟"), "{text}");
@@ -2953,6 +3040,7 @@ mod tests {
             }],
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let text = lesson_user_text(&context);
         // Known Names 行：名单 + 边界措辞（冒烟判据①机械 grep 面）。
@@ -2983,6 +3071,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         let bare_text = lesson_user_text(&bare);
         assert!(!bare_text.contains("课程已知概念"), "{bare_text}");
@@ -3016,6 +3105,7 @@ mod tests {
                 precedents: Vec::new(),
                 intent: intent.map(str::to_owned),
                 scope: scope.map(str::to_owned),
+                learner_basis: String::new(),
             });
             context
         };
@@ -3101,6 +3191,170 @@ mod tests {
         // j07 基线条款仍在（回归护栏）。
         assert!(system.contains("先推后练"));
         assert!(system.contains("对照要真对照"));
+    }
+
+    // ac6-1：基础语域（NOMI_LEARNING_BASIS_REGISTER）——R11 受众条款两臂
+    // 与「学习者基础声明」行。零基础/未声明不回归是机械保证（差分钉）。
+
+    // R11 现行条款锚钉（ac6-1）：锚逐字在写作成色块内——漂移即 on 臂
+    // 替换落空（下面的差分钉测试会跟着红）。
+    #[test]
+    fn r11_audience_clause_anchor_is_pinned_in_the_discipline_block() {
+        assert!(
+            CONTENT_DISCIPLINE_V2_CN.contains(R11_AUDIENCE_CLAUSE_CN),
+            "R11 基线锚漂移——ac6-1 换臂会落空"
+        );
+        assert!(
+            !CONTENT_DISCIPLINE_V2_CN.contains(R11_BASIS_AUDIENCE_CLAUSE_CN),
+            "基线块不得预装基础语域条款"
+        );
+    }
+
+    // ac6-1 R11 两臂（纯函数面，env 不进单测）：基线臂 R11 现行条款逐字
+    // 在位；基础语域臂换基础语域条款、R11 标记保留；差分钉——on 臂 =
+    // 基线臂做恰一次 R11 替换（其余字节恒同，零基础课不回归）。
+    #[test]
+    fn lesson_agent_system_r11_register_swaps_audience_clause_on_basis_arm() {
+        let baseline = generate_lesson_agent_system(false);
+        let basis_arm = generate_lesson_agent_system(true);
+        assert!(baseline.contains(R11_AUDIENCE_CLAUSE_CN), "{baseline}");
+        assert!(
+            !baseline.contains(R11_BASIS_AUDIENCE_CLAUSE_CN),
+            "基线臂不得含基础语域条款: {baseline}"
+        );
+        assert!(basis_arm.contains(R11_BASIS_AUDIENCE_CLAUSE_CN), "{basis_arm}");
+        assert!(
+            !basis_arm.contains(R11_AUDIENCE_CLAUSE_CN),
+            "on 臂不得残留现行受众条款"
+        );
+        // R11 标记保留（跨宿 R 编号互钉不动——r14_marker 测试同款口径）。
+        assert!(basis_arm.contains("受众语域（R11）"), "{basis_arm}");
+        assert_eq!(
+            basis_arm,
+            baseline.replacen(R11_AUDIENCE_CLAUSE_CN, R11_BASIS_AUDIENCE_CLAUSE_CN, 1),
+            "on 臂 = 基线臂 + 恰一次 R11 替换（其余字节恒同）"
+        );
+    }
+
+    // ac6-1「学习者基础声明」行（语域三处同开同关——票面定案：off 或未声明
+    // 提示词逐字节基线，研究生课 off 臂对照的机械保证）：开关 on + 声明非空
+    // 渲染一行（紧跟程度声明行）；开关 off（哪怕声明在场）与空/空白整行
+    // 省略；差分钉——未声明输出 = 在场输出减恰那一行（其余字节恒同）；
+    // 传统路径恒零。env 是进程全局态：`#[serial]` + 守卫恢复。
+    #[test]
+    #[serial_test::serial]
+    fn lesson_user_text_renders_learner_basis_line_only_when_declared_and_switch_on() {
+        const BASIS_LINE: &str = "学习者基础声明：已修完宏观经济学与线性代数\n";
+        let mut declared = lesson_context();
+        declared.clear_grounding();
+        declared.graph = Some(graph_context_with_basis("已修完宏观经济学与线性代数"));
+        let mut undeclared = lesson_context();
+        undeclared.clear_grounding();
+        undeclared.graph = Some(graph_context_with_basis(""));
+
+        // 缺省 off：声明在场也不渲染该行——off 臂与未声明输出逐字节一致。
+        let _off = nomifun_learning::switch_env_guard(
+            nomifun_learning::BASIS_REGISTER_SWITCH_ENV,
+            None,
+        );
+        let off_text = lesson_user_text(&declared);
+        assert!(!off_text.contains("学习者基础声明"), "{off_text}");
+        assert_eq!(
+            off_text,
+            lesson_user_text(&undeclared),
+            "off 臂 = 基线（声明在场不改变提示词——票面验收②）"
+        );
+
+        // on 臂：声明在场渲染一行，紧跟程度声明行；未声明仍省行。
+        drop(_off);
+        let _on = nomifun_learning::switch_env_guard(
+            nomifun_learning::BASIS_REGISTER_SWITCH_ENV,
+            Some("on"),
+        );
+        let text = lesson_user_text(&declared);
+        assert!(text.contains(BASIS_LINE), "{text}");
+        let degree_idx = text.find("程度声明：").expect("degree line present");
+        let basis_idx = text.find("学习者基础声明：").expect("basis line present");
+        assert!(
+            degree_idx < basis_idx,
+            "基础声明行紧跟程度声明行之后: {text}"
+        );
+        let undeclared_text = lesson_user_text(&undeclared);
+        assert!(
+            !undeclared_text.contains("学习者基础声明"),
+            "{undeclared_text}"
+        );
+        assert_eq!(
+            text.replace(BASIS_LINE, ""),
+            undeclared_text,
+            "未声明输出 = 在场输出减恰那一行（其余字节恒同）"
+        );
+
+        // 空白折叠同省行。
+        let mut blank = lesson_context();
+        blank.clear_grounding();
+        blank.graph = Some(graph_context_with_basis("   "));
+        assert!(!lesson_user_text(&blank).contains("学习者基础声明"));
+
+        // 传统路径（graph None）恒零。
+        let plain = lesson_user_text(&lesson_context());
+        assert!(!plain.contains("学习者基础声明"), "{plain}");
+    }
+
+    // ac6-1 取臂缝（env 是进程全局态：`#[serial]` + 守卫恢复）：缺省
+    //（off）恒基线 static；显式 on + 声明在场 → 基础语域 static；on +
+    // 无图/声明未声明 → 基线 static。static 内容面钉：两份 static 与纯
+    // 函数两臂各自身上带恰自己的 R11 条款。
+    #[test]
+    #[serial_test::serial]
+    fn lesson_generate_system_selects_basis_arm_only_for_declared_basis_and_switch_on() {
+        let declared = graph_context_with_basis("已修完宏观经济学与线性代数");
+        let undeclared = graph_context_with_basis("");
+        let _off = nomifun_learning::switch_env_guard(
+            nomifun_learning::BASIS_REGISTER_SWITCH_ENV,
+            None,
+        );
+        assert_eq!(
+            lesson_generate_system(Some(&declared)),
+            GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+            "缺省 off（声明在场）= 基线 static"
+        );
+        assert_eq!(
+            lesson_generate_system(None),
+            GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+            "缺省 off（无图）= 基线 static"
+        );
+        drop(_off);
+        let _on = nomifun_learning::switch_env_guard(
+            nomifun_learning::BASIS_REGISTER_SWITCH_ENV,
+            Some("on"),
+        );
+        assert_eq!(
+            lesson_generate_system(Some(&declared)),
+            GENERATE_LESSON_AGENT_SYSTEM_BASIS.as_str(),
+            "on + 声明在场 = 基础语域 static"
+        );
+        assert_eq!(
+            lesson_generate_system(Some(&undeclared)),
+            GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+            "on + 声明未声明 = 基线 static（逐字节不回归）"
+        );
+        assert_eq!(
+            lesson_generate_system(None),
+            GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+            "on + 无图上下文 = 基线 static"
+        );
+        // 内容面钉：基础语域 static 确含新条款、基线 static 确不含。
+        assert!(
+            GENERATE_LESSON_AGENT_SYSTEM_BASIS
+                .as_str()
+                .contains(R11_BASIS_AUDIENCE_CLAUSE_CN)
+        );
+        assert!(
+            !GENERATE_LESSON_AGENT_SYSTEM
+                .as_str()
+                .contains(R11_BASIS_AUDIENCE_CLAUSE_CN)
+        );
     }
 
     /// R14 跨宿互钉（w1 评审修复，轻量漂移钉）：非对称孪生的两宿各自携带
@@ -3642,6 +3896,7 @@ mod tests {
             precedents: Vec::new(),
             intent: None,
             scope: None,
+            learner_basis: String::new(),
         });
         context
     }
@@ -3907,6 +4162,7 @@ mod tests {
             precedents: Vec::new(),
             intent: Some("建立边界层贴壁黏性直观".into()),
             scope: Some("只教层流边界层概念；不展开湍流转捩".into()),
+            learner_basis: String::new(),
         });
         let draft_slot = Arc::new(Mutex::new(None));
         let published_slot = Arc::new(Mutex::new(None));
@@ -4586,14 +4842,14 @@ mod tests {
     /// 逐字等于基线常量；其余条款两臂逐字一致（纯函数面——env 不进单测）。
     #[test]
     fn discipline_v2_block_batch_sentence_only_on_batch_arm() {
-        let off = discipline_v2_block(false);
+        let off = discipline_v2_block(false, false);
         assert_eq!(
             off, CONTENT_DISCIPLINE_V2_CN,
             "off 臂 = 基线块逐字（结构保证：直接回基线常量）"
         );
         assert!(!off.contains("claims"), "基线块不提批量: {off}");
 
-        let on = discipline_v2_block(true);
+        let on = discipline_v2_block(true, false);
         // 其余条款逐字一致：把 R14 行剥掉后两臂全等。
         let strip_r14 = |block: &str| {
             block
@@ -6650,6 +6906,7 @@ mod tests {
             precedents: Vec::new(),
             intent: Some("建立边界层贴壁黏性直观".into()),
             scope: Some("只教无滑移条件与贴壁薄层；不教湍流转捩".into()),
+            learner_basis: String::new(),
         });
         context
     }

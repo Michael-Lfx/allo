@@ -332,7 +332,11 @@ pub(crate) trait FlowCycle: Send + Sync {
     fn budgets(&self) -> LoopBudgets;
     /// 线上翻译差异表。
     fn wire(&self) -> WireConfig;
-    fn generate_system(&self) -> &'static str;
+    /// 生成循环 system 提示词（`&'static str`——开关/数据驱动的多臂装配经
+    /// 静态双臂选择，不在热路径拼串）。ac6-1 起 ctx 入参：课时内容循环按
+    /// 课程行基础声明在场 ∩ `NOMI_LEARNING_BASIS_REGISTER` 选基础语域臂；
+    /// 大纲循环不读 ctx（恒同一份）。
+    fn generate_system(&self, ctx: &Arc<Self::Ctx>) -> &'static str;
     fn repair_system(&self) -> &'static str;
     /// 工具白名单。`repair_face = true` 表示修复轮（大纲/课时收窄掉 start
     /// 工具；学习图无 start 工具，两个面相同）。
@@ -427,7 +431,7 @@ pub(crate) async fn run_loops<F: FlowCycle>(
     let loop_result = run_agent_loop(
         provider.clone(),
         model,
-        flow.generate_system(),
+        flow.generate_system(&ctx),
         user_text,
         &generate_tools,
         budgets.generate_max_rounds,
