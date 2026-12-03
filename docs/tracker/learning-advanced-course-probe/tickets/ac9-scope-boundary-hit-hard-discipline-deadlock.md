@@ -153,6 +153,14 @@ N 轮不变」在盲改期会误杀干净臂）。
   danger 码恒空，该判据会误杀干净臂；粘滞 finding 恰是审计缺席时循环层唯一能看见
   的信号。只动生成段，修复段与提示词不动。
 - **Q23 并入本票**：两项施工后重建二进制，一次性跑 7 轮验收（Q6 / Q19）。
+- **Q22 修订（2026-12-04 验收中实证，自主裁决）**：粘滞计数只认**内容闸门类**
+  finding（`GENERATE_STICKY_FINDING_KINDS = scope_boundary_hit /
+  activity_scope_boundary_hit`）。原因：第一版按「任何 danger」计数，验收 Run 1
+  在 generate 第 7 轮就以粘滞 finding 移交修复段——粘滞的是
+  `section_body_missing`：模型逐节写正文，未写到的节当然在每次 patch 报告里
+  「缺正文」。按第一版，任何 ≥5 节、逐节写的课时都会中途被打断。Q22 的动机
+  （before 臂 48–49 次原样复现）从头到尾只有 scope 命中一类；其余 danger 种类
+  在有死磕证据之前不计数。`patch_danger_codes` 观测面照旧记全部 danger 种类。
 
 ## 第二段施工记录（2026-12-03，子代理在 `feat/learn1202-ac` 施工，并回主干 `bc3271250`）
 
