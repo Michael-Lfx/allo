@@ -42,6 +42,7 @@
 | `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | open（after-r2 验收 PASS；Q22 修订施工中，修订后重跑 7 轮） | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
 | `ac11` | 教学范围排除词漏提取（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面） | task | `ac9` | open | [tickets/ac11-scope-exclusion-under-extraction.md](tickets/ac11-scope-exclusion-under-extraction.md) |
 | `ac12` | 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲 | research | — | open（只立票，候选 A 批量提示待探针） | [tickets/ac12-verify-math-prewrite-spin.md](tickets/ac12-verify-math-prewrite-spin.md) |
+| `ac13` | 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败） | research | — | open（只立票，闸门语义待裁决） | [tickets/ac13-schedule-redline-domain-words.md](tickets/ac13-schedule-redline-domain-words.md) |
 
 ### B 组：高起点 / 中间态场景架构瓶颈（问题一核心线）
 
@@ -108,6 +109,7 @@
   - [`ac4` 关闭](tickets/ac4-create-modal-missing-basis-and-proficiency.md)，[探针报告](assets/ac4-learner-basis-probe-2026-12-03.md)：基础声明**真的抬高了地形地板**且抬到声明水平；`basic` 档变成「离地板的距离」（`expert` 塌到 1 块、课不变短）；高基础首生长不再撞死但机械墙与教练语域原样（`ac6` 线 A/C 需求成立）。网关对相同 prompt 有确定性缓存（A1 5s 回放）。
   - **第三轮 grill 定案（Q21–Q23，详见 `ac9` 票面）**：正文面豁免词表六项（`不分 / 不区分 / 不作区分 / 不定义 / 不讨论 / 不在本节`，只扩 `MENTION_NEGATIONS_EXTRA`，不动 `BOUNDARY_MARKERS`）；熔断判据 = 同一 danger（kind + 节）在连续 5 次 patch 报告中原样复现 → 既有提前移交（保留 revision 停滞判据，轮次日志加 `patch_danger_codes`）；两项并入 `ac9` 后重建二进制一次性 7 轮验收。
 - **2026-12-04 凌晨 ac9 首次最终验收（after-r2 二进制，[报告](assets/ac9-final-acceptance-2026-12-03.md)）**：Q19 判据 **PASS**——7/7 发布、0 撞满 50 轮、0 坏 JSON；171 轮 / 616s / 265 万输入字符。**Q21 真机实证**：《雷诺数》写出「……都不在本节点内」诚实边界句（`转捩判据` 是排除词，唯一命中的豁免标记是 Q21 新增的 `不在本节`）并零命中通过；跨词「那层流体」与裸 `递归`（26 次 / 15 次）照常出现不再被打回；Run 2 修复段的 4 次 `scope_boundary_hit` 4 轮自愈。**但暴露两件事**：① **Q22 第一版系统性误触发**——6/7 轮在 generate 第 5 次 patch 就移交修复段，粘滞的是 `section_body_missing` / `activities_too_few`（逐节写作期天然连续「缺正文」），自主裁决修订为只认内容闸门类 finding（`scope_boundary_hit` / `activity_scope_boundary_hit`），施工中，修订后须重建二进制重跑 7 轮；② **第三种烧轮形态**《雷诺数》Run 5 开写前连打 38 次 `verify_math`（revision 恒 0，两道熔断全盲），16 次存档生成里 1 次，立票 `ac12` 只记不施工。观测缺口：`agent_loop_end` 行不落 `reason`，随 Q22 修订一并补。
+- **2026-12-04 凌晨 ac10 后端真机核验（after-r2，[报告](assets/ac10-live-check-2026-12-04.md)）**：九项全 PASS（落行即持久、prompt 逐字携带、重生成保留 / 更新 / 清空、501 字 400）。顺带两件事：① 内行课 MVCC 在「程度声明省略」下结构 **9 轮 5 败**，死因是排期红线子串扫「计划」命中「执行计划」→ 新票 `ac13`（闸门语义，待用户裁决，不施工）；内行课 `01a23ccd-…` 在结构缺席下长出首批 5 节点（难度 2–3，评审 pass）。② Q22 修订已并回（`d6148c4d9`），`-r3` 二进制就绪，最终 7 轮验收重跑中。
 - **2026-12-03 晚第三轮续 grill（Q24–Q34，`ac5` / `ac6` 研究票关闭，详见各票定案段）**：
   - **`ac5`**：熟手直入以**基础声明为主入口**（探针证明抬地板消化掉了地板以下硬前置，不引入结构化「已声明基线域」）；路线 1 / 路线 3 / 「一键标为已会」本波不做。「暂无对应知识组」门改为不可勾选的**前提自检参考项**（`ac5-1`）；术语**起点地板**、**难度档位**（语义 = 离地板的距离，不对学习者做判定）落册；`goal-decomposition` 第 33 行「从零基础起排」措辞挂开关条件化（`ac5-2`，与 `ac6-1` 同批 A/B）。
   - **`ac6`**：线 C → `ac6-1`（基础声明非空时教练语域 + 课时 R11 同时条件化 + 基础声明进课时上下文；scope 自洽条款并入同开关族；缺省 off；配对 A/B = 零基础课 × 2 不回归 + 研究生课 × 2 改善）；线 B → 降观察项不立项（声明在场时评审更准而非放水，样本 = 1）；线 A → `ac6-2`（切词压缩用真实点名清单回放夹具 + 两类格式死因在提取侧修，不放宽整份作废纪律）。
