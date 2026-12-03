@@ -1417,14 +1417,50 @@ impl Render for FlowyApp {
                 app.open_search(cx);
             }));
         root = root.relative();
+        if flowy_ui::should_render_custom_caption_bar(
+            cfg!(target_os = "macos"),
+            cfg!(target_os = "windows"),
+            window.window_decorations(),
+        ) {
+            root = root.child(self.window_caption_bar(window, cx));
+        }
         let background = if self.screen == Screen::Login {
-            div()
+            let login_root = div()
                 .id("login-root")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .relative()
-                .child(self.login_canvas(window, cx))
+                .relative();
+            #[cfg(target_os = "macos")]
+            let login_root = login_root
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("login-drag-strip")
+                        .w_full()
+                        .h(px(flowy_ui::TOP_BAR_HEIGHT))
+                        .flex_shrink_0()
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            |event, window, _cx| {
+                                if event.click_count == 2 {
+                                    window.zoom_window();
+                                }
+                            },
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.login_canvas(window, cx)),
+                );
+            #[cfg(not(target_os = "macos"))]
+            let login_root = login_root.child(self.login_canvas(window, cx));
+            login_root
         } else {
             div()
                 .id("main-background")
@@ -1722,7 +1758,7 @@ fn place<M: InputModeKind>(
     field.update(cx, |state, cx| state.set_value(text, window, cx));
 }
 
-fn product_mark(size: f32) -> gpui::Img {
+pub(super) fn product_mark(size: f32) -> gpui::Img {
     static LOGO: OnceLock<Arc<gpui::Image>> = OnceLock::new();
     let image = LOGO.get_or_init(|| {
         Arc::new(gpui::Image::from_bytes(

@@ -94,6 +94,7 @@ impl StudioPanel {
                         a11y,
                         &self.theme,
                     )
+                    .occlude()
                     .debug_selector(|| "chat-workspace-path".to_owned())
                     .flex_shrink(1.0)
                     .min_w_0()
@@ -187,6 +188,16 @@ impl StudioPanel {
             .trailing(self.render_global_status_triggers(cx));
         if let Some(nav) = self.render_collapsed_shell_nav(cx) {
             bar = bar.leading(nav);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            bar = bar
+                .leading_inset(if !self.shell_nav.dock_visible {
+                    px(theme::MACOS_TRAFFIC_LIGHT_INSET)
+                } else {
+                    px(0.)
+                })
+                .draggable(true);
         }
         bar.render(&self.theme)
             .debug_selector(|| "automation-top-bar".to_owned())
@@ -294,6 +305,17 @@ impl StudioPanel {
 
         if !is_blank_home {
             bar = bar.center(self.space_breadcrumb(window, cx));
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            bar = bar
+                .leading_inset(if !self.shell_nav.dock_visible {
+                    px(theme::MACOS_TRAFFIC_LIGHT_INSET)
+                } else {
+                    px(0.)
+                })
+                .draggable(true);
         }
 
         bar.render(&self.theme)

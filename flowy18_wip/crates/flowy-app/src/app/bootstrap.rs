@@ -306,9 +306,14 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(gpui::SharedString::from(crate::brand::product())),
-            appears_transparent: false,
+            appears_transparent: true,
+            #[cfg(target_os = "macos")]
+            traffic_light_position: Some(gpui::point(px(14.), px(16.))),
+            #[cfg(not(target_os = "macos"))]
             traffic_light_position: None,
         }),
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         window_min_size: Some(size(px(900.), px(640.))),
         ..WindowOptions::default()
     };
@@ -337,17 +342,7 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
     window
         .update(cx, |app, window, cx| {
             window.on_window_should_close(cx, |window, cx| {
-                // Hide to the tray only when a tray icon exists to bring the
-                // window back; otherwise closing would strand the process
-                // with no window and no way to quit.
-                if flowy_shell::tray_available() {
-                    // gpui-pre has no `Window::set_visible`, so minimizing is
-                    // the closest "keep the process alive" move the tray can
-                    // still restore from.
-                    window.minimize_window();
-                    return false;
-                }
-                cx.quit();
+                handle_main_window_close(window, cx);
                 false
             });
             app.apply_appearance(window, cx);
@@ -369,6 +364,19 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
         })
         .ok();
     window
+}
+
+/// Shared close behavior for both OS `WM_CLOSE`/close triggers and the custom
+/// window caption bar's close button: minimize when a tray icon exists to
+/// restore the window, otherwise quit cleanly.
+pub(super) fn handle_main_window_close(window: &gpui::Window, cx: &App) {
+    if flowy_shell::tray_available() {
+        // gpui-pre has no `Window::set_visible`, so minimizing is the closest
+        // "keep the process alive" move the tray can still restore from.
+        window.minimize_window();
+        return;
+    }
+    cx.quit();
 }
 
 static SHELL_MAIN: OnceLock<

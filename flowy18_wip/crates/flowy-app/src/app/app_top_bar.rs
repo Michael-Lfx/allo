@@ -3,7 +3,7 @@
 use super::{FlowyApp, Screen, Section};
 use flowy_studio::StudioSurface;
 use flowy_ui as theme;
-use gpui::{AnyElement, Context, SharedString, div, prelude::*};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PushSectionAction {
@@ -69,38 +69,84 @@ impl FlowyApp {
         }
     }
 
+    fn shell_nav_labels(&self) -> theme::ShellNavLabels {
+        theme::ShellNavLabels {
+            toggle_dock: self.t("titlebar.toggle_dock").into(),
+            search: self.t("titlebar.search").into(),
+            back: self.t("titlebar.back").into(),
+            forward: self.t("titlebar.forward").into(),
+        }
+    }
+
+    fn shell_nav_handler(
+        cx: &Context<'_, Self>,
+    ) -> impl Fn(theme::ShellNavCommand, &mut Window, &mut gpui::App) + Clone + 'static
+    {
+        let weak = cx.entity().downgrade();
+        move |cmd, _window, cx| {
+            let _ = weak.update(cx, |app, cx| {
+                app.handle_shell_nav(cmd, cx);
+            });
+        }
+    }
+
     fn render_shell_nav(
         &self,
         split: bool,
         cx: &Context<'_, Self>,
     ) -> gpui::Div {
-        let weak = cx.entity().downgrade();
         theme::shell_nav_controls(
             self.shell_nav_state(cx),
-            theme::ShellNavLabels {
-                toggle_dock: self.t("titlebar.toggle_dock").into(),
-                search: self.t("titlebar.search").into(),
-                back: self.t("titlebar.back").into(),
-                forward: self.t("titlebar.forward").into(),
-            },
+            self.shell_nav_labels(),
             split,
             &self.theme,
-            move |cmd, _window, cx| {
-                let _ = weak.update(cx, |app, cx| {
-                    app.handle_shell_nav(cmd, cx);
-                });
+            Self::shell_nav_handler(cx),
+        )
+    }
+
+    pub(super) fn window_caption_bar(
+        &self,
+        window: &Window,
+        _cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        theme::WindowCaptionBar::new(
+            "window-caption-bar",
+            theme::WindowCaptionLabels {
+                title: crate::brand::product().into(),
+                minimize: self.t("titlebar.minimize").into(),
+                maximize: self.t("titlebar.maximize").into(),
+                restore: self.t("titlebar.restore").into(),
+                close: self.t("titlebar.close").into(),
             },
         )
+        .brand_mark(super::product_mark(16.))
+        .on_close(|window, cx| {
+            super::bootstrap::handle_main_window_close(window, cx);
+        })
+        .render(window, &self.theme)
+        .debug_selector(|| "window-caption-bar".to_owned())
     }
 
     pub(super) fn dock_top_bar(
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        theme::TopBar::new("dock-top-bar")
+        let (leading, trailing) = theme::shell_nav_split_groups(
+            self.shell_nav_state(cx),
+            self.shell_nav_labels(),
+            cfg!(target_os = "macos"),
+            &self.theme,
+            Self::shell_nav_handler(cx),
+        );
+        let bar = theme::TopBar::new("dock-top-bar")
             .surface(theme::TopBarSurface::Dock)
-            .leading(self.render_shell_nav(true, cx))
-            .render(&self.theme)
+            .leading(leading)
+            .trailing(trailing);
+        #[cfg(target_os = "macos")]
+        let bar = bar
+            .leading_inset(gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET))
+            .draggable(true);
+        bar.render(&self.theme)
             .debug_selector(|| "dock-top-bar".to_owned())
     }
 
@@ -123,8 +169,14 @@ impl FlowyApp {
             .gap(self.theme.space(8.))
             .child(theme::top_bar_title(title, &self.theme))
             .when_some(center_trailing, |row, extra| {
-                row.child(div().flex_1().min_w_0())
-                    .child(div().flex_none().flex().items_center().child(extra))
+                row.child(div().flex_1().min_w_0()).child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .occlude()
+                        .child(extra),
+                )
             });
 
         let mut bar = theme::TopBar::new(id)
@@ -133,6 +185,16 @@ impl FlowyApp {
             .trailing(triggers);
         if !self.dock_visible {
             bar = bar.leading(self.render_shell_nav(false, cx));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            bar = bar
+                .leading_inset(if !self.dock_visible {
+                    gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET)
+                } else {
+                    gpui::px(0.)
+                })
+                .draggable(true);
         }
         bar.render(&self.theme)
             .debug_selector(move || id.to_owned())
@@ -703,6 +765,89 @@ mod tests {
         assert!(
             !has_visible_toggle,
             "Screen::Login must render zero shell toolbar controls"
+        );
+        #[cfg(target_os = "windows")]
+        {
+            let caption = vcx.debug_bounds("window-caption-bar").expect(
+                "Screen::Login on Windows must render 30px window-caption-bar",
+            );
+            assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
+        }
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn dock_top_bar_nav_is_symmetrical_at_248px_and_sits_below_caption_bar(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("dock-nav-symmetry");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        let (toggle_label, search_label, back_label, forward_label) = app
+            .update(&mut vcx, |app, _| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                app.dock_visible = true;
+                (
+                    app.t("titlebar.toggle_dock"),
+                    app.t("titlebar.search"),
+                    app.t("titlebar.back"),
+                    app.t("titlebar.forward"),
+                )
+            });
+        settle_frames(&mut vcx);
+
+        let dock_bar = vcx
+            .debug_bounds("dock-top-bar")
+            .expect("dock-top-bar must render on Screen::Main");
+        #[cfg(target_os = "windows")]
+        {
+            let caption = vcx
+                .debug_bounds("window-caption-bar")
+                .expect("window-caption-bar must render on Windows Main");
+            assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
+            assert!(
+                caption.bottom() <= dock_bar.top() + px(0.5),
+                "30px caption bar {caption:?} must sit above 44px dock-top-bar {dock_bar:?}"
+            );
+        }
+
+        let (toggle, search, back, forward) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|n| {
+                        n.visible() && n.role() == Some(gpui::Role::Button)
+                    })
+                    .unwrap_or_else(|| panic!("missing visible {label}"))
+                    .bounds()
+            };
+            (
+                find(&toggle_label),
+                find(&search_label),
+                find(&back_label),
+                find(&forward_label),
+            )
+        });
+        assert!(
+            dock_bar.right() - forward.right() <= px(16.0),
+            "titlebar-forward {forward:?} must sit flush near right edge of dock-top-bar {dock_bar:?}"
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert!(
+            toggle.left() - dock_bar.left() <= px(16.0),
+            "titlebar-toggle-dock {toggle:?} must sit flush near left edge of dock-top-bar {dock_bar:?}"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            toggle.left() - dock_bar.left() >= px(75.5),
+            "titlebar-toggle-dock {toggle:?} must clear macOS 76px inset on {dock_bar:?}"
+        );
+        assert!(
+            back.left() - search.right() >= px(40.0),
+            "left nav {search:?} and right nav {back:?} must split symmetrically across 248px dock"
         );
 
         drop(app);

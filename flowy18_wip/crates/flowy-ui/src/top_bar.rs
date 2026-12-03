@@ -60,6 +60,8 @@ pub struct TopBar {
     id: ElementId,
     surface: TopBarSurface,
     bottom_divider: bool,
+    leading_inset: Pixels,
+    draggable: bool,
     leading: Option<AnyElement>,
     center: Option<AnyElement>,
     trailing: Option<AnyElement>,
@@ -71,6 +73,8 @@ impl TopBar {
             id: id.into(),
             surface: TopBarSurface::Canvas,
             bottom_divider: true,
+            leading_inset: px(0.),
+            draggable: false,
             leading: None,
             center: None,
             trailing: None,
@@ -84,6 +88,18 @@ impl TopBar {
 
     pub const fn bottom_divider(mut self, show: bool) -> Self {
         self.bottom_divider = show;
+        self
+    }
+
+    /// Reserves extra horizontal left clearance (for example macOS native traffic lights).
+    pub const fn leading_inset(mut self, inset: Pixels) -> Self {
+        self.leading_inset = inset;
+        self
+    }
+
+    /// Enables window dragging (`WindowControlArea::Drag`) and double-click zoom on empty space.
+    pub const fn draggable(mut self, draggable: bool) -> Self {
+        self.draggable = draggable;
         self
     }
 
@@ -104,20 +120,59 @@ impl TopBar {
 
     #[must_use]
     pub fn render(self, theme: &ResolvedTheme) -> Stateful<Div> {
+        let bar_id = self.id;
+        let pad_left = if self.leading_inset > px(12.) {
+            self.leading_inset
+        } else {
+            px(12.)
+        };
+        let pad_right = if self.leading_inset > px(0.) {
+            px(8.)
+        } else {
+            px(12.)
+        };
+        let slot_gap = if self.leading_inset > px(0.) {
+            px(4.)
+        } else {
+            px(8.)
+        };
+
         let mut row = div()
+            .id((bar_id.clone(), "row"))
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(12.))
+            .pl(pad_left)
+            .pr(pad_right)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.));
+            .gap(slot_gap);
+
+        if self.draggable {
+            row = row.window_control_area(gpui::WindowControlArea::Drag);
+            #[cfg(not(target_os = "windows"))]
+            {
+                row = row.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    |event, window, _cx| {
+                        if event.click_count == 2 {
+                            window.zoom_window();
+                        }
+                    },
+                );
+            }
+        }
 
         if let Some(center) = self.center {
             if let Some(leading) = self.leading {
                 row = row.child(
-                    div().flex_none().flex().items_center().child(leading),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .when(self.draggable, InteractiveElement::occlude)
+                        .child(leading),
                 );
             }
             row = row.child(
@@ -138,12 +193,18 @@ impl TopBar {
             });
         }
         if let Some(trailing) = self.trailing {
-            row = row
-                .child(div().flex_none().flex().items_center().child(trailing));
+            row = row.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .when(self.draggable, InteractiveElement::occlude)
+                    .child(trailing),
+            );
         }
 
         div()
-            .id(self.id)
+            .id(bar_id)
             .w_full()
             .h(px(TOP_BAR_HEIGHT))
             .flex_shrink_0()
@@ -163,6 +224,8 @@ impl std::fmt::Debug for TopBar {
             .field("id", &self.id)
             .field("surface", &self.surface)
             .field("bottom_divider", &self.bottom_divider)
+            .field("leading_inset", &self.leading_inset)
+            .field("draggable", &self.draggable)
             .field("has_leading", &self.leading.is_some())
             .field("has_center", &self.center.is_some())
             .field("has_trailing", &self.trailing.is_some())
@@ -587,9 +650,140 @@ pub struct ShellNavLabels {
     pub forward: SharedString,
 }
 
-/// Renders the shell's four persistent navigation controls while preserving
-/// stable IDs (`titlebar-toggle-dock`, `titlebar-search`, `titlebar-back`,
-/// `titlebar-forward`).
+const SPLIT_NAV_COMPACT_WIDTH: f32 = 24.0;
+
+struct NavButtonSpec {
+    id: &'static str,
+    label: SharedString,
+    icon: icons::Icon,
+    disabled: bool,
+    active_tint: bool,
+    command: ShellNavCommand,
+}
+
+fn shell_nav_button(
+    spec: NavButtonSpec,
+    width: Option<Pixels>,
+    extent: Pixels,
+    theme: ResolvedTheme,
+    on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + 'static,
+) -> gpui::AnyElement {
+    let command = spec.command;
+    let mut btn = IconButton::new(
+        spec.id,
+        spec.label,
+        spec.icon.size(px(15.)).text_color(if spec.active_tint {
+            theme.ink()
+        } else {
+            theme.toolbar_icon()
+        }),
+    )
+    .variant(ControlVariant::Ghost)
+    .extent(extent)
+    .disabled(spec.disabled);
+    if let Some(width) = width {
+        btn = btn.width(width);
+    }
+    btn.render(&theme, move |_, window, cx| {
+        on_command(command, window, cx);
+    })
+}
+
+/// Splits the four shell nav buttons into left and right groups.
+///
+/// When `compact_width` is `true`, button width compacts to `24px` so all four
+/// controls plus `MACOS_TRAFFIC_LIGHT_INSET` (`76px`) fit inside `DOCK_MIN_WIDTH`
+/// (`200px`) at every density and font size.
+#[must_use]
+pub fn shell_nav_split_groups(
+    state: ShellNavState,
+    labels: ShellNavLabels,
+    compact_width: bool,
+    theme: &ResolvedTheme,
+    on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + Clone + 'static,
+) -> (Div, Div) {
+    let extent = top_bar_control_height(theme);
+    let width = compact_width.then(|| px(SPLIT_NAV_COMPACT_WIDTH));
+
+    let leading = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .occlude()
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-toggle-dock",
+                label: labels.toggle_dock,
+                icon: icons::panel_left(),
+                disabled: false,
+                active_tint: state.dock_visible,
+                command: ShellNavCommand::ToggleDock,
+            },
+            width,
+            extent,
+            *theme,
+            on_command.clone(),
+        ))
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-search",
+                label: labels.search,
+                icon: icons::search(),
+                disabled: false,
+                active_tint: false,
+                command: ShellNavCommand::OpenSearch,
+            },
+            width,
+            extent,
+            *theme,
+            on_command.clone(),
+        ));
+
+    let trailing = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .occlude()
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-back",
+                label: labels.back,
+                icon: icons::arrow_left(),
+                disabled: !state.can_back,
+                active_tint: false,
+                command: ShellNavCommand::Back,
+            },
+            width,
+            extent,
+            *theme,
+            on_command.clone(),
+        ))
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-forward",
+                label: labels.forward,
+                icon: icons::arrow_right(),
+                disabled: !state.can_forward,
+                active_tint: false,
+                command: ShellNavCommand::Forward,
+            },
+            width,
+            extent,
+            *theme,
+            on_command,
+        ));
+
+    (leading, trailing)
+}
+
+/// Renders the shell's four persistent navigation controls with stable IDs.
+///
+/// When `split` is `true`, renders symmetrical left (`[toggle][search]`) and
+/// right (`[back][forward]`) groups separated by a non-occluded flex spacer with
+/// no middle divider; when `false`, renders a compact strip with a trailing `1px`
+/// vertical hairline divider separating nav controls from the page title.
 #[must_use]
 pub fn shell_nav_controls(
     state: ShellNavState,
@@ -598,79 +792,93 @@ pub fn shell_nav_controls(
     theme: &ResolvedTheme,
     on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let extent = top_bar_control_height(theme);
-    let nav_btn = |id: &'static str,
-                   label: SharedString,
-                   icon: icons::Icon,
-                   disabled: bool,
-                   active_tint: bool,
-                   command: ShellNavCommand| {
-        let on_command = on_command.clone();
-        IconButton::new(
-            id,
-            label,
-            icon.size(px(15.)).text_color(if active_tint {
-                theme.ink()
-            } else {
-                theme.toolbar_icon()
-            }),
-        )
-        .variant(ControlVariant::Ghost)
-        .extent(extent)
-        .disabled(disabled)
-        .render(theme, move |_, window, cx| {
-            on_command(command, window, cx);
-        })
-    };
+    if split {
+        let (leading, trailing) =
+            shell_nav_split_groups(state, labels, true, theme, on_command);
+        return div()
+            .w_full()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(leading)
+            .child(div().flex_1().min_w(px(2.)).h_full())
+            .child(trailing);
+    }
 
+    let extent = top_bar_control_height(theme);
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(2.))
         .occlude()
-        .child(nav_btn(
-            "titlebar-toggle-dock",
-            labels.toggle_dock,
-            icons::panel_left(),
-            false,
-            state.dock_visible,
-            ShellNavCommand::ToggleDock,
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-toggle-dock",
+                label: labels.toggle_dock,
+                icon: icons::panel_left(),
+                disabled: false,
+                active_tint: state.dock_visible,
+                command: ShellNavCommand::ToggleDock,
+            },
+            None,
+            extent,
+            *theme,
+            on_command.clone(),
         ))
-        .child(nav_btn(
-            "titlebar-search",
-            labels.search,
-            icons::search(),
-            false,
-            false,
-            ShellNavCommand::OpenSearch,
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-search",
+                label: labels.search,
+                icon: icons::search(),
+                disabled: false,
+                active_tint: false,
+                command: ShellNavCommand::OpenSearch,
+            },
+            None,
+            extent,
+            *theme,
+            on_command.clone(),
         ))
-        .when(split, |row| {
-            row.child(
-                div()
-                    .mx(px(4.))
-                    .w(px(1.))
-                    .h(px(16.))
-                    .flex_none()
-                    .bg(theme.hairline()),
-            )
-        })
-        .child(nav_btn(
-            "titlebar-back",
-            labels.back,
-            icons::arrow_left(),
-            !state.can_back,
-            false,
-            ShellNavCommand::Back,
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-back",
+                label: labels.back,
+                icon: icons::arrow_left(),
+                disabled: !state.can_back,
+                active_tint: false,
+                command: ShellNavCommand::Back,
+            },
+            None,
+            extent,
+            *theme,
+            on_command.clone(),
         ))
-        .child(nav_btn(
-            "titlebar-forward",
-            labels.forward,
-            icons::arrow_right(),
-            !state.can_forward,
-            false,
-            ShellNavCommand::Forward,
+        .child(shell_nav_button(
+            NavButtonSpec {
+                id: "titlebar-forward",
+                label: labels.forward,
+                icon: icons::arrow_right(),
+                disabled: !state.can_forward,
+                active_tint: false,
+                command: ShellNavCommand::Forward,
+            },
+            None,
+            extent,
+            *theme,
+            on_command,
         ))
+        .child(
+            div()
+                .ml(px(6.))
+                .w(px(1.))
+                .h(px(16.))
+                .flex_none()
+                .bg(theme.hairline()),
+        )
 }
 
 #[cfg(test)]
@@ -1135,6 +1343,132 @@ mod tests {
                 && add_bounds.size == size(px(28.), px(28.)),
             "trailing + button must stay inside 320px bar; got {add_bounds:?}"
         );
+    }
+
+    #[gpui::test]
+    fn split_dock_nav_clears_macos_inset_at_min_dock_width_and_aligns_symmetrically(
+        cx: &mut TestAppContext,
+    ) {
+        struct DockNavHarness {
+            theme: ResolvedTheme,
+            width: f32,
+            leading_inset: f32,
+            draggable: bool,
+        }
+
+        impl Render for DockNavHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
+                let labels = ShellNavLabels {
+                    toggle_dock: "Toggle dock".into(),
+                    search: "Search".into(),
+                    back: "Back".into(),
+                    forward: "Forward".into(),
+                };
+                let (leading, trailing) = shell_nav_split_groups(
+                    ShellNavState {
+                        dock_visible: true,
+                        can_back: true,
+                        can_forward: true,
+                    },
+                    labels,
+                    self.leading_inset > 0.0,
+                    &self.theme,
+                    |_, _, _| {},
+                );
+                let bar = TopBar::new("dock-nav-test")
+                    .surface(TopBarSurface::Dock)
+                    .leading_inset(px(self.leading_inset))
+                    .draggable(self.draggable)
+                    .leading(leading)
+                    .trailing(trailing)
+                    .render(&self.theme)
+                    .debug_selector(|| "dock-nav-bar".to_owned());
+                div().w(px(self.width)).h(px(80.)).child(bar)
+            }
+        }
+
+        let comfortable = ResolvedTheme::resolve(
+            ThemeOptions {
+                density: Density::Comfortable,
+                font_size: 16,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        // Inner width of dock-top-bar inside a 200px DOCK_MIN_WIDTH column
+        // after 6px resize handle + 1px divider is 193px.
+        let (view, vcx) = cx.add_window_view(|_, _| DockNavHarness {
+            theme: comfortable,
+            width: 193.0,
+            leading_inset: crate::MACOS_TRAFFIC_LIGHT_INSET,
+            draggable: true,
+        });
+        draw_once(vcx);
+
+        let bar = vcx.debug_bounds("dock-nav-bar").expect("dock bar paints");
+        vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|n| {
+                        n.visible() && n.role() == Some(accesskit::Role::Button)
+                    })
+                    .unwrap_or_else(|| panic!("missing button {label}"))
+                    .bounds()
+            };
+            let toggle = find("Toggle dock");
+            let search = find("Search");
+            let back = find("Back");
+            let forward = find("Forward");
+            assert!(
+                toggle.left() >= bar.left() + px(75.5),
+                "toggle {toggle:?} must clear 76px traffic-light inset on {bar:?}"
+            );
+            assert!(
+                search.right() < back.left(),
+                "left pair {search:?} must not overlap right pair {back:?}"
+            );
+            assert!(
+                forward.right() <= bar.right() + px(0.5),
+                "forward {forward:?} must fit within min-width dock bar {bar:?}"
+            );
+        });
+
+        // Standard 248px non-inset dock renders symmetrical flush-left and flush-right groups.
+        view.update(vcx, |this, cx| {
+            this.width = 248.0;
+            this.leading_inset = 0.0;
+            this.draggable = false;
+            cx.notify();
+        });
+        draw_once(vcx);
+        let wide_bar = vcx
+            .debug_bounds("dock-nav-bar")
+            .expect("wide dock bar paints");
+        vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|n| {
+                        n.visible() && n.role() == Some(accesskit::Role::Button)
+                    })
+                    .unwrap_or_else(|| panic!("missing button {label}"))
+                    .bounds()
+            };
+            let toggle = find("Toggle dock");
+            let search = find("Search");
+            let back = find("Back");
+            let forward = find("Forward");
+            assert!(toggle.left() - wide_bar.left() <= px(16.0));
+            assert!(wide_bar.right() - forward.right() <= px(16.0));
+            assert!(back.left() - search.right() >= px(40.0));
+        });
     }
 
     fn draw_once(cx: &mut VisualTestContext) {

@@ -384,11 +384,13 @@ impl StudioPanel {
             .child(expand_trigger)
             .child(collapse_trigger);
 
-        theme::TopBar::new("drawer-top-bar")
+        let bar = theme::TopBar::new("drawer-top-bar")
             .surface(theme::TopBarSurface::Card)
             .leading(strip.render(&self.theme))
-            .trailing(trailing)
-            .render(&self.theme)
+            .trailing(trailing);
+        #[cfg(target_os = "macos")]
+        let bar = bar.draggable(true);
+        bar.render(&self.theme)
             .debug_selector(|| "drawer-top-bar".to_owned())
             .into_any_element()
     }

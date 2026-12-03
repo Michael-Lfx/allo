@@ -289,6 +289,7 @@ pub struct IconButton {
     icon: AnyElement,
     framed: bool,
     extent: Option<gpui::Pixels>,
+    width: Option<gpui::Pixels>,
     badge_count: usize,
 }
 impl IconButton {
@@ -302,6 +303,7 @@ impl IconButton {
             icon: icon.into_any_element(),
             framed: false,
             extent: None,
+            width: None,
             badge_count: 0,
         }
     }
@@ -311,6 +313,11 @@ impl IconButton {
     /// revealed in. A taller button grows that row on hover.
     pub const fn extent(mut self, value: gpui::Pixels) -> Self {
         self.extent = Some(value);
+        self
+    }
+    /// Overrides the horizontal hit-target width independently of [`Self::extent`].
+    pub const fn width(mut self, value: gpui::Pixels) -> Self {
+        self.width = Some(value);
         self
     }
     /// Draws a compact unread count badge (`1..=9` or `9+`) at the top-right corner.
@@ -387,6 +394,7 @@ impl IconButton {
         } else {
             self.icon
         };
+        let width = self.width.unwrap_or(side);
         let element = button(
             self.button.id,
             label,
@@ -401,9 +409,12 @@ impl IconButton {
         .border_1()
         .border_color(colors.border)
         .relative()
-        .min_w(side)
+        .min_w(width)
         .min_h(side)
-        .when(has_badge || self.extent.is_some(), |el| el.w(side).h(side))
+        .when(
+            has_badge || self.extent.is_some() || self.width.is_some(),
+            |el| el.w(width).h(side),
+        )
         .rounded(theme.radius_control())
         .flex()
         .items_center()
@@ -418,9 +429,9 @@ impl IconButton {
         .when(self.framed, |element| {
             toolbar_frame(element, theme)
                 .text_color(theme.toolbar_icon())
-                .w(side)
+                .w(width)
                 .h(side)
-                .min_w(side)
+                .min_w(width)
                 .min_h(side)
         })
         .child(div().id(icon_id).child(leading))

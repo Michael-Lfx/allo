@@ -22,6 +22,7 @@ mod theme;
 mod tooltip;
 mod top_bar;
 mod typeface;
+mod window_caption_bar;
 
 pub mod icons;
 
@@ -53,12 +54,17 @@ pub use tooltip::tooltip_trigger;
 pub use top_bar::{
     ShellNavCommand, ShellNavLabels, ShellNavState, TOP_BAR_HEIGHT, TopBar,
     TopBarSurface, TopBarTab, TopBarTabStrip, shell_nav_controls,
-    top_bar_badge, top_bar_control_height, top_bar_title,
+    shell_nav_split_groups, top_bar_badge, top_bar_control_height,
+    top_bar_title,
 };
 pub use typeface::{
     PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, SectionHeader, Text, TextRole,
     Title, TitleLevel, TypeMetrics, init_system_fonts, mono_font, page_inset,
     ui_font, ui_font_for_locale,
+};
+pub use window_caption_bar::{
+    MACOS_TRAFFIC_LIGHT_INSET, WINDOW_CAPTION_HEIGHT, WindowCaptionBar,
+    WindowCaptionLabels, should_render_custom_caption_bar,
 };
 
 use gpui::{Div, Stateful};
