@@ -6,12 +6,12 @@ use flowy_ui as theme;
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PushSectionAction {
+enum PushSectionAction {
     NoOp,
     Transition { back_entry: Section },
 }
 
-pub(super) fn decide_push_section(
+fn decide_push_section(
     current_section: Section,
     target_section: Section,
     studio_surface: StudioSurface,
@@ -272,14 +272,7 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.section = section;
-        self.close_dock_popovers();
-        self.task_menu = None;
-        self.skills.create_menu = false;
-        self.library
-            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
-        self.studio.update(cx, |panel, _| {
-            panel.close_all_popovers();
-        });
+        self.dismiss_transient_popovers(cx);
         if section == Section::Studio {
             self.notice = None;
         }

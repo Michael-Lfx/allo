@@ -30,7 +30,7 @@ pub enum DrawerTabId {
 
 impl DrawerTabId {
     #[must_use]
-    pub const fn is_pinned(&self) -> bool {
+    const fn is_pinned(&self) -> bool {
         matches!(self, Self::Deliverables)
     }
 }
@@ -57,14 +57,14 @@ impl Default for DrawerTabDeck {
 
 impl DrawerTabDeck {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             tabs: vec![DrawerTabId::Deliverables],
             active_ix: 0,
         }
     }
 
-    pub fn open_or_focus(&mut self, id: DrawerTabId) {
+    pub(crate) fn open_or_focus(&mut self, id: DrawerTabId) {
         if let Some(pos) = self.tabs.iter().position(|tab| tab == &id) {
             self.active_ix = pos;
             return;
@@ -75,7 +75,7 @@ impl DrawerTabDeck {
 
     /// Closes a dynamic tab and falls back deterministically to the nearest
     /// left tab. Closing the pinned `Deliverables` tab is always a no-op.
-    pub fn close(&mut self, id: &DrawerTabId) -> bool {
+    pub(crate) fn close(&mut self, id: &DrawerTabId) -> bool {
         if self.is_pinned(id) {
             return false;
         }
@@ -94,7 +94,7 @@ impl DrawerTabDeck {
         true
     }
 
-    pub fn set_active(&mut self, id: &DrawerTabId) -> bool {
+    pub(crate) fn set_active(&mut self, id: &DrawerTabId) -> bool {
         let Some(pos) = self.tabs.iter().position(|tab| tab == id) else {
             return false;
         };
@@ -103,25 +103,25 @@ impl DrawerTabDeck {
     }
 
     #[must_use]
-    pub fn active(&self) -> &DrawerTabId {
+    pub(crate) fn active(&self) -> &DrawerTabId {
         self.tabs
             .get(self.active_ix)
             .unwrap_or(&DrawerTabId::Deliverables)
     }
 
     #[must_use]
-    pub fn tabs(&self) -> &[DrawerTabId] {
+    pub(crate) fn tabs(&self) -> &[DrawerTabId] {
         &self.tabs
     }
 
     #[must_use]
-    pub fn contains(&self, id: &DrawerTabId) -> bool {
+    pub(crate) fn contains(&self, id: &DrawerTabId) -> bool {
         self.tabs.iter().any(|tab| tab == id)
     }
 
     /// Prunes all session-scoped dynamic tabs and resets focus to pinned
     /// `Deliverables`.
-    pub fn on_session_changed(&mut self) {
+    pub(crate) fn on_session_changed(&mut self) {
         self.tabs.retain(DrawerTabId::is_pinned);
         if self.tabs.first() != Some(&DrawerTabId::Deliverables) {
             self.tabs.clear();
@@ -131,7 +131,7 @@ impl DrawerTabDeck {
     }
 
     #[must_use]
-    pub fn is_pinned(&self, id: &DrawerTabId) -> bool {
+    fn is_pinned(&self, id: &DrawerTabId) -> bool {
         self.tabs
             .first()
             .is_some_and(|first| first == id && first.is_pinned())
@@ -141,7 +141,7 @@ impl DrawerTabDeck {
     /// tab should compact down to icon + optional badge while dynamic tabs are
     /// present.
     #[must_use]
-    pub fn should_compact_pinned(&self, drawer_w: f32) -> bool {
+    fn should_compact_pinned(&self, drawer_w: f32) -> bool {
         self.tabs.len() > 1
             && drawer_w.is_finite()
             && drawer_w > 0.0

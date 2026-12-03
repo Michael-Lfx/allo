@@ -191,9 +191,8 @@ impl FlowyApp {
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
     }
 
-    fn activate_dialog(
+    pub(super) fn dismiss_transient_popovers(
         &mut self,
-        dialog: state::ActiveDialog,
         cx: &mut Context<'_, Self>,
     ) {
         self.settings.picker = settings::Picker::None;
@@ -204,6 +203,17 @@ impl FlowyApp {
             .update(cx, flowy_studio::library::LibraryPanel::close_popup);
         self.studio.update(cx, |panel, cx| {
             panel.close_all_popovers();
+            cx.notify();
+        });
+    }
+
+    fn activate_dialog(
+        &mut self,
+        dialog: state::ActiveDialog,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.dismiss_transient_popovers(cx);
+        self.studio.update(cx, |panel, cx| {
             panel.close_board_drawer(cx);
         });
         self.active_dialog = dialog;

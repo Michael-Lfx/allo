@@ -801,69 +801,16 @@ pub fn shell_nav_controls(
     theme: &ResolvedTheme,
     on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let extent = top_bar_control_height(theme);
+    let (leading, trailing) =
+        shell_nav_split_groups(state, labels, false, theme, on_command);
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(2.))
         .occlude()
-        .child(shell_nav_button(
-            NavButtonSpec {
-                id: "titlebar-toggle-dock",
-                label: labels.toggle_dock,
-                icon: icons::panel_left(),
-                disabled: false,
-                active_tint: state.dock_visible,
-                command: ShellNavCommand::ToggleDock,
-            },
-            None,
-            extent,
-            *theme,
-            on_command.clone(),
-        ))
-        .child(shell_nav_button(
-            NavButtonSpec {
-                id: "titlebar-search",
-                label: labels.search,
-                icon: icons::search(),
-                disabled: false,
-                active_tint: false,
-                command: ShellNavCommand::OpenSearch,
-            },
-            None,
-            extent,
-            *theme,
-            on_command.clone(),
-        ))
-        .child(shell_nav_button(
-            NavButtonSpec {
-                id: "titlebar-back",
-                label: labels.back,
-                icon: icons::arrow_left(),
-                disabled: !state.can_back,
-                active_tint: false,
-                command: ShellNavCommand::Back,
-            },
-            None,
-            extent,
-            *theme,
-            on_command.clone(),
-        ))
-        .child(shell_nav_button(
-            NavButtonSpec {
-                id: "titlebar-forward",
-                label: labels.forward,
-                icon: icons::arrow_right(),
-                disabled: !state.can_forward,
-                active_tint: false,
-                command: ShellNavCommand::Forward,
-            },
-            None,
-            extent,
-            *theme,
-            on_command,
-        ))
+        .child(leading)
+        .child(trailing)
         .child(
             div()
                 .ml(px(6.))

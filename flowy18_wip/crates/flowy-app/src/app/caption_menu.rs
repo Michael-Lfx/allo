@@ -112,7 +112,7 @@ impl FlowyApp {
         self.caption_menu_saved_focus = None;
     }
 
-    pub(super) fn toggle_caption_menu(
+    fn toggle_caption_menu(
         &mut self,
         target: CaptionMenu,
         window: &Window,
@@ -126,23 +126,18 @@ impl FlowyApp {
             cx.notify();
             return;
         }
-        if self.caption_menu.is_none() {
-            self.caption_menu_saved_focus = window.focused(cx);
-        }
-        self.settings.picker = settings::Picker::None;
-        self.user_menu = false;
-        self.notification_popover = false;
-        self.task_menu = None;
-        self.skills.create_menu = false;
-        self.library
-            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
+        let saved_focus = if self.caption_menu.is_none() {
+            window.focused(cx)
+        } else {
+            self.caption_menu_saved_focus.take()
+        };
+        self.dismiss_transient_popovers(cx);
         self.studio.update(cx, |panel, cx| {
-            panel.close_all_popovers();
             if panel.active_board_modal_scope().is_some() {
                 panel.close_board_modal(cx);
             }
-            cx.notify();
         });
+        self.caption_menu_saved_focus = saved_focus;
         self.caption_menu = Some(target);
         cx.notify();
     }
@@ -259,20 +254,20 @@ impl FlowyApp {
             disabled,
             command,
         };
+        let plain =
+            |id: &'static str, key: &'static str, command: MenuCommand| {
+                item(id, key, None, false, command)
+            };
         match active {
             CaptionMenu::File => vec![
-                item(
+                plain(
                     "caption-menu-file-new-task",
                     "dock.new_task",
-                    None,
-                    false,
                     MenuCommand::NewTask,
                 ),
-                item(
+                plain(
                     "caption-menu-file-import",
                     "more.import_action",
-                    None,
-                    false,
                     MenuCommand::Import,
                 ),
                 item(
@@ -283,11 +278,9 @@ impl FlowyApp {
                     MenuCommand::QuickSearch,
                 ),
                 MenuEntry::Divider,
-                item(
+                plain(
                     "caption-menu-file-settings",
                     "dock.settings",
-                    None,
-                    false,
                     MenuCommand::Settings,
                 ),
                 MenuEntry::Divider,
@@ -365,25 +358,19 @@ impl FlowyApp {
                         MenuCommand::ToggleDrawer,
                     ),
                     MenuEntry::Divider,
-                    item(
+                    plain(
                         "caption-menu-view-board",
                         "dock.board",
-                        None,
-                        false,
                         MenuCommand::Section("board", Section::Board),
                     ),
-                    item(
+                    plain(
                         "caption-menu-view-library",
                         "dock.library",
-                        None,
-                        false,
                         MenuCommand::Section("library", Section::Library),
                     ),
-                    item(
+                    plain(
                         "caption-menu-view-skills",
                         "dock.skills",
-                        None,
-                        false,
                         MenuCommand::Section("skills", Section::Skills),
                     ),
                     MenuEntry::Divider,
@@ -402,11 +389,9 @@ impl FlowyApp {
                         MenuCommand::Forward,
                     ),
                     MenuEntry::Divider,
-                    item(
+                    plain(
                         "caption-menu-view-appearance",
                         "settings.appearance",
-                        None,
-                        false,
                         MenuCommand::Appearance,
                     ),
                 ]
@@ -501,9 +486,7 @@ impl FlowyApp {
             MenuCommand::Settings => {
                 self.open_settings_page(settings::Page::General, cx);
             }
-            MenuCommand::Quit => {
-                window.dispatch_action(Box::new(flowy_shell::QuitApp), cx);
-            }
+            MenuCommand::Quit => cx.quit(),
             MenuCommand::Edit(_) => {}
             MenuCommand::ToggleDock => self.toggle_dock(cx),
             MenuCommand::ToggleDrawer => {
@@ -849,13 +832,30 @@ mod tests {
         });
         settle_frames(&mut vcx);
 
-        // Login screen omits the menu bar and restores the window title.
+        // sign_out clears caption menu + saved focus and Screen::Login hides the menu bar.
+        let prompt_focus = app.read_with(&vcx, |app, cx| {
+            app.studio.read(cx).prompt.read(cx).focus_handle(cx)
+        });
+        vcx.update(|window, cx| prompt_focus.focus(window, cx));
+        settle_frames(&mut vcx);
+        vcx.simulate_click(file_bounds.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        app.read_with(&vcx, |app, _| {
+            assert_eq!(app.caption_menu, Some(CaptionMenu::File));
+            assert_eq!(
+                app.caption_menu_saved_focus.as_ref(),
+                Some(&prompt_focus)
+            );
+        });
         app.update(&mut vcx, |app, cx| {
-            app.screen = Screen::Login;
-            app.close_caption_menu();
-            cx.notify();
+            app.sign_out(cx);
         });
         settle_frames(&mut vcx);
+        app.read_with(&vcx, |app, _| {
+            assert_eq!(app.screen, Screen::Login);
+            assert!(app.caption_menu.is_none());
+            assert!(app.caption_menu_saved_focus.is_none());
+        });
         assert!(vcx.debug_bounds("caption-menu-file").is_none());
         assert!(vcx.debug_bounds("window-caption-title").is_some());
     }

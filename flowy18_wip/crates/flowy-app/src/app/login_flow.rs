@@ -373,7 +373,7 @@ impl FlowyApp {
         self.nav_back.clear();
         self.nav_forward.clear();
         self.persona.status = None;
-        self.user_menu = false;
+        self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
         self.archive_undo.clear();
         self.notice = None;
