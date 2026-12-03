@@ -1290,13 +1290,16 @@ mod guard_tests {
         }
 
         // Hostile: unwhitelisted composer_staged file, staged junction escape,
-        // leaf junction, UNC, device, traversal.
+        // leaf junction, UNC/device prefixes (rejected on all platforms), traversal.
         for hostile_path in [
             unwhitelisted_staged.display().to_string(),
             staged_escape_link.join("key.txt").display().to_string(),
             ext_escape_link.display().to_string(),
             r"\\attacker\share\brief.txt".to_owned(),
             r"\\.\NUL".to_owned(),
+            r"\\?\UNC\attacker\share\brief.txt".to_owned(),
+            r"\??\C:\Windows\win.ini".to_owned(),
+            "//attacker/share/brief.txt".to_owned(),
             "../secrets/key.txt".to_owned(),
         ] {
             let read_hostile =
@@ -1305,6 +1308,16 @@ mod guard_tests {
                 path_guard(&cwd, &[], &active, &whitelist, &read_hostile)
                     .is_some(),
                 "must fail-closed on unauthorized staged or escaped path: {hostile_path}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let unix_dev_null =
+                args("read_file", json!({ "path": "/dev/null" }));
+            assert!(
+                path_guard(&cwd, &[], &active, &whitelist, &unix_dev_null)
+                    .is_some(),
+                "must reject Unix device special file /dev/null"
             );
         }
 

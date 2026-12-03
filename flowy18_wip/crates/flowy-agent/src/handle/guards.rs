@@ -939,6 +939,9 @@ pub(super) fn path_guard(
     if raw.trim().is_empty() {
         return None;
     }
+    if crate::local_path::has_unc_or_device_prefix(raw) {
+        return Some(format!("path escapes the working directory: {raw}"));
+    }
     if confined_to(root, raw) {
         return None;
     }
@@ -1035,7 +1038,10 @@ pub use flowy_agent_core::tools::{
 };
 
 pub fn confined_to(root: &Path, raw: &str) -> bool {
-    if raw.trim().is_empty() || raw.contains('\0') {
+    if raw.trim().is_empty()
+        || raw.contains('\0')
+        || crate::local_path::has_unc_or_device_prefix(raw)
+    {
         return false;
     }
     let path = Path::new(raw);

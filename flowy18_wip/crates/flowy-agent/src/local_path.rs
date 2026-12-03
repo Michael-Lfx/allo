@@ -69,6 +69,21 @@ const fn has_disk_drive_root(raw: &str) -> bool {
         && matches!(bytes[2], b'\\' | b'/')
 }
 
+/// Returns `true` when `raw` starts with a UNC or device namespace prefix
+/// (`\\...`, `//...`, `\??\...`, `/??/...`, or non-disk `\\?\...`).
+///
+/// Permits Windows canonicalized extended disk drive paths (`\\?\C:\...`).
+#[must_use]
+pub fn has_unc_or_device_prefix(raw: &str) -> bool {
+    if raw.starts_with(r"\??\") || raw.starts_with("/??/") {
+        return true;
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return !has_disk_drive_root(rest);
+    }
+    raw.starts_with(r"\\") || raw.starts_with("//")
+}
+
 /// Returns `true` when `path` is lexically unsafe before any filesystem syscall.
 ///
 /// Rejects relative paths (including Windows drive-relative `C:foo`), NUL
@@ -77,14 +92,11 @@ const fn has_disk_drive_root(raw: &str) -> bool {
 #[must_use]
 fn is_unsafe_local_path(path: &Path) -> bool {
     let raw = path.to_string_lossy();
-    if raw.trim().is_empty() || raw.contains('\0') || raw.contains("://") {
-        return true;
-    }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        if !has_disk_drive_root(rest) {
-            return true;
-        }
-    } else if raw.starts_with(r"\\") || raw.starts_with("//") {
+    if raw.trim().is_empty()
+        || raw.contains('\0')
+        || raw.contains("://")
+        || has_unc_or_device_prefix(&raw)
+    {
         return true;
     }
     if !path.is_absolute() || crate::has_reserved_device_component(path) {
