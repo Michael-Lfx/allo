@@ -15,6 +15,7 @@ test-support = []
 flowy-agent-core = { workspace = true }
 flowy-automation = { workspace = true }
 flowy-mcp = { workspace = true }
+flowy-net = { workspace = true }
 flowy-skills = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -27,6 +28,16 @@ zip = { workspace = true }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = { workspace = true }
+encoding_rs = "0.8.44"
+dom_smoothie = "0.20.0"
+html5ever = "0.40.1"
+htmd = "0.7.0"
+texting_robots = "0.2.2"
+url.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+flowy-net = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }

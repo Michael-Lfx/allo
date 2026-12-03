@@ -493,8 +493,8 @@ fn router_and_readonly_worker_never_invoke_or_expose_providers_while_router_sees
         .expect("read_only worker turn recorded");
     assert_eq!(
         worker_ro_req.tool_names,
-        vec!["glob", "grep", "read_file"],
-        "Worker (ReadOnly) must expose ONLY the 3 built-in inspection tools"
+        vec!["glob", "grep", "read_file", "web_fetch", "web_search"],
+        "Worker (ReadOnly) must expose file inspection plus web_search/web_fetch"
     );
     assert_eq!(
         service.register_calls.load(Ordering::SeqCst),

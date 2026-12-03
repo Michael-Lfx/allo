@@ -32,6 +32,14 @@ const MAX_TOTAL_CHARS: usize = 8_000;
 /// Cap for raw text returned when a reply could not be parsed.
 const MAX_UNPARSED_CHARS: usize = 4_000;
 
+/// Per-call result counts used by the model-facing search budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WrapStats {
+    pub(crate) new_results: usize,
+    pub(crate) dated_results: usize,
+    pub(crate) duplicate_results_omitted: usize,
+}
+
 /// Wrap one provider's outcome for the model.
 #[must_use]
 pub fn wrap_outcome(
@@ -39,8 +47,21 @@ pub fn wrap_outcome(
     outcome: ProviderOutcome,
     max_results: usize,
 ) -> Value {
+    let mut seen_urls = HashSet::new();
+    wrap_outcome_with_seen(provider, outcome, max_results, &mut seen_urls).0
+}
+
+/// Wrap one provider outcome while sharing URL de-duplication across calls.
+#[must_use]
+pub(crate) fn wrap_outcome_with_seen(
+    provider: &str,
+    outcome: ProviderOutcome,
+    max_results: usize,
+    seen_urls: &mut HashSet<String>,
+) -> (Value, WrapStats) {
     let max_results = max_results.clamp(1, HARD_MAX_RESULTS);
-    match outcome {
+    let mut stats = WrapStats::default();
+    let value = match outcome {
         ProviderOutcome::Empty => {
             let mut out = envelope(Some(provider), "empty", false);
             out.insert("truncated".into(), Value::Bool(false));
@@ -48,11 +69,21 @@ pub fn wrap_outcome(
             Value::Object(out)
         }
         ProviderOutcome::Parsed(results) => {
-            let (items, truncated) = sanitize_results(results, max_results);
-            // Every hit was unusable (for example only `javascript:` URLs).
-            // Say so instead of pretending the search worked.
-            let degraded = items.is_empty();
-            let status = if degraded { "empty" } else { "parsed" };
+            let (items, truncated, duplicates, dated) =
+                sanitize_results(results, max_results, seen_urls);
+            stats.new_results = items.len();
+            stats.dated_results = dated;
+            stats.duplicate_results_omitted = duplicates;
+            // An empty list after de-duplication means the provider answered,
+            // but this submission has already seen every valid result. That is
+            // different from malformed/unsafe URLs and must not be degraded.
+            let (status, degraded) = if items.is_empty() && duplicates > 0 {
+                ("no_new_results", false)
+            } else if items.is_empty() {
+                ("empty", true)
+            } else {
+                ("parsed", false)
+            };
             let mut out = envelope(Some(provider), status, degraded);
             out.insert("truncated".into(), Value::Bool(truncated));
             out.insert("results".into(), Value::Array(items));
@@ -73,7 +104,8 @@ pub fn wrap_outcome(
             }
             Value::Object(out)
         }
-    }
+    };
+    (value, stats)
 }
 
 /// Result returned when the network master switch is off. No request was made.
@@ -106,11 +138,13 @@ fn envelope(
 fn sanitize_results(
     results: Vec<SearchResult>,
     max_results: usize,
-) -> (Vec<Value>, bool) {
-    let mut seen = HashSet::new();
+    seen_urls: &mut HashSet<String>,
+) -> (Vec<Value>, bool, usize, usize) {
     let mut items = Vec::new();
     let mut total = 0_usize;
     let mut truncated = false;
+    let mut duplicates = 0_usize;
+    let mut dated = 0_usize;
     for result in results {
         if items.len() >= max_results {
             truncated = true;
@@ -119,9 +153,6 @@ fn sanitize_results(
         let Some((url, key)) = clean_url(&result.url) else {
             continue;
         };
-        if !seen.insert(key) {
-            continue;
-        }
         let (title, title_cut) = clean_text(&result.title, MAX_TITLE_CHARS);
         let (snippet, snippet_cut) =
             clean_text(&result.snippet, MAX_SNIPPET_CHARS);
@@ -137,7 +168,14 @@ fn sanitize_results(
             truncated = true;
             break;
         }
+        // Insert only after all size/count checks pass. A result omitted by
+        // the per-call context cap must not poison the submission-wide set.
+        if !seen_urls.insert(key) {
+            duplicates += 1;
+            continue;
+        }
         total += size;
+        dated += usize::from(published_at.is_some());
         truncated |= title_cut || snippet_cut;
         items.push(json!({
             "title": title,
@@ -146,12 +184,12 @@ fn sanitize_results(
             "published_at": published_at,
         }));
     }
-    (items, truncated)
+    (items, truncated, duplicates, dated)
 }
 
 /// Zero-width and bidirectional control characters are invisible to a human
 /// reviewer but can hide instructions or reorder text.
-const fn is_invisible(c: char) -> bool {
+pub(crate) const fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{200B}'..='\u{200F}'
@@ -371,6 +409,33 @@ mod tests {
             urls,
             ["https://a.example/x/", "https://a.example/x?page=2"]
         );
+    }
+
+    #[test]
+    fn cross_call_duplicates_are_no_new_results_not_degraded() {
+        let mut seen = HashSet::new();
+        let first = hit("keep", "https://a.example/x", "snippet");
+        let (wrapped, stats) = wrap_outcome_with_seen(
+            "parallel",
+            ProviderOutcome::Parsed(vec![first.clone()]),
+            5,
+            &mut seen,
+        );
+        assert_eq!(wrapped["status"], "parsed");
+        assert_eq!(stats.new_results, 1);
+        assert_eq!(stats.duplicate_results_omitted, 0);
+
+        let (wrapped, stats) = wrap_outcome_with_seen(
+            "parallel",
+            ProviderOutcome::Parsed(vec![first]),
+            5,
+            &mut seen,
+        );
+        assert_eq!(wrapped["status"], "no_new_results");
+        assert_eq!(wrapped["degraded"], false);
+        assert_eq!(results_of(&wrapped).len(), 0);
+        assert_eq!(stats.new_results, 0);
+        assert_eq!(stats.duplicate_results_omitted, 1);
     }
 
     #[test]

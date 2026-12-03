@@ -3302,7 +3302,9 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
                     return;
                 }
 
-                if last_user.contains("feed-news-brief") {
+                if last_user.contains("feed-news-brief")
+                    || last_user.contains("Turn 20 reached")
+                {
                     let idx = w1c.fetch_add(1, Ordering::SeqCst);
                     if idx == 0 {
                         let out_dir = sys

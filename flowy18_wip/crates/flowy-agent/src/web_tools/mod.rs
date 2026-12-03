@@ -8,6 +8,7 @@
 //! cleaned, length-limited and wrapped by [`untrusted`] before it can reach
 //! the model, and it must never be written to logs.
 
+pub mod fetch;
 pub mod search;
 pub mod tool;
 pub mod types;

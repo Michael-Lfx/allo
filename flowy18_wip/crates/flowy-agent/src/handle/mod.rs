@@ -495,6 +495,8 @@ struct UiState {
     web_tools_enabled: Arc<AtomicBool>,
     /// Built on first use so constructing the host never builds HTTP clients.
     web_search_router: OnceLock<Arc<crate::web_tools::SearchRouter>>,
+    /// Fetch service for `web_fetch`, built on first use.
+    web_fetch_host: crate::web_tools::fetch::host::FetchHost,
     updates: Mutex<VecDeque<AgentUpdate>>,
     notified_quarantined: Mutex<BTreeSet<String>>,
     load_failed: Mutex<bool>,
@@ -528,6 +530,20 @@ impl UiState {
         Arc::new(crate::web_tools::web_search_definition(
             Arc::clone(&self.web_tools_enabled),
             Arc::clone(router),
+        ))
+    }
+
+    /// `web_fetch` for one Worker session. The session id isolates the result
+    /// cache; any http(s) URL that passes the transport checks may be opened.
+    pub(super) fn web_fetch_tool(
+        &self,
+        session_id: &str,
+    ) -> Arc<flowy_agent_core::tools::ToolDefinition> {
+        use crate::web_tools::fetch::web_fetch_definition;
+        Arc::new(web_fetch_definition(
+            Arc::clone(&self.web_tools_enabled),
+            self.web_fetch_host.service(),
+            session_id.to_owned(),
         ))
     }
     fn new(root: PathBuf, artifact_store: Option<ArtifactStore>) -> Self {
@@ -588,6 +604,7 @@ impl UiState {
             ),
             web_tools_enabled: Arc::new(AtomicBool::new(true)),
             web_search_router: OnceLock::new(),
+            web_fetch_host: crate::web_tools::fetch::host::FetchHost::default(),
             updates: Mutex::new(VecDeque::new()),
             notified_quarantined: Mutex::new(BTreeSet::new()),
             load_failed: Mutex::new(false),

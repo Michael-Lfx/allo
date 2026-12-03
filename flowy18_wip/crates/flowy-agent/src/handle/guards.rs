@@ -132,6 +132,8 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "find_files",
     "verify_deck",
     "verify_artifact",
+    "web_search",
+    "web_fetch",
     flowy_agent_core::TOOL_SEARCH_NAME,
 ];
 
@@ -696,9 +698,10 @@ pub(super) fn tool_registry(
     registry
 }
 
-/// Strictly read-only tool registry for `WorkAccessMode::ReadOnly` Workers:
-/// exposes ONLY the 3 built-in inspection tools (`read_file`, `glob`, `grep`)
+/// File-inspection registry for `WorkAccessMode::ReadOnly` Workers.
+/// Exposes the built-in inspection tools (`read_file`, `glob`, `grep`)
 /// confined by `path_guard`, with zero shell, write, deck, or publish tools.
+/// Callers add the built-in `web_search` and `web_fetch` tools on top.
 pub(super) fn read_only_tool_registry(
     cwd: &Path,
     skills: &[InstalledSkill],

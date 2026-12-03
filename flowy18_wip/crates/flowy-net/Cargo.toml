@@ -8,14 +8,21 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Test-only escape hatches (loopback IP policy, scripted DNS). Production
+# binaries must never enable this; only `[dev-dependencies]` of other crates may.
+test-support = []
+
 [dependencies]
+async-compression = { workspace = true }
+futures-util = { workspace = true }
 reqwest = { workspace = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+tokio-util = { workspace = true }
+url = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
-
-[dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true

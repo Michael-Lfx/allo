@@ -1,9 +1,9 @@
 # 联网工具（web_search / web_fetch）· 技术方案
 
-> **状态**：🔧 部分实现（`web_search` 三家 provider 与顺序降级已落；总开关设置接入、`web_fetch` 骨架、M2 韧性项未落，见 §3.7）
-> **核心原则**：模型只看到内置工具名 `web_search`，服务商选择、降级、解析、限长全部藏在 Rust 内部；联网结果一律按不可信外部内容处理，日志不记录查询词与 URL。
+> **状态**：🔧 部分实现（`web_search` 三家 provider 与顺序降级、`web_fetch` 本地抓取已落；总开关设置接入与 M2 韧性项未落，见 §3.7）
+> **核心原则**：模型只看到内置工具名 `web_search` / `web_fetch`，服务商选择、降级、解析、限长全部藏在 Rust 内部；联网结果一律按不可信外部内容处理，日志不记录查询词与 URL。
 
-> 本文正文反映 2026-12-02 的代码现状。正文与附录原稿冲突时以正文为准；附录原稿原样保留，供追溯。
+> 本文正文反映 2026-12-03 的代码现状。正文与附录原稿冲突时以正文为准；附录原稿原样保留，供追溯。
 
 ## 1. 背景与核心痛点
 
@@ -23,14 +23,14 @@ Agent 在 Worker 里做调研、核对资料时需要实时网页信息。Flowy 
 | 能力 | 现状（改动前） | 本方案目标 | 当前实现 |
 | --- | --- | --- | --- |
 | 联网搜索 | 无 | 内置 `web_search` | ✅ 已实现 |
-| 权限形态 | 无联网档位 | 不放开写权限的联网 | ✅ `ReadOnly` Worker + `web_access` 标志，仍无写入与 shell |
+| 权限形态 | 无联网档位 | 不放开写权限的联网 | ✅ 两种 Worker 默认都有 `web_search` / `web_fetch`；`ReadOnly` 仍无写入与 shell |
 | 服务商 | 无 | Parallel → Exa → You.com 降级 | ✅ 三家默认启用 |
 | 降级与预算 | 无 | 总 deadline、递减预算、取消终止整链 | ✅ 已实现 |
 | 熔断 / 429 冷却 / 并发限制 / 结果缓存 | 无 | M2 | 📋 未实现（仅有工具列表就绪缓存） |
 | 注入防护 | 无 | 不可信包装 + 限长 + URL 过滤 | ✅ 已实现 |
 | 日志脱敏 | 失败日志含 prompt 前 200 字符 | 不记录查询词、URL、正文 | ✅ 已实现（失败日志只记 `prompt_chars`） |
 | 总开关 | 无 | 用户可配置，默认开，带披露 | 🔧 内存开关已有，设置页与持久化未接 |
-| `web_fetch` | 无 | M1 留骨架，M3 实现 | 📋 骨架未落（待决） |
+| `web_fetch` | 无 | 本地抓取：SSRF 防护、robots、正文提取、JS 空壳检测 | ✅ 已实现（自动化测试通过；真实站点手动验收待做，见 `web-fetch.md` §10）。防外传信任集已于 2026-12-03 删除 |
 
 ## 2. 方案全景与架构设计
 
@@ -38,7 +38,7 @@ Agent 在 Worker 里做调研、核对资料时需要实时网页信息。Flowy 
 
 ```mermaid
 flowchart LR
-    Router["Router<br/>只派活不联网"] -->|"dispatch_work 带 web_access"| Worker["Worker ReadOnly<br/>read_file glob grep"]
+    Router["Router<br/>只派活不联网"] -->|"dispatch_work"| Worker["Worker<br/>read_only 或 read_write"]
     Worker --> WS["web_search"]
     WS --> Guard{"总开关是否开启"}
     Guard -->|"否"| Off["返回 disabled 结果"]
@@ -57,15 +57,15 @@ flowchart LR
 
 | 类别 | 内容 |
 | --- | --- |
-| 目标 | 模型只看到 `web_search`；三家按序降级；总 deadline 约 12 秒；用户取消终止整链；结果不可信包装；日志不含查询词 |
-| 非目标（当前） | 真实 `web_fetch` 抓取；Firecrawl；通用动态工具映射；跨用户查询缓存；让 `ReadWrite` Worker 联网 |
+| 目标 | 模型只看到 `web_search` / `web_fetch`；搜索三家按序降级；抓取具备 SSRF、robots、正文提取；总 deadline；用户取消终止整链；结果不可信包装；日志不含查询词与 URL |
+| 非目标（当前） | Firecrawl；通用动态工具映射；跨用户查询缓存；让 Router 自己联网 |
 
 不接 Firecrawl 的理由：减少依赖、密钥/登录/额度管理与渲染策略复杂度，并不是因为它必须 API Key。
 
 ### 2.3 架构不变量
 
 1. Router 不直接联网，只通过 `dispatch_work` 派发。
-2. `web_access` 只能加在 `ReadOnly` Worker 上；`read_write` + `web_access` 在派发时被拒绝，不会创建 Worker。
+2. `web_search` / `web_fetch` 是两种 Worker 的默认内置工具，不再有 `web_access` 派发参数。`ReadOnly` 仍然没有写入与 shell。
 3. `web_search` 是内置工具，不是扩展 `ToolProvider`；`ReadOnly` 仍然永不挂载扩展 Provider（见 [router-work-and-tool-extension.md](router-work-and-tool-extension.md)）。
 4. 工具名 `web_search` / `web_fetch` 在 `RESERVED_HOST_TOOLS` 中保留，扩展不得覆盖。
 5. 响应原文不进入模型上下文，也不整段入日志；模型只拿到包装后的结构化结果。
@@ -82,7 +82,8 @@ flowchart LR
 | `web_tools/search/common.rs` | 共享的 `ReadyCache`、`unparsed`、限流文案识别 |
 | `web_tools/untrusted.rs` | 不可信包装、URL 过滤去重、字段与总量限长 |
 | `flowy-mcp::remote` | 最小 Streamable HTTP 传输：JSON / SSE 响应、取消、错误分类 |
-| `flowy-agent/src/handle/{router,submit,guards}.rs` | `web_access` 派发参数、`ReadOnly` Worker 挂载 `web_search`、保留名 |
+| `flowy-agent/src/handle/{router,submit,guards}.rs` | 两种 Worker 挂载 `web_search` / `web_fetch`、保留名；Router 不挂载 |
+| `flowy-agent/src/web_tools/fetch/` | `web_fetch` 的单跳安全传输编排、robots、净化提取、缓存与不可信信封 |
 
 ### 3.2 异步交互时序
 
@@ -96,7 +97,7 @@ sequenceDiagram
     participant P as Provider adapter
     participant X as 远程 MCP 端点
 
-    R->>W: dispatch_work mode read_only web_access true
+    R->>W: dispatch_work mode read_only 或 read_write
     W->>T: web_search query
     T->>T: 校验参数与总开关
     T->>S: search request cancel
@@ -175,10 +176,10 @@ sequenceDiagram
 
 | 里程碑 | 内容 | 状态 |
 | --- | --- | --- |
-| M1 | 最小远程 HTTP 传输；三家 provider；顺序降级、总预算、取消；`ReadOnly` + `web_access`；不可信包装与限长；日志脱敏 | ✅ 已完成 |
-| M1 未完成项 | ① 总开关接入设置页与持久化，并披露“查询词会发送给第三方”；② `web_fetch` 骨架（`FetchService`、请求/响应类型、错误、配置位） | 📋 ① 单独一轮做；② 待决：补最小骨架，或整体移到 M3 |
+| M1 | 最小远程 HTTP 传输；三家 provider；顺序降级、总预算、取消；不可信包装与限长；日志脱敏。权限形态后由 D9 改为两种 Worker 默认联网 | ✅ 已完成 |
+| M1 未完成项 | 总开关接入设置页与持久化，并披露“查询词会发送给第三方” | 📋 单独一轮做 |
 | M2 | 熔断、429 冷却、每 provider 并发上限、短 TTL 结果缓存 | 📋 未实现 |
-| M3 | 本地 `web_fetch`：SSRF、robots、正文提取、JS 空壳检测（硬性要求见附录 §5） | 📋 后置 |
+| M3 | 本地 `web_fetch`：SSRF、robots、正文提取、JS 空壳检测（详见 [web-fetch.md](web-fetch.md)）。来源信任集已删除 | ✅ 已实现；真实站点手动验收待做 |
 | M4 | 指标面板或导出 | 📋 后置 |
 
 已知风险（M2 之前）：某家被限流后，每次搜索仍会先试它再降级，只多花时间，不影响正确性。
@@ -187,14 +188,15 @@ sequenceDiagram
 
 | 编号 | 决策点 | 选定方案 | 放弃的替代方案与理由 |
 | --- | --- | --- | --- |
-| **D1** | 联网权限形态 | **`ReadOnly` Worker + 派发时显式 `web_access`**，只加内置 `web_search` | ❌ 新增 `ReadOnlyNetwork` 档位（原稿方案）：多一套档位与锁语义，而 `web_access` 已能表达“不放宽工作区权限”；❌ 把网络工具放进扩展 Provider：`ReadOnly` 不允许挂扩展 |
+| **D1** | 联网权限形态 | **（已被 D9 取代）** `ReadOnly` Worker + 派发时显式 `web_access`，只加内置 `web_search` | ❌ 新增 `ReadOnlyNetwork` 档位（原稿方案）：多一套档位与锁语义，而 `web_access` 已能表达“不放宽工作区权限”；❌ 把网络工具放进扩展 Provider：`ReadOnly` 不允许挂扩展 |
 | **D2** | Provider 范围与顺序 | **三家默认启用，顺序 Parallel → Exa → You.com** | ❌ 首版只上 Parallel：三家 adapter 已就绪且都已探测，单点失败风险更高 |
 | **D3** | 未解析文本是否降级 | **有文本则作为 degraded 答案结束；全空才降级** | ❌ 一律降级：服务端换格式时换一家也不更有可能成功，且多耗额度；❌ 一律结束：全空回复没有任何信息 |
 | **D4** | 远程传输 | **在 `flowy-mcp::remote` 内置最小 Streamable HTTP，仅用于内置搜索** | ❌ 扩成通用远程 MCP 客户端：违背 [mcp-client.md](mcp-client.md) D5 对用户自配 server 的范围；这是内置搜索的例外，不是更新原决策 |
 | **D5** | 日志脱敏边界 | **日志与遥测脱敏，聊天投影保留** | ❌ 连聊天投影也隐去查询词：需要改产品行为让 UI 不显示工具调用，且模型历史里本来就有 |
 | **D6** | 失败日志里的 prompt | **只记 `prompt_chars`** | ❌ 保留前 200 字符预览：Worker brief 可能带搜索主题 |
 | **D7** | 韧性项 | **推迟到 M2，文档明确标注** | ❌ 现在实现熔断与缓存：当前三家降级已能保证正确性，先收敛范围 |
-| **D8** | `web_fetch` 骨架 | **待决** | 方案 A 补最小骨架；方案 B 移到 M3。倾向 B，避免增加无调用方的抽象 |
+| **D8** | `web_fetch` 交付范围 | **移入 M3 并完成真实抓取、SSRF、robots、正文提取、JS 空壳检测**。来源信任集已于 2026-12-03 删除 | ❌ 在 M1 只补无调用方的骨架：会增加抽象而不提供用户能力；❌ 交给云端抓取服务：引入隐私、凭据与额外安全边界 |
+| **D9** | 联网是否还要单独开关 | **两种 Worker 默认都有 `web_search` / `web_fetch`，派发不再接受 `web_access`** | ❌ 保留 D1：边查边改必须拆成只读联网 Worker 和读写 Worker。结果仍按不可信内容包装，联网仍受总开关约束。Router 仍然不联网 |
 
 ## 5. 验收标准与验证矩阵
 
@@ -217,7 +219,7 @@ sequenceDiagram
 | **TC-WEB-11** | 服务端文本不外泄 | 工具错误与配额文案不出现在输出中 | `search::parallel::tests::tool_error_results_never_expose_the_server_text`、`search::you::tests::tool_errors_never_expose_the_server_text`、`search::exa::tests::quota_reply_is_a_rate_limit_and_never_exposes_its_text` | ✅ |
 | **TC-WEB-12** | schema 漂移 | 工具缺失或 schema 变化使 provider 不可用，且不发起调用 | 三家各自的 `missing_tool_or_changed_schema_makes_the_provider_unavailable` | ✅ |
 | **TC-WEB-13** | 就绪缓存 | `tools/list` 在 TTL 内只调一次；协议错误后强制重查 | 三家各自的 `readiness_is_cached_until_the_protocol_misbehaves` | ✅ |
-| **TC-WEB-14** | 权限形态 | `web_access` 只给 `ReadOnly` Worker 加 `web_search`；普通 `ReadOnly` 不变；`read_write` + `web_access` 被拒 | `handle::router_tests::web_access_adds_only_web_search_to_a_read_only_worker` | ✅ |
+| **TC-WEB-14** | 权限形态 | 两种 Worker 都有 `web_search` / `web_fetch`；`ReadOnly` 仍无 `write_file`；残留 `web_access` 不拒绝 `read_write` | `handle::router_tests::workers_expose_web_search_and_web_fetch_in_both_modes` | ✅ |
 | **TC-WEB-15** | 日志脱敏 | 目标不进日志；熔断日志不暴露联网目标；`Debug` 输出不含查询词 | `handle::observer::redact_tool_target_tests::web_tools_never_log_search_terms_or_urls`、`loop_runner::tests::breaker_log_target_never_exposes_web_tool_targets`、`web_tools::types::tests::debug_output_never_contains_the_query_or_result_text` | ✅ |
 | **TC-WEB-16** | 失败日志不含 prompt 内容 | 失败日志只含 `prompt_chars` | 无自动化断言，由代码评审保证 | 📋 |
 | **TC-WEB-17** | 总开关接入设置 | 设置页可关闭并持久化，披露文案齐全 | 待实现 | 📋 |
@@ -237,11 +239,11 @@ sequenceDiagram
 
 ## 6. 待决事项
 
-1. `web_fetch` 骨架：补最小骨架（D8 方案 A）还是移到 M3（方案 B）。
-2. 总开关接入设置页：持久化位置（`preferences.json`）、披露文案、provider 开关与顺序的呈现方式。
-3. 日志保留期的具体数值。
-4. `web_fetch` 开启时，“用户明确要求的一次性抓取”是否可绕过 robots.txt。
-5. Exa、You.com 的空结果形状：探测中未观察到，需要在 fixture 里补一个，以便判断能否报 `Empty`。
+1. 总开关接入设置页：持久化位置（`preferences.json`）、披露文案、provider 开关与顺序的呈现方式。
+2. 日志保留期的具体数值。
+3. `web_fetch` 开启时，“用户明确要求的一次性抓取”是否可绕过 robots.txt。
+4. Exa、You.com 的空结果形状：探测中未观察到，需要在 fixture 里补一个，以便判断能否报 `Empty`。
+5. `web_fetch` 的真实 HTTPS、GBK 页面与长页面手动验收。
 
 ---
 

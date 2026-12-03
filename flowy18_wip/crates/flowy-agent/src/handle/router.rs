@@ -101,9 +101,6 @@ pub(super) struct DispatchWorkRequest {
     pub(super) call_id: Option<String>,
     pub(super) caller_submission_id: Option<String>,
     pub(super) dependency: Option<WorkDependencySpec>,
-    /// `ReadOnly` Worker may also use `web_search`. Never widens workspace
-    /// access.
-    pub(super) web_access: bool,
 }
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
@@ -298,10 +295,13 @@ fn resolve_dispatch_expected_deliverables(
     req: &DispatchWorkRequest,
 ) -> Vec<flowy_agent_core::RequiredDeliverable> {
     let mut out = crate::verify::parse_deliverable_specs(&req.expected_files);
-    for item in crate::verify::BriefContract::from_brief(req.brief.trim())
-        .required_items
-    {
-        push_unique_deliverable(&mut out, item);
+    let brief = req.brief.trim();
+    if text_promises_file(brief) {
+        for item in
+            crate::verify::BriefContract::from_brief(brief).required_items
+        {
+            push_unique_deliverable(&mut out, item);
+        }
     }
     let mut assistant_prose: Vec<String> = live_assistant_texts.to_vec();
     if let Some(sub) = req.caller_submission_id.as_deref().map(str::trim)
@@ -321,14 +321,7 @@ fn resolve_dispatch_expected_deliverables(
         }
     }
     for text in assistant_prose {
-        let lower = text.to_ascii_lowercase();
-        let promises_file = [
-            "生成", "保存", "导出", "写入", "交付", "output", "save", "write",
-            "create", "export", "deliver",
-        ]
-        .iter()
-        .any(|k| lower.contains(k));
-        if !promises_file {
+        if !text_promises_file(&text) {
             continue;
         }
         for fname in crate::verify::extract_explicit_filenames(&text) {
@@ -349,6 +342,16 @@ fn resolve_dispatch_expected_deliverables(
         }
     }
     out
+}
+
+fn text_promises_file(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "生成", "保存", "导出", "写入", "交付", "output", "save", "write",
+        "create", "export", "deliver",
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
 }
 
 fn validate_dependency_spec(
@@ -613,9 +616,8 @@ pub(super) fn dispatch_work_tool(
         json!({
             "type": "object",
             "properties": {
-                "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker." },
-                "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. `read_only` ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Tasks needing shell commands, network/curl calls, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
-                "web_access": { "type": "boolean", "description": "Only with `mode` = `read_only`: also expose `web_search` (queries go to third-party search services). Still no shell, no file writes, no extensions." },
+                "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For research, default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage." },
+                "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. Both modes include built-in `web_search` and `web_fetch`. `read_only` otherwise ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Tasks needing shell commands, curl, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
                 "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit deliverables promised to the user (e.g. `news_brief.md` or `.md`) to bind to this task's contract." },
@@ -654,24 +656,6 @@ pub(super) fn dispatch_work_tool(
                         );
                     }
                 };
-                let web_access = match args.arguments.get("web_access") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(flag)) => *flag,
-                    Some(_) => {
-                        return ToolExecutionResult::error(
-                            "INVALID_ARGS",
-                            "`web_access` must be a boolean",
-                        );
-                    }
-                };
-                if web_access
-                    && requested_mode != Some(WorkAccessMode::ReadOnly)
-                {
-                    return ToolExecutionResult::error(
-                        "INVALID_ARGS",
-                        "`web_access` requires `mode` = `read_only`",
-                    );
-                }
                 let target_work_id =
                     arg_opt_str(&args.arguments, "target_work_id");
                 let target_object_ids: Vec<String> = args
@@ -782,7 +766,6 @@ pub(super) fn dispatch_work_tool(
                     request_id,
                     call_id,
                     caller_submission_id: ctx.submission_id,
-                    web_access,
                     dependency,
                 };
                 let caller_sub_for_err = req.caller_submission_id.clone();
@@ -1872,8 +1855,11 @@ pub(super) fn build_router_system_prompt(
     is_announcement: bool,
 ) -> String {
     let mut out = format!(
-        "{} You are Flowy's lightweight conversation assistant. Follow strict turn discipline: (0) Direct answers: if the user asks a simple factual, math, conceptual, or conversational question that requires no workspace files, shell/network tools, or artifacts, answer directly and naturally in one concise reply without calling `dispatch_work`. (0b) Reasonable defaults: for open-ended creation, research, or report requests (such as daily market or news reports) where sensible reversible defaults apply, proceed directly via `dispatch_work` with reasonable, reversible defaults instead of asking redundant clarification questions via `ask_user_choice`; clearly include verifiable sources, data timestamps, and any missing items in the final report. Call `ask_user_choice` only when existing target objects are genuinely ambiguous (including when multiple workspace files share the same requested filename) or an irreversible/high-impact choice cannot safely default; when `[CardChoiceConfirmed]` specifies `target_object_id=file:...`, immediately forward `target_object_ids=[\"file:...\"]` to `dispatch_work(mode=\"read_write\")`. (0c) Request classification against `[BackgroundWorks]`: for each new user message, explicitly distinguish: (a) revision/correction targeting ONE existing task -> call `control_work(action=\"revise\", work_id=..., revision_brief=..., request_id=...)` instead of duplicating Workers; (b) follow-up addition or export built on ONE existing task -> pass `target_work_id` or dependency parameters to `dispatch_work`; (c) independent new request (even while another task has a pending confirmation card or is running) -> handle it independently without blocking or modifying unrelated tasks/cards; (d) ambiguous target matching two or more existing tasks or files -> NEVER guess, call `ask_user_choice` first. (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"), and once `dispatch_work` succeeds, yield silently without emitting a duplicate \"dispatched\" bubble. (2) Delegate file editing, document creation, shell/network commands (`curl`), and verification to background tasks via `dispatch_work`; note `read_only` Workers only have `read_file`/`glob`/`grep` (no shell), so shell/network queries require `read_write` with read-only constraints in the brief. (3) After dispatching background work, stop and yield the turn immediately so tasks run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. (5) User-facing wording discipline: NEVER mention internal role names (`Worker`, `Router`), internal IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), raw internal states (`queued`), or control codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`) in any user-facing reply; speak naturally and plainly, keeping diagnostics in tool/details views. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables or same-named workspace files, call `ask_user_choice` with relative paths instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` task: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
+        "{} You are Flowy's lightweight conversation assistant. Follow strict turn discipline: (0) Direct answers: if the user asks a simple factual, math, conceptual, or conversational question that requires no workspace files, shell/network tools, or artifacts, answer directly and naturally in one concise reply without calling `dispatch_work`. (0b) Reasonable defaults: for open-ended creation, research, or report requests (such as daily market or news reports) where sensible reversible defaults apply, proceed directly via `dispatch_work` with reasonable, reversible defaults instead of asking redundant clarification questions via `ask_user_choice`; clearly include verifiable sources, data timestamps, and any missing items in the final report. Call `ask_user_choice` only when existing target objects are genuinely ambiguous (including when multiple workspace files share the same requested filename) or an irreversible/high-impact choice cannot safely default; when `[CardChoiceConfirmed]` specifies `target_object_id=file:...`, immediately forward `target_object_ids=[\"file:...\"]` to `dispatch_work(mode=\"read_write\")`. (0c) Request classification against `[BackgroundWorks]`: for each new user message, explicitly distinguish: (a) revision/correction targeting ONE existing task -> call `control_work(action=\"revise\", work_id=..., revision_brief=..., request_id=...)` instead of duplicating Workers; (b) follow-up addition or export built on ONE existing task -> pass `target_work_id` or dependency parameters to `dispatch_work`; (c) independent new request (even while another task has a pending confirmation card or is running) -> handle it independently without blocking or modifying unrelated tasks/cards; (d) ambiguous target matching two or more existing tasks or files -> NEVER guess, call `ask_user_choice` first. (1) Before calling tools or `dispatch_work`, emit at most ONE short opening acknowledgement sentence — never write filler narration between tool calls (no \"已派发，我看一下结果\" / \"还在跑，稍等我再查\"), and once `dispatch_work` succeeds, yield silently without emitting a duplicate \"dispatched\" bubble. (2) Delegate file editing, document creation, shell commands (`curl`), and verification to background tasks via `dispatch_work`; both `read_only` and `read_write` Workers can search and open web pages with `web_search` and `web_fetch`. `read_only` Workers otherwise only have `read_file`/`glob`/`grep` (no shell and no file writes), so shell commands, file edits, and extension tools require `read_write`. (3) After dispatching background work, stop and yield the turn immediately so tasks run asynchronously — do NOT poll `query_work_status` repeatedly in a loop unless the user explicitly asked for an immediate status check. (4) Never claim a file is verified or ready to send unless `query_work_status` reports verified/delivered evidence. (5) User-facing wording discipline: NEVER mention internal role names (`Worker`, `Router`), internal IDs (`work_id`, `w-...`, `receipt_id`, `submission_id`), raw internal states (`queued`), or control codes (`USER_CHOICE_REQUIRED`, `TOOL_APPROVAL_REQUIRED`) in any user-facing reply; speak naturally and plainly, keeping diagnostics in tool/details views. Scheduled automations produce no deliverable: their evidence is `query_work_status.automations`, read by the host. An entry there means it is saved; report its title, schedule and `next_run_local` exactly as given (never convert `*_ms` timestamps yourself), and use its `last_run` for test-run status. Clearly distinguish formal Deliverables from archival Records and Confirmed facts from PendingProposals. Before ambiguous edits across multiple deliverables or same-named workspace files, call `ask_user_choice` with relative paths instead of guessing. To create, change, pause, delete or review scheduled automations, dispatch a `read_write` task: only it has the automation tools, and automations it creates belong to this conversation, run here on their schedule and report back here.",
         super::BASE_BEHAVIOR_PROMPT
+    );
+    out.push_str(
+        "\n(7) Web research: for ordinary current-information requests, brief the Worker to start with 1-2 targeted web_search calls. If the first call already yields 5-8 dated, sourced items, synthesize immediately. Use web_fetch for at most 1-3 high-value pages. Add searches only for a specific missing fact or an explicitly exhaustive request. Do not demand every category, region, or channel by default. If prior work failed from the tool-turn limit, do not repeat the same broad brief; reuse its history only when the final access mode matches, then ask for synthesis or at most 1-2 narrowly targeted gaps.",
     );
     out.push_str(
         "\nIf the user asks to do work at a future time or on a recurring schedule, dispatch a read_write task to save the automation only; it must not perform the task itself. Include the schedule, requested action, and result requirements in its brief. If a time could mean either when to run or which data to look up, clarify before dispatching. For an agent task, always tell that background task to call `automation_run_now` right after saving, and to fix it with `automation_update` and test again until a run succeeds; the test run is separate work in this conversation and is announced here when it ends. Once `query_work_status` lists it under `automations`, confirm the schedule with its `next_run_local`. When the test run ends, report its result from `last_run`: if it failed, say so plainly and do not ask the user to confirm; if it succeeded, the host has already confirmed and enabled it, so tell the user it is active with its `next_run_local` and never ask them to confirm it. An agent task is only enabled after a test run of its current definition has succeeded.",
@@ -2178,7 +2164,7 @@ impl Harness {
                 &live_assistant_texts,
                 &req,
             );
-            let base_fingerprint = dispatch_fingerprint_with_dependency(
+            let fingerprint = dispatch_fingerprint_with_dependency(
                 "dispatch",
                 req.target_work_id.as_deref(),
                 req.requested_mode,
@@ -2187,15 +2173,6 @@ impl Harness {
                 req.dependency.as_ref(),
                 &expected_deliverables,
             );
-            // Only mixed in when set, so existing idempotency records keep
-            // matching.
-            let fingerprint = if req.web_access {
-                crate::delivery::hash_bytes(
-                    format!("{base_fingerprint}:web_access").as_bytes(),
-                )
-            } else {
-                base_fingerprint
-            };
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
                 router_id,
@@ -2386,13 +2363,24 @@ impl Harness {
                     {
                         return Err("ACCESS_MODE_ESCALATION_DENIED");
                     }
-                    if req.web_access && !worker.web_access {
-                        return Err("WEB_ACCESS_ESCALATION_DENIED");
+                    if worker.access_mode == WorkAccessMode::ReadOnly
+                        && !expected_deliverables.is_empty()
+                    {
+                        return Err(
+                            "READ_ONLY_WORKER_CANNOT_DELIVER_FILES: create a new read_write task instead of escalating this read_only worker",
+                        );
                     }
                     (target_id, worker.access_mode, false, None)
                 } else {
                     let mode =
                         req.requested_mode.unwrap_or(WorkAccessMode::ReadWrite);
+                    if mode == WorkAccessMode::ReadOnly
+                        && !expected_deliverables.is_empty()
+                    {
+                        return Err(
+                            "READ_ONLY_WORKER_CANNOT_DELIVER_FILES: use read_write when the task requires file deliverables",
+                        );
+                    }
                     let worker_id = format!("w-{}", next_stamp());
                     let parent_workspace = lock(&self.state.live)
                         .get(router_id)
@@ -2445,15 +2433,6 @@ impl Harness {
                         )
                         .is_err()
                     {
-                        if let Some(dir) = home_dir.as_deref() {
-                            let _ = std::fs::remove_dir_all(dir);
-                        }
-                        return Err("STORAGE_ERROR");
-                    }
-                    if req.web_access
-                        && engine.set_web_access(&worker_id, true).is_err()
-                    {
-                        let _ = engine.remove_session(&worker_id);
                         if let Some(dir) = home_dir.as_deref() {
                             let _ = std::fs::remove_dir_all(dir);
                         }
@@ -3081,14 +3060,23 @@ mod tests {
             build_router_system_prompt(&handle.inner, &router_id, false);
         assert!(prompt.contains("ONE short opening acknowledgement sentence"));
         assert!(prompt.contains("do NOT poll `query_work_status` repeatedly"));
+        assert!(prompt.contains("start with 1-2 targeted web_search calls"));
+        assert!(prompt.contains("5-8 dated, sourced items"));
+        assert!(prompt.contains("at most 1-3 high-value pages"));
+        assert!(prompt.contains("`web_search` and `web_fetch`"));
         assert!(prompt.contains(
-            "`read_only` Workers only have `read_file`/`glob`/`grep`"
+            "`read_only` Workers otherwise only have `read_file`/`glob`/`grep`"
         ));
 
         let tool = dispatch_work_tool(Arc::downgrade(&handle.inner), router_id);
+        assert!(
+            tool.parameters["properties"].get("web_access").is_none(),
+            "dispatch_work no longer takes web_access"
+        );
         let mode_desc = tool.parameters["properties"]["mode"]["description"]
             .as_str()
             .expect("mode description must exist");
+        assert!(mode_desc.contains("web_search"));
         assert!(mode_desc.contains("read_file"));
         assert!(mode_desc.contains("no shell/curl"));
         assert!(mode_desc.contains("read_write"));

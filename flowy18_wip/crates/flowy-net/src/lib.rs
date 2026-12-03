@@ -9,6 +9,7 @@
 //! overall budget can be passed down.
 
 mod proxy;
+pub mod safe_http;
 
 pub use proxy::{apply_proxy, apply_proxy_async};
 

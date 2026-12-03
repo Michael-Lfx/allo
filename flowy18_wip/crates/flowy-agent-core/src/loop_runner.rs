@@ -5,7 +5,7 @@
 //! Tool execution is wired by the embedding host (see `tools`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rpi_agent::hooks::AgentLoopConfig;
@@ -25,6 +25,10 @@ use crate::types::{CancelToken, ContentBlock, Message, MessageSource, Role};
 /// Hard ceiling on assistant/tool-loop turns inside a single submission so a
 /// stuck model cannot spin indefinitely.
 pub const MAX_TOOL_TURNS_PER_SUBMISSION: usize = 24;
+
+/// One host-owned steering message encourages synthesis before the hard cap.
+const TOOL_TURN_STEERING_AT: usize = 20;
+const TOOL_TURN_STEERING_TEXT: &str = "Turn 20 reached. Stop broad discovery. Use the evidence already collected. Reserve the remaining turns for synthesis and, if applicable, file writing, verification, and publishing. Only make one narrowly targeted check if a specific blocker remains.";
 
 /// Maximum Unicode scalar chars retained per tool result before host context
 /// compaction trims the tail.
@@ -379,8 +383,12 @@ pub async fn run_turn(
             cb
         });
     let stop_slot = Arc::clone(&suspended_card);
-    let cap_truncated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cap_truncated = Arc::new(AtomicBool::new(false));
     let cap_slot = Arc::clone(&cap_truncated);
+    let steering_pending = Arc::new(AtomicBool::new(false));
+    let steering_sent = Arc::new(AtomicBool::new(false));
+    let steering_pending_for_stop = Arc::clone(&steering_pending);
+    let steering_sent_for_stop = Arc::clone(&steering_sent);
     let tripped_breaker: Arc<Mutex<Option<SameErrorTrip>>> =
         Arc::new(Mutex::new(None));
     let breaker_slot = Arc::clone(&tripped_breaker);
@@ -414,6 +422,14 @@ pub async fn run_turn(
                     _ => None,
                 })
                 .unwrap_or(false);
+            if (TOOL_TURN_STEERING_AT..MAX_TOOL_TURNS_PER_SUBMISSION)
+                .contains(&assistant_turns)
+                && last_needs_tool
+                && !awaiting_approval
+                && !steering_sent_for_stop.load(Ordering::SeqCst)
+            {
+                steering_pending_for_stop.store(true, Ordering::SeqCst);
+            }
             let same_error_trip = (!awaiting_approval)
                 .then(|| {
                     should_trip_same_error_breaker_with_readonly(
@@ -467,6 +483,23 @@ pub async fn run_turn(
                 awaiting_approval || hit_cap || same_error_trip.is_some();
             Box::pin(async move { stop })
         });
+    let get_steering_messages: rpi_agent::hooks::GetSteeringMessages =
+        Arc::new(move || {
+            let pending = Arc::clone(&steering_pending);
+            let sent = Arc::clone(&steering_sent);
+            Box::pin(async move {
+                if pending.swap(false, Ordering::SeqCst)
+                    && !sent.swap(true, Ordering::SeqCst)
+                {
+                    vec![AgentMessage::User(UserMessage::new(
+                        UserContent::Text(TOOL_TURN_STEERING_TEXT.into()),
+                        now_ms(),
+                    ))]
+                } else {
+                    Vec::new()
+                }
+            })
+        });
     let signal = request.signal.inner();
     let config = AgentLoopConfig {
         model: pi_model,
@@ -477,7 +510,7 @@ pub async fn run_turn(
         should_stop_after_turn: Some(should_stop_after_turn),
         prepare_next_turn,
         after_tool_results: None,
-        get_steering_messages: None,
+        get_steering_messages: Some(get_steering_messages),
         get_follow_up_messages: None,
         pending_message_count: None,
         before_tool_call,
@@ -1388,10 +1421,15 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
     for message in new_messages {
         match message {
             AgentMessage::User(user) => {
+                let text = user_text(&user.content);
+                // Steering is provider-facing control input, not a user turn.
+                if text == TOOL_TURN_STEERING_TEXT {
+                    continue;
+                }
                 out.push(Message {
                     id: next_id(),
                     role: Role::User,
-                    content: vec![ContentBlock::text(user_text(&user.content))],
+                    content: vec![ContentBlock::text(text)],
                     source: MessageSource::User,
                     display_text: None,
                     dispatch_receipt_id: None,
