@@ -1,13 +1,14 @@
 # Map: 进阶复杂课程实测发现与待验证问题（ac1–ac8）
 
 <!-- wayfinder:map -->
-<!-- 状态：**A 组已收口（ac1/ac2/ac3 关闭）；ac9 转 task 施工中；B/C 组 grill 定案后进入探针与施工**（2026-12-03）。
+<!-- 状态：**A 组已收口（ac1/ac2/ac3 关闭）；ac9 第二段（Q21/Q22）施工中；ac4/ac5/ac6
+     研究票关闭并拆出施工票 ac10/ac5-1/ac5-2/ac6-1/ac6-2；ac7 样本集 1 生成中；
+     ac10 输入口因 d5 简化动机重开 grill（Q35）**（2026-12-03 晚）。
      本波源自 2026-12-03 针对学习模块「进阶/复杂场景」的讨论与真机实测
      （测试课程：`01a23988-5fd5-7dc0-a306-f544e4d4f464`《空气动力学-跨声速
      激波-边界层干扰（SWBLI）机理分析与流动控制》，模型 `AIPC-deepseek-v4.1-flash`，
      数据目录 `%LOCALAPPDATA%\Flowy\Nomi-dev`）。
-     所有票面当前均为 `type: research`（待深入分析与探针验证），不预先锁死
-     实现方案；验证结案后再按结论转 `task` 票施工。 -->
+     研究票验证结案后按结论转 `task` 票施工。 -->
 
 ## 一、背景与真机实测现场摘要（2026-12-03）
 
@@ -38,7 +39,7 @@
 | `ac1` | 切页往返后课时完成不刷新、卸载僵尸轮询与 `completed` 早于落库竞态 | task | — | closed | [tickets/ac1-lesson-completion-sync-and-poll-leak.md](tickets/ac1-lesson-completion-sync-and-poll-leak.md) |
 | `ac2` | 概念登记表幽灵词条复活与跨学科命名复用错并 | task | — | closed | [tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) |
 | `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区 | task | — | closed | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
-| `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | open | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
+| `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | open（主体已合入；Q21/Q22 施工中） | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
 | `ac11` | 教学范围排除词漏提取（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面） | task | `ac9` | open | [tickets/ac11-scope-exclusion-under-extraction.md](tickets/ac11-scope-exclusion-under-extraction.md) |
 
 ### B 组：高起点 / 中间态场景架构瓶颈（问题一核心线）
@@ -46,15 +47,19 @@
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
 | `ac4` | 建课弹窗缺失基础声明/程度声明输入口与前后端契约断层 | research | — | closed | [tickets/ac4-create-modal-missing-basis-and-proficiency.md](tickets/ac4-create-modal-missing-basis-and-proficiency.md) |
-| `ac10` | 基础声明输入口、课程行持久化与重生成补传（`ac4` 的施工票；已合入主干，真机核验待做） | task | — | open | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
-| `ac5` | 已会声明在进阶与中间态场景下的覆盖天花板与地板以下失灵 | research | `ac4` | open | [tickets/ac5-basis-declaration-ceiling-and-open-floor.md](tickets/ac5-basis-declaration-ceiling-and-open-floor.md) |
-| `ac6` | 进阶课程首批生长撞死零基础封闭评审门（130 碎片 / 7.3 万思考 / 降级放行） | research | `ac4` | open | [tickets/ac6-advanced-growth-review-closed-world-clash.md](tickets/ac6-advanced-growth-review-closed-world-clash.md) |
+| `ac10` | 基础声明课程行持久化与重生成补传（后端已合入；**输入口重议中，Q35**） | task | — | open | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
+| `ac5` | 已会声明在进阶与中间态场景下的覆盖天花板与地板以下失灵 | research | `ac4` | closed | [tickets/ac5-basis-declaration-ceiling-and-open-floor.md](tickets/ac5-basis-declaration-ceiling-and-open-floor.md) |
+| `ac5-1` | 入口清单里「暂无对应知识组」的门改为不可勾选的前提自检参考项（Q26） | task | — | open | [tickets/ac5-1-gate-reference-items.md](tickets/ac5-1-gate-reference-items.md) |
+| `ac5-2` | goal-decomposition 的「从零基础起排」措辞按起点地板条件化（Q24，挂开关） | task | `ac10` | open | [tickets/ac5-2-goal-decomposition-floor-wording.md](tickets/ac5-2-goal-decomposition-floor-wording.md) |
+| `ac6` | 进阶课程首批生长撞死零基础封闭评审门（130 碎片 / 7.3 万思考 / 降级放行） | research | `ac4` | closed | [tickets/ac6-advanced-growth-review-closed-world-clash.md](tickets/ac6-advanced-growth-review-closed-world-clash.md) |
+| `ac6-1` | 基础声明在场时教练语域与课时语域条件化 + 基础声明进课时上下文 + scope 自洽条款（Q28/Q31，开关缺省 off） | task | `ac10` | open | [tickets/ac6-1-basis-conditional-register.md](tickets/ac6-1-basis-conditional-register.md) |
+| `ac6-2` | 评审机械层：点名清单切词压缩与两类格式死因的提取侧修复（Q30） | task | — | open | [tickets/ac6-2-review-mechanical-layer.md](tickets/ac6-2-review-mechanical-layer.md) |
 
 ### C 组：复杂内容教学有效性与出题质量（问题二核心线）
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
-| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证 | research | `ac4` | open | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
+| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 生成中） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
 | `ac8` | 复杂内容试题设计质量瓶颈、机械验证缺口与高阶练习形态探索 | research | `ac7` | open | [tickets/ac8-complex-quiz-quality-and-higher-order-formats.md](tickets/ac8-complex-quiz-quality-and-higher-order-formats.md) |
 
 ---
@@ -100,7 +105,12 @@
   - [`ac9`](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) 主体修复合入 `e36b3c138`（限定语分布 + 命中句摘录；`nomifun-learning` 1310/0）。[before 臂分类账](assets/ac9-before-ledger-2026-12-03.md)推翻票面根因：死磕弹药 **100% 是闸门假阳性**——粘滞命中是跨词界子串「那**层流**体」（48 次）而非概念泄漏，另 1 次是对诚实边界句「不分」的误伤；全程零真越界；盲改期轮次日志 danger 码恒空。[after 早期读数](assets/ac9-after-early-reading-2026-12-03.md)（仅主体修复）60s / 16 轮 / 0 命中，干净过闸，题干原样出现「那层流体」不再被打回。
   - [`ac10`](tickets/ac10-learner-basis-input-and-course-row-persistence.md) 合入 `3a2f7a3b2` + `7685730a9`（迁移 073、课程行单源、重生成补传、前端折叠输入口）；合并后闸门：`nomifun-db` 950/0、`nomifun-learning` 1316/0、typecheck / i18n / theme 全绿。
   - [`ac4` 关闭](tickets/ac4-create-modal-missing-basis-and-proficiency.md)，[探针报告](assets/ac4-learner-basis-probe-2026-12-03.md)：基础声明**真的抬高了地形地板**且抬到声明水平；`basic` 档变成「离地板的距离」（`expert` 塌到 1 块、课不变短）；高基础首生长不再撞死但机械墙与教练语域原样（`ac6` 线 A/C 需求成立）。网关对相同 prompt 有确定性缓存（A1 5s 回放）。
-  - **第三轮 grill 待答复**：Q21 正文面豁免词表六项最小集（不分/不区分/不作区分/不定义/不讨论/不在本节）、Q22 熔断判据改为「同一 danger 在连续 5 次 patch 报告中原样复现」、Q23 两项并入 ac9 后一次性 7 轮验收。
+  - **第三轮 grill 定案（Q21–Q23，详见 `ac9` 票面）**：正文面豁免词表六项（`不分 / 不区分 / 不作区分 / 不定义 / 不讨论 / 不在本节`，只扩 `MENTION_NEGATIONS_EXTRA`，不动 `BOUNDARY_MARKERS`）；熔断判据 = 同一 danger（kind + 节）在连续 5 次 patch 报告中原样复现 → 既有提前移交（保留 revision 停滞判据，轮次日志加 `patch_danger_codes`）；两项并入 `ac9` 后重建二进制一次性 7 轮验收。
+- **2026-12-03 晚第三轮续 grill（Q24–Q34，`ac5` / `ac6` 研究票关闭，详见各票定案段）**：
+  - **`ac5`**：熟手直入以**基础声明为主入口**（探针证明抬地板消化掉了地板以下硬前置，不引入结构化「已声明基线域」）；路线 1 / 路线 3 / 「一键标为已会」本波不做。「暂无对应知识组」门改为不可勾选的**前提自检参考项**（`ac5-1`）；术语**起点地板**、**难度档位**（语义 = 离地板的距离，不对学习者做判定）落册；`goal-decomposition` 第 33 行「从零基础起排」措辞挂开关条件化（`ac5-2`，与 `ac6-1` 同批 A/B）。
+  - **`ac6`**：线 C → `ac6-1`（基础声明非空时教练语域 + 课时 R11 同时条件化 + 基础声明进课时上下文；scope 自洽条款并入同开关族；缺省 off；配对 A/B = 零基础课 × 2 不回归 + 研究生课 × 2 改善）；线 B → 降观察项不立项（声明在场时评审更准而非放水，样本 = 1）；线 A → `ac6-2`（切词压缩用真实点名清单回放夹具 + 两类格式死因在提取侧修，不放宽整份作废纪律）。
+  - **`ac7`**：本波只做样本集 1（A3 课首批五节点）的四维缺陷打分，模型初审、用户内行复核；KB 对照（样本集 2）与「成立前提与失效边界」条款后置。**Q32（内行课程领域）待用户指定。**
+  - **d3 / d5 约束浮现**：知识结构「重新生成」入口已被用户以「遗留问题太多」移除（`LearningGraphWorkspace.tsx:1082` 注释），建课表单已在 d5 收敛为只填目标——基础声明只能在建课那一刻拿到，建完后按水平重画的路走不通。`ac10` 已合入的折叠输入口因此重开 grill（Q35）。
 
 ### 下一步入口（新会话接手用）
 
@@ -108,21 +118,34 @@
   晚起用双车道：**主树冻结为 before 臂源码**（只做文档、构建与合并），Rust 与前端
   改动走开发工作树分支 `feat/learn1202-ac`（共享主仓缓存），完成后并回主干并立即
   清理工作树。
-- **零依赖施工中**：`ac9`（主体修复已合入；待 Q21–Q23 答复后补豁免词表与熔断，再跑
-  7 轮验收）、`ac10`（已合入主干；待真机核验）。`ac4` 已关闭。
+- **施工中**：`ac9` 第二段（Q21 豁免词表 + Q22 粘滞 finding 熔断，开发工作树
+  `allo-ac-dev`，子代理施工）；`ac7` 样本集 1（A3 课五节点课时生成，冻结二进制
+  `nomicore-after-d1d4.exe`，隔离快照副本，子代理串行）。
+- **待用户**：grill 第四轮 Q35（`ac10` 建课输入口在 d5 简化动机下的去留与形态）、
+  Q32（内行评审课程领域）。
 - **真机臂**（专职串行，冻结二进制 + 隔离快照，产物在 `%LOCALAPPDATA%/Temp/ac-live-probe/`）：
   before 二进制 `bin/nomicore-before.exe`（含捕获钩子）、主体修复后 `bin/nomicore-after-d1d4.exe`。
-  剩余：ac9 最终 after 臂 7 轮（边界层 3 + 雷诺数 2 + 《递归调用》2）、ac10 真机核验。
-- **依赖链**：`ac11` 依赖 `ac9`；`ac5`、`ac6`、`ac7` 依赖 `ac4` 探针数据 → `ac8`。
+  剩余：ac9 第二段并回后重建二进制 → 7 轮验收（边界层 3 + 雷诺数 2 + 《递归调用》2）
+  + ac10 真机核验（带基础声明建课 → 课程行落库；重生成保留声明）。
+- **排队施工票**（零 LLM，可并行派子代理）：`ac5-1`（前端参考项）、`ac6-2`
+  （机械层，第一步是从真实归档导出回放夹具——`ac4-probe/` 临时归档在 `ac6-2`
+  关票前不得清理）。**探针先行票**：`ac6-1` / `ac5-2`（提示词改动，开关缺省 off，
+  A/B 用冻结二进制）。
+- **依赖链**：`ac11` 依赖 `ac9`；`ac8` 依赖 `ac7` 样本集 1 + 用户复核。
 - **接手须知**：
   - 实机复现用隔离快照，勿动活库 `Nomi-dev`：`VACUUM INTO` 出 DB + 复制 `encryption_key` / `config.yaml` / `storage-generation` + 改写三份工作根绑定（`.nomifun-work-root-binding.json` / `.nomifun-work-root-owner.json` / `dataset-v3.json`），启动须带 `--data-dir` 与 `--work-dir` 同指向快照目录。
   - 真机二进制用 `NOMI_CHANNEL=dev cargo build --release -p nomifun-app --bin nomicore`（渠道是编译期的；dev 渠道下调用档案才默认开；debug 二进制有栈溢水线）。课时生成没有 smoke 子命令，走 `POST /api/learning/lessons/{id}/generate?wait=true`。
   - 课时生成的逐轮真相在 `<data-dir>/observation/learning-live/<date>/lesson-rounds.jsonl`（`ac3` Step 1 新增，常开）；坏 JSON 现场在 `diagnostics/failed-provider-sse/*.json` 的 `malformed_args_excerpt`。
-  - 测试课程 `01a23988-5fd5-7dc0-a306-f544e4d4f464`（SWBLI）仍在活库中：《边界层》`01a23994-5284-7a10-9a33-ce71829b8fa2` 与《雷诺数》`01a23994-5288-7323-8872-6682d76539fd` 是 `ac9` 的现成复现对象；编程课《递归调用》`01a1e3b1-082e-74f0-bc91-611341b88946` 是另一门课的第三形态。
+  - 网关对相同 prompt 有确定性缓存：单发调用类 A/B 两臂输入至少一字之差。
+  - 测试课程 `01a23988-5fd5-7dc0-a306-f544e4d4f464`（SWBLI）仍在活库中：《边界层》`01a23994-5284-7a10-9a33-ce71829b8fa2` 与《雷诺数》`01a23994-5288-7323-8872-6682d76539fd` 是 `ac9` 的现成复现对象；编程课《递归调用》`01a1e3b1-082e-74f0-bc91-611341b88946` 是另一门课的第三形态。`ac4` 探针 A3 课 `01a23b83-d5c6-7273-95bf-b963589e0c02` 在 `ac4-probe/growth-A3/snap`（`ac6-1` / `ac7` 的样本源）。
 
 ## 五、Not yet specified（雾区）
 
-- 进阶/熟手用户的产品边界定位：学习图是否要原生支持「专家直入免证区」，还是把带一手论文/教材的深水专题明确引导至 `traditional` v2 知识库模式？待 `ac4` 探针数据（结构 5 臂 + 首生长 2 臂）出炉后裁决。
-- `ac9` 的两项后续取舍（等 before 臂捕获后第三轮 grill）：正文面否定性豁免词表是否扩；循环层无进展熔断的判据形态（候选修法 C）。
+- 进阶/熟手用户的产品边界定位：学习图是否要原生支持「专家直入免证区」，还是把带一手论文/教材的深水专题明确引导至 `traditional` v2 知识库模式？探针已证明基础声明能抬地板（路线 2 胜出），路线 1（结构块级声明）与路线 3（产品分流）本波不做。
+- `expert` 档在有基础声明时塌缩到 1 块是否可接受——等 `ac6-1` / `ac5-2` 的结构臂 A/B 数据。
+- 「一键标为已会」建议入口（`ac5` Q27 不做）。
 - 存量课在界面上补录基础声明的入口（`ac10` 只做接口补传，不做补录界面）。
 - 《边界层》课时为迁就「不教厚度的定量定义」自造「u 恰好回升到外部值 6.0」判据——闸门过宽与教学失真的因果链，作为 `ac7` 的输入。
+- `ac7` 样本集 2（KB 权威资料锚定对照）与「成立前提与失效边界」写作条款（Q34）——等样本集 1 结果。
+- 评审线 B（声明基线放行）：声明在场时评审更准（样本 = 1、负例未测），不立项，留观察。
+- 建课输入口是否加水平预设快捷项（零基础 / 学过一些 / 本科专业课 / 在做研究）：预设词太泛能否抬地板未验证，需 2 次调用的结构探针；本轮不推荐。
