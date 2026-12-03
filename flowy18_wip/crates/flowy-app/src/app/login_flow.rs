@@ -169,6 +169,7 @@ impl FlowyApp {
                             app.auth.cooldown_left = 0;
                             app.notice = None;
                             app.screen = Screen::Main;
+                            app.sync_studio_shell_nav(cx);
                             app.sync_billing_mode(cx);
                             app.refresh_models(cx);
                             app.refresh_credits(cx);
@@ -372,14 +373,14 @@ impl FlowyApp {
         self.nav_back.clear();
         self.nav_forward.clear();
         self.persona.status = None;
-        self.user_menu = false;
+        self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
         self.archive_undo.clear();
         self.notice = None;
         self.studio.update(cx, |panel, cx| {
             panel.reset_session(cx);
-            panel.set_dock_visible(true, cx);
         });
+        self.sync_studio_shell_nav(cx);
         self.skills.category = None;
         self.skills.cards.clear();
         self.sync_studio_skills(cx);

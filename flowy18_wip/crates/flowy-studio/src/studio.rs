@@ -1,5 +1,5 @@
 use flowy_ui as theme;
-use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, SharedString, Window, div, prelude::*, px};
 
 use crate::panel::ActivePopover;
 
@@ -27,39 +27,42 @@ impl crate::panel::StudioPanel {
         }
     }
 
+    pub(crate) fn render_notice_banner(
+        &self,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let notice = self.notice?;
+        let message = self.t(notice);
+        Some(
+            div()
+                .id("studio-notice")
+                .role(gpui::Role::Status)
+                .aria_label(message.clone())
+                .px(self.theme.space(32.))
+                .py(self.theme.space(8.))
+                .font(theme::ui_font())
+                .text_size(self.theme.body_size())
+                .text_color(self.theme.muted())
+                .child(message),
+        )
+    }
+
     pub(crate) fn workspace(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let mut column = div()
-            .id("workspace")
+        let chrome = self.surface != crate::panel::StudioSurface::Automation;
+        let mut center_col = div()
+            .id("workspace-center")
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(self.theme.canvas())
-            .text_color(self.theme.ink())
-            .relative()
             .flex()
             .flex_col();
-        let chrome = self.surface != crate::panel::StudioSurface::Automation;
         if chrome {
-            column = column.child(self.top_bar(window, cx));
-        }
-        if let Some(notice) = self.notice {
-            let message = self.t(notice);
-            column = column.child(
-                div()
-                    .id("studio-notice")
-                    .role(gpui::Role::Status)
-                    .aria_label(message.clone())
-                    .px(self.theme.space(32.))
-                    .py(self.theme.space(8.))
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .text_color(self.theme.muted())
-                    .child(message),
-            );
+            center_col = center_col
+                .child(self.studio_top_bar(window, cx))
+                .children(self.render_notice_banner());
         }
         // The drawer sits only beside Home and Chat, never on the Global Visual
         // Board or Automation surfaces.
@@ -73,30 +76,38 @@ impl crate::panel::StudioPanel {
             crate::panel::StudioSurface::Board => self.board_canvas(window, cx),
             crate::panel::StudioSurface::Automation => {
                 if let Some(page) = &self.automation_page {
-                    self.automation_manager(page, window, cx).into_any_element()
+                    self.automation_manager(page, cx).into_any_element()
                 } else {
-                    self.automation_canvas(window).into_any_element()
+                    self.automation_canvas(cx).into_any_element()
                 }
             }
         };
+        center_col = center_col
+            .child(div().flex().flex_1().min_h_0().min_w_0().child(content));
+
         let drawer = (surface_supports_drawer(self.surface)
             && self.drawer_open)
-            .then(|| self.render_drawer(window, cx).into_any_element());
-        column = column.child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(content)
-                .children(drawer),
-        );
+            .then(|| self.render_drawer(window, cx));
+
+        let mut workspace = div()
+            .id("workspace")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(self.theme.canvas())
+            .text_color(self.theme.ink())
+            .relative()
+            .flex()
+            .flex_row()
+            .child(center_col)
+            .children(drawer);
+
         if chrome && !self.has_board_drawer() {
             let rtl = self.i18n.locale().is_rtl();
             match self.popover {
                 ActivePopover::None => {}
                 ActivePopover::ModelInfo => {
-                    column = column.child(theme::popover_above(
+                    workspace = workspace.child(theme::popover_above(
                         "model-info",
                         "composer-model-trigger",
                         self.model_info(cx),
@@ -107,7 +118,7 @@ impl crate::panel::StudioPanel {
                     ));
                 }
                 ActivePopover::ModelMenu => {
-                    column = column.child(theme::popover_above(
+                    workspace = workspace.child(theme::popover_above(
                         "model-list",
                         "composer-model-trigger",
                         self.model_menu(cx),
@@ -118,7 +129,7 @@ impl crate::panel::StudioPanel {
                     ));
                 }
                 ActivePopover::AddMenu => {
-                    column = column.child(theme::popover_above(
+                    workspace = workspace.child(theme::popover_above(
                         "composer-add-menu",
                         "composer-add-trigger",
                         self.composer_add_menu(cx),
@@ -129,7 +140,7 @@ impl crate::panel::StudioPanel {
                     ));
                 }
                 ActivePopover::WorkspacePicker => {
-                    column = column.child(theme::popover_above(
+                    workspace = workspace.child(theme::popover_above(
                         "composer-workspace-picker",
                         "composer-workspace-trigger",
                         self.workspace_picker_menu(cx),
@@ -139,19 +150,16 @@ impl crate::panel::StudioPanel {
                         rtl,
                     ));
                 }
-                ActivePopover::EnvStatus => {
-                    column = column.child(theme::popover(
-                        "env-status-popover",
-                        "env-status-trigger",
-                        self.env_status_popover(cx),
-                        &self.ui,
-                        window,
-                        cx,
-                        rtl,
-                    ));
+                ActivePopover::EnvStatus | ActivePopover::Credits => {
+                    if !self.host_owns_global_popovers
+                        && let Some(popover) =
+                            self.render_global_status_popover(window, cx)
+                    {
+                        workspace = workspace.child(popover);
+                    }
                 }
                 ActivePopover::BgTasks => {
-                    column = column.child(theme::popover_above(
+                    workspace = workspace.child(theme::popover_above(
                         "bg-tasks-popover",
                         "bg-tasks-trigger",
                         self.router_bg_tasks_popover(cx),
@@ -162,7 +170,7 @@ impl crate::panel::StudioPanel {
                     ));
                 }
                 ActivePopover::StopTasks => {
-                    column = column.child(theme::popover_above(
+                    workspace = workspace.child(theme::popover_above(
                         "stop-tasks-popover",
                         "composer-stop-trigger",
                         self.composer_stop_tasks_popover(cx),
@@ -173,7 +181,7 @@ impl crate::panel::StudioPanel {
                     ));
                 }
                 ActivePopover::Automations => {
-                    column = column.child(theme::popover(
+                    workspace = workspace.child(theme::popover(
                         "conversation-automations-popover",
                         "conversation-automations-trigger",
                         self.conversation_automations_popover(cx),
@@ -183,19 +191,8 @@ impl crate::panel::StudioPanel {
                         rtl,
                     ));
                 }
-                ActivePopover::Credits => {
-                    column = column.child(theme::popover(
-                        "credit-card",
-                        "credit-pill-trigger",
-                        self.credit_card(cx),
-                        &self.ui,
-                        window,
-                        cx,
-                        rtl,
-                    ));
-                }
                 ActivePopover::BoardScope => {
-                    column = column.child(theme::popover(
+                    workspace = workspace.child(theme::popover(
                         "board-scope-menu",
                         "board-scope-trigger",
                         self.board_scope_popover(cx),
@@ -205,10 +202,34 @@ impl crate::panel::StudioPanel {
                         rtl,
                     ));
                 }
+                ActivePopover::DrawerAddTab => {
+                    if surface_supports_drawer(self.surface) && self.drawer_open
+                    {
+                        workspace = workspace.child(theme::popover(
+                            "drawer-add-tab-menu",
+                            "drawer-add-tab-trigger",
+                            self.drawer_add_tab_menu(cx),
+                            &self.ui,
+                            window,
+                            cx,
+                            rtl,
+                        ));
+                    }
+                }
             }
+        } else if !chrome
+            && !self.has_board_drawer()
+            && !self.host_owns_global_popovers
+            && matches!(
+                self.popover,
+                ActivePopover::EnvStatus | ActivePopover::Credits
+            )
+            && let Some(popover) = self.render_global_status_popover(window, cx)
+        {
+            workspace = workspace.child(popover);
         }
         if self.drawer_resize.is_some() {
-            column = column.child(flowy_ui::panel_resize_capture(
+            workspace = workspace.child(flowy_ui::panel_resize_capture(
                 cx.listener(|panel, event, _, cx| {
                     panel.update_drawer_resize(event, cx);
                 }),
@@ -218,7 +239,7 @@ impl crate::panel::StudioPanel {
             ));
         }
         let weak_panel = cx.entity().downgrade();
-        theme::PrepaintBounds::new(column, move |bounds, cx| {
+        theme::PrepaintBounds::new(workspace, move |bounds, cx| {
             let next_w = f32::from(bounds.size.width);
             if next_w >= 200.0 {
                 let _ = weak_panel.update(cx, |panel, cx| {
@@ -449,534 +470,11 @@ impl crate::panel::StudioPanel {
         self.close_all_popovers();
         cx.notify();
     }
-
-    const fn plan_key(&self) -> &'static str {
-        self.plan.label_key()
-    }
-
-    fn active_session_title(&self) -> Option<String> {
-        let title = self.agent.session_title();
-        let trimmed = title.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    }
-
-    fn space_breadcrumb(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        if self.surface == crate::panel::StudioSurface::Board {
-            return div()
-                .id("studio-space-breadcrumb")
-                .flex()
-                .items_center()
-                .gap(self.theme.space(8.))
-                .min_w_0()
-                .child(
-                    div()
-                        .font(theme::ui_font())
-                        .text_size(self.theme.body_size())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.ink())
-                        .whitespace_nowrap()
-                        .child(self.t("board.title")),
-                )
-                .child(
-                    div()
-                        .font(theme::ui_font())
-                        .text_size(self.theme.helper_size())
-                        .text_color(self.theme.muted())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(format!(
-                            "\u{00b7} {}",
-                            self.t("board.subtitle")
-                        )),
-                );
-        }
-        if self.surface == crate::panel::StudioSurface::Chat {
-            let title = self
-                .active_session_title()
-                .unwrap_or_else(|| self.t("dock.chief_assistant"));
-            let bound_root = self.agent.active_bound_workspace();
-            let rtl = self.i18n.locale().is_rtl();
-            return div()
-                .id("studio-space-breadcrumb")
-                .flex()
-                .items_center()
-                .gap(self.theme.space(8.))
-                .min_w_0()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink(1.0)
-                        .font(theme::ui_font())
-                        .text_size(self.theme.body_size())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(title),
-                )
-                .when_some(bound_root, |row, root| {
-                    let available = self.is_bound_workspace_available(&root);
-                    let full_path = crate::ports::display_path(&root);
-                    let display = if available {
-                        crate::workspaces::compact_workspace_path(&root)
-                    } else {
-                        self.t("composer.workspace_unavailable")
-                    };
-                    let tip = if available {
-                        self.tf(
-                            "chat.open_workspace_folder_tip",
-                            &[("path", full_path.as_str())],
-                        )
-                    } else {
-                        full_path.clone()
-                    };
-                    let a11y = if available {
-                        format!(
-                            "{}: {full_path}",
-                            self.t("chat.open_workspace_folder")
-                        )
-                    } else {
-                        format!(
-                            "{}: {full_path}",
-                            self.t("composer.workspace_unavailable")
-                        )
-                    };
-                    let open_root = root;
-                    let (bg, fg, icon) = if available {
-                        (
-                            self.theme.soft(),
-                            self.theme.muted(),
-                            theme::icons::folder().size(px(12.)),
-                        )
-                    } else {
-                        (
-                            self.theme.status_attention_bg(),
-                            self.theme.status_attention(),
-                            theme::icons::circle_alert().size(px(12.)),
-                        )
-                    };
-                    let pill = theme::interactive(
-                        "chat-workspace-path",
-                        a11y,
-                        &self.theme,
-                    )
-                    .debug_selector(|| "chat-workspace-path".to_owned())
-                    .flex_shrink(1.0)
-                    .min_w_0()
-                    .max_w(px(280.))
-                    .h(px(24.))
-                    .px(self.theme.space(8.))
-                    .rounded(self.theme.radius_pill())
-                    .bg(bg)
-                    .font(theme::ui_font())
-                    .text_size(self.theme.caption_size())
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|style| {
-                        style
-                            .bg(self.theme.dock_hover())
-                            .text_color(self.theme.ink())
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(icon.flex_none().text_color(fg))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(display),
-                    )
-                    .on_click(cx.listener(
-                        move |panel, _, _, cx| {
-                            panel.open_workspace_folder(&open_root, cx);
-                        },
-                    ));
-                    row.child(
-                        theme::tooltip_trigger(
-                            "chat-workspace-path-tip",
-                            pill,
-                            tip,
-                            &self.ui,
-                            window,
-                            cx,
-                            rtl,
-                        )
-                        .min_w_0()
-                        .flex_shrink(1.0),
-                    )
-                });
-        }
-        // Blank Home stays calm and chrome-free.
-        div().id("studio-space-breadcrumb")
-    }
-
-    fn top_bar(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let in_chat = self.surface == crate::panel::StudioSurface::Chat;
-        let supports_drawer = surface_supports_drawer(self.surface);
-        let is_blank_home = self.surface == crate::panel::StudioSurface::Home;
-        let can_return_to_chat = self.surface
-            == crate::panel::StudioSurface::Home
-            && self.agent.has_messages();
-        let deliverable_count = self.deliverable_count(cx);
-        let deliverables_label = if deliverable_count > 0 {
-            let count = deliverable_count.to_string();
-            self.tf("studio.deliverables_count", &[("count", count.as_str())])
-        } else {
-            self.t("chat.deliverables")
-        };
-        let drawer_open = self.drawer_open;
-        let env_needs_attention =
-            !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready);
-        let rtl = self.i18n.locale().is_rtl();
-
-        let deliverables_trigger = (supports_drawer
-            && (in_chat || deliverable_count > 0))
-            .then(|| {
-                let button = theme::interactive(
-                    "deliverables",
-                    deliverables_label.clone(),
-                    &self.theme,
-                )
-                .h(self.theme.control_height(theme::ControlSize::Small))
-                .px(self.theme.space(8.))
-                .rounded(self.theme.radius_control())
-                .border_1()
-                .border_color(if drawer_open {
-                    self.theme.border_strong()
-                } else {
-                    self.theme.canvas()
-                })
-                .bg(if drawer_open {
-                    self.theme.soft()
-                } else {
-                    self.theme.canvas()
-                })
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .text_color(if drawer_open {
-                    self.theme.ink()
-                } else {
-                    self.theme.muted()
-                })
-                .cursor_pointer()
-                .hover(|style| {
-                    style.bg(self.theme.soft()).text_color(self.theme.ink())
-                })
-                .child(theme::icons::panel_right().size(px(15.)))
-                .when(deliverable_count > 0, |btn| {
-                    btn.child(
-                        div()
-                            .px(px(5.))
-                            .py(px(1.))
-                            .rounded(self.theme.radius_pill())
-                            .bg(self.theme.soft())
-                            .font(theme::ui_font())
-                            .text_size(self.theme.caption_size())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.ink())
-                            .child(deliverable_count.to_string()),
-                    )
-                })
-                .on_click(cx.listener(|panel, _, _, cx| {
-                    panel.toggle_deliverables(cx);
-                }));
-                theme::tooltip_trigger(
-                    "deliverables-tip",
-                    button,
-                    deliverables_label,
-                    &self.ui,
-                    window,
-                    cx,
-                    rtl,
-                )
-            });
-
-        let bar = div()
-            .h(px(48.))
-            .px(self.theme.space(20.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(self.theme.space(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(self.space_breadcrumb(window, cx)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(self.theme.space(8.))
-                    .when(can_return_to_chat, |row| {
-                        row.child(
-                            theme::Button::new(
-                                "return-to-chat",
-                                self.t("studio.return_to_chat"),
-                            )
-                            .variant(theme::ControlVariant::Secondary)
-                            .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(|panel, _, _, cx| {
-                                    panel.set_surface(
-                                        crate::panel::StudioSurface::Chat,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        )
-                    })
-                    .when(in_chat, |row| {
-                        row.children(self.conversation_automations_trigger(cx))
-                    })
-                    .children(deliverables_trigger)
-                    .when(env_needs_attention, |row| {
-                        row.child(self.env_status_pill(cx))
-                    })
-                    .child(self.credit_pill(cx)),
-            );
-
-        div()
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(bar)
-            .when(!is_blank_home, |col| {
-                col.child(theme::h_divider(&self.theme))
-            })
-    }
-
-    fn env_status_pill(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let dot_color = self.theme.status_attention();
-        let label = self.t("env.pill_attention");
-        theme::anchor_trigger(
-            theme::interactive("env-status-pill", label.clone(), &self.theme)
-                .px(self.theme.space(10.))
-                .py(px(4.))
-                .rounded(self.theme.radius_pill())
-                .bg(self.theme.status_attention_bg())
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .font(theme::ui_font())
-                .text_size(self.theme.caption_size())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(self.theme.status_attention())
-                .cursor_pointer()
-                .hover(|style| style.bg(self.theme.dock_hover()))
-                // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
-                // `Action::Expand`, so keeping the plain button role stays
-                // clickable via Windows UIA.
-                .on_click(cx.listener(|panel, _, _, cx| {
-                    let opening = panel.popover != ActivePopover::EnvStatus;
-                    panel.toggle_popover(ActivePopover::EnvStatus);
-                    if opening {
-                        panel.refresh_local_env();
-                    }
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .size(px(6.))
-                        .rounded(self.theme.radius_pill())
-                        .bg(dot_color),
-                )
-                .child(label),
-            "env-status-trigger",
-            &self.ui,
-        )
-    }
-
-    fn set_credit_hover(&mut self, hovered: bool, cx: &mut Context<'_, Self>) {
-        if hovered {
-            self.credits_close = None;
-            // Hovering the credits pill opens the summary only when no other
-            // click-triggered popover is open, so grazing the top bar never
-            // dismisses an active Model or Env popover.
-            if self.popover == ActivePopover::None {
-                self.popover = ActivePopover::Credits;
-                cx.notify();
-            }
-            return;
-        }
-        if self.popover != ActivePopover::Credits {
-            return;
-        }
-        self.credits_close = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(crate::motion::FAST).await;
-            let _ = weak.update(cx, |app, cx| {
-                if app.popover == ActivePopover::Credits {
-                    app.popover = ActivePopover::None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    fn credit_pill(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        theme::anchor_trigger(
-            theme::interactive(
-                "credit-pill",
-                self.credits_label(),
-                &self.theme,
-            )
-            .px(self.theme.space(12.))
-            .py(self.theme.space(4.))
-            .rounded(self.theme.radius_pill())
-            .bg(self.theme.soft())
-            .flex()
-            .items_center()
-            .gap(self.theme.space(4.))
-            .cursor_pointer()
-            .hover(|pill| pill.bg(self.theme.dock_hover()))
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.toggle_popover(ActivePopover::Credits);
-                cx.notify();
-            }))
-            .on_hover(cx.listener(|app, hovered: &bool, _window, cx| {
-                app.set_credit_hover(*hovered, cx);
-            }))
-            .child(theme::icons::sparkles())
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(self.credits_label()),
-            ),
-            "credit-pill-trigger",
-            &self.ui,
-        )
-    }
-
-    fn credit_card(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let plan = self.plan_key();
-        let mut card = div()
-            .id("credit-card")
-            .occlude()
-            .w(px(280.))
-            .p(self.theme.space(16.))
-            .rounded(self.theme.radius_card())
-            .bg(self.theme.card())
-            .border_1()
-            .border_color(self.theme.modal_border())
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(12.))
-            .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                app.set_credit_hover(*hovered, cx);
-            }))
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.section_title_size())
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.t(plan)),
-            )
-            .child(self.credit_row(
-                theme::icons::sparkles(),
-                self.t("credits.balance"),
-                self.credits_label(),
-            ));
-        if let crate::CreditsViewState::Ready { free, daily, .. } =
-            &self.credits
-        {
-            if let Some(free) = free {
-                card = card.child(self.credit_sub(
-                    self.t("credits.free"),
-                    Some(crate::credits::grouped(*free)),
-                ));
-            }
-            if let Some(daily) = daily {
-                card = card.child(self.credit_sub(
-                    self.t("credits.daily"),
-                    Some(crate::credits::grouped(*daily)),
-                ));
-            }
-        }
-        card
-    }
-
-    fn credit_row(
-        &self,
-        mark: theme::icons::Icon,
-        label: String,
-        value: String,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(self.theme.space(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(self.theme.space(8.))
-                    .child(mark)
-                    .child(
-                        div()
-                            .font(theme::ui_font())
-                            .text_size(self.theme.body_size())
-                            .child(label),
-                    ),
-            )
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .child(value),
-            )
-    }
-
-    fn credit_sub(
-        &self,
-        label: String,
-        value: Option<String>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pl(px(22.))
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.helper_size())
-                    .text_color(self.theme.muted())
-                    .child(label),
-            )
-            .children(value.map(|text| {
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.helper_size())
-                    .child(text)
-            }))
-    }
 }
 
-const fn surface_supports_drawer(surface: crate::panel::StudioSurface) -> bool {
+pub const fn surface_supports_drawer(
+    surface: crate::panel::StudioSurface,
+) -> bool {
     matches!(
         surface,
         crate::panel::StudioSurface::Home | crate::panel::StudioSurface::Chat

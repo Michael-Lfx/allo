@@ -661,7 +661,7 @@ fn quick_search_matches_bound_session_by_folder_name_without_projects_scope(
                 let sid2 = panel.agent.create_session().unwrap();
                 panel.agent.rename_session(&sid2, "Weekend Trip").unwrap();
             });
-            app.open_search(window, cx);
+            app.open_search(cx);
             let query = app.quick_search.query.clone();
             app.set_input_text(&query, "acme-billing", cx);
         });
@@ -949,7 +949,7 @@ fn quick_search_opens_modal_without_polluting_nav_history_and_matches_sessions(
         app.update(cx, |app, cx| {
             app.screen = Screen::Main;
             let prev_section = app.section;
-            app.open_search(window, cx);
+            app.open_search(cx);
             assert_eq!(app.active_dialog, state::ActiveDialog::QuickSearch);
             assert_eq!(app.section, prev_section);
             assert_eq!(app.nav_back, Vec::new());

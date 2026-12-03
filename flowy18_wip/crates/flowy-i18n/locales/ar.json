@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "ملوّنة حسب صحة المهام",
   "board.workspace_dist_title": "توزيع مساحات العمل",
   "board.workspace_empty": "لا توجد سجلات مهام محلية بعد",
-  "board.workspace_task_count": "{count} مهام"
+  "board.workspace_task_count": "{count} مهام",
+  "menubar.file": "ملف",
+  "menubar.edit": "تحرير",
+  "menubar.view": "عرض",
+  "menubar.quit": "إنهاء",
+  "menubar.undo": "تراجع",
+  "menubar.redo": "إعادة",
+  "menubar.cut": "قص",
+  "menubar.copy": "نسخ",
+  "menubar.paste": "لصق",
+  "menubar.select_all": "تحديد الكل",
+  "menubar.toggle_drawer": "إظهار/إخفاء اللوحة"
 }

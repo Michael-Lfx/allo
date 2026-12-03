@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Görev sağlığına göre renklendirildi",
   "board.workspace_dist_title": "Çalışma alanı dağılımı",
   "board.workspace_empty": "Henüz yerel görev kaydı yok",
-  "board.workspace_task_count": "{count} görev"
+  "board.workspace_task_count": "{count} görev",
+  "menubar.file": "Dosya",
+  "menubar.edit": "Düzenle",
+  "menubar.view": "Görünüm",
+  "menubar.quit": "Çık",
+  "menubar.undo": "Geri Al",
+  "menubar.redo": "Yinele",
+  "menubar.cut": "Kes",
+  "menubar.copy": "Kopyala",
+  "menubar.paste": "Yapıştır",
+  "menubar.select_all": "Tümünü Seç",
+  "menubar.toggle_drawer": "Çekmeceyi aç/kapat"
 }

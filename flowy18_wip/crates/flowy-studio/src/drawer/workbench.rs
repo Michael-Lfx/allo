@@ -11,7 +11,9 @@ use gpui::{
     SpringAnimation, Window, div, prelude::*, px,
 };
 
-use crate::drawer::format_file_size;
+use crate::drawer::{
+    DRAWER_EXPANDED_MAX_W, DrawerTabId, PreviewBody, format_file_size,
+};
 use crate::feed::{
     DeliverableItem, DeliverableVerifyBadge, FailedVerificationItem,
 };
@@ -23,15 +25,6 @@ pub const DRAWER_DEFAULT_W: f32 = 360.0;
 pub const DRAWER_MIN_W: f32 = 280.0;
 pub const DRAWER_MAX_W: f32 = 620.0;
 const MIN_CHAT_W: f32 = 420.0;
-
-/// Active tab inside the unified right-hand sheet drawer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DrawerTab {
-    #[default]
-    Deliverables,
-    Steps,
-    Trace,
-}
 
 /// Active view scope inside the Workspace Files section of Deliverables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,6 +71,25 @@ pub fn compute_drawer_width(workspace_w: f32, preferred: f32) -> f32 {
     preferred.min(available)
 }
 
+/// Computes the rendered drawer width honoring expanded mode while strictly
+/// clamping against [`MIN_CHAT_W`] (`420px`) so narrow viewports (`900x640`)
+/// never crush the central chat canvas.
+#[must_use]
+pub fn compute_drawer_width_expanded(
+    workspace_w: f32,
+    preferred: f32,
+    expanded: bool,
+) -> f32 {
+    if !expanded {
+        return compute_drawer_width(workspace_w, preferred);
+    }
+    if workspace_w <= 0.0 {
+        return DRAWER_MAX_W;
+    }
+    let available = (workspace_w - MIN_CHAT_W).max(DRAWER_MIN_W);
+    available.min(DRAWER_EXPANDED_MAX_W)
+}
+
 /// Truncated parent directory path, keeping the tail legible in a narrow drawer.
 #[must_use]
 pub fn short_parent_path(path: &str) -> String {
@@ -102,6 +114,16 @@ pub fn short_parent_path(path: &str) -> String {
 pub enum InspectedWork {
     Session { id: String, title: String },
     Receipt(Box<flowy_agent::AcceptedMessage>),
+}
+
+impl InspectedWork {
+    #[must_use]
+    pub fn tab_id(&self) -> String {
+        match self {
+            Self::Session { id, .. } => id.clone(),
+            Self::Receipt(receipt) => receipt.id.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -143,21 +165,8 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    fn switch_to_deliverables_tab(&mut self, cx: &Context<'_, Self>) {
-        self.drawer_tab = DrawerTab::Deliverables;
-        self.inspected_work = None;
-        if self.deliverables.is_none() {
-            self.deliverables = self
-                .feed
-                .read(cx)
-                .latest_deliverables()
-                .map(DeliverableScope::Latest);
-        }
-        self.refresh_drawer_metadata(cx);
-    }
-
-    /// Unified right-hand workbench drawer: Deliverables, structured Steps, and
-    /// quiet Trace debug toggle.
+    /// Unified right-hand workbench drawer: pinned `Deliverables` plus dynamic
+    /// `Steps`, `Trace`, `FilePreview`, and `WorkInspector` tabs.
     pub(crate) fn render_drawer(
         &self,
         window: &mut Window,
@@ -166,239 +175,135 @@ impl StudioPanel {
         // Workspace width is sampled continuously on the persistent `workspace`
         // container (`StudioPanel::workspace`), so opening the drawer already
         // knows the real container width on frame 1 with zero wide-toggle flash.
-        let preferred = self
-            .drawer_resize
-            .map_or(self.drawer_width, |drag| drag.current_width);
-        let drawer_w = compute_drawer_width(self.workspace_width_px, preferred);
+        let drawer_w = match self.drawer_resize {
+            Some(drag) => compute_drawer_width(
+                self.workspace_width_px,
+                drag.current_width,
+            ),
+            None => compute_drawer_width_expanded(
+                self.workspace_width_px,
+                self.drawer_width,
+                self.drawer_expanded,
+            ),
+        };
         let resize_a11y = self.t("a11y.resize_drawer");
         let active_session = self.agent.active_session_id();
         let deliverable_badge_count = self.deliverable_count(cx);
 
-        let body = if let Some(work) = &self.inspected_work {
-            match self.drawer_tab {
-                DrawerTab::Trace => match work {
-                    InspectedWork::Session { id, .. } => div()
-                        .p(self.theme.space(12.))
-                        .child(self.modal_trace_panel(id, cx))
-                        .into_any_element(),
-                    InspectedWork::Receipt(r) => {
-                        let sid = r
-                            .target_session_id
-                            .as_deref()
-                            .or(r.session_hint.as_deref())
-                            .unwrap_or(
-                                crate::ports::UNASSIGNED_QUEUE_SESSION_ID,
-                            );
-                        div()
-                            .p(self.theme.space(12.))
-                            .child(self.modal_trace_panel(sid, cx))
-                            .into_any_element()
-                    }
-                },
-                _ => self.work_inspector_view(work, true, window, cx),
+        let body = match self.drawer_deck.active() {
+            DrawerTabId::Deliverables => {
+                self.deliverables_list_view(window, cx)
             }
-        } else {
-            match self.drawer_tab {
-                DrawerTab::Deliverables => {
-                    match (&self.preview_state.file, &self.preview_state.body) {
-                        (Some(path), Some(preview)) => {
-                            self.preview_view(path, preview, window, cx)
-                        }
-                        _ => self.deliverables_list_view(window, cx),
+            DrawerTabId::FilePreview(path) => {
+                let path_str = path.to_string_lossy();
+                match (&self.preview_state.file, &self.preview_state.body) {
+                    (Some(loaded_path), Some(preview))
+                        if loaded_path == path_str.as_ref() =>
+                    {
+                        self.preview_view(loaded_path, preview, window, cx)
                     }
-                }
-                DrawerTab::Steps => {
-                    if let Some(sid) = &active_session {
-                        let child_works = if self.agent.session_role(sid)
-                            == flowy_agent::SessionRole::Router
-                        {
-                            self.agent.child_works(sid)
-                        } else {
-                            Vec::new()
-                        };
-                        let title = self.agent.session_title();
-                        let inspector = self.work_inspector_view(
-                            &InspectedWork::Session {
-                                id: sid.clone(),
-                                title,
-                            },
-                            false,
-                            window,
-                            cx,
-                        );
-                        if child_works.is_empty() {
-                            inspector
-                        } else {
-                            let mut col = div()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .gap(self.theme.space(8.));
-                            let mut works_card = div()
-                                .w_full()
-                                .px(self.theme.space(12.))
-                                .pt(self.theme.space(12.))
-                                .flex()
-                                .flex_col()
-                                .gap(self.theme.space(6.))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(self.theme.muted())
-                                        .child(
-                                            self.t("chat.bg_tasks_this_chat"),
-                                        ),
-                                );
-                            for (ix, work) in child_works.iter().enumerate() {
-                                works_card = works_card.child(
-                                    self.render_child_work_row(
-                                        ("drawer-child-work", ix as u64),
-                                        work,
-                                        None,
-                                        None,
-                                        cx,
-                                    ),
-                                );
-                            }
-                            col = col.child(works_card).child(inspector);
-                            col.into_any_element()
-                        }
-                    } else {
-                        div()
-                            .p(self.theme.space(12.))
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .child(self.t("drawer.work_no_steps"))
-                            .into_any_element()
-                    }
-                }
-                DrawerTab::Trace => {
-                    if let Some(sid) = &active_session {
-                        div()
-                            .p(self.theme.space(12.))
-                            .child(self.modal_trace_panel(sid, cx))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .p(self.theme.space(12.))
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .child(self.t("trace.empty"))
-                            .into_any_element()
-                    }
+                    _ => self.preview_view(
+                        path_str.as_ref(),
+                        &PreviewBody::Loading,
+                        window,
+                        cx,
+                    ),
                 }
             }
-        };
-
-        let trace_active = self.drawer_tab == DrawerTab::Trace;
-        let trace_attention =
-            !trace_active && self.feed.read(cx).has_trace_attention();
-        let trace_label = if trace_attention {
-            self.t("drawer.trace_attention_label")
-        } else {
-            self.t("drawer.toggle_trace")
-        };
-        let trace_button = self.icon_tooltip_button(
-            "drawer-tab-trace",
-            "drawer-tab-trace-tip",
-            trace_label,
-            theme::icons::sliders_horizontal().size(px(14.)),
-            if trace_active {
-                theme::ControlVariant::Secondary
-            } else {
-                theme::ControlVariant::Ghost
-            },
-            |panel, _, cx| {
-                if panel.drawer_tab == DrawerTab::Trace {
-                    panel.switch_to_deliverables_tab(cx);
+            DrawerTabId::WorkInspector(work_id) => {
+                if let Some(work) = self
+                    .inspected_work_cache
+                    .get(work_id)
+                    .or(self.inspected_work.as_ref())
+                {
+                    self.work_inspector_view(work, true, window, cx)
                 } else {
-                    panel.drawer_tab = DrawerTab::Trace;
-                }
-                panel.refresh_trace_cache();
-                cx.notify();
-            },
-            window,
-            cx,
-        );
-        let trace_toggle = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(trace_button)
-            .when(trace_attention, |wrap| {
-                wrap.child(
                     div()
-                        .id("drawer-trace-attention-dot")
-                        .flex_none()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(self.theme.status_attention()),
-                )
-            });
-
-        let close_button = self.icon_tooltip_button(
-            "deliverables-close",
-            "deliverables-close-tip",
-            self.t("chat.close"),
-            theme::icons::x().size(px(14.)),
-            theme::ControlVariant::Ghost,
-            |panel, _, cx| {
-                panel.close_drawer(cx);
-            },
-            window,
-            cx,
-        );
-
-        let tab_pill = |tab: DrawerTab,
-                        key: &'static str,
-                        id: &'static str,
-                        badge: Option<usize>| {
-            let label = self.t(key);
-            let aria = match badge.filter(|c| *c > 0) {
-                Some(count) => format!("{label} ({count})"),
-                None => label.clone(),
-            };
-            let selected = self.drawer_tab == tab;
-            theme::interactive(id, SharedString::from(aria), &self.theme)
-                .px(self.theme.space(8.))
-                .py(px(3.))
-                .rounded(self.theme.radius_control())
-                .cursor_pointer()
-                .text_xs()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .bg(if selected {
-                    self.theme.card()
-                } else {
-                    self.theme.soft()
-                })
-                .text_color(if selected {
-                    self.theme.ink()
-                } else {
-                    self.theme.muted()
-                })
-                .child(label)
-                .when_some(badge.filter(|c| *c > 0), |el, count| {
-                    el.child(
-                        div()
-                            .px(px(4.))
-                            .rounded_full()
-                            .bg(self.theme.soft())
-                            .text_color(self.theme.muted())
-                            .child(count.to_string()),
-                    )
-                })
-                .on_click(cx.listener(move |panel, _, _, cx| {
-                    if matches!(tab, DrawerTab::Deliverables) {
-                        panel.switch_to_deliverables_tab(cx);
+                        .p(self.theme.space(12.))
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .child(self.t("drawer.work_no_steps"))
+                        .into_any_element()
+                }
+            }
+            DrawerTabId::Steps => {
+                if let Some(sid) = &active_session {
+                    let child_works = if self.agent.session_role(sid)
+                        == flowy_agent::SessionRole::Router
+                    {
+                        self.agent.child_works(sid)
                     } else {
-                        panel.drawer_tab = tab;
+                        Vec::new()
+                    };
+                    let title = self.agent.session_title();
+                    let inspector = self.work_inspector_view(
+                        &InspectedWork::Session {
+                            id: sid.clone(),
+                            title,
+                        },
+                        false,
+                        window,
+                        cx,
+                    );
+                    if child_works.is_empty() {
+                        inspector
+                    } else {
+                        let mut col = div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(self.theme.space(8.));
+                        let mut works_card = div()
+                            .w_full()
+                            .px(self.theme.space(12.))
+                            .pt(self.theme.space(12.))
+                            .flex()
+                            .flex_col()
+                            .gap(self.theme.space(6.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(self.theme.muted())
+                                    .child(self.t("chat.bg_tasks_this_chat")),
+                            );
+                        for (ix, work) in child_works.iter().enumerate() {
+                            works_card =
+                                works_card.child(self.render_child_work_row(
+                                    ("drawer-child-work", ix as u64),
+                                    work,
+                                    None,
+                                    None,
+                                    cx,
+                                ));
+                        }
+                        col = col.child(works_card).child(inspector);
+                        col.into_any_element()
                     }
-                    panel.refresh_trace_cache();
-                    cx.notify();
-                }))
+                } else {
+                    div()
+                        .p(self.theme.space(12.))
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .child(self.t("drawer.work_no_steps"))
+                        .into_any_element()
+                }
+            }
+            DrawerTabId::Trace => {
+                if let Some(sid) = &active_session {
+                    div()
+                        .p(self.theme.space(12.))
+                        .child(self.modal_trace_panel(sid, cx))
+                        .into_any_element()
+                } else {
+                    div()
+                        .p(self.theme.space(12.))
+                        .text_xs()
+                        .text_color(self.theme.muted())
+                        .child(self.t("trace.empty"))
+                        .into_any_element()
+                }
+            }
         };
 
         let sheet = div()
@@ -431,46 +336,12 @@ impl StudioPanel {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(self.theme.space(8.))
-                            .px(self.theme.space(12.))
-                            .py(self.theme.space(10.))
-                            .child(
-                                div()
-                                    .p(px(2.))
-                                    .rounded(self.theme.radius_tile())
-                                    .bg(self.theme.soft())
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(2.))
-                                    .child(tab_pill(
-                                        DrawerTab::Deliverables,
-                                        "chat.deliverables",
-                                        "drawer-tab-deliverables",
-                                        Some(deliverable_badge_count),
-                                    ))
-                                    .child(tab_pill(
-                                        DrawerTab::Steps,
-                                        "drawer.tab_steps",
-                                        "drawer-tab-steps",
-                                        None,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(trace_toggle)
-                                    .child(close_button),
-                            ),
-                    )
-                    .child(theme::h_divider(&self.theme))
+                    .child(self.drawer_top_bar(
+                        drawer_w,
+                        deliverable_badge_count,
+                        window,
+                        cx,
+                    ))
                     .child(
                         theme::scroll_area("drawer-scroll", &self.theme)
                             .a11y_label(
@@ -1902,8 +1773,12 @@ impl StudioPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_drawer_width;
-    use crate::panel::{StudioPanel, StudioSurface};
+    use super::{
+        DRAWER_EXPANDED_MAX_W, MIN_CHAT_W, compute_drawer_width,
+        compute_drawer_width_expanded,
+    };
+    use crate::drawer::{DrawerTabId, InspectedWork};
+    use crate::panel::{ActivePopover, StudioPanel, StudioSurface};
     use gpui::prelude::*;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -2060,7 +1935,7 @@ mod tests {
         let (panel, root, cx) = build_harness(cx, "resize", true);
         panel.update(cx, |panel, cx| {
             panel.drawer_open = true;
-            panel.dock_visible = true;
+            panel.shell_nav.dock_visible = true;
             panel.drawer_width = 620.0;
             cx.notify();
         });
@@ -2109,7 +1984,7 @@ mod tests {
         let (panel, root, cx) = build_harness(cx, "narrow-900", true);
         panel.update(cx, |panel, cx| {
             panel.surface = StudioSurface::Chat;
-            panel.dock_visible = true;
+            panel.shell_nav.dock_visible = true;
             panel.drawer_width = 620.0;
             panel.drawer_open = false;
             panel.feed.update(cx, |feed, cx| {
@@ -2178,6 +2053,345 @@ mod tests {
             (measured_after - 652.0).abs() < 2.0,
             "workspace width must not inflate past ~652px, got {measured_after}"
         );
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn drawer_expand_restore_clamps_to_min_chat_width_including_900x640() {
+        // 900x640 with 248px dock -> workspace_w = 652px; expanded clamps to 280px
+        assert_eq!(
+            compute_drawer_width_expanded(652.0, 360.0, true),
+            crate::drawer::DRAWER_MIN_W
+        );
+        // 900x640 with dock hidden -> workspace_w = 900px; expanded = 480px so chat stays 420px
+        let expanded_900_nodock =
+            compute_drawer_width_expanded(900.0, 360.0, true);
+        assert_eq!(expanded_900_nodock, 900.0 - MIN_CHAT_W);
+        assert_eq!(compute_drawer_width_expanded(900.0, 360.0, false), 360.0);
+
+        // 1280x720 with 248px dock -> workspace_w = 1032px; expanded = 612px, restored = 360px
+        let expanded_1280 = compute_drawer_width_expanded(1032.0, 360.0, true);
+        assert_eq!(expanded_1280, 1032.0 - MIN_CHAT_W);
+        assert_eq!(compute_drawer_width_expanded(1032.0, 360.0, false), 360.0);
+
+        // 1600x900 with 248px dock -> workspace_w = 1352px; caps at DRAWER_EXPANDED_MAX_W
+        let expanded_1600 = compute_drawer_width_expanded(1352.0, 360.0, true);
+        assert_eq!(expanded_1600, DRAWER_EXPANDED_MAX_W);
+        assert!(1352.0 - expanded_1600 >= MIN_CHAT_W);
+    }
+
+    #[gpui::test]
+    fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) = build_harness(cx, "coplanar-expand", true);
+        panel.update(cx, |panel, cx| {
+            panel.surface = StudioSurface::Chat;
+            panel.drawer_open = true;
+            panel.drawer_width = 360.0;
+            cx.notify();
+        });
+
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+        draw_settled(cx);
+        let studio_bar = cx
+            .debug_bounds("studio-top-bar")
+            .expect("studio-top-bar bounds");
+        let drawer_bar = cx
+            .debug_bounds("drawer-top-bar")
+            .expect("drawer-top-bar bounds");
+        assert!(
+            (f32::from(studio_bar.origin.y) - f32::from(drawer_bar.origin.y))
+                .abs()
+                < 1.0,
+            "studio-top-bar ({studio_bar:?}) and drawer-top-bar ({drawer_bar:?}) must be co-planar"
+        );
+        assert!(
+            (f32::from(studio_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT)
+                .abs()
+                < 1.0,
+            "studio-top-bar height must be 44px, got {:?}",
+            studio_bar.size.height
+        );
+        assert!(
+            (f32::from(drawer_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT)
+                .abs()
+                < 1.0,
+            "drawer-top-bar height must be 44px, got {:?}",
+            drawer_bar.size.height
+        );
+
+        // Expand drawer at 1280px -> grows to 612px while keeping chat >= 420px.
+        panel.update(cx, |panel, cx| {
+            panel.toggle_drawer_expanded(cx);
+        });
+        draw_settled(cx);
+        let expanded_bounds = cx
+            .debug_bounds("drawer-workbench")
+            .expect("expanded drawer bounds at 1280");
+        assert!(
+            (f32::from(expanded_bounds.size.width) - 612.0).abs() < 2.0,
+            "expanded drawer at 1280px must reach ~612px, got {:?}",
+            expanded_bounds.size.width
+        );
+
+        // Shrink to 900x640 while expanded -> strictly clamps to ~280px without crushing chat.
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(640.)));
+        draw_settled(cx);
+        let clamped_900 = cx
+            .debug_bounds("drawer-workbench")
+            .expect("expanded drawer bounds at 900x640");
+        assert!(
+            (f32::from(clamped_900.size.width) - 280.0).abs() < 2.0,
+            "expanded drawer at 900x640 must clamp to ~280px, got {:?}",
+            clamped_900.size.width
+        );
+        assert!(
+            clamped_900.right() <= gpui::px(901.0),
+            "clamped expanded drawer must stay inside 900px viewport: {clamped_900:?}"
+        );
+
+        // Restore drawer back at 1280px -> returns cleanly to preferred 360px.
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+        panel.update(cx, |panel, cx| {
+            panel.toggle_drawer_expanded(cx);
+        });
+        draw_settled(cx);
+        let restored = cx
+            .debug_bounds("drawer-workbench")
+            .expect("restored drawer bounds at 1280");
+        assert!(
+            (f32::from(restored.size.width) - 360.0).abs() < 2.0,
+            "restored drawer must return to preferred ~360px, got {:?}",
+            restored.size.width
+        );
+
+        // Exercise DrawerTabDeck integration: WorkInspector open/close, dynamic tabs, and DrawerAddTab popover.
+        panel.update(cx, |panel, cx| {
+            panel.open_drawer_tab(DrawerTabId::Steps, cx);
+            assert_eq!(panel.drawer_deck.active(), &DrawerTabId::Steps);
+
+            panel.open_work_inspector(
+                InspectedWork::Session {
+                    id: "child-work-1".into(),
+                    title: "Analyze Q3".into(),
+                },
+                cx,
+            );
+            assert_eq!(
+                panel.drawer_deck.active(),
+                &DrawerTabId::WorkInspector("child-work-1".into())
+            );
+            assert!(panel.inspected_work.is_some());
+
+            panel.close_drawer_tab(
+                &DrawerTabId::WorkInspector("child-work-1".into()),
+                cx,
+            );
+            assert_eq!(panel.drawer_deck.active(), &DrawerTabId::Steps);
+            assert!(panel.inspected_work.is_none());
+
+            panel.toggle_popover(ActivePopover::DrawerAddTab);
+            assert_eq!(panel.active_popup_scope(), Some("drawer-add-tab-menu"));
+            assert!(panel.dismiss_overlay("drawer-add-tab-menu", cx));
+            assert_eq!(panel.active_popup_scope(), None);
+
+            panel.reset_drawer();
+            assert_eq!(panel.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
+            assert!(!panel.drawer_expanded);
+        });
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn drawer_add_tab_trigger_anchors_to_plus_button_not_full_strip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) = build_harness(cx, "add-tab-anchor", true);
+        panel.update(cx, |panel, cx| {
+            panel.surface = StudioSurface::Chat;
+            panel.drawer_open = true;
+            panel.drawer_expanded = true;
+            panel.open_drawer_tab(DrawerTabId::Steps, cx);
+            panel.open_drawer_tab(DrawerTabId::Trace, cx);
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+        draw_settled(cx);
+
+        let drawer_bar = cx
+            .debug_bounds("drawer-top-bar")
+            .expect("drawer-top-bar bounds");
+        let trigger = panel
+            .read_with(cx, |panel, cx| {
+                panel
+                    .ui
+                    .overlays
+                    .read(cx)
+                    .anchor_bounds("drawer-add-tab-trigger")
+            })
+            .expect("drawer-add-tab-trigger anchor must be measured");
+        assert!(
+            f32::from(trigger.size.width) <= 36.0
+                && f32::from(trigger.size.width) >= 24.0,
+            "drawer-add-tab-trigger must wrap strictly the '+' icon button (<= 36px), got {:?}",
+            trigger.size.width
+        );
+        assert!(
+            trigger.left() > drawer_bar.left() + gpui::px(80.),
+            "drawer-add-tab-trigger must sit beside the '+' button, not at strip left edge: trigger={trigger:?} vs bar={drawer_bar:?}"
+        );
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) =
+            build_harness(cx, "preview-evict-fallback", true);
+        let work_dir = root.join("files");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let file_a = work_dir.join("alpha.md");
+        let file_b = work_dir.join("beta.md");
+        std::fs::write(&file_a, "# Alpha\nReady body.").unwrap();
+        std::fs::write(&file_b, "# Beta\nFailing body.").unwrap();
+        let a_str = file_a.to_string_lossy().into_owned();
+        let b_str = file_b.to_string_lossy().into_owned();
+
+        let entry_a = flowy_agent::FileEntry {
+            path: a_str.clone(),
+            change: flowy_agent::FileChangeKind::Add,
+            added: 2,
+            removed: 0,
+            binary: false,
+        };
+        let entry_b = flowy_agent::FileEntry {
+            path: b_str.clone(),
+            change: flowy_agent::FileChangeKind::Add,
+            added: 2,
+            removed: 0,
+            binary: false,
+        };
+        let verify_line = |id: &str, path: &str, ok: bool| {
+            flowy_agent::ChatLine::Verification {
+                report_id: id.into(),
+                artifact_path: path.into(),
+                artifact_hash: format!("hash-{id}"),
+                ok,
+                issues: Vec::new(),
+                semantic_hint: None,
+                override_used: false,
+                provenance_warnings: Vec::new(),
+                source_session_id: None,
+            }
+        };
+
+        // Open FilePreview(A) then FilePreview(B) so deck is [Deliverables, A, B] with B active.
+        panel.update(cx, |panel, cx| {
+            let sid = panel.agent.create_router_session().expect("session");
+            panel.open_session(&sid, cx);
+            panel.drawer_open = true;
+            panel.feed.update(cx, |feed, cx| {
+                feed.sync_history(
+                    Some(sid),
+                    flowy_agent::ChatHistory {
+                        pending_user_rows: 0,
+                        rows: vec![
+                            flowy_agent::ChatLine::FileChanges {
+                                files: vec![entry_a.clone(), entry_b.clone()],
+                            },
+                            verify_line("r-a", &a_str, true),
+                            verify_line("r-b", &b_str, true),
+                        ],
+                        streaming: None,
+                        status: flowy_agent::TurnStatus::Completed,
+                        ..flowy_agent::ChatHistory::default()
+                    },
+                    cx,
+                );
+            });
+            panel.set_preview_file(Some(a_str.clone()), cx);
+            panel.set_preview_file(Some(b_str.clone()), cx);
+        });
+        cx.run_until_parked();
+
+        // Mark B failed and run sync_drawer_files -> must evict B, fall back to A,
+        // emit verify.card.failed, and trigger loading A instead of stranding Loading.
+        panel.update(cx, |panel, cx| {
+            let sid = panel.agent.active_session_id().expect("active sid");
+            panel.feed.update(cx, |feed, cx| {
+                feed.sync_history(
+                    Some(sid),
+                    flowy_agent::ChatHistory {
+                        pending_user_rows: 0,
+                        rows: vec![
+                            flowy_agent::ChatLine::FileChanges {
+                                files: vec![entry_a.clone(), entry_b.clone()],
+                            },
+                            verify_line("r-a", &a_str, true),
+                            verify_line("r-b-fail", &b_str, false),
+                        ],
+                        streaming: None,
+                        status: flowy_agent::TurnStatus::Completed,
+                        ..flowy_agent::ChatHistory::default()
+                    },
+                    cx,
+                );
+            });
+            panel.sync_drawer_files(cx);
+            assert_eq!(panel.notice, Some("verify.card.failed"));
+            assert_eq!(
+                panel.drawer_deck.active(),
+                &DrawerTabId::FilePreview(file_a.clone()),
+                "evicting active FilePreview(B) must fall back to FilePreview(A)"
+            );
+            assert_eq!(
+                panel.preview_state.file.as_deref(),
+                Some(a_str.as_str()),
+                "fallback FilePreview(A) must immediately start loading"
+            );
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(
+                    panel.preview_state.body,
+                    Some(crate::drawer::PreviewBody::Markdown(_))
+                ),
+                "fallback FilePreview(A) must finish loading instead of stranding Loading: {:?}",
+                panel.preview_state.body
+            );
+        });
+
+        // Also verify set_preview_file(None) falling back to WorkInspector restores inspected_work.
+        panel.update(cx, |panel, cx| {
+            panel.close_drawer_tab(&DrawerTabId::FilePreview(file_a.clone()), cx);
+            panel.open_work_inspector(
+                InspectedWork::Session {
+                    id: "child-fallback-1".into(),
+                    title: "Inspect Me".into(),
+                },
+                cx,
+            );
+            panel.set_preview_file(Some(a_str.clone()), cx);
+            assert!(panel.inspected_work.is_none());
+            panel.set_preview_file(None, cx);
+            assert_eq!(
+                panel.drawer_deck.active(),
+                &DrawerTabId::WorkInspector("child-fallback-1".into())
+            );
+            assert!(
+                panel.inspected_work.is_some(),
+                "set_preview_file(None) fallback to WorkInspector must restore inspected_work"
+            );
+        });
 
         drop(panel);
         let _ = std::fs::remove_dir_all(root);

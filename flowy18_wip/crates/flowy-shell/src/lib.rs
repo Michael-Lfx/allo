@@ -41,7 +41,16 @@ thread_local! {
 }
 
 static BRAND: OnceLock<Brand> = OnceLock::new();
-static OPEN_MAIN: OnceLock<fn(&mut App)> = OnceLock::new();
+
+struct ShellInstalled;
+impl gpui::Global for ShellInstalled {}
+
+struct OpenMainHandler(fn(&mut App));
+impl gpui::Global for OpenMainHandler {}
+
+fn notification_response_should_open(action_id: Option<&str>) -> bool {
+    matches!(action_id, None | Some("open"))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Brand {
@@ -122,25 +131,49 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
         "enter"
     );
     configure_brand(brand);
-    let _ = OPEN_MAIN.set(open_main);
+    cx.set_global(OpenMainHandler(open_main));
+    if cx.try_global::<ShellInstalled>().is_some() {
+        tracing::debug!(
+            target: "flowy.boot",
+            stage = "shell::install",
+            "already installed on this App; updated open_main handler only"
+        );
+        return;
+    }
+    cx.set_global(ShellInstalled);
+    // Defer out of `App::dispatch_action` so an active window leased via
+    // `Option::take` is returned to `cx.windows` before `open_main` runs.
     cx.on_action(|_: &ShowMainWindow, cx| {
-        ensure_main_window(cx);
+        cx.defer(ensure_main_window);
     });
     cx.on_action(|_: &QuitApp, cx| {
         cx.quit();
     });
     cx.on_system_notification_response(|response, cx| {
-        if response.action_id.as_deref() == Some("open") {
-            ensure_main_window(cx);
+        if notification_response_should_open(response.action_id.as_deref()) {
+            // `gpui-pre` invokes notification response handlers directly on
+            // `&mut App` without an enclosing effect cycle, so `cx.defer(...)`
+            // would sit unflushed while idle. Spawning onto the foreground
+            // executor runs `ensure_main_window` on the next tick inside a full
+            // `AsyncApp::update` cycle (and outside any active window lease).
+            cx.spawn(async move |cx| {
+                cx.update(ensure_main_window);
+            })
+            .detach();
         }
     });
-    if is_isolated_e2e() {
+    cx.on_app_quit(|cx| {
+        close_tray_with_app(cx);
+        async {}
+    })
+    .detach();
+    if is_isolated_e2e() || cx.is_test() {
         // Keep machine-global URL scheme registry entries and tray icons
-        // untouched during isolated E2E sessions.
+        // untouched during isolated E2E and headless test sessions.
         tracing::info!(
             target: "flowy.boot",
             stage = "shell::install",
-            "isolated E2E mode: skipped URL scheme registration and tray icon"
+            "isolated E2E or test mode: skipped URL scheme registration and tray icon"
         );
     } else {
         cx.spawn(async move |cx| {
@@ -189,7 +222,9 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
         }
     }
     #[cfg(target_os = "macos")]
-    open_panel_warm::schedule(cx);
+    if !cx.is_test() {
+        open_panel_warm::schedule(cx);
+    }
     tracing::debug!(
         target: "flowy.boot",
         stage = "shell::install",
@@ -205,18 +240,54 @@ pub fn tray_available() -> bool {
     TRAY.with(|slot| slot.borrow().is_some())
 }
 
+/// Deterministically close and release the thread-local tray icon, if any.
+///
+/// Safe to call multiple times or when no tray icon was created.
+pub fn close_tray() {
+    TRAY.with(|slot| {
+        drop(slot.borrow_mut().take());
+    });
+}
+
+fn close_tray_with_app(cx: &mut App) {
+    TRAY.with(|slot| {
+        if let Some(tray) = slot.borrow_mut().take()
+            && let Err(error) = tray.close(cx)
+        {
+            tracing::warn!(
+                target: "flowy.boot",
+                stage = "shell::close_tray",
+                %error,
+                "failed to close system tray icon on quit"
+            );
+        }
+    });
+}
+
 pub fn ensure_main_window(cx: &mut App) {
+    let Some(open_main) = cx.try_global::<OpenMainHandler>().map(|h| h.0)
+    else {
+        tracing::warn!(
+            target: "flowy.boot",
+            stage = "shell::ensure_main_window",
+            "called before flowy_shell::install; ignoring"
+        );
+        return;
+    };
     tracing::debug!(
         target: "flowy.boot",
         stage = "shell::ensure_main_window",
         "open_main"
     );
-    OPEN_MAIN.get().expect("flowy_shell::install")(cx);
+    open_main(cx);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_isolated_flag;
+    use super::{
+        close_tray, notification_response_should_open, parse_isolated_flag,
+        tray_available,
+    };
 
     #[test]
     fn parse_isolated_flag_accepts_only_explicit_truthy_values() {
@@ -229,5 +300,22 @@ mod tests {
         assert!(!parse_isolated_flag(Some("0")));
         assert!(!parse_isolated_flag(Some("false")));
         assert!(!parse_isolated_flag(Some("yes")));
+    }
+
+    #[test]
+    fn notification_response_opens_on_body_click_and_open_action_only() {
+        assert!(notification_response_should_open(None));
+        assert!(notification_response_should_open(Some("open")));
+        assert!(!notification_response_should_open(Some("dismiss")));
+        assert!(!notification_response_should_open(Some("")));
+        assert!(!notification_response_should_open(Some("OPEN")));
+    }
+
+    #[test]
+    fn close_tray_is_safe_and_idempotent_without_active_tray() {
+        close_tray();
+        assert!(!tray_available());
+        close_tray();
+        assert!(!tray_available());
     }
 }

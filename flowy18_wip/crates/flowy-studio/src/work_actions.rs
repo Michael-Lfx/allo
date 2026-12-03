@@ -229,22 +229,12 @@ impl StudioPanel {
             return Some(session_id.clone());
         }
         if self.drawer_open
-            && self.drawer_tab == crate::drawer::DrawerTab::Trace
+            && matches!(
+                self.drawer_deck.active(),
+                crate::drawer::DrawerTabId::Trace
+            )
         {
-            return match &self.inspected_work {
-                Some(crate::drawer::InspectedWork::Session { id, .. }) => {
-                    Some(id.clone())
-                }
-                Some(crate::drawer::InspectedWork::Receipt(r)) => Some(
-                    r.target_session_id
-                        .clone()
-                        .or_else(|| r.session_hint.clone())
-                        .unwrap_or_else(|| {
-                            crate::ports::UNASSIGNED_QUEUE_SESSION_ID.to_owned()
-                        }),
-                ),
-                None => self.agent.active_session_id(),
-            };
+            return self.agent.active_session_id();
         }
         None
     }
@@ -336,6 +326,16 @@ impl StudioPanel {
         }
     }
 
+    /// Whether a host-mounted global status popover (`Credits` or `EnvStatus`)
+    /// is currently open.
+    #[must_use]
+    pub const fn has_global_status_popover(&self) -> bool {
+        matches!(
+            self.popover,
+            ActivePopover::Credits | ActivePopover::EnvStatus
+        )
+    }
+
     /// Dismisses whichever Studio popover, Board modal, or Board narrow drawer matches `scope`.
     /// Returns `true` when state changed and notified observers.
     pub fn dismiss_overlay(
@@ -357,7 +357,9 @@ impl StudioPanel {
             self.close_board_drawer(cx);
             return true;
         }
-        if self.popover.scope() == Some(scope) {
+        if (scope == "credit-card" && self.popover == ActivePopover::Credits)
+            || self.popover.scope() == Some(scope)
+        {
             self.close_all_popovers();
             cx.notify();
             return true;

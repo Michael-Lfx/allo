@@ -645,7 +645,7 @@ pub struct GoalStep {
     pub failure_sig: Option<String>,
 }
 
-fn default_goal_budget() -> u32 {
+const fn default_goal_budget() -> u32 {
     GOAL_CONTINUATION_BUDGET
 }
 

@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "タスクの健全度で色分け",
   "board.workspace_dist_title": "ワークスペース分布",
   "board.workspace_empty": "ローカルのタスク記録はまだありません",
-  "board.workspace_task_count": "{count} タスク"
+  "board.workspace_task_count": "{count} タスク",
+  "menubar.file": "ファイル",
+  "menubar.edit": "編集",
+  "menubar.view": "表示",
+  "menubar.quit": "終了",
+  "menubar.undo": "元に戻す",
+  "menubar.redo": "やり直す",
+  "menubar.cut": "切り取り",
+  "menubar.copy": "コピー",
+  "menubar.paste": "貼り付け",
+  "menubar.select_all": "すべて選択",
+  "menubar.toggle_drawer": "ドロワーの切り替え"
 }

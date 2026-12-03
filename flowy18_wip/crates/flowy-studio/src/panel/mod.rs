@@ -103,6 +103,8 @@ pub enum StudioEvent {
     FetchTurnUsage {
         turn_id: String,
     },
+    /// Forwards shell navigation button clicks from the embedded top bar to the host shell.
+    ShellNav(flowy_ui::ShellNavCommand),
 }
 
 /// Domain inputs used when constructing a workspace. Window UI services are supplied separately.
@@ -159,6 +161,8 @@ pub enum ActivePopover {
     Automations,
     /// Progress Board scope selector dropdown (`全部总览` / per-session).
     BoardScope,
+    /// Drawer `+` menu for opening dynamic views (`Steps` / `Trace`).
+    DrawerAddTab,
 }
 
 impl ActivePopover {
@@ -177,6 +181,7 @@ impl ActivePopover {
             Self::StopTasks => Some("stop-tasks-popover"),
             Self::Automations => Some("conversation-automations-popover"),
             Self::BoardScope => Some("board-scope-menu"),
+            Self::DrawerAddTab => Some("drawer-add-tab-menu"),
         }
     }
 }
@@ -278,8 +283,10 @@ pub struct StudioPanel {
     /// `Render::render` never touches kernel journal files on disk.
     pub(crate) cached_trace:
         Option<(String, Vec<crate::ports::RedactedTraceEntry>)>,
-    pub(crate) drawer_tab: crate::drawer::DrawerTab,
+    pub(crate) drawer_deck: crate::drawer::DrawerTabDeck,
+    pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
     pub(crate) drawer_open: bool,
+    pub(crate) drawer_expanded: bool,
     pub(crate) selected_skill: Option<crate::ports::SkillChip>,
     pub(crate) installed_skills: Vec<crate::ports::SkillChip>,
     pub(crate) board_generation: u64,
@@ -313,6 +320,10 @@ pub struct StudioPanel {
     pub(crate) deliverables: Option<crate::drawer::DeliverableScope>,
     /// Single background work or queued receipt inspected in the right sheet.
     pub(crate) inspected_work: Option<crate::drawer::InspectedWork>,
+    /// Open `WorkInspector` tab payloads keyed by tab id so switching between
+    /// tabs preserves inspected works until closed or session switches.
+    pub(crate) inspected_work_cache:
+        std::collections::HashMap<String, crate::drawer::InspectedWork>,
     /// Asynchronous rich preview state for the right-hand deliverables drawer.
     pub(crate) preview_state: PreviewState,
     /// Scope filter for Workspace Files inside the Deliverables tab (`Latest` vs `All`).
@@ -332,8 +343,11 @@ pub struct StudioPanel {
     pub(crate) drawer_step_copied: Option<(String, u64)>,
     drawer_step_copy_epoch: u64,
     drawer_step_copy_task: Option<Task<()>>,
-    /// Mirrors shell sidebar visibility for adaptive right-drawer width clamping.
-    pub(crate) dock_visible: bool,
+    /// Mirrors shell navigation state (dock visibility + back/forward).
+    pub(crate) shell_nav: flowy_ui::ShellNavState,
+    /// When true, the outer host renders `Credits` and `EnvStatus` popovers at
+    /// the window root instead of inside `StudioPanel::workspace`.
+    pub(crate) host_owns_global_popovers: bool,
     /// Composer drafts keyed by session, so switching tasks does not leak text.
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
@@ -688,8 +702,10 @@ impl StudioPanel {
             board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,
-            drawer_tab: crate::drawer::DrawerTab::Deliverables,
+            drawer_deck: crate::drawer::DrawerTabDeck::new(),
+            drawer_tab_scroll: gpui::ScrollHandle::new(),
             drawer_open: false,
+            drawer_expanded: false,
             selected_skill: None,
             installed_skills: Vec::new(),
             board_generation: 0,
@@ -716,6 +732,7 @@ impl StudioPanel {
             session_opened_by_user: false,
             deliverables: None,
             inspected_work: None,
+            inspected_work_cache: std::collections::HashMap::new(),
             preview_state: PreviewState::default(),
             deliverables_view_scope:
                 crate::drawer::DeliverablesViewScope::Latest,
@@ -729,7 +746,12 @@ impl StudioPanel {
             drawer_step_copied: None,
             drawer_step_copy_epoch: 0,
             drawer_step_copy_task: None,
-            dock_visible: true,
+            shell_nav: flowy_ui::ShellNavState {
+                dock_visible: true,
+                can_back: false,
+                can_forward: false,
+            },
+            host_owns_global_popovers: false,
             drafts: std::collections::HashMap::new(),
             active_quote: None,
             revision_target: None,

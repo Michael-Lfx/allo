@@ -411,7 +411,7 @@ impl FlowyApp {
             )
     }
 
-    fn open_import(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_import(&mut self, cx: &mut Context<'_, Self>) {
         self.activate_dialog(super::state::ActiveDialog::Import, cx);
         self.persona.status = None;
         self.set_textarea_text(&self.persona.import_paste, "", cx);

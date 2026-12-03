@@ -486,53 +486,6 @@ impl Text {
 }
 
 #[must_use]
-pub struct PageHeader {
-    title: gpui::SharedString,
-    trailing: Vec<gpui::AnyElement>,
-}
-
-impl PageHeader {
-    pub fn new(title: impl Into<gpui::SharedString>) -> Self {
-        Self {
-            title: title.into(),
-            trailing: Vec::new(),
-        }
-    }
-
-    pub fn trailing(mut self, element: impl gpui::IntoElement) -> Self {
-        self.trailing.push(element.into_any_element());
-        self
-    }
-
-    pub fn render(self, theme: &ResolvedTheme, _window: &Window) -> gpui::Div {
-        div()
-            .w_full()
-            .h(px(56.))
-            .flex_shrink_0()
-            .px(PAGE_INSET)
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(
-                Title::new(TitleLevel::Page, self.title)
-                    .truncate()
-                    .render(theme),
-            )
-            .child(div().flex_1())
-            .children(self.trailing)
-    }
-}
-
-impl std::fmt::Debug for PageHeader {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PageHeader")
-            .field("title", &self.title)
-            .finish_non_exhaustive()
-    }
-}
-
-#[must_use]
 pub struct SectionHeader {
     title: gpui::SharedString,
     meta: Option<gpui::SharedString>,

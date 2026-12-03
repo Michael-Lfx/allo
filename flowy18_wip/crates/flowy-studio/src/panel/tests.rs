@@ -2876,10 +2876,10 @@ fn open_chief_assistant_reset_preserves_collapsed_dock_visible(
 
     panel.update(cx, |panel, cx| {
         panel.set_dock_visible(false, cx);
-        assert!(!panel.dock_visible);
+        assert!(!panel.shell_nav.dock_visible);
         panel.open_chief_assistant(cx);
         assert!(
-            !panel.dock_visible,
+            !panel.shell_nav.dock_visible,
             "reset_session from open_chief_assistant must not overwrite collapsed dock_visible"
         );
     });

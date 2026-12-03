@@ -55,10 +55,12 @@ impl FlowyApp {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(
-                ui::PageHeader::new(self.t("more.personal"))
-                    .render(&self.theme, window),
-            )
+            .child(self.section_top_bar(
+                "more-top-bar",
+                self.t("more.personal"),
+                None,
+                cx,
+            ))
             .child(
                 ui::scroll_area("more-scroll", &self.theme)
                     .a11y_label(self.t("a11y.scroll_personalization"))
@@ -66,6 +68,7 @@ impl FlowyApp {
                     .min_h_0()
                     .child(
                         content_column()
+                            .pt_4()
                             .pb_6()
                             .child(div().pb_4().child(local_notice))
                             .child(tabs)

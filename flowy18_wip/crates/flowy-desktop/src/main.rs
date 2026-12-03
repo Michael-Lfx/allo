@@ -136,10 +136,11 @@ fn main() {
                     );
                 }
             } else {
-                eprintln!(
-                    "{} is already running ({error}).",
-                    flowy_app::brand_api::product()
-                );
+                report_startup_error(&format!(
+                    "{} could not lock user data at {}: {error}",
+                    flowy_app::brand_api::product(),
+                    data_root.display()
+                ));
             }
             return;
         }

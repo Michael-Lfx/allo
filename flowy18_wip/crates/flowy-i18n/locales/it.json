@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Colorato per stato delle attività",
   "board.workspace_dist_title": "Distribuzione area di lavoro",
   "board.workspace_empty": "Nessun record locale di attività",
-  "board.workspace_task_count": "{count} attività"
+  "board.workspace_task_count": "{count} attività",
+  "menubar.file": "File",
+  "menubar.edit": "Modifica",
+  "menubar.view": "Visualizza",
+  "menubar.quit": "Esci",
+  "menubar.undo": "Annulla",
+  "menubar.redo": "Ripristina",
+  "menubar.cut": "Taglia",
+  "menubar.copy": "Copia",
+  "menubar.paste": "Incolla",
+  "menubar.select_all": "Seleziona tutto",
+  "menubar.toggle_drawer": "Attiva/disattiva pannello"
 }

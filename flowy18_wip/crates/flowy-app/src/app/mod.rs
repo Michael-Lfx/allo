@@ -1,10 +1,12 @@
 #![allow(clippy::derive_partial_eq_without_eq)]
 
 mod account_menu;
+mod app_top_bar;
 mod appearance;
 mod artifact_preview;
 mod automation;
 mod bootstrap;
+mod caption_menu;
 mod cloud_sync;
 mod conversation_actions;
 mod dock;
@@ -21,7 +23,6 @@ mod settings;
 mod skills;
 mod skills_jobs;
 mod state;
-mod titlebar;
 
 use crate::i18n::I18n;
 use crate::prefs::Preferences;
@@ -145,6 +146,8 @@ pub struct FlowyApp {
     automations: automation::AutomationState,
     shell_watch: Option<Task<()>>,
     subscriptions: Vec<Subscription>,
+    caption_menu: Option<caption_menu::CaptionMenu>,
+    caption_menu_saved_focus: Option<gpui::FocusHandle>,
     /// Programmatic input text waiting for a window; see [`FlowyApp::set_input_text`].
     pending_input_text: std::cell::RefCell<Vec<PendingText>>,
 }
@@ -164,19 +167,23 @@ impl std::fmt::Debug for FlowyApp {
 const BELL_POPOVER_GAP: gpui::Pixels = px(22.);
 
 impl FlowyApp {
-    pub(super) const fn close_dock_popovers(&mut self) {
+    pub(super) fn close_dock_popovers(&mut self) {
         self.user_menu = false;
         self.notification_popover = false;
+        self.close_caption_menu();
     }
 
     pub(super) fn prepare_dock_popover_toggle(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
+        self.close_caption_menu();
         self.studio.update(cx, |panel, cx| {
             panel.close_all_popovers();
             cx.notify();
         });
+        self.library
+            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
         self.task_menu = None;
         self.skills.create_menu = false;
         self.ui
@@ -184,9 +191,8 @@ impl FlowyApp {
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
     }
 
-    fn activate_dialog(
+    pub(super) fn dismiss_transient_popovers(
         &mut self,
-        dialog: state::ActiveDialog,
         cx: &mut Context<'_, Self>,
     ) {
         self.settings.picker = settings::Picker::None;
@@ -197,6 +203,17 @@ impl FlowyApp {
             .update(cx, flowy_studio::library::LibraryPanel::close_popup);
         self.studio.update(cx, |panel, cx| {
             panel.close_all_popovers();
+            cx.notify();
+        });
+    }
+
+    fn activate_dialog(
+        &mut self,
+        dialog: state::ActiveDialog,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.dismiss_transient_popovers(cx);
+        self.studio.update(cx, |panel, cx| {
             panel.close_board_drawer(cx);
         });
         self.active_dialog = dialog;
@@ -219,6 +236,11 @@ impl FlowyApp {
             }
             "skills-create-menu" => {
                 self.skills.create_menu = false;
+            }
+            "caption-menu-file-popover"
+            | "caption-menu-edit-popover"
+            | "caption-menu-view-popover" => {
+                self.close_caption_menu();
             }
             "skill-unlock" => {
                 if let state::ActiveDialog::SkillUnlock(id) = self.active_dialog
@@ -355,13 +377,15 @@ impl FlowyApp {
                     llm,
                     drawer_width,
                 };
-                if cfg!(test) {
+                let mut panel = if cfg!(test) {
                     // The deterministic GPUI harness uses the synchronous
                     // constructor; production restores storage in the background.
                     StudioPanel::new(config, ui, window, cx)
                 } else {
                     StudioPanel::new_background(config, ui, window, cx)
-                }
+                };
+                panel.set_host_owns_global_popovers(true);
+                panel
             })
         };
         tracing::debug!(
@@ -374,16 +398,21 @@ impl FlowyApp {
             let ui = ui.clone();
             cx.new(move |cx| {
                 let mut panel = LibraryPanel::new(Vec::new(), i18n, ui, cx);
+                panel.set_host_top_bar(true);
                 panel.set_loading(true, cx);
                 panel
             })
         };
         let subscriptions = vec![
             cx.on_app_quit(|app, cx| {
+                // Stop scheduled automation runs and drop the worker before
+                // flushing agent state so no background run races shutdown.
+                app.stop_automation_runtime();
                 // Run bounded graceful shutdown synchronously inside `on_app_quit`
                 // so GPUI's 200ms async `SHUTDOWN_TIMEOUT` does not abort
                 // `persist_index()` or finalizing delivery commits mid-flight.
                 let agent = app.studio.read(cx).agent.clone();
+                agent.set_automation_service(None);
                 agent
                     .prepare_shutdown_with_timeout(Duration::from_millis(1200));
                 async {}
@@ -402,9 +431,34 @@ impl FlowyApp {
             ),
             cx.observe(&studio, |app, _, cx| {
                 app.sync_section_from_studio(cx);
+                let studio = app.studio.read(cx);
+                if studio.has_global_status_popover()
+                    || studio.active_board_modal_scope().is_some()
+                {
+                    app.close_dock_popovers();
+                    app.task_menu = None;
+                    app.skills.create_menu = false;
+                    app.library.update(
+                        cx,
+                        flowy_studio::library::LibraryPanel::close_popup,
+                    );
+                }
                 cx.notify();
             }),
-            cx.observe(&library, |_, _, cx| cx.notify()),
+            cx.observe(&library, |app, _, cx| {
+                if app.library.read(cx).popup_scope().is_some() {
+                    app.close_dock_popovers();
+                    app.task_menu = None;
+                    app.skills.create_menu = false;
+                    if app.studio.read(cx).has_global_status_popover() {
+                        app.studio.update(cx, |panel, cx| {
+                            panel.close_all_popovers();
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            }),
             cx.observe(&ui.overlays, |_, _, cx| cx.notify()),
             cx.observe(&ui.theme, |app, _, cx| {
                 app.theme = app.ui.theme.read(cx).resolved();
@@ -669,6 +723,8 @@ impl FlowyApp {
             automations: automation::AutomationState::default(),
             shell_watch: None,
             subscriptions,
+            caption_menu: None,
+            caption_menu_saved_focus: None,
             pending_input_text: std::cell::RefCell::new(Vec::new()),
         };
         tracing::debug!(
@@ -676,6 +732,7 @@ impl FlowyApp {
             stage = "FlowyApp::new",
             "→ refresh_models / refresh_credits"
         );
+        app.sync_studio_shell_nav(cx);
         app.sync_billing_mode(cx);
         app.refresh_models(cx);
         app.refresh_credits(cx);
@@ -879,7 +936,7 @@ impl FlowyApp {
     /// sidebar selection and Back/Forward history synchronized.
     pub(super) fn sync_section_from_studio(
         &mut self,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> bool {
         if self.section == Section::Board
             && self.studio.read(cx).surface != StudioSurface::Board
@@ -887,6 +944,7 @@ impl FlowyApp {
             self.nav_back.push(Section::Board);
             self.nav_forward.clear();
             self.section = Section::Studio;
+            self.sync_studio_shell_nav(cx);
             return true;
         }
         false
@@ -1010,6 +1068,9 @@ impl FlowyApp {
             }
             StudioEvent::FetchTurnUsage { turn_id } => {
                 self.fetch_turn_usage(turn_id.clone(), cx);
+            }
+            StudioEvent::ShellNav(cmd) => {
+                self.handle_shell_nav(*cmd, cx);
             }
         }
         if section_synced {
@@ -1150,7 +1211,32 @@ impl FlowyApp {
         } else if self.section == Section::MySkills {
             canvas.child(self.my_skills_canvas(window, cx))
         } else if self.section == Section::Library {
-            canvas.child(self.library.clone())
+            let library_actions = self
+                .library
+                .update(cx, |panel, cx| panel.render_top_bar_actions(cx));
+            canvas.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.section_top_bar(
+                        "library-top-bar",
+                        self.t("dock.library"),
+                        Some(library_actions),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.library.clone()),
+                    ),
+            )
         } else {
             canvas.child(self.studio.clone())
         };
@@ -1224,6 +1310,16 @@ impl Render for FlowyApp {
             (None, true)
         };
         let modal_open = modal.is_some();
+        let studio_popup_scope = self.studio.read(cx).active_popup_scope();
+        let studio_surface_active =
+            !matches!(
+                self.section,
+                Section::More
+                    | Section::Skills
+                    | Section::MySkills
+                    | Section::Library
+            ) && !self.studio.read(cx).has_board_drawer()
+                && self.studio.read(cx).surface != StudioSurface::Automation;
         let popup = match self.settings.picker {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
@@ -1246,18 +1342,19 @@ impl Render for FlowyApp {
             }
             settings::Picker::None
                 if !modal_open
-                    && self.active_dialog == state::ActiveDialog::None
                     && self.screen == Screen::Main
-                    && !matches!(
-                        self.section,
-                        Section::More | Section::Skills | Section::MySkills
-                    )
-                    && self.section != Section::Library
-                    && !self.studio.read(cx).has_board_drawer()
-                    && self.studio.read(cx).surface
-                        != StudioSurface::Automation =>
+                    && let Some(active) = self.caption_menu =>
             {
-                self.studio.read(cx).active_popup_scope()
+                Some(active.popover_id())
+            }
+            settings::Picker::None
+                if !modal_open
+                    && self.screen == Screen::Main
+                    && (studio_surface_active
+                        || studio_popup_scope
+                            == Some("env-status-popover")) =>
+            {
+                studio_popup_scope
             }
             settings::Picker::None => None,
         }
@@ -1347,23 +1444,59 @@ impl Render for FlowyApp {
                 }
                 app.navigate_forward(cx);
             }))
-            .on_action(cx.listener(|app, _: &OpenSearch, window, cx| {
+            .on_action(cx.listener(|app, _: &OpenSearch, _, cx| {
                 if app.active_dialog != state::ActiveDialog::None
                     && app.active_dialog != state::ActiveDialog::QuickSearch
                 {
                     return;
                 }
-                app.open_search(window, cx);
+                app.open_search(cx);
             }));
-        root = root.relative().child(self.titlebar(window, cx));
+        root = root.relative();
+        if flowy_ui::should_render_custom_caption_bar(
+            cfg!(target_os = "macos"),
+            cfg!(target_os = "windows"),
+            window.window_decorations(),
+        ) {
+            root = root.child(self.window_caption_bar(window, cx));
+        }
         let background = if self.screen == Screen::Login {
-            div()
+            let login_root = div()
                 .id("login-root")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .relative()
-                .child(self.login_canvas(window, cx))
+                .relative();
+            #[cfg(target_os = "macos")]
+            let login_root = login_root
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("login-drag-strip")
+                        .w_full()
+                        .h(px(flowy_ui::TOP_BAR_HEIGHT))
+                        .flex_shrink_0()
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            |event, window, _cx| {
+                                if event.click_count == 2 {
+                                    window.titlebar_double_click();
+                                }
+                            },
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.login_canvas(window, cx)),
+                );
+            #[cfg(not(target_os = "macos"))]
+            let login_root = login_root.child(self.login_canvas(window, cx));
+            login_root
         } else {
             div()
                 .id("main-background")
@@ -1472,8 +1605,23 @@ impl Render for FlowyApp {
                     self.skills_create_menu(cx).into_any_element(),
                 ))
             }
+            settings::Picker::None
+                if !modal_open
+                    && self.screen == Screen::Main
+                    && let Some(active) = self.caption_menu =>
+            {
+                Some((
+                    active.popover_id(),
+                    active.id(),
+                    self.caption_menu_popover(active, cx).into_any_element(),
+                ))
+            }
             settings::Picker::None => None,
         };
+        let library_popup_open = self.section == Section::Library
+            && self.library.read(cx).popup_scope().is_some();
+        let app_popover_open =
+            menu.is_some() || self.task_menu.is_some() || library_popup_open;
         if let Some((id, anchor, content)) = menu {
             let popover = if id == "user-menu" {
                 flowy_ui::popover_above(
@@ -1519,6 +1667,15 @@ impl Render for FlowyApp {
                 cx,
                 self.i18n.locale().is_rtl(),
             ));
+        }
+        if self.screen == Screen::Main
+            && !modal_open
+            && !app_popover_open
+            && let Some(popover) = self.studio.update(cx, |panel, cx| {
+                panel.render_global_status_popover(window, cx)
+            })
+        {
+            root = root.child(popover);
         }
         if self.prefs.activity && self.screen == Screen::Main {
             root = root.child(self.activity_floater());
@@ -1617,6 +1774,7 @@ impl FlowyApp {
             .theme
             .update(cx, |state, cx| state.update(options, dark, cx));
         self.theme = self.ui.theme.read(cx).resolved();
+        flowy_ui::sync_native_titlebar_appearance(window, &self.theme);
         flowy_ui::install_scrollbar_motion(cx, self.theme.motion_policy());
         window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
     }
@@ -1647,7 +1805,7 @@ fn place<M: InputModeKind>(
     field.update(cx, |state, cx| state.set_value(text, window, cx));
 }
 
-fn product_mark(size: f32) -> gpui::Img {
+pub(super) fn product_mark(size: f32) -> gpui::Img {
     static LOGO: OnceLock<Arc<gpui::Image>> = OnceLock::new();
     let image = LOGO.get_or_init(|| {
         Arc::new(gpui::Image::from_bytes(

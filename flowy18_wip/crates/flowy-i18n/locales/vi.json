@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Tô màu theo tình trạng tác vụ",
   "board.workspace_dist_title": "Phân bố không gian làm việc",
   "board.workspace_empty": "Chưa có bản ghi tác vụ cục bộ",
-  "board.workspace_task_count": "{count} tác vụ"
+  "board.workspace_task_count": "{count} tác vụ",
+  "menubar.file": "Tệp",
+  "menubar.edit": "Chỉnh sửa",
+  "menubar.view": "Xem",
+  "menubar.quit": "Thoát",
+  "menubar.undo": "Hoàn tác",
+  "menubar.redo": "Làm lại",
+  "menubar.cut": "Cắt",
+  "menubar.copy": "Sao chép",
+  "menubar.paste": "Dán",
+  "menubar.select_all": "Chọn tất cả",
+  "menubar.toggle_drawer": "Bật/tắt ngăn kéo"
 }

@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Obarveno podle stavu úkolů",
   "board.workspace_dist_title": "Rozložení pracovních prostorů",
   "board.workspace_empty": "Zatím žádné místní záznamy úkolů",
-  "board.workspace_task_count": "{count} úkolů"
+  "board.workspace_task_count": "{count} úkolů",
+  "menubar.file": "Soubor",
+  "menubar.edit": "Úpravy",
+  "menubar.view": "Zobrazení",
+  "menubar.quit": "Ukončit",
+  "menubar.undo": "Zpět",
+  "menubar.redo": "Znovu",
+  "menubar.cut": "Vyjmout",
+  "menubar.copy": "Kopírovat",
+  "menubar.paste": "Vložit",
+  "menubar.select_all": "Vybrat vše",
+  "menubar.toggle_drawer": "Přepnout panel"
 }

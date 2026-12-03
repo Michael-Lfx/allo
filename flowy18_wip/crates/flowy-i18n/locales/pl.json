@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Kolorowane według kondycji zadań",
   "board.workspace_dist_title": "Rozkład przestrzeni roboczych",
   "board.workspace_empty": "Brak lokalnych wpisów zadań",
-  "board.workspace_task_count": "{count} zadań"
+  "board.workspace_task_count": "{count} zadań",
+  "menubar.file": "Plik",
+  "menubar.edit": "Edycja",
+  "menubar.view": "Widok",
+  "menubar.quit": "Zakończ",
+  "menubar.undo": "Cofnij",
+  "menubar.redo": "Ponów",
+  "menubar.cut": "Wytnij",
+  "menubar.copy": "Kopiuj",
+  "menubar.paste": "Wklej",
+  "menubar.select_all": "Zaznacz wszystko",
+  "menubar.toggle_drawer": "Przełącz szufladę"
 }

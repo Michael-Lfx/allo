@@ -46,7 +46,7 @@ impl FlowyApp {
     pub(in crate::app) fn my_skills_canvas(
         &self,
         window: &Window,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let selected = self
             .skills
@@ -78,61 +78,23 @@ impl FlowyApp {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.my_skills_header(window, browsing, cx))
+            .child(self.my_skills_header(browsing, cx))
             .child(body)
     }
 
-    /// Same header as the market page: title on the left, tools on the right.
     fn my_skills_header(
         &self,
-        window: &Window,
         browsing: bool,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let mut header = theme::PageHeader::new(self.t("skills.mine"));
-        if browsing {
-            header = header.trailing(
-                theme::SearchField::new(
-                    "my-skills-search",
-                    self.t("skills.library_search"),
-                    self.skills.mine_query.clone(),
-                )
-                .placeholder(self.t("skills.library_search"))
-                .width(px(240.))
-                .clear_button(
-                    self.t("library.clear_search"),
-                    cx.listener(|app, _event, window, cx| {
-                        app.skills.mine_query.update(cx, |input, cx| {
-                            input.set_value("", window, cx);
-                        });
-                        cx.notify();
-                    }),
-                )
-                .render(&self.theme, cx)
-                .min_w(px(120.)),
-            );
-            if self.skills.mine_tab == MySkillsTab::Installed
-                && !self.skills.installed.is_empty()
-            {
-                header = header.trailing(
-                    theme::Button::new(
-                        "my-skills-updates",
-                        self.t("skills.check_updates"),
-                    )
-                    .variant(theme::ControlVariant::Ghost)
-                    .icon(theme::icons::refresh_cw().size(px(14.)))
-                    .size(theme::ControlSize::Medium)
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _event, _window, cx| {
-                            app.check_skill_updates(cx);
-                        }),
-                    ),
-                );
-            }
-            header = header.trailing(self.my_skills_explore(cx));
-        }
-        header.render(&self.theme, window)
+        let actions =
+            browsing.then(|| self.my_skills_explore(cx).into_any_element());
+        self.section_top_bar(
+            "my-skills-top-bar",
+            self.t("skills.mine"),
+            actions,
+            cx,
+        )
     }
 
     fn my_skills_explore(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -141,6 +103,8 @@ impl FlowyApp {
             self.t("skills.library_explore"),
         )
         .framed()
+        .size(theme::ControlSize::Small)
+        .height(theme::top_bar_control_height(&self.theme))
         .trailing_icon(theme::icons::arrow_right().size(px(14.)))
         .render(
             &self.theme,
@@ -148,6 +112,57 @@ impl FlowyApp {
                 app.select_navigation("skills", Section::Skills, cx);
             }),
         )
+    }
+
+    fn my_skills_filter_strip(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let search = div().flex_1().min_w_0().max_w(px(440.)).flex().child(
+            theme::SearchField::new(
+                "my-skills-search",
+                self.t("skills.library_search"),
+                self.skills.mine_query.clone(),
+            )
+            .placeholder(self.t("skills.library_search"))
+            .clear_button(
+                self.t("library.clear_search"),
+                cx.listener(|app, _event, window, cx| {
+                    app.skills.mine_query.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                    cx.notify();
+                }),
+            )
+            .render(&self.theme, cx)
+            .debug_selector(|| "my-skills-search".to_owned()),
+        );
+        let check_updates = (self.skills.mine_tab == MySkillsTab::Installed
+            && !self.skills.installed.is_empty())
+        .then(|| {
+            theme::Button::new(
+                "my-skills-updates",
+                self.t("skills.check_updates"),
+            )
+            .variant(theme::ControlVariant::Ghost)
+            .icon(theme::icons::refresh_cw().size(px(14.)))
+            .size(theme::ControlSize::Medium)
+            .render(
+                &self.theme,
+                cx.listener(|app, _event, _window, cx| {
+                    app.check_skill_updates(cx);
+                }),
+            )
+        });
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(self.theme.space(8.))
+            .child(search)
+            .children(check_updates)
     }
 
     fn my_skills_collection(
@@ -220,7 +235,15 @@ impl FlowyApp {
         } else {
             Self::my_skills_grid(cards).into_any_element()
         };
-        let page = theme::PageColumn::new().child(tabs.render()).child(body);
+        let filter_strip = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(self.theme.space(12.))
+            .child(self.my_skills_filter_strip(cx))
+            .child(tabs.render());
+        let page = theme::PageColumn::new().child(filter_strip).child(body);
         theme::scroll_area(
             if tab == MySkillsTab::Saved {
                 "my-skills-saved-scroll"

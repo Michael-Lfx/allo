@@ -2746,8 +2746,7 @@ impl Harness {
                     .messages
                     .iter()
                     .find(|message| message.id == origin)
-                    .map(flowy_agent_core::Message::text)
-                    .unwrap_or_default();
+                    .map_or_default(flowy_agent_core::Message::text);
                 if record_goal_step(
                     &engine,
                     router_id,

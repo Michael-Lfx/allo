@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Gekleurd op taakstatus",
   "board.workspace_dist_title": "Werkruimteverdeling",
   "board.workspace_empty": "Nog geen lokale taakgegevens",
-  "board.workspace_task_count": "{count} taken"
+  "board.workspace_task_count": "{count} taken",
+  "menubar.file": "Bestand",
+  "menubar.edit": "Bewerken",
+  "menubar.view": "Beeld",
+  "menubar.quit": "Afsluiten",
+  "menubar.undo": "Ongedaan maken",
+  "menubar.redo": "Opnieuw",
+  "menubar.cut": "Knippen",
+  "menubar.copy": "Kopiëren",
+  "menubar.paste": "Plakken",
+  "menubar.select_all": "Alles selecteren",
+  "menubar.toggle_drawer": "Lade in-/uitschakelen"
 }

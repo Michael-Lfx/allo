@@ -2,12 +2,15 @@
 //! and OS task notifications.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, KeyBinding, WindowAppearance,
-    WindowBounds, WindowOptions, px, size,
+    Action, App, AppContext as _, Bounds, Context, KeyBinding,
+    KeyBindingContextPredicate, WindowAppearance, WindowBounds, WindowOptions,
+    px, size,
 };
 use gpui_kit::base::input::Enter;
 
@@ -71,7 +74,7 @@ fn turn_finished_notification_payload(
 }
 
 impl FlowyApp {
-    pub(super) fn start_locale_watch(&mut self, cx: &Context<'_, Self>) {
+    fn start_locale_watch(&mut self, cx: &Context<'_, Self>) {
         let Some(dir) = I18n::dev_dir() else {
             return;
         };
@@ -136,7 +139,7 @@ impl FlowyApp {
         flowy_shell::show_task_notification(cx, tag, &title, &body, &open);
     }
 
-    pub(super) fn start_shell_watch(&mut self, cx: &Context<'_, Self>) {
+    fn start_shell_watch(&mut self, cx: &Context<'_, Self>) {
         let store_root = self.store.root().to_path_buf();
         enqueue_wake_signal(flowy_shell::drain_legacy_wake_once(&store_root));
         self.shell_watch = Some(cx.spawn(async move |weak, cx| {
@@ -173,24 +176,27 @@ struct DesktopDataRoot(PathBuf);
 
 impl gpui::Global for DesktopDataRoot {}
 
-pub fn run(cx: &mut App, data_root: PathBuf) {
-    cx.set_global(DesktopDataRoot(data_root));
-    tracing::debug!(
-        target: "flowy.boot",
-        stage = "app::run",
-        "enter"
-    );
-    cx.set_app_identity(crate::brand::bundle_id(), crate::brand::product());
-    // GPUI Kit owns the editing keymap: it registers backspace/arrow/enter/tab
-    // bindings for the `"Input"` key context its inputs render with. Install it
-    // first so the app's own bindings win at the same context depth.
-    gpui_kit::base::init(cx);
-    flowy_ui::init_system_fonts(cx);
-    flowy_ui::install_scrollbar_motion(
-        cx,
-        flowy_ui::ResolvedTheme::default().motion_policy(),
-    );
-    cx.bind_keys([
+fn shell_key_binding<A: Action>(
+    keystrokes: &str,
+    action: A,
+    context: Option<&str>,
+    cx: &App,
+) -> KeyBinding {
+    let predicate = context.map(|expr| {
+        Rc::new(
+            KeyBindingContextPredicate::parse(expr)
+                .expect("valid keybinding context predicate"),
+        )
+    });
+    // `KeyBinding::new` calls `Keystroke::parse` with `os: None` and rejects
+    // `secondary-`; `KeyBinding::load` resolves `secondary-` to Cmd on macOS
+    // and Ctrl on Windows/Linux using `cx.platform_info().os`.
+    KeyBinding::load(keystrokes, Box::new(action), predicate, false, None, cx)
+        .expect("valid shell keybinding")
+}
+
+fn global_key_bindings(cx: &App) -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("enter", SignIn, Some("Login")),
         // The composer submits on Enter; Shift+Enter reaches the editor's own
         // Enter action, which keeps inserting newlines.
@@ -215,23 +221,44 @@ pub fn run(cx: &mut App, data_root: PathBuf) {
         // there. The handler moves focus itself when no multi-line field holds
         // it, so single-line fields keep their old behaviour.
         KeyBinding::new("tab", InsertIndent, Some("Input")),
-        // Cursor / VS Code: toggle primary side bar
-        KeyBinding::new("ctrl-b", ToggleDock, None),
+        // Cursor / VS Code: toggle primary side bar (`Cmd+B` on macOS, `Ctrl+B` on Windows/Linux)
+        shell_key_binding("secondary-b", ToggleDock, None, cx),
         // Cursor / VS Code: navigate back / forward
         KeyBinding::new("ctrl--", NavigateBack, None),
         KeyBinding::new("alt-left", NavigateBack, None),
-        KeyBinding::new("ctrl-[", NavigateBack, None),
+        shell_key_binding("secondary-[", NavigateBack, None, cx),
         KeyBinding::new("ctrl-shift--", NavigateForward, None),
         KeyBinding::new("alt-right", NavigateForward, None),
-        KeyBinding::new("ctrl-]", NavigateForward, None),
-        // Global quick search (`Ctrl+K` and `Ctrl+Shift+F`), also reachable from inputs.
-        KeyBinding::new("ctrl-k", OpenSearch, None),
-        KeyBinding::new("ctrl-k", OpenSearch, Some("Input")),
-        KeyBinding::new("ctrl-shift-f", OpenSearch, None),
-        KeyBinding::new("ctrl-shift-f", OpenSearch, Some("Input")),
+        shell_key_binding("secondary-]", NavigateForward, None, cx),
+        // Global quick search (`Cmd/Ctrl+K` and `Cmd/Ctrl+Shift+F`), also reachable from inputs.
+        shell_key_binding("secondary-k", OpenSearch, None, cx),
+        shell_key_binding("secondary-k", OpenSearch, Some("Input"), cx),
+        shell_key_binding("secondary-shift-f", OpenSearch, None, cx),
+        shell_key_binding("secondary-shift-f", OpenSearch, Some("Input"), cx),
         // Keep the platform's quit shortcut available without a tray icon.
-        KeyBinding::new("ctrl-q", flowy_shell::QuitApp, None),
-    ]);
+        shell_key_binding("secondary-q", flowy_shell::QuitApp, None, cx),
+    ]
+}
+
+pub fn run(cx: &mut App, data_root: PathBuf) {
+    cx.set_global(DesktopDataRoot(data_root));
+    tracing::debug!(
+        target: "flowy.boot",
+        stage = "app::run",
+        "enter"
+    );
+    cx.set_app_identity(crate::brand::bundle_id(), crate::brand::product());
+    // GPUI Kit owns the editing keymap: it registers backspace/arrow/enter/tab
+    // bindings for the `"Input"` key context its inputs render with. Install it
+    // first so the app's own bindings win at the same context depth.
+    gpui_kit::base::init(cx);
+    flowy_ui::init_system_fonts(cx);
+    flowy_ui::install_scrollbar_motion(
+        cx,
+        flowy_ui::ResolvedTheme::default().motion_policy(),
+    );
+    let bindings = global_key_bindings(cx);
+    cx.bind_keys(bindings);
     cx.set_reduce_motion(
         flowy_ui::ResolvedTheme::default().motion_policy()
             == flowy_ui::MotionPolicy::Reduced,
@@ -259,9 +286,7 @@ pub fn run(cx: &mut App, data_root: PathBuf) {
         stage = "app::run",
         "→ open_main_window"
     );
-    let window = open_main_window(cx);
-    bind_shell_main_window(window);
-    cx.activate(true);
+    ensure_shell_main_window(cx);
     tracing::debug!(
         target: "flowy.boot",
         stage = "app::run",
@@ -281,8 +306,13 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
         titlebar: Some(gpui::TitlebarOptions {
             title: Some(gpui::SharedString::from(crate::brand::product())),
             appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(12.), px(12.))),
+            #[cfg(target_os = "macos")]
+            traffic_light_position: Some(gpui::point(px(14.), px(16.))),
+            #[cfg(not(target_os = "macos"))]
+            traffic_light_position: None,
         }),
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         window_min_size: Some(size(px(900.), px(640.))),
         ..WindowOptions::default()
     };
@@ -308,20 +338,15 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
             cx.new(|cx| FlowyApp::new(store, dark, window, cx))
         })
         .expect("open main window");
+    bind_shell_main_window(window, cx);
     window
         .update(cx, |app, window, cx| {
-            window.on_window_should_close(cx, |window, cx| {
-                // Hide to the tray only when a tray icon exists to bring the
-                // window back; otherwise closing would strand the process
-                // with no window and no way to quit.
-                if flowy_shell::tray_available() {
-                    // gpui-pre has no `Window::set_visible`, so minimizing is
-                    // the closest "keep the process alive" move the tray can
-                    // still restore from.
-                    window.minimize_window();
-                    return false;
-                }
-                cx.quit();
+            let weak_app = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let is_login = weak_app
+                    .read_with(cx, |app, _| app.screen == super::Screen::Login)
+                    .unwrap_or(false);
+                handle_main_window_close(is_login, window, cx);
                 false
             });
             app.apply_appearance(window, cx);
@@ -345,37 +370,166 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
     window
 }
 
-static SHELL_MAIN: OnceLock<
-    std::sync::Mutex<Option<gpui::WindowHandle<FlowyApp>>>,
-> = OnceLock::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseDisposition {
+    Quit,
+    HideApp,
+    MinimizeWindow,
+}
 
-fn bind_shell_main_window(window: gpui::WindowHandle<FlowyApp>) {
-    *SHELL_MAIN
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(window);
+const fn decide_close_disposition(
+    is_login: bool,
+    tray_available: bool,
+    is_macos: bool,
+) -> CloseDisposition {
+    if is_login || !tray_available {
+        CloseDisposition::Quit
+    } else if is_macos {
+        CloseDisposition::HideApp
+    } else {
+        CloseDisposition::MinimizeWindow
+    }
+}
+
+/// Shared close behavior for both OS `WM_CLOSE`/close triggers and the custom
+/// window caption bar's close button:
+/// - Login screen or no tray icon: quit cleanly.
+/// - macOS with tray icon: hide the application (`cx.hide()`) so Dock/tray
+///   re-activation restores cleanly without an orphaned minimized tile.
+/// - Windows/Linux with tray icon: minimize (`window.minimize_window()`), since
+///   `gpui-pre` has no `Window::set_visible`.
+pub(super) fn handle_main_window_close(
+    is_login: bool,
+    window: &gpui::Window,
+    cx: &App,
+) {
+    match decide_close_disposition(
+        is_login,
+        flowy_shell::tray_available(),
+        cfg!(target_os = "macos"),
+    ) {
+        CloseDisposition::Quit => cx.quit(),
+        CloseDisposition::HideApp => cx.hide(),
+        CloseDisposition::MinimizeWindow => window.minimize_window(),
+    }
+}
+
+/// Per-`App` main window lifecycle tracker stored as a GPUI `Global` so each
+/// desktop process (and each isolated `#[gpui::test]` `App`) owns its own
+/// handle, close watcher, and panic-safe opening re-entrancy guard.
+#[derive(Default)]
+struct ShellMainWindow {
+    handle: Option<gpui::WindowHandle<FlowyApp>>,
+    opening: Arc<AtomicBool>,
+    close_watcher_installed: bool,
+}
+
+impl gpui::Global for ShellMainWindow {}
+
+struct OpeningMainWindowGuard(Arc<AtomicBool>);
+
+impl Drop for OpeningMainWindowGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn ensure_window_close_watcher(cx: &mut App) {
+    if !cx.has_global::<ShellMainWindow>() {
+        cx.set_global(ShellMainWindow::default());
+    }
+    if cx.global::<ShellMainWindow>().close_watcher_installed {
+        return;
+    }
+    cx.global_mut::<ShellMainWindow>().close_watcher_installed = true;
+    cx.on_window_closed(|cx, closed_id| {
+        if cx.has_global::<ShellMainWindow>() {
+            let state = cx.global_mut::<ShellMainWindow>();
+            if state
+                .handle
+                .is_some_and(|bound| bound.window_id() == closed_id)
+            {
+                state.handle = None;
+            }
+        }
+    })
+    .detach();
+}
+
+fn bind_shell_main_window(window: gpui::WindowHandle<FlowyApp>, cx: &mut App) {
+    ensure_window_close_watcher(cx);
+    cx.global_mut::<ShellMainWindow>().handle = Some(window);
+}
+
+fn existing_main_window(cx: &mut App) -> Option<gpui::WindowHandle<FlowyApp>> {
+    // `cx.windows()` reads GPUI's window-id keys, which remain present even
+    // while an active window is temporarily leased out by `Option::take` inside
+    // `window.update(...)`. Never use `window.update().is_ok()` as a liveness
+    // check, because re-entrant callers (such as tray `Show` on an active
+    // window) hit a lease error on a live window.
+    let live_windows = cx.windows();
+    let bound = cx
+        .try_global::<ShellMainWindow>()
+        .and_then(|state| state.handle);
+    if let Some(window) = bound
+        && live_windows
+            .iter()
+            .any(|live| live.window_id() == window.window_id())
+    {
+        return Some(window);
+    }
+    let found = live_windows
+        .into_iter()
+        .find_map(|live| live.downcast::<FlowyApp>());
+    if let Some(window) = found {
+        bind_shell_main_window(window, cx);
+    }
+    found
+}
+
+fn try_acquire_opening_guard(cx: &mut App) -> Option<OpeningMainWindowGuard> {
+    ensure_window_close_watcher(cx);
+    let flag = Arc::clone(&cx.global::<ShellMainWindow>().opening);
+    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| OpeningMainWindowGuard(flag))
 }
 
 fn ensure_shell_main_window(cx: &mut App) {
-    let existing = *SHELL_MAIN
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(window) = existing {
-        let alive = window
+    ensure_window_close_watcher(cx);
+    if let Some(window) = existing_main_window(cx) {
+        if window
             .update(cx, |_app, window, _cx| {
-                // gpui-pre has no `set_visible`; the window is never hidden now,
-                // so bringing it to the front is enough.
+                // gpui-pre has no `set_visible`; bringing the live window to
+                // the front (or unhiding on macOS via `cx.activate(true)`) is
+                // sufficient.
                 window.activate_window();
             })
-            .is_ok();
-        if alive {
+            .is_ok()
+        {
             cx.activate(true);
-            return;
+        } else {
+            // Window is alive in `cx.windows()` but currently leased out by an
+            // enclosing `window.update(...)` frame; defer activation instead of
+            // spawning a duplicate window.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_app, window, _cx| {
+                    window.activate_window();
+                });
+                cx.activate(true);
+            });
         }
+        return;
     }
-    let window = open_main_window(cx);
-    bind_shell_main_window(window);
+    let Some(_guard) = try_acquire_opening_guard(cx) else {
+        tracing::debug!(
+            target: "flowy.boot",
+            stage = "ensure_shell_main_window",
+            "open_main_window already in progress; skipping duplicate"
+        );
+        return;
+    };
+    let _window = open_main_window(cx);
     cx.activate(true);
 }
 
@@ -504,6 +658,40 @@ mod wake_tests {
         vcx.run_until_parked();
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[gpui::test]
+    fn global_shell_key_bindings_resolve_secondary_cross_platform(
+        cx: &gpui::TestAppContext,
+    ) {
+        let bindings = cx.read(super::global_key_bindings);
+        assert!(
+            bindings.len() >= 15,
+            "expected all global shell bindings to load cleanly"
+        );
+        let mac = gpui::Keystroke::parse_with_os(
+            "secondary-b",
+            gpui::OperatingSystem::Mac,
+        )
+        .expect("macOS secondary-b");
+        assert!(mac.modifiers.platform && !mac.modifiers.control);
+        assert_eq!(mac.key, "b");
+
+        let win = gpui::Keystroke::parse_with_os(
+            "secondary-b",
+            gpui::OperatingSystem::Windows,
+        )
+        .expect("Windows secondary-b");
+        assert!(win.modifiers.control && !win.modifiers.platform);
+        assert_eq!(win.key, "b");
+
+        let mac_back = gpui::Keystroke::parse_with_os(
+            "secondary-[",
+            gpui::OperatingSystem::Mac,
+        )
+        .expect("macOS secondary-[");
+        assert!(mac_back.modifiers.platform && !mac_back.modifiers.control);
+        assert_eq!(mac_back.key, "[");
+    }
 }
 
 #[cfg(test)]
@@ -589,5 +777,258 @@ mod notify_tests {
         assert_eq!(title, "Task complete");
         assert!(body.contains("Weather"));
         assert!(body.contains("Flowy"));
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::{
+        CloseDisposition, DesktopDataRoot, ShellMainWindow,
+        bind_shell_main_window, decide_close_disposition,
+        ensure_shell_main_window, try_acquire_opening_guard,
+    };
+    use crate::app::{FlowyApp, test_support};
+
+    fn test_brand() -> flowy_shell::Brand {
+        flowy_shell::Brand {
+            product: crate::brand::product(),
+            bundle_id: crate::brand::bundle_id(),
+            url_scheme: crate::brand::url_scheme(),
+            logo_png: crate::brand::logo_png(),
+        }
+    }
+
+    struct ShellOpenCalls(usize);
+    impl gpui::Global for ShellOpenCalls {}
+
+    fn record_shell_open_call(cx: &mut gpui::App) {
+        cx.global_mut::<ShellOpenCalls>().0 += 1;
+    }
+
+    #[test]
+    fn close_disposition_truth_table_covers_all_eight_combinations() {
+        let cases = [
+            (true, true, true, CloseDisposition::Quit),
+            (true, true, false, CloseDisposition::Quit),
+            (true, false, true, CloseDisposition::Quit),
+            (true, false, false, CloseDisposition::Quit),
+            (false, false, true, CloseDisposition::Quit),
+            (false, false, false, CloseDisposition::Quit),
+            (false, true, true, CloseDisposition::HideApp),
+            (false, true, false, CloseDisposition::MinimizeWindow),
+        ];
+        for (is_login, tray_available, is_macos, expected) in cases {
+            assert_eq!(
+                decide_close_disposition(is_login, tray_available, is_macos),
+                expected,
+                "case is_login={is_login}, tray_available={tray_available}, is_macos={is_macos}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn opening_guard_blocks_reentrancy_and_releases_on_drop(
+        cx: &gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let guard = try_acquire_opening_guard(cx)
+                .expect("first opening guard must succeed");
+            assert!(
+                try_acquire_opening_guard(cx).is_none(),
+                "re-entrant opening guard must be rejected while held"
+            );
+            drop(guard);
+            assert!(
+                try_acquire_opening_guard(cx).is_some(),
+                "opening guard must release cleanly on drop"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn shell_install_is_idempotent_and_notification_routing_and_pre_install_are_safe(
+        cx: &gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(ShellOpenCalls(0));
+            // Calling ensure_main_window before install must be a safe no-op.
+            flowy_shell::ensure_main_window(cx);
+            assert_eq!(cx.global::<ShellOpenCalls>().0, 0);
+
+            let brand = test_brand();
+            flowy_shell::install(brand, record_shell_open_call, cx);
+            flowy_shell::install(brand, record_shell_open_call, cx);
+            cx.dispatch_action(&flowy_shell::ShowMainWindow);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| cx.global::<ShellOpenCalls>().0),
+            1,
+            "installing twice on the same App must register ShowMainWindow once"
+        );
+
+        cx.simulate_system_notification_response(
+            gpui::SystemNotificationResponse {
+                tag: "task-done".into(),
+                action_id: None,
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| cx.global::<ShellOpenCalls>().0),
+            2,
+            "notification body click (action_id = None) must trigger open_main"
+        );
+
+        cx.simulate_system_notification_response(
+            gpui::SystemNotificationResponse {
+                tag: "task-done".into(),
+                action_id: Some("open".into()),
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| cx.global::<ShellOpenCalls>().0),
+            3,
+            "notification 'open' action must trigger open_main"
+        );
+
+        cx.simulate_system_notification_response(
+            gpui::SystemNotificationResponse {
+                tag: "task-done".into(),
+                action_id: Some("dismiss".into()),
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| cx.global::<ShellOpenCalls>().0),
+            3,
+            "unrelated notification action must not trigger open_main"
+        );
+    }
+
+    #[gpui::test]
+    fn tray_show_while_main_window_active_keeps_single_window(
+        cx: &gpui::TestAppContext,
+    ) {
+        let root = test_support::test_root("tray-show-active");
+        cx.update(|cx| {
+            cx.set_global(DesktopDataRoot(root.clone()));
+        });
+        let (app, mut vcx) =
+            test_support::open_sized_app(cx, &root, 1280., 820.);
+        let main_window = cx
+            .read(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<FlowyApp>())
+            })
+            .expect("main FlowyApp window");
+        vcx.update(|window, cx| {
+            bind_shell_main_window(main_window, cx);
+            flowy_shell::install(test_brand(), ensure_shell_main_window, cx);
+            window.activate_window();
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| cx.active_window().map(|w| w.window_id())),
+            Some(main_window.window_id()),
+            "precondition: main window must be active before dispatching ShowMainWindow"
+        );
+
+        for _ in 0..3 {
+            cx.update(|cx| {
+                cx.dispatch_action(&flowy_shell::ShowMainWindow);
+            });
+            vcx.run_until_parked();
+        }
+        // Directly exercise Layer 2: synchronous re-entry while the live window
+        // is leased out by `window.update(...)`.
+        vcx.update(|_window, cx| {
+            ensure_shell_main_window(cx);
+        });
+        vcx.run_until_parked();
+
+        assert_eq!(
+            cx.read(|cx| cx.windows().len()),
+            1,
+            "ShowMainWindow while active must never spawn duplicate windows"
+        );
+        assert_eq!(
+            cx.read(|cx| cx
+                .try_global::<ShellMainWindow>()
+                .and_then(|state| state.handle)
+                .map(|handle| handle.window_id())),
+            Some(main_window.window_id())
+        );
+
+        drop(app);
+        vcx.update(|window, _cx| window.remove_window());
+        vcx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn closed_main_window_clears_binding_and_show_action_reopens_cleanly(
+        cx: &gpui::TestAppContext,
+    ) {
+        let root = test_support::test_root("tray-show-reopen");
+        cx.update(|cx| {
+            cx.set_global(DesktopDataRoot(root.clone()));
+        });
+        let (app, mut vcx) =
+            test_support::open_sized_app(cx, &root, 1280., 820.);
+        let first_window = cx
+            .read(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<FlowyApp>())
+            })
+            .expect("initial FlowyApp window");
+        cx.update(|cx| {
+            bind_shell_main_window(first_window, cx);
+            flowy_shell::install(test_brand(), ensure_shell_main_window, cx);
+        });
+        drop(app);
+        vcx.update(|window, _cx| window.remove_window());
+        vcx.run_until_parked();
+
+        assert_eq!(
+            cx.read(|cx| cx.windows().len()),
+            0,
+            "closing main window must leave zero open windows"
+        );
+        assert_eq!(
+            cx.read(|cx| cx
+                .try_global::<ShellMainWindow>()
+                .and_then(|state| state.handle)
+                .map(|handle| handle.window_id())),
+            None,
+            "on_window_closed must clear ShellMainWindow handle"
+        );
+
+        cx.update(|cx| {
+            cx.dispatch_action(&flowy_shell::ShowMainWindow);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.read(|cx| cx.windows().len()),
+            1,
+            "ShowMainWindow after close must reopen exactly one main window"
+        );
+        let reopened = cx
+            .read(|cx| {
+                cx.try_global::<ShellMainWindow>()
+                    .and_then(|state| state.handle)
+            })
+            .expect("reopened FlowyApp window must be bound");
+        assert_ne!(reopened.window_id(), first_window.window_id());
+
+        cx.update(|cx| {
+            let _ = reopened.update(cx, |_, window, _| window.remove_window());
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

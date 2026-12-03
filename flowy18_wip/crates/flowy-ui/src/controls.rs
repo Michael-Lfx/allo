@@ -746,6 +746,7 @@ pub struct SelectField {
     value_label: SharedString,
     size: ControlSize,
     width: Option<Pixels>,
+    height: Option<Pixels>,
     full_width: bool,
     disabled: bool,
     expanded: bool,
@@ -764,6 +765,7 @@ impl SelectField {
             value_label: value_label.into(),
             size: ControlSize::Medium,
             width: None,
+            height: None,
             full_width: false,
             disabled: false,
             expanded: false,
@@ -779,6 +781,12 @@ impl SelectField {
     /// Pins a fixed control width (e.g. `px(220.)` in setting rows).
     pub const fn width(mut self, value: Pixels) -> Self {
         self.width = Some(value);
+        self
+    }
+
+    /// Pins a fixed control height (e.g. `top_bar_control_height` inside a 44px top bar).
+    pub const fn height(mut self, value: Pixels) -> Self {
+        self.height = Some(value);
         self
     }
 
@@ -829,7 +837,9 @@ impl SelectField {
         )
         .when_some(self.width, Styled::w)
         .when(self.full_width && self.width.is_none(), Styled::w_full)
-        .h(theme.control_height(self.size))
+        .h(self
+            .height
+            .unwrap_or_else(|| theme.control_height(self.size)))
         .px(px(12.))
         .rounded(theme.radius_control())
         .border_1()
@@ -882,6 +892,7 @@ impl std::fmt::Debug for SelectField {
             .field("value_label", &self.value_label)
             .field("size", &self.size)
             .field("width", &self.width)
+            .field("height", &self.height)
             .field("full_width", &self.full_width)
             .field("disabled", &self.disabled)
             .field("expanded", &self.expanded)
