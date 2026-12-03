@@ -28,6 +28,16 @@
 //!   已教（如「引用」合法使用、只排除「语法」形态）退回整词匹配，防
 //!   「引用语法→引用」误伤正文合法句「返回指向该对象的引用」。名单由
 //!   调用方喂（audit 喂 graph.known_names，改写面喂 course_known_names）。
+//! - **限定排除的并列分布（ac9）**：「不教 A 与 B 的 Q」的尾部限定语对每
+//!   个并列项都成立（GLOSSARY 限定排除条款「不得只算在最后一个头上」）——
+//!   连词（与/和/及）两项时代码把限定语回填左项（`A的Q`、`B的Q`），关系
+//!   型「A 与 B 之分」整串不拆；**不再拦裸词，不新增任何拦截面**（grill
+//!   Q1 裁决：不选配对共现与定量感知启发式）。适用界 Q2：`、` 列表、
+//!   `或`/`/` 析取、三项以上保持现状（`、` 吞限定语缺陷归 ac11）。
+//! - **finding 附命中行摘录（ac9 Q3）**：正文面命中与题面命中各附命中处
+//!   前后约 18 字摘录（截断补「…」，按字界取窗，滤换行保单行——报告按行
+//!   解析），修复轮不再需要在整节里搜词；节标题本就全文在列，不加摘录；
+//!   改写面重扫（[`rescan_body_messages`]）文案零改动。
 //! - **旧档零扫描**：scope 缺席/空白（DB 默认空串）= 无排除面，零扫描零
 //!   findings（调用方折叠，本模块对空 scope 恒返回空表）。
 
@@ -111,9 +121,11 @@ const TERM_MAX_CHARS: usize = 40;
 
 /// 从范围声明文本机械提取排除词串（去重排序稳定输出）。
 ///
-/// 算法：每个边界表述命中处 → 其后至下一子句界为排除段 → 段内按并列分隔
-/// 切名词串 → 剥引词（「例如/包括」类）与「等/之类」收尾 → 过滤（≥2 字、
-/// ≤40 字、非停用词、不含边界表述）。零 LLM，纯词面。
+/// 算法：每个边界表述命中处 → 其后至下一子句界为排除段 → 段级 ac9 两例外
+/// （关系型「A 与 B 之分」整串不拆；连词两项的尾限定语分布回填左项，见
+/// [`candidate_terms`]）→ 其余按并列分隔切名词串 → 剥引词（「例如/包括」
+/// 类）与「等/之类」收尾 → 过滤（≥2 字、≤40 字、非停用词、不含边界表述）。
+/// 零 LLM，纯词面。
 pub fn excluded_terms(scope: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for marker in BOUNDARY_MARKERS {
@@ -218,9 +230,11 @@ fn named_domain(stem: &str, known_names: &[String]) -> bool {
 
 /// sq2（R-b/R-c）题面扫描：题干 + 全部选项，**零豁免**（R-c 题面收窄：
 /// 题面无「写边界」的合法场景——否定性提及在题面同样把排除概念立成判定
-/// 轴）。命中串带粒度标注（「回收（词干）」）供 finding 点名。explanation
-/// 不入扫面（裁决落地：判底揭示面允许点名边界排除理由）。reflection/
-/// open_question 题干同扫（契约口径「不得成为**任何**题的考点轴」）。
+/// 轴）。命中串带粒度标注（「回收（词干）」）供 finding 点名；ac9 起命中
+/// 串再附命中行摘录（题干含词取题干首现，否则取首个含词选项——零豁免
+/// 不变，摘录只加反馈定位）。explanation 不入扫面（裁决落地：判底揭示面
+/// 允许点名边界排除理由）。reflection/open_question 题干同扫（契约口径
+/// 「不得成为**任何**题的考点轴」）。
 pub fn activity_boundary_hits(
     terms: &ExcludedTerms,
     prompt: &str,
@@ -229,15 +243,27 @@ pub fn activity_boundary_hits(
     if terms.is_empty() {
         return Vec::new();
     }
+    // ac9（Q3）：命中串附命中行摘录——题干含词取题干首现摘录，否则取首个
+    // 含词选项的摘录。题面零豁免（R-c）不变：摘录只加反馈定位，不带豁免。
+    let excerpt_hit = |term: &str| -> String {
+        if let Some(hit) = prompt.find(term) {
+            format!("「{}」", excerpt_around(prompt, hit, term))
+        } else if let Some(option) = options.iter().find(|option| option.contains(term)) {
+            let hit = option.find(term).unwrap_or(0);
+            format!("「{}」", excerpt_around(option, hit, term))
+        } else {
+            String::new()
+        }
+    };
     let mut hits: Vec<String> = Vec::new();
     for term in &terms.stems {
         if prompt.contains(term.as_str()) || options.iter().any(|option| option.contains(term)) {
-            hits.push(format!("{term}（词干）"));
+            hits.push(format!("{term}（词干）{}", excerpt_hit(term)));
         }
     }
     for term in &terms.whole {
         if prompt.contains(term.as_str()) || options.iter().any(|option| option.contains(term)) {
-            hits.push(term.clone());
+            hits.push(format!("{term}{}", excerpt_hit(term)));
         }
     }
     hits
@@ -305,7 +331,8 @@ pub fn rescan_body_messages(scope: &str, known_names: &[String], body: &str) -> 
 
 /// 扫一节（allo 分节契约，ADR-0002）：节标题与正文各为扫描面——排除词串
 /// 出现且非否定性提及 → 逐条一条 findings。文案指名来源字段（教学范围）
-/// 与命中位置（节 N 标题/正文）。空 scope = 零扫描（旧档零开销）。
+/// 与命中位置（节 N 标题/正文）；ac9 起正文面命中再附命中行摘录（标题面
+/// 不加——标题本就全文在列）。空 scope = 零扫描（旧档零开销）。
 pub fn scan_section(
     scope: &str,
     known_names: &[String],
@@ -338,9 +365,13 @@ pub fn scan_section_with_terms(
     }
     for line in body.lines() {
         for term in terms.all_terms() {
-            if has_unexempted_mention(line, &term) {
+            // ac9（Q3）：正文面 finding 附命中行摘录（前缀字节不动，句尾追加
+            // 「：『摘录』」）——修复轮不再需要在整节里搜词；摘录锚定首个非
+            // 豁免出现（首现在否定子句时引次现）。
+            if let Some(hit) = find_unexempted_mention(line, &term) {
+                let excerpt = excerpt_around(line, hit, &term);
                 findings.push(format!(
-                    "范围声明排除「{term}」（来源：教学范围），但节 {section_key} 正文出现该词"
+                    "范围声明排除「{term}」（来源：教学范围），但节 {section_key} 正文出现该词：「{excerpt}」"
                 ));
             }
         }
@@ -352,7 +383,8 @@ pub fn scan_section_with_terms(
 
 /// 扫整篇正文（旧单篇文档契约，learnhub `scan_body` 同款）：`## ` 行为节
 /// 标题扫描面，其余为正文；命中位置报「节标题」或「文首/节「标题」正文」。
-/// sq2 起收双粒度词表（[`excluded_terms_dual`] 预计算，正文面豁免保留）。
+/// sq2 起收双粒度词表（[`excluded_terms_dual`] 预计算，正文面豁免保留）；
+/// ac9 起正文行命中附摘录（标题行不加）。
 pub fn scan_body(terms: &ExcludedTerms, body: &str) -> Vec<String> {
     if terms.is_empty() {
         return Vec::new();
@@ -373,14 +405,17 @@ pub fn scan_body(terms: &ExcludedTerms, body: &str) -> Vec<String> {
             continue;
         }
         for term in &all_terms {
-            if has_unexempted_mention(line, term) {
+            // ac9（Q3）：正文行 finding 同款附摘录（节标题面不加——标题本就
+            // 全文在列）。
+            if let Some(hit) = find_unexempted_mention(line, term) {
                 let where_ = if section.is_empty() {
                     "文首".to_string()
                 } else {
                     format!("节「{section}」")
                 };
+                let excerpt = excerpt_around(line, hit, term);
                 findings.push(format!(
-                    "范围声明排除「{term}」（来源：教学范围），但{where_}正文出现该词"
+                    "范围声明排除「{term}」（来源：教学范围），但{where_}正文出现该词：「{excerpt}」"
                 ));
             }
         }
@@ -390,9 +425,10 @@ pub fn scan_body(terms: &ExcludedTerms, body: &str) -> Vec<String> {
     findings
 }
 
-/// 一行文本里 term 的出现是否至少有一处不在否定性子句中（命中判定：
-/// 任一非豁免出现 = 命中；全部出现都落在否定子句 = 点名边界，豁免）。
-fn has_unexempted_mention(line: &str, term: &str) -> bool {
+/// 一行文本里 term 的首个非否定子句出现的字节偏移（ac9：供命中行摘录锚定
+/// ——首现落在否定子句时跳到次现，摘录引的才是真正命中的那处）。全部出现
+/// 都落在否定子句（点名边界，豁免）或零出现 → `None`。
+fn find_unexempted_mention(line: &str, term: &str) -> Option<usize> {
     let mut from = 0usize;
     while let Some(pos) = line[from..].find(term) {
         let hit = from + pos;
@@ -407,11 +443,46 @@ fn has_unexempted_mention(line: &str, term: &str) -> bool {
             .map_or(line.len(), |p| hit + p);
         let clause = &line[clause_start..clause_end];
         if !mention_negations().any(|m| clause.contains(m)) {
-            return true;
+            return Some(hit);
         }
         from = hit + term.len();
     }
-    false
+    None
+}
+
+/// 一行文本里 term 的出现是否至少有一处不在否定性子句中（命中判定：
+/// 任一非豁免出现 = 命中；全部出现都落在否定子句 = 点名边界，豁免）。
+/// [`find_unexempted_mention`] 的布尔薄封装（改写面 [`rescan_body_messages`]
+/// 沿用——ac9 不改改写面行为与文案）。
+fn has_unexempted_mention(line: &str, term: &str) -> bool {
+    find_unexempted_mention(line, term).is_some()
+}
+
+/// ac9（grill Q3）命中行摘录：命中出现处前后各至多 18 字，截断侧补省略号
+/// 「…」；按字界取窗（绝不切半个字符）；滤掉换行（审计报告按行解析，finding
+/// 必须单行，kind 必须留在首个冒号前——摘录只进 message 尾部）。
+fn excerpt_around(text: &str, hit: usize, term: &str) -> String {
+    const RADIUS_CHARS: usize = 18;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let Some(hit_pos) = chars.iter().position(|(i, _)| *i == hit) else {
+        return String::new();
+    };
+    let start = hit_pos.saturating_sub(RADIUS_CHARS);
+    let end = (hit_pos + term.chars().count() + RADIUS_CHARS).min(chars.len());
+    let mut excerpt = String::new();
+    if start > 0 {
+        excerpt.push('…');
+    }
+    excerpt.extend(
+        chars[start..end]
+            .iter()
+            .map(|&(_, c)| c)
+            .filter(|c| *c != '\n' && *c != '\r'),
+    );
+    if end < chars.len() {
+        excerpt.push('…');
+    }
+    excerpt
 }
 
 /// `char_indices` 闭包内的字符字节长（行内按字节回退定位用）。
@@ -419,45 +490,130 @@ fn char_len_at(line: &str, byte_at: usize) -> usize {
     line[byte_at..].chars().next().map_or(1, |c| c.len_utf8())
 }
 
-/// 排除段 → 候选词串（切分 + 剥引词 + 过滤）。
+/// 词串内并列连词（ac9 限定排除分布的适用连词：共有限定语只对连词并列
+/// 成立——「与/和/及」是合取，两项共享后续限定语；`、` 是罗列不共享（吞
+/// 限定语缺陷归 ac11）、`或` 是析取（限定语未必对两项都成立）、`/` 同 sq2
+/// 口径维持纯切分，都不入分布面）。
+const CONJUNCTION_DELIMS: &[char] = &['与', '和', '及'];
+
+/// ac9 规则一（关系型整串不拆）：段尾「之分」且段内恰一个并列分隔字符、
+/// 该字符是连词 → 整段是一个关系型名词串（「层流与湍流之分」排除的是
+/// 「之分」这个侧面，不是「层流」与「湍流」本身——按并列拆会把左项退化
+/// 成裸词，边界层课不得提层流 → 50 轮死磕，40 条真实 scope 普查的头号
+/// 死磕源）。整串不拆，原样交单项抛光。其余形态（`、`/`或`/`/`、多项）
+/// 不适用，`None` 回落既有切分。
+fn relational_whole_phrase(trimmed: &str) -> Option<&str> {
+    if !trimmed.ends_with("之分") {
+        return None;
+    }
+    let mut delim_count = 0usize;
+    let mut last_is_conjunction = false;
+    for c in trimmed.chars() {
+        if TERM_DELIMS.contains(&c) {
+            delim_count += 1;
+            last_is_conjunction = CONJUNCTION_DELIMS.contains(&c);
+        }
+    }
+    (delim_count == 1 && last_is_conjunction).then_some(trimmed)
+}
+
+/// ac9 规则二（尾限定语分布）：段内恰一个连词切成 (a, b)——grill Q2 适用
+/// 界「两项 + 连词」，`、` 列表与三项以上保持现状——且 b 自带「的」限定语
+/// （首个「的」后有非空线索）而 a 不含「的」（左项没有自己的限定语）、
+/// a 不含任何并列分隔字符（左项不是罗列串，如「递归、闭包与…」保持现状）
+/// → 把限定语回填左项：重写为「a的Q 与 b」，再走既有切分 + 抛光（重写串
+/// 可能还带 `、` 尾项，交给既有切分处理，如「递归与循环的效率对比、尾递归
+/// 优化」）。 Glossary 限定排除条款：共有限定语对每个并列项都成立，不得
+/// 只算在最后一个头上。其余形态 `None` 回落既有切分（零新增拦截面——分布
+/// 只把裸词收窄成带限定词，拦截面只减不增）。
+fn distribute_trailing_qualifier(trimmed: &str) -> Option<String> {
+    if trimmed.chars().filter(|c| CONJUNCTION_DELIMS.contains(c)).count() != 1 {
+        return None;
+    }
+    let (conj_at, conj_char) = trimmed.char_indices().find_map(|(i, c)| {
+        CONJUNCTION_DELIMS.contains(&c).then_some((i, c))
+    })?;
+    let a = trimmed[..conj_at].trim();
+    let b = trimmed[conj_at + conj_char.len_utf8()..].trim();
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    let qual_at = b.find('的')?;
+    let qualifier = &b[qual_at..];
+    if b[qual_at + '的'.len_utf8()..].is_empty() {
+        return None;
+    }
+    if a.contains('的') || a.chars().any(|c| TERM_DELIMS.contains(&c)) {
+        return None;
+    }
+    Some(format!("{a}{qualifier}{conj_char}{b}"))
+}
+
+/// 排除段 → 候选词串（ac9 段级两例外先于切分：关系型「A 与 B 之分」整串
+/// 不拆；「A 与 B 的 Q」尾限定语分布回填左项——见两 helper 的 ac9 注）。
+/// 其余形态切分 + 抛光与历版逐字节一致（`、` 列表、三项以上、左项自带
+/// 「的」等零改动，吞限定语缺陷归 ac11 不动）。
 fn candidate_terms(segment: &str) -> Vec<String> {
+    let trimmed = segment.trim();
+    // ac9 规则一：关系型整串不拆（「层流与湍流之分」）。
+    if let Some(whole) = relational_whole_phrase(trimmed) {
+        return polish_candidate(whole).into_iter().collect();
+    }
+    // ac9 规则二：尾限定语分布（「递归与循环的效率对比」→ 左项回填）。
+    if let Some(rewritten) = distribute_trailing_qualifier(trimmed) {
+        return split_polish(&rewritten);
+    }
+    split_polish(segment)
+}
+
+/// 既有切分（[`TERM_DELIMS`]）+ 逐项抛光（candidate_terms 历史主体，原样
+/// 抽出复用；ac9 规则二的重写串也走这里，`、` 尾项照切）。
+fn split_polish(segment: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in segment.split(|c| TERM_DELIMS.contains(&c)) {
-        let mut run = raw.trim();
-        // 引词剥离（「例如/比如/包括/诸如/如/像」类，多轮剥到稳定）
-        loop {
-            let stripped = ["例如", "诸如", "比如", "包括", "如", "像"]
-                .iter()
-                .find_map(|lead| run.strip_prefix(lead));
-            match stripped {
-                Some(rest) => run = rest.trim_start(),
-                None => break,
-            }
+        if let Some(term) = polish_candidate(raw) {
+            out.push(term);
         }
-        // 「等/之类」收尾截断（仅当其后还有 ≥2 字的描述时才截——「等级」
-        // 一类含「等」的真词不受伤）
-        if let Some(p) = run.find("等") {
-            let suffix_len = run[p + "等".len()..].chars().count();
-            if suffix_len >= 2 {
-                run = run[..p].trim_end();
-            }
-        }
-        if let Some(p) = run.find("之类") {
-            let suffix_len = run[p + "之类".len()..].chars().count();
-            if suffix_len >= 2 {
-                run = run[..p].trim_end();
-            }
-        }
-        let chars = run.chars().count();
-        if !(2..=TERM_MAX_CHARS).contains(&chars)
-            || STOPWORDS.contains(&run)
-            || BOUNDARY_MARKERS.iter().any(|m| run.contains(m))
-        {
-            continue;
-        }
-        out.push(run.to_string());
     }
     out
+}
+
+/// 单项抛光：剥引词、「等/之类」收尾截断、过滤（≥2 字、≤40 字、非停用
+/// 词、不含边界表述）。原 candidate_terms 循环体逐行抽出，行为不变。
+fn polish_candidate(raw: &str) -> Option<String> {
+    let mut run = raw.trim();
+    // 引词剥离（「例如/比如/包括/诸如/如/像」类，多轮剥到稳定）
+    loop {
+        let stripped = ["例如", "诸如", "比如", "包括", "如", "像"]
+            .iter()
+            .find_map(|lead| run.strip_prefix(lead));
+        match stripped {
+            Some(rest) => run = rest.trim_start(),
+            None => break,
+        }
+    }
+    // 「等/之类」收尾截断（仅当其后还有 ≥2 字的描述时才截——「等级」
+    // 一类含「等」的真词不受伤）
+    if let Some(p) = run.find("等") {
+        let suffix_len = run[p + "等".len()..].chars().count();
+        if suffix_len >= 2 {
+            run = run[..p].trim_end();
+        }
+    }
+    if let Some(p) = run.find("之类") {
+        let suffix_len = run[p + "之类".len()..].chars().count();
+        if suffix_len >= 2 {
+            run = run[..p].trim_end();
+        }
+    }
+    let chars = run.chars().count();
+    if !(2..=TERM_MAX_CHARS).contains(&chars)
+        || STOPWORDS.contains(&run)
+        || BOUNDARY_MARKERS.iter().any(|m| run.contains(m))
+    {
+        return None;
+    }
+    Some(run.to_string())
 }
 
 #[cfg(test)]
@@ -709,5 +865,331 @@ mod tests {
             terms.iter().all(|t| t != "力" && t != "知识" && t != "留待后续"),
             "短词/停用词/边界自指过滤：{terms:?}"
         );
+    }
+
+    // —— ac9：限定排除的并列分布（真实 scope 原文逐字，活库 40 条普查取证）
+
+    /// ac9 真实 scope：SWBLI《边界层》节点原文（2026-12-03 普查）。死磕源：
+    /// 「不教层流与湍流之分」被拆成裸「层流」，边界层课不得提层流 → 50 轮
+    /// 烧满；修复后「之分」整串不拆、裸排除只剩真裸词（分离/逆压梯度）。
+    const AC9_BOUNDARY_LAYER_SCOPE: &str = "教到能说明壁面速度为零、黏性效应集中在一条贴壁薄层内、层外近似可按无黏处理，并能在一张给定流场图上圈出该层。不教边界层厚度的定量定义，不教层流与湍流之分，不涉及分离与逆压梯度。";
+
+    /// ac9 真实 scope：SWBLI《雷诺数》节点原文。死磕源：「不教层流与湍流的
+    /// 具体判别阈值」被拆成裸「层流」，而该节点 intent 本身要求定性讲层流
+    /// 湍流；修复后尾限定语分布到两个并列项。
+    const AC9_REYNOLDS_SCOPE: &str = "教到能用 Re=ρUL/μ 完成数值计算、说清各量取值与量纲相消，并定性说明 Re 增大时流动更易失稳。不教层流与湍流的具体判别阈值，不教转捩判据，不做风洞到飞行工况的相似换算。";
+
+    /// ac9 真实 scope：编程课《递归调用》节点原文。死磕源：「不教递归与循环
+    /// 的效率对比」被拆成裸「递归」（递归课不得说「递归」）；注意段尾还有
+    /// 「、尾递归优化」并列项——分布只进连词对，`、` 尾项保持现状。
+    const AC9_RECURSION_SCOPE: &str = "教递归调用的写法、终止条件的重要性、以及用取值表手写小型递归（如阶乘、列表长度）的执行轨迹；不教递归与循环的效率对比、尾递归优化，留待后续。";
+
+    /// ac9 真实 scope：编程课《消息传递》节点原文。死磕源：「不教消息队列与
+    /// 通道的实现机制」被拆成裸「消息队列」（消息传递课必写词）；修复后
+    /// 「实现机制」随分布进两项（双粒度下面剥成词干）。
+    const AC9_MESSAGE_PASSING_SCOPE: &str = "教消息传递的基本协作形态：执行单元通过收发消息交换数据，流动的是值的副本而非对同一块可变内存的并发访问；能对照共享状态写法指出消息传递在避免竞态上的差异。不教消息队列与通道的实现机制，不教具体语言的并发API，不教actor模型的形式化体系。";
+
+    /// 词集无序比较（提取面已去重，这里只比集合不比序）。
+    fn expect_terms(actual: &[String], expected: &[&str]) {
+        let mut a = actual.to_vec();
+        a.sort();
+        let mut e: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+        e.sort();
+        assert_eq!(a, e, "提取词集不一致：actual={a:?} expected={e:?}");
+    }
+
+    /// 边界层 scope（ac9 头号死磕现场）：「层流与湍流之分」整串不拆，正文
+    /// 合法提及「层流」零 finding；裸排除（分离/逆压梯度）与整词字面出现
+    /// 照拦不误（grill Q19：不新增拦截面，也不松动既有拦截面）。
+    #[test]
+    fn ac9_boundary_layer_scope_stops_blocking_laminar_flow_mentions() {
+        let dual = excluded_terms_dual(AC9_BOUNDARY_LAYER_SCOPE, &[]);
+        expect_terms(
+            &dual.whole,
+            &["层流与湍流之分", "边界层厚度的定量定义", "分离", "逆压梯度"],
+        );
+        assert!(dual.stems.is_empty(), "零词干面：{:?}", dual.stems);
+
+        // 死磕源：正文合法提及「层流」（该课必须写）零 finding。
+        let findings = scan_section(
+            AC9_BOUNDARY_LAYER_SCOPE,
+            &[],
+            "s3",
+            "边界层内的流动",
+            "层流状态下，贴壁薄层内的速度从零逐层回升。",
+        );
+        assert!(findings.is_empty(), "限定排除不再拦裸词：{findings:?}");
+
+        // 题面零豁免不变，但限定排除词不在题面 = 零命中。
+        let hits = activity_boundary_hits(&dual, "层流边界层内壁面速度为零。", &[]);
+        assert!(hits.is_empty(), "「层流」不再是排除词：{hits:?}");
+
+        // 裸排除照拦：真裸词「分离」的功能性使用仍命中。
+        let findings = scan_section(
+            AC9_BOUNDARY_LAYER_SCOPE,
+            &[],
+            "s3",
+            "边界层内的流动",
+            "把两者分离开来的不是距离。",
+        );
+        assert_eq!(findings.len(), 1, "裸排除近邻照拦：{findings:?}");
+
+        // 整词「层流与湍流之分」的非否定字面出现仍命中（整串不拆 ≠ 不拦）。
+        let findings = scan_section(
+            AC9_BOUNDARY_LAYER_SCOPE,
+            &[],
+            "s3",
+            "边界层内的流动",
+            "层流与湍流之分由雷诺数界定。",
+        );
+        assert_eq!(findings.len(), 1, "整词字面出现仍命中：{findings:?}");
+    }
+
+    /// 雷诺数 scope（ac9）：「不教层流与湍流的具体判别阈值」尾限定语分布到
+    /// 两个并列项——配对共现的定性提及（intent 必写句）零 finding，阈值
+    /// 真越界仍一条命中（grill Q1：不选配对共现拦截，豁免「Re 小多为层流」）。
+    #[test]
+    fn ac9_reynolds_scope_distributes_threshold_qualifier() {
+        let dual = excluded_terms_dual(AC9_REYNOLDS_SCOPE, &[]);
+        expect_terms(
+            &dual.whole,
+            &["层流的具体判别阈值", "湍流的具体判别阈值", "转捩判据"],
+        );
+        assert!(dual.stems.is_empty(), "零词干面：{:?}", dual.stems);
+
+        let findings = scan_section(
+            AC9_REYNOLDS_SCOPE,
+            &[],
+            "s2",
+            "雷诺数与流态",
+            "Re 小时黏性作用占优，流动多为层流；Re 大时惯性作用占优，多为湍流。",
+        );
+        assert!(findings.is_empty(), "定性提及不再撞裸词：{findings:?}");
+
+        let findings = scan_section(
+            AC9_REYNOLDS_SCOPE,
+            &[],
+            "s2",
+            "雷诺数与流态",
+            "层流的具体判别阈值是 Re < 5×10^5。",
+        );
+        assert_eq!(findings.len(), 1, "判别阈值真越界仍拦：{findings:?}");
+    }
+
+    /// 编程课《递归调用》scope（ac9）：「递归与循环的效率对比、尾递归优化」
+    /// ——限定语分布进连词对，`、` 尾项保持原样（ac11 归口不动）；递归课
+    /// 必写句零 finding。
+    #[test]
+    fn ac9_recursion_scope_distributes_comparison_qualifier() {
+        let terms = excluded_terms(AC9_RECURSION_SCOPE);
+        expect_terms(
+            &terms,
+            &["递归的效率对比", "循环的效率对比", "尾递归优化"],
+        );
+        let findings = scan_section(
+            AC9_RECURSION_SCOPE,
+            &[],
+            "s1",
+            "递归调用",
+            "递归调用是函数调用自身的转移形式。",
+        );
+        assert!(findings.is_empty(), "递归课可说「递归」：{findings:?}");
+    }
+
+    /// 编程课《消息传递》scope（ac9）：「消息队列与通道的实现机制」分布后
+    /// 双粒度下面剥成词干「消息队列的实现」「通道的实现」；不再产出裸
+    /// 「消息队列」；整词面（并发API）保持。
+    #[test]
+    fn ac9_message_passing_scope_distributes_implementation_qualifier() {
+        let dual = excluded_terms_dual(AC9_MESSAGE_PASSING_SCOPE, &[]);
+        assert!(
+            dual.stems.iter().any(|t| t == "消息队列的实现")
+                && dual.stems.iter().any(|t| t == "通道的实现"),
+            "「实现机制」剥泛指头名词得词干，限定语随分布进两项：{:?}",
+            dual
+        );
+        assert!(
+            dual.whole.iter().any(|t| t == "具体语言的并发API"),
+            "整词面保持：{:?}",
+            dual.whole
+        );
+        assert!(
+            dual.stems.iter().all(|t| t != "消息队列")
+                && dual.whole.iter().all(|t| t != "消息队列"),
+            "不再产出裸「消息队列」（消息传递课必写词）：{:?}",
+            dual
+        );
+    }
+
+    /// 不分布形态逐一钉死（grill Q2 适用界）：`、` 列表（含连词混排）、左项
+    /// 自带「的」、右项无「的」、`或`/`/` 析取、三项以上连词——全部保持
+    /// 现状；连词对的分布形态（栈区/堆区缺陷清单样例）照分布。
+    #[test]
+    fn ac9_no_distribution_cases_stay_unchanged() {
+        // `、` 列表混连词（三项）：限定语仍只落在末项，左项照旧裸词（ac11）。
+        expect_terms(
+            &excluded_terms("不教递归、闭包与高阶函数的推导"),
+            &["递归", "闭包", "高阶函数的推导"],
+        );
+        // 左项自带「的」：限定语只属于右项，不回填左项。
+        expect_terms(
+            &excluded_terms("不教向量的点积和叉积的几何意义"),
+            &["向量的点积", "叉积的几何意义"],
+        );
+        // 右项无「的」（无限定语可分布）：两项照旧裸词。
+        expect_terms(
+            &excluded_terms("不教熵的定义与熵增判据"),
+            &["熵的定义", "熵增判据"],
+        );
+        expect_terms(
+            &excluded_terms("不教异常抛出与跨层传播"),
+            &["异常抛出", "跨层传播"],
+        );
+        // `或` 是析取不共有限定语：不分布。
+        expect_terms(
+            &excluded_terms("不教枚举或宏的展开规则"),
+            &["枚举", "宏的展开规则"],
+        );
+        // 三项连词（两个连词）：保持现状。
+        expect_terms(
+            &excluded_terms("不教递归与循环与跳转的效率对比"),
+            &["递归", "循环", "跳转的效率对比"],
+        );
+        // 连词对带限定语（缺陷清单样例）：分布到两项。
+        expect_terms(
+            &excluded_terms("不教栈区与堆区的区别"),
+            &["栈区的区别", "堆区的区别"],
+        );
+    }
+
+    /// ac9（Q3）正文面 finding 附命中行摘录：前缀字节不动、句尾追加
+    /// 「：『摘录』」；首现落在否定子句时摘录锚定次现；长行截断补「…」
+    /// 且定长有界；节标题面保持原样（标题本就全文在列）。
+    #[test]
+    fn ac9_body_findings_quote_the_hit_line_excerpt() {
+        // 正文命中：摘录引全行（短行无截断），前缀与历版逐字节一致。
+        let findings = scan_section(SCOPE, &[], "s1", "概念：幂的记号", "顺带一提积分的几何意义。");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(
+            findings[0].contains("节 s1 正文出现该词：「顺带一提积分的几何意义。」"),
+            "正文 finding 句尾附摘录：{}",
+            findings[0]
+        );
+        // 整篇文档面同款（正文行），节标题面零改动。
+        let terms = excluded_terms_dual(SCOPE, &[]);
+        let findings = scan_body(
+            &terms,
+            "## 节1·讲解·幂的规则\n顺带一提积分的几何意义。\n## 节2·练习·对数初体验\n干净正文。\n",
+        );
+        assert_eq!(findings.len(), 2, "标题一条 + 正文一条：{findings:?}");
+        let title_finding = findings
+            .iter()
+            .find(|m| m.contains("节标题"))
+            .expect("标题 finding 在列");
+        assert!(
+            title_finding.ends_with("出现该词"),
+            "标题面不附摘录（标题本就全文在列）：{title_finding}"
+        );
+        let body_finding = findings.iter().find(|m| m.contains("正文")).expect("正文 finding 在列");
+        assert!(
+            body_finding.contains("「顺带一提积分的几何意义。」"),
+            "正文行附摘录：{body_finding}"
+        );
+
+        // 首现在否定子句（豁免）、次现正向：摘录锚定次现——前有截断省略号，
+        // 且引得到次现所在子句的尾部内容。
+        let line = "本课不教层流与湍流之分，后续课程再展开；层流与湍流之分的判据当场给出。";
+        let findings = scan_section("不教层流与湍流之分", &[], "s1", "标题", line);
+        assert_eq!(findings.len(), 1, "首现豁免次现命中：{findings:?}");
+        assert!(
+            findings[0].contains('…') && findings[0].contains("的判据当场给出"),
+            "摘录锚定后一处命中：{}",
+            findings[0]
+        );
+
+        // 长行：两侧截断补「…」，摘录定长（前后各 18 字 + 词 + 两省略号），
+        // 命中词与紧邻字都在窗内。
+        let before = "一二三四五六七八九十一二三四五六七八九十甲";
+        let after = "乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥";
+        let line = format!("{before}层流与湍流之分{after}");
+        let findings = scan_section("不教层流与湍流之分", &[], "s1", "标题", &line);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let open = findings[0].find("该词：「").expect("摘录开括号在列") + "该词：「".len();
+        let close = findings[0].rfind('」').expect("摘录闭括号在列");
+        let excerpt = &findings[0][open..close];
+        assert!(
+            excerpt.starts_with('…') && excerpt.ends_with('…'),
+            "长行两侧截断：{excerpt}"
+        );
+        assert!(
+            excerpt.contains("甲层流与湍流之分乙"),
+            "命中词与紧邻字都在窗内：{excerpt}"
+        );
+        let term_chars = "层流与湍流之分".chars().count();
+        assert_eq!(
+            excerpt.chars().count(),
+            1 + 18 + term_chars + 18 + 1,
+            "摘录定长有界（前后各 18 字）：{excerpt}"
+        );
+        assert!(!excerpt.contains('\n'), "摘录单行：{excerpt}");
+    }
+
+    /// ac9（Q3）题面命中串附摘录：题干含词取题干摘录，否则取首个含词选项
+    /// 的摘录；多行题干的摘录绝不带换行（报告按行解析）。
+    #[test]
+    fn ac9_activity_hits_carry_the_hit_line_excerpt() {
+        let dual = excluded_terms_dual("不教层流与湍流之分", &[]);
+        // 题干命中：摘录取自题干。
+        let hits = activity_boundary_hits(&dual, "层流与湍流之分由雷诺数界定。", &[]);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            hits[0].contains("层流与湍流之分「层流与湍流之分由雷诺数界定。」"),
+            "题干命中附题干摘录：{hits:?}"
+        );
+        // 选项命中（题干不含词）：摘录取自首个含词选项。
+        let hits = activity_boundary_hits(
+            &dual,
+            "下列哪一说法正确？",
+            &["甲说层流与湍流之分不可判定", "乙说其它"],
+        );
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            hits[0].contains("层流与湍流之分「甲说层流与湍流之分不可判定」"),
+            "选项命中附选项摘录：{hits:?}"
+        );
+        // 多行题干：摘录单行（换行滤除，报告按行解析）。
+        let hits = activity_boundary_hits(
+            &dual,
+            "第一行提到层流与湍流之分。\n第二行更长一些。",
+            &[],
+        );
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(!hits[0].contains('\n'), "摘录单行：{hits:?}");
+    }
+
+    /// ac9：`find_unexempted_mention` 返回首个非豁免出现的字节偏移——
+    /// 首现在否定子句时跳到次现（摘录锚定的依据）；全豁免/零出现 `None`。
+    #[test]
+    fn ac9_find_unexempted_mention_returns_first_unexempted_offset() {
+        // 单一非豁免出现：返回首现字节偏移。
+        let line = "顺带一提积分的几何意义。";
+        let hit = find_unexempted_mention(line, "积分").expect("非豁免出现命中");
+        assert_eq!(&line[hit..], "积分的几何意义。", "偏移指向首现处");
+        // 首现在否定子句、次现正向：跳过首现，返回次现偏移。
+        let line = "本课不教积分，下一节展开积分的计算。";
+        let second = line.rfind("积分").expect("次现在列");
+        assert_eq!(
+            find_unexempted_mention(line, "积分"),
+            Some(second),
+            "偏移指向第二次出现（首现豁免）"
+        );
+        // 全部出现都落在否定子句：None（点名边界，豁免）。
+        assert_eq!(
+            find_unexempted_mention("本课不教积分，也不展开积分。", "积分"),
+            None,
+            "全豁免"
+        );
+        // 零出现：None。
+        assert_eq!(find_unexempted_mention("正文干净。", "积分"), None, "零出现");
     }
 }
