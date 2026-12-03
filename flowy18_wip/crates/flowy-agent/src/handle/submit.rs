@@ -760,6 +760,9 @@ impl Harness {
                 append_skill_listing(&run_config.system, &skills);
             run_config.system.push(' ');
             run_config.system.push_str(WEB_TOOLS_HINT);
+            run_config.system.push_str(
+                " To read an existing Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) file, call read_file and return its Markdown. An absolute local path outside the task workspace is valid. Do this even if the task mentions shell, Python, pandoc, or unzip. Do not write an extractor script.",
+            );
             let providers = if scoped_target_lock.is_some() {
                 Vec::new()
             } else {

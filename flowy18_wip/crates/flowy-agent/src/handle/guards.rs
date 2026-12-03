@@ -755,6 +755,10 @@ pub(super) fn shell_policy_guard(
 
 /// Host policy for file tools. The platform shell is handled by dedicated
 /// guards because it executes commands rather than host file paths.
+///
+/// `read_file` may open an absolute local regular file outside the task
+/// workspace. Writes, globs, and greps stay inside the workspace or an
+/// installed skill root. UNC, device, and symlink paths stay refused.
 pub(super) fn path_guard(
     root: &Path,
     skills: &[InstalledSkill],
@@ -789,12 +793,20 @@ pub(super) fn path_guard(
         .iter()
         .find(|skill| confined_to(&skill.root, &path.to_string_lossy()))
     else {
+        if args.name == "read_file" && host_file_read_allowed(raw) {
+            return None;
+        }
         return Some(format!("path escapes the working directory: {raw}"));
     };
     if matches!(args.name.as_str(), "read_file" | "grep") {
         lock(active).insert(skill.id.clone());
     }
     None
+}
+
+/// An absolute local regular file, after UNC, device, and symlink checks.
+fn host_file_read_allowed(raw: &str) -> bool {
+    crate::local_path::resolve_safe_local_file(raw).is_some()
 }
 
 pub(super) fn skill_scope(

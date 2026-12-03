@@ -815,6 +815,47 @@ mod guard_tests {
     }
 
     #[test]
+    fn read_file_allows_an_absolute_local_file_outside_the_workspace() {
+        let base = std::env::temp_dir().join(format!(
+            "flowy-agent-abs-read-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let cwd = base.join("cwd");
+        let outside = base.join("desktop");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let file = outside.join("agent build.docx");
+        std::fs::write(&file, b"hello").unwrap();
+        let active = Arc::new(Mutex::new(HashSet::new()));
+        let read =
+            args("read_file", json!({ "path": file.display().to_string() }));
+        assert_eq!(path_guard(&cwd, &[], &active, &read), None);
+        let write =
+            args("write_file", json!({ "path": file.display().to_string() }));
+        let refused = path_guard(&cwd, &[], &active, &write)
+            .expect("writes stay inside the workspace");
+        assert!(refused.contains("escapes"), "{refused}");
+        let grep = args(
+            "grep",
+            json!({
+                "path": file.display().to_string(),
+                "pattern": "hello"
+            }),
+        );
+        assert!(path_guard(&cwd, &[], &active, &grep).is_some());
+        let relative = args(
+            "read_file",
+            json!({ "path": "../desktop/agent build.docx" }),
+        );
+        assert!(path_guard(&cwd, &[], &active, &relative).is_some());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn production_registry_exposes_file_and_shell_tools_without_todos() {
         let registry = tool_registry(
             Path::new("/work"),
