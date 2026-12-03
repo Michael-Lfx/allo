@@ -240,6 +240,7 @@ impl FlowyApp {
         let rename_id = session_id.to_owned();
         let archive_id = session_id.to_owned();
         let delete_id = session_id.to_owned();
+        let copy_id = session_id.to_owned();
 
         let pin_label = self.t(if pinned { "chat.unpin" } else { "chat.pin" });
         let rename_label = self.t("chat.rename");
@@ -248,6 +249,7 @@ impl FlowyApp {
         } else {
             "chat.archive"
         });
+        let copy_id_label = self.t("chat.copy_id");
         let delete_label = self.t("chat.delete");
         let width = context_menu_width(
             window,
@@ -255,6 +257,7 @@ impl FlowyApp {
                 pin_label.as_str(),
                 rename_label.as_str(),
                 archive_label.as_str(),
+                copy_id_label.as_str(),
                 delete_label.as_str(),
             ],
             self.theme.body_size(),
@@ -295,6 +298,22 @@ impl FlowyApp {
             cx,
             move |app, cx| {
                 app.toggle_session_archived(&archive_id, !archived, cx);
+            },
+        ))
+        .child(self.context_menu_row(
+            "copy-conversation-id",
+            ui::icons::copy(),
+            copy_id_label,
+            false,
+            cx,
+            move |app, cx| {
+                app.task_menu = None;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    copy_id.clone(),
+                ));
+                app.studio
+                    .update(cx, |panel, cx| panel.note("chat.id_copied", cx));
+                cx.notify();
             },
         ))
         .child(div().my(px(2.)).w_full().child(ui::h_divider(&self.theme)))

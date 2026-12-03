@@ -687,6 +687,8 @@
   "chat.rename_empty": "对话名称不能为空。",
   "chat.archive": "归档对话",
   "chat.unarchive": "取消归档",
+  "chat.copy_id": "复制对话 ID",
+  "chat.id_copied": "已复制对话 ID",
   "chat.pinned_badge": "置顶",
   "chat.archived_badge": "已归档",
   "search.placeholder": "搜索会话、资料库文件、项目或技能…",

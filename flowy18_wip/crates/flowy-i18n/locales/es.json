@@ -687,6 +687,8 @@
   "chat.rename_empty": "El título no puede estar vacío.",
   "chat.archive": "Archivar",
   "chat.unarchive": "Desarchivar",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "Fijado",
   "chat.archived_badge": "Archivado",
   "search.placeholder": "Buscar sesiones, biblioteca, proyectos o habilidades…",

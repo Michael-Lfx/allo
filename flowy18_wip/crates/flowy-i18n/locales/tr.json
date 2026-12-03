@@ -687,6 +687,8 @@
   "chat.rename_empty": "Başlık boş olamaz.",
   "chat.archive": "Arşivle",
   "chat.unarchive": "Arşivden çıkar",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "Sabitlendi",
   "chat.archived_badge": "Arşivlendi",
   "search.placeholder": "Oturum, kütüphane, proje veya beceri ara…",

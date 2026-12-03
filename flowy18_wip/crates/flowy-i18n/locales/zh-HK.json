@@ -687,6 +687,8 @@
   "chat.rename_empty": "對話名稱不可為空。",
   "chat.archive": "封存對話",
   "chat.unarchive": "取消封存",
+  "chat.copy_id": "複製對話 ID",
+  "chat.id_copied": "已複製對話 ID",
   "chat.pinned_badge": "已釘選",
   "chat.archived_badge": "已封存",
   "search.placeholder": "搜尋對話、資料庫檔案、項目或技能…",
