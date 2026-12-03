@@ -437,12 +437,14 @@ pub(crate) fn snapshot_envelope(structure: &Value, terrain: &Value, generated_at
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
     /// 最小过门样本（与 structure_contract 测试同款构型，供门面回路测试）。
-    fn golden_structure() -> Value {
+    /// `pub(crate)`：service 级声明链路测试（ac10，ADR-0020）复用同一过门
+    /// 样本，不复制第二份会漂移的黄金 JSON。
+    pub(crate) fn golden_structure() -> Value {
         let spine_names = ["主干一", "主干二", "主干三", "主干四", "主干五", "主干六"];
         let mut blocks = Vec::new();
         for (spine_index, spine) in spine_names.iter().enumerate() {
@@ -501,7 +503,7 @@ mod tests {
         })
     }
 
-    fn golden_terrain() -> Value {
+    pub(crate) fn golden_terrain() -> Value {
         json!({
             "goal": "能独立完成一元二次方程的求解与检验",
             "learner_basis_assumed": "纯零基础（未声明）",

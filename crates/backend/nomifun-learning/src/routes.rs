@@ -555,19 +555,55 @@ fn paired_model_choice(
     Ok(request.provider_id.zip(request.model))
 }
 
+/// 结构重生成请求（ac10，ADR-0020）：模型偏好 + 可选补传声明。声明字段缺
+/// 省（absent/null）= 沿用课程行现值；空串 = 显式清除为未声明（NULL）；
+/// 非空 = 按建课同款口径校验（trim、超 500 字 400）后先更新课程行再重生成。
+#[derive(Debug, Default, serde::Deserialize)]
+struct RegenerateStructureRequest {
+    #[serde(default)]
+    provider_id: Option<ProviderId>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    learner_basis: Option<String>,
+    #[serde(default)]
+    proficiency_statement: Option<String>,
+}
+
 /// 重跑知识结构生成（g2：重生成 = 换参考地图不换课，快照原子覆盖）；
-/// 进度走 WS structure_* 事件。已在生成中报冲突。
+/// 进度走 WS structure_* 事件。已在生成中报冲突。声明补传先落课程行
+/// （ADR-0020：重生成与首次生成同源读课程行）。
 async fn regenerate_graph_structure(
     State(state): State<LearningRouterState>,
     Extension(user): Extension<CurrentUser>,
     Path(id): Path<String>,
-    request: Option<Json<ModelChoiceOverrideRequest>>,
+    request: Option<Json<RegenerateStructureRequest>>,
 ) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
     let course_id = parse_id::<LearningCourseId>(id)?;
-    let model_override = paired_model_choice(request)?;
+    let (model_override, learner_basis, proficiency_statement) = match request {
+        Some(Json(request)) => {
+            if request.provider_id.is_some() != request.model.is_some() {
+                return Err(AppError::BadRequest(
+                    "provider_id and model must be provided together".into(),
+                ));
+            }
+            (
+                request.provider_id.zip(request.model),
+                request.learner_basis,
+                request.proficiency_statement,
+            )
+        }
+        None => (None, None, None),
+    };
     let kicked = state
         .service
-        .regenerate_structure(&user.id, &course_id, model_override.as_ref().map(|(provider, model)| (provider, model.as_str())))
+        .regenerate_structure(
+            &user.id,
+            &course_id,
+            model_override.as_ref().map(|(provider, model)| (provider, model.as_str())),
+            learner_basis.as_deref(),
+            proficiency_statement.as_deref(),
+        )
         .await?;
     Ok(Json(ApiResponse::ok(serde_json::json!({ "kicked": kicked }))))
 }

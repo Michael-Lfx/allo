@@ -357,15 +357,20 @@ impl LearningService {
         let module_id = LearningModuleId::new();
         let now = now_ms();
         let mut transaction = self.pool.begin().await.map_err(internal)?;
+        // 声明落行（ADR-0020）：建课落行时写入两列，早于任何模型调用——
+        // 声明随课程行存在，与结构生成的成败无关（首次生成失败或写前取消
+        // 不再丢失，重生成从课程行恢复）。空声明绑 NULL（= 未声明）。
         sqlx::query(
             "INSERT INTO learning_courses \
              (course_id, title, description, domain, version, course_kind, learning_goal, \
-              created_at, updated_at) \
-             VALUES (?, ?, '', 'general', 1, 'learning_graph', ?, ?, ?)",
+              learner_basis, proficiency_statement, created_at, updated_at) \
+             VALUES (?, ?, '', 'general', 1, 'learning_graph', ?, ?, ?, ?, ?)",
         )
         .bind(course_id.as_str())
         .bind(&topic)
         .bind(&topic)
+        .bind(&learner_basis)
+        .bind(&proficiency_statement)
         .bind(now)
         .bind(now)
         .execute(&mut *transaction)
@@ -583,11 +588,26 @@ impl LearningService {
                     previous_snapshot.as_deref(),
                 );
                 let snapshot = serde_json::to_string(&envelope).map_err(internal)?;
+                // 程度声明写回（ADR-0020）：列空（建课未提供 / 存量背填落空）
+                // 时把本次产物里的模型扩写写进课程行——列成为重生成、教练、
+                // 挂载、修补、已会声明与课时生成的单一读源；已有值（学习者
+                // 声明或此前扩写）零改写。COALESCE 单句原子完成；产物无该标
+                // 量时绑 NULL，COALESCE 原样保留。learner_basis 永不从产物
+                // 写（回执不回灌）。
+                let model_proficiency = artifacts
+                    .structure
+                    .get("proficiency_statement")
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned);
                 let updated = sqlx::query(
-                    "UPDATE learning_courses SET structure_json = ?, updated_at = ? \
+                    "UPDATE learning_courses SET structure_json = ?, \
+                     proficiency_statement = COALESCE(proficiency_statement, ?), updated_at = ? \
                      WHERE course_id = ? AND deleted_at IS NULL AND enabled = 1",
                 )
                 .bind(&snapshot)
+                .bind(&model_proficiency)
                 .bind(now_ms())
                 .bind(course_id.as_str())
                 .execute(&self.pool)
@@ -676,17 +696,25 @@ impl LearningService {
     }
 
     /// 重跑知识结构生成（g2：重生成 = 换参考地图不换课，快照原子覆盖）。
-    /// 输入从存量恢复：目标 = learning_goal（回退标题）；程度/基础声明从现有
-    /// 快照回读（无快照则缺省映射）。后台执行，进度走 WS 事件。
+    /// 输入从课程行恢复（ADR-0020 单一真相源）：目标 = learning_goal（回退
+    /// 标题）；基础/程度声明 = 课程行两列，请求补传的声明（`Some`）先按建
+    /// 课口径校验并落行再读——`Some("")` = 显式清除为未声明（NULL），`None`
+    /// = 沿用课程行现值。程度列空时的只读兜底 = 快照回执（存量背填落空或
+    /// 写回失败）；基础声明无兜底：地形回执 `learner_basis_assumed`（缺省
+    /// 「纯零基础（未声明）」）是假定起点，回读它等于把占位文案当成学习者
+    /// 提供的声明回灌（ac10 病历）。后台执行，进度走 WS 事件。
     pub async fn regenerate_structure(
         &self,
         user_id: &UserId,
         course_id: &LearningCourseId,
         model_override: Option<(&ProviderId, &str)>,
+        learner_basis: Option<&str>,
+        proficiency_statement: Option<&str>,
     ) -> Result<bool, AppError> {
         self.require_live_graph_course(course_id).await?;
         let course = sqlx::query(
-            "SELECT title, learning_goal, structure_json FROM learning_courses WHERE course_id = ?",
+            "SELECT title, learning_goal, structure_json, learner_basis, proficiency_statement \
+             FROM learning_courses WHERE course_id = ?",
         )
         .bind(course_id.as_str())
         .fetch_one(&self.pool)
@@ -695,31 +723,48 @@ impl LearningService {
         let title: String = course.try_get("title").map_err(internal)?;
         let goal: String = course.try_get("learning_goal").map_err(internal)?;
         let snapshot: Option<String> = course.try_get("structure_json").map_err(internal)?;
+        let row_basis: Option<String> = course.try_get("learner_basis").map_err(internal)?;
+        let row_proficiency: Option<String> =
+            course.try_get("proficiency_statement").map_err(internal)?;
+        // 补传声明先校验落行（可选声明的归一同建课口径：trim、空即 None、
+        // 超 500 字 400）。Some(raw) 里 trim 后为空 = 显式清除（NULL）。
+        let next_basis = match learner_basis {
+            None => row_basis.clone(),
+            Some(raw) => optional_statement(Some(raw), "learner basis")?,
+        };
+        let next_proficiency = match proficiency_statement {
+            None => row_proficiency.clone(),
+            Some(raw) => optional_statement(Some(raw), "proficiency statement")?,
+        };
+        if next_basis.as_deref() != row_basis.as_deref()
+            || next_proficiency.as_deref() != row_proficiency.as_deref()
+        {
+            sqlx::query(
+                "UPDATE learning_courses SET learner_basis = ?, proficiency_statement = ?, \
+                 updated_at = ? \
+                 WHERE course_id = ? AND deleted_at IS NULL AND enabled = 1",
+            )
+            .bind(&next_basis)
+            .bind(&next_proficiency)
+            .bind(now_ms())
+            .bind(course_id.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(internal)?;
+        }
         let envelope: Option<serde_json::Value> = snapshot
             .as_deref()
             .map(serde_json::from_str)
             .transpose()
             .map_err(internal)?;
-        let structure = envelope
-            .as_ref()
-            .and_then(|envelope| envelope.get("structure"));
-        let terrain = envelope.as_ref().and_then(|envelope| envelope.get("terrain"));
-        let proficiency = structure
-            .and_then(|structure| structure.get("proficiency_statement"))
-            .and_then(|value| value.as_str())
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_owned);
-        // 地形的 learner_basis_assumed 是回执（缺省时为「纯零基础（未声明）」）——
-        // 回读它等于原样重申同一假设，重生成语义不变。
-        let basis = terrain
-            .and_then(|terrain| terrain.get("learner_basis_assumed"))
-            .and_then(|value| value.as_str())
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_owned);
+        // 程度声明读侧兜底（只读）：列空时回读快照回执——回执里的模型扩写
+        // 是课程事实，存量背填落空 / 写回失败的行靠它保住程度面。
+        let proficiency = next_proficiency
+            .or_else(|| receipt_proficiency_statement(envelope.as_ref()));
         let input = crate::learning_graph::structure_gen::StructureInput {
             goal: if goal.trim().is_empty() { title } else { goal },
             proficiency_statement: proficiency,
-            learner_basis: basis,
+            learner_basis: next_basis,
         };
         // g3 冲突同步暴露：两把锁（slot + registry 预登记）在请求生命周期内
         // 拿齐，冲突 = 409 回路由——不再 spawn 后 WARN、HTTP 恒 200
@@ -798,7 +843,8 @@ impl LearningService {
         // 结构快照与宪章（宪章三项 + 结构参考行的数据源）。无结构 = 冲突
         // （先跑结构生成再挂载）。
         let course = sqlx::query(
-            "SELECT title, learning_goal, structure_json FROM learning_courses WHERE course_id = ?",
+            "SELECT title, learning_goal, structure_json, learner_basis, proficiency_statement \
+             FROM learning_courses WHERE course_id = ?",
         )
         .bind(course_id.as_str())
         .fetch_one(&self.pool)
@@ -824,17 +870,16 @@ impl LearningService {
         let structure = envelope
             .get("structure")
             .ok_or_else(|| AppError::Internal("结构快照信封缺 structure".into()))?;
-        let proficiency = structure
-            .get("proficiency_statement")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_owned();
-        let basis = envelope
-            .get("terrain")
-            .and_then(|terrain| terrain.get("learner_basis_assumed"))
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_owned();
+        // 声明读课程行（ADR-0020）：程度列空回读快照回执（模型扩写——存量
+        // 背填落空/写回失败的只读兜底）；基础列空 = 未声明，占位文案与结构
+        // 生成同源（地形回执的假定起点不再读回作输入）。
+        let row_basis: Option<String> = course.try_get("learner_basis").map_err(internal)?;
+        let proficiency = declaration_column(course.try_get("proficiency_statement").map_err(internal)?)
+            .or_else(|| receipt_proficiency_statement(Some(&envelope)))
+            .unwrap_or_default();
+        let basis = row_basis
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "（未提供——按纯零基础处理）".to_owned());
         let (hash, hash_version) = mounting::hash_structure_column(&structure_raw);
 
         // 块参考行与 slug 集合。
@@ -1153,7 +1198,8 @@ impl LearningService {
 
         // 结构快照 + 宪章。
         let course = sqlx::query(
-            "SELECT title, learning_goal, structure_json FROM learning_courses WHERE course_id = ?",
+            "SELECT title, learning_goal, structure_json, learner_basis, proficiency_statement \
+             FROM learning_courses WHERE course_id = ?",
         )
         .bind(course_id.as_str())
         .fetch_one(&self.pool)
@@ -1181,17 +1227,16 @@ impl LearningService {
             .cloned()
             .ok_or_else(|| AppError::Internal("结构快照信封缺 structure".into()))?;
         let terrain = envelope.get("terrain").cloned().unwrap_or(serde_json::Value::Null);
-        let proficiency = structure
-            .get("proficiency_statement")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_owned();
-        let basis = envelope
-            .get("terrain")
-            .and_then(|terrain| terrain.get("learner_basis_assumed"))
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_owned();
+        // 声明读课程行（ADR-0020）：程度列空回读快照回执（模型扩写——存量
+        // 背填落空/写回失败的只读兜底）；基础列空 = 未声明，占位文案与结构
+        // 生成同源（地形回执的假定起点不再读回作输入）。
+        let row_basis: Option<String> = course.try_get("learner_basis").map_err(internal)?;
+        let proficiency = declaration_column(course.try_get("proficiency_statement").map_err(internal)?)
+            .or_else(|| receipt_proficiency_statement(Some(&envelope)))
+            .unwrap_or_default();
+        let basis = row_basis
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "（未提供——按纯零基础处理）".to_owned());
         let (old_hash, _old_hash_version) =
             crate::learning_graph::mounting::hash_structure_column(&structure_raw);
 
@@ -3580,7 +3625,7 @@ impl LearningService {
         _completer: &dyn LearningCompleter,
     ) -> Result<crate::learning_graph::CoachContext, AppError> {
         let course = sqlx::query(
-            "SELECT title, learning_goal, structure_json \
+            "SELECT title, learning_goal, structure_json, learner_basis, proficiency_statement \
              FROM learning_courses WHERE course_id = ?",
         )
         .bind(course_id.as_str())
@@ -3601,27 +3646,19 @@ impl LearningService {
         let terrain = envelope
             .as_ref()
             .and_then(|envelope| envelope.get("terrain").cloned());
-        // 块 1 附注（程度/基础声明）：结构/地形产物的标量回执。
-        let proficiency_statement = structure
-            .as_ref()
-            .map(|structure| {
-                structure
-                    .get("proficiency_statement")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .unwrap_or_default();
-        let learner_basis = terrain
-            .as_ref()
-            .map(|terrain| {
-                terrain
-                    .get("learner_basis_assumed")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .unwrap_or_default();
+        // 块 1 附注（程度/基础声明，ADR-0020）：声明读课程行；程度列空回读
+        // 快照回执（模型扩写——存量背填落空/写回失败的只读兜底）。基础声明
+        // 无兜底：地形回执 `learner_basis_assumed` 是假定起点（呈现面），
+        // 未声明 = 空串，渲染面缺省文案（「未声明（按纯零基础处理）」）接管。
+        let learner_basis = declaration_column(
+            course.try_get("learner_basis").map_err(internal)?,
+        )
+        .unwrap_or_default();
+        let proficiency_statement = declaration_column(
+            course.try_get("proficiency_statement").map_err(internal)?,
+        )
+        .or_else(|| receipt_proficiency_statement(envelope.as_ref()))
+        .unwrap_or_default();
         // 块 2：地形清单（ADR-0018 决定 2；呈现序 = 难度档/前置链深/主干序/
         // 块序）：覆盖读数取自本课挂载行 × 现存节点——无挂载行、行过时
         // （结构变过）一律按未覆盖，清单回到完整地形。挂载是导航事实：这
@@ -6582,15 +6619,18 @@ impl LearningService {
             return Err(self.declare_cancelled_outcome(task, course_id));
         }
 
-        // 快照行读（goal + 结构 + 地形）。
-        let row: (String, Option<String>) = sqlx::query_as(
-            "SELECT learning_goal, structure_json FROM learning_courses WHERE course_id = ?",
+        // 快照行读（goal + 结构 + 地形 + 课程行声明两列，ADR-0020）。
+        let row: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT learning_goal, structure_json, learner_basis, proficiency_statement \
+             FROM learning_courses WHERE course_id = ?",
         )
         .bind(course_id.as_str())
         .fetch_one(&self.pool)
         .await
         .map_err(internal)?;
         let goal: String = row.0;
+        let row_basis = declaration_column(row.2);
+        let row_proficiency = declaration_column(row.3);
         let envelope: Option<serde_json::Value> = row
             .1
             .as_deref()
@@ -6691,18 +6731,21 @@ impl LearningService {
             .provider_id
             .as_ref()
             .zip(request.model.as_deref());
-        let proficiency = structure_view.scalars.proficiency_statement.trim();
+        // 声明读课程行（ADR-0020）：程度列空回读快照回执（模型扩写）；基线
+        // 声明行取学习者的基础声明原文——地形回执的假定起点（占位文案含
+        // 「纯零基础（未声明）」）不再回灌为声明，未声明即整行省略。
+        let proficiency = row_proficiency
+            .or_else(|| receipt_proficiency_statement(Some(&envelope)))
+            .unwrap_or_default();
+        let proficiency = proficiency.trim();
         let proficiency_line = if proficiency.is_empty() { "未声明" } else { proficiency };
         let terrain_reference = match terrain_view.as_ref() {
             Some(terrain_view) if !terrain_view.doors.is_empty() => {
                 let mut text = String::from(
                     "> 参考：本课门口判据与前置地形（假设已会的基线声明），仅供教学视野，不是判定面。\n",
                 );
-                if !terrain_view.learner_basis_assumed.trim().is_empty() {
-                    text.push_str(&format!(
-                        "> 基线声明：{}\n",
-                        terrain_view.learner_basis_assumed.trim()
-                    ));
+                if let Some(basis) = row_basis.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+                    text.push_str(&format!("> 基线声明：{basis}\n"));
                 }
                 for door in &terrain_view.doors {
                     text.push_str(&format!(
@@ -7332,6 +7375,29 @@ fn optional_statement(raw: Option<&str>, label: &str) -> Result<Option<String>, 
         return Err(AppError::BadRequest(format!("{label} is too long")));
     }
     Ok(Some(text.to_owned()))
+}
+
+/// 课程行声明列的统一读法（ADR-0020）：trim 后空白折叠成 `None`（= 未声
+/// 明）。声明列带「在场即非空白」CHECK，此处折叠只防旧库形状，不改语义。
+fn declaration_column(value: Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// 快照回执里的程度声明（`structure.proficiency_statement`）：非空字符串才
+/// 视为在场。ADR-0020 后它是**只读兜底面**——程度列空（存量背填落空 / 写
+/// 回失败）时回读模型扩写保住程度面；声明的单一真相源是课程行列。
+fn receipt_proficiency_statement(envelope: Option<&serde_json::Value>) -> Option<String> {
+    envelope
+        .and_then(|envelope| envelope.get("structure"))
+        .and_then(|structure| structure.get("proficiency_statement"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 /// 地形门口的教练上下文渲染（课程内读侧重算）：每门一行

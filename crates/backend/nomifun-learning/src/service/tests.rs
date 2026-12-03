@@ -130,7 +130,7 @@
         let slot_key = format!("learning-structure-{}", course.as_str());
         let _slot = service.acquire_generation_slot(&owner, slot_key).unwrap();
         let error = service
-            .regenerate_structure(&owner, &course, None)
+            .regenerate_structure(&owner, &course, None, None, None)
             .await
             .expect_err("regenerate must surface the slot conflict synchronously");
         assert!(
@@ -156,7 +156,7 @@
             )
             .unwrap();
         let error = service
-            .regenerate_structure(&owner, &course, None)
+            .regenerate_structure(&owner, &course, None, None, None)
             .await
             .expect_err("regenerate must surface the registry conflict synchronously");
         assert!(
@@ -1305,6 +1305,12 @@ teaching_style: crate::models::TeachingStyle::Standard,
 
         fn prompt(&self, index: usize) -> Option<String> {
             self.prompts.lock().unwrap().get(index).cloned()
+        }
+
+        /// 已记录的全部 user 装配（ac10 重生成断言面：地形 + 结构两条
+        /// prompt 一次取齐）。
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().unwrap().clone()
         }
 
         fn record(&self, user: &str) -> Result<String, AppError> {
@@ -23266,5 +23272,422 @@ async fn quiz_round_never_serves_retired_matching_questions() {
             .iter()
             .all(|q| q.kind != ActivityKind::Matching),
         "退役题型不得进 quiz 回合"
+    );
+}
+
+// ── ac10（ADR-0020）：课程行声明两列——建课落行、重生成补传、回执不回灌、
+//    程度声明写回。声明读课程行，地形回执（假定起点）永不回灌为声明。 ──
+
+/// 等待异步臂（detached spawn）把 completer 调到第 `min_calls` 次（超时
+/// panic）——重生成测试的确定性观察点：prompts 已记录才可断言。
+async fn wait_for_completer_calls(completer: &SequencedCompleter, min_calls: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while completer.call_count() < min_calls {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "detached structure generation never reached {min_calls} completer calls"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// 等待本课的结构生成任务到达终态（超时 panic）：重生成测试的后续动作
+/// （下一次 regenerate / 行断言）必须等 slot 锁释放，否则 409 冲突会把
+/// 断言变哑火。
+async fn wait_for_structure_task_terminal(service: &LearningService, course: &LearningCourseId) {
+    let key = format!(
+        "{}:{}:-",
+        crate::service::KIND_STRUCTURE,
+        course.as_str()
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let state = service
+            .generation_task_snapshot()
+            .into_iter()
+            .find(|row| row.key == key)
+            .map(|row| row.state);
+        let terminal = matches!(
+            state.as_deref(),
+            Some("done") | Some("failed") | Some("cancelled")
+        );
+        if terminal {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "structure task never reached a terminal state (state = {state:?})"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// 种子：seed_graph_course 的行 + 课程行声明两列 + 可选快照信封。
+async fn seed_declared_graph_course(
+    service: &LearningService,
+    learner_basis: Option<&str>,
+    proficiency_statement: Option<&str>,
+    snapshot: Option<serde_json::Value>,
+) -> LearningCourseId {
+    let (course_id, _lesson_a, _lesson_b) = seed_graph_course(service).await;
+    let course = LearningCourseId::parse(&course_id).unwrap();
+    sqlx::query(
+        "UPDATE learning_courses SET learner_basis = ?, proficiency_statement = ?, \
+         structure_json = ? WHERE course_id = ?",
+    )
+    .bind(learner_basis)
+    .bind(proficiency_statement)
+    .bind(snapshot.as_ref().map(|value| value.to_string()))
+    .bind(course.as_str())
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    course
+}
+
+async fn course_row_declarations(
+    service: &LearningService,
+    course: &LearningCourseId,
+) -> (Option<String>, Option<String>) {
+    sqlx::query_as(
+        "SELECT learner_basis, proficiency_statement FROM learning_courses WHERE course_id = ?",
+    )
+    .bind(course.as_str())
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap()
+}
+
+/// 快照信封（ac10 测试用）：程度声明回执 + 假定起点占位回执。
+fn declared_receipt_envelope() -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "structure": {
+            "goal": "学习目标",
+            "proficiency_statement": "回执里的模型扩写程度声明",
+        },
+        "terrain": {
+            "learner_basis_assumed": "纯零基础（未声明）",
+        },
+    })
+}
+
+/// 建课落行（ADR-0020 写入时机）：两列在 INSERT 时落值，早于任何模型调用；
+/// UnusedCompleter 令后台结构生成必败，行值不受影响——首次生成失败声明
+/// 不再丢失（ac10 病历 3 的红绿样）。
+#[tokio::test]
+async fn graph_course_create_persists_declarations_before_any_model_call() {
+    let (service, knowledge, owner) = job_test_service().await;
+    let mut request = generation_request(&knowledge).await;
+    request.course_kind = crate::models::CourseKind::LearningGraph;
+    request.knowledge_base_id = None;
+    request.knowledge_base_ids = Vec::new();
+    request.description = Some("学会期权交易的基础框架".into());
+    // 前后空白服务面归一：trim 后落行。
+    request.learner_basis = Some("  会 Python 与基础统计  ".into());
+    request.proficiency_statement = Some("能独立读懂期权报价并解释希腊字母".into());
+    let detail = service
+        .generate_learning_graph_course(&owner, &request)
+        .await
+        .unwrap();
+    let (basis, proficiency) = course_row_declarations(&service, &detail.course.id).await;
+    assert_eq!(
+        basis.as_deref(),
+        Some("会 Python 与基础统计"),
+        "learner_basis must land in the course row at insert time (trimmed)"
+    );
+    assert_eq!(
+        proficiency.as_deref(),
+        Some("能独立读懂期权报价并解释希腊字母"),
+        "proficiency_statement must land in the course row at insert time"
+    );
+}
+
+/// 建课不带声明：两列 NULL（= 未声明，零基础用户零感知）。
+#[tokio::test]
+async fn graph_course_create_without_declarations_leaves_columns_null() {
+    let (service, knowledge, owner) = job_test_service().await;
+    let mut request = generation_request(&knowledge).await;
+    request.course_kind = crate::models::CourseKind::LearningGraph;
+    request.knowledge_base_id = None;
+    request.knowledge_base_ids = Vec::new();
+    request.description = Some("学会期权交易的基础框架".into());
+    let detail = service
+        .generate_learning_graph_course(&owner, &request)
+        .await
+        .unwrap();
+    let (basis, proficiency) = course_row_declarations(&service, &detail.course.id).await;
+    assert_eq!(
+        (basis.as_deref(), proficiency.as_deref()),
+        (None, None),
+        "absent declarations must stay NULL (= undeclared), not empty strings"
+    );
+}
+
+/// 回执不回灌（ac10 病历 4）：未声明课程的快照回执「纯零基础（未声明）」
+/// 非空，重生成不得把它当成学习者提供的基础声明喂回前置地形；程度回执
+/// （模型扩写）按读侧兜底口径照常进结构装配。
+#[tokio::test]
+async fn regenerate_undeclared_course_never_feeds_receipt_back_as_basis() {
+    let (service, knowledge, owner) = job_test_service().await;
+    let course = seed_declared_graph_course(
+        &service,
+        None,
+        None,
+        Some(declared_receipt_envelope()),
+    )
+    .await;
+    let terrain_reply = serde_json::to_string(
+        &crate::learning_graph::structure_gen::tests::golden_terrain(),
+    )
+    .unwrap();
+    let completer = SequencedCompleter::new(vec![terrain_reply]);
+    service.set_generation_dependencies(knowledge.clone(), completer.clone());
+    service
+        .regenerate_structure(&owner, &course, None, None, None)
+        .await
+        .unwrap();
+    wait_for_completer_calls(&completer, 2).await;
+    wait_for_structure_task_terminal(&service, &course).await;
+    let prompts = completer.prompts();
+    // 地形装配（第 1 次调用）：未声明 = 占位文案，绝不是回执原文。断言钉在
+    // 「学习者基础声明」输入行上——模板正文里的哨兵映射规则（「输入为占位
+    // 文案时写占位回执」）两串都会出现，整文 contains 区分不了输入与规则。
+    assert!(
+        prompts[0].contains("- 学习者基础声明：（未提供——按纯零基础处理）"),
+        "undeclared course must map to the placeholder, got: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("- 学习者基础声明：纯零基础（未声明）"),
+        "the terrain receipt must never be fed back as the learner basis: {}",
+        prompts[0]
+    );
+    // 结构装配（第 2 次调用）：程度回执按只读兜底口径进装配（模型扩写是
+    // 课程事实）。
+    assert!(
+        prompts[1].contains("回执里的模型扩写程度声明"),
+        "proficiency receipt is the read-side fallback for the column: {}",
+        prompts[1]
+    );
+    // 回执不落行：重生成后两列仍 NULL。
+    let (basis, proficiency) = course_row_declarations(&service, &course).await;
+    assert_eq!(
+        (basis.as_deref(), proficiency.as_deref()),
+        (None, None),
+        "receipts must never be written back into the declaration columns"
+    );
+}
+
+/// 已声明课程重生成：即使首次结构生成已失败（无快照），输入仍从课程行
+/// 恢复原始声明——不是占位文案（ac10 病历 3 的重生成臂）。
+#[tokio::test]
+async fn regenerate_after_failed_first_generation_passes_declared_basis() {
+    let (service, knowledge, owner) = job_test_service().await;
+    let course = seed_declared_graph_course(
+        &service,
+        Some("高中数学底子，懂基本概率"),
+        Some("能独立完成期权定价的敏感性分析"),
+        None,
+    )
+    .await;
+    let terrain_reply = serde_json::to_string(
+        &crate::learning_graph::structure_gen::tests::golden_terrain(),
+    )
+    .unwrap();
+    let completer = SequencedCompleter::new(vec![terrain_reply]);
+    service.set_generation_dependencies(knowledge.clone(), completer.clone());
+    service
+        .regenerate_structure(&owner, &course, None, None, None)
+        .await
+        .unwrap();
+    wait_for_completer_calls(&completer, 2).await;
+    wait_for_structure_task_terminal(&service, &course).await;
+    let prompts = completer.prompts();
+    assert!(
+        prompts[0].contains("- 学习者基础声明：高中数学底子，懂基本概率"),
+        "regenerate must read the learner declaration from the course row: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("- 学习者基础声明：（未提供——按纯零基础处理）"),
+        "a declared course must not degrade to the placeholder: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].contains("能独立完成期权定价的敏感性分析"),
+        "regenerate must read the proficiency statement from the course row: {}",
+        prompts[1]
+    );
+}
+
+/// 重生成补传三态（ADR-0020）：`Some(非空)` = 校验后先落行再重生成（补传
+/// 值进装配）；`None` = 沿用课程行现值；`Some("")` = 显式清除为未声明
+/// （NULL），后续装配回占位。超 500 字与建课同款 400，行值不动。
+#[tokio::test]
+async fn regenerate_redeclaration_updates_keeps_and_clears_course_row() {
+    let (service, knowledge, owner) = job_test_service().await;
+
+    // ① 补传：新声明先落行，重生成装配携带新值（不是旧行值）。
+    let course = seed_declared_graph_course(
+        &service,
+        Some("旧的零基础行值"),
+        Some("旧的程度行值"),
+        None,
+    )
+    .await;
+    let terrain_reply = serde_json::to_string(
+        &crate::learning_graph::structure_gen::tests::golden_terrain(),
+    )
+    .unwrap();
+    let completer = SequencedCompleter::new(vec![terrain_reply]);
+    service.set_generation_dependencies(knowledge.clone(), completer.clone());
+    service
+        .regenerate_structure(
+            &owner,
+            &course,
+            None,
+            Some("已学完线性代数入门"),
+            Some("能独立解线性方程组并解释几何意义"),
+        )
+        .await
+        .unwrap();
+    wait_for_completer_calls(&completer, 2).await;
+    wait_for_structure_task_terminal(&service, &course).await;
+    let (basis, proficiency) = course_row_declarations(&service, &course).await;
+    assert_eq!(
+        basis.as_deref(),
+        Some("已学完线性代数入门"),
+        "re-declaration must update the row"
+    );
+    assert_eq!(
+        proficiency.as_deref(),
+        Some("能独立解线性方程组并解释几何意义"),
+        "re-declared proficiency must update the row"
+    );
+    let prompts = completer.prompts();
+    assert!(prompts[0].contains("已学完线性代数入门"), "{}", prompts[0]);
+    assert!(!prompts[0].contains("旧的零基础行值"), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("能独立解线性方程组并解释几何意义"),
+        "{}",
+        prompts[1]
+    );
+
+    // ② 显式清除：Some("") → 行 NULL，装配回占位。
+    let terrain_reply = serde_json::to_string(
+        &crate::learning_graph::structure_gen::tests::golden_terrain(),
+    )
+    .unwrap();
+    let completer = SequencedCompleter::new(vec![terrain_reply]);
+    service.set_generation_dependencies(knowledge.clone(), completer.clone());
+    service
+        .regenerate_structure(&owner, &course, None, Some("   "), None)
+        .await
+        .unwrap();
+    wait_for_completer_calls(&completer, 2).await;
+    wait_for_structure_task_terminal(&service, &course).await;
+    let (basis, proficiency) = course_row_declarations(&service, &course).await;
+    assert_eq!(
+        basis, None,
+        "explicit empty re-declaration must clear the row to NULL"
+    );
+    assert_eq!(
+        proficiency.as_deref(),
+        Some("能独立解线性方程组并解释几何意义"),
+        "None keeps the course-row value"
+    );
+    let prompts = completer.prompts();
+    assert!(
+        prompts[0].contains("（未提供——按纯零基础处理）"),
+        "cleared course regenerates on the placeholder path: {}",
+        prompts[0]
+    );
+
+    // ③ 超限拒绝：与建课同款 400，行值零改动。
+    let long_basis = "长".repeat(501);
+    let error = service
+        .regenerate_structure(&owner, &course, None, Some(long_basis.as_str()), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, AppError::BadRequest(_)),
+        "expected 400, got {error}"
+    );
+    let (basis, _proficiency) = course_row_declarations(&service, &course).await;
+    assert_eq!(
+        basis, None,
+        "a rejected re-declaration must not touch the row"
+    );
+}
+
+/// 程度声明写回（ADR-0020）：列空时首次成功的结构生成把产物里的模型扩写
+/// 写进课程行（COALESCE——已有值零改写）；learner_basis 永不从产物写。
+#[tokio::test]
+async fn successful_generation_writes_back_model_proficiency_when_column_null() {
+    let (service, knowledge, owner) = job_test_service().await;
+    let course = seed_declared_graph_course(&service, Some("会基础代数"), None, None).await;
+    let terrain = &crate::learning_graph::structure_gen::tests::golden_terrain();
+    let mut structure = crate::learning_graph::structure_gen::tests::golden_structure();
+    structure["proficiency_statement"] =
+        serde_json::json!("模型扩写：达成后能独立完成一元二次方程的求解与检验");
+    let completer = SequencedCompleter::new(vec![
+        serde_json::to_string(terrain).unwrap(),
+        serde_json::to_string(&structure).unwrap(),
+    ]);
+    service.set_generation_dependencies(knowledge.clone(), completer.clone());
+    service
+        .run_structure_generation(
+            &course,
+            &owner,
+            None,
+            &crate::learning_graph::structure_gen::StructureInput::new(
+                "学习目标",
+                None,
+                Some("会基础代数"),
+            ),
+        )
+        .await
+        .expect("structure generation must succeed on golden artifacts");
+    let (basis, proficiency) = course_row_declarations(&service, &course).await;
+    assert_eq!(
+        proficiency.as_deref(),
+        Some("模型扩写：达成后能独立完成一元二次方程的求解与检验"),
+        "model-expanded proficiency must be written back into the NULL column"
+    );
+    assert_eq!(
+        basis.as_deref(),
+        Some("会基础代数"),
+        "learner_basis is never written from the produced artifacts"
+    );
+
+    // 已有值零改写：第二次生成产不同的扩写，行值保留（学习者在场的声明
+    // 优先；此前扩写也不被后来的扩写抖动）。
+    let mut structure_v2 = crate::learning_graph::structure_gen::tests::golden_structure();
+    structure_v2["proficiency_statement"] = serde_json::json!("另一版扩写");
+    let completer = SequencedCompleter::new(vec![
+        serde_json::to_string(terrain).unwrap(),
+        serde_json::to_string(&structure_v2).unwrap(),
+    ]);
+    service.set_generation_dependencies(knowledge.clone(), completer.clone());
+    service
+        .run_structure_generation(
+            &course,
+            &owner,
+            None,
+            &crate::learning_graph::structure_gen::StructureInput::new("学习目标", None, None),
+        )
+        .await
+        .expect("second generation must succeed on golden artifacts");
+    let (basis, proficiency) = course_row_declarations(&service, &course).await;
+    assert_eq!(
+        proficiency.as_deref(),
+        Some("模型扩写：达成后能独立完成一元二次方程的求解与检验"),
+        "COALESCE write-back must not overwrite an existing column value"
+    );
+    assert_eq!(
+        basis.as_deref(),
+        Some("会基础代数"),
+        "learner_basis is never written from the artifacts: the row keeps the seed declaration"
     );
 }

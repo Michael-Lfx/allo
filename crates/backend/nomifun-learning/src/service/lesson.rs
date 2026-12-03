@@ -1,21 +1,32 @@
 use super::*;
 use crate::conflict;
 
-/// 结构快照里的程度声明回执（内容生成的项目级 grounding；learning_scope 列
-/// 随结构改造退役——快照标量是新的单源）。无快照或标量为空返回空串。
+/// 生效程度声明（内容生成的项目级 grounding；learning_scope 列随结构改造
+/// 退役）。ADR-0020 单源：课程行 `proficiency_statement` 列优先，列空回读
+/// 结构快照回执（`structure.proficiency_statement`——存量背填落空或写回失
+/// 败的只读兜底）；两者皆空返回空串。
 ///
 /// 边界说明（2026-10-13 评审裁定）：回执标量属**用户输入面**的记录，不是
 /// 结构语义面——读取它不构成「结构供内容」违例（CONTEXT.md Structure 豁免注记）。
-fn structure_degree_statement(snapshot: Option<String>) -> String {
-    snapshot
+fn structure_degree_statement(column: Option<String>, snapshot: Option<String>) -> String {
+    column
         .as_deref()
-        .and_then(|snapshot| serde_json::from_str::<serde_json::Value>(snapshot).ok())
-        .and_then(|envelope| {
-            envelope
-                .get("structure")
-                .and_then(|structure| structure.get("proficiency_statement"))
-                .and_then(|value| value.as_str())
-                .map(str::to_owned)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            snapshot
+                .as_deref()
+                .and_then(|snapshot| serde_json::from_str::<serde_json::Value>(snapshot).ok())
+                .and_then(|envelope| {
+                    envelope
+                        .get("structure")
+                        .and_then(|structure| structure.get("proficiency_statement"))
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned)
+                })
         })
         .unwrap_or_default()
 }
@@ -1155,7 +1166,8 @@ impl LearningService {
         let module_title: String = lesson.try_get("module_title").map_err(internal)?;
 
         let course = sqlx::query(
-            "SELECT title, learning_goal, structure_json FROM learning_courses WHERE course_id = ?",
+            "SELECT title, learning_goal, structure_json, proficiency_statement \
+             FROM learning_courses WHERE course_id = ?",
         )
         .bind(course_id.as_str())
         .fetch_one(&self.pool)
@@ -1167,6 +1179,7 @@ impl LearningService {
             .map_err(internal)?
             .unwrap_or_default();
         let degree_statement = structure_degree_statement(
+            course.try_get("proficiency_statement").map_err(internal)?,
             course.try_get("structure_json").map_err(internal)?,
         );
 
@@ -1801,7 +1814,8 @@ impl LearningService {
             if course_kind == CourseKind::LearningGraph.as_str() {
                 let topology = self.graph_node_topology(&course_id, lesson_id).await?;
                 let course = sqlx::query(
-                    "SELECT learning_goal, structure_json FROM learning_courses WHERE course_id = ?",
+                    "SELECT learning_goal, structure_json, proficiency_statement \
+                     FROM learning_courses WHERE course_id = ?",
                 )
                 .bind(course_id.as_str())
                 .fetch_one(&self.pool)
@@ -1812,6 +1826,7 @@ impl LearningService {
                     .map_err(internal)?
                     .unwrap_or_default();
                 let degree_statement = structure_degree_statement(
+                    course.try_get("proficiency_statement").map_err(internal)?,
                     course.try_get("structure_json").map_err(internal)?,
                 );
                 // 头两行（p02 C 空值行省略）：与整卡生成同款——goal/degree
