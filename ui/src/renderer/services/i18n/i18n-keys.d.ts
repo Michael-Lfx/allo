@@ -3713,6 +3713,8 @@ export type I18nKey =
   | 'learning.learningGraphBasisFrozenHint'
   | 'learning.learningGraphBasisNotDeclaredTag'
   | 'learning.learningGraphBasisOff'
+  | 'learning.learningGraphBasisPlaceholder'
+  | 'learning.learningGraphBasisSection'
   | 'learning.learningGraphBasisUnresolved'
   | 'learning.learningGraphBasisWhyDeclare'
   | 'learning.learningGraphBatchCancelled'

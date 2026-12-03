@@ -2,8 +2,9 @@
  *
  * 提交即生成（计划确认页已移除）：三个入口（知识库 / 描述 / 学习图）校验
  * 通过后由 hook 直接发起生成；这里只负责「校验失败只回 i18n 键，不产生任何
- * 请求」的请求构造。学习图只带目标（程度/基础声明与讲解风格的 UI 已移除，
- * 后端 DTO 全部 serde default：缺省由结构生成扩写、纯零基础、standard）。 */
+ * 请求」的请求构造。学习图带目标 + 可选基础声明（ac10，ADR-0020：声明落课
+ * 程行；折叠区默认收起，留空即未声明按纯零基础画地形），程度声明不暴露——
+ * 留空由结构生成依据目标扩写。 */
 import type { Translate } from './utils';
 import type { GenerateCourseRequest } from './types';
 
@@ -22,6 +23,8 @@ export interface CourseCreationForm {
   domain: string;
   providerId?: string;
   model?: string;
+  /** 学习图课程的基础声明（可选，ac10）：留空 = 未声明，请求不带该字段。 */
+  graphBasis?: string;
 }
 
 type PlanValidationKey =
@@ -76,11 +79,15 @@ export function buildPlanRequest(
     return { kind: 'invalid', messageKey: 'learning.describeRequired' };
   }
   if (form.tab === 'graph') {
+    // 基础声明（ac10）：仅非空白时进请求（留空 = 未声明，后端按纯零基础
+    // 画地形）；程度声明不暴露——由结构生成依据目标扩写。
+    const basis = form.graphBasis?.trim() ?? '';
     return {
       kind: 'ready',
       request: {
         course_kind: 'learning_graph',
         description,
+        ...(basis ? { learner_basis: basis } : {}),
         ...modelFields,
       },
     };

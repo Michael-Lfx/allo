@@ -1,5 +1,14 @@
 import { useTranslation } from 'react-i18next';
-import { Button, Input, Modal, Select, Tabs, Tag, Typography } from '@arco-design/web-react';
+import {
+  Button,
+  Collapse,
+  Input,
+  Modal,
+  Select,
+  Tabs,
+  Tag,
+  Typography,
+} from '@arco-design/web-react';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import type { IKnowledgeBase } from '@/common/adapter/ipcBridge';
 import type { CreationPhase } from '../coursePlan';
@@ -13,9 +22,9 @@ import { CourseGenerationProgress } from './CourseGenerationProgress';
 const { Text, Paragraph } = Typography;
 
 /** 创建课程对话框：方式一（从知识库生成）/ 方式二（描述直接生成，无知识库
- * 参与）/ 方式三（学习图 beta：只留目标输入 → 建课；知识结构生成在后台启
- * 动）。提交即生成（d5：计划确认页已移除）——校验通过直接切换为生成/
- * 进度视图（结构生成在后台继续，工作区顶条与悬浮指示条可回看）。 */
+ * 参与）/ 方式三（学习图 beta：目标 + 可选基础声明折叠区 → 建课；知识结构
+ * 生成在后台启动）。提交即生成（d5：计划确认页已移除）——校验通过直接切
+ * 换为生成/进度视图（结构生成在后台继续，工作区顶条与悬浮指示条可回看）。 */
 export function CreateCourseDialog({
   visible,
   busy,
@@ -27,6 +36,7 @@ export function CreateCourseDialog({
   creationTab,
   creationDescription,
   creationGoal,
+  graphBasis,
   generation,
   creationPhase,
   structureLine,
@@ -37,6 +47,7 @@ export function CreateCourseDialog({
   onModelChange,
   onTabChange,
   onDescriptionChange,
+  onGraphBasisChange,
   onConfirmGraphCreation,
   onGoalChange,
   onRetry,
@@ -55,6 +66,9 @@ export function CreateCourseDialog({
   creationDescription: string;
   /** 用户目标（知识库流，t1）：整体文本即目标，课程名默认即该文本。 */
   creationGoal: string;
+  /** 学习图课程的基础声明（可选，ac10 / ADR-0020）：折叠区默认收起，留空
+   * = 未声明（请求不带该字段，按纯零基础画地形）；声明落课程行。 */
+  graphBasis: string;
   generation: CourseGenerationState | null;
   /** 对话框阶段：form → generating（生成视图含终态） */
   creationPhase: CreationPhase;
@@ -69,6 +83,7 @@ export function CreateCourseDialog({
   onModelChange: (choice: LearningModelChoice) => void;
   onTabChange: (tab: 'base' | 'description' | 'graph') => void;
   onDescriptionChange: (value: string) => void;
+  onGraphBasisChange: (value: string) => void;
   onConfirmGraphCreation: () => void;
   onGoalChange: (value: string) => void;
   onRetry: () => void;
@@ -235,6 +250,24 @@ export function CreateCourseDialog({
                     autoSize={{ minRows: 3, maxRows: 6 }}
                   />
                 </div>
+                {/* 我的基础（可选，ac10 / ADR-0020）：单一折叠区默认收起——
+                    零基础用户零感知（不展开即可建课）；展开后写基础声明，
+                    声明由后端落课程行。程度声明不暴露：留空由结构生成依据
+                    目标扩写。maxLength 与后端 500 字校验同一口径。 */}
+                <Collapse bordered={false}>
+                  <Collapse.Item
+                    name='graph-basis'
+                    header={t('learning.learningGraphBasisSection')}
+                  >
+                    <Input.TextArea
+                      value={graphBasis}
+                      placeholder={t('learning.learningGraphBasisPlaceholder')}
+                      maxLength={500}
+                      onChange={onGraphBasisChange}
+                      autoSize={{ minRows: 2, maxRows: 4 }}
+                    />
+                  </Collapse.Item>
+                </Collapse>
                 <Paragraph className='mt-0 text-t-secondary'>{t('learning.learningGraphCreateHint')}</Paragraph>
               </div>
             </Tabs.TabPane>

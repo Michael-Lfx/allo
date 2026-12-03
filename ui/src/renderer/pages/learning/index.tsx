@@ -810,6 +810,7 @@ const LearningPage: React.FC = () => {
             creationTab={creation.creationTab}
             creationDescription={creation.creationDescription}
             creationGoal={creation.creationGoal}
+            graphBasis={creation.graphBasis}
             generation={creation.generation}
             creationPhase={creation.creationPhase}
             onClose={creation.closeGenerator}
@@ -819,6 +820,7 @@ const LearningPage: React.FC = () => {
             onModelChange={(choice) => void creation.setModelChoice(choice)}
             onTabChange={creation.setCreationTab}
             onDescriptionChange={creation.setCreationDescription}
+            onGraphBasisChange={creation.setGraphBasis}
             onConfirmGraphCreation={() => void creation.confirmGraphCreation()}
             onGoalChange={creation.setCreationGoal}
             onRetry={creation.retryGeneration}

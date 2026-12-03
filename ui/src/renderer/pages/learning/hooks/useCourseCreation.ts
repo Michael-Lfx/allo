@@ -186,6 +186,10 @@ export function useCourseCreation({ navigate, t, setBusyId }: UseCourseCreationO
   // 用户目标（知识库流，t1）：整体文本即目标——简单时即课程名，复杂时是目标
   // 描述；课程标题默认即该文本，采样与大范围都以此为主索引。UI 必填。
   const [creationGoal, setCreationGoal] = useState('');
+  // 学习图课程的基础声明（可选，ac10 / ADR-0020）：折叠区默认收起，留空 =
+  // 未声明（请求不带该字段，按纯零基础画地形）。程度声明不暴露——由结构
+  // 生成依据目标扩写，声明落课程行。
+  const [graphBasis, setGraphBasis] = useState('');
   const [knowledgeBases, setKnowledgeBases] = useState<IKnowledgeBase[]>([]);
   const [knowledgeLoading, setKnowledgeLoading] = useState(false);
   // 多知识库（t4）：来源库列表（首个 = 主来源），上限与后端同一口径。
@@ -269,8 +273,8 @@ export function useCourseCreation({ navigate, t, setBusyId }: UseCourseCreationO
   );
 
   // 提交当前 tab（d5：校验通过直接生成，不再进计划确认页）。校验失败提示
-  // 并停留表单；程度/基础声明与讲解风格的 UI 已移除——后端 DTO 全部缺省
-  // （结构生成扩写 / 纯零基础 / standard），请求不再携带。
+  // 并停留表单；程度声明不暴露（结构生成扩写接管）；基础声明（ac10）非空
+  // 白才进请求——声明由后端落课程行（ADR-0020）。
   const submitGeneration = useCallback(
     (tab: CreationTab) => {
       const result = buildPlanRequest(
@@ -280,6 +284,7 @@ export function useCourseCreation({ navigate, t, setBusyId }: UseCourseCreationO
           description: creationDescription,
           knowledgeBaseIds: selectedKnowledgeBaseIds,
           domain: generationDomain,
+          graphBasis,
           providerId: modelChoice?.provider_id,
           model: modelChoice?.model,
         },
@@ -296,6 +301,7 @@ export function useCourseCreation({ navigate, t, setBusyId }: UseCourseCreationO
       creationGoal,
       generateCourse,
       generationDomain,
+      graphBasis,
       modelChoice,
       selectedKnowledgeBaseIds,
       t,
@@ -434,6 +440,8 @@ export function useCourseCreation({ navigate, t, setBusyId }: UseCourseCreationO
     setCreationDescription,
     creationGoal,
     setCreationGoal,
+    graphBasis,
+    setGraphBasis,
     knowledgeBases,
     knowledgeLoading,
     selectedKnowledgeBaseIds,

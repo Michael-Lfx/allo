@@ -505,6 +505,8 @@
   "learningGraphCreateSubmit": "Create course and generate structure",
   "learningGraphGoalInputLabel": "Learning goal",
   "learningGraphGoalInputPlaceholder": "e.g. a complete picture of options trading basics",
+  "learningGraphBasisSection": "My background (optional)",
+  "learningGraphBasisPlaceholder": "Describe your existing knowledge and experience (courses taken, tools you use); leave blank to start from zero",
   "learningGraphCreateHint": "When the topic is complex or open-ended, use a learning graph: enter the goal, the system first generates a knowledge-structure reference map (main lines and chapters), then grows study nodes one by one; study order follows the coach.",
   "learningGraphStructureTitle": "Knowledge structure",
   "learningGraphHeaderCollapse": "Collapse header",

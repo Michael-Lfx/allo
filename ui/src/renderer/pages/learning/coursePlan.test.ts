@@ -51,7 +51,7 @@ describe('buildPlanRequest（三入口共用构造）', () => {
     });
   });
 
-  test('学习图流：只有目标 + course_kind 明确', () => {
+  test('学习图流：目标 + course_kind 明确，留空的基础声明不进请求', () => {
     const result = buildPlanRequest(form({ tab: 'graph' }), 5);
     expect(result).toEqual({
       kind: 'ready',
@@ -64,13 +64,33 @@ describe('buildPlanRequest（三入口共用构造）', () => {
     });
   });
 
-  test('学习图流不再携带声明与风格字段（d5：UI 已移除，后端缺省接管）', () => {
-    const result = buildPlanRequest(form({ tab: 'graph' }), 5);
-    expect(result.kind).toBe('ready');
-    if (result.kind !== 'ready') return;
-    expect('proficiency_statement' in result.request).toBe(false);
-    expect('learner_basis' in result.request).toBe(false);
-    expect('teaching_style' in result.request).toBe(false);
+  test('学习图流：基础声明在场即进请求（trim 后），程度声明永不发送（ac10）', () => {
+    const declared = buildPlanRequest(
+      form({ tab: 'graph', graphBasis: '  会 Python 与基础统计  ' }),
+      5
+    );
+    expect(declared.kind).toBe('ready');
+    if (declared.kind !== 'ready') return;
+    expect(declared.request.learner_basis).toBe('会 Python 与基础统计');
+    // 程度声明不暴露（ac10 定案）：UI 不收集，图分支永不发送。
+    expect('proficiency_statement' in declared.request).toBe(false);
+    expect('teaching_style' in declared.request).toBe(false);
+
+    // 纯空白等同未声明：不进请求。
+    const blank = buildPlanRequest(form({ tab: 'graph', graphBasis: '   ' }), 5);
+    expect(blank.kind).toBe('ready');
+    if (blank.kind !== 'ready') return;
+    expect('learner_basis' in blank.request).toBe(false);
+  });
+
+  test('基础声明折叠区文案双语对称（ac10：zh-CN 与 en-US 同时在场）', () => {
+    for (const [dictionary, section, placeholder] of [
+      [learningZh, '我的基础（可选）', '写清你已有的基础与经验'],
+      [learningEn, 'My background (optional)', 'Describe your existing knowledge and experience'],
+    ] as const) {
+      expect(dictionary.learningGraphBasisSection).toBe(section);
+      expect(dictionary.learningGraphBasisPlaceholder).toContain(placeholder);
+    }
   });
 
   test('校验失败只返回 i18n 键，不构造请求', () => {

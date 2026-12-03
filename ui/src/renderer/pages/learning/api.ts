@@ -139,10 +139,17 @@ export const learningApi = {
       'GET',
       `${BASE}/courses/${encodeURIComponent(courseId)}/graph/structure`
     ),
-  // 重跑知识结构生成（换参考地图不换课）；进度走 WS structure_* 事件
+  // 重跑知识结构生成（换参考地图不换课）；进度走 WS structure_* 事件。
+  // 声明补传（ac10 / ADR-0020）：字段缺省 = 沿用课程行现值；空串 = 清除为
+  // 未声明；非空 = 校验后先落课程行再重生成。本阶段无补传 UI（ac5 雾区）。
   regenerateGraphStructure: (
     courseId: string,
-    request: { provider_id?: string; model?: string } = {}
+    request: {
+      provider_id?: string;
+      model?: string;
+      learner_basis?: string;
+      proficiency_statement?: string;
+    } = {}
   ) =>
     httpRequest<{ kicked: boolean }>(
       'POST',
