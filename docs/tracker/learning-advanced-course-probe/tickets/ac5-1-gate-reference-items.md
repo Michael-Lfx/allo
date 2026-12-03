@@ -2,7 +2,7 @@
 id: ac5-1
 title: 入口清单里「暂无对应知识组」的门改为不可勾选的前提自检参考项
 type: task
-status: open
+status: closed
 assignee:
 blocked_by: []
 part_of: ../map.md
@@ -52,3 +52,20 @@ part_of: ../map.md
 - 不改 `door_refs` 只标 basic 的结构规则、不动 `MAX_DECLARED_CONCEPTS`
   （路线 1 本波不做，Q25）。
 - 不做「一键标为已会」（Q27）。
+
+## Resolution（2026-12-04 施工收口，并回 `76ff025f6`）
+
+- `GateCoverage.tsx`：零块门渲染为「前提自检参考项」（无可勾复选框、带只读 aria、
+  不计入「声明已会（N）」；调用方误传进 `checked` 时计数处也防御性剔除）；冻结视图
+  同口径、不再显示「未声明」灰标。指路文案 `learningGraphGateDoorReferenceBasisHint`
+  仅在「存在参考项 且 课程未声明基础（回执缺席或等于占位「纯零基础（未声明）」）」时
+  渲染，判定收在一个 helper 里。
+- i18n 四个新键 zh / en 对称（参考项标题、说明句、aria、指路句），旧键
+  `learningGraphGateDoorCoversNone` 对称移除。
+- 闸门（主会话在工作树独立复跑）：typecheck 0、check:i18n 0（12656 键）、
+  check:theme 0；`GateCoverage.render` / `GateCoverage.declare` /
+  `declarationPlainLanguage` 27/27。
+- 后端核查项：前端不再发零块门，`basis/declare` 行为未改；零块门若被直接调用仍会
+  记进 `basis.doors`——接口纠错通道场景，不另立票。
+- 真机目验欠账：隔离快照上打开零基础 SWBLI 课入口清单看 G1/G2 的参考项与指路句
+  （随 `ac10` 前端改造一并目验）。

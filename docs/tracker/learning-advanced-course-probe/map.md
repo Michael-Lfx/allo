@@ -51,10 +51,10 @@
 | `ac4` | 建课弹窗缺失基础声明/程度声明输入口与前后端契约断层 | research | — | closed | [tickets/ac4-create-modal-missing-basis-and-proficiency.md](tickets/ac4-create-modal-missing-basis-and-proficiency.md) |
 | `ac10` | 基础声明课程行持久化与重生成补传（后端已合入；**输入口重议中，Q35**） | task | — | open | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
 | `ac5` | 已会声明在进阶与中间态场景下的覆盖天花板与地板以下失灵 | research | `ac4` | closed | [tickets/ac5-basis-declaration-ceiling-and-open-floor.md](tickets/ac5-basis-declaration-ceiling-and-open-floor.md) |
-| `ac5-1` | 入口清单里「暂无对应知识组」的门改为不可勾选的前提自检参考项（Q26） | task | — | open | [tickets/ac5-1-gate-reference-items.md](tickets/ac5-1-gate-reference-items.md) |
-| `ac5-2` | goal-decomposition 的「从零基础起排」措辞按起点地板条件化（Q24，挂开关） | task | `ac10` | open | [tickets/ac5-2-goal-decomposition-floor-wording.md](tickets/ac5-2-goal-decomposition-floor-wording.md) |
+| `ac5-1` | 入口清单里「暂无对应知识组」的门改为不可勾选的前提自检参考项（Q26） | task | — | closed | [tickets/ac5-1-gate-reference-items.md](tickets/ac5-1-gate-reference-items.md) |
+| `ac5-2` | goal-decomposition 的「从零基础起排」措辞按起点地板条件化（Q24，挂开关） | task | `ac10` | open（已并回 3e156235a，缺省 off；结构臂 A/B 待跑） | [tickets/ac5-2-goal-decomposition-floor-wording.md](tickets/ac5-2-goal-decomposition-floor-wording.md) |
 | `ac6` | 进阶课程首批生长撞死零基础封闭评审门（130 碎片 / 7.3 万思考 / 降级放行） | research | `ac4` | closed | [tickets/ac6-advanced-growth-review-closed-world-clash.md](tickets/ac6-advanced-growth-review-closed-world-clash.md) |
-| `ac6-1` | 基础声明在场时教练语域与课时语域条件化 + 基础声明进课时上下文 + scope 自洽条款（Q28/Q31，开关缺省 off） | task | `ac10` | open | [tickets/ac6-1-basis-conditional-register.md](tickets/ac6-1-basis-conditional-register.md) |
+| `ac6-1` | 基础声明在场时教练语域与课时语域条件化 + 基础声明进课时上下文 + scope 自洽条款（Q28/Q31，开关缺省 off） | task | `ac10` | open（已并回 42ffaa6e4，缺省 off；配对 A/B 待跑） | [tickets/ac6-1-basis-conditional-register.md](tickets/ac6-1-basis-conditional-register.md) |
 | `ac6-2` | 评审机械层：点名清单切词压缩与两类格式死因的提取侧修复（Q30） | task | — | open | [tickets/ac6-2-review-mechanical-layer.md](tickets/ac6-2-review-mechanical-layer.md) |
 
 ### C 组：复杂内容教学有效性与出题质量（问题二核心线）
