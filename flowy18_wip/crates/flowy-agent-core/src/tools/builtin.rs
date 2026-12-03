@@ -200,7 +200,12 @@ fn todo_write_tool() -> Arc<ToolDefinition> {
     ))
 }
 
-fn resolve_path(run_ctx: &ToolRunContext, raw: &str) -> PathBuf {
+/// Resolve a tool path against the run's working directory.
+///
+/// Absolute paths are unchanged. Relative paths join [`ToolRunContext::cwd`]
+/// when the run has one.
+#[must_use]
+pub fn resolve_tool_path(run_ctx: &ToolRunContext, raw: &str) -> PathBuf {
     let path = Path::new(raw);
     if path.is_absolute() {
         path.to_path_buf()
@@ -382,7 +387,7 @@ fn read_file_tool() -> Arc<ToolDefinition> {
                         "offset_line and max_lines must be >= 1",
                     );
                 }
-                let path = resolve_path(&run_ctx, &parsed.path);
+                let path = resolve_tool_path(&run_ctx, &parsed.path);
                 if has_reserved_device_component(&path) {
                     return ToolExecutionResult::error(
                         "INVALID_PATH",
@@ -548,7 +553,7 @@ fn write_file_tool() -> Arc<ToolDefinition> {
                             );
                         }
                     };
-                let path = resolve_path(&run_ctx, &parsed.path);
+                let path = resolve_tool_path(&run_ctx, &parsed.path);
                 if has_reserved_device_component(&path) {
                     return ToolExecutionResult::error(
                         "INVALID_PATH",
@@ -647,7 +652,7 @@ fn edit_file_tool() -> Arc<ToolDefinition> {
                         "old_string must not be empty",
                     );
                 }
-                let path = resolve_path(&run_ctx, &parsed.path);
+                let path = resolve_tool_path(&run_ctx, &parsed.path);
                 if has_reserved_device_component(&path) {
                     return ToolExecutionResult::error(
                         "INVALID_PATH",
@@ -822,7 +827,7 @@ fn glob_tool() -> Arc<ToolDefinition> {
                     };
                 let base = parsed
                     .path
-                    .map(|p| resolve_path(&run_ctx, &p))
+                    .map(|p| resolve_tool_path(&run_ctx, &p))
                     .or_else(|| run_ctx.cwd.clone().map(PathBuf::from))
                     .unwrap_or_else(|| PathBuf::from("."));
                 let pattern = parsed.pattern.clone();
@@ -977,7 +982,7 @@ fn grep_tool() -> Arc<ToolDefinition> {
                 };
                 let base = parsed
                     .path
-                    .map(|p| resolve_path(&run_ctx, &p))
+                    .map(|p| resolve_tool_path(&run_ctx, &p))
                     .or_else(|| run_ctx.cwd.clone().map(PathBuf::from))
                     .unwrap_or_else(|| PathBuf::from("."));
                 let files = collect_files(&base).await;

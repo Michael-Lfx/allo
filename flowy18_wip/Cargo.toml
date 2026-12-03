@@ -58,6 +58,7 @@ open = "5"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 similar = "2"
 url = "2.5"
+undoc = { version = "=0.30.0", default-features = false, features = ["docx", "xlsx", "pptx"] }
 flowy-core = { path = "crates/flowy-core" }
 flowy-app = { path = "crates/flowy-app" }
 flowy-auth = { path = "crates/flowy-auth" }

@@ -564,7 +564,7 @@ impl Harness {
             run_config.pre_tool_hook = None;
             run_config.system = append_skill_listing(
                 &format!(
-                    "{BASE_BEHAVIOR_PROMPT} You are running in read-only inspection mode. Inspect files using only read_file, glob, and grep. {WEB_TOOLS_HINT} Do not attempt to modify files or execute shell commands."
+                    "{BASE_BEHAVIOR_PROMPT} You are running in read-only inspection mode. Inspect files using only read_file, glob, and grep. Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files are read with read_file and returned as Markdown. {WEB_TOOLS_HINT} Do not attempt to modify files or execute shell commands."
                 ),
                 &skills,
             );

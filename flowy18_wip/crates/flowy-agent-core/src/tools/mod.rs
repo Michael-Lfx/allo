@@ -13,7 +13,7 @@ pub mod shell_policy;
 pub use adapter::RegistryTool;
 pub use builtin::{
     has_reserved_device_component, is_windows_reparse_point,
-    is_windows_reserved_device_name, register_builtin_tools,
+    is_windows_reserved_device_name, register_builtin_tools, resolve_tool_path,
 };
 pub use pi::{pi_shell_definition, pi_shell_definition_for_host};
 pub use provider::{ToolPolicyContext, ToolProvider, ToolProviderContext};
