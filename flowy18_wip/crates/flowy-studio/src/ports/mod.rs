@@ -13,13 +13,15 @@ mod router_projection;
 mod trace;
 
 pub use board::{
-    AgentContextStats, BoardDataSource, BoardKpiSummary, BranchPhase,
+    AgentActionKind, AgentContextStats, AgentLiveActivity, AgentPersonaRole,
+    AgentStageTrack, BoardDataSource, BoardKpiSummary, BranchPhase,
     ChildWorkDelegation, DailyActivityBucket, DeliverableFormat,
     LocalActivityDay, LocalActivityPeriod, LocalDateKey, SessionBoardGroup,
-    SkillChip, SkillLabel, UNASSIGNED_QUEUE_SESSION_ID, WorkBoardSnapshot,
-    WorkBranchSummary, WorkContractProgress, civil_month_day_in_tz,
-    compute_daily_7d_in_tz, is_older_than_7d_in_tz, local_days_ago,
-    local_tz_offset_secs, matches_day_filter, normalize_epoch_ms, now_epoch_ms,
+    SkillChip, SkillLabel, ToolActivityGroup, UNASSIGNED_QUEUE_SESSION_ID,
+    WorkBoardSnapshot, WorkBranchSummary, WorkContractProgress,
+    civil_month_day_in_tz, compute_daily_7d_in_tz, is_older_than_7d_in_tz,
+    local_days_ago, local_tz_offset_secs, matches_day_filter,
+    normalize_epoch_ms, now_epoch_ms,
 };
 pub use local_env::{
     EnvSeverity, LocalEnvCheck, LocalEnvDetail, LocalEnvSnapshot,
@@ -57,7 +59,7 @@ pub(crate) fn basename(path: &str) -> String {
         .to_owned()
 }
 
-pub(super) fn clip_label(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip_label(text: &str, max_chars: usize) -> String {
     let collapsed: String =
         text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = collapsed.chars();

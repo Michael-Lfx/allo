@@ -1,9 +1,9 @@
 //! Explicit UI state machine for the Progress Board (`StudioSurface::Board`).
 //!
 //! Keeps scope routing, time granularity, metric/filter toggles, calendar month
-//! selection, multi-agent context selection, and three-dot action drawer state
-//! cleanly separated so clicking an agent row NEVER opens the action drawer and
-//! switching scope ALWAYS resets the main scroll container to top.
+//! selection, multi-agent context selection, and window-root Trace modal state
+//! cleanly separated so switching scope ALWAYS resets the main scroll container
+//! to top and clears transient overlays.
 
 use std::collections::HashSet;
 
@@ -11,7 +11,8 @@ use chrono::{Datelike, Local};
 use gpui::{ScrollHandle, point, px};
 
 use crate::ConsumptionDim;
-use crate::ports::SessionBoardGroup;
+use crate::board::context_report::ContextCategoryKind;
+use crate::ports::{AgentPersonaRole, SessionBoardGroup};
 
 /// Minimum board content width (px) before stacking two-column bands into one.
 pub const BOARD_WIDE_MIN_W: f32 = 920.0;
@@ -91,6 +92,32 @@ pub enum TopologyViewMode {
     Gantt,
 }
 
+/// Active window-root modal launched from the Progress Board (`flowy_ui::ModalShell`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoardModal {
+    AgentTrace {
+        agent_id: String,
+        session_id: String,
+        agent_title: String,
+        role: AgentPersonaRole,
+    },
+    ContextDetail {
+        agent_id: String,
+        session_id: String,
+        focus_category: ContextCategoryKind,
+    },
+}
+
+impl BoardModal {
+    #[must_use]
+    pub const fn scope(&self) -> &'static str {
+        match self {
+            Self::AgentTrace { .. } => "board-agent-trace",
+            Self::ContextDetail { .. } => "board-context-detail",
+        }
+    }
+}
+
 /// Pure predicate deciding wide multi-column vs stacked single-column layout.
 #[must_use]
 pub fn is_wide_board_layout(board_width_px: f32) -> bool {
@@ -125,19 +152,21 @@ pub struct BoardState {
     pub deliverable_sub_tab: DeliverableSubTab,
     pub ledger_filter: LedgerFilter,
     pub task_filter: TaskFilter,
+    /// Whether the full-width Multi-Task Status card is expanded past its
+    /// default 5-row preview.
+    pub tasks_expanded: bool,
     pub topology_view: TopologyViewMode,
     /// Selected agent in Single-Session view (`"router"` or child `work_id`).
     pub selected_agent_id: String,
-    /// Agent whose `⋯` action drawer is expanded (`None` when closed).
-    pub action_drawer_agent_id: Option<String>,
-    /// Whether the inline redacted Trace section inside the action drawer is open.
-    pub show_trace_panel: bool,
+    /// Active window-root Board modal (`AgentTrace` or `ContextDetail`).
+    pub active_modal: Option<BoardModal>,
+    /// Whether finished child Works (`>= 3` alongside active Works) are expanded
+    /// in the Single-Session topology graph.
+    pub finished_works_expanded: bool,
     /// Active year/month/day on the automatic check-in calendar.
     pub cal_year: i32,
     pub cal_month: u32,
     pub cal_selected_day: Option<u32>,
-    /// Expanded context category keys (`"{agent_id}:{category_key}"`).
-    pub expanded_ctx_cats: HashSet<String>,
     /// Expanded turn IDs inside the single-session per-turn credits ledger.
     pub expanded_turn_ids: HashSet<String>,
     /// Whether the collapsible single-session per-turn ledger is expanded.
@@ -148,6 +177,8 @@ pub struct BoardState {
     pub board_scroll_handle: ScrollHandle,
     /// Persisted scroll handle for the fixed-height `224px` credits ledger.
     pub ledger_scroll_handle: ScrollHandle,
+    /// Persisted scroll handle for the `.contain_scroll()` `AgentTrace` modal list.
+    pub trace_modal_scroll_handle: ScrollHandle,
     /// Latest measured width of the Board root via `PrepaintBounds`.
     pub board_width_px: f32,
     /// Latest measured width of the Activity Heatmap stage via `PrepaintBounds`.
@@ -166,19 +197,20 @@ impl Default for BoardState {
             deliverable_sub_tab: DeliverableSubTab::Formats,
             ledger_filter: LedgerFilter::All,
             task_filter: TaskFilter::All,
+            tasks_expanded: false,
             topology_view: TopologyViewMode::OrchestrationTree,
             selected_agent_id: ROUTER_AGENT_ID.to_owned(),
-            action_drawer_agent_id: None,
-            show_trace_panel: false,
+            active_modal: None,
+            finished_works_expanded: false,
             cal_year: now.year(),
             cal_month: now.month(),
             cal_selected_day: Some(now.day()),
-            expanded_ctx_cats: HashSet::new(),
             expanded_turn_ids: HashSet::new(),
             show_turn_ledger: false,
             override_ack_key: None,
             board_scroll_handle: ScrollHandle::new(),
             ledger_scroll_handle: ScrollHandle::new(),
+            trace_modal_scroll_handle: ScrollHandle::new(),
             board_width_px: 1080.0,
             heatmap_width_px: 520.0,
             scroll_reset_count: 0,
@@ -213,9 +245,10 @@ impl BoardState {
         let changed = self.scope != BoardScope::Global;
         self.scope = BoardScope::Global;
         ROUTER_AGENT_ID.clone_into(&mut self.selected_agent_id);
-        self.action_drawer_agent_id = None;
-        self.show_trace_panel = false;
+        self.active_modal = None;
+        self.finished_works_expanded = false;
         self.show_turn_ledger = false;
+        self.tasks_expanded = false;
         self.override_ack_key = None;
         if changed {
             self.scroll_to_top();
@@ -226,10 +259,10 @@ impl BoardState {
     pub fn enter_session(&mut self, session_id: String) {
         let changed = self.selected_session_id() != Some(session_id.as_str());
         self.scope = BoardScope::Session(session_id);
+        self.active_modal = None;
         if changed {
             ROUTER_AGENT_ID.clone_into(&mut self.selected_agent_id);
-            self.action_drawer_agent_id = None;
-            self.show_trace_panel = false;
+            self.finished_works_expanded = false;
             self.show_turn_ledger = false;
             self.expanded_turn_ids.clear();
             self.override_ack_key = None;
@@ -237,31 +270,51 @@ impl BoardState {
         }
     }
 
-    /// Selects an agent for context reporting ONLY (never opens or toggles
-    /// `action_drawer_agent_id`).
+    /// Selects an agent for context reporting.
     pub fn select_agent(&mut self, agent_id: String) {
         self.selected_agent_id = agent_id;
     }
 
-    /// Toggles the `⋯` three-dot action drawer for `agent_id` and focuses that
-    /// agent's context report.
-    pub fn toggle_action_drawer(&mut self, agent_id: String) {
-        self.selected_agent_id.clone_from(&agent_id);
-        if self.action_drawer_agent_id.as_deref() == Some(agent_id.as_str()) {
-            self.action_drawer_agent_id = None;
-            self.show_trace_panel = false;
-        } else {
-            self.action_drawer_agent_id = Some(agent_id);
-            self.show_trace_panel = false;
-            self.override_ack_key = None;
-        }
+    /// Clears transient board controls (override ack and active modal) when
+    /// navigating away from the current board view.
+    pub fn close_action_drawer(&mut self) {
+        self.override_ack_key = None;
+        self.active_modal = None;
     }
 
-    /// Closes any expanded agent action drawer cleanly.
-    pub fn close_action_drawer(&mut self) {
-        self.action_drawer_agent_id = None;
-        self.show_trace_panel = false;
-        self.override_ack_key = None;
+    /// Opens the Agent Execution Trace modal for one agent/session.
+    pub fn open_agent_trace(
+        &mut self,
+        agent_id: String,
+        session_id: String,
+        agent_title: String,
+        role: AgentPersonaRole,
+    ) {
+        self.active_modal = Some(BoardModal::AgentTrace {
+            agent_id,
+            session_id,
+            agent_title,
+            role,
+        });
+    }
+
+    /// Opens the Context Usage Detail modal focused on `focus_category`.
+    pub fn open_context_detail(
+        &mut self,
+        agent_id: String,
+        session_id: String,
+        focus_category: ContextCategoryKind,
+    ) {
+        self.active_modal = Some(BoardModal::ContextDetail {
+            agent_id,
+            session_id,
+            focus_category,
+        });
+    }
+
+    /// Closes any active Board modal cleanly.
+    pub fn close_modal(&mut self) {
+        self.active_modal = None;
     }
 
     /// Shifts the check-in calendar by `delta` months (`-1` or `+1`), clamping
@@ -287,13 +340,6 @@ impl BoardState {
                 Some(1)
             };
         Some(self.calendar_ym())
-    }
-
-    /// Toggles one collapsible context category (`"{agent_id}:{category}"`).
-    pub fn toggle_ctx_category(&mut self, key: String) {
-        if !self.expanded_ctx_cats.insert(key.clone()) {
-            self.expanded_ctx_cats.remove(&key);
-        }
     }
 
     /// Toggles one turn row inside the single-session credits ledger.
@@ -323,13 +369,13 @@ impl BoardState {
         self.scope = BoardScope::Global;
         self.activity_metric = ActivityMetric::Tasks;
         ROUTER_AGENT_ID.clone_into(&mut self.selected_agent_id);
-        self.action_drawer_agent_id = None;
-        self.show_trace_panel = false;
+        self.active_modal = None;
+        self.finished_works_expanded = false;
         self.show_turn_ledger = false;
-        self.expanded_ctx_cats.clear();
         self.expanded_turn_ids.clear();
         self.override_ack_key = None;
         self.ledger_filter = LedgerFilter::All;
         self.task_filter = TaskFilter::All;
+        self.tasks_expanded = false;
     }
 }

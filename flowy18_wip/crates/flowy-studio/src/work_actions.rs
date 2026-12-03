@@ -217,21 +217,16 @@ impl StudioPanel {
     }
 
     /// Resolves whichever session (or synthetic unassigned bucket) is currently
-    /// displaying the Trace tab across the Progress Board or Chat Right Drawer.
+    /// displaying the Trace tab across the Progress Board modal/drawer or Chat Right Drawer.
     #[must_use]
     pub(crate) fn active_trace_session_id(&self) -> Option<String> {
         if self.surface == StudioSurface::Board
-            && self.board_state.show_trace_panel
+            && let Some(crate::board::state::BoardModal::AgentTrace {
+                session_id,
+                ..
+            }) = &self.board_state.active_modal
         {
-            return self
-                .board_state
-                .action_drawer_agent_id
-                .as_deref()
-                .filter(|id| *id != crate::board::state::ROUTER_AGENT_ID)
-                .map(str::to_owned)
-                .or_else(|| {
-                    self.board_state.selected_session_id().map(str::to_owned)
-                });
+            return Some(session_id.clone());
         }
         if self.drawer_open
             && self.drawer_tab == crate::drawer::DrawerTab::Trace
@@ -280,13 +275,81 @@ impl StudioPanel {
         self.popover.scope()
     }
 
-    /// Dismisses whichever Studio popover or Board narrow drawer matches `scope`.
+    /// Overlay scope identifier of the active window-root Progress Board modal, if any.
+    #[must_use]
+    pub fn active_board_modal_scope(&self) -> Option<&'static str> {
+        (self.surface == StudioSurface::Board)
+            .then(|| {
+                self.board_state
+                    .active_modal
+                    .as_ref()
+                    .map(crate::board::state::BoardModal::scope)
+            })
+            .flatten()
+    }
+
+    /// Opens the Progress Board Agent Execution Trace modal and primes `cached_trace`.
+    pub(crate) fn open_board_agent_trace(
+        &mut self,
+        agent_id: String,
+        session_id: String,
+        agent_title: String,
+        role: crate::ports::AgentPersonaRole,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        self.board_state
+            .trace_modal_scroll_handle
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        self.board_state.open_agent_trace(
+            agent_id,
+            session_id.clone(),
+            agent_title,
+            role,
+        );
+        self.refresh_trace_cache_for(&session_id);
+        cx.notify();
+    }
+
+    /// Opens the Progress Board Context Usage Detail modal focused on `focus_category`.
+    pub(crate) fn open_board_context_detail(
+        &mut self,
+        agent_id: String,
+        session_id: String,
+        focus_category: crate::board::context_report::ContextCategoryKind,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_all_popovers();
+        self.board_state.open_context_detail(
+            agent_id,
+            session_id,
+            focus_category,
+        );
+        cx.notify();
+    }
+
+    /// Closes any active window-root Progress Board modal cleanly.
+    pub fn close_board_modal(&mut self, cx: &mut Context<'_, Self>) {
+        if self.board_state.active_modal.take().is_some() {
+            self.refresh_trace_cache();
+            cx.notify();
+        }
+    }
+
+    /// Dismisses whichever Studio popover, Board modal, or Board narrow drawer matches `scope`.
     /// Returns `true` when state changed and notified observers.
     pub fn dismiss_overlay(
         &mut self,
         scope: &str,
         cx: &mut Context<'_, Self>,
     ) -> bool {
+        if matches!(scope, "board-agent-trace" | "board-context-detail") {
+            if self.active_board_modal_scope() == Some(scope) {
+                self.close_board_modal(cx);
+                return true;
+            }
+            return false;
+        }
         if scope == "board-inspector-drawer" {
             if !self.has_board_drawer() {
                 return false;
@@ -960,15 +1023,45 @@ impl StudioPanel {
                             crate::board::state::ROUTER_AGENT_ID.to_owned(),
                         );
                     }
-                    if let Some(drawer_agent) =
-                        self.board_state.action_drawer_agent_id.as_deref()
-                        && drawer_agent != crate::board::state::ROUTER_AGENT_ID
-                        && !group
-                            .child_workers
-                            .iter()
-                            .any(|w| w.session_id == drawer_agent)
+                    let modal_stale = match self
+                        .board_state
+                        .active_modal
+                        .as_ref()
                     {
-                        self.board_state.close_action_drawer();
+                        Some(crate::board::state::BoardModal::AgentTrace {
+                            agent_id,
+                            session_id,
+                            ..
+                        }) => {
+                            if agent_id == crate::board::state::ROUTER_AGENT_ID
+                            {
+                                session_id != &group.session_id
+                            } else {
+                                !group
+                                    .child_workers
+                                    .iter()
+                                    .any(|w| w.session_id == *agent_id)
+                            }
+                        }
+                        Some(
+                            crate::board::state::BoardModal::ContextDetail {
+                                agent_id,
+                                session_id,
+                                ..
+                            },
+                        ) => {
+                            session_id != &group.session_id
+                                || (agent_id
+                                    != crate::board::state::ROUTER_AGENT_ID
+                                    && !group
+                                        .child_workers
+                                        .iter()
+                                        .any(|w| w.session_id == *agent_id))
+                        }
+                        None => false,
+                    };
+                    if modal_stale {
+                        self.board_state.close_modal();
                     }
                 }
             }
@@ -1012,10 +1105,10 @@ impl StudioPanel {
         cx.notify();
     }
 
-    /// Closes any expanded Board agent action drawer cleanly.
+    /// Closes any active Board modal or transient override acknowledgement cleanly.
     pub fn close_board_drawer(&mut self, cx: &mut Context<'_, Self>) {
-        if self.board_state.action_drawer_agent_id.is_some()
-            || self.board_state.show_trace_panel
+        if self.board_state.active_modal.is_some()
+            || self.board_state.override_ack_key.is_some()
         {
             self.board_state.close_action_drawer();
             self.refresh_trace_cache();

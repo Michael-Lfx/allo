@@ -1,17 +1,22 @@
 //! Single-Session Board surface (`BoardScope::Session(session_id)`).
 //!
-//! Layout:
-//! - Band 1 (Above-the-Fold Hero):
-//!   * Left (7 cols): Pure visual Execution Topology (`OrchestrationTree` | `Gantt`).
-//!     Zero bottom error/retry banner; clicking any node ONLY switches `selected_agent_id`.
-//!   * Right (5 cols): Agent Status & Control Strip (Router + urgency-sorted Child Works).
-//!     Zero `.border_l_2()`. Clicking the row body ONLY switches `selected_agent_id`.
-//!     Dedicated `⋯` three-dot `IconButton` (with amber/red indicator pip when intervention
-//!     is needed, zero text label) toggles `action_drawer_agent_id` with wired actions.
-//! - Band 2 (Side-by-Side):
-//!   * Left (5 cols): Session Data Overview (Work composition, honest 4-tier & per-turn
-//!     credits mini-bars + collapsible `calls[]` ledger, and All-Agent Context Water-Level).
-//!   * Right (7 cols): Active Agent Independent Context Report (`context_report.rs`).
+//! 4-Band Zero-Jitter Layout:
+//! - Band 1 (Full-Width, Natural Height): Live `Flowy` Lead mission banner +
+//!   Personified Execution Topology (`OrchestrationTree` | `Gantt`) with
+//!   dual-layer monochrome SVG avatars, mini stage steppers, single-line clamped
+//!   speech bubbles, slim Work metadata + compact context meter, bold-selected
+//!   Bezier edges + flowing light beads, provenance-aware deliverable chips,
+//!   window-root `AgentTrace` modal launcher, and an urgent-only intervention
+//!   strip (`NeedsApproval` / `DeliveryFailed` / `ReceiptState::Dead`; zero
+//!   height change on node selection).
+//! - Band 2 (Full-Width, Fixed Height): Session Data Overview (`execution mix`
+//!   + `session credits` 1:1 duo, zero Taffy collapse on narrow viewports).
+//! - Band 3 (Balanced 2-Col `.items_stretch()`, Top-Edge Flush, Permanently
+//!   Fixed Height): Left = All-Agent Context Water-Level comparison card |
+//!   Right = Active Agent Independent Context Report (5 fixed single-line rows
+//!   opening window-root `BoardModal::ContextDetail`).
+//! - Band 4 (Full-Width Bottom, Optional): Independent collapsible Per-Turn
+//!   Model Call Ledger at page floor (expanding pushes nothing below it).
 
 use flowy_agent::{ReceiptState, SessionTurnTracking, WorkAccessMode};
 use flowy_ui as theme;
@@ -25,16 +30,18 @@ use crate::board::charts::{
     BarDatum, EdgeTone, InteractiveBarChart, OrchestrationEdgeColumn,
 };
 use crate::board::context_report::{
-    AgentContextReport, context_pressure_color,
+    AgentContextReport, context_pressure_color, format_tokens_compact,
 };
+use crate::board::persona_role_label_key;
 use crate::board::state::{
     ROUTER_AGENT_ID, TopologyViewMode, is_wide_board_layout,
 };
 use crate::credits::{BillingMode, grouped};
 use crate::panel::{StudioEvent, StudioPanel};
 use crate::ports::{
-    BranchPhase, ChildWorkDelegation, SessionBoardGroup, WorkBranchSummary,
-    normalize_epoch_ms,
+    AgentActionKind, AgentLiveActivity, AgentPersonaRole, AgentStageTrack,
+    BranchPhase, ChildWorkDelegation, SessionBoardGroup, ToolActivityGroup,
+    WorkBranchSummary, normalize_epoch_ms,
 };
 
 /// Urgency-ordered work status classification for single-session visuals.
@@ -202,21 +209,47 @@ impl StudioPanel {
                 )
         };
 
+        let rel_time =
+            self.format_relative_time(group.updated_at, now_ms, tz_offset_secs);
+        let time_ctx = (now_ms, tz_offset_secs);
+
         let topo_card = self.render_pure_topology_card(
+            group,
+            &sorted_works,
+            &reports,
+            selected_id,
+            time_ctx,
+            cx,
+        );
+
+        let (overview_card, turn_ledger_card) = self
+            .render_session_overview_band_card(
+                group,
+                &sorted_works,
+                &rel_time,
+                wide,
+                cx,
+            );
+
+        let compare_card = self.render_agent_context_compare_card(
             group,
             &sorted_works,
             &reports,
             selected_id,
             cx,
         );
-        let ctrl_card = self.render_agent_control_strip_card(
-            group,
-            &sorted_works,
-            selected_id,
-            cx,
-        );
+        let context_card = match active_report {
+            Some(rep) => self.render_agent_context_report_card(
+                &group.session_id,
+                rep,
+                active_dot,
+                wide,
+                cx,
+            ),
+            None => div().into_any_element(),
+        };
 
-        let band1 = if wide {
+        let band3 = if wide {
             div()
                 .w_full()
                 .flex()
@@ -228,43 +261,8 @@ impl StudioPanel {
                         .flex_grow(1.0)
                         .flex_basis(px(0.))
                         .min_w_0()
-                        .child(topo_card),
+                        .child(compare_card),
                 )
-                .child(div().w(px(390.)).flex_none().child(ctrl_card))
-        } else {
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(self.theme.space(14.))
-                .child(topo_card)
-                .child(ctrl_card)
-        };
-
-        let metrics_card = self.render_session_data_overview_card(
-            group,
-            &sorted_works,
-            &reports,
-            selected_id,
-            now_ms,
-            tz_offset_secs,
-            cx,
-        );
-        let context_card = match active_report {
-            Some(rep) => {
-                self.render_agent_context_report_card(rep, active_dot, wide, cx)
-            }
-            None => div().into_any_element(),
-        };
-
-        let band2 = if wide {
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(self.theme.space(14.))
-                .child(div().w(px(410.)).flex_none().child(metrics_card))
                 .child(
                     div()
                         .flex_grow(1.0)
@@ -278,7 +276,7 @@ impl StudioPanel {
                 .flex()
                 .flex_col()
                 .gap(self.theme.space(14.))
-                .child(metrics_card)
+                .child(compare_card)
                 .child(context_card)
         };
 
@@ -288,13 +286,15 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(self.theme.space(14.))
-            .child(band1)
-            .child(band2)
+            .child(topo_card)
+            .child(overview_card)
+            .child(band3)
+            .when_some(turn_ledger_card, gpui::ParentElement::child)
             .into_any_element()
     }
 
     // -----------------------------------------------------------------------
-    // Band 1 Left: Pure Visual Execution Topology (Orchestration Tree / Gantt)
+    // Band 1 (Full-Width, Natural Height): Execution Topology & Live Mission
     // -----------------------------------------------------------------------
 
     fn render_pure_topology_card(
@@ -303,6 +303,7 @@ impl StudioPanel {
         works: &[&ChildWorkDelegation],
         reports: &[AgentContextReport],
         selected_id: &str,
+        time: (u64, i32),
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let mode = self.board_state.topology_view;
@@ -330,6 +331,10 @@ impl StudioPanel {
             cx,
         );
 
+        let rel_time =
+            self.format_relative_time(group.updated_at, time.0, time.1);
+        let mission_banner =
+            self.render_lead_mission_banner(group, works, &rel_time);
         let visual = match mode {
             TopologyViewMode::OrchestrationTree => self
                 .render_orchestration_tree_stage(
@@ -337,6 +342,7 @@ impl StudioPanel {
                     works,
                     reports,
                     selected_id,
+                    time,
                     cx,
                 ),
             TopologyViewMode::Gantt => self.render_gantt_chart_stage(
@@ -347,10 +353,11 @@ impl StudioPanel {
                 cx,
             ),
         };
+        let intervention_strip =
+            self.render_actionable_intervention_strip(group, works, cx);
 
         div()
             .w_full()
-            .h_full()
             .p(self.theme.space(14.))
             .rounded(self.theme.radius_card())
             .border_1()
@@ -388,10 +395,10 @@ impl StudioPanel {
                     )
                     .child(seg),
             )
+            .child(mission_banner)
             .child(
                 div()
                     .w_full()
-                    .flex_1()
                     .p(self.theme.space(12.))
                     .rounded(self.theme.radius_tile())
                     .border_1()
@@ -399,11 +406,389 @@ impl StudioPanel {
                     .bg(self.theme.canvas())
                     .flex()
                     .flex_col()
-                    .justify_between()
                     .gap(px(10.))
                     .child(visual),
             )
+            .when_some(intervention_strip, gpui::ParentElement::child)
             .into_any_element()
+    }
+
+    fn render_lead_mission_banner(
+        &self,
+        group: &SessionBoardGroup,
+        works: &[&ChildWorkDelegation],
+        rel_time: &str,
+    ) -> AnyElement {
+        let err_n = works
+            .iter()
+            .filter(|w| {
+                AgentVisualState::from_worker(w) == AgentVisualState::Error
+            })
+            .count();
+        let dec_n = works
+            .iter()
+            .filter(|w| {
+                AgentVisualState::from_worker(w) == AgentVisualState::Decision
+            })
+            .count();
+        let run_n = works
+            .iter()
+            .filter(|w| {
+                AgentVisualState::from_worker(w) == AgentVisualState::Running
+            })
+            .count();
+
+        let (accent_bg, accent_border, accent_fg, mission_text) = if err_n > 0 {
+            (
+                self.theme.viz_danger_bg(),
+                self.theme.danger().opacity(0.35),
+                self.theme.danger(),
+                self.tf(
+                    "board.mission_banner_error",
+                    &[("count", &err_n.to_string())],
+                ),
+            )
+        } else if dec_n > 0 {
+            (
+                self.theme.viz_warn_bg(),
+                self.theme.viz_warn().opacity(0.35),
+                self.theme.viz_warn_ink(),
+                self.tf(
+                    "board.mission_banner_decision",
+                    &[("count", &dec_n.to_string())],
+                ),
+            )
+        } else if run_n > 0 {
+            (
+                self.theme.viz_blue_bg(),
+                self.theme.viz_blue().opacity(0.35),
+                self.theme.viz_blue_ink(),
+                self.tf(
+                    "board.mission_banner_running",
+                    &[
+                        ("running", &run_n.to_string()),
+                        ("total", &works.len().to_string()),
+                    ],
+                ),
+            )
+        } else if !works.is_empty() {
+            (
+                self.theme.canvas(),
+                self.theme.hairline(),
+                self.theme.ink(),
+                self.tf(
+                    "board.mission_banner_all_done",
+                    &[("count", &works.len().to_string())],
+                ),
+            )
+        } else if group.has_error {
+            (
+                self.theme.viz_danger_bg(),
+                self.theme.danger().opacity(0.35),
+                self.theme.danger(),
+                self.t("board.mission_banner_direct_error"),
+            )
+        } else if group.has_blocker {
+            (
+                self.theme.viz_warn_bg(),
+                self.theme.viz_warn().opacity(0.35),
+                self.theme.viz_warn_ink(),
+                self.t("board.mission_banner_direct_decision"),
+            )
+        } else if group.is_running {
+            (
+                self.theme.viz_blue_bg(),
+                self.theme.viz_blue().opacity(0.35),
+                self.theme.viz_blue_ink(),
+                self.t("board.mission_banner_direct_running"),
+            )
+        } else {
+            (
+                self.theme.canvas(),
+                self.theme.hairline(),
+                self.theme.ink(),
+                self.t("board.mission_banner_direct_done"),
+            )
+        };
+
+        div()
+            .id("board-lead-mission-banner")
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(self.theme.radius_tile())
+            .border_1()
+            .border_color(accent_border)
+            .bg(accent_bg)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(self.render_persona_avatar(
+                        AgentPersonaRole::Lead,
+                        group.router_activity.action,
+                        30.0,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(self.theme.ink())
+                                    .child(self.t("board.lead_assistant_name")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(accent_fg)
+                                    .child(mission_text),
+                            ),
+                    ),
+            )
+            .when(!rel_time.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(self.theme.muted())
+                        .child(rel_time.to_owned()),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn format_agent_speech(
+        &self,
+        activity: &AgentLiveActivity,
+        fallback: &str,
+    ) -> String {
+        let base = match activity.action {
+            AgentActionKind::Thinking { duration_secs }
+                if duration_secs > 0 =>
+            {
+                self.tf(
+                    "board.action_thinking_secs",
+                    &[("secs", &duration_secs.to_string())],
+                )
+            }
+            AgentActionKind::Thinking { .. } => self.t("board.action_thinking"),
+            AgentActionKind::ActingTool(group) => match group {
+                ToolActivityGroup::WebSearch => self.t("board.action_tool_web"),
+                ToolActivityGroup::WorkspaceRead => {
+                    self.t("board.action_tool_read")
+                }
+                ToolActivityGroup::WorkspaceWrite => {
+                    self.t("board.action_tool_write")
+                }
+                ToolActivityGroup::Shell => self.t("board.action_tool_shell"),
+                ToolActivityGroup::SkillMcp => {
+                    self.t("board.action_tool_skill")
+                }
+                ToolActivityGroup::Generic => {
+                    self.t("board.action_tool_generic")
+                }
+            },
+            AgentActionKind::Verifying => self.t("board.action_verifying"),
+            AgentActionKind::NeedsApproval => {
+                self.t("board.action_waiting_decision")
+            }
+            AgentActionKind::Error => self.t("board.action_hit_error"),
+            AgentActionKind::Completed => self.t("board.action_completed"),
+            AgentActionKind::Idle => self.t("board.action_idle"),
+        };
+
+        let detail = activity
+            .live_excerpt
+            .as_deref()
+            .map(|raw| crate::sanitize_user_facing_summary(raw, &|k| self.t(k)))
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty() && text.as_str() != base.as_str())
+            .or_else(|| {
+                let sanitized =
+                    crate::sanitize_user_facing_summary(fallback, &|k| {
+                        self.t(k)
+                    });
+                let trimmed = sanitized.trim();
+                (!trimmed.is_empty() && trimmed != base)
+                    .then(|| trimmed.to_owned())
+            });
+
+        match detail {
+            Some(snippet) => format!("{base}: {snippet}"),
+            None => base,
+        }
+    }
+
+    fn render_stage_stepper(
+        &self,
+        stages: AgentStageTrack,
+        compact: bool,
+    ) -> AnyElement {
+        let mut steps: Vec<(&'static str, Rgba)> = vec![
+            (
+                "board.stage_received",
+                if stages.received {
+                    self.theme.viz_green()
+                } else {
+                    self.theme.control_border()
+                },
+            ),
+            (
+                "board.stage_thought",
+                if stages.thought {
+                    self.theme.viz_green()
+                } else if stages.received {
+                    self.theme.viz_blue()
+                } else {
+                    self.theme.control_border()
+                },
+            ),
+            (
+                "board.stage_acted",
+                if stages.acted {
+                    self.theme.viz_green()
+                } else if stages.thought && !stages.delivered {
+                    self.theme.viz_blue()
+                } else {
+                    self.theme.control_border()
+                },
+            ),
+        ];
+        if stages.has_verify_stage {
+            steps.push((
+                "board.stage_verified",
+                if stages.verified_warn {
+                    self.theme.viz_warn()
+                } else if stages.verified_ok {
+                    self.theme.viz_green()
+                } else if stages.acted {
+                    self.theme.viz_blue()
+                } else {
+                    self.theme.control_border()
+                },
+            ));
+        }
+        steps.push((
+            "board.stage_delivered",
+            if stages.delivered {
+                self.theme.viz_green()
+            } else {
+                self.theme.control_border()
+            },
+        ));
+
+        if compact {
+            let active_key = if stages.delivered {
+                "board.stage_delivered"
+            } else if stages.has_verify_stage
+                && (stages.verified_warn || stages.verified_ok || stages.acted)
+            {
+                "board.stage_verified"
+            } else if stages.acted {
+                "board.stage_acted"
+            } else if stages.thought {
+                "board.stage_thought"
+            } else {
+                "board.stage_received"
+            };
+            let mut dots =
+                div().flex_1().min_w_0().flex().items_center().gap(px(3.));
+            for (idx, (_, dot_col)) in steps.into_iter().enumerate() {
+                if idx > 0 {
+                    dots = dots.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(6.))
+                            .h(px(1.5))
+                            .bg(self.theme.hairline()),
+                    );
+                }
+                dots = dots.child(
+                    div()
+                        .size(px(6.))
+                        .flex_none()
+                        .rounded(self.theme.radius_pill())
+                        .bg(dot_col),
+                );
+            }
+            return div()
+                .w_full()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(dots)
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(64.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(px(9.5))
+                        .text_color(self.theme.muted())
+                        .child(self.t(active_key)),
+                )
+                .into_any_element();
+        }
+
+        let mut row = div()
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(4.));
+        for (idx, (label_key, dot_col)) in steps.into_iter().enumerate() {
+            if idx > 0 {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(6.))
+                        .h(px(1.5))
+                        .bg(self.theme.hairline()),
+                );
+            }
+            row = row.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded(self.theme.radius_pill())
+                            .bg(dot_col),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(self.theme.muted())
+                            .child(self.t(label_key)),
+                    ),
+            );
+        }
+        row.into_any_element()
     }
 
     fn render_orchestration_tree_stage(
@@ -412,107 +797,323 @@ impl StudioPanel {
         works: &[&ChildWorkDelegation],
         reports: &[AgentContextReport],
         selected_id: &str,
+        time: (u64, i32),
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let router_state = AgentVisualState::from_session(group);
         let router_pct = reports.first().map_or(0, |r| r.usage_pct);
         let router_selected = selected_id == ROUTER_AGENT_ID;
         let router_free = 100_u8.saturating_sub(router_pct);
+        let hover_bg = self.theme.soft();
+        let hover_bd = self.theme.control_border_hover();
+        let router_speech = self.format_agent_speech(
+            &group.router_activity,
+            &self.t(router_state.label_key()),
+        );
 
         if works.is_empty() {
-            let direct_node = theme::interactive(
-                "topo-node-router-direct",
-                self.t("board.router_direct_title"),
+            let trace_sid = group.session_id.clone();
+            let trace_title = self.t("board.lead_assistant_name");
+            let quick_trace = theme::IconButton::new(
+                "board-topo-trace-router-direct",
+                self.t("board.action_view_trace"),
+                theme::icons::list().size(px(13.)),
+            )
+            .framed()
+            .extent(px(24.))
+            .variant(theme::ControlVariant::Ghost)
+            .render(
                 &self.theme,
-            )
-            .w(px(268.))
-            .p(px(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(if router_selected {
-                self.theme.ink()
-            } else {
-                router_state.border_color(self.theme)
-            })
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(router_state.pill_fg(self.theme))
-                    .child(self.t("board.router_direct_title")),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(self.theme.ink())
-                    .child(self.t("board.router_no_works")),
-            )
-            .child(self.render_node_context_bar(router_pct, router_free))
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
-                cx.notify();
-            }));
+                cx.listener(move |panel, _, _, cx| {
+                    panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
+                    panel.open_board_agent_trace(
+                        ROUTER_AGENT_ID.to_owned(),
+                        trace_sid.clone(),
+                        trace_title.clone(),
+                        AgentPersonaRole::Lead,
+                        cx,
+                    );
+                }),
+            );
+
+            let direct_body =
+                theme::interactive(
+                    "topo-node-router-direct",
+                    self.t("board.router_direct_title"),
+                    &self.theme,
+                )
+                .flex_1()
+                .min_w_0()
+                .p(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(self.render_persona_avatar(
+                            AgentPersonaRole::Lead,
+                            group.router_activity.action,
+                            34.0,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(
+                                                    FontWeight::SEMIBOLD,
+                                                )
+                                                .text_color(self.theme.ink())
+                                                .child(self.t(
+                                                    "board.lead_assistant_name",
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(
+                                                    self.theme.radius_pill(),
+                                                )
+                                                .bg(router_state
+                                                    .soft_bg(self.theme))
+                                                .text_size(px(10.))
+                                                .font_weight(
+                                                    FontWeight::SEMIBOLD,
+                                                )
+                                                .text_color(
+                                                    router_state
+                                                        .pill_fg(self.theme),
+                                                )
+                                                .child(self.t(
+                                                    router_state.label_key(),
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(self.theme.muted())
+                                        .child(self.t("board.router_no_works")),
+                                ),
+                        ),
+                )
+                .child(
+                    self.render_stage_stepper(
+                        group.router_activity.stages,
+                        false,
+                    ),
+                )
+                .child(
+                    div()
+                        .id("board-router-speech")
+                        .debug_selector(|| "board-router-speech".to_owned())
+                        .role(Role::Status)
+                        .aria_label(router_speech.clone())
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(self.theme.hairline())
+                        .bg(self.theme.canvas())
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(self.theme.ink())
+                        .child(router_speech)
+                        .test_support(),
+                )
+                .child(self.render_node_context_bar(router_pct, router_free))
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
+                    cx.notify();
+                }));
+
+            let direct_card = div()
+                .w_full()
+                .max_w(px(460.))
+                .rounded(self.theme.radius_card())
+                .border_1()
+                .border_color(if router_selected {
+                    self.theme.ink()
+                } else {
+                    router_state.border_color(self.theme)
+                })
+                .bg(self.theme.card())
+                .hover(move |s| s.bg(hover_bg).border_color(hover_bd))
+                .overflow_hidden()
+                .flex()
+                .items_start()
+                .child(direct_body)
+                .child(
+                    div()
+                        .flex_none()
+                        .pt(px(12.))
+                        .pr(px(12.))
+                        .child(quick_trace),
+                );
 
             return div()
                 .w_full()
-                .min_h(px(140.))
+                .py(px(6.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(direct_node)
+                .child(direct_card)
                 .into_any_element();
         }
 
-        let router_card = theme::interactive(
+        // Collapse finished works when active works exist AND finished >= 3,
+        // keeping the currently selected agent ALWAYS visible without ever
+        // emitting a "Show 0 more" toggle.
+        let is_worker_active = |w: &&ChildWorkDelegation| {
+            matches!(
+                AgentVisualState::from_worker(w),
+                AgentVisualState::Error
+                    | AgentVisualState::Decision
+                    | AgentVisualState::Running
+            )
+        };
+        let active_count = works.iter().filter(|w| is_worker_active(w)).count();
+        let finished_count = works.len().saturating_sub(active_count);
+        let can_collapse_finished = active_count > 0 && finished_count >= 3;
+        let selected_is_finished = works
+            .iter()
+            .any(|w| w.session_id == selected_id && !is_worker_active(w));
+        let extra_finished_quota: usize =
+            if selected_is_finished { 1 } else { 2 };
+        let visible_works: Vec<&ChildWorkDelegation> = if can_collapse_finished
+            && !self.board_state.finished_works_expanded
+        {
+            let mut shown_finished = 0_usize;
+            works
+                .iter()
+                .copied()
+                .filter(|w| {
+                    if is_worker_active(w) || w.session_id == selected_id {
+                        true
+                    } else if shown_finished < extra_finished_quota {
+                        shown_finished += 1;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .collect()
+        } else {
+            works.to_vec()
+        };
+        let hidden_finished_count =
+            works.len().saturating_sub(visible_works.len());
+
+        let router_trace_sid = group.session_id.clone();
+        let router_trace_title = self.t("board.lead_assistant_name");
+        let router_quick_trace = theme::IconButton::new(
+            "board-topo-trace-router",
+            self.t("board.action_view_trace"),
+            theme::icons::list().size(px(12.)),
+        )
+        .framed()
+        .extent(px(22.))
+        .variant(theme::ControlVariant::Ghost)
+        .render(
+            &self.theme,
+            cx.listener(move |panel, _, _, cx| {
+                panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
+                panel.open_board_agent_trace(
+                    ROUTER_AGENT_ID.to_owned(),
+                    router_trace_sid.clone(),
+                    router_trace_title.clone(),
+                    AgentPersonaRole::Lead,
+                    cx,
+                );
+            }),
+        );
+
+        let router_body = theme::interactive(
             "topo-node-router",
             self.t("board.router_agent_label"),
             &self.theme,
         )
-        .w(px(154.))
-        .flex_none()
+        .flex_1()
+        .min_w_0()
         .p(px(12.))
-        .rounded(self.theme.radius_card())
-        .border_1()
-        .border_color(if router_selected {
-            self.theme.ink()
-        } else {
-            router_state.border_color(self.theme)
-        })
-        .bg(self.theme.card())
+        .pr(px(4.))
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(7.))
         .child(
             div()
+                .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(8.))
+                .child(self.render_persona_avatar(
+                    AgentPersonaRole::Lead,
+                    group.router_activity.action,
+                    28.0,
+                ))
                 .child(
                     div()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(router_state.pill_fg(self.theme))
-                        .child(self.t("board.router_node_tag")),
-                )
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded(self.theme.radius_pill())
-                        .bg(router_state.dot_color(self.theme)),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(self.theme.ink())
+                                .child(self.t("board.lead_assistant_name")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(router_state.pill_fg(self.theme))
+                                .child(self.t(router_state.label_key())),
+                        ),
                 ),
         )
+        .child(self.render_stage_stepper(group.router_activity.stages, true))
         .child(
             div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(self.theme.ink())
-                .child(self.t(router_state.label_key())),
+                .id("board-router-speech")
+                .debug_selector(|| "board-router-speech".to_owned())
+                .role(Role::Status)
+                .aria_label(router_speech.clone())
+                .w_full()
+                .px(px(7.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(self.theme.canvas())
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .text_size(px(10.5))
+                .text_color(self.theme.muted())
+                .child(router_speech)
+                .test_support(),
         )
         .child(self.render_node_context_bar(router_pct, router_free))
         .child(
@@ -529,10 +1130,37 @@ impl StudioPanel {
             cx.notify();
         }));
 
-        let edge_tones: Vec<EdgeTone> = works
+        let router_card = div()
+            .w(px(224.))
+            .flex_none()
+            .rounded(self.theme.radius_card())
+            .border_1()
+            .border_color(if router_selected {
+                self.theme.ink()
+            } else {
+                router_state.border_color(self.theme)
+            })
+            .bg(self.theme.card())
+            .hover(move |s| s.bg(hover_bg).border_color(hover_bd))
+            .overflow_hidden()
+            .flex()
+            .items_start()
+            .child(router_body)
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(10.))
+                    .pr(px(8.))
+                    .child(router_quick_trace),
+            );
+
+        let edge_tones: Vec<EdgeTone> = visible_works
             .iter()
             .map(|w| AgentVisualState::from_worker(w).edge_tone())
             .collect();
+        let selected_work_idx = visible_works
+            .iter()
+            .position(|w| w.session_id == selected_id);
         let has_active_edge = edge_tones
             .iter()
             .any(|t| matches!(t, EdgeTone::Running | EdgeTone::Decision));
@@ -542,33 +1170,39 @@ impl StudioPanel {
         let edge_column_inner: AnyElement = if has_active_edge && !reduced {
             let tones_anim = edge_tones;
             div()
-                .w(px(40.))
+                .w(px(44.))
                 .flex_1()
                 .flex()
                 .flex_col()
                 .with_animation(
                     "board-topo-edges-pulse",
-                    Animation::new(crate::motion::RING_PULSE)
-                        .repeat()
-                        .with_easing(crate::motion::pulsing_sine()),
+                    Animation::new(crate::motion::RING_PULSE).repeat(),
                     move |el, delta| {
-                        let alpha = 0.45_f32.mul_add(delta, 0.50);
-                        el.child(OrchestrationEdgeColumn::new(
-                            tones_anim.clone(),
-                            edge_col_theme,
-                            alpha,
-                        ))
+                        let pulse = (delta * std::f32::consts::TAU)
+                            .sin()
+                            .mul_add(0.22, 0.72);
+                        el.child(
+                            OrchestrationEdgeColumn::new(
+                                tones_anim.clone(),
+                                edge_col_theme,
+                                pulse,
+                            )
+                            .selected_index(selected_work_idx)
+                            .bead_progress(Some(delta)),
+                        )
                     },
                 )
                 .into_any_element()
         } else {
             OrchestrationEdgeColumn::new(edge_tones, edge_col_theme, 0.9)
+                .selected_index(selected_work_idx)
+                .bead_progress(None)
                 .into_any_element()
         };
         let edge_column = div()
             .id("board-topo-edge-column")
             .debug_selector(|| "board-topo-edge-column".to_owned())
-            .w(px(40.))
+            .w(px(44.))
             .flex_none()
             .flex()
             .flex_col()
@@ -576,7 +1210,7 @@ impl StudioPanel {
 
         let mut work_rows =
             div().flex_1().min_w_0().flex().flex_col().gap(px(8.));
-        for (idx, worker) in works.iter().enumerate() {
+        for (idx, worker) in visible_works.iter().enumerate() {
             let st = AgentVisualState::from_worker(worker);
             let is_sel = selected_id == worker.session_id;
             let pct = reports
@@ -585,24 +1219,56 @@ impl StudioPanel {
                 .map_or(0, |r| r.usage_pct);
             let ctx_color = context_pressure_color(pct, self.theme);
             let wid_select = worker.session_id.clone();
+            let role = worker.live_activity.role;
+            let role_label = self.t(persona_role_label_key(role));
+            let speech = self.format_agent_speech(
+                &worker.live_activity,
+                &worker.status_hint,
+            );
 
-            let mut node = theme::interactive(
+            let trace_wid = worker.session_id.clone();
+            let trace_title = worker.title.clone();
+            let quick_trace = theme::IconButton::new(
+                ("board-topo-trace-work", idx as u64),
+                self.t("board.action_view_trace"),
+                theme::icons::list().size(px(12.)),
+            )
+            .framed()
+            .extent(px(22.))
+            .variant(theme::ControlVariant::Ghost)
+            .render(
+                &self.theme,
+                cx.listener(move |panel, _, _, cx| {
+                    panel.board_state.select_agent(trace_wid.clone());
+                    panel.open_board_agent_trace(
+                        trace_wid.clone(),
+                        trace_wid.clone(),
+                        trace_title.clone(),
+                        role,
+                        cx,
+                    );
+                }),
+            );
+
+            let mode_label = match worker.access_mode {
+                WorkAccessMode::ReadOnly => self.t("board.badge_readonly"),
+                WorkAccessMode::ReadWrite => self.t("board.badge_readwrite"),
+            };
+            let tool_calls = worker.live_activity.tool_call_count;
+            let deliv_n = worker.deliverable_count;
+            let work_rel =
+                self.format_relative_time(worker.updated_at, time.0, time.1);
+
+            let node_body = theme::interactive(
                 ("topo-node-work", idx as u64),
                 worker.title.clone(),
                 &self.theme,
             )
             .flex_1()
             .min_w_0()
-            .px(px(10.))
+            .pl(px(10.))
+            .pr(px(4.))
             .py(px(8.))
-            .rounded(self.theme.radius_tile())
-            .border_1()
-            .border_color(if is_sel {
-                self.theme.ink()
-            } else {
-                st.border_color(self.theme)
-            })
-            .bg(self.theme.card())
             .flex()
             .flex_col()
             .gap(px(5.))
@@ -619,14 +1285,12 @@ impl StudioPanel {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .flex_none()
-                                    .rounded(self.theme.radius_pill())
-                                    .bg(st.dot_color(self.theme)),
-                            )
+                            .gap(px(8.))
+                            .child(self.render_persona_avatar(
+                                role,
+                                worker.live_activity.action,
+                                26.0,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -634,10 +1298,23 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
                                     .child(worker.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(self.theme.radius_pill())
+                                    .border_1()
+                                    .border_color(self.theme.hairline())
+                                    .bg(self.theme.canvas())
+                                    .text_size(px(9.5))
+                                    .text_color(self.theme.muted())
+                                    .child(role_label),
                             ),
                     )
                     .child(
@@ -650,32 +1327,124 @@ impl StudioPanel {
                     ),
             )
             .child(
+                self.render_stage_stepper(worker.live_activity.stages, false),
+            )
+            .child(
+                // Strictly clamped to 1 line so all Work cards share uniform
+                // height and align cleanly with OrchestrationEdgeColumn curves.
+                div()
+                    .w_full()
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .bg(self.theme.canvas())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(self.theme.muted())
+                    .child(speech),
+            )
+            .child(
                 div()
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .justify_between()
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex_1()
-                            .h(px(5.))
-                            .rounded(self.theme.radius_pill())
-                            .bg(self.theme.canvas())
+                            .min_w_0()
                             .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .child(
                                 div()
-                                    .h_full()
-                                    .w(gpui::relative((f32::from(pct)) / 100.0))
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .py(px(1.))
                                     .rounded(self.theme.radius_pill())
-                                    .bg(ctx_color),
-                            ),
+                                    .border_1()
+                                    .border_color(self.theme.hairline())
+                                    .bg(self.theme.canvas())
+                                    .text_size(px(9.5))
+                                    .text_color(self.theme.muted())
+                                    .child(mode_label),
+                            )
+                            .when(tool_calls > 0, |meta| {
+                                meta.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(10.))
+                                        .text_color(self.theme.muted())
+                                        .child(self.tf(
+                                            "board.model_calls_total",
+                                            &[(
+                                                "count",
+                                                &tool_calls.to_string(),
+                                            )],
+                                        )),
+                                )
+                            })
+                            .when(deliv_n > 0, |meta| {
+                                meta.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(10.))
+                                        .text_color(self.theme.muted())
+                                        .child(self.tf(
+                                            "board.deliverable_count_unit",
+                                            &[("count", &deliv_n.to_string())],
+                                        )),
+                                )
+                            })
+                            .when(!work_rel.is_empty(), |meta| {
+                                meta.child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .text_size(px(10.))
+                                        .text_color(self.theme.muted())
+                                        .child(work_rel),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(9.5))
-                            .text_color(self.theme.muted())
-                            .child(format!("{pct}%")),
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .w(px(64.))
+                                    .h(px(5.))
+                                    .rounded(self.theme.radius_pill())
+                                    .bg(self.theme.line())
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(
+                                                (f32::from(pct)) / 100.0,
+                                            ))
+                                            .rounded(self.theme.radius_pill())
+                                            .bg(ctx_color),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .flex_none()
+                                    .text_right()
+                                    .text_size(px(9.5))
+                                    .text_color(self.theme.muted())
+                                    .child(format!("{pct}%")),
+                            ),
                     ),
             )
             .on_click(cx.listener(move |panel, _, _, cx| {
@@ -683,118 +1452,219 @@ impl StudioPanel {
                 cx.notify();
             }));
 
-            if matches!(st, AgentVisualState::Running) && !reduced {
-                let pulse_border = self.theme.viz_blue();
-                node = node.border_color(if is_sel {
+            let node = div()
+                .flex_1()
+                .min_w_0()
+                .rounded(self.theme.radius_tile())
+                .border_1()
+                .border_color(if is_sel {
                     self.theme.ink()
+                } else if matches!(st, AgentVisualState::Running) && !reduced {
+                    self.theme.viz_blue()
                 } else {
-                    pulse_border
-                });
-            }
+                    st.border_color(self.theme)
+                })
+                .bg(self.theme.card())
+                .hover(move |s| s.bg(hover_bg).border_color(hover_bd))
+                .overflow_hidden()
+                .flex()
+                .items_start()
+                .child(node_body)
+                .child(
+                    div().flex_none().pt(px(8.)).pr(px(8.)).child(quick_trace),
+                );
 
-            let output_chip: Option<AnyElement> =
-                if st == AgentVisualState::Error {
-                    let wid_err = worker.session_id.clone();
-                    Some(
-                        theme::interactive(
-                            ("topo-err", idx as u64),
-                            self.t("board.topo_interrupted"),
-                            &self.theme,
-                        )
-                        .w(px(108.))
-                        .flex_none()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .rounded(self.theme.radius_control())
-                        .border_1()
-                        .border_color(self.theme.danger().opacity(0.45))
-                        .bg(self.theme.viz_danger_bg())
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(self.theme.danger())
-                                .child(self.t("board.topo_interrupted")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .text_color(self.theme.muted())
-                                .child(self.t("board.topo_use_more_hint")),
-                        )
-                        .on_click(cx.listener(move |panel, _, _, cx| {
-                            panel.board_state.select_agent(wid_err.clone());
-                            cx.notify();
-                        }))
-                        .into_any_element(),
+            let prov_warns = worker.live_activity.provenance_warning_count;
+            let output_chip: Option<AnyElement> = if st
+                == AgentVisualState::Error
+            {
+                let wid_err = worker.session_id.clone();
+                Some(
+                    theme::interactive(
+                        ("topo-err", idx as u64),
+                        self.t("board.topo_interrupted"),
+                        &self.theme,
                     )
-                } else if matches!(
-                    st,
-                    AgentVisualState::Done | AgentVisualState::Decision
-                ) && let Some(name) =
-                    worker.primary_deliverable_name.as_deref()
-                {
-                    let is_pending = st == AgentVisualState::Decision;
-                    let chip_state = if is_pending {
-                        AgentVisualState::Decision
-                    } else {
-                        AgentVisualState::Done
-                    };
-                    let o_bg = chip_state.soft_bg(self.theme);
-                    let o_fg = chip_state.pill_fg(self.theme);
-                    let o_border = if is_pending {
-                        self.theme.viz_warn().opacity(0.45)
-                    } else {
-                        self.theme.viz_green().opacity(0.45)
-                    };
-                    let wid_out = worker.session_id.clone();
-                    Some(
-                        theme::interactive(
-                            ("topo-out", idx as u64),
-                            name.to_owned(),
-                            &self.theme,
-                        )
-                        .w(px(108.))
-                        .flex_none()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .rounded(self.theme.radius_control())
-                        .border_1()
-                        .border_color(o_border)
-                        .bg(o_bg)
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .w_full()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(self.theme.ink())
-                                .child(name.to_owned()),
-                        )
-                        .child(div().text_size(px(9.5)).text_color(o_fg).child(
-                            if is_pending {
-                                self.t("board.state_decision")
-                            } else {
-                                self.t("verify.card.passed")
-                            },
-                        ))
-                        .on_click(cx.listener(move |panel, _, _, cx| {
-                            panel.board_state.select_agent(wid_out.clone());
-                            cx.notify();
-                        }))
-                        .into_any_element(),
+                    .w(px(124.))
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(self.theme.radius_control())
+                    .border_1()
+                    .border_color(self.theme.danger().opacity(0.45))
+                    .bg(self.theme.viz_danger_bg())
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_bd))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.theme.danger())
+                            .child(self.t("board.topo_interrupted")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(9.5))
+                            .text_color(self.theme.muted())
+                            .child(
+                                worker
+                                    .primary_error_code
+                                    .clone()
+                                    .unwrap_or_else(|| {
+                                        self.t("board.state_error")
+                                    }),
+                            ),
+                    )
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.board_state.select_agent(wid_err.clone());
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                )
+            } else if st == AgentVisualState::Decision {
+                let chip_title = worker
+                    .primary_deliverable_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(worker.status_hint.as_str())
+                    .to_owned();
+                let sub_label = if prov_warns > 0 {
+                    self.tf(
+                        "board.provenance_warn_n",
+                        &[("count", &prov_warns.to_string())],
                     )
                 } else {
-                    None
+                    self.t("board.state_decision")
                 };
+                let wid_dec = worker.session_id.clone();
+                Some(
+                    theme::interactive(
+                        ("topo-out", idx as u64),
+                        chip_title.clone(),
+                        &self.theme,
+                    )
+                    .w(px(124.))
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(self.theme.radius_control())
+                    .border_1()
+                    .border_color(self.theme.viz_warn().opacity(0.5))
+                    .bg(self.theme.viz_warn_bg())
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_bd))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.theme.ink())
+                            .child(chip_title),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.viz_warn_ink())
+                            .child(sub_label),
+                    )
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.board_state.select_agent(wid_dec.clone());
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                )
+            } else if st == AgentVisualState::Done
+                && let Some(name) = worker.primary_deliverable_name.as_deref()
+            {
+                let has_prov_warn = prov_warns > 0;
+                let (o_bg, o_fg, o_border, sub_label) = if has_prov_warn {
+                    (
+                        self.theme.viz_warn_bg(),
+                        self.theme.viz_warn_ink(),
+                        self.theme.viz_warn().opacity(0.5),
+                        self.tf(
+                            "board.provenance_warn_n",
+                            &[("count", &prov_warns.to_string())],
+                        ),
+                    )
+                } else {
+                    (
+                        self.theme.viz_green_bg(),
+                        self.theme.viz_green_ink(),
+                        self.theme.viz_green().opacity(0.45),
+                        self.t("verify.card.passed"),
+                    )
+                };
+                let wid_out = worker.session_id.clone();
+                Some(
+                    theme::interactive(
+                        ("topo-out", idx as u64),
+                        name.to_owned(),
+                        &self.theme,
+                    )
+                    .w(px(124.))
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(self.theme.radius_control())
+                    .border_1()
+                    .border_color(o_border)
+                    .bg(o_bg)
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_bd))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.theme.ink())
+                            .child(name.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(o_fg)
+                            .child(sub_label),
+                    )
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.board_state.select_agent(wid_out.clone());
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                )
+            } else {
+                None
+            };
 
             let row = div()
                 .w_full()
@@ -817,13 +1687,61 @@ impl StudioPanel {
 
         let graph_row = div()
             .w_full()
-            .flex_1()
             .flex()
             .flex_row()
             .items_stretch()
             .child(div().flex_none().flex().items_center().child(router_card))
             .child(edge_column)
             .child(work_rows);
+
+        let collapse_row: Option<AnyElement> = if can_collapse_finished
+            && (self.board_state.finished_works_expanded
+                || hidden_finished_count > 0)
+        {
+            let expanded = self.board_state.finished_works_expanded;
+            let toggle_label = if expanded {
+                self.t("board.topo_hide_finished")
+            } else {
+                self.tf(
+                    "board.topo_show_finished",
+                    &[("count", &hidden_finished_count.to_string())],
+                )
+            };
+            Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        theme::Button::new(
+                            "board-topo-toggle-finished",
+                            toggle_label,
+                        )
+                        .variant(theme::ControlVariant::Secondary)
+                        .size(theme::ControlSize::Small)
+                        .icon(
+                            (if expanded {
+                                theme::icons::chevron_up()
+                            } else {
+                                theme::icons::chevron_down()
+                            })
+                            .size(px(12.)),
+                        )
+                        .render(
+                            &self.theme,
+                            cx.listener(|panel, _, _, cx| {
+                                panel.board_state.finished_works_expanded =
+                                    !panel.board_state.finished_works_expanded;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
         let legend = div()
             .w_full()
@@ -865,12 +1783,11 @@ impl StudioPanel {
 
         div()
             .w_full()
-            .flex_1()
             .flex()
             .flex_col()
-            .justify_between()
             .gap(px(10.))
             .child(graph_row)
+            .when_some(collapse_row, gpui::ParentElement::child)
             .child(legend)
             .into_any_element()
     }
@@ -907,9 +1824,7 @@ impl StudioPanel {
                     .w_full()
                     .h(px(6.))
                     .rounded(self.theme.radius_pill())
-                    .border_1()
-                    .border_color(self.theme.hairline())
-                    .bg(self.theme.canvas())
+                    .bg(self.theme.line())
                     .overflow_hidden()
                     .child(
                         div()
@@ -1069,6 +1984,8 @@ impl StudioPanel {
         let bar_pct = width_ratio.clamp(0.16, 1.0 - left_pct);
         let right_pct = (1.0 - left_pct - bar_pct).max(0.0);
 
+        let hover_bg = self.theme.soft();
+        let hover_bd = self.theme.control_border_hover();
         theme::interactive(
             ("board-gantt-row", idx as u64),
             label.clone(),
@@ -1088,6 +2005,9 @@ impl StudioPanel {
             self.theme.soft()
         } else {
             self.theme.card().opacity(0.)
+        })
+        .when(!selected, move |row| {
+            row.hover(move |s| s.bg(hover_bg).border_color(hover_bd))
         })
         .flex()
         .items_center()
@@ -1251,634 +2171,172 @@ impl StudioPanel {
         .into_any_element()
     }
 
-    // -----------------------------------------------------------------------
-    // Band 1 Right: Agent Status & Control Strip (Row Click != Three-Dot Drawer)
-    // -----------------------------------------------------------------------
-
-    fn render_agent_control_strip_card(
-        &self,
-        group: &SessionBoardGroup,
-        works: &[&ChildWorkDelegation],
-        selected_id: &str,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let total_agents = 1 + works.len();
-        let mut rows = div().w_full().flex().flex_col().gap(px(6.));
-
-        // 1. Router row
-        rows = rows.child(self.render_router_control_row(
-            group,
-            works,
-            selected_id == ROUTER_AGENT_ID,
-            cx,
-        ));
-
-        // 2. Urgency-sorted Child Work rows
-        for (idx, worker) in works.iter().enumerate() {
-            rows = rows.child(self.render_worker_control_row(
-                idx,
-                group,
-                worker,
-                selected_id == worker.session_id,
-                cx,
-            ));
-        }
-
-        div()
-            .w_full()
-            .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(self.t("board.agent_ctrl_title")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(self.theme.muted())
-                                    .child(self.t("board.agent_ctrl_hint")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(self.theme.muted())
-                            .child(self.tf(
-                                "board.agent_count",
-                                &[("count", &total_agents.to_string())],
-                            )),
-                    ),
-            )
-            .child(rows)
-            .into_any_element()
+    /// Returns true when a branch requires explicit human intervention
+    /// (approval override/confirmation, delivery retry, or dead receipt retry).
+    const fn is_urgent_intervention_branch(branch: &WorkBranchSummary) -> bool {
+        matches!(
+            branch.phase,
+            BranchPhase::NeedsApproval { .. }
+                | BranchPhase::DeliveryFailed
+                | BranchPhase::Queued {
+                    state: ReceiptState::Dead,
+                    ..
+                }
+        )
     }
 
-    fn render_router_control_row(
+    /// On-demand bottom intervention strip mounted inside `topo_card` ONLY when
+    /// genuine urgent blocking branches (`NeedsApproval` / `DeliveryFailed` /
+    /// `ReceiptState::Dead`) exist across the session. Never depends on
+    /// `selected_id` and never shows passive deliverable buttons (zero height
+    /// jitter when switching nodes).
+    fn render_actionable_intervention_strip(
         &self,
         group: &SessionBoardGroup,
         works: &[&ChildWorkDelegation],
-        selected: bool,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let st = AgentVisualState::from_session(group);
-        let drawer_open = self.board_state.action_drawer_agent_id.as_deref()
-            == Some(ROUTER_AGENT_ID);
-        let sub_text = if works.is_empty() {
-            self.t("board.direct_turn_tag")
-        } else {
-            self.tf(
-                "board.router_dispatched_summary",
-                &[("count", &works.len().to_string())],
-            )
-        };
-
-        let row_body = theme::interactive(
-            "board-agent-row-router",
-            self.t("board.router_agent_label"),
-            &self.theme,
-        )
-        .flex_1()
-        .min_w_0()
-        .px(px(10.))
-        .py(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .size(px(7.))
-                .flex_none()
-                .rounded(self.theme.radius_pill())
-                .bg(st.dot_color(self.theme)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(self.theme.ink())
-                                .child(self.t("board.router_agent_label")),
-                        )
-                        .child(
-                            div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(self.theme.radius_pill())
-                                .border_1()
-                                .border_color(self.theme.hairline())
-                                .bg(self.theme.card())
-                                .text_size(px(10.))
-                                .text_color(self.theme.muted())
-                                .child(self.t("board.badge_router")),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(self.theme.muted())
-                        .child(sub_text),
-                ),
-        )
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
-            cx.notify();
-        }));
-
-        let router_attn_pip = match st {
-            AgentVisualState::Error => Some(self.theme.danger()),
-            AgentVisualState::Decision => Some(self.theme.status_attention()),
-            _ => None,
-        };
-        let more_btn = self.render_three_dot_button(
-            "board-agent-more-router".into(),
-            drawer_open,
-            router_attn_pip,
-            ROUTER_AGENT_ID.to_owned(),
-            cx,
-        );
-
-        let mut card = div()
-            .w_full()
-            .rounded(self.theme.radius_tile())
-            .border_1()
-            .border_color(if selected {
-                self.theme.ink()
-            } else {
-                self.theme.hairline()
+    ) -> Option<AnyElement> {
+        let router_branches: Vec<&WorkBranchSummary> = group
+            .branches
+            .iter()
+            .filter(|b| {
+                let is_router_owned = b.owner_session_id.is_none()
+                    || b.owner_session_id.as_deref()
+                        == Some(group.session_id.as_str());
+                is_router_owned && Self::is_urgent_intervention_branch(b)
             })
-            .bg(if selected {
-                self.theme.soft()
-            } else {
-                self.theme.canvas()
-            })
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .pr(px(8.))
-                    .child(row_body)
-                    .child(more_btn),
-            );
+            .collect();
 
-        if drawer_open {
-            let sid_open = group.session_id.clone();
-            let running_work_ids: Vec<String> = works
-                .iter()
-                .filter(|w| w.is_running)
-                .map(|w| w.session_id.clone())
-                .collect();
-            let has_running_works = !running_work_ids.is_empty();
-            let root_for_stop = group.session_id.clone();
-            let sid_trace = group.session_id.clone();
-
-            let router_note = group
-                .assistant_summary
-                .as_deref()
-                .map(|raw| {
-                    crate::sanitize_user_facing_summary(raw, &|k| self.t(k))
-                })
-                .or_else(|| group.preview.clone())
-                .unwrap_or_else(|| self.t(st.label_key()));
-
-            let router_branches: Vec<&WorkBranchSummary> = group
+        let mut worker_entries: Vec<(
+            &ChildWorkDelegation,
+            Vec<&WorkBranchSummary>,
+        )> = Vec::new();
+        for worker in works {
+            let matching: Vec<&WorkBranchSummary> = group
                 .branches
                 .iter()
                 .filter(|b| {
-                    b.owner_session_id.is_none()
-                        || b.owner_session_id.as_deref()
-                            == Some(group.session_id.as_str())
+                    b.owner_session_id.as_deref()
+                        == Some(worker.session_id.as_str())
+                        && Self::is_urgent_intervention_branch(b)
                 })
                 .collect();
+            if !matching.is_empty() {
+                worker_entries.push((worker, matching));
+            }
+        }
 
-            let mut actions =
-                div().flex().flex_wrap().items_center().gap(px(6.));
+        if router_branches.is_empty() && worker_entries.is_empty() {
+            return None;
+        }
+
+        let is_error_branch = |b: &&WorkBranchSummary| {
+            matches!(
+                b.phase,
+                BranchPhase::DeliveryFailed
+                    | BranchPhase::Queued {
+                        state: ReceiptState::Dead,
+                        ..
+                    }
+            )
+        };
+        let has_error_action = router_branches.iter().any(is_error_branch)
+            || worker_entries
+                .iter()
+                .any(|(_, bs)| bs.iter().any(is_error_branch));
+
+        let (strip_bg, strip_border, dot_color, text_color, heading) =
+            if has_error_action {
+                (
+                    self.theme.viz_danger_bg(),
+                    self.theme.danger().opacity(0.4),
+                    self.theme.danger(),
+                    self.theme.danger(),
+                    self.t("board.state_error"),
+                )
+            } else {
+                (
+                    self.theme.viz_warn_bg(),
+                    self.theme.viz_warn().opacity(0.45),
+                    self.theme.status_attention(),
+                    self.theme.viz_warn_ink(),
+                    self.t("board.state_needs_approval"),
+                )
+            };
+
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
+        if !router_branches.is_empty() {
             actions = self.append_branch_actions(
                 actions,
                 group,
                 &router_branches,
                 None,
-                None,
                 cx,
             );
-
-            if !group.is_synthetic() {
-                actions = actions.child(
-                    theme::Button::new(
-                        "board-drawer-open-chat",
-                        self.t("board.open_chat"),
-                    )
-                    .variant(theme::ControlVariant::Primary)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.open_session(&sid_open, cx);
-                        }),
-                    ),
-                );
-            }
-            if has_running_works {
-                actions = actions.child(
-                    theme::Button::new(
-                        "board-drawer-stop-all",
-                        self.t("board.action_stop_all_works"),
-                    )
-                    .variant(theme::ControlVariant::Secondary)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            for wid in &running_work_ids {
-                                panel.cancel_child_work(
-                                    &root_for_stop,
-                                    wid,
-                                    cx,
-                                );
-                            }
-                            panel.board_state.close_action_drawer();
-                            cx.notify();
-                        }),
-                    ),
-                );
-            } else if group.is_running
-                && works.is_empty()
-                && !group.is_synthetic()
-            {
-                let direct_stop = root_for_stop;
-                actions = actions.child(
-                    theme::Button::new(
-                        "board-drawer-stop-direct",
-                        self.t("board.action_stop"),
-                    )
-                    .variant(theme::ControlVariant::Secondary)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.stop_session_turn(&direct_stop, cx);
-                            panel.board_state.close_action_drawer();
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            actions = actions.child(
-                theme::Button::new(
-                    "board-drawer-trace-router",
-                    self.t("board.action_view_trace"),
-                )
-                .variant(theme::ControlVariant::Secondary)
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |panel, _, _, cx| {
-                        panel.board_state.show_trace_panel =
-                            !panel.board_state.show_trace_panel;
-                        if panel.board_state.show_trace_panel {
-                            panel.refresh_trace_cache_for(&sid_trace);
-                        } else {
-                            panel.refresh_trace_cache();
-                        }
-                        cx.notify();
-                    }),
-                ),
+        }
+        for (worker, branches) in &worker_entries {
+            actions = self.append_branch_actions(
+                actions,
+                group,
+                branches,
+                Some(worker),
+                cx,
             );
-
-            let (note_bg, note_border, note_fg) = match st {
-                AgentVisualState::Error | AgentVisualState::Decision => (
-                    st.soft_bg(self.theme),
-                    st.border_color(self.theme),
-                    st.pill_fg(self.theme),
-                ),
-                _ => (
-                    self.theme.canvas(),
-                    self.theme.hairline(),
-                    self.theme.muted(),
-                ),
-            };
-
-            let mut drawer = div()
-                .w_full()
-                .px(px(10.))
-                .py(px(10.))
-                .bg(self.theme.card())
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(theme::h_divider(&self.theme))
-                .child(
-                    div()
-                        .w_full()
-                        .p(px(8.))
-                        .rounded(self.theme.radius_control())
-                        .border_1()
-                        .border_color(note_border)
-                        .bg(note_bg)
-                        .text_size(px(11.5))
-                        .text_color(note_fg)
-                        .whitespace_normal()
-                        .child(router_note),
-                )
-                .when_some(group.session_contract.as_ref(), |col, prog| {
-                    col.child(self.contract_progress_checklist(prog))
-                })
-                .child(actions);
-
-            if self.board_state.show_trace_panel {
-                drawer = drawer
-                    .child(theme::h_divider(&self.theme))
-                    .child(self.modal_trace_panel(&group.session_id, cx));
-            }
-            card = card.child(drawer);
         }
 
-        card.into_any_element()
-    }
-
-    fn render_worker_control_row(
-        &self,
-        idx: usize,
-        group: &SessionBoardGroup,
-        worker: &ChildWorkDelegation,
-        selected: bool,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let st = AgentVisualState::from_worker(worker);
-        let drawer_open = self.board_state.action_drawer_agent_id.as_deref()
-            == Some(worker.session_id.as_str());
-        let mode_label = match worker.access_mode {
-            WorkAccessMode::ReadOnly => self.t("board.badge_readonly"),
-            WorkAccessMode::ReadWrite => self.t("board.badge_readwrite"),
-        };
-
-        let attn_pip = match st {
-            AgentVisualState::Error => Some(self.theme.danger()),
-            AgentVisualState::Decision => Some(self.theme.status_attention()),
-            _ => None,
-        };
-
-        // Contract progress pips (done / total)
-        let pips_el: AnyElement = if let Some(contract) = &worker.contract {
-            let total = contract
-                .required_labels
-                .len()
-                .max(contract.delivered_count + contract.missing_items.len())
-                .max(1);
-            let done = contract.delivered_count.min(total);
-            let pending_col = match st {
-                AgentVisualState::Error => self.theme.danger(),
-                AgentVisualState::Decision => self.theme.viz_warn(),
-                AgentVisualState::Running => self.theme.viz_blue(),
-                AgentVisualState::Done | AgentVisualState::Idle => {
-                    self.theme.soft()
-                }
-            };
-            let mut track = div().flex().items_center().gap(px(3.));
-            for p in 0..total.min(6) {
-                track = track.child(
-                    div()
-                        .w(px(12.))
-                        .h(px(4.))
-                        .rounded(self.theme.radius_pill())
-                        .bg(if p < done {
-                            self.theme.viz_green()
-                        } else {
-                            pending_col
-                        }),
-                );
-            }
+        Some(
             div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(track)
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(self.theme.muted())
-                        .child(format!("{done}/{total}")),
-                )
-                .into_any_element()
-        } else {
-            div()
+                .id("board-intervention-strip")
                 .w_full()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .truncate()
-                .text_size(px(11.))
-                .text_color(self.theme.muted())
-                .child(worker.status_hint.clone())
-                .into_any_element()
-        };
-
-        let wid_select = worker.session_id.clone();
-        let row_body = theme::interactive(
-            ("board-agent-row-work", idx as u64),
-            worker.title.clone(),
-            &self.theme,
-        )
-        .flex_1()
-        .min_w_0()
-        .px(px(10.))
-        .py(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .size(px(7.))
-                .flex_none()
-                .rounded(self.theme.radius_pill())
-                .bg(st.dot_color(self.theme)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(self.theme.radius_control())
+                .border_1()
+                .border_color(strip_border)
+                .bg(strip_bg)
                 .flex()
-                .flex_col()
-                .gap(px(3.))
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
                 .child(
                     div()
-                        .w_full()
+                        .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(7.))
                         .child(
                             div()
-                                .flex_1()
+                                .size(px(7.))
+                                .flex_none()
+                                .rounded(self.theme.radius_pill())
+                                .bg(dot_color),
+                        )
+                        .child(
+                            div()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(self.theme.ink())
-                                .child(worker.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(self.theme.radius_pill())
-                                .border_1()
-                                .border_color(self.theme.hairline())
-                                .bg(self.theme.card())
-                                .text_size(px(10.))
-                                .text_color(self.theme.muted())
-                                .child(mode_label),
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_color)
+                                .child(heading),
                         ),
                 )
-                .child(pips_el),
+                .child(actions)
+                .into_any_element(),
         )
-        .on_click(cx.listener(move |panel, _, _, cx| {
-            panel.board_state.select_agent(wid_select.clone());
-            cx.notify();
-        }));
-
-        let more_btn = self.render_three_dot_button(
-            ("board-agent-more-work", idx as u64).into(),
-            drawer_open,
-            attn_pip,
-            worker.session_id.clone(),
-            cx,
-        );
-
-        let mut card = div()
-            .w_full()
-            .rounded(self.theme.radius_tile())
-            .border_1()
-            .border_color(if selected {
-                self.theme.ink()
-            } else {
-                self.theme.hairline()
-            })
-            .bg(if selected {
-                self.theme.soft()
-            } else {
-                self.theme.canvas()
-            })
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .pr(px(8.))
-                    .child(row_body)
-                    .child(more_btn),
-            );
-
-        if drawer_open {
-            card = card.child(
-                self.render_worker_action_drawer(idx, group, worker, st, cx),
-            );
-        }
-
-        card.into_any_element()
     }
 
-    /// Dedicated `⋯` three-dot `IconButton` (no text label, optional attention pip).
-    fn render_three_dot_button(
-        &self,
-        id: gpui::ElementId,
-        open: bool,
-        pip_color: Option<Rgba>,
-        agent_id: String,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let icon_btn = theme::IconButton::new(
-            id,
-            self.t("board.action_drawer_toggle"),
-            theme::icons::ellipsis().size(px(14.)),
-        )
-        .framed()
-        .extent(px(28.))
-        .variant(if open {
-            theme::ControlVariant::Secondary
-        } else {
-            theme::ControlVariant::Ghost
-        })
-        .render(
-            &self.theme,
-            cx.listener(move |panel, _, _, cx| {
-                panel.board_state.toggle_action_drawer(agent_id.clone());
-                panel.refresh_trace_cache();
-                cx.notify();
-            }),
-        );
-
-        div()
-            .relative()
-            .flex_none()
-            .child(icon_btn)
-            .when_some(pip_color, |wrap, color| {
-                wrap.child(
-                    div()
-                        .size(px(8.))
-                        .rounded(self.theme.radius_pill())
-                        .border_1()
-                        .border_color(self.theme.card())
-                        .bg(color)
-                        .absolute()
-                        .top(px(-2.))
-                        .right(px(-2.)),
-                )
-            })
-            .into_any_element()
-    }
-
-    /// Shared wired branch actions (Approve/Override, Retry Delivery, Retry Dead
-    /// Receipt, Open/Reveal Artifact) reused by both Router/Direct-Turn/Unassigned
-    /// drawers and Child Work drawers.
+    /// Shared wired urgent intervention branch actions (Approve/Override,
+    /// Review in chat fallback, Retry Delivery, Retry Dead Receipt).
     fn append_branch_actions(
         &self,
         mut actions: gpui::Div,
         group: &SessionBoardGroup,
         branches: &[&WorkBranchSummary],
         child_worker: Option<&ChildWorkDelegation>,
-        extra_artifact_path: Option<&str>,
         cx: &Context<'_, Self>,
     ) -> gpui::Div {
         let id_salt: u64 = child_worker.map_or(1_000, |w| {
@@ -1886,7 +2344,6 @@ impl StudioPanel {
                 acc.wrapping_mul(131).wrapping_add(u64::from(b))
             })
         });
-        let mut seen_artifact_paths: Vec<String> = Vec::new();
         let mut has_delivery_retry = false;
 
         for (b_idx, branch) in branches.iter().enumerate() {
@@ -2054,243 +2511,209 @@ impl StudioPanel {
                 }
                 _ => {}
             }
-
-            if let Some(path) = branch.deliverable_path.as_deref()
-                && !path.trim().is_empty()
-                && !seen_artifact_paths.iter().any(|p| p == path)
-            {
-                seen_artifact_paths.push(path.to_owned());
-            }
-        }
-
-        if let Some(path) = extra_artifact_path
-            && !path.trim().is_empty()
-            && !seen_artifact_paths.iter().any(|p| p == path)
-        {
-            seen_artifact_paths.push(path.to_owned());
-        }
-
-        for (a_idx, path) in seen_artifact_paths.into_iter().take(2).enumerate()
-        {
-            let art_key = id_salt.wrapping_add(500).wrapping_add(a_idx as u64);
-            let open_path = path.clone();
-            let reveal_path = path;
-            actions = actions
-                .child(
-                    theme::Button::new(
-                        ("board-view-artifact", art_key),
-                        self.t("board.action_view_artifact"),
-                    )
-                    .variant(theme::ControlVariant::Secondary)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.open_file_externally(&open_path, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    theme::Button::new(
-                        ("board-reveal-artifact", art_key),
-                        self.t("board.reveal_folder"),
-                    )
-                    .variant(theme::ControlVariant::Ghost)
-                    .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.reveal_file(&reveal_path, cx);
-                        }),
-                    ),
-                );
         }
 
         actions
     }
 
-    fn render_worker_action_drawer(
-        &self,
-        idx: usize,
-        group: &SessionBoardGroup,
-        worker: &ChildWorkDelegation,
-        st: AgentVisualState,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let matching_branches: Vec<&WorkBranchSummary> = group
-            .branches
-            .iter()
-            .filter(|b| {
-                b.owner_session_id.as_deref()
-                    == Some(worker.session_id.as_str())
-            })
-            .collect();
-
-        let (alert_bg, alert_border, alert_fg) = match st {
-            AgentVisualState::Error | AgentVisualState::Decision => (
-                st.soft_bg(self.theme),
-                st.border_color(self.theme),
-                st.pill_fg(self.theme),
-            ),
-            _ => (
-                self.theme.canvas(),
-                self.theme.hairline(),
-                self.theme.muted(),
-            ),
-        };
-
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
-        let root_sid = group.session_id.clone();
-        let wid = worker.session_id.clone();
-        let w_title = worker.title.clone();
-
-        actions = self.append_branch_actions(
-            actions,
-            group,
-            &matching_branches,
-            Some(worker),
-            worker.primary_deliverable_path.as_deref(),
-            cx,
-        );
-
-        if worker.is_running {
-            let root_stop = root_sid.clone();
-            let wid_stop = wid.clone();
-            actions = actions.child(
-                theme::Button::new(
-                    ("board-stop-work", idx as u64),
-                    self.t("board.action_stop"),
-                )
-                .variant(theme::ControlVariant::Secondary)
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |panel, _, _, cx| {
-                        panel.cancel_child_work(&root_stop, &wid_stop, cx);
-                    }),
-                ),
-            );
-        }
-
-        // Open child work in parent chat + inline redacted Trace toggle
-        let root_open = root_sid;
-        let wid_open = wid.clone();
-        let title_open = w_title;
-        let trace_wid = wid;
-        actions = actions
-            .child(
-                theme::Button::new(
-                    ("board-work-open-chat", idx as u64),
-                    self.t("board.open_chat"),
-                )
-                .variant(theme::ControlVariant::Secondary)
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |panel, _, _, cx| {
-                        panel.open_child_work_in_parent(
-                            &root_open,
-                            &wid_open,
-                            title_open.clone(),
-                            cx,
-                        );
-                    }),
-                ),
-            )
-            .child(
-                theme::Button::new(
-                    ("board-work-trace", idx as u64),
-                    self.t("board.action_view_trace"),
-                )
-                .variant(theme::ControlVariant::Ghost)
-                .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |panel, _, _, cx| {
-                        panel.board_state.show_trace_panel =
-                            !panel.board_state.show_trace_panel;
-                        if panel.board_state.show_trace_panel {
-                            panel.refresh_trace_cache_for(&trace_wid);
-                        }
-                        cx.notify();
-                    }),
-                ),
-            );
-
-        let mut drawer = div()
-            .w_full()
-            .px(px(10.))
-            .py(px(10.))
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(theme::h_divider(&self.theme))
-            .child(
-                div()
-                    .w_full()
-                    .p(px(8.))
-                    .rounded(self.theme.radius_control())
-                    .border_1()
-                    .border_color(alert_border)
-                    .bg(alert_bg)
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .when_some(
-                        worker.primary_error_code.as_ref(),
-                        |box_el, code| {
-                            box_el.child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(alert_fg)
-                                    .child(code.clone()),
-                            )
-                        },
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(alert_fg)
-                            .whitespace_normal()
-                            .child(worker.status_hint.clone()),
-                    ),
-            )
-            .when_some(worker.contract.as_ref(), |col, prog| {
-                col.child(self.contract_progress_checklist(prog))
-            })
-            .child(actions);
-
-        if self.board_state.show_trace_panel {
-            drawer = drawer
-                .child(theme::h_divider(&self.theme))
-                .child(self.modal_trace_panel(&worker.session_id, cx));
-        }
-
-        drawer.into_any_element()
-    }
-
     // -----------------------------------------------------------------------
-    // Band 2 Left: Session Data Overview + Per-Turn Credits + Context Compare
+    // Band 3 Left (1:1 Top-Edge Flush): All-Agent Context Water-Level Compare
     // -----------------------------------------------------------------------
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "aggregates session summary, turn credits, and context water-level comparison"
-    )]
-    fn render_session_data_overview_card(
+    fn render_agent_context_compare_card(
         &self,
         group: &SessionBoardGroup,
         works: &[&ChildWorkDelegation],
         reports: &[AgentContextReport],
         selected_id: &str,
-        now_ms: u64,
-        tz_offset_secs: i32,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let rel_time =
-            self.format_relative_time(group.updated_at, now_ms, tz_offset_secs);
+        let router_state = AgentVisualState::from_session(group);
+        let mut rows = div().w_full().flex().flex_col().gap(px(6.));
+
+        for (idx, rep) in reports.iter().enumerate() {
+            let is_active = rep.agent_id == selected_id;
+            let dot_col = if rep.is_router {
+                router_state.dot_color(self.theme)
+            } else {
+                works
+                    .iter()
+                    .find(|w| w.session_id == rep.agent_id)
+                    .map_or_else(
+                        || self.theme.muted(),
+                        |w| {
+                            AgentVisualState::from_worker(w)
+                                .dot_color(self.theme)
+                        },
+                    )
+            };
+            let bar_col = context_pressure_color(rep.usage_pct, self.theme);
+            let aid = rep.agent_id.clone();
+            let usage_label = format!(
+                "{} ({}%)",
+                format_tokens_compact(rep.used_tokens),
+                rep.usage_pct
+            );
+            let usage_color = if rep.usage_pct >= 80 {
+                self.theme.danger()
+            } else if rep.usage_pct >= 60 {
+                self.theme.status_attention()
+            } else {
+                self.theme.muted()
+            };
+
+            let row_hover_bg = self.theme.soft();
+            let row_hover_bd = self.theme.control_border_hover();
+            rows = rows.child(
+                theme::interactive(
+                    ("board-ctx-compare-row", idx as u64),
+                    rep.label.clone(),
+                    &self.theme,
+                )
+                .w_full()
+                .px(px(8.))
+                .py(px(7.))
+                .rounded(self.theme.radius_control())
+                .border_1()
+                .border_color(if is_active {
+                    self.theme.ink()
+                } else {
+                    self.theme.hairline().opacity(0.)
+                })
+                .bg(if is_active {
+                    self.theme.soft()
+                } else {
+                    self.theme.card().opacity(0.)
+                })
+                .when(!is_active, move |row| {
+                    row.hover(move |s| {
+                        s.bg(row_hover_bg).border_color(row_hover_bd)
+                    })
+                })
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(124.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .size(px(6.))
+                                .flex_none()
+                                .rounded(self.theme.radius_pill())
+                                .bg(dot_col),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(self.theme.ink())
+                                .child(rep.short_label.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(7.))
+                        .rounded(self.theme.radius_pill())
+                        .bg(self.theme.line())
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(
+                                    (f32::from(rep.usage_pct)) / 100.0,
+                                ))
+                                .rounded(self.theme.radius_pill())
+                                .bg(bar_col),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(90.))
+                        .flex_none()
+                        .text_right()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(usage_color)
+                        .child(usage_label),
+                )
+                .on_click(cx.listener(
+                    move |panel, _, _, cx| {
+                        panel.board_state.select_agent(aid.clone());
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+
+        div()
+            .w_full()
+            .h_full()
+            .p(self.theme.space(14.))
+            .rounded(self.theme.radius_card())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
+            .flex()
+            .flex_col()
+            .justify_start()
+            .gap(self.theme.space(10.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.theme.ink())
+                            .child(self.t("board.ctx_compare_title")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(self.theme.muted())
+                            .child(self.t("board.ctx_compare_hint")),
+                    ),
+            )
+            .child(rows)
+            .into_any_element()
+    }
+
+    // -----------------------------------------------------------------------
+    // Band 2 (Full-Width Fixed Height): Session Data Overview
+    // + Band 4 (Full-Width Page Floor): Optional Collapsible Turn Ledger Card
+    // -----------------------------------------------------------------------
+
+    fn render_session_overview_band_card(
+        &self,
+        group: &SessionBoardGroup,
+        works: &[&ChildWorkDelegation],
+        rel_time: &str,
+        wide: bool,
+        cx: &Context<'_, Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
         let router_state = AgentVisualState::from_session(group);
 
         let err_n = works
@@ -2323,7 +2746,8 @@ impl StudioPanel {
         let total_d = verified_d + group.group_kpi.approval_count;
 
         let composition_tile = div()
-            .flex_1()
+            .w_full()
+            .h_full()
             .min_w_0()
             .p(px(10.))
             .rounded(self.theme.radius_tile())
@@ -2377,7 +2801,7 @@ impl StudioPanel {
                     .w_full()
                     .h(px(6.))
                     .rounded(self.theme.radius_pill())
-                    .bg(self.theme.soft())
+                    .bg(self.theme.line())
                     .overflow_hidden()
                     .flex()
                     .flex_row()
@@ -2435,191 +2859,26 @@ impl StudioPanel {
         let (credits_tile, turn_ledger_section) =
             self.render_session_credits_and_turns(group, cx);
 
-        // Sanitized assistant summary (guarantees zero raw i18n keys like `chat.no_full_text_available`)
-        let summary_box = group.assistant_summary.as_deref().and_then(|raw| {
-            let localized =
-                crate::sanitize_user_facing_summary(raw, &|k| self.t(k));
-            let trimmed = localized.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                let text = trimmed.to_owned();
-                Some(
-                    div()
-                        .id("board-answer-summary")
-                        .debug_selector(|| "board-answer-summary".to_owned())
-                        .role(Role::Status)
-                        .aria_label(text.clone())
-                        .w_full()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(self.theme.radius_control())
-                        .border_1()
-                        .border_color(self.theme.hairline())
-                        .bg(self.theme.canvas())
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(self.theme.muted())
-                                .child(self.t("board.section_answer_summary")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(self.theme.ink())
-                                .whitespace_normal()
-                                .child(text),
-                        )
-                        .test_support(),
-                )
-            }
-        });
-
-        // All-Agent Context Water-Level comparison (clickable rows switch right report)
-        let mut compare_list = div()
-            .w_full()
-            .pt(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .child(theme::h_divider(&self.theme))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(self.t("board.ctx_compare_title")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(self.theme.muted())
-                            .child(self.t("board.ctx_compare_hint")),
-                    ),
-            );
-
-        for (idx, rep) in reports.iter().enumerate() {
-            let is_active = rep.agent_id == selected_id;
-            let dot_col = if rep.is_router {
-                router_state.dot_color(self.theme)
-            } else {
-                works
-                    .iter()
-                    .find(|w| w.session_id == rep.agent_id)
-                    .map_or_else(
-                        || self.theme.muted(),
-                        |w| {
-                            AgentVisualState::from_worker(w)
-                                .dot_color(self.theme)
-                        },
-                    )
-            };
-            let bar_col = context_pressure_color(rep.usage_pct, self.theme);
-            let aid = rep.agent_id.clone();
-
-            compare_list = compare_list.child(
-                theme::interactive(
-                    ("board-ctx-compare-row", idx as u64),
-                    rep.label.clone(),
-                    &self.theme,
-                )
+        let summary_row = if wide {
+            div()
                 .w_full()
-                .px(px(7.))
-                .py(px(5.))
-                .rounded(self.theme.radius_control())
-                .border_1()
-                .border_color(if is_active {
-                    self.theme.ink()
-                } else {
-                    self.theme.hairline().opacity(0.)
-                })
-                .bg(if is_active {
-                    self.theme.soft()
-                } else {
-                    self.theme.card().opacity(0.)
-                })
                 .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .w(px(100.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(
-                            div()
-                                .size(px(6.))
-                                .flex_none()
-                                .rounded(self.theme.radius_pill())
-                                .bg(dot_col),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(self.theme.ink())
-                                .child(rep.short_label.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(8.))
-                        .rounded(self.theme.radius_pill())
-                        .border_1()
-                        .border_color(self.theme.hairline())
-                        .bg(self.theme.canvas())
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative(
-                                    (f32::from(rep.usage_pct)) / 100.0,
-                                ))
-                                .rounded(self.theme.radius_pill())
-                                .bg(bar_col),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(34.))
-                        .flex_none()
-                        .text_right()
-                        .text_size(px(11.))
-                        .text_color(if rep.usage_pct >= 60 {
-                            self.theme.status_attention()
-                        } else {
-                            self.theme.muted()
-                        })
-                        .child(format!("{}%", rep.usage_pct)),
-                )
-                .on_click(cx.listener(
-                    move |panel, _, _, cx| {
-                        panel.board_state.select_agent(aid.clone());
-                        cx.notify();
-                    },
-                )),
-            );
-        }
+                .flex_row()
+                .items_stretch()
+                .gap(px(12.))
+                .child(div().flex_1().min_w_0().child(composition_tile))
+                .child(div().flex_1().min_w_0().child(credits_tile))
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(composition_tile)
+                .child(credits_tile)
+        };
 
-        div()
+        let overview_card = div()
             .w_full()
             .p(self.theme.space(14.))
             .rounded(self.theme.radius_card())
@@ -2628,6 +2887,7 @@ impl StudioPanel {
             .bg(self.theme.card())
             .flex()
             .flex_col()
+            .justify_start()
             .gap(self.theme.space(10.))
             .child(
                 div()
@@ -2635,6 +2895,7 @@ impl StudioPanel {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(
                         div()
                             .text_size(px(13.5))
@@ -2645,26 +2906,32 @@ impl StudioPanel {
                     .when(!rel_time.is_empty(), |row| {
                         row.child(
                             div()
+                                .flex_none()
                                 .text_size(px(11.))
                                 .text_color(self.theme.muted())
-                                .child(rel_time),
+                                .child(rel_time.to_owned()),
                         )
                     }),
             )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .gap(px(10.))
-                    .child(composition_tile)
-                    .child(credits_tile),
-            )
-            .when_some(turn_ledger_section, gpui::ParentElement::child)
-            .when_some(summary_box, gpui::ParentElement::child)
-            .child(compare_list)
-            .into_any_element()
+            .child(summary_row)
+            .into_any_element();
+
+        let turn_ledger_card = turn_ledger_section.map(|ledger| {
+            div()
+                .id("board-turn-ledger-card")
+                .w_full()
+                .p(self.theme.space(14.))
+                .rounded(self.theme.radius_card())
+                .border_1()
+                .border_color(self.theme.hairline())
+                .bg(self.theme.card())
+                .flex()
+                .flex_col()
+                .child(ledger)
+                .into_any_element()
+        });
+
+        (overview_card, turn_ledger_card)
     }
 
     fn render_session_credits_and_turns(
@@ -2821,7 +3088,8 @@ impl StudioPanel {
                 });
 
                 let tile = div()
-                    .flex_1()
+                    .w_full()
+                    .h_full()
                     .min_w_0()
                     .p(px(10.))
                     .rounded(self.theme.radius_tile())
@@ -2893,6 +3161,11 @@ impl StudioPanel {
                     );
 
                 if open {
+                    let inner_radius =
+                        (self.theme.radius_control() - px(1.)).max(px(0.));
+                    let last_t_idx =
+                        idx.tracked_turn_ids.len().saturating_sub(1);
+                    let has_untracked_footer = idx.untracked_turn_count > 0;
                     let mut table = div()
                         .w_full()
                         .rounded(self.theme.radius_control())
@@ -2947,7 +3220,11 @@ impl StudioPanel {
 
                         let tid_click = tid.clone();
                         let needs_fetch = usage.is_none() && !is_loading;
+                        let is_last_row = t_i == last_t_idx
+                            && !has_untracked_footer
+                            && !(row_open && usage.is_some());
 
+                        let turn_hover_bg = self.theme.soft();
                         table = table.child(
                             theme::interactive(
                                 ("board-turn-row", t_i as u64),
@@ -2957,6 +3234,11 @@ impl StudioPanel {
                             .w_full()
                             .px(px(8.))
                             .py(px(6.))
+                            .when(t_i == 0, |row| row.rounded_t(inner_radius))
+                            .when(is_last_row, |row| {
+                                row.rounded_b(inner_radius)
+                            })
+                            .hover(move |s| s.bg(turn_hover_bg))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -3023,10 +3305,15 @@ impl StudioPanel {
                         );
 
                         if row_open && let Some(u) = usage {
+                            let is_last_sub =
+                                t_i == last_t_idx && !has_untracked_footer;
                             let mut sub = div()
                                 .w_full()
                                 .px(px(16.))
                                 .py(px(5.))
+                                .when(is_last_sub, |s| {
+                                    s.rounded_b(inner_radius)
+                                })
                                 .bg(self.theme.card())
                                 .flex()
                                 .flex_col()
@@ -3076,6 +3363,7 @@ impl StudioPanel {
                                     .w_full()
                                     .px(px(8.))
                                     .py(px(5.))
+                                    .rounded_b(inner_radius)
                                     .text_size(px(10.5))
                                     .text_color(self.theme.muted())
                                     .child(
@@ -3105,7 +3393,8 @@ impl StudioPanel {
         sub: String,
     ) -> AnyElement {
         div()
-            .flex_1()
+            .w_full()
+            .h_full()
             .min_w_0()
             .p(px(10.))
             .rounded(self.theme.radius_tile())

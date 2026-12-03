@@ -953,13 +953,28 @@ impl StudioPanel {
                 self.refresh_popover_works();
                 cx.notify();
             }
+            let board_throttle = if self.surface == StudioSurface::Board
+                && self.board_state.selected_session_id().is_some_and(|sid| {
+                    self.active_board_session_group()
+                        .is_some_and(|group| group.is_running)
+                        || self
+                            .agent
+                            .busy_session_ids()
+                            .iter()
+                            .any(|b| b == sid)
+                }) {
+                Duration::from_millis(400)
+            } else {
+                Duration::from_millis(1200)
+            };
             if self.surface == StudioSurface::Board
-                && self.last_board_refresh.is_none_or(|last| {
-                    last.elapsed() >= Duration::from_millis(1200)
-                })
+                && self
+                    .last_board_refresh
+                    .is_none_or(|last| last.elapsed() >= board_throttle)
             {
-                // While streaming deltas, only refresh the board when it is open
-                // and at most once per 1.2s to avoid per-token work.
+                // While streaming deltas, refresh an active single-session
+                // board every 400ms (and global board every 1.2s) to stay
+                // responsive without per-token rebuilds; idle sessions do 0.
                 self.refresh_board_snapshot();
                 self.last_trace_refresh = Some(std::time::Instant::now());
             } else if let Some(trace_sid) = self.active_trace_session_id()

@@ -2,6 +2,7 @@
 
 use std::f32::consts::TAU;
 
+use chrono::{Datelike, Local, TimeZone, Timelike, Utc};
 use flowy_agent::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     LlmConfig, Model, Plan, ReceiptState, SessionRole, SessionTurnTracking,
@@ -9,7 +10,10 @@ use flowy_agent::{
 };
 use flowy_i18n::{I18n, Locale};
 use flowy_ui::{ThemeMode, ThemeOptions, UiContext};
-use gpui::{Rgba, TestAppContext};
+use gpui::{
+    AppContext as _, Entity, IntoElement, ParentElement, Render, Rgba, Styled,
+    TestAppContext, VisualTestContext, Window, div,
+};
 use gpui_kit::test::TestQueryExt;
 
 use super::charts::{
@@ -17,13 +21,20 @@ use super::charts::{
     sparkline_coords,
 };
 use super::context_report::{
-    ContextReportLabels, DEFAULT_CONTEXT_WINDOW_TOKENS, context_pressure_color,
-    estimate_child_work_context, estimate_router_context,
+    ContextCategoryKind, ContextReportLabels, DEFAULT_CONTEXT_WINDOW_TOKENS,
+    context_pressure_color, estimate_child_work_context,
+    estimate_router_context,
+};
+use super::global_view::{
+    MULTI_TASK_DEFAULT_VISIBLE, format_checkin_local_hm,
+    format_ledger_expire_time, format_ledger_local_time,
+    ledger_reason_i18n_key, parse_cloud_timestamp_to_local,
 };
 use super::session_view::{AgentVisualState, sort_workers_by_urgency};
 use super::state::{
-    ActivityMetric, BoardGranularity, BoardScope, BoardState, ROUTER_AGENT_ID,
-    TaskFilter, TopologyViewMode, is_wide_board_layout, matches_task_filter,
+    ActivityMetric, BoardGranularity, BoardModal, BoardScope, BoardState,
+    ROUTER_AGENT_ID, TaskFilter, TopologyViewMode, is_wide_board_layout,
+    matches_task_filter,
 };
 use crate::credits::{
     AutoCheckinState, BillingMode, CheckinDayEntry, ConsumptionDim,
@@ -34,7 +45,8 @@ use crate::credits::{
 };
 use crate::panel::{StudioConfig, StudioPanel, StudioSurface};
 use crate::ports::{
-    AgentContextStats, BoardKpiSummary, BranchPhase, ChildWorkDelegation,
+    AgentActionKind, AgentContextStats, AgentLiveActivity, AgentPersonaRole,
+    AgentStageTrack, BoardKpiSummary, BranchPhase, ChildWorkDelegation,
     DeliverableFormat, SessionBoardGroup, SkillLabel,
     UNASSIGNED_QUEUE_SESSION_ID, WorkBranchSummary, WorkContractProgress,
 };
@@ -132,6 +144,7 @@ fn make_worker(
             skill_mentions: vec!["flowy/xlsx-audit".into()],
             mcp_tools: vec!["mcp__sec_edgar".into()],
         },
+        ..ChildWorkDelegation::default()
     }
 }
 
@@ -140,7 +153,7 @@ fn board_state_decouples_row_selection_from_action_drawer_and_resets_scroll() {
     let mut state = BoardState::default();
     assert_eq!(state.scope, BoardScope::Global);
     assert_eq!(state.scroll_reset_count, 0);
-    assert!(state.action_drawer_agent_id.is_none());
+    assert!(state.active_modal.is_none());
 
     // Entering a session resets scroll and defaults selection to Router.
     state.enter_session("sess-1".into());
@@ -148,33 +161,42 @@ fn board_state_decouples_row_selection_from_action_drawer_and_resets_scroll() {
     assert_eq!(state.selected_agent_id, ROUTER_AGENT_ID);
     assert_eq!(state.scroll_reset_count, 1);
 
-    // Clicking an agent row ONLY changes `selected_agent_id`; drawer stays closed.
+    // Clicking an agent row ONLY changes `selected_agent_id`; modal stays closed.
     state.select_agent("work-a".into());
     assert_eq!(state.selected_agent_id, "work-a");
     assert!(
-        state.action_drawer_agent_id.is_none(),
-        "row click must NEVER open the three-dot action drawer"
+        state.active_modal.is_none(),
+        "row click must NEVER open a modal"
     );
 
-    // Clicking three-dot button toggles action drawer and focuses that agent.
-    state.toggle_action_drawer("work-b".into());
-    assert_eq!(state.selected_agent_id, "work-b");
-    assert_eq!(state.action_drawer_agent_id.as_deref(), Some("work-b"));
-
-    // Clicking another row changes context selection without silently opening a new drawer.
-    state.select_agent("work-a".into());
+    // Opening trace modal + transient flags and calling close_action_drawer clears them
+    // while keeping selected_agent_id intact.
+    state.open_agent_trace(
+        "work-b".into(),
+        "sess-1".into(),
+        "Worker B".into(),
+        AgentPersonaRole::Engineer,
+    );
+    state.override_ack_key = Some("ack-1".into());
+    state.close_action_drawer();
+    assert!(state.active_modal.is_none());
+    assert!(state.override_ack_key.is_none());
     assert_eq!(state.selected_agent_id, "work-a");
-    assert_eq!(state.action_drawer_agent_id.as_deref(), Some("work-b"));
 
-    // Toggling the open three-dot button again closes the drawer.
-    state.toggle_action_drawer("work-b".into());
-    assert!(state.action_drawer_agent_id.is_none());
-
-    // Returning to Global resets scroll again and clears drawer.
-    state.toggle_action_drawer("work-a".into());
+    // Opening ContextDetail modal and calling close_action_drawer / enter_global clears it too.
+    state.open_context_detail(
+        "work-a".into(),
+        "sess-1".into(),
+        ContextCategoryKind::WorkSnapshots,
+    );
+    assert_eq!(
+        state.active_modal.as_ref().map(BoardModal::scope),
+        Some("board-context-detail")
+    );
     state.enter_global();
     assert_eq!(state.scope, BoardScope::Global);
-    assert!(state.action_drawer_agent_id.is_none());
+    assert!(state.active_modal.is_none());
+    assert_eq!(state.selected_agent_id, ROUTER_AGENT_ID);
     assert_eq!(state.scroll_reset_count, 2);
 }
 
@@ -808,14 +830,13 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
                     "Global Board raw i18n key leaked for locale={locale:?} dark={dark} mode={mode:?}: {global_raw_leaks:?}"
                 );
 
-                // Switch to Single-Session (Tree + Gantt + open action drawer + turn ledger)
+                // Switch to Single-Session (Tree + Gantt + turn ledger)
                 panel.update(vcx, |panel, cx| {
                     panel.board_state.enter_session("s-live".into());
                     panel.board_state.topology_view =
                         TopologyViewMode::OrchestrationTree;
                     panel.board_state.show_turn_ledger = true;
                     panel.board_state.toggle_turn_row("turn-1".into());
-                    panel.board_state.toggle_action_drawer("w-dec".into());
                     cx.notify();
                 });
                 vcx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1136,62 +1157,52 @@ fn router_direct_turn_and_unassigned_queue_drawers_expose_wired_actions(
         panel.surface = StudioSurface::Board;
         panel.board_state.board_width_px = 1180.0;
         panel.board_state.enter_session("s-direct".into());
-        panel
-            .board_state
-            .toggle_action_drawer(ROUTER_AGENT_ID.to_owned());
         cx.notify();
 
         (
             panel.t("board.action_override_arm"),
             panel.t("board.action_approve_release"),
             panel.t("chat.retry_delivery"),
-            panel.t("board.action_stop"),
-            panel.t("board.action_view_artifact"),
+            panel.t("board.reveal_folder"),
             panel.t("board.retry_dead_receipt"),
         )
     });
 
     vcx.update(|window, cx| window.draw(cx).clear(cx));
 
-    let (
-        arm_lbl,
-        approve_lbl,
-        retry_del_lbl,
-        stop_lbl,
-        view_art_lbl,
-        retry_rcpt_lbl,
-    ) = labels;
+    let (arm_lbl, approve_lbl, retry_del_lbl, reveal_lbl, retry_rcpt_lbl) =
+        labels;
     vcx.update(|window, _| {
         assert!(
             !window.find_all_by_label(&arm_lbl).is_empty(),
-            "direct-turn Router drawer must expose Override Arm"
+            "direct-turn intervention strip must expose Override Arm"
         );
         assert!(
             !window.find_all_by_label(&approve_lbl).is_empty(),
-            "direct-turn Router drawer must expose Approve & Release"
+            "direct-turn intervention strip must expose Approve & Release"
         );
         assert!(
             !window.find_all_by_label(&retry_del_lbl).is_empty(),
-            "direct-turn Router drawer must expose Retry Delivery"
+            "direct-turn intervention strip must expose Retry Delivery"
         );
         assert!(
-            !window.find_all_by_label(&stop_lbl).is_empty(),
-            "running direct-turn Router drawer must expose Stop"
+            window.find_all_by_label(&reveal_lbl).is_empty(),
+            "intervention strip must NOT mount passive deliverable folder actions"
         );
         assert!(
-            !window.find_all_by_label(&view_art_lbl).is_empty(),
-            "direct-turn Router drawer must expose View Artifact"
+            window
+                .elements()
+                .into_iter()
+                .all(|el| el.label().is_none_or(|l| l != "查看文件" && l != "Open file")),
+            "intervention strip must NOT mount View Artifact"
         );
     });
 
-    // Switch to UNASSIGNED_QUEUE_SESSION_ID and open Router drawer
+    // Switch to UNASSIGNED_QUEUE_SESSION_ID; intervention strip mounts Dead receipt retry
     panel.update(vcx, |panel, cx| {
         panel
             .board_state
             .enter_session(UNASSIGNED_QUEUE_SESSION_ID.to_owned());
-        panel
-            .board_state
-            .toggle_action_drawer(ROUTER_AGENT_ID.to_owned());
         cx.notify();
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1199,10 +1210,1720 @@ fn router_direct_turn_and_unassigned_queue_drawers_expose_wired_actions(
     vcx.update(|window, _| {
         assert!(
             !window.find_all_by_label(&retry_rcpt_lbl).is_empty(),
-            "UNASSIGNED_QUEUE_SESSION_ID drawer must expose Retry Dead Receipt"
+            "UNASSIGNED_QUEUE_SESSION_ID intervention strip must expose Retry Dead Receipt"
         );
     });
 
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
+}
+
+struct BoardModalHost {
+    panel: Entity<StudioPanel>,
+}
+
+impl Render for BoardModalHost {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> impl IntoElement {
+        let modal = self.panel.read(cx).board_modal_layer(&self.panel, cx);
+        div()
+            .size_full()
+            .relative()
+            .child(self.panel.clone())
+            .children(modal)
+    }
+}
+
+fn create_board_modal_root(tag: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-studio-board-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create test root");
+    root
+}
+
+fn build_board_modal_host(
+    root: &std::path::Path,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> BoardModalHost {
+    let ui = UiContext::new(ThemeOptions::default(), false, cx);
+    let root_panel = root.to_path_buf();
+    let panel = cx.new(|cx| {
+        StudioPanel::new(
+            StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Standard,
+                plan: Plan::Pro,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root: root_panel,
+                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
+                llm: LlmConfig::default(),
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+    BoardModalHost { panel }
+}
+
+fn open_board_modal_host<'a>(
+    cx: &'a mut TestAppContext,
+    tag: &str,
+) -> (
+    Entity<BoardModalHost>,
+    Entity<StudioPanel>,
+    std::path::PathBuf,
+    &'a mut VisualTestContext,
+) {
+    let root = create_board_modal_root(tag);
+    let root_build = root.clone();
+    let (host, vcx) = cx.add_window_view(move |window, cx| {
+        build_board_modal_host(&root_build, window, cx)
+    });
+    let panel = host.read_with(vcx, |h, _| h.panel.clone());
+    (host, panel, root, vcx)
+}
+
+fn open_sized_board_modal_host(
+    cx: &TestAppContext,
+    tag: &str,
+    width: gpui::Pixels,
+    height: gpui::Pixels,
+) -> (
+    Entity<BoardModalHost>,
+    Entity<StudioPanel>,
+    std::path::PathBuf,
+    VisualTestContext,
+) {
+    let root = create_board_modal_root(tag);
+    let root_build = root.clone();
+    let mut window_slot = None;
+    let mut host_slot = None;
+    cx.update(|cx| {
+        let slot = &mut host_slot;
+        let bounds =
+            gpui::Bounds::centered(None, gpui::size(width, height), cx);
+        let handle = cx
+            .open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    ..gpui::WindowOptions::default()
+                },
+                move |window, cx| {
+                    let view = cx.new(|cx| {
+                        build_board_modal_host(&root_build, window, cx)
+                    });
+                    *slot = Some(view.clone());
+                    view
+                },
+            )
+            .expect("open sized board modal host");
+        window_slot = Some(handle);
+    });
+    let host = host_slot.expect("sized board modal host");
+    let vcx = VisualTestContext::from_window(
+        window_slot.expect("sized window handle").into(),
+        cx,
+    );
+    let panel = host.read_with(&vcx, |h, _| h.panel.clone());
+    (host, panel, root, vcx)
+}
+
+fn open_tall_board_modal_host(
+    cx: &TestAppContext,
+    tag: &str,
+) -> (
+    Entity<BoardModalHost>,
+    Entity<StudioPanel>,
+    std::path::PathBuf,
+    VisualTestContext,
+) {
+    open_sized_board_modal_host(cx, tag, gpui::px(1200.), gpui::px(1600.))
+}
+
+#[test]
+fn cloud_timestamps_and_ledger_reason_keys_convert_to_local_and_localize() {
+    let expected = Utc
+        .with_ymd_and_hms(2026, 12, 3, 1, 25, 16)
+        .single()
+        .expect("valid utc timestamp")
+        .with_timezone(&Local);
+
+    for raw in [
+        "2026-12-03T01:25:16.247496",
+        "2026-12-03T01:25:16",
+        "2026-12-03 01:25:16",
+        "2026-12-03T01:25:16Z",
+        "2026-12-03T09:25:16+08:00",
+    ] {
+        let parsed = parse_cloud_timestamp_to_local(raw)
+            .expect("cloud timestamp should parse into local time");
+        assert_eq!(parsed.timestamp(), expected.timestamp(), "raw={raw}");
+        assert_eq!(
+            (
+                parsed.year(),
+                parsed.month(),
+                parsed.day(),
+                parsed.hour(),
+                parsed.minute(),
+                parsed.second(),
+            ),
+            (
+                expected.year(),
+                expected.month(),
+                expected.day(),
+                expected.hour(),
+                expected.minute(),
+                expected.second(),
+            ),
+            "raw={raw}"
+        );
+    }
+    assert!(parse_cloud_timestamp_to_local("").is_none());
+    assert!(parse_cloud_timestamp_to_local("   ").is_none());
+    assert!(parse_cloud_timestamp_to_local("not-a-timestamp").is_none());
+
+    assert_eq!(
+        format_checkin_local_hm("2026-12-03T01:25:16.247496"),
+        expected.format("%H:%M").to_string()
+    );
+    assert_eq!(format_checkin_local_hm("09:15"), "09:15");
+    assert_eq!(format_checkin_local_hm(""), "");
+    // Hostile non-ASCII multi-byte boundary spanning byte slice 11..16.
+    assert_eq!(
+        format_checkin_local_hm("2026-12-03T1234中"),
+        "2026-12-03T1234中"
+    );
+
+    assert_eq!(
+        format_ledger_local_time("2026-12-03T01:25:16.247496", expected.year()),
+        expected.format("%m-%d %H:%M").to_string()
+    );
+    assert_eq!(
+        format_ledger_local_time("2026-12-03T01:25:16Z", expected.year() + 1),
+        expected.format("%Y-%m-%d %H:%M").to_string()
+    );
+    assert_eq!(format_ledger_local_time("", expected.year()), "—");
+    assert_eq!(
+        format_ledger_local_time("2026-12-03", expected.year()),
+        "2026-12-03"
+    );
+
+    assert_eq!(format_ledger_expire_time(None, expected.year()), "—");
+    assert_eq!(format_ledger_expire_time(Some("  "), expected.year()), "—");
+    assert_eq!(
+        format_ledger_expire_time(Some("2026-12-31"), expected.year()),
+        "2026-12-31"
+    );
+    assert_eq!(
+        format_ledger_expire_time(
+            Some("2026-12-03T01:25:16Z"),
+            expected.year()
+        ),
+        expected.format("%m-%d %H:%M").to_string()
+    );
+
+    let known = [
+        ("consume", "board.ledger_reason_consume_model"),
+        (" Consume_Model ", "board.ledger_reason_consume_model"),
+        ("daily_checkin", "board.ledger_reason_daily_checkin"),
+        ("plan_grant", "board.ledger_reason_plan_grant"),
+        ("pack_grant", "board.ledger_reason_pack_grant"),
+        ("signup_grant", "board.ledger_reason_signup_grant"),
+        ("invite_reward", "board.ledger_reason_invite_reward"),
+        ("refund", "board.ledger_reason_refund"),
+        ("expire", "board.ledger_reason_expire"),
+        ("adjust", "board.ledger_reason_adjust"),
+    ];
+    for locale in [Locale::ZhCn, Locale::En] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        for (code, expected_key) in known {
+            let key = ledger_reason_i18n_key(code).expect("known ledger code");
+            assert_eq!(key, expected_key);
+            let translated = i18n.t(key);
+            assert!(
+                !translated.starts_with("board."),
+                "missing translation for {key} in {locale:?}"
+            );
+        }
+    }
+    assert!(ledger_reason_i18n_key("").is_none());
+    assert!(ledger_reason_i18n_key("mystery_reason").is_none());
+}
+
+#[gpui::test]
+fn global_board_collapse_expand_two_char_weekdays_and_singular_checkin(
+    cx: &mut TestAppContext,
+) {
+    let (host, panel, root, vcx) =
+        open_board_modal_host(cx, "global-collapse-checkin");
+
+    let mut sessions = Vec::new();
+    for idx in 1_u64..=7 {
+        let mut g =
+            make_session_group(&format!("multi-{idx}"), TestGroupState::Done);
+        g.title = format!("MultiRowAlpha{idx}");
+        g.updated_at = 1_760_000_000_000 + (8 - idx) * 1_000;
+        sessions.push(g);
+    }
+
+    let (
+        card_a11y_labels,
+        expand_lbl,
+        collapse_lbl,
+        one_total_lbl,
+        one_only_lbl,
+        two_total_lbl,
+    ) = panel.update(vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        let en_dows: Vec<String> = [
+            "board.dow_mon",
+            "board.dow_tue",
+            "board.dow_wed",
+            "board.dow_thu",
+            "board.dow_fri",
+            "board.dow_sat",
+            "board.dow_sun",
+        ]
+        .iter()
+        .map(|k| i18n.t(k))
+        .collect();
+        assert_eq!(en_dows, ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]);
+
+        panel.sync_i18n(i18n, cx);
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        panel.board_state.enter_global();
+        panel.board_snapshot.sessions = sessions;
+        panel
+            .board_credits
+            .reset_for_mode(BillingMode::FlowyCloudJwt);
+        panel.board_credits.balance = CreditsViewState::Ready {
+            total: 10_000,
+            free: Some(1_000),
+            daily: Some(200),
+        };
+        panel.board_credits.total_checkin_days = Some(14);
+        panel.board_credits.checkin_days =
+            RemoteLoadState::Ready(vec![CheckinDayEntry {
+                date: "2026-12-01".into(),
+                day: 1,
+                day_key: 20_261_201,
+                check_in_at: Some("2026-12-03T01:25:16.247496".into()),
+                granted_points: 200,
+            }]);
+        cx.notify();
+        let card_labels: Vec<String> = (1..=7)
+            .map(|idx| {
+                panel.tf(
+                    "board.card_a11y",
+                    &[("title", &format!("MultiRowAlpha{idx}"))],
+                )
+            })
+            .collect();
+        (
+            card_labels,
+            panel.tf("board.tasks_expand_all", &[("count", "7")]),
+            panel.t("board.tasks_collapse"),
+            panel.tf("board.checkin_month_and_total_one", &[("total", "14")]),
+            panel.t("board.checkin_month_only_one"),
+            panel.tf(
+                "board.checkin_month_and_total",
+                &[("month", "2"), ("total", "14")],
+            ),
+        )
+    });
+    assert_eq!(one_total_lbl, "1 day this month | 14 total");
+    assert_eq!(one_only_lbl, "1 day this month");
+    assert_eq!(two_total_lbl, "2 days this month | 14 total");
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    vcx.update(|window, _cx| {
+        assert_eq!(MULTI_TASK_DEFAULT_VISIBLE, 5);
+        for (idx, row_lbl) in card_a11y_labels.iter().enumerate() {
+            let hits = window.find_all_by_label(row_lbl);
+            if idx < 5 {
+                assert!(
+                    !hits.is_empty(),
+                    "row {} must be visible when collapsed ({row_lbl})",
+                    idx + 1
+                );
+            } else {
+                assert!(
+                    hits.is_empty(),
+                    "row {} must be hidden when collapsed ({row_lbl})",
+                    idx + 1
+                );
+            }
+        }
+        assert!(!window.find_all_by_label(&expand_lbl).is_empty());
+        assert!(window.find_all_by_label(&collapse_lbl).is_empty());
+        assert!(
+            !window.find_all_by_label(&one_total_lbl).is_empty(),
+            "singular 1-day with total label must render: {one_total_lbl}"
+        );
+    });
+
+    panel.update(vcx, |panel, cx| {
+        panel.board_state.tasks_expanded = true;
+        panel.board_credits.total_checkin_days = None;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    vcx.update(|window, _cx| {
+        for (idx, row_lbl) in card_a11y_labels.iter().enumerate() {
+            assert!(
+                !window.find_all_by_label(row_lbl).is_empty(),
+                "row {} must be visible when expanded ({row_lbl})",
+                idx + 1
+            );
+        }
+        assert!(!window.find_all_by_label(&collapse_lbl).is_empty());
+        assert!(window.find_all_by_label(&expand_lbl).is_empty());
+        assert!(
+            !window.find_all_by_label(&one_only_lbl).is_empty(),
+            "singular 1-day without total label must render: {one_only_lbl}"
+        );
+    });
+
+    panel.update(vcx, |panel, cx| {
+        panel.board_credits.total_checkin_days = Some(14);
+        panel.board_credits.checkin_days = RemoteLoadState::Ready(vec![
+            CheckinDayEntry {
+                date: "2026-12-01".into(),
+                day: 1,
+                day_key: 20_261_201,
+                check_in_at: Some("09:00".into()),
+                granted_points: 200,
+            },
+            CheckinDayEntry {
+                date: "2026-12-02".into(),
+                day: 2,
+                day_key: 20_261_202,
+                check_in_at: Some("09:05".into()),
+                granted_points: 200,
+            },
+        ]);
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    vcx.update(|window, _cx| {
+        assert!(!window.find_all_by_label(&two_total_lbl).is_empty());
+    });
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn single_session_header_drawer_actions_and_modal_four_path_reset(
+    cx: &mut TestAppContext,
+) {
+    let (host, panel, root, vcx) =
+        open_board_modal_host(cx, "session-modal-reset");
+
+    let (
+        sid1,
+        sid2,
+        gran_day_lbl,
+        gran_week_lbl,
+        gran_month_lbl,
+        open_chat_lbl,
+        confirm_chat_lbl,
+        copy_jsonl_lbl,
+        trace_all_lbl,
+        trace_warn_lbl,
+        close_lbl,
+    ) = panel.update(vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        let sid1 = panel.agent.create_session().expect("create sid1");
+        let sid2 = panel.agent.create_session().expect("create sid2");
+        panel.refresh_board_snapshot();
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+
+        if let Some(group) = panel
+            .board_snapshot
+            .sessions
+            .iter_mut()
+            .find(|g| g.session_id == sid1)
+        {
+            group.title = "ModalTestSessionOne".into();
+            group.assistant_summary = Some("ModalFullSummaryMarkerText".into());
+            group.has_blocker = true;
+            group.is_active = true;
+            group.child_workers = vec![make_worker(
+                "w-need",
+                WorkAccessMode::ReadWrite,
+                false,
+                true,
+                false,
+                160,
+            )];
+            group.branches = vec![
+                WorkBranchSummary {
+                    id: "b-router-approve".into(),
+                    owner_session_id: None,
+                    skill_label: SkillLabel::Literal("lead-check".into()),
+                    phase: BranchPhase::NeedsApproval {
+                        report_id: String::new(),
+                        artifact_path: "D:/tmp/lead.md".into(),
+                        summary: "Confirm lead plan".into(),
+                        issues: Vec::new(),
+                        semantic_hint: None,
+                        provenance_warnings: Vec::new(),
+                    },
+                    deliverable_name: "lead.md".into(),
+                    deliverable_path: Some("D:/tmp/lead.md".into()),
+                    format: DeliverableFormat::Markdown,
+                    is_workspace_change: false,
+                    progress_pct: 0.8,
+                    detail: String::new(),
+                    work_progress: None,
+                },
+                WorkBranchSummary {
+                    id: "b-work-approve".into(),
+                    owner_session_id: Some("w-need".into()),
+                    skill_label: SkillLabel::Literal("worker-check".into()),
+                    phase: BranchPhase::NeedsApproval {
+                        report_id: String::new(),
+                        artifact_path: "D:/tmp/worker.md".into(),
+                        summary: "Confirm worker output".into(),
+                        issues: Vec::new(),
+                        semantic_hint: None,
+                        provenance_warnings: Vec::new(),
+                    },
+                    deliverable_name: "worker.md".into(),
+                    deliverable_path: Some("D:/tmp/worker.md".into()),
+                    format: DeliverableFormat::Markdown,
+                    is_workspace_change: false,
+                    progress_pct: 0.8,
+                    detail: String::new(),
+                    work_progress: None,
+                },
+            ];
+        }
+
+        panel.enter_board_session(sid1.clone(), cx);
+        cx.notify();
+        (
+            sid1,
+            sid2,
+            panel.t("board.gran_day"),
+            panel.t("board.gran_week"),
+            panel.t("board.gran_month"),
+            panel.t("board.open_chat"),
+            panel.t("board.action_confirm_in_chat"),
+            panel.t("trace.copy_jsonl"),
+            panel.tf("board.trace_filter_all_count", &[("count", "0")]),
+            panel.tf("board.trace_filter_warn_count", &[("count", "0")]),
+            panel.t("ui.close"),
+        )
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Sticky header hides day/week/month and keeps only 1 Open chat;
+    // on-demand intervention strip renders NeedsApproval fallback Review in chat.
+    assert!(vcx.debug_bounds("board-agent-trace-modal").is_none());
+    vcx.update(|window, _cx| {
+        assert!(window.find_all_by_label(&gran_day_lbl).is_empty());
+        assert!(window.find_all_by_label(&gran_week_lbl).is_empty());
+        assert!(window.find_all_by_label(&gran_month_lbl).is_empty());
+        assert_eq!(window.find_all_by_label(&open_chat_lbl).len(), 1);
+        assert_eq!(window.find_all_by_label(&confirm_chat_lbl).len(), 2);
+        assert!(window.find_all_by_label(&close_lbl).is_empty());
+    });
+
+    // Open AgentTrace modal, exercise hostile dismiss_overlay, and check controls + state.
+    panel.update(vcx, |panel, cx| {
+        panel.open_board_agent_trace(
+            "w-need".into(),
+            sid1.clone(),
+            "WorkerTraceMarker".into(),
+            AgentPersonaRole::Engineer,
+            cx,
+        );
+        assert_eq!(panel.active_board_modal_scope(), Some("board-agent-trace"));
+        assert!(!panel.dismiss_overlay("board-answer-summary", cx));
+        assert!(!panel.dismiss_overlay("unknown-modal-scope", cx));
+        assert_eq!(panel.active_board_modal_scope(), Some("board-agent-trace"));
+        assert!(matches!(
+            &panel.board_state.active_modal,
+            Some(BoardModal::AgentTrace {
+                agent_id,
+                session_id,
+                agent_title,
+                role: AgentPersonaRole::Engineer,
+            }) if agent_id == "w-need"
+                && *session_id == sid1
+                && agent_title == "WorkerTraceMarker"
+        ));
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("board-agent-trace-modal").is_some());
+    vcx.update(|window, _cx| {
+        assert!(!window.find_all_by_label(&close_lbl).is_empty());
+        assert!(!window.find_all_by_label(&copy_jsonl_lbl).is_empty());
+        assert!(!window.find_all_by_label(&trace_all_lbl).is_empty());
+        assert!(!window.find_all_by_label(&trace_warn_lbl).is_empty());
+    });
+
+    // Path 1: positive dismiss_overlay & close_board_drawer clear modal.
+    panel.update(vcx, |panel, cx| {
+        assert!(panel.dismiss_overlay("board-agent-trace", cx));
+        assert!(panel.active_board_modal_scope().is_none());
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("board-agent-trace-modal").is_none());
+    vcx.update(|window, _cx| {
+        assert!(window.find_all_by_label(&close_lbl).is_empty());
+    });
+    panel.update(vcx, |panel, cx| {
+        panel.open_board_agent_trace(
+            "w-need".into(),
+            sid1.clone(),
+            "WorkerTraceMarker".into(),
+            AgentPersonaRole::Engineer,
+            cx,
+        );
+        panel.close_board_drawer(cx);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Path 2: enter_board_global clears modal and switches scope.
+    panel.update(vcx, |panel, cx| {
+        panel.open_board_agent_trace(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            "Lead".into(),
+            AgentPersonaRole::Lead,
+            cx,
+        );
+        panel.enter_board_global(cx);
+        assert_eq!(panel.board_state.scope, BoardScope::Global);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Path 3: enter_board_session clears modal when navigating sessions.
+    panel.update(vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.open_board_agent_trace(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            "Lead".into(),
+            AgentPersonaRole::Lead,
+            cx,
+        );
+        panel.enter_board_session(sid2.clone(), cx);
+        assert_eq!(panel.board_state.scope, BoardScope::Session(sid2));
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Path 4: prepare_for_sign_out resets modal + expansion/drawer state.
+    panel.update(vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.board_state.tasks_expanded = true;
+        panel.board_state.finished_works_expanded = true;
+        panel.board_state.show_turn_ledger = true;
+        panel.board_state.toggle_turn_row("turn-a".into());
+        panel.open_board_agent_trace(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            "Lead".into(),
+            AgentPersonaRole::Lead,
+            cx,
+        );
+        panel.prepare_for_sign_out(
+            LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: "flowy".into(),
+                ..LlmConfig::default()
+            },
+            cx,
+        );
+        assert_eq!(panel.board_state.scope, BoardScope::Global);
+        assert!(panel.board_state.active_modal.is_none());
+        assert!(!panel.board_state.tasks_expanded);
+        assert!(!panel.board_state.finished_works_expanded);
+        assert!(!panel.board_state.show_turn_ledger);
+        assert!(panel.board_state.expanded_turn_ids.is_empty());
+    });
+
+    // Stale modal & deleted-session reconciliation in refresh_board_snapshot.
+    panel.update(vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        // Valid router trace modal must survive refresh_board_snapshot.
+        panel.open_board_agent_trace(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            "Lead".into(),
+            AgentPersonaRole::Lead,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert!(matches!(
+            panel.board_state.active_modal,
+            Some(BoardModal::AgentTrace { .. })
+        ));
+
+        // Stale AgentTrace targeting another session must close.
+        panel.open_board_agent_trace(
+            ROUTER_AGENT_ID.into(),
+            "stale-sid".into(),
+            "StaleSession".into(),
+            AgentPersonaRole::Lead,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert!(panel.board_state.active_modal.is_none());
+
+        // Stale AgentTrace targeting vanished child worker must close.
+        panel.open_board_agent_trace(
+            "stale-worker".into(),
+            sid1,
+            "Vanished".into(),
+            AgentPersonaRole::Engineer,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert!(panel.board_state.active_modal.is_none());
+
+        // Scoped deleted session falls back to Global and closes modal.
+        panel.board_state.enter_session("missing-sid".into());
+        panel.open_board_agent_trace(
+            ROUTER_AGENT_ID.into(),
+            "missing-sid".into(),
+            "Missing".into(),
+            AgentPersonaRole::Lead,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert_eq!(panel.board_state.scope, BoardScope::Global);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn context_detail_modal_opens_from_row_click_and_resets_across_all_paths(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "context-detail-modal");
+
+    let (sid1, sid2, cat_snapshots_lbl, empty_lbl, close_lbl) =
+        panel.update(&mut vcx, |panel, cx| {
+            let mut i18n = I18n::embedded("Flowy");
+            i18n.set_locale(Locale::En);
+            panel.sync_i18n(i18n, cx);
+            let sid1 = panel.agent.create_session().expect("create sid1");
+            let sid2 = panel.agent.create_session().expect("create sid2");
+            panel.refresh_board_snapshot();
+            panel.surface = StudioSurface::Board;
+            panel.board_state.board_width_px = 1180.0;
+            panel.enter_board_session(sid1.clone(), cx);
+            cx.notify();
+            (
+                sid1,
+                sid2,
+                panel.t("board.ctx_cat_snapshots"),
+                panel.t("board.ctx_category_empty"),
+                panel.t("ui.close"),
+            )
+        });
+    for _ in 0..3 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    assert!(vcx.debug_bounds("board-context-detail-modal").is_none());
+    let cat_row =
+        vcx.update(|window, _| window.find_by_label(&cat_snapshots_lbl));
+    assert!(
+        cat_row.visible(),
+        "context report category row must be visible"
+    );
+
+    // Clicking the category row in Band 3 opens window-root ContextDetail modal.
+    vcx.simulate_click(cat_row.bounds().center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    panel.read_with(&vcx, |panel, _| {
+        assert_eq!(
+            panel.active_board_modal_scope(),
+            Some("board-context-detail")
+        );
+        assert!(matches!(
+            &panel.board_state.active_modal,
+            Some(BoardModal::ContextDetail {
+                agent_id,
+                session_id,
+                focus_category: ContextCategoryKind::WorkSnapshots,
+            }) if agent_id == ROUTER_AGENT_ID && *session_id == sid1
+        ));
+    });
+    assert!(vcx.debug_bounds("board-context-detail-modal").is_some());
+    vcx.update(|window, _| {
+        assert!(!window.find_all_by_label(&close_lbl).is_empty());
+        let raw_leaks: Vec<_> = window
+            .elements()
+            .into_iter()
+            .filter(|el| {
+                el.label().is_some_and(|l| {
+                    l.contains("board.ctx_") || l.contains("a11y.scroll_board_")
+                })
+            })
+            .collect();
+        assert!(raw_leaks.is_empty(), "raw i18n keys leaked: {raw_leaks:?}");
+    });
+    let _ = empty_lbl;
+
+    // Hostile & positive dismiss_overlay checks.
+    panel.update(&mut vcx, |panel, cx| {
+        assert!(!panel.dismiss_overlay("board-agent-trace", cx));
+        assert!(!panel.dismiss_overlay("unknown-scope", cx));
+        assert_eq!(
+            panel.active_board_modal_scope(),
+            Some("board-context-detail")
+        );
+        assert!(panel.dismiss_overlay("board-context-detail", cx));
+        assert!(panel.active_board_modal_scope().is_none());
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("board-context-detail-modal").is_none());
+
+    // Path 1: close_board_drawer clears ContextDetail modal.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.close_board_drawer(cx);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Path 2: enter_board_global clears ContextDetail modal and switches scope.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            ContextCategoryKind::ToolDefinitions,
+            cx,
+        );
+        panel.enter_board_global(cx);
+        assert_eq!(panel.board_state.scope, BoardScope::Global);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Path 3: enter_board_session clears ContextDetail modal when changing sessions.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            ContextCategoryKind::SkillsMcp,
+            cx,
+        );
+        panel.enter_board_session(sid2.clone(), cx);
+        assert_eq!(panel.board_state.scope, BoardScope::Session(sid2));
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Path 4: prepare_for_sign_out resets ContextDetail modal and scope.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            ContextCategoryKind::ConversationHistory,
+            cx,
+        );
+        panel.prepare_for_sign_out(
+            LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: "flowy".into(),
+                ..LlmConfig::default()
+            },
+            cx,
+        );
+        assert_eq!(panel.board_state.scope, BoardScope::Global);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Stale ContextDetail & deleted-session reconciliation in refresh_board_snapshot.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert!(matches!(
+            panel.board_state.active_modal,
+            Some(BoardModal::ContextDetail { .. })
+        ));
+
+        // Stale ContextDetail targeting another session must close.
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            "stale-sid".into(),
+            ContextCategoryKind::SkillsMcp,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert!(panel.board_state.active_modal.is_none());
+
+        // Stale ContextDetail targeting vanished child worker must close.
+        panel.open_board_context_detail(
+            "stale-worker".into(),
+            sid1,
+            ContextCategoryKind::WorkSnapshots,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert!(panel.board_state.active_modal.is_none());
+
+        // Scoped deleted session falls back to Global and closes ContextDetail.
+        panel.board_state.enter_session("missing-sid".into());
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            "missing-sid".into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert_eq!(panel.board_state.scope, BoardScope::Global);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    drop(panel);
+    drop(host);
+    drop(vcx);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn direct_turn_parity_updated_at_sort_and_collapse_finished_preserves_selected(
+    cx: &mut TestAppContext,
+) {
+    // Part A: running-first + updated_at desc tie-breaking within same state.
+    let mut w_run_old = make_worker(
+        "w-run-old",
+        WorkAccessMode::ReadOnly,
+        true,
+        false,
+        false,
+        100,
+    );
+    w_run_old.updated_at = 100;
+    let mut w_run_new = make_worker(
+        "w-run-new",
+        WorkAccessMode::ReadOnly,
+        true,
+        false,
+        false,
+        100,
+    );
+    w_run_new.updated_at = 500;
+    let mut w_done_high_ts = make_worker(
+        "w-done-high-ts",
+        WorkAccessMode::ReadOnly,
+        false,
+        false,
+        false,
+        100,
+    );
+    w_done_high_ts.updated_at = 999;
+    let workers = [w_done_high_ts, w_run_old, w_run_new];
+    let sorted = sort_workers_by_urgency(&workers);
+    let ordered_ids: Vec<&str> =
+        sorted.iter().map(|w| w.session_id.as_str()).collect();
+    assert_eq!(
+        ordered_ids,
+        vec!["w-run-new", "w-run-old", "w-done-high-ts"]
+    );
+
+    // Part B: 0-work Direct Turn personified Lead card parity.
+    let (host, panel, root, vcx) =
+        open_board_modal_host(cx, "direct-turn-collapse");
+    let (
+        direct_title_lbl,
+        lead_name_lbl,
+        no_works_lbl,
+        view_trace_lbl,
+        show_finished_lbl,
+        hide_finished_lbl,
+    ) = panel.update(vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        let mut direct =
+            make_session_group("s-direct", TestGroupState::Running);
+        direct.child_workers.clear();
+        direct.router_activity = AgentLiveActivity {
+            role: AgentPersonaRole::Lead,
+            action: AgentActionKind::Thinking { duration_secs: 6 },
+            stages: AgentStageTrack {
+                received: true,
+                thought: true,
+                acted: false,
+                has_verify_stage: false,
+                verified_ok: false,
+                verified_warn: false,
+                delivered: false,
+            },
+            live_excerpt: Some("DirectTurnExcerptMarker".into()),
+            tool_call_count: 0,
+            provenance_warning_count: 0,
+        };
+
+        let mut w_active = make_worker(
+            "w-active-1",
+            WorkAccessMode::ReadOnly,
+            true,
+            false,
+            false,
+            120,
+        );
+        w_active.updated_at = 1_000;
+        let mut workers = vec![w_active];
+        for idx in 1_u64..=5 {
+            let mut w = make_worker(
+                &format!("w-done-{idx}"),
+                WorkAccessMode::ReadOnly,
+                false,
+                false,
+                false,
+                120,
+            );
+            w.updated_at = (6 - idx) * 100;
+            workers.push(w);
+        }
+        let mut collapse_group =
+            make_session_group("s-collapse", TestGroupState::Running);
+        collapse_group.child_workers = workers;
+
+        panel.board_snapshot.sessions = vec![direct, collapse_group];
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        panel.board_state.enter_session("s-direct".into());
+        panel.board_state.topology_view = TopologyViewMode::OrchestrationTree;
+        cx.notify();
+
+        (
+            panel.t("board.router_direct_title"),
+            panel.tf("board.lead_assistant_name", &[("product", "Flowy")]),
+            panel.t("board.router_no_works"),
+            panel.t("board.action_view_trace"),
+            panel.tf("board.topo_show_finished", &[("count", "3")]),
+            panel.t("board.topo_hide_finished"),
+        )
+    });
+    assert_eq!(lead_name_lbl, "Flowy Lead");
+    assert_eq!(no_works_lbl, "No child works dispatched");
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    vcx.update(|window, _cx| {
+        assert!(!window.find_all_by_label(&direct_title_lbl).is_empty());
+        assert!(!window.find_all_by_label(&view_trace_lbl).is_empty());
+    });
+    panel.update(vcx, |panel, _cx| {
+        let excerpt = panel
+            .board_snapshot
+            .sessions
+            .iter()
+            .find(|g| g.session_id == "s-direct")
+            .and_then(|g| g.router_activity.live_excerpt.as_deref());
+        assert_eq!(excerpt, Some("DirectTurnExcerptMarker"));
+    });
+
+    // Part C: collapse_finished_works never hides selected finished worker.
+    panel.update(vcx, |panel, cx| {
+        panel.board_state.enter_session("s-collapse".into());
+        panel.board_state.topology_view = TopologyViewMode::OrchestrationTree;
+        panel.board_state.selected_agent_id = "w-done-5".into();
+        panel.board_state.finished_works_expanded = false;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (collapsed_selected_hits, collapsed_done3_hits) =
+        vcx.update(|window, _cx| {
+            assert!(!window.find_all_by_label("Worker w-active-1").is_empty());
+            let selected_hits =
+                window.find_all_by_label("Worker w-done-5").len();
+            assert!(
+                selected_hits > 0,
+                "selected finished worker must remain visible when collapsed"
+            );
+            assert!(
+                !window.find_all_by_label(&show_finished_lbl).is_empty(),
+                "collapsed topology must render show-finished toggle: \
+                 {show_finished_lbl}"
+            );
+            assert!(window.find_all_by_label(&hide_finished_lbl).is_empty());
+            (
+                selected_hits,
+                window.find_all_by_label("Worker w-done-3").len(),
+            )
+        });
+
+    panel.update(vcx, |panel, cx| {
+        panel.board_state.finished_works_expanded = true;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    vcx.update(|window, _cx| {
+        assert!(!window.find_all_by_label(&hide_finished_lbl).is_empty());
+        assert!(window.find_all_by_label(&show_finished_lbl).is_empty());
+        assert_eq!(
+            window.find_all_by_label("Worker w-done-5").len(),
+            collapsed_selected_hits,
+            "selected worker visibility count must not wait on expansion"
+        );
+        assert!(
+            window.find_all_by_label("Worker w-done-3").len()
+                > collapsed_done3_hits,
+            "unselected finished worker must gain topology node when expanded"
+        );
+    });
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn hover_soft_differs_from_card_and_canvas_and_documents_opacity_collision() {
+    let min_channel_delta = 6.0_f32 / 255.0 - 1e-5;
+    for dark in [false, true] {
+        let theme = flowy_ui::ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                ..ThemeOptions::default()
+            },
+            dark,
+        );
+        let soft = theme.soft();
+        for (surface_name, surface) in
+            [("card", theme.card()), ("canvas", theme.canvas())]
+        {
+            for (ch_name, a, b) in [
+                ("r", soft.r, surface.r),
+                ("g", soft.g, surface.g),
+                ("b", soft.b, surface.b),
+            ] {
+                let diff = (a - b).abs();
+                assert!(
+                    diff >= min_channel_delta,
+                    "dark={dark} soft vs {surface_name} channel {ch_name} delta \
+                     {diff} below {min_channel_delta}"
+                );
+            }
+        }
+    }
+
+    // Reverse verification: Dark `soft()` at 0.65 alpha over `canvas()` collides
+    // with `card()` within <= 2/255 per RGB channel, proving why hover states
+    // must use opaque `theme.soft()` + `control_border_hover()`.
+    let dark_theme = flowy_ui::ResolvedTheme::resolve(
+        ThemeOptions {
+            mode: ThemeMode::Dark,
+            ..ThemeOptions::default()
+        },
+        true,
+    );
+    let blended = composite_over(
+        Rgba {
+            a: 0.65,
+            ..dark_theme.soft()
+        },
+        dark_theme.canvas(),
+    );
+    let card = dark_theme.card();
+    let max_collision = 2.0_f32 / 255.0;
+    assert!((blended.r - card.r).abs() <= max_collision);
+    assert!((blended.g - card.g).abs() <= max_collision);
+    assert!((blended.b - card.b).abs() <= max_collision);
+}
+
+#[test]
+fn context_report_progress_track_line_differs_from_canvas_and_soft() {
+    let min_channel_delta = 8.0_f32 / 255.0 - 1e-5;
+    let min_avg_delta = 9.0_f32 / 255.0 - 1e-5;
+    for dark in [false, true] {
+        let theme = flowy_ui::ResolvedTheme::resolve(
+            ThemeOptions {
+                mode: if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                ..ThemeOptions::default()
+            },
+            dark,
+        );
+        let line = theme.line();
+        for (surface_name, surface) in
+            [("canvas", theme.canvas()), ("soft", theme.soft())]
+        {
+            let dr = (line.r - surface.r).abs();
+            let dg = (line.g - surface.g).abs();
+            let db = (line.b - surface.b).abs();
+            for (ch_name, diff) in [("r", dr), ("g", dg), ("b", db)] {
+                assert!(
+                    diff >= min_channel_delta,
+                    "dark={dark} line vs {surface_name} channel {ch_name} delta \
+                     {diff} below {min_channel_delta}"
+                );
+            }
+            let avg = (dr + dg + db) / 3.0;
+            assert!(
+                avg >= min_avg_delta,
+                "dark={dark} line vs {surface_name} avg RGB delta {avg} below \
+                 {min_avg_delta}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn intervention_strip_mounts_only_on_urgent_branches_with_zero_selection_jitter(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "intervention-strip");
+
+    let (
+        confirm_chat_lbl,
+        retry_del_lbl,
+        retry_rcpt_lbl,
+        reveal_lbl,
+        cat_system_lbl,
+    ) = panel.update(&mut vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+
+        // 1. Calm completed session WITH deliverables on both branch and worker.
+        let mut calm = make_session_group("s-calm", TestGroupState::Done);
+        calm.has_blocker = false;
+        calm.has_error = false;
+        calm.is_running = false;
+        calm.branches = vec![WorkBranchSummary {
+            id: "b-calm-done".into(),
+            owner_session_id: None,
+            skill_label: SkillLabel::Literal("summary".into()),
+            phase: BranchPhase::Delivered {
+                override_used: false,
+                hash_short: "abc123".into(),
+                provenance_warnings: Vec::new(),
+            },
+            deliverable_name: "lead-old.md".into(),
+            deliverable_path: Some("D:/tmp/lead-old.md".into()),
+            format: DeliverableFormat::Markdown,
+            is_workspace_change: false,
+            progress_pct: 1.0,
+            detail: String::new(),
+            work_progress: None,
+        }];
+        let mut calm_worker = make_worker(
+            "w-calm-done",
+            WorkAccessMode::ReadOnly,
+            false,
+            false,
+            false,
+            120,
+        );
+        calm_worker.primary_deliverable_path =
+            Some("D:/tmp/work-old.md".into());
+        calm.child_workers = vec![calm_worker];
+
+        // 2. Errored session/worker WITH old deliverable, but NO DeliveryFailed/Dead/NeedsApproval.
+        let mut err_old =
+            make_session_group("s-err-old", TestGroupState::Error);
+        err_old.has_blocker = false;
+        err_old.has_error = true;
+        err_old.is_running = false;
+        err_old.branches = vec![WorkBranchSummary {
+            id: "b-stale-old".into(),
+            owner_session_id: Some("w-err-old".into()),
+            skill_label: SkillLabel::Literal("report".into()),
+            phase: BranchPhase::Delivered {
+                override_used: false,
+                hash_short: "abc123".into(),
+                provenance_warnings: Vec::new(),
+            },
+            deliverable_name: "stale-report.pdf".into(),
+            deliverable_path: Some("D:/tmp/stale-report.pdf".into()),
+            format: DeliverableFormat::Pdf,
+            is_workspace_change: false,
+            progress_pct: 1.0,
+            detail: String::new(),
+            work_progress: None,
+        }];
+        let mut err_worker = make_worker(
+            "w-err-old",
+            WorkAccessMode::ReadWrite,
+            false,
+            false,
+            true,
+            140,
+        );
+        err_worker.primary_deliverable_path =
+            Some("D:/tmp/stale-report.pdf".into());
+        err_old.child_workers = vec![err_worker];
+
+        // 3. Genuine NeedsApproval branch.
+        let mut actionable =
+            make_session_group("s-approval", TestGroupState::Decision);
+        actionable.has_blocker = true;
+        actionable.branches = vec![WorkBranchSummary {
+            id: "b-approve-need".into(),
+            owner_session_id: None,
+            skill_label: SkillLabel::Literal("verify".into()),
+            phase: BranchPhase::NeedsApproval {
+                report_id: String::new(),
+                artifact_path: "D:/tmp/review.md".into(),
+                summary: "Confirm action".into(),
+                issues: Vec::new(),
+                semantic_hint: None,
+                provenance_warnings: Vec::new(),
+            },
+            deliverable_name: "review.md".into(),
+            deliverable_path: Some("D:/tmp/review.md".into()),
+            format: DeliverableFormat::Markdown,
+            is_workspace_change: false,
+            progress_pct: 0.9,
+            detail: String::new(),
+            work_progress: None,
+        }];
+
+        // 4. Genuine DeliveryFailed branch.
+        let mut delivery_fail =
+            make_session_group("s-delivery-fail", TestGroupState::Error);
+        delivery_fail.has_error = true;
+        delivery_fail.branches = vec![WorkBranchSummary {
+            id: "b-del-fail".into(),
+            owner_session_id: None,
+            skill_label: SkillLabel::Literal("deliver".into()),
+            phase: BranchPhase::DeliveryFailed,
+            deliverable_name: String::new(),
+            deliverable_path: None,
+            format: DeliverableFormat::Other,
+            is_workspace_change: false,
+            progress_pct: 1.0,
+            detail: "Delivery failed".into(),
+            work_progress: None,
+        }];
+
+        // 5. Genuine Dead receipt branch.
+        let mut dead_rcpt = make_session_group("s-dead", TestGroupState::Error);
+        dead_rcpt.has_error = true;
+        dead_rcpt.branches = vec![WorkBranchSummary {
+            id: "b-dead".into(),
+            owner_session_id: None,
+            skill_label: SkillLabel::Literal("queue".into()),
+            phase: BranchPhase::Queued {
+                receipt_id: "rcpt-dead-99".into(),
+                state: ReceiptState::Dead,
+            },
+            deliverable_name: String::new(),
+            deliverable_path: None,
+            format: DeliverableFormat::Other,
+            is_workspace_change: false,
+            progress_pct: 0.0,
+            detail: "Dead receipt".into(),
+            work_progress: None,
+        }];
+
+        panel.board_snapshot.sessions =
+            vec![calm, err_old, actionable, delivery_fail, dead_rcpt];
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        panel.board_state.enter_session("s-calm".into());
+        cx.notify();
+        (
+            panel.t("board.action_confirm_in_chat"),
+            panel.t("chat.retry_delivery"),
+            panel.t("board.retry_dead_receipt"),
+            panel.t("board.reveal_folder"),
+            panel.t("board.ctx_cat_system"),
+        )
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let assert_no_strip_or_passive_artifacts =
+        |window: &Window, ctx_tag: &str| {
+            assert!(
+                window.find_all_by_label(&confirm_chat_lbl).is_empty(),
+                "{ctx_tag}: must NOT render approval actions"
+            );
+            assert!(
+                window.find_all_by_label(&retry_del_lbl).is_empty(),
+                "{ctx_tag}: must NOT render retry delivery actions"
+            );
+            assert!(
+                window.find_all_by_label(&retry_rcpt_lbl).is_empty(),
+                "{ctx_tag}: must NOT render dead receipt actions"
+            );
+            assert!(
+                window.find_all_by_label(&reveal_lbl).is_empty(),
+                "{ctx_tag}: must NOT render passive reveal-folder actions"
+            );
+            assert!(
+                window.elements().into_iter().all(|el| el
+                    .label()
+                    .is_none_or(|l| l != "查看文件" && l != "Open file")),
+                "{ctx_tag}: must NOT render View Artifact"
+            );
+        };
+
+    let y_calm_router = vcx.update(|window, _cx| {
+        assert_no_strip_or_passive_artifacts(window, "s-calm router");
+        f32::from(window.find_by_label(&cat_system_lbl).bounds().origin.y)
+    });
+
+    // Switching selection onto child worker WITH deliverable must NOT mount strip or shift layout.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.select_agent("w-calm-done".into());
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, _cx| {
+        assert_no_strip_or_passive_artifacts(
+            window,
+            "s-calm selected deliverable worker",
+        );
+        let y_calm_worker =
+            f32::from(window.find_by_label(&cat_system_lbl).bounds().origin.y);
+        assert!(
+            (y_calm_worker - y_calm_router).abs() < 0.01,
+            "switching selected node with deliverable caused vertical jitter: {y_calm_router} -> {y_calm_worker}"
+        );
+    });
+
+    // Hostile check: worker.has_error=true + old deliverable (without DeliveryFailed/Dead)
+    // must NOT mount urgent intervention strip or passive deliverable buttons.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.enter_session("s-err-old".into());
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let y_err_router = vcx.update(|window, _cx| {
+        assert_no_strip_or_passive_artifacts(window, "s-err-old router");
+        f32::from(window.find_by_label(&cat_system_lbl).bounds().origin.y)
+    });
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.select_agent("w-err-old".into());
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, _cx| {
+        assert_no_strip_or_passive_artifacts(window, "s-err-old errored worker");
+        let y_err_worker =
+            f32::from(window.find_by_label(&cat_system_lbl).bounds().origin.y);
+        assert!(
+            (y_err_worker - y_err_router).abs() < 0.01,
+            "selecting errored worker with old deliverable caused vertical jitter: {y_err_router} -> {y_err_worker}"
+        );
+    });
+
+    // Positive urgent branches: NeedsApproval, DeliveryFailed, ReceiptState::Dead.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.enter_session("s-approval".into());
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, _cx| {
+        assert!(
+            !window.find_all_by_label(&confirm_chat_lbl).is_empty(),
+            "NeedsApproval must mount intervention strip action"
+        );
+        assert!(window.find_all_by_label(&reveal_lbl).is_empty());
+    });
+
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.enter_session("s-delivery-fail".into());
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, _cx| {
+        assert!(
+            !window.find_all_by_label(&retry_del_lbl).is_empty(),
+            "DeliveryFailed must mount Retry Delivery action"
+        );
+    });
+
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.enter_session("s-dead".into());
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, _cx| {
+        assert!(
+            !window.find_all_by_label(&retry_rcpt_lbl).is_empty(),
+            "ReceiptState::Dead must mount Retry Dead Receipt action"
+        );
+    });
+
+    drop(panel);
+    drop(host);
+    drop(vcx);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn global_sticky_header_omits_redundant_credits_pill_and_keeps_granularity_and_new_task(
+    cx: &mut TestAppContext,
+) {
+    let (host, panel, root, vcx) =
+        open_board_modal_host(cx, "global-header-clean");
+
+    for locale in [Locale::ZhCn, Locale::En] {
+        let (day_lbl, week_lbl, month_lbl, new_task_lbl) =
+            panel.update(vcx, |panel, cx| {
+                let mut i18n = I18n::embedded("Flowy");
+                i18n.set_locale(locale);
+                panel.sync_i18n(i18n, cx);
+                panel.surface = StudioSurface::Board;
+                panel.board_state.board_width_px = 1180.0;
+                panel.board_state.enter_global();
+                panel
+                    .board_credits
+                    .reset_for_mode(BillingMode::FlowyCloudJwt);
+                panel.board_credits.balance = CreditsViewState::Ready {
+                    total: 42_000,
+                    free: Some(1_000),
+                    daily: Some(200),
+                };
+                cx.notify();
+                (
+                    panel.t("board.gran_day"),
+                    panel.t("board.gran_week"),
+                    panel.t("board.gran_month"),
+                    panel.t("dock.new_task"),
+                )
+            });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        vcx.update(|window, _cx| {
+            let day = window.find_by_label(&day_lbl);
+            let week = window.find_by_label(&week_lbl);
+            let month = window.find_by_label(&month_lbl);
+            let new_task = window.find_by_label(&new_task_lbl);
+            assert!(day.visible());
+            assert!(week.visible());
+            assert!(month.visible());
+            assert!(new_task.visible());
+
+            // `day` sits inside `track` (p(2px) + border_1() = 3px top & bottom),
+            // so `day.height + 6px == track.height == new_task.height` and centers align.
+            let day_track_h = f32::from(day.bounds().size.height) + 6.0;
+            let new_task_h = f32::from(new_task.bounds().size.height);
+            assert!(
+                (day_track_h - new_task_h).abs() < 0.5,
+                "segmented track height ({day_track_h}) != Small new_task height ({new_task_h}) ({locale:?})"
+            );
+            let day_center_y = f32::from(day.bounds().center().y);
+            let new_task_center_y = f32::from(new_task.bounds().center().y);
+            assert!(
+                (day_center_y - new_task_center_y).abs() < 0.5,
+                "board-gran-day center y ({day_center_y}) != new_task center y ({new_task_center_y}) ({locale:?})"
+            );
+
+            let month_right = month.bounds().origin.x + month.bounds().size.width;
+            let gap_px = f32::from(new_task.bounds().origin.x - month_right);
+            assert!(
+                (0.0..=24.0).contains(&gap_px),
+                "unexpected header widget between granularity switcher and new_task ({locale:?}): gap={gap_px}"
+            );
+
+            let redundant_credits: Vec<_> = window
+                .elements()
+                .into_iter()
+                .filter(|el| {
+                    el.label().is_some_and(|l| {
+                        l.contains("可用积分")
+                            || l.contains("Available credits")
+                            || l.contains("42,000")
+                    })
+                })
+                .collect();
+            assert!(
+                redundant_credits.is_empty(),
+                "sticky header must omit redundant credits pill ({locale:?}): {redundant_credits:?}"
+            );
+        });
+    }
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn context_report_header_stays_two_rows_with_zero_height_jitter_on_long_work_title(
+    cx: &TestAppContext,
+) {
+    for (tag_suffix, win_w, win_h, board_w) in [
+        ("wide-narrow", 960.0_f32, 1600.0_f32, 960.0_f32),
+        ("stacked-420", 420.0_f32, 2200.0_f32, 420.0_f32),
+    ] {
+        let (host, panel, root, mut vcx) = open_sized_board_modal_host(
+            cx,
+            &format!("ctx-header-two-rows-{tag_suffix}"),
+            gpui::px(win_w),
+            gpui::px(win_h),
+        );
+
+        for (locale, long_title) in [
+            (
+                Locale::ZhCn,
+                "超长四十余字子任务工作节点标题用于验证固定两行头部绝不换行触发卡片高度跳动示例",
+            ),
+            (
+                Locale::En,
+                "UltraLongFortyPlusCharacterChildWorkTitleToVerifyFixedTwoRowHeaderZeroHeightJitter",
+            ),
+        ] {
+            let (
+                cat_system_lbl,
+                scope_picker_lbl,
+                back_global_lbl,
+                open_chat_lbl,
+                expected_small_h,
+            ) = panel.update(&mut vcx, |panel, cx| {
+                let mut i18n = I18n::embedded("Flowy");
+                i18n.set_locale(locale);
+                panel.sync_i18n(i18n, cx);
+
+                let mut group =
+                    make_session_group("s-long-ctx", TestGroupState::Running);
+                let mut long_worker = make_worker(
+                    "w-long",
+                    WorkAccessMode::ReadWrite,
+                    true,
+                    false,
+                    false,
+                    220,
+                );
+                long_worker.title = long_title.to_owned();
+                group.child_workers = vec![long_worker];
+
+                panel.board_snapshot.sessions = vec![group];
+                panel.surface = StudioSurface::Board;
+                panel.board_state.board_width_px = board_w;
+                panel.board_state.enter_session("s-long-ctx".into());
+                panel.board_state.select_agent(ROUTER_AGENT_ID.into());
+                cx.notify();
+                (
+                    panel.t("board.ctx_cat_system"),
+                    panel.t("board.scope_picker_a11y"),
+                    panel.t("board.back_to_global"),
+                    panel.t("board.open_chat"),
+                    f32::from(
+                        panel
+                            .theme
+                            .control_height(flowy_ui::ControlSize::Small),
+                    ),
+                )
+            });
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let row_before = vcx.update(|window, _| {
+                for lbl in [&scope_picker_lbl, &back_global_lbl, &open_chat_lbl]
+                {
+                    let h =
+                        f32::from(window.find_by_label(lbl).bounds().size.height);
+                    assert!(
+                        (h - expected_small_h).abs() < 0.5,
+                        "sticky header control {lbl:?} height {h} != Small {expected_small_h} ({tag_suffix}, {locale:?})"
+                    );
+                }
+                f32::from(
+                    window.find_by_label(&cat_system_lbl).bounds().origin.y,
+                )
+            });
+            let card_before = vcx
+                .debug_bounds("board-context-report-card")
+                .expect("board-context-report-card bounds");
+            let body_before = vcx
+                .debug_bounds("board-context-report-body")
+                .expect("board-context-report-body bounds");
+
+            panel.update(&mut vcx, |panel, cx| {
+                panel.board_state.select_agent("w-long".into());
+                cx.notify();
+            });
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let card_after = vcx
+                .debug_bounds("board-context-report-card")
+                .expect("board-context-report-card bounds after switch");
+            let body_after = vcx
+                .debug_bounds("board-context-report-body")
+                .expect("board-context-report-body bounds after switch");
+            let row_after = vcx.update(|window, _| {
+                f32::from(
+                    window.find_by_label(&cat_system_lbl).bounds().origin.y,
+                )
+            });
+
+            let card_h_before = f32::from(card_before.size.height);
+            let card_h_after = f32::from(card_after.size.height);
+            let body_y_before = f32::from(body_before.origin.y);
+            let body_y_after = f32::from(body_after.origin.y);
+            assert!(card_h_after > 0.0);
+            assert!(body_y_after > f32::from(card_after.origin.y));
+            assert!(
+                (card_h_after - card_h_before).abs() < 0.01,
+                "context report card height jumped on long work title ({tag_suffix}, {locale:?}): {card_h_before} -> {card_h_after}"
+            );
+            assert!(
+                (body_y_after - body_y_before).abs() < 0.01,
+                "context report donut/list body shifted vertically ({tag_suffix}, {locale:?}): {body_y_before} -> {body_y_after}"
+            );
+            assert!(
+                (row_after - row_before).abs() < 0.01,
+                "context report category row shifted vertically ({tag_suffix}, {locale:?}): {row_before} -> {row_after}"
+            );
+        }
+
+        drop(panel);
+        drop(host);
+        drop(vcx);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

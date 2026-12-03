@@ -11,8 +11,9 @@ use flowy_agent::{
 };
 
 use super::board::{
-    BranchPhase, ChildWorkDelegation, DeliverableFormat, SkillLabel,
-    WorkBranchSummary, WorkContractProgress, extract_agent_context_stats,
+    AgentActionKind, BranchPhase, ChildWorkDelegation, DeliverableFormat,
+    SkillLabel, WorkBranchSummary, WorkContractProgress, classify_persona_role,
+    extract_agent_context_stats, project_agent_live_activity,
     project_session_branches,
 };
 use super::{clip_label, redact_trace_text, short_id};
@@ -179,6 +180,21 @@ where
             .and_then(WorkContractProgress::from_status);
         let context_stats =
             extract_agent_context_stats(&lines, worker_contract.as_ref());
+        let role = classify_persona_role(&worker_title, work.access_mode);
+        let mut live_activity = project_agent_live_activity(
+            role,
+            &lines,
+            worker_is_running,
+            worker_has_blocker,
+            worker_has_error,
+            worker_contract.as_ref(),
+            &child_branches,
+        );
+        if work.state == "verifying"
+            && matches!(live_activity.action, AgentActionKind::Thinking { .. })
+        {
+            live_activity.action = AgentActionKind::Verifying;
+        }
         delegations.push(ChildWorkDelegation {
             session_id: work.work_id.clone(),
             title: worker_title,
@@ -197,6 +213,7 @@ where
                 .and_then(|b| b.deliverable_path.clone()),
             primary_error_code,
             context_stats,
+            live_activity,
         });
 
         // Prefix branch IDs with `work:<worker_id>:` so sibling Workers never

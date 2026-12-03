@@ -3040,18 +3040,23 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
 
         panel.enter_board_session(sid.clone(), cx);
         assert_eq!(panel.board_state.selected_session_id(), Some(sid.as_str()));
-        panel.board_state.show_trace_panel = true;
-        panel.refresh_trace_cache();
+        panel.open_board_agent_trace(
+            crate::board::state::ROUTER_AGENT_ID.into(),
+            sid.clone(),
+            "Router".into(),
+            crate::ports::AgentPersonaRole::Lead,
+            cx,
+        );
         assert_eq!(
             panel.cached_trace.as_ref().map(|(id, _)| id.as_str()),
             Some(sid.as_str()),
-            "opening inline Trace must populate cached_trace"
+            "opening AgentTrace modal must populate cached_trace"
         );
 
         panel.close_board_drawer(cx);
         assert!(
             panel.cached_trace.is_none(),
-            "closing board action drawer must drop cached_trace"
+            "closing board modal/drawer must drop cached_trace"
         );
     });
 
@@ -3253,14 +3258,19 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
 
         panel.open_board(cx);
         panel.board_state.enter_session(sid_a.clone());
-        panel
-            .board_state
-            .toggle_action_drawer(crate::board::state::ROUTER_AGENT_ID.into());
+        panel.open_board_agent_trace(
+            crate::board::state::ROUTER_AGENT_ID.into(),
+            sid_a.clone(),
+            "Lead".into(),
+            crate::ports::AgentPersonaRole::Lead,
+            cx,
+        );
+        assert!(panel.board_state.active_modal.is_some());
         panel.preview_state.file = Some("/tmp/q.md".into());
 
         panel.quote_file_to_composer("/tmp/q.md", None, cx);
         assert_ne!(panel.surface, StudioSurface::Board);
-        assert!(panel.board_state.action_drawer_agent_id.is_none());
+        assert!(panel.board_state.active_modal.is_none());
         assert!(panel.preview_state.file.is_none());
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
@@ -6562,7 +6572,7 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
 }
 
 #[gpui::test]
-fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
+fn s2_t4a_board_global_and_speech_localize_keys_in_zh_and_en(
     cx: &TestAppContext,
 ) {
     let root = std::env::temp_dir().join(format!(
@@ -6614,7 +6624,7 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
         let root_panel = root.clone();
         let bounds = gpui::Bounds::centered(
             None,
-            gpui::size(gpui::px(1200.), gpui::px(760.)),
+            gpui::size(gpui::px(1200.), gpui::px(1600.)),
             cx,
         );
         let handle = cx
@@ -6703,38 +6713,95 @@ fn s2_t4a_board_answer_summary_and_preview_localize_keys_in_zh_and_en(
             !expected_summary.is_empty() && !expected_summary.contains("chat."),
             "expected localized text for {locale:?}, got {expected_summary}"
         );
+
+        // 1. Global overview task row subline must localize without raw key leak.
         panel.update(&mut vcx, |panel, cx| {
             let mut next = I18n::embedded("Flowy");
             next.set_locale(locale);
             panel.sync_i18n(next, cx);
             panel.board_state.board_width_px = 1200.0;
+            panel.enter_board_global(cx);
+            panel.refresh_board_snapshot();
+            cx.notify();
+        });
+        draw(&mut vcx);
+
+        let global_leaked: Vec<_> = vcx.update(|window, _| {
+            window
+                .elements()
+                .into_iter()
+                .filter(|el| {
+                    el.label().is_some_and(|l| {
+                        l.contains("chat.no_full_text_available")
+                            || l.contains("board.")
+                    })
+                })
+                .collect()
+        });
+        assert!(
+            global_leaked.is_empty(),
+            "raw i18n key must never render on Global Board ({locale:?}): {global_leaked:?}"
+        );
+        let global_localized_hits: Vec<_> = vcx.update(|window, _| {
+            window
+                .find_all_by_role(gpui::Role::Status)
+                .into_iter()
+                .filter(|el| {
+                    el.visible()
+                        && el
+                            .label()
+                            .is_some_and(|l| l.contains(&expected_summary))
+                })
+                .collect()
+        });
+        assert!(
+            !global_localized_hits.is_empty(),
+            "Global Board task subline must expose localized summary Status label ({locale:?})"
+        );
+
+        // 2. Single-Session topology router speech must sanitize live_excerpt without raw key leak.
+        panel.update(&mut vcx, |panel, cx| {
+            panel.enter_board_session("r-board-leak".to_owned(), cx);
             panel.refresh_board_snapshot();
             cx.notify();
         });
         draw(&mut vcx);
 
         assert!(
-            vcx.debug_bounds("board-answer-summary").is_some(),
-            "board-answer-summary selector must be mounted ({locale:?})"
+            vcx.debug_bounds("board-router-speech").is_some(),
+            "board-router-speech selector must be mounted ({locale:?})"
         );
-        let leaked = vcx.update(|window, _| {
-            window.find_all_by_label("chat.no_full_text_available")
+        let leaked: Vec<_> = vcx.update(|window, _| {
+            window
+                .elements()
+                .into_iter()
+                .filter(|el| {
+                    el.label().is_some_and(|l| {
+                        l.contains("chat.no_full_text_available")
+                            || l.contains("board.")
+                    })
+                })
+                .collect()
         });
         assert!(
             leaked.is_empty(),
-            "raw i18n key must never render on Board ({locale:?})"
+            "raw i18n key must never render on Single-Session Board ({locale:?}): {leaked:?}"
         );
-        let hits = vcx.update(|window, _| {
+        let hits: Vec<_> = vcx.update(|window, _| {
             window
-                .find_all_by_label(&expected_summary)
+                .find_all_by_role(gpui::Role::Status)
                 .into_iter()
-                .filter(gpui_kit::test::ElementSnapshot::visible)
-                .collect::<Vec<_>>()
+                .filter(|el| {
+                    el.visible()
+                        && el
+                            .label()
+                            .is_some_and(|l| l.contains(&expected_summary))
+                })
+                .collect()
         });
-        assert_eq!(
-            hits.len(),
-            1,
-            "localized board answer summary must render and expose Status aria_label ({locale:?})"
+        assert!(
+            !hits.is_empty(),
+            "localized board-router-speech must render and expose Status aria_label ({locale:?})"
         );
 
         let sanitized_trunc = crate::sanitize_user_facing_summary(
