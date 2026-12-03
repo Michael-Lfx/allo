@@ -264,7 +264,6 @@ fn segmented_pill_border(theme: ResolvedTheme) -> gpui::Rgba {
 #[must_use]
 pub struct SegmentedControl {
     id: ElementId,
-    a11y_label: Option<SharedString>,
     theme: ResolvedTheme,
     policy: MotionPolicy,
     full_width: bool,
@@ -276,7 +275,6 @@ impl SegmentedControl {
     pub fn new(id: impl Into<ElementId>, theme: &ResolvedTheme) -> Self {
         Self {
             id: id.into(),
-            a11y_label: None,
             theme: *theme,
             policy: theme.motion_policy(),
             full_width: false,
@@ -284,20 +282,16 @@ impl SegmentedControl {
         }
     }
 
-    /// Attaches an optional accessible label to the segmented track container.
-    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.a11y_label = Some(label.into());
-        self
-    }
-
-    /// Overrides the motion policy (defaults to `theme.motion_policy()`).
-    pub const fn motion_policy(mut self, policy: MotionPolicy) -> Self {
+    /// Test-only override of the motion policy.
+    #[cfg(test)]
+    const fn motion_policy(mut self, policy: MotionPolicy) -> Self {
         self.policy = policy;
         self
     }
 
-    /// Stretches the track across its parent container and distributes options evenly.
-    pub const fn full_width(mut self) -> Self {
+    /// Test-only stretch of the track across its parent container.
+    #[cfg(test)]
+    const fn full_width(mut self) -> Self {
         self.full_width = true;
         self
     }
@@ -307,15 +301,6 @@ impl SegmentedControl {
         self.options.push(option);
         self
     }
-
-    /// Appends an iterator of [`SegmentedOption`]s.
-    pub fn options(
-        mut self,
-        options: impl IntoIterator<Item = SegmentedOption>,
-    ) -> Self {
-        self.options.extend(options);
-        self
-    }
 }
 
 impl std::fmt::Debug for SegmentedControl {
@@ -323,7 +308,6 @@ impl std::fmt::Debug for SegmentedControl {
         formatter
             .debug_struct("SegmentedControl")
             .field("id", &self.id)
-            .field("a11y_label", &self.a11y_label)
             .field("policy", &self.policy)
             .field("full_width", &self.full_width)
             .field("options", &self.options)
@@ -495,7 +479,6 @@ impl RenderOnce for SegmentedControl {
             Rc::new(Cell::new(None));
 
         let mut track_div = div()
-            .id(self.id.clone())
             .h(self.theme.control_height(ControlSize::Small))
             .p(px(2.))
             .rounded(self.theme.radius_control())
@@ -508,9 +491,6 @@ impl RenderOnce for SegmentedControl {
             track_div = track_div.w_full();
         } else {
             track_div = track_div.flex_none();
-        }
-        if let Some(a11y_label) = self.a11y_label {
-            track_div = track_div.aria_label(a11y_label);
         }
 
         let seg_text = self.theme.helper_size();
