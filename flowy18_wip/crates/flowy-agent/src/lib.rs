@@ -281,6 +281,11 @@ mod tests {
         assert!(catalog.iter().any(|skill| {
             skill.id.owner_handle == "flowy" && skill.id.slug == "pdf"
         }));
+        assert!(catalog.iter().any(|skill| {
+            skill.id.owner_handle == "flowy"
+                && skill.id.slug == "find-skills"
+                && skill.auto_invoke
+        }));
     }
 
     #[test]
