@@ -9,7 +9,7 @@ use flowy_agent::{
     SessionTurnUsageIndex, WorkAccessMode,
 };
 use flowy_i18n::{I18n, Locale};
-use flowy_ui::{ThemeMode, ThemeOptions, UiContext};
+use flowy_ui::{MotionPolicy, ThemeMode, ThemeOptions, UiContext};
 use gpui::{
     AppContext as _, Entity, IntoElement, ParentElement, Render, Rgba, Styled,
     TestAppContext, VisualTestContext, Window, div,
@@ -17,8 +17,9 @@ use gpui::{
 use gpui_kit::test::TestQueryExt;
 
 use super::charts::{
-    DonutSlice, InteractiveDonut, SparkPoint, compute_heatmap_layout,
-    sparkline_coords,
+    BarDatum, DonutSlice, InteractiveBarChart, InteractiveDonut, SparkPoint,
+    compute_heatmap_layout, debug_bar_displayed_ratios,
+    debug_donut_displayed_angles, sparkline_coords,
 };
 use super::context_report::{
     ContextCategoryKind, ContextReportLabels, DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -1248,7 +1249,7 @@ fn create_board_modal_root(tag: &str) -> std::path::PathBuf {
 fn build_board_modal_host(
     root: &std::path::Path,
     window: &mut Window,
-    cx: &mut gpui::App,
+    cx: &mut gpui::Context<'_, BoardModalHost>,
 ) -> BoardModalHost {
     let ui = UiContext::new(ThemeOptions::default(), false, cx);
     let root_panel = root.to_path_buf();
@@ -1270,6 +1271,7 @@ fn build_board_modal_host(
             cx,
         )
     });
+    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
     BoardModalHost { panel }
 }
 
@@ -2926,4 +2928,752 @@ fn context_report_header_stays_two_rows_with_zero_height_jitter_on_long_work_tit
         drop(vcx);
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+fn settle_board_frames(vcx: &mut VisualTestContext, max_steps: usize) -> bool {
+    for _ in 0..max_steps {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(24));
+        let cb = vcx.update(Window::simulate_next_frame);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        if cb == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn drain_board_startup(vcx: &VisualTestContext) {
+    vcx.run_until_parked();
+    for _ in 0..3 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(25));
+        vcx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn board_state_view_and_agent_epochs_gate_on_real_switches_and_reset_cleanly(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "epochs-and-refresh");
+
+    let (sid1, sid2) = panel.update(&mut vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        let sid1 = panel.agent.create_session().expect("create sid1");
+        let sid2 = panel.agent.create_session().expect("create sid2");
+        panel.refresh_board_snapshot();
+        if let Some(g) = panel
+            .board_snapshot
+            .sessions
+            .iter_mut()
+            .find(|g| g.session_id == sid1)
+        {
+            g.child_workers = vec![make_worker(
+                "w-epoch",
+                WorkAccessMode::ReadWrite,
+                false,
+                false,
+                false,
+                1_200,
+            )];
+        }
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        assert_eq!(panel.board_state.view_transition_epoch, 0);
+        assert_eq!(panel.board_state.agent_switch_epoch, 0);
+
+        // Idempotent Global re-entry & snapshot refresh keep epochs at 0.
+        panel.enter_board_global(cx);
+        panel.refresh_board_snapshot();
+        assert_eq!(panel.board_state.view_transition_epoch, 0);
+        assert_eq!(panel.board_state.agent_switch_epoch, 0);
+        (sid1, sid2)
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        settle_board_frames(&mut vcx, 16),
+        "initial Global layout/scrollbar mount must settle"
+    );
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+    // Global -> Session 1 increments view_transition_epoch with dir +1.0.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        assert_eq!(panel.board_state.view_transition_epoch, 1);
+        assert!((panel.board_state.view_transition_dir - 1.0).abs() < 1e-4);
+        assert_eq!(panel.board_state.agent_switch_epoch, 0);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        settle_board_frames(&mut vcx, 60),
+        "view transition Global -> Session must settle"
+    );
+
+    // Idempotent re-entry + snapshot refresh produce ZERO spurious transitions.
+    panel.update(&mut vcx, |panel, cx| {
+        let prev_epoch = panel.board_state.view_transition_epoch;
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.refresh_board_snapshot();
+        assert_eq!(panel.board_state.view_transition_epoch, prev_epoch);
+        assert_eq!(panel.board_state.agent_switch_epoch, 0);
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        vcx.update(Window::simulate_next_frame),
+        0,
+        "snapshot refresh without scope change must schedule 0 motion frames"
+    );
+
+    // Switching agent increments agent_switch_epoch ONLY when agent changes.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.select_agent("w-epoch".into());
+        assert_eq!(panel.board_state.agent_switch_epoch, 1);
+        panel.board_state.select_agent("w-epoch".into());
+        assert_eq!(panel.board_state.agent_switch_epoch, 1);
+        // Vanished worker in snapshot fallback transitions cleanly back to Router.
+        panel.refresh_board_snapshot();
+        assert_eq!(panel.board_state.selected_agent_id, ROUTER_AGENT_ID);
+        assert_eq!(panel.board_state.agent_switch_epoch, 2);
+        // Subsequent snapshot refresh without agent change keeps epoch unchanged.
+        panel.refresh_board_snapshot();
+        assert_eq!(panel.board_state.agent_switch_epoch, 2);
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+
+    // Session 1 -> Session 2 bumps view_transition_epoch with dir +1.0 and resets agent_switch_epoch.
+    panel.update(&mut vcx, |panel, cx| {
+        let prev = panel.board_state.view_transition_epoch;
+        panel.enter_board_session(sid2, cx);
+        assert_eq!(panel.board_state.view_transition_epoch, prev + 1);
+        assert!((panel.board_state.view_transition_dir - 1.0).abs() < 1e-4);
+        assert_eq!(panel.board_state.agent_switch_epoch, 0);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+
+    // Session -> Global bumps view_transition_epoch with dir -1.0.
+    panel.update(&mut vcx, |panel, cx| {
+        let prev = panel.board_state.view_transition_epoch;
+        panel.enter_board_global(cx);
+        assert_eq!(panel.board_state.view_transition_epoch, prev + 1);
+        assert!((panel.board_state.view_transition_dir + 1.0).abs() < 1e-4);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+
+    // close_board_drawer and prepare_for_sign_out reset transition & switch epochs cleanly.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.board_state.select_agent("w-epoch".into());
+        panel.open_board_context_detail(
+            "w-epoch".into(),
+            sid1.clone(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.close_board_drawer(cx);
+        assert_eq!(panel.board_state.view_transition_epoch, 0);
+        assert_eq!(panel.board_state.agent_switch_epoch, 0);
+
+        panel.enter_board_session(sid1, cx);
+        panel.board_state.select_agent("w-epoch".into());
+        panel.prepare_for_sign_out(LlmConfig::default(), cx);
+        assert_eq!(panel.board_state.view_transition_epoch, 0);
+        assert_eq!(panel.board_state.agent_switch_epoch, 0);
+    });
+
+    drop(panel);
+    drop(host);
+    drop(vcx);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn work_switch_morphs_stable_donut_and_keeps_context_card_height_invariant(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "work-switch-donut-morph");
+    drain_board_startup(&vcx);
+
+    for locale in [Locale::ZhCn, Locale::En] {
+        let (target_fill_work, body_bounds_before, card_bounds_before) = panel
+            .update(&mut vcx, |panel, cx| {
+                let mut i18n = I18n::embedded("Flowy");
+                i18n.set_locale(locale);
+                panel.sync_i18n(i18n, cx);
+                let mut group =
+                    make_session_group("s-morph", TestGroupState::Done);
+                let mut worker = make_worker(
+                    "w-heavy",
+                    WorkAccessMode::ReadWrite,
+                    false,
+                    false,
+                    false,
+                    120_000,
+                );
+                worker.title =
+                    "DeepContextWorkWithLongTitleForMorphAndHeightStability"
+                        .into();
+                group.child_workers = vec![worker];
+                panel.board_snapshot.sessions = vec![group];
+                panel.surface = StudioSurface::Board;
+                panel.board_state.board_width_px = 1180.0;
+                panel.board_state.enter_session("s-morph".into());
+                // Clear initial view transition so only agent switch runs below.
+                panel.board_state.view_transition_epoch = 0;
+                cx.notify();
+
+                let reports = panel.build_session_context_reports(
+                    &panel.board_snapshot.sessions[0],
+                );
+                let work_rep = &reports[1];
+                let fill = ((work_rep.used_tokens as f32)
+                    / (work_rep.context_window_tokens.max(1) as f32))
+                    .clamp(0.0, 1.0);
+                (fill, (), ())
+            });
+        let _ = (body_bounds_before, card_bounds_before);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            settle_board_frames(&mut vcx, 60),
+            "initial session layout must settle ({locale:?})"
+        );
+        assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+        let (initial_fill, card_before, body_before) = (
+            vcx.update(|window, cx| {
+                debug_donut_displayed_angles("board-ctx-donut", window, cx)
+                    .expect("stable board-ctx-donut must be registered")
+                    .0
+            }),
+            vcx.debug_bounds("board-context-report-card")
+                .expect("card bounds"),
+            vcx.debug_bounds("board-context-report-body")
+                .expect("body bounds"),
+        );
+        assert!(
+            (target_fill_work - initial_fill).abs() > 0.05,
+            "test fixture requires distinct router ({initial_fill}) vs work ({target_fill_work}) fill ratio"
+        );
+
+        panel.update(&mut vcx, |panel, cx| {
+            panel.board_state.select_agent("w-heavy".into());
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        let mid_cb = vcx.update(Window::simulate_next_frame);
+        assert!(
+            mid_cb > 0,
+            "switching work must schedule donut & bar morph frames ({locale:?})"
+        );
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mid_fill = vcx.update(|window, cx| {
+            debug_donut_displayed_angles("board-ctx-donut", window, cx)
+                .expect("stable donut mid-flight")
+                .0
+        });
+        assert!(
+            mid_fill > initial_fill + 1e-4
+                && mid_fill < target_fill_work - 1e-4,
+            "donut fill_ratio must morph smoothly between {initial_fill} and {target_fill_work}, got {mid_fill}"
+        );
+
+        let card_mid = vcx
+            .debug_bounds("board-context-report-card")
+            .expect("card mid bounds");
+        let body_mid = vcx
+            .debug_bounds("board-context-report-body")
+            .expect("body mid bounds");
+        let card_mid_h = f32::from(card_mid.size.height);
+        let card_before_h = f32::from(card_before.size.height);
+        let body_mid_y = f32::from(body_mid.origin.y);
+        let body_before_y = f32::from(body_before.origin.y);
+        let body_mid_h = f32::from(body_mid.size.height);
+        let body_before_h = f32::from(body_before.size.height);
+        assert!(
+            (card_mid_h - card_before_h).abs() < 0.01,
+            "card height changed mid-morph ({locale:?}): before={card_before_h}, mid={card_mid_h}, body_h=({body_before_h}->{body_mid_h}), body_y=({body_before_y}->{body_mid_y})"
+        );
+        assert!(
+            (body_mid_y - body_before_y).abs() < 0.01,
+            "body_y changed mid-morph ({locale:?}): before={body_before_y}, mid={body_mid_y}"
+        );
+
+        assert!(
+            settle_board_frames(&mut vcx, 60),
+            "work switch animations must settle to 0 callbacks ({locale:?})"
+        );
+        let settled_fill = vcx.update(|window, cx| {
+            debug_donut_displayed_angles("board-ctx-donut", window, cx)
+                .expect("settled donut")
+                .0
+        });
+        assert!(
+            (settled_fill - target_fill_work).abs() < 1e-3,
+            "settled donut fill {settled_fill} != target {target_fill_work}"
+        );
+
+        let card_after = vcx
+            .debug_bounds("board-context-report-card")
+            .expect("card after bounds");
+        let body_after = vcx
+            .debug_bounds("board-context-report-body")
+            .expect("body after bounds");
+        let card_after_h = f32::from(card_after.size.height);
+        let body_after_y = f32::from(body_after.origin.y);
+        assert!(
+            (card_after_h - card_before_h).abs() < 0.01,
+            "card height changed after settle ({locale:?}): before={card_before_h}, after={card_after_h}, body_y_before={body_before_y}, body_y_after={body_after_y}"
+        );
+        assert!(
+            (body_after_y - body_before_y).abs() < 0.01,
+            "body_y changed after settle ({locale:?}): before={body_before_y}, after={body_after_y}"
+        );
+    }
+
+    drop(panel);
+    drop(host);
+    drop(vcx);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn global_tasks_and_turn_ledger_bidirectional_collapse_glide_and_unmount_when_settled(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "bidirectional-collapsibles");
+    drain_board_startup(&vcx);
+
+    let mut sessions = Vec::new();
+    for idx in 1_u64..=7 {
+        let mut g =
+            make_session_group(&format!("col-{idx}"), TestGroupState::Done);
+        g.title = format!("CollapseTask{idx}");
+        g.updated_at = 1_760_000_000_000 + (8 - idx) * 1_000;
+        if idx == 1 {
+            g.turn_usage_index = SessionTurnUsageIndex {
+                total_turns: 3,
+                tracked_turn_ids: vec![
+                    "t-1".into(),
+                    "t-2".into(),
+                    "t-3".into(),
+                ],
+                untracked_turn_count: 0,
+                tracking: SessionTurnTracking::Ready,
+            };
+        }
+        sessions.push(g);
+    }
+
+    let overflow_lbl = panel.update(&mut vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        panel.board_snapshot.sessions = sessions;
+        panel
+            .board_credits
+            .reset_for_mode(BillingMode::FlowyCloudJwt);
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        panel.board_state.enter_global();
+        panel.board_state.view_transition_epoch = 0;
+        cx.notify();
+        panel.tf("board.card_a11y", &[("title", "CollapseTask7")])
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        settle_board_frames(&mut vcx, 16),
+        "initial Global layout/scrollbar mount must settle"
+    );
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+    let collapsed_band_h = f32::from(
+        vcx.debug_bounds("board-multi-task-band")
+            .expect("multi task band collapsed")
+            .size
+            .height,
+    );
+    vcx.update(|window, _| {
+        assert!(window.find_all_by_label(&overflow_lbl).is_empty());
+    });
+
+    // First expand glides smoothly through intermediate height to full height.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.tasks_expanded = true;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(32));
+    assert!(vcx.update(Window::simulate_next_frame) > 0);
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let mid_expand_h = f32::from(
+        vcx.debug_bounds("board-multi-task-band")
+            .expect("multi task band mid expand")
+            .size
+            .height,
+    );
+    assert!(settle_board_frames(&mut vcx, 80));
+    let full_band_h = f32::from(
+        vcx.debug_bounds("board-multi-task-band")
+            .expect("multi task band expanded")
+            .size
+            .height,
+    );
+    assert!(
+        mid_expand_h > collapsed_band_h + 1.0
+            && mid_expand_h < full_band_h - 1.0,
+        "first tasks expand must glide smoothly: collapsed={collapsed_band_h}, mid={mid_expand_h}, full={full_band_h}"
+    );
+    vcx.update(|window, _| {
+        assert!(!window.find_all_by_label(&overflow_lbl).is_empty());
+    });
+
+    // Collapse glides smoothly back and unmounts overflow interactive rows when settled.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.tasks_expanded = false;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 80));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let recollapsed_h = f32::from(
+        vcx.debug_bounds("board-multi-task-band")
+            .expect("multi task band recollapsed")
+            .size
+            .height,
+    );
+    assert!(
+        (recollapsed_h - collapsed_band_h).abs() <= 1.0,
+        "collapsed height {recollapsed_h} != initial {collapsed_band_h}"
+    );
+    vcx.update(|window, _| {
+        assert!(
+            window.find_all_by_label(&overflow_lbl).is_empty(),
+            "settled collapsed overflow rows must unmount"
+        );
+    });
+
+    // Session Turn Ledger bidirectional expand/collapse.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.enter_session("col-1".into());
+        panel.board_state.view_transition_epoch = 0;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        settle_board_frames(&mut vcx, 16),
+        "initial Global layout/scrollbar mount must settle"
+    );
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+    let ledger_collapsed_h = f32::from(
+        vcx.debug_bounds("board-turn-ledger-card")
+            .expect("ledger card collapsed")
+            .size
+            .height,
+    );
+    vcx.update(|window, _| {
+        assert!(window.find_all_by_label("Turn #1").is_empty());
+    });
+
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.show_turn_ledger = true;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(32));
+    assert!(vcx.update(Window::simulate_next_frame) > 0);
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let ledger_mid_h = f32::from(
+        vcx.debug_bounds("board-turn-ledger-card")
+            .expect("ledger card mid")
+            .size
+            .height,
+    );
+    assert!(settle_board_frames(&mut vcx, 80));
+    let ledger_full_h = f32::from(
+        vcx.debug_bounds("board-turn-ledger-card")
+            .expect("ledger card full")
+            .size
+            .height,
+    );
+    assert!(
+        ledger_mid_h > ledger_collapsed_h + 1.0
+            && ledger_mid_h < ledger_full_h - 1.0,
+        "first turn-ledger expand must glide: collapsed={ledger_collapsed_h}, mid={ledger_mid_h}, full={ledger_full_h}"
+    );
+    vcx.update(|window, _| {
+        assert!(!window.find_all_by_label("Turn #1").is_empty());
+        assert!(!window.find_all_by_label("Turn #3").is_empty());
+    });
+
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.show_turn_ledger = false;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 80));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let ledger_recollapsed_h = f32::from(
+        vcx.debug_bounds("board-turn-ledger-card")
+            .expect("ledger card recollapsed")
+            .size
+            .height,
+    );
+    assert!((ledger_recollapsed_h - ledger_collapsed_h).abs() <= 1.0);
+    vcx.update(|window, _| {
+        assert!(
+            window.find_all_by_label("Turn #1").is_empty(),
+            "settled collapsed turn-ledger rows must unmount"
+        );
+    });
+
+    drop(panel);
+    drop(host);
+    drop(vcx);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn reduced_motion_snaps_board_transitions_collapsibles_and_charts_in_one_frame(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "reduced-motion-snap");
+    drain_board_startup(&vcx);
+    vcx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        flowy_ui::install_scrollbar_motion(cx, MotionPolicy::Reduced);
+    });
+
+    let mut sessions = Vec::new();
+    for idx in 1_u64..=7 {
+        let mut g =
+            make_session_group(&format!("red-{idx}"), TestGroupState::Done);
+        g.title = format!("ReducedTask{idx}");
+        g.updated_at = 1_760_000_000_000 + (8 - idx) * 1_000;
+        if idx == 1 {
+            let mut w = make_worker(
+                "w-red",
+                WorkAccessMode::ReadWrite,
+                false,
+                false,
+                false,
+                80_000,
+            );
+            w.title = "ReducedWorker".into();
+            g.child_workers = vec![w];
+            g.turn_usage_index = SessionTurnUsageIndex {
+                total_turns: 2,
+                tracked_turn_ids: vec!["rt-1".into(), "rt-2".into()],
+                untracked_turn_count: 0,
+                tracking: SessionTurnTracking::Ready,
+            };
+        }
+        sessions.push(g);
+    }
+
+    panel.update(&mut vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        panel.board_snapshot.sessions = sessions;
+        panel
+            .board_credits
+            .reset_for_mode(BillingMode::FlowyCloudJwt);
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        panel.board_state.enter_global();
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        settle_board_frames(&mut vcx, 16),
+        "initial Global layout/scrollbar mount must settle"
+    );
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+    // Granularity switch + tasks_expanded snap in 1 frame with 0 callbacks.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.set_board_granularity(BoardGranularity::Month, cx);
+        panel.board_state.tasks_expanded = true;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+    // Scope switch + agent switch + turn ledger toggle snap in 1 frame with 0 callbacks.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.enter_board_session("red-1".into(), cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_state.select_agent("w-red".into());
+        panel.board_state.show_turn_ledger = true;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+    vcx.update(|window, _| {
+        assert!(!window.find_all_by_label("Turn #1").is_empty());
+    });
+
+    drop(panel);
+    drop(host);
+    drop(vcx);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+struct MiniBarsHarness {
+    values: Vec<f32>,
+    policy: MotionPolicy,
+    bars_id: &'static str,
+}
+
+impl Render for MiniBarsHarness {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme =
+            flowy_ui::ResolvedTheme::resolve(ThemeOptions::default(), false);
+        let bars: Vec<BarDatum> = self
+            .values
+            .iter()
+            .enumerate()
+            .map(|(i, &value)| BarDatum {
+                x_label: format!("B{i}"),
+                y_label: format!("{value:.0}"),
+                value,
+                color: theme.viz_blue(),
+            })
+            .collect();
+        div().w(gpui::px(280.)).h(gpui::px(120.)).child(
+            InteractiveBarChart::new(self.bars_id, bars, gpui::px(80.), theme)
+                .motion_policy(self.policy),
+        )
+    }
+}
+
+#[gpui::test]
+fn mini_bars_morph_heights_across_frames_settle_and_snap_on_reduced(
+    cx: &mut TestAppContext,
+) {
+    // Full motion: bar heights morph smoothly and settle to 0 callbacks.
+    let (view, vcx) = cx.add_window_view(|_, _| MiniBarsHarness {
+        values: vec![10.0, 50.0, 100.0, 20.0],
+        policy: MotionPolicy::Full,
+        bars_id: "test-mini-bars-full",
+    });
+    let notify_count = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let notify_counter = notify_count.clone();
+    let _obs = vcx.update(|_, cx| {
+        cx.observe(&view, move |_, _| {
+            notify_counter.set(notify_counter.get() + 1);
+        })
+    });
+
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+    let start_ratios = vcx.update(|window, cx| {
+        debug_bar_displayed_ratios("test-mini-bars-full", window, cx)
+            .expect("initial bar ratios")
+    });
+    assert!((start_ratios[0] - 0.10).abs() < 0.02);
+    assert!((start_ratios[2] - 1.0).abs() < 0.02);
+
+    // Moving hover across bars must NOT fire cx.notify on the outer view.
+    let before_hover_notifies = notify_count.get();
+    vcx.simulate_mouse_move(
+        gpui::point(gpui::px(80.), gpui::px(40.)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        notify_count.get(),
+        before_hover_notifies,
+        "hovering MiniBars must not trigger outer view cx.notify() rebuilds"
+    );
+
+    // Updating values morphs bar ratios across frames and settles cleanly.
+    view.update(vcx, |v, cx| {
+        v.values = vec![100.0, 20.0, 25.0, 80.0];
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(32));
+    assert!(
+        vcx.update(Window::simulate_next_frame) > 0,
+        "MiniBars value change must schedule morph frames"
+    );
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let mid_ratios = vcx.update(|window, cx| {
+        debug_bar_displayed_ratios("test-mini-bars-full", window, cx)
+            .expect("mid-flight bar ratios")
+    });
+    assert!(
+        mid_ratios[0] > start_ratios[0] + 0.05 && mid_ratios[0] < 0.95,
+        "bar 0 must morph smoothly between {} and 1.0, got {}",
+        start_ratios[0],
+        mid_ratios[0]
+    );
+    assert!(
+        mid_ratios[2] < start_ratios[2] - 0.05 && mid_ratios[2] > 0.28,
+        "bar 2 must morph smoothly between {} and 0.25, got {}",
+        start_ratios[2],
+        mid_ratios[2]
+    );
+
+    assert!(
+        settle_board_frames(vcx, 60),
+        "MiniBars morph must settle to 0 callbacks"
+    );
+    let end_ratios = vcx.update(|window, cx| {
+        debug_bar_displayed_ratios("test-mini-bars-full", window, cx)
+            .expect("settled bar ratios")
+    });
+    assert!((end_ratios[0] - 1.0).abs() < 0.01);
+    assert!((end_ratios[2] - 0.25).abs() < 0.01);
+    assert!((end_ratios[3] - 0.80).abs() < 0.01);
+
+    // Reduced motion snaps bar ratios in 1 frame with 0 remaining callbacks.
+    let (red_view, red_vcx) = cx.add_window_view(|_, _| MiniBarsHarness {
+        values: vec![10.0, 100.0],
+        policy: MotionPolicy::Reduced,
+        bars_id: "test-mini-bars-reduced",
+    });
+    red_vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(red_vcx.update(Window::simulate_next_frame), 0);
+
+    red_view.update(red_vcx, |v, cx| {
+        v.values = vec![100.0, 20.0];
+        cx.notify();
+    });
+    red_vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(red_vcx.update(Window::simulate_next_frame), 0);
+    let snapped = red_vcx.update(|window, cx| {
+        debug_bar_displayed_ratios("test-mini-bars-reduced", window, cx)
+            .expect("reduced snapped ratios")
+    });
+    assert!((snapped[0] - 1.0).abs() < 0.01);
+    assert!((snapped[1] - 0.20).abs() < 0.01);
 }

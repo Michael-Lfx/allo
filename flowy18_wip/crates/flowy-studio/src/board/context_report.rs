@@ -3,7 +3,10 @@
 
 use flowy_agent::WorkAccessMode;
 use flowy_ui as theme;
-use gpui::{AnyElement, Context, FontWeight, Rgba, div, prelude::*, px};
+use gpui::{
+    AnimationExt as _, AnyElement, Context, FontWeight, Rgba, div, prelude::*,
+    px,
+};
 
 use crate::board::charts::{DonutSlice, InteractiveDonut};
 use crate::board::state::ROUTER_AGENT_ID;
@@ -473,14 +476,16 @@ impl StudioPanel {
             })
             .collect();
 
+        let policy = crate::board::effective_motion_policy(
+            self.theme.motion_policy(),
+            cx,
+        );
+        let switch_epoch = self.board_state.agent_switch_epoch;
         let fill_ratio = ((report.used_tokens as f32)
             / (report.context_window_tokens.max(1) as f32))
             .clamp(0.0, 1.0);
         let donut = InteractiveDonut::new(
-            gpui::ElementId::Name(gpui::SharedString::from(format!(
-                "board-ctx-donut-{}",
-                report.agent_id
-            ))),
+            "board-ctx-donut",
             donut_slices,
             124.0,
             10.0,
@@ -488,7 +493,9 @@ impl StudioPanel {
             self.tf("board.ctx_free_pct", &[("pct", &free_pct.to_string())]),
             self.theme,
         )
-        .fill_ratio(fill_ratio);
+        .fill_ratio(fill_ratio)
+        .motion_policy(policy)
+        .center_roll_epoch(switch_epoch);
 
         let left_visual = div()
             .w(px(148.))
@@ -519,6 +526,10 @@ impl StudioPanel {
                     )
                     .child(
                         div()
+                            .max_w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
                             .child(self.tf(
@@ -547,6 +558,31 @@ impl StudioPanel {
             let kind = cat.kind;
             let hover_bg = self.theme.soft();
             let hover_border = self.theme.control_border_hover();
+
+            let target_fraction = if cat.tokens == 0 { 0.0 } else { share };
+            let bar_fill_base = div()
+                .h_full()
+                .rounded(self.theme.radius_pill())
+                .bg(cat_color);
+            let bar_fill: AnyElement =
+                if crate::motion::travel_scale(policy) <= 0.0 {
+                    bar_fill_base
+                        .w(gpui::relative(target_fraction))
+                        .into_any_element()
+                } else {
+                    bar_fill_base
+                        .with_spring(
+                            ("board-ctx-cat-bar", cat_idx as u64),
+                            gpui::SpringAnimation::new(
+                                crate::motion::spring_crit(),
+                            )
+                            .to(target_fraction),
+                            |el, frac| {
+                                el.w(gpui::relative(frac.clamp(0.0, 1.0)))
+                            },
+                        )
+                        .into_any_element()
+                };
 
             let cat_row = theme::interactive(
                 ("board-ctx-cat", cat_idx as u64),
@@ -585,22 +621,14 @@ impl StudioPanel {
                     .rounded(self.theme.radius_pill())
                     .bg(self.theme.line())
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(if cat.tokens == 0 {
-                                0.0
-                            } else {
-                                share
-                            }))
-                            .rounded(self.theme.radius_pill())
-                            .bg(cat_color),
-                    ),
+                    .child(bar_fill),
             )
             .child(
                 div()
-                    .w(px(48.))
+                    .w(px(56.))
                     .flex_none()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_right()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
@@ -716,16 +744,32 @@ impl StudioPanel {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let summary_line = div()
                             .w_full()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
                             .text_size(px(11.5))
+                            .line_height(px(16.))
                             .text_color(self.theme.muted())
-                            .child(header_right),
-                    ),
+                            .child(header_right);
+                        if switch_epoch > 0
+                            && crate::motion::travel_scale(policy) > 0.0
+                        {
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .child(crate::motion::counter_roll_reveal(
+                                    ("board-ctx-usage-roll", switch_epoch),
+                                    policy,
+                                    summary_line,
+                                ))
+                                .into_any_element()
+                        } else {
+                            summary_line.into_any_element()
+                        }
+                    }),
             )
             .child(body_layout)
             .into_any_element()

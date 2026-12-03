@@ -185,6 +185,14 @@ pub struct BoardState {
     pub heatmap_width_px: f32,
     /// Monotonic counter incremented whenever scope switch triggers scroll-to-top.
     pub scroll_reset_count: u64,
+    /// Active view transition epoch (`> 0` when a genuine scope switch occurred).
+    pub view_transition_epoch: u64,
+    /// Horizontal slide direction (`+1.0` forward into Session, `-1.0` back to Global).
+    pub view_transition_dir: f32,
+    /// Active agent-switch epoch (`> 0` when `selected_agent_id` switched).
+    pub agent_switch_epoch: u64,
+    pub(in crate::board) transition_seq: u64,
+    pub(in crate::board) agent_switch_seq: u64,
 }
 
 impl Default for BoardState {
@@ -214,6 +222,11 @@ impl Default for BoardState {
             board_width_px: 1080.0,
             heatmap_width_px: 520.0,
             scroll_reset_count: 0,
+            view_transition_epoch: 0,
+            view_transition_dir: 1.0,
+            agent_switch_epoch: 0,
+            transition_seq: 0,
+            agent_switch_seq: 0,
         }
     }
 }
@@ -251,6 +264,10 @@ impl BoardState {
         self.tasks_expanded = false;
         self.override_ack_key = None;
         if changed {
+            self.transition_seq = self.transition_seq.wrapping_add(1);
+            self.view_transition_epoch = self.transition_seq;
+            self.view_transition_dir = -1.0;
+            self.agent_switch_epoch = 0;
             self.scroll_to_top();
         }
     }
@@ -266,20 +283,31 @@ impl BoardState {
             self.show_turn_ledger = false;
             self.expanded_turn_ids.clear();
             self.override_ack_key = None;
+            self.transition_seq = self.transition_seq.wrapping_add(1);
+            self.view_transition_epoch = self.transition_seq;
+            self.view_transition_dir = 1.0;
+            self.agent_switch_epoch = 0;
             self.scroll_to_top();
         }
     }
 
     /// Selects an agent for context reporting.
     pub fn select_agent(&mut self, agent_id: String) {
-        self.selected_agent_id = agent_id;
+        if self.selected_agent_id != agent_id {
+            self.selected_agent_id = agent_id;
+            self.agent_switch_seq = self.agent_switch_seq.wrapping_add(1);
+            self.agent_switch_epoch = self.agent_switch_seq;
+        }
     }
 
-    /// Clears transient board controls (override ack and active modal) when
-    /// navigating away from the current board view.
+    /// Clears transient board controls (override ack, active modal, and
+    /// active motion epochs) when dismissing overlays or re-entering the board.
     pub fn close_action_drawer(&mut self) {
         self.override_ack_key = None;
         self.active_modal = None;
+        self.view_transition_epoch = 0;
+        self.view_transition_dir = 1.0;
+        self.agent_switch_epoch = 0;
     }
 
     /// Opens the Agent Execution Trace modal for one agent/session.
@@ -377,5 +405,8 @@ impl BoardState {
         self.ledger_filter = LedgerFilter::All;
         self.task_filter = TaskFilter::All;
         self.tasks_expanded = false;
+        self.view_transition_epoch = 0;
+        self.view_transition_dir = 1.0;
+        self.agent_switch_epoch = 0;
     }
 }

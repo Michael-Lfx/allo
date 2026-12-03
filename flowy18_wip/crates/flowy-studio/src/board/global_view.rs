@@ -48,6 +48,7 @@ use crate::ports::{DeliverableFormat, SessionBoardGroup};
 
 const LEDGER_FIXED_HEIGHT_PX: f32 = 224.0;
 pub(super) const MULTI_TASK_DEFAULT_VISIBLE: usize = 5;
+const TASK_STRIP_ROW_PITCH_PX: f32 = 62.0;
 
 /// Parses RFC3339 (with explicit offset/`Z`) or naive UTC ISO-8601 timestamps
 /// returned by `FlowyClaw` (e.g. `2026-12-03T01:25:16.247496`) into local time.
@@ -1172,6 +1173,7 @@ impl StudioPanel {
         };
 
         let metric_seg = self.render_segmented_control(
+            "board-hm-metric-seg",
             vec![
                 (
                     "hm-metric-credits",
@@ -1420,7 +1422,8 @@ impl StudioPanel {
                 self.theme,
             )
             .gap(6.0)
-            .show_track(true);
+            .show_track(true)
+            .motion_policy(self.theme.motion_policy());
 
             let mut axis_row = div()
                 .w_full()
@@ -2366,7 +2369,8 @@ impl StudioPanel {
                 total_calls.to_string(),
                 self.t("board.model_calls_center"),
                 self.theme,
-            );
+            )
+            .motion_policy(self.theme.motion_policy());
 
             let mut legend =
                 div().flex_1().min_w_0().flex().flex_col().gap(px(5.));
@@ -2502,6 +2506,7 @@ impl StudioPanel {
         };
 
         let seg = self.render_segmented_control(
+            "board-deliv-sub-seg",
             vec![
                 (
                     "deliv-sub-formats",
@@ -2720,7 +2725,8 @@ impl StudioPanel {
                     center_val,
                     self.t("board.credits_available_short"),
                     self.theme,
-                );
+                )
+                .motion_policy(self.theme.motion_policy());
 
                 let mut legend =
                     div().flex_1().min_w_0().flex().flex_col().gap(px(5.));
@@ -2964,6 +2970,7 @@ impl StudioPanel {
             .collect();
 
         let seg = self.render_segmented_control(
+            "board-task-filter-seg",
             vec![
                 (
                     "task-f-all",
@@ -3016,16 +3023,10 @@ impl StudioPanel {
 
         let total_filtered = filtered.len();
         let has_overflow_tasks = total_filtered > MULTI_TASK_DEFAULT_VISIBLE;
-        let visible_limit = if self.board_state.tasks_expanded {
-            total_filtered
-        } else {
-            total_filtered.min(MULTI_TASK_DEFAULT_VISIBLE)
-        };
-
         let ctx_window = self.active_context_window_tokens();
-        let mut list = div().w_full().flex().flex_col().gap(px(6.));
+        let mut head_list = div().w_full().flex().flex_col().gap(px(6.));
         if filtered.is_empty() {
-            list = list.child(
+            head_list = head_list.child(
                 div()
                     .w_full()
                     .p(self.theme.space(16.))
@@ -3051,9 +3052,10 @@ impl StudioPanel {
                     ),
             );
         } else {
-            for (idx, group) in filtered.iter().take(visible_limit).enumerate()
+            for (idx, group) in
+                filtered.iter().take(MULTI_TASK_DEFAULT_VISIBLE).enumerate()
             {
-                list = list.child(self.render_task_strip_row(
+                head_list = head_list.child(self.render_task_strip_row(
                     idx,
                     group,
                     ctx_window,
@@ -3063,6 +3065,44 @@ impl StudioPanel {
                 ));
             }
         }
+
+        let policy = self.theme.motion_policy();
+        let overflow_reveal = has_overflow_tasks.then(|| {
+            let overflow_count = total_filtered - MULTI_TASK_DEFAULT_VISIBLE;
+            let mut overflow_col =
+                div().w_full().pt(px(6.)).flex().flex_col().gap(px(6.));
+            for (rel_idx, group) in
+                filtered[MULTI_TASK_DEFAULT_VISIBLE..].iter().enumerate()
+            {
+                let idx = MULTI_TASK_DEFAULT_VISIBLE + rel_idx;
+                overflow_col = overflow_col.child(self.render_task_strip_row(
+                    idx,
+                    group,
+                    ctx_window,
+                    now_ms,
+                    tz_offset_secs,
+                    cx,
+                ));
+            }
+            let estimated_h =
+                (overflow_count as f32).mul_add(TASK_STRIP_ROW_PITCH_PX, 6.0);
+            crate::board::KeyedCollapsibleReveal {
+                state_key: ("board-multi-task-overflow-h", overflow_count)
+                    .into(),
+                reveal_id: "board-multi-task-overflow".into(),
+                expanded: self.board_state.tasks_expanded,
+                estimated_height: estimated_h,
+                policy,
+                content: overflow_col.into_any_element(),
+            }
+        });
+
+        let list = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(head_list)
+            .when_some(overflow_reveal, gpui::ParentElement::child);
 
         let toggle_footer = has_overflow_tasks.then(|| {
             let expanded = self.board_state.tasks_expanded;
@@ -3083,6 +3123,14 @@ impl StudioPanel {
                     theme::Button::new("board-tasks-toggle-expand", label)
                         .variant(theme::ControlVariant::Secondary)
                         .size(theme::ControlSize::Small)
+                        .trailing_icon(crate::motion::rotating_icon(
+                            "board-tasks-toggle-chevron",
+                            theme::icons::chevron_down()
+                                .size(px(12.))
+                                .flex_none(),
+                            if expanded { std::f32::consts::PI } else { 0.0 },
+                            policy,
+                        ))
                         .render(
                             &self.theme,
                             cx.listener(|panel, _, _, cx| {
@@ -3097,6 +3145,7 @@ impl StudioPanel {
 
         div()
             .id("board-multi-task-band")
+            .debug_selector(|| "board-multi-task-band".to_owned())
             .w_full()
             .p(self.theme.space(14.))
             .rounded(self.theme.radius_card())
@@ -3632,7 +3681,8 @@ impl StudioPanel {
             self.theme,
         )
         .gap(2.5)
-        .show_track(false);
+        .show_track(false)
+        .motion_policy(self.theme.motion_policy());
 
         div()
             .w_full()
@@ -3724,6 +3774,7 @@ impl StudioPanel {
             .collect();
 
         let seg = self.render_segmented_control(
+            "board-ledger-filter-seg",
             vec![
                 (
                     "ledger-f-all",
@@ -4095,9 +4146,11 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    /// Reusable segmented control using `flowy_ui::interactive` (zero raw clickable divs).
+    /// Reusable segmented control wired to `flowy_ui::SegmentedControl` with
+    /// critically damped GPU sliding-pill transitions.
     pub(crate) fn render_segmented_control<T, F>(
         &self,
+        control_id: &'static str,
         items: Vec<(&'static str, String, bool, bool, T)>,
         on_select: F,
         cx: &Context<'_, Self>,
@@ -4106,70 +4159,20 @@ impl StudioPanel {
         T: Copy + 'static,
         F: Fn(&mut Self, T, &mut Context<'_, Self>) + Copy + 'static,
     {
-        let mut track = div()
-            .flex_none()
-            .h(self.theme.control_height(theme::ControlSize::Small))
-            .p(px(2.))
-            .rounded(self.theme.radius_control())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.canvas())
-            .flex()
-            .items_center()
-            .gap(px(2.));
-
-        let seg_text = self.theme.helper_size();
-        let seg_line_h = self
-            .theme
-            .control_line_height_for(theme::ControlSize::Small);
+        let mut control = theme::SegmentedControl::new(control_id, &self.theme);
         for (id, label, active, disabled, value) in items {
-            if disabled {
-                track = track.child(
-                    div()
-                        .id(id)
-                        .h_full()
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .text_size(seg_text)
-                        .line_height(seg_line_h)
-                        .text_color(self.theme.muted().opacity(0.42))
-                        .child(label),
-                );
-            } else {
-                let btn = theme::interactive(id, label.clone(), &self.theme)
-                    .h_full()
-                    .px(px(8.))
-                    .border_1()
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .text_size(seg_text)
-                    .line_height(seg_line_h)
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .bg(if active {
-                        self.theme.tab_selected_bg()
-                    } else {
-                        self.theme.card().opacity(0.)
-                    })
-                    .text_color(if active {
-                        self.theme.ink()
-                    } else {
-                        self.theme.muted()
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |panel, _, _, cx| {
+            let mut option = theme::SegmentedOption::new(id, label)
+                .selected(active)
+                .disabled(disabled);
+            if !disabled {
+                option =
+                    option.on_click(cx.listener(move |panel, _, _, cx| {
                         on_select(panel, value, cx);
                     }));
-                track = track.child(btn);
             }
+            control = control.option(option);
         }
-        track.into_any_element()
+        control.into_any_element()
     }
 
     /// Resolves `(dot_color, pill_bg, pill_fg, pill_label)` for a session group
