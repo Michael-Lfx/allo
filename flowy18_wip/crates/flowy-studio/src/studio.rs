@@ -472,7 +472,7 @@ impl crate::panel::StudioPanel {
     }
 }
 
-pub(crate) const fn surface_supports_drawer(
+pub const fn surface_supports_drawer(
     surface: crate::panel::StudioSurface,
 ) -> bool {
     matches!(

@@ -370,7 +370,9 @@ impl StudioPanel {
         }
         let Some(target) = path else {
             self.preview_state.clear();
-            if self.surface != StudioSurface::Board {
+            if self.surface == StudioSurface::Board {
+                cx.notify();
+            } else {
                 if let DrawerTabId::FilePreview(active_path) =
                     self.drawer_deck.active().clone()
                 {
@@ -384,8 +386,6 @@ impl StudioPanel {
                     self.drawer_deck.set_active(&DrawerTabId::Deliverables);
                 }
                 self.sync_active_drawer_tab(cx);
-            } else {
-                cx.notify();
             }
             return;
         };

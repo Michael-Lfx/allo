@@ -892,6 +892,7 @@ impl std::fmt::Debug for SelectField {
             .field("value_label", &self.value_label)
             .field("size", &self.size)
             .field("width", &self.width)
+            .field("height", &self.height)
             .field("full_width", &self.full_width)
             .field("disabled", &self.disabled)
             .field("expanded", &self.expanded)

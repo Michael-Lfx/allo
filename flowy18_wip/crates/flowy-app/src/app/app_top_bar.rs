@@ -613,7 +613,7 @@ mod tests {
         assert!(vcx.debug_bounds("studio-top-bar").is_some());
 
         // Explicitly clear window focus before clicking titlebar-back.
-        vcx.update(|window, cx| window.blur(cx));
+        vcx.update(gpui::Window::blur);
         let back_bounds = vcx.update(|window, _| {
             window
                 .find_all_by_label(&back_label)
@@ -645,7 +645,7 @@ mod tests {
             assert_eq!(app.studio.read(cx).surface, StudioSurface::Chat);
             assert!(!app.dock_visible);
         });
-        vcx.update(|window, cx| window.blur(cx));
+        vcx.update(gpui::Window::blur);
         let toggle_bounds = vcx.update(|window, _| {
             window
                 .find_all_by_label(&toggle_label)

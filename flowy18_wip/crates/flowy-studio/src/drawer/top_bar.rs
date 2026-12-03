@@ -16,7 +16,7 @@ use crate::panel::{ActivePopover, StudioPanel};
 const DRAWER_COMPACT_PINNED_W: f32 = 340.0;
 
 /// Maximum width when the drawer is toggled into expanded mode on wide windows.
-pub(crate) const DRAWER_EXPANDED_MAX_W: f32 = 840.0;
+pub const DRAWER_EXPANDED_MAX_W: f32 = 840.0;
 
 /// Identity of a tab hosted inside the right-hand workbench drawer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
