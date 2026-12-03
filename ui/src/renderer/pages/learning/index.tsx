@@ -260,22 +260,32 @@ const LearningPage: React.FC = () => {
   }, [id, reviewCourseFilter, reviewTagFilter, reviewSessionLimit, t]);
   // 每次渲染指向最新闭包：迟到守卫 ① 的转交目标（同 useAutoRefill 的 ref 模式）。
   latestLoadRef.current = load;
+  // 在途合并的刷新入口（sf4 R-b + ac1）：ws.reconnected、工作区 onRefresh（含
+  // 课时完成态重同步）与 useCourseLearning 轮询落定共用同一合并器——在途期间
+  // 再次触发不并叠发出双套四片请求，落定后按需收尾补一次；路由换参触发的
+  // `useEffect(() => void load(), [load])` 仍直呼 `load()`（切课立刻启新、由
+  // `loadSeqRef` 后发者胜，不影响并发切课守卫）。
+  const [refresh] = useState(() => coalesceInFlight(() => latestLoadRef.current()));
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  // 页面卸载时令在途 load() 失胜，防止卸载后回写 state 或弹错误 toast。
+  useEffect(
+    () => () => {
+      loadSeqRef.current += 1;
+    },
+    []
+  );
+
   // 重连重取（sf4 R-b）：`ws.reconnected` 是桥层合成本地事件——重连成功且有
   // 投递缺口时发；服务端只做实时扇出、不重放帧，断线期间落地的变更只能靠重取
-  // 追上。走 latestLoadRef 取最新闭包（迟到守卫 ① 的转交目标：路由 / 筛选 /
-  // 限额 / 语言换过之后刷的是当前页面）。失败呈现沿用 load 自己的规则（sf2）：
-  // 从未成功 → 错误卡；有旧数据 → 只 toast、不清场；成功即清错误卡。
-  // 在途合并：重取在途时又重连（抖动）不另起一次，合并成在途落定后的收尾
-  // 一次——load 的单调序号仍按后发者胜，只是不再叠着发。
+  // 追上。走 refresh（latestLoadRef + coalesceInFlight）：路由 / 筛选 / 限额 /
+  // 语言换过之后刷的是当前页面，重连抖动不叠着发。
   useEffect(() => {
-    const resync = coalesceInFlight(() => latestLoadRef.current());
-    return ipcBridge.conversation.reconnected.on(() => void resync());
-  }, []);
+    return ipcBridge.conversation.reconnected.on(() => void refresh());
+  }, [refresh]);
 
   // 筛选变化时持久化，下次打开学习页时复用
   useEffect(() => {
@@ -292,7 +302,7 @@ const LearningPage: React.FC = () => {
 
   // 各功能域：课程学习（报名/诊断/进度/作答）、复习会话、创建课程
   const courseLearning = useCourseLearning({
-    load,
+    load: refresh,
     t,
     setBusyId,
     onGenerationConflict: bumpTaskGateResync,
@@ -613,7 +623,7 @@ const LearningPage: React.FC = () => {
                 onStartWeakReview={(nodeIds) =>
                   void reviewSession.startScopedReviewSession(nodeIds)
                 }
-                onRefresh={() => void load()}
+                onRefresh={() => void refresh()}
               />
             </SectionBoundary>
           </Suspense>
@@ -630,12 +640,13 @@ const LearningPage: React.FC = () => {
             busyId={busyId}
             attemptResults={courseLearning.attemptResults}
             quizProgressToken={quizProgressToken}
+            taskGateResyncToken={taskGateResyncToken}
             onBack={() => navigate('/learn')}
             onProgress={courseLearning.updateProgress}
             onAttempt={courseLearning.submitAttempt}
             onGenerate={courseLearning.generateLesson}
             onStartQuiz={() => setQuizSessionCourseId(detail.course.id)}
-            onRefresh={() => void load()}
+            onRefresh={() => void refresh()}
         />
         {quizSession}
         {renderReviewSession()}

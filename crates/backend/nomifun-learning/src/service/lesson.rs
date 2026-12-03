@@ -1033,7 +1033,7 @@ impl LearningService {
             // e4：调用包门面重试环（两桶分类 + ≤3 次带反馈 + 显式超时 +
             // 同错误熔断），瞬断在门面吸收，耗尽才结构化上抛。
             Some(engine) => {
-                let result = self
+                let (output, stats) = match self
                     .generate_lesson_with_retry(
                         user_id,
                         &engine,
@@ -1042,24 +1042,19 @@ impl LearningService {
                         task,
                         LESSON_ATTEMPT_DEADLINE,
                     )
-                    .await;
-                match &result {
-                    Ok((output, _stats)) => self.emit_lesson_event(serde_json::json!({
-                        "phase": crate::events::phase::COMPLETED,
-                        "lesson_id": lesson_id.as_str(),
-                        "title": lesson.title,
-                        "activities": output.activities.len(),
-                        "est": output.estimated_minutes,
-                        "visuals": crate::models::visual_distribution(&output.sections),
-                    })),
-                    Err(error) => self.emit_lesson_event(serde_json::json!({
-                        "phase": crate::events::phase::FAILED,
-                        "lesson_id": lesson_id.as_str(),
-                        "title": lesson.title,
-                        "error": error.to_string(),
-                    })),
-                }
-                let (output, stats) = result?;
+                    .await
+                {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        self.emit_lesson_event(serde_json::json!({
+                            "phase": crate::events::phase::FAILED,
+                            "lesson_id": lesson_id.as_str(),
+                            "title": lesson.title,
+                            "error": error.to_string(),
+                        }));
+                        return Err(error);
+                    }
+                };
                 (output, Some(stats))
             }
             // Fallback: the legacy two-stage one-shot pipeline (tests and
@@ -1098,17 +1093,7 @@ impl LearningService {
                 )
                 .await
                 {
-                    Ok(output) => {
-                        self.emit_lesson_event(serde_json::json!({
-                            "phase": crate::events::phase::COMPLETED,
-                            "lesson_id": lesson_id.as_str(),
-                            "title": lesson.title,
-                            "activities": output.activities.len(),
-                            "est": output.estimated_minutes,
-                            "visuals": crate::models::visual_distribution(&output.sections),
-                        }));
-                        output
-                    }
+                    Ok(output) => output,
                     Err(error) => {
                         self.emit_lesson_event(serde_json::json!({
                             "phase": crate::events::phase::FAILED,
@@ -1126,15 +1111,8 @@ impl LearningService {
             }
         };
 
-        if !output.degraded_keys.is_empty() {
-            // 降级兜底可见:哪些节以 visual=无 纯文字保底,便于事后重试。
-            self.emit_lesson_event(serde_json::json!({
-                "phase": crate::events::phase::DEGRADED,
-                "lesson_id": lesson_id.as_str(),
-                "sections": output.degraded_keys,
-            }));
-        }
-        self.persist_lesson_output(lesson_id, &output).await?;
+        self.persist_and_emit_lesson_completion(lesson_id, &lesson.title, &output)
+            .await?;
 
         let enrollment = self.enrollment_id_for(user_id, course_id).await?;
         let view = self.lesson_view(lesson_id, enrollment.as_ref()).await?;
@@ -1259,7 +1237,7 @@ impl LearningService {
         // e4：调用包门面重试环（两桶分类 + ≤3 次带反馈 + 显式超时 + 同错误
         // 熔断），瞬断在门面吸收，耗尽才结构化上抛。
         let lesson_title = context.lesson_title.clone();
-        let result = self
+        let (output, stats) = match self
             .generate_lesson_with_retry(
                 user_id,
                 &engine,
@@ -1268,29 +1246,64 @@ impl LearningService {
                 task,
                 LESSON_ATTEMPT_DEADLINE,
             )
-            .await;
-        match &result {
-            Ok((output, _stats)) => self.emit_lesson_event(serde_json::json!({
-                "phase": crate::events::phase::COMPLETED,
-                "lesson_id": lesson_id.as_str(),
-                "title": lesson_title,
-                "activities": output.activities.len(),
-                "est": output.estimated_minutes,
-                "visuals": crate::models::visual_distribution(&output.sections),
-            })),
-            Err(error) => self.emit_lesson_event(serde_json::json!({
-                "phase": crate::events::phase::FAILED,
-                "lesson_id": lesson_id.as_str(),
-                "title": lesson_title,
-                "error": error.to_string(),
-            })),
-        }
-        let (output, stats) = result?;
-        self.persist_lesson_output(lesson_id, &output).await?;
+            .await
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.emit_lesson_event(serde_json::json!({
+                    "phase": crate::events::phase::FAILED,
+                    "lesson_id": lesson_id.as_str(),
+                    "title": lesson_title,
+                    "error": error.to_string(),
+                }));
+                return Err(error);
+            }
+        };
+        self.persist_and_emit_lesson_completion(lesson_id, &lesson_title, &output)
+            .await?;
 
         let enrollment = self.enrollment_id_for(user_id, course_id).await?;
         let view = self.lesson_view(lesson_id, enrollment.as_ref()).await?;
         Ok((view, Some(stats)))
+    }
+
+    /// 落库并广播课时终态（ac1）：传统与学习图两条路径共用。严格保持
+    /// 「`persist_lesson_output` 事务提交 → `DEGRADED`（如有）→ `COMPLETED`」
+    /// 顺序，消除前端收到 `COMPLETED` 立刻重拉课程详情时读到 `content_generated=0`
+    /// 旧态的竞态窗口；落库失败（如生成期间课程归档触发 pg3 迟到写守卫）
+    /// 只广播 `FAILED`，绝不发虚假的 `COMPLETED`。
+    async fn persist_and_emit_lesson_completion(
+        &self,
+        lesson_id: &LearningLessonId,
+        lesson_title: &str,
+        output: &LessonOutput,
+    ) -> Result<(), AppError> {
+        if let Err(error) = self.persist_lesson_output(lesson_id, output).await {
+            self.emit_lesson_event(serde_json::json!({
+                "phase": crate::events::phase::FAILED,
+                "lesson_id": lesson_id.as_str(),
+                "title": lesson_title,
+                "error": error.to_string(),
+            }));
+            return Err(error);
+        }
+        if !output.degraded_keys.is_empty() {
+            // 降级兜底可见:哪些节以 visual=无 纯文字保底,便于事后重试。
+            self.emit_lesson_event(serde_json::json!({
+                "phase": crate::events::phase::DEGRADED,
+                "lesson_id": lesson_id.as_str(),
+                "sections": output.degraded_keys,
+            }));
+        }
+        self.emit_lesson_event(serde_json::json!({
+            "phase": crate::events::phase::COMPLETED,
+            "lesson_id": lesson_id.as_str(),
+            "title": lesson_title,
+            "activities": output.activities.len(),
+            "est": output.estimated_minutes,
+            "visuals": crate::models::visual_distribution(&output.sections),
+        }));
+        Ok(())
     }
 
     /// 学习图节点的拓扑上下文（节点内容生成与单节重写共用），概念网口径
@@ -4054,5 +4067,353 @@ mod tests {
         );
         assert_eq!(hanging.calls.load(AtomicOrdering::SeqCst), 2);
         assert_eq!(service.lesson_run_stats().unwrap().stop_reason, "circuit_open");
+    }
+
+    // ── ac1：COMPLETED 事件严格在 persist_lesson_output 落库之后发出 ────────
+
+    /// 在 `send_to_user` 同步触发的瞬间读取 SQLite 中目标课时的
+    /// `content_generated` 标志，钉死「落库先于 COMPLETED 广播」的时序不变量。
+    struct DbInspectingLessonSink {
+        pool: SqlitePool,
+        lesson_id: String,
+        observed: Mutex<Vec<(String, i64)>>,
+    }
+
+    impl nomifun_realtime::UserEventSink for DbInspectingLessonSink {
+        fn send_to_user(
+            &self,
+            _user_id: &str,
+            event: nomifun_api_types::WebSocketMessage<serde_json::Value>,
+        ) {
+            if event.name != crate::events::EVENT_LESSON_GENERATION {
+                return;
+            }
+            let phase = event.data["phase"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let generated: i64 = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    sqlx::query_scalar(
+                        "SELECT content_generated FROM learning_lessons WHERE lesson_id = ?",
+                    )
+                    .bind(&self.lesson_id)
+                    .fetch_one(&self.pool)
+                    .await
+                    .expect("lesson row exists during event emission")
+                })
+            });
+            self.observed.lock().unwrap().push((phase, generated));
+        }
+    }
+
+    /// 构造带蓝图与采样的传统课程（单模块单课时，未生成），供传统路径的两条臂复用。
+    async fn seed_traditional_lesson(service: &LearningService) -> LearningLessonId {
+        let pack = CoursePack {
+            title: "时序测试传统课".into(),
+            teaching_style: crate::models::TeachingStyle::Standard,
+            description: "验证落库与 COMPLETED 时序".into(),
+            domain: "math".into(),
+            source_kb_id: None,
+            version: 1,
+            modules: vec![crate::models::ModulePack {
+                title: "模块一".into(),
+                description: String::new(),
+                lessons: vec![crate::models::LessonPack {
+                    title: "向量基础".into(),
+                    summary: String::new(),
+                    purpose: "理解向量".into(),
+                    intent: String::new(),
+                    scope: String::new(),
+                    est: 10,
+                    source: None,
+                    sources: Vec::new(),
+                    activities: Vec::new(),
+                    sections: Vec::new(),
+                }],
+            }],
+        };
+        let blueprint = Blueprint {
+            title: "时序测试传统课".into(),
+            description: "验证落库与 COMPLETED 时序".into(),
+            domain: "math".into(),
+            version: 1,
+            modules: vec![crate::generation::BlueprintModule {
+                title: "模块一".into(),
+                description: String::new(),
+                lessons: vec![crate::generation::BlueprintLesson {
+                    title: "向量基础".into(),
+                    purpose: "理解向量".into(),
+                    source: None,
+                    sources: Vec::new(),
+                    anchor: None,
+                }],
+            }],
+        };
+        let detail = service
+            .import_course_outline(
+                pack,
+                crate::service::OutlineSnapshot {
+                    blueprint_json: serde_json::to_string(&blueprint).unwrap(),
+                    samples_json: serde_json::to_string(&Vec::<(String, String)>::new()).unwrap(),
+                    learning_goal: String::new(),
+                    samples_meta_json: None,
+                    source_kb_ids: Vec::new(),
+                    course_source_plan_json: None,
+                },
+            )
+            .await
+            .unwrap();
+        detail.modules[0].lessons[0].id.clone()
+    }
+
+    /// ac1 红绿样（图课路径）：COMPLETED 到达事件槽时，SQLite 中
+    /// `content_generated` 必须已为 1；存在降级节时 DEGRADED 也在落库后且先于 COMPLETED。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn graph_lesson_completed_event_fires_after_db_persistence() {
+        let (service, _knowledge, owner) = crate::service::tests::job_test_service().await;
+        let (_course_id, lesson_a, _lesson_b) =
+            crate::service::tests::seed_graph_course(&service).await;
+        let lesson_id = LearningLessonId::parse(&lesson_a).unwrap();
+
+        let sink = Arc::new(DbInspectingLessonSink {
+            pool: service.pool.clone(),
+            lesson_id: lesson_a.clone(),
+            observed: Mutex::new(Vec::new()),
+        });
+        service.set_event_sink(LearningEventEmitter::new(
+            sink.clone(),
+            Arc::from(owner.as_str()),
+        ));
+
+        let mut output = fake_output();
+        output.degraded_keys = vec!["s1".to_owned()];
+        let engine = ScriptedLessonEngine::new(Arc::new(service.clone()), vec![Ok(output)]);
+        service.set_lesson_engine(engine);
+
+        service
+            .generate_lesson_content(&owner, &lesson_id, &GenerateLessonRequest::default())
+            .await
+            .expect("graph lesson generation succeeds");
+
+        let observed = sink.observed.lock().unwrap().clone();
+        let completed_idx = observed
+            .iter()
+            .position(|(phase, _)| phase == crate::events::phase::COMPLETED)
+            .expect("COMPLETED event must be emitted");
+        let degraded_idx = observed
+            .iter()
+            .position(|(phase, _)| phase == crate::events::phase::DEGRADED)
+            .expect("DEGRADED event must be emitted when degraded_keys is non-empty");
+        assert!(
+            degraded_idx < completed_idx,
+            "DEGRADED must fire before terminal COMPLETED: {observed:?}"
+        );
+        assert_eq!(
+            observed[completed_idx].1, 1,
+            "content_generated must already be 1 in SQLite when COMPLETED fires: {observed:?}"
+        );
+    }
+
+    /// ac1 红绿样（传统课引擎路径）：COMPLETED 到达事件槽时，SQLite 中
+    /// `content_generated` 必须已为 1，且 DEGRADED 先于 COMPLETED。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn traditional_lesson_engine_completed_event_fires_after_db_persistence() {
+        let (service, _knowledge, owner) = crate::service::tests::job_test_service().await;
+        let lesson_id = seed_traditional_lesson(&service).await;
+
+        let sink = Arc::new(DbInspectingLessonSink {
+            pool: service.pool.clone(),
+            lesson_id: lesson_id.as_str().to_owned(),
+            observed: Mutex::new(Vec::new()),
+        });
+        service.set_event_sink(LearningEventEmitter::new(
+            sink.clone(),
+            Arc::from(owner.as_str()),
+        ));
+
+        let mut output = fake_output();
+        output.degraded_keys = vec!["s1".to_owned()];
+        let engine = ScriptedLessonEngine::new(Arc::new(service.clone()), vec![Ok(output)]);
+        service.set_lesson_engine(engine);
+
+        service
+            .generate_lesson_content(&owner, &lesson_id, &GenerateLessonRequest::default())
+            .await
+            .expect("traditional engine lesson generation succeeds");
+
+        let observed = sink.observed.lock().unwrap().clone();
+        let completed_idx = observed
+            .iter()
+            .position(|(phase, _)| phase == crate::events::phase::COMPLETED)
+            .expect("COMPLETED event must be emitted");
+        let degraded_idx = observed
+            .iter()
+            .position(|(phase, _)| phase == crate::events::phase::DEGRADED)
+            .expect("DEGRADED event must be emitted");
+        assert!(
+            degraded_idx < completed_idx,
+            "DEGRADED must fire before terminal COMPLETED: {observed:?}"
+        );
+        assert_eq!(
+            observed[completed_idx].1, 1,
+            "content_generated must already be 1 in SQLite when COMPLETED fires: {observed:?}"
+        );
+    }
+
+    /// ac1 红绿样（传统课 legacy completer 兜底路径）：无引擎时走一次性管线，
+    /// COMPLETED 同样必须严格在 `persist_lesson_output` 落库之后发出。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn traditional_lesson_legacy_completed_event_fires_after_db_persistence() {
+        struct LegacyCompleter {
+            replies: Mutex<VecDeque<String>>,
+        }
+        #[async_trait::async_trait]
+        impl LearningCompleter for LegacyCompleter {
+            async fn complete(
+                &self,
+                _model_override: Option<(&str, &str)>,
+                _system: &str,
+                _user: &str,
+                _max_tokens: u32,
+            ) -> Result<String, AppError> {
+                Ok(self
+                    .replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("legacy completer replies exhausted"))
+            }
+        }
+
+        let (service, knowledge, owner) = crate::service::tests::job_test_service().await;
+        let lesson_id = seed_traditional_lesson(&service).await;
+
+        let outline = r#"{
+          "tier": "mid",
+          "sections": [
+            {"section_key": "s1", "kind": "concept", "title": "概念：向量", "points": "什么是向量", "visual": "公式"},
+            {"section_key": "s2", "kind": "practice", "title": "练习：向量辨析", "points": "统一练习轮"}
+          ]
+        }"#
+        .to_owned();
+        let prose = "这是一个用于测试的完整段落，覆盖本节要点并且足够长。".repeat(20);
+        let section1 = format!("## 概念：向量\n$$\\vec{{v}} = (v_x, v_y)$$\n{prose}");
+        let section2 = "## 练习：向量辨析\n本节目标：给你一组量词与场景，请判断哪些是向量、哪些是标量，并对每个判断说明理由；作答时先独立判断，再对照答案复盘易混点。".to_owned();
+        let activities = r#"{
+          "est": 20,
+          "activities": [
+            {"kind": "single_choice", "prompt": "q1", "options": ["A", "B", "C"], "answer": "A", "explanation": "e", "evidence": "「q1 的证据回引」", "section_key": "s1", "difficulty": 1},
+            {"kind": "numeric", "prompt": "q2", "options": [], "answer": 9.8, "tol": 0.1, "explanation": "e", "evidence": "「q2 的证据回引」", "section_key": "s1", "difficulty": 2},
+            {"kind": "multi_choice", "prompt": "q3", "options": ["速度", "质量", "位移"], "answer": ["速度", "位移"], "explanation": "e", "evidence": "「q3 的证据回引」", "section_key": "s1", "difficulty": 2},
+            {"kind": "open_question", "prompt": "q4", "options": [], "answer": null, "explanation": "评卷要点：复述向量机制并给出一个实例。", "section_key": "general", "difficulty": 3}
+          ]
+        }"#
+        .to_owned();
+        service.set_generation_dependencies(
+            knowledge,
+            Arc::new(LegacyCompleter {
+                replies: Mutex::new(VecDeque::from(vec![outline, section1, section2, activities])),
+            }),
+        );
+
+        let sink = Arc::new(DbInspectingLessonSink {
+            pool: service.pool.clone(),
+            lesson_id: lesson_id.as_str().to_owned(),
+            observed: Mutex::new(Vec::new()),
+        });
+        service.set_event_sink(LearningEventEmitter::new(
+            sink.clone(),
+            Arc::from(owner.as_str()),
+        ));
+
+        service
+            .generate_lesson_content(&owner, &lesson_id, &GenerateLessonRequest::default())
+            .await
+            .expect("traditional legacy lesson generation succeeds");
+
+        let observed = sink.observed.lock().unwrap().clone();
+        let completed_idx = observed
+            .iter()
+            .position(|(phase, _)| phase == crate::events::phase::COMPLETED)
+            .expect("COMPLETED event must be emitted");
+        assert_eq!(
+            observed[completed_idx].1, 1,
+            "content_generated must already be 1 in SQLite when COMPLETED fires: {observed:?}"
+        );
+    }
+
+    /// ac1 伴生守卫：`persist_lesson_output` 失败（如生成期间课程被归档触发
+    /// pg3 迟到写守卫）时，绝不广播虚假的 COMPLETED，改为广播 FAILED。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn persist_failure_emits_failed_instead_of_completed() {
+        struct ArchiveBeforePersistEngine {
+            pool: SqlitePool,
+            course_id: String,
+        }
+        #[async_trait::async_trait]
+        impl LessonContentAgentEngine for ArchiveBeforePersistEngine {
+            async fn generate(
+                &self,
+                _user_id: &UserId,
+                _context: &LessonGenerationContext,
+                _model_override: Option<(&str, &str)>,
+            ) -> Result<LessonOutput, AppError> {
+                sqlx::query("UPDATE learning_courses SET enabled = 0 WHERE course_id = ?")
+                    .bind(&self.course_id)
+                    .execute(&self.pool)
+                    .await
+                    .unwrap();
+                Ok(fake_output())
+            }
+            async fn resume(
+                &self,
+                _user_id: &UserId,
+                _draft_id: &str,
+                _context: &LessonGenerationContext,
+                _model_override: Option<(&str, &str)>,
+            ) -> Result<LessonOutput, AppError> {
+                unreachable!("never resumes")
+            }
+        }
+
+        let (service, _knowledge, owner) = crate::service::tests::job_test_service().await;
+        let (course_id, lesson_a, _lesson_b) =
+            crate::service::tests::seed_graph_course(&service).await;
+        let lesson_id = LearningLessonId::parse(&lesson_a).unwrap();
+
+        let sink = Arc::new(DbInspectingLessonSink {
+            pool: service.pool.clone(),
+            lesson_id: lesson_a.clone(),
+            observed: Mutex::new(Vec::new()),
+        });
+        service.set_event_sink(LearningEventEmitter::new(
+            sink.clone(),
+            Arc::from(owner.as_str()),
+        ));
+        service.set_lesson_engine(Arc::new(ArchiveBeforePersistEngine {
+            pool: service.pool.clone(),
+            course_id,
+        }));
+
+        let error = service
+            .generate_lesson_content(&owner, &lesson_id, &GenerateLessonRequest::default())
+            .await
+            .expect_err("archived course must reject late persist");
+        assert!(error.is_conflict(), "got {error}");
+
+        let observed = sink.observed.lock().unwrap().clone();
+        assert!(
+            !observed
+                .iter()
+                .any(|(phase, _)| phase == crate::events::phase::COMPLETED),
+            "COMPLETED must NOT fire when persist_lesson_output fails: {observed:?}"
+        );
+        assert!(
+            observed
+                .iter()
+                .any(|(phase, _)| phase == crate::events::phase::FAILED),
+            "FAILED must fire when persist_lesson_output fails: {observed:?}"
+        );
     }
 }

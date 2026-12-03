@@ -24,7 +24,7 @@ import { ipcBridge } from '@/common';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import NomiCollapse from '@/renderer/components/base/NomiCollapse';
 import { lessonStatusTagColors } from '../model';
-import { TERMINAL_PHASES } from '../phaseMeta';
+import { PHASE, TERMINAL_PHASES } from '../phaseMeta';
 import { batchStatusMeta, buildSystemActionRows } from '../systemActions';
 import { overloadedBadgeCount } from '../capacityFeedback';
 import { contentColumnWidth, STANDARD_GRAPH_MAX_WIDTH } from '../layout';
@@ -184,6 +184,10 @@ const LearningGraphWorkspace: React.FC<{
   // 订阅的依赖里会让再核循环随刷新中途失效。
   const lessonsByIdRef = React.useRef(lessonsById);
   lessonsByIdRef.current = lessonsById;
+  // 最新刷新回调（ac1）：课时完成帧经注册表确认出队后调用，通过 ref 取最新
+  // 闭包，保持任务门订阅只随课程 id 建一次、不随渲染重挂。
+  const onRefreshRef = React.useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
   // 零节点 = 首批未生长（e3 声明窗分支；原读点在早退之后，f3 因检测区
   // 渲染门与检测读数拉取都挂在它上，上提到 hooks 区——hooks 不可跨早退）。
   const zeroNodes = lessons.length === 0;
@@ -645,26 +649,34 @@ const LearningGraphWorkspace: React.FC<{
   useEffect(() => {
     void refreshRegistryBusy();
   }, [refreshRegistryBusy, taskGateResyncToken]);
-  // 任务门重同步订阅（sf4 R-a / R-b）：
+  // 任务门重同步订阅（sf4 R-a / R-b + ac1）：
   // - 课时通道终态帧 → 重算 + 注册表落定前的有限再核。课时生成在跑时离开再返
   //   回，挂载时按注册表记为忙；任务落定后只有这一路通知到达（轮询随页面卸载
-  //   已不在）——听到即重算，否则失败 / 取消后按钮一直转圈到重挂。终态集 = 相位
-  //   单源的核心终态三态（TERMINAL_PHASES，含 cancelled）；终态只由注册表快照
-  //   落定，帧只是「该重算了」的通知。
+  //   已中止）——听到即重算，否则失败 / 取消后按钮一直转圈到重挂；若是
+  //   `completed` 终态帧，后端保证先 `persist_lesson_output` 落库再广播，
+  //   注册表确认该课时已出队后立即触发 `onRefresh()` 让 `lesson.generated` 翻真。
   // - 重连成功 → 重算：断线期间的帧不重放，注册表行只能重取追上。
   useEffect(() => {
     let disposed = false;
-    let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    const resyncLesson = async (lessonId: string): Promise<void> => {
+    const settleTimers = new Set<ReturnType<typeof setTimeout>>();
+    const resyncLesson = async (lessonId: string, isCompleted: boolean): Promise<void> => {
       for (let check = 0; check <= REGISTRY_SETTLE_RECHECKS; check += 1) {
         if (check > 0) {
           await new Promise<void>((resolve) => {
-            settleTimer = setTimeout(resolve, REGISTRY_SETTLE_DELAY_MS);
+            const timer = setTimeout(() => {
+              settleTimers.delete(timer);
+              resolve();
+            }, REGISTRY_SETTLE_DELAY_MS);
+            settleTimers.add(timer);
           });
           if (disposed) return;
         }
         const busy = await refreshRegistryBusy();
-        if (disposed || !busy.lessons.has(lessonId)) return;
+        if (disposed) return;
+        if (!busy.lessons.has(lessonId)) {
+          if (isCompleted) onRefreshRef.current();
+          return;
+        }
       }
     };
     const off = ipcBridge.learning.lessonGeneration.on((event) => {
@@ -672,7 +684,7 @@ const LearningGraphWorkspace: React.FC<{
       const lessonId = event.lesson_id;
       // 课时帧不带 course_id：按本课节点集归属过滤，别的课的终态帧不重算。
       if (lessonId === undefined || !lessonsByIdRef.current.has(lessonId)) return;
-      void resyncLesson(lessonId);
+      void resyncLesson(lessonId, event.phase === PHASE.completed);
     });
     const offReconnected = ipcBridge.conversation.reconnected.on(() => {
       void refreshRegistryBusy();
@@ -681,7 +693,8 @@ const LearningGraphWorkspace: React.FC<{
       disposed = true;
       off();
       offReconnected();
-      if (settleTimer !== null) clearTimeout(settleTimer);
+      for (const timer of settleTimers) clearTimeout(timer);
+      settleTimers.clear();
     };
   }, [detail.course.id, refreshRegistryBusy]);
 
