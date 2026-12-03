@@ -278,6 +278,21 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
    - 浮层（Popover / Modal）与右侧抽屉的弹簧入场过渡仅挂在**叶级内容节点**（`flowy-ui/src/{motion,overlays}.rs`），绝不包裹外层布局壳，避免破坏 `flex_1().min_w_0()` 收缩或圆角裁切。
    - 在 `#[gpui::test]` 中验证动效与布局边界时，必须显式调用 `window.draw(cx).clear(cx)` 并推进测试时钟后，再断言 `debug_bounds()` 或状态变化；跳过绘制调用会让 `debug_bounds()` 断言失真。
 
+## 字体与跨端字重边界（2026-12-03 实测增补）
+
+1. **主字体缺失会抹平字重与回退链**：
+   - `gpui-pre 0.3.14` 解析 `Font` 时，若主字体族名在本机不存在，会直接回退到 `Font::default()`，同时丢失原始 `FontWeight`、`FontStyle` 与 `fallbacks`（所有加粗文本静默退回 `400` 常规体）。
+   - 生产 UI 严禁硬编码未探测的裸字体名（如 `.font_family("Inter")`、`.font_family("SF Mono")`），必须统一经 `flowy_ui::typeface::{init_system_fonts, ui_font, ui_font_for_locale, mono_font}` 获取真实存在的 OS 原生字体族（受 `scripts/check-ui-contracts.mjs` 强制门禁约束）。
+2. **`.font(Font)` 覆写字重，而 `fallbacks: None` 走继承**：
+   - `gpui::Font` 通过 `Refineable` 合并样式：`.font(ui_font())` 会重置祖先节点的 `font_weight` 为 `NORMAL`，但当 `font.fallbacks` 为 `None` 时会保留祖先已设置的 `font_fallbacks`。
+   - 窗口根容器应调用 `init_system_fonts(cx)` 并挂接 `ui_font_for_locale(...)`（覆盖生产壳、`examples/catalog.rs` 与 `examples/library.rs` 等全部窗口入口）；后代节点仅在需切回 UI/等宽族时调用 `.font(ui_font())` / `.font(mono_font())`，再按需链式追加 `.font_weight(...)`。`init_system_fonts` 须跳过无头/测试环境下空的 `all_font_names()` 探针结果，避免 `OnceLock` 被永久污染。
+3. **Windows DirectWrite 与 `.SystemUIFont` 限制**：
+   - DirectWrite 的 `all_font_names()` 仅返回当前 OS 区域设置对应的本地化字体族名（中文 Windows 返回 `"微软雅黑"` 而非 `"Microsoft YaHei"`），因此启动探测需同时兼容英文名与常见本地化名；实际解析字体族时 DirectWrite 仍接受标准英文族名。
+   - `gpui-pre` 的 `generate_font_fallbacks` 只查系统字体集合、会忽略 `add_fonts()` 写入的 `custom_font_collection`；且 Windows 下 `.SystemUIFont` 经 `SPI_GETICONTITLELOGFONT` 解析，在中文 Windows 上返回 `Microsoft YaHei UI`（会拉宽拉丁与数字字形）。因此 Windows UI 主族固定用原生 `"Segoe UI"`，并仅对 5 个 CJK locale（`zh-CN`/`zh-TW`/`zh-HK`/`ja`/`ko`）前置对应 OS CJK 回退族。
+4. **Linux `swash` 可变字体字重限制**：
+   - `gpui-pre` 在 Linux 上经 `font-kit` + `swash` 光栅化时未向 `swash` 传入可变字体 `wght` 轴坐标，若回退命中可变字体（Variable Font）会导致字重层级扁平。
+   - Linux 下优先探测并选择拥有独立静态字重文件的系统字体族（如 `Noto Sans` / `DejaVu Sans` 与对应静态 CJK 族），不内置可变字体作为回退方案。
+
 ## 相关文档
 
 - `DESIGN.md` —— 界面规则与布局陷阱
