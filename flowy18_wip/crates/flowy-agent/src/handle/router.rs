@@ -6,11 +6,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    AcceptanceQueue, BranchHeartbeat, CorrectionStatus, DependencyMode,
-    DisambiguationOption, DispatchOrigin, DispatchRecord, Engine, FactStatus,
-    GoalPhase, ObjectVerifyState, OpenGoal, PendingCard, PreToolDecision,
-    PreToolHook, ReceiptState, SessionOrigin, SessionRecord, SessionRole,
-    SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    AcceptanceQueue, AttachmentReference, BranchHeartbeat, ContextReference,
+    CorrectionStatus, DependencyMode, DisambiguationOption, DispatchOrigin,
+    DispatchRecord, Engine, FactStatus, GoalPhase, ObjectVerifyState, OpenGoal,
+    PendingCard, PreToolDecision, PreToolHook, PromptSubmission, ReceiptState,
+    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
+    SkillInvocationRef, StopHandoffManifest, SubmissionAttribution,
     SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
     WorkAccessMode, WorkDependencySpec, brief_fingerprint,
     tools::{ToolDefinition, ToolRegistry},
@@ -21,9 +22,9 @@ use serde_json::{Value, json};
 
 use super::{
     AgentUpdate, ChatLine, ChatProjection, ContentBlock, Harness, Live,
-    MessageSource, Ordering, ScopedFileEditLock, TurnStatus,
-    WorkspaceTargetCandidate, lock, log_storage_io_error, next_stamp, now_ms,
-    persist_index,
+    MessageSource, Ordering, RouterTurnSubmissionContext, ScopedFileEditLock,
+    TurnStatus, WorkspaceTargetCandidate, lock, log_storage_io_error,
+    next_stamp, normalize_skill_invocations, now_ms, persist_index,
 };
 
 /// Hard character budget for the Router read-only child-Work status header.
@@ -104,6 +105,29 @@ pub(super) struct DispatchWorkRequest {
     /// False when this worker is only a prerequisite of the user request.
     /// Omitted tool arguments default to true so a single-step dispatch stays one step.
     pub(super) completes_request: bool,
+    pub(super) inherited_skills: Vec<SkillInvocationRef>,
+    pub(super) context_references: Vec<ContextReference>,
+    pub(super) authorized_attachments: Vec<AttachmentReference>,
+}
+
+impl Default for DispatchWorkRequest {
+    fn default() -> Self {
+        Self {
+            brief: String::new(),
+            requested_mode: None,
+            target_work_id: None,
+            target_object_ids: Vec::new(),
+            expected_files: Vec::new(),
+            request_id: None,
+            call_id: None,
+            caller_submission_id: None,
+            dependency: None,
+            completes_request: true,
+            inherited_skills: Vec::new(),
+            context_references: Vec::new(),
+            authorized_attachments: Vec::new(),
+        }
+    }
 }
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
@@ -255,6 +279,34 @@ fn dispatch_fingerprint_with_dependency(
         "mode": mode_str,
         "target_object_ids": sorted_oids,
         "target_work_id": target_work_id.unwrap_or(""),
+    });
+    let encoded = serde_json::to_string(&payload).unwrap_or_default();
+    crate::delivery::hash_bytes(encoded.as_bytes())
+}
+
+fn dispatch_fingerprint_for_request(
+    req: &DispatchWorkRequest,
+    brief: &str,
+    expected_deliverables: &[flowy_agent_core::RequiredDeliverable],
+    propagated: &RouterTurnSubmissionContext,
+) -> String {
+    let base = dispatch_fingerprint_with_dependency(
+        "dispatch",
+        req.target_work_id.as_deref(),
+        req.requested_mode,
+        brief,
+        &req.target_object_ids,
+        req.dependency.as_ref(),
+        expected_deliverables,
+    );
+    if propagated.is_empty() {
+        return base;
+    }
+    let payload = json!({
+        "base": base,
+        "inherited_skills": propagated.inherited_skills,
+        "context_references": propagated.context_references,
+        "authorized_attachments": propagated.authorized_attachments,
     });
     let encoded = serde_json::to_string(&payload).unwrap_or_default();
     crate::delivery::hash_bytes(encoded.as_bytes())
@@ -885,6 +937,13 @@ pub(super) fn dispatch_work_tool(
                 };
                 let call_id = (!args.call_id.trim().is_empty())
                     .then(|| args.call_id.trim().to_owned());
+                let turn_submission = ctx
+                    .submission_id
+                    .as_deref()
+                    .and_then(|sub| {
+                        harness.state.router_turn_submission(&router_id, sub)
+                    })
+                    .unwrap_or_default();
                 let req = DispatchWorkRequest {
                     brief,
                     requested_mode,
@@ -896,6 +955,10 @@ pub(super) fn dispatch_work_tool(
                     caller_submission_id: ctx.submission_id,
                     dependency,
                     completes_request,
+                    inherited_skills: turn_submission.inherited_skills,
+                    context_references: turn_submission.context_references,
+                    authorized_attachments: turn_submission
+                        .authorized_attachments,
                 };
                 let caller_sub_for_err = req.caller_submission_id.clone();
                 let brief_for_err = req.brief.clone();
@@ -2064,6 +2127,49 @@ pub(super) fn build_router_system_prompt(
     out
 }
 
+pub(super) fn append_router_turn_submission_guidance(
+    out: &mut String,
+    ctx: &RouterTurnSubmissionContext,
+) {
+    if ctx.is_empty() {
+        return;
+    }
+    out.push_str("\n\n[ActiveTurnSubmissionContext]\n");
+    if !ctx.inherited_skills.is_empty() {
+        let labels = ctx
+            .inherited_skills
+            .iter()
+            .map(|skill| skill.display_label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str("- Explicit turn skills: ");
+        out.push_str(&labels);
+        out.push('\n');
+    }
+    if !ctx.context_references.is_empty() {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            out,
+            "- Attached context references: {} item(s)",
+            ctx.context_references.len()
+        );
+    }
+    if !ctx.authorized_attachments.is_empty() {
+        let names = ctx
+            .authorized_attachments
+            .iter()
+            .map(|att| att.display_name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str("- Authorized read-only attachments: ");
+        out.push_str(&names);
+        out.push('\n');
+    }
+    out.push_str(
+        "When delegating via `dispatch_work`, the host automatically propagates these turn skills, context references, and read-only attachments to the background task. Reference them explicitly in `brief` when relevant without inventing unverified paths.",
+    );
+}
+
 pub(super) fn normalize_router_provider_hint(
     raw: Option<String>,
 ) -> Option<String> {
@@ -2291,19 +2397,58 @@ impl Harness {
                 return Err("ROUTER_DELETING");
             }
             self.validate_session_workspace_by_record(router_id, &parent)?;
+            let origin_message_id =
+                req.caller_submission_id.as_deref().and_then(|sub| {
+                    engine.origin_message_id_for_submission(router_id, sub)
+                });
+            let fallback_submission_ctx = if req.inherited_skills.is_empty()
+                && req.context_references.is_empty()
+                && req.authorized_attachments.is_empty()
+            {
+                origin_message_id
+                    .as_deref()
+                    .and_then(|oid| {
+                        self.state.router_turn_submission(router_id, oid)
+                    })
+                    .or_else(|| {
+                        req.caller_submission_id.as_deref().and_then(|sub| {
+                            self.state.router_turn_submission(router_id, sub)
+                        })
+                    })
+                    .unwrap_or_default()
+            } else {
+                RouterTurnSubmissionContext::default()
+            };
+            let propagated_context = RouterTurnSubmissionContext {
+                inherited_skills: normalize_skill_invocations(
+                    if req.inherited_skills.is_empty() {
+                        &fallback_submission_ctx.inherited_skills
+                    } else {
+                        &req.inherited_skills
+                    },
+                ),
+                context_references: if req.context_references.is_empty() {
+                    fallback_submission_ctx.context_references
+                } else {
+                    req.context_references.clone()
+                },
+                authorized_attachments: if req.authorized_attachments.is_empty()
+                {
+                    fallback_submission_ctx.authorized_attachments
+                } else {
+                    req.authorized_attachments.clone()
+                },
+            };
             let expected_deliverables = resolve_dispatch_expected_deliverables(
                 &parent,
                 &live_assistant_texts,
                 &req,
             );
-            let fingerprint = dispatch_fingerprint_with_dependency(
-                "dispatch",
-                req.target_work_id.as_deref(),
-                req.requested_mode,
+            let fingerprint = dispatch_fingerprint_for_request(
+                &req,
                 brief,
-                &req.target_object_ids,
-                req.dependency.as_ref(),
                 &expected_deliverables,
+                &propagated_context,
             );
             if let Some(dedup) = self.lookup_idempotent_dispatch(
                 &engine,
@@ -2687,13 +2832,31 @@ impl Harness {
                 expected_deliverables,
                 dependency: req.dependency.clone(),
             };
-            let Ok(receipt) = queue.accept_strict_with_origin(
-                &worker_id,
-                brief,
-                explicit_request_id,
-                dispatch_origin,
-                now,
-            ) else {
+            let worker_submission =
+                (!propagated_context.is_empty()).then(|| PromptSubmission {
+                    text: brief.to_owned(),
+                    display_text: None,
+                    skills: propagated_context.inherited_skills,
+                    references: propagated_context.context_references,
+                    attachments: propagated_context.authorized_attachments,
+                });
+            let receipt_result = match worker_submission {
+                Some(structured) => queue.accept_strict_with_submission(
+                    &worker_id,
+                    structured,
+                    explicit_request_id,
+                    dispatch_origin,
+                    now,
+                ),
+                None => queue.accept_strict_with_origin(
+                    &worker_id,
+                    brief,
+                    explicit_request_id,
+                    dispatch_origin,
+                    now,
+                ),
+            };
+            let Ok(receipt) = receipt_result else {
                 rollback_new_worker();
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");

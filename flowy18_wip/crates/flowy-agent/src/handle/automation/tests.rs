@@ -100,6 +100,7 @@ fn dispatch_user_work(
                 caller_submission_id: None,
                 dependency: None,
                 completes_request: true,
+                ..DispatchWorkRequest::default()
             },
         )
         .unwrap()

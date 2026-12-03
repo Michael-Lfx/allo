@@ -763,12 +763,13 @@ mod background_init_tests {
 
 #[cfg(test)]
 mod guard_tests {
+    use super::guards::AuthorizedReadAttachments;
     use super::{
         AcceptanceQueue, AgentHandle, AgentWorkspace, CancelToken,
         ContentBlock, LlmConfig, Message, MessageSource, ReceiptState, Role,
         SessionOrigin, SessionRecord, TurnState, append_skill_listing,
-        confined_to, lock, model_route, next_stamp, path_guard,
-        prepare_skill_prompt, promote_latest_turn_verifications,
+        confined_to, followup_display_text, lock, model_route, next_stamp,
+        path_guard, prepare_skill_prompt, promote_latest_turn_verifications,
         session_working_directory, shell_guard, skill_scope, take_file_change,
         tool_arg_key, tool_registry, tool_result_display_text,
         upsert_verification_line,
@@ -778,7 +779,7 @@ mod guard_tests {
     use flowy_skills::{InstallOrigin, InstalledSkill, parse_skill_id};
     use serde_json::json;
     use std::collections::{HashMap, HashSet};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
     fn args(name: &str, arguments: serde_json::Value) -> ToolCallArgs {
@@ -806,12 +807,16 @@ mod guard_tests {
     fn shell_is_not_treated_as_a_file_path() {
         let root = Path::new("/work");
         let active = Arc::new(Mutex::new(HashSet::new()));
+        let attachments = AuthorizedReadAttachments::default();
         for name in ["bash", "powershell"] {
             let shell = args(name, json!({ "command": "cd .. && pwd" }));
-            assert_eq!(path_guard(root, &[], &active, &shell), None);
+            assert_eq!(
+                path_guard(root, &[], &active, &attachments, &shell),
+                None
+            );
         }
         let read = args("read_file", json!({ "path": "../outside" }));
-        assert!(path_guard(root, &[], &active, &read).is_some());
+        assert!(path_guard(root, &[], &active, &attachments, &read).is_some());
     }
 
     #[test]
@@ -833,10 +838,11 @@ mod guard_tests {
         let active = Arc::new(Mutex::new(HashSet::new()));
         let read =
             args("read_file", json!({ "path": file.display().to_string() }));
-        assert_eq!(path_guard(&cwd, &[], &active, &read), None);
+        let no_att = AuthorizedReadAttachments::default();
+        assert_eq!(path_guard(&cwd, &[], &active, &no_att, &read), None);
         let write =
             args("write_file", json!({ "path": file.display().to_string() }));
-        let refused = path_guard(&cwd, &[], &active, &write)
+        let refused = path_guard(&cwd, &[], &active, &no_att, &write)
             .expect("writes stay inside the workspace");
         assert!(refused.contains("escapes"), "{refused}");
         let grep = args(
@@ -846,12 +852,12 @@ mod guard_tests {
                 "pattern": "hello"
             }),
         );
-        assert!(path_guard(&cwd, &[], &active, &grep).is_some());
+        assert!(path_guard(&cwd, &[], &active, &no_att, &grep).is_some());
         let relative = args(
             "read_file",
             json!({ "path": "../desktop/agent build.docx" }),
         );
-        assert!(path_guard(&cwd, &[], &active, &relative).is_some());
+        assert!(path_guard(&cwd, &[], &active, &no_att, &relative).is_some());
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -889,16 +895,420 @@ mod guard_tests {
     #[test]
     fn slash_skill_injects_full_body_and_keeps_display_text() {
         let skill = installed_skill(false);
-        let (prompt, active) =
-            prepare_skill_prompt("/skill:demo summarize this", &[skill])
+        let compiled =
+            prepare_skill_prompt("/skill:demo summarize this", None, &[skill])
                 .unwrap();
-        assert!(prompt.model.contains("<skill name=\"demo\""));
-        assert!(prompt.model.contains("Use the demo."));
+        assert!(compiled.prompt.model.contains("<skill name=\"demo\""));
+        assert!(compiled.prompt.model.contains("Use the demo."));
         assert_eq!(
-            prompt.display.as_deref(),
+            compiled.prompt.display.as_deref(),
             Some("/skill:demo summarize this")
         );
-        assert_eq!(active.len(), 1);
+        assert_eq!(compiled.active_skills.len(), 1);
+    }
+
+    fn named_installed_skill(
+        owner: &str,
+        slug: &str,
+        name: &str,
+        scripts_enabled: bool,
+    ) -> InstalledSkill {
+        InstalledSkill {
+            id: parse_skill_id(owner, slug, "1.0.0").unwrap(),
+            name: name.into(),
+            description: format!("{name} description"),
+            root: Path::new(&format!("/work/skills/{owner}/{slug}"))
+                .to_path_buf(),
+            skill_path: Path::new(&format!(
+                "/work/skills/{owner}/{slug}/SKILL.md"
+            ))
+            .to_path_buf(),
+            content: format!("---\nname: {name}\n---\nBody for {slug}."),
+            auto_invoke: true,
+            scripts_enabled,
+            origin: InstallOrigin::Community,
+            latest_version: Some("1.0.0".into()),
+        }
+    }
+
+    #[test]
+    fn multi_skill_submission_deduplicates_caps_at_five_and_composes_display() {
+        use flowy_agent_core::{
+            MAX_SKILL_INVOCATIONS, PromptSubmission, SkillInvocationRef,
+        };
+
+        let catalog: Vec<InstalledSkill> = ["s1", "s2", "s3", "s4", "s5", "s6"]
+            .into_iter()
+            .map(|slug| named_installed_skill("owner", slug, slug, false))
+            .collect();
+
+        // Hybrid legacy `/skill:s2` + structured skills with duplicates and 6th distinct skill.
+        let submission = PromptSubmission {
+            text: "/skill:s2 combine findings".into(),
+            display_text: None,
+            skills: vec![
+                SkillInvocationRef {
+                    skill_id: "owner/s1".into(),
+                    display_label: "Skill One".into(),
+                },
+                SkillInvocationRef {
+                    skill_id: "s2".into(),
+                    display_label: "Duplicate Two".into(),
+                },
+                SkillInvocationRef {
+                    skill_id: "owner/s3@1.0.0".into(),
+                    display_label: "s3".into(),
+                },
+                SkillInvocationRef {
+                    skill_id: "s4".into(),
+                    display_label: "s4".into(),
+                },
+                SkillInvocationRef {
+                    skill_id: "owner/s5".into(),
+                    display_label: "s5".into(),
+                },
+                SkillInvocationRef {
+                    skill_id: "owner/s6".into(),
+                    display_label: "s6".into(),
+                },
+            ],
+            references: Vec::new(),
+            attachments: Vec::new(),
+        };
+
+        let compiled =
+            prepare_skill_prompt(&submission.text, Some(&submission), &catalog)
+                .expect("compile multi-skill submission");
+        assert_eq!(compiled.active_skills.len(), MAX_SKILL_INVOCATIONS);
+        let slugs: Vec<&str> = compiled
+            .active_skills
+            .iter()
+            .map(|id| id.slug.as_str())
+            .collect();
+        // Order preserved (legacy `s2` first, then `s1`, `s3`, `s4`, `s5`), duplicate `s2` skipped, `s6` capped out.
+        assert_eq!(slugs, vec!["s2", "s1", "s3", "s4", "s5"]);
+        let inherited_ids: Vec<&str> = compiled
+            .inherited_skills
+            .iter()
+            .map(|skill| skill.skill_id.as_str())
+            .collect();
+        assert_eq!(
+            inherited_ids,
+            vec![
+                "owner/s2@1.0.0",
+                "owner/s1@1.0.0",
+                "owner/s3@1.0.0",
+                "owner/s4@1.0.0",
+                "owner/s5@1.0.0",
+            ],
+            "inherited_skills must preserve exact owner/slug@version"
+        );
+        assert!(compiled.prompt.model.contains("Body for s2."));
+        assert!(compiled.prompt.model.contains("Body for s1."));
+        assert!(compiled.prompt.model.contains("Body for s5."));
+        assert!(!compiled.prompt.model.contains("Body for s6."));
+        assert!(compiled.prompt.model.ends_with("combine findings"));
+        assert_eq!(
+            compiled.prompt.display.as_deref(),
+            Some("/s2 /Skill One /s3 /s4 /s5 combine findings")
+        );
+
+        // Deferred skill-only / attachment-only submissions must read `sub.text`
+        // directly without leaking synthesized `receipt.text` into `prompt.model`
+        // or duplicating skill badges (`/s1 /s1`).
+        let skill_only_sub = PromptSubmission {
+            text: String::new(),
+            display_text: None,
+            skills: vec![SkillInvocationRef {
+                skill_id: "owner/s1@1.0.0".into(),
+                display_label: "s1".into(),
+            }],
+            references: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let compiled_skill_only =
+            prepare_skill_prompt("/s1", Some(&skill_only_sub), &catalog)
+                .expect("compile deferred skill-only submission");
+        assert_eq!(compiled_skill_only.prompt.display.as_deref(), Some("/s1"));
+        assert!(
+            !compiled_skill_only.prompt.model.ends_with("\n\n/s1"),
+            "synthesized receipt.text must not leak into prompt.model: {}",
+            compiled_skill_only.prompt.model
+        );
+        assert_eq!(followup_display_text("", Some(&skill_only_sub)), "/s1");
+
+        let att_only_sub = PromptSubmission {
+            text: String::new(),
+            display_text: None,
+            skills: Vec::new(),
+            references: Vec::new(),
+            attachments: vec![flowy_agent_core::AttachmentReference {
+                path: PathBuf::from("C:/tmp/notes.txt"),
+                mime: "text/plain".into(),
+                display_name: "notes.txt".into(),
+                byte_len: 12,
+                staged: false,
+            }],
+        };
+        let compiled_att_only =
+            prepare_skill_prompt("notes.txt", Some(&att_only_sub), &catalog)
+                .expect("compile deferred attachment-only submission");
+        assert!(
+            compiled_att_only.prompt.model.is_empty(),
+            "attachment-only deferred submission must not leak filename into model body: {}",
+            compiled_att_only.prompt.model
+        );
+        assert_eq!(
+            compiled_att_only.prompt.display.as_deref(),
+            Some("[notes.txt]")
+        );
+        assert_eq!(
+            followup_display_text("", Some(&att_only_sub)),
+            "[notes.txt]"
+        );
+
+        let ref_only_sub = PromptSubmission {
+            text: String::new(),
+            display_text: None,
+            skills: Vec::new(),
+            references: vec![flowy_agent_core::ContextReference::ExternalUrl {
+                url: "https://example.com/spec".into(),
+                display_label: Some("Spec".into()),
+            }],
+            attachments: Vec::new(),
+        };
+        assert_eq!(followup_display_text("", Some(&ref_only_sub)), "@Spec");
+
+        // Explicit display_text is preserved verbatim.
+        let explicit_sub = PromptSubmission {
+            text: "analyze".into(),
+            display_text: Some("/s1 /s2 analyze".into()),
+            skills: vec![
+                SkillInvocationRef {
+                    skill_id: "owner/s1".into(),
+                    display_label: "s1".into(),
+                },
+                SkillInvocationRef {
+                    skill_id: "owner/s2".into(),
+                    display_label: "s2".into(),
+                },
+            ],
+            references: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let compiled_explicit = prepare_skill_prompt(
+            &explicit_sub.text,
+            Some(&explicit_sub),
+            &catalog,
+        )
+        .expect("explicit display");
+        assert_eq!(
+            compiled_explicit.prompt.display.as_deref(),
+            Some("/s1 /s2 analyze")
+        );
+
+        // Unknown and ambiguous skills fail closed.
+        let unknown_sub = PromptSubmission {
+            text: "hi".into(),
+            skills: vec![SkillInvocationRef {
+                skill_id: "missing/skill".into(),
+                display_label: "missing".into(),
+            }],
+            ..PromptSubmission::default()
+        };
+        assert_eq!(
+            prepare_skill_prompt("hi", Some(&unknown_sub), &catalog).err(),
+            Some("notice.skill_not_found")
+        );
+        let dup_name_catalog = vec![
+            named_installed_skill("alice", "same", "shared", false),
+            named_installed_skill("bob", "same", "shared", false),
+        ];
+        let ambig_sub = PromptSubmission {
+            text: "hi".into(),
+            skills: vec![SkillInvocationRef {
+                skill_id: "shared".into(),
+                display_label: "shared".into(),
+            }],
+            ..PromptSubmission::default()
+        };
+        assert_eq!(
+            prepare_skill_prompt("hi", Some(&ambig_sub), &dup_name_catalog)
+                .err(),
+            Some("notice.skill_ambiguous")
+        );
+    }
+
+    #[cfg(windows)]
+    fn create_test_dir_link(link: &Path, target: &Path) {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .status()
+            .expect("invoke cmd mklink /J");
+        assert!(status.success(), "mklink /J failed");
+    }
+
+    #[cfg(unix)]
+    fn create_test_dir_link(link: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("create dir symlink");
+    }
+
+    #[test]
+    fn authorized_attachments_allow_exact_readonly_files_and_reject_escapes() {
+        use flowy_agent_core::{
+            AttachmentReference, ContextReference, PromptSubmission,
+        };
+
+        let base = std::env::temp_dir().join(format!(
+            "flowy-att-guard-{}-{}",
+            std::process::id(),
+            next_stamp()
+        ));
+        let data_root = base.join("data");
+        let staged_dir = data_root.join("composer_staged");
+        let cwd = base.join("workspace");
+        let external_dir = base.join("external");
+        let secret_dir = base.join("secrets");
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&external_dir).unwrap();
+        std::fs::create_dir_all(&secret_dir).unwrap();
+
+        let allowed_file = external_dir.join("brief.txt");
+        let unauthorized_sibling = external_dir.join("sibling.txt");
+        let secret_file = secret_dir.join("key.txt");
+        let staged_paste = staged_dir.join("paste-001.txt");
+        std::fs::write(&allowed_file, "allowed external brief").unwrap();
+        std::fs::write(&unauthorized_sibling, "unauthorized sibling").unwrap();
+        std::fs::write(&secret_file, "top secret key").unwrap();
+        std::fs::write(&staged_paste, "long pasted snippet").unwrap();
+        let unwhitelisted_staged = staged_dir.join("other-session.txt");
+        std::fs::write(&unwhitelisted_staged, "private staged snippet")
+            .unwrap();
+
+        // Create a junction/symlink escaping from external_dir -> secret_dir
+        // and another inside composer_staged -> secret_dir.
+        let ext_escape_link = external_dir.join("escape_junc");
+        let staged_escape_link = staged_dir.join("staged_escape");
+        create_test_dir_link(&ext_escape_link, &secret_dir);
+        create_test_dir_link(&staged_escape_link, &secret_dir);
+
+        let submission = PromptSubmission {
+            text: "inspect files".into(),
+            attachments: vec![
+                AttachmentReference {
+                    path: allowed_file.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "brief.txt".into(),
+                    byte_len: 22,
+                    staged: false,
+                },
+                // Hostile staged attachment escaping composer_staged via junction: MUST NOT enter whitelist!
+                AttachmentReference {
+                    path: staged_escape_link.join("key.txt"),
+                    mime: "text/plain".into(),
+                    display_name: "key.txt".into(),
+                    byte_len: 14,
+                    staged: true,
+                },
+            ],
+            references: vec![ContextReference::PastedSnippet {
+                staging_id: "paste-001".into(),
+                staged_path: Some(staged_paste.clone()),
+                byte_len: 19,
+                line_count: 1,
+                preview: Some("long pasted".into()),
+            }],
+            ..PromptSubmission::default()
+        };
+
+        let whitelist = AuthorizedReadAttachments::from_submission(
+            &data_root,
+            Some(&submission),
+        );
+        let active = Arc::new(Mutex::new(HashSet::new()));
+
+        // Positive: exact authorized external file + staged paste allowed for read_file & grep.
+        for tool in ["read_file", "grep"] {
+            let allow_ext = args(
+                tool,
+                json!({ "path": allowed_file.display().to_string() }),
+            );
+            assert_eq!(
+                path_guard(&cwd, &[], &active, &whitelist, &allow_ext),
+                None,
+                "{tool} must allow explicitly authorized external file"
+            );
+            let allow_staged = args(
+                tool,
+                json!({ "path": staged_paste.display().to_string() }),
+            );
+            assert_eq!(
+                path_guard(&cwd, &[], &active, &whitelist, &allow_staged),
+                None,
+                "{tool} must allow explicitly authorized composer_staged file"
+            );
+        }
+
+        // Hostile: write/edit/glob on authorized file or parent dir MUST be rejected.
+        for tool in ["write_file", "edit_file", "create_deck", "glob"] {
+            let target = if tool == "glob" {
+                external_dir.display().to_string()
+            } else {
+                allowed_file.display().to_string()
+            };
+            let denied = args(tool, json!({ "path": target }));
+            assert!(
+                path_guard(&cwd, &[], &active, &whitelist, &denied).is_some(),
+                "{tool} must be denied on outside-workspace attachments"
+            );
+        }
+
+        // Hostile: unauthorized sibling, secret file, and ancestor junction escape
+        // stay rejected for grep (while read_file preserves #598 host-file access
+        // outside composer_staged).
+        for outside_path in [
+            unauthorized_sibling.display().to_string(),
+            secret_file.display().to_string(),
+            ext_escape_link.join("key.txt").display().to_string(),
+        ] {
+            let grep_denied = args(
+                "grep",
+                json!({ "path": outside_path, "pattern": "secret" }),
+            );
+            assert!(
+                path_guard(&cwd, &[], &active, &whitelist, &grep_denied)
+                    .is_some(),
+                "grep must fail-closed on unauthorized outside path: {outside_path}"
+            );
+        }
+
+        // Hostile: unwhitelisted composer_staged file, staged junction escape,
+        // leaf junction, UNC, device, traversal.
+        for hostile_path in [
+            unwhitelisted_staged.display().to_string(),
+            staged_escape_link.join("key.txt").display().to_string(),
+            ext_escape_link.display().to_string(),
+            r"\\attacker\share\brief.txt".to_owned(),
+            r"\\.\NUL".to_owned(),
+            "../secrets/key.txt".to_owned(),
+        ] {
+            let read_hostile =
+                args("read_file", json!({ "path": hostile_path }));
+            assert!(
+                path_guard(&cwd, &[], &active, &whitelist, &read_hostile)
+                    .is_some(),
+                "must fail-closed on unauthorized staged or escaped path: {hostile_path}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -955,11 +1365,15 @@ mod guard_tests {
         skill.root = skill_root.clone();
         skill.skill_path = skill_root.join("SKILL.md");
         let active = Arc::new(Mutex::new(HashSet::new()));
+        let attachments = AuthorizedReadAttachments::default();
         let read = args(
             "read_file",
             json!({ "path": skill.skill_path.display().to_string() }),
         );
-        assert_eq!(path_guard(&cwd, &[skill.clone()], &active, &read), None);
+        assert_eq!(
+            path_guard(&cwd, &[skill.clone()], &active, &attachments, &read),
+            None
+        );
         assert!(active.lock().unwrap().contains(&skill.id));
 
         let grep_active = Arc::new(Mutex::new(HashSet::new()));
@@ -971,7 +1385,13 @@ mod guard_tests {
             }),
         );
         assert_eq!(
-            path_guard(&cwd, &[skill.clone()], &grep_active, &grep),
+            path_guard(
+                &cwd,
+                &[skill.clone()],
+                &grep_active,
+                &attachments,
+                &grep
+            ),
             None
         );
         assert!(grep_active.lock().unwrap().contains(&skill.id));
@@ -1070,14 +1490,19 @@ mod guard_tests {
     fn deck_tools_cannot_escape_the_working_directory() {
         let root = Path::new("/work");
         let active = Arc::new(Mutex::new(HashSet::new()));
+        let attachments = AuthorizedReadAttachments::default();
         for tool in ["create_deck", "verify_deck", "verify_artifact"] {
             let escaped = args(tool, json!({ "path": "../outside.pptx" }));
             assert!(
-                path_guard(root, &[], &active, &escaped).is_some(),
+                path_guard(root, &[], &active, &attachments, &escaped)
+                    .is_some(),
                 "{tool} must reject parent traversal"
             );
             let inside = args(tool, json!({ "path": "outputs/sub/deck.pptx" }));
-            assert_eq!(path_guard(root, &[], &active, &inside), None);
+            assert_eq!(
+                path_guard(root, &[], &active, &attachments, &inside),
+                None
+            );
         }
     }
 

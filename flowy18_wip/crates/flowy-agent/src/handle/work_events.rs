@@ -2498,6 +2498,7 @@ pub(super) fn schedule_router_inbox_flush(
                     skip_contract_evolve: true,
                     skip_push_user_line: false,
                     bypass_busy_queue: true,
+                    structured_submission: followup.submission.clone(),
                     ..ResumedSubmission::default()
                 }),
             );

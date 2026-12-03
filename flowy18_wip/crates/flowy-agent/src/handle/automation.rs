@@ -143,6 +143,7 @@ impl Harness {
                 caller_submission_id: None,
                 dependency: None,
                 completes_request: true,
+                ..DispatchWorkRequest::default()
             },
         )
         .map(|result| result.work_id)

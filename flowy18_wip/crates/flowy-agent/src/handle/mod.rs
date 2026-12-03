@@ -11,12 +11,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flowy_agent_core::{
-    AcceptanceQueue, AcceptedMessage, BranchHeartbeat, DeliveryCommit, Engine,
-    EngineConfig, LoopOutcome, ModelRoute, PendingCard, PendingRouterFollowup,
-    PromptTurn, ReceiptState, RequiredDeliverable, ScopedFileEditLock,
-    SessionOrigin, SessionRecord, SessionRole, SessionTurnUsageIndex,
-    SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, ToolProvider, TurnObserver, TurnState, WorkAccessMode,
+    AcceptanceQueue, AcceptedMessage, AttachmentReference, BranchHeartbeat,
+    ContextReference, DeliveryCommit, Engine, EngineConfig, LoopOutcome,
+    MAX_SKILL_INVOCATIONS, ModelRoute, PendingCard, PendingRouterFollowup,
+    PromptSubmission, PromptTurn, ReceiptState, RequiredDeliverable,
+    ScopedFileEditLock, SessionOrigin, SessionRecord, SessionRole,
+    SessionTurnUsageIndex, SessionWorkspace, SkillInvocationRef,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    ToolProvider, TurnObserver, TurnState, WorkAccessMode,
     WorkspaceTargetCandidate, complete_text,
     tools::{
         ToolGuard, ToolRegistry, pi_shell_definition_for_host,
@@ -311,6 +313,27 @@ impl Live {
     }
 }
 
+/// Maximum recent Router turn submission contexts retained in memory for
+/// Router-to-Worker inheritance and card resumes.
+const MAX_ROUTER_TURN_SUBMISSION_CONTEXTS: usize = 128;
+
+/// Authorized skills, context references, and read-only attachment paths bound
+/// to one Router turn so dispatched child Workers inherit that turn's scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct RouterTurnSubmissionContext {
+    inherited_skills: Vec<SkillInvocationRef>,
+    context_references: Vec<ContextReference>,
+    authorized_attachments: Vec<AttachmentReference>,
+}
+
+impl RouterTurnSubmissionContext {
+    const fn is_empty(&self) -> bool {
+        self.inherited_skills.is_empty()
+            && self.context_references.is_empty()
+            && self.authorized_attachments.is_empty()
+    }
+}
+
 struct ResumedSubmission {
     pub(super) contract: Option<crate::verify::BriefContract>,
     pub(super) skip_contract_evolve: bool,
@@ -328,6 +351,7 @@ struct ResumedSubmission {
     pub(super) dispatch_identity: Option<String>,
     pub(super) force_reconfirm_tools: BTreeSet<String>,
     pub(super) pre_staged: Option<guards::PreStagedWorkerProviders>,
+    pub(super) structured_submission: Option<PromptSubmission>,
 }
 
 impl Default for ResumedSubmission {
@@ -349,6 +373,7 @@ impl Default for ResumedSubmission {
             dispatch_identity: None,
             force_reconfirm_tools: BTreeSet::new(),
             pre_staged: None,
+            structured_submission: None,
         }
     }
 }
@@ -409,6 +434,7 @@ struct AcceptedClaim {
     expected_deliverables: Vec<flowy_agent_core::RequiredDeliverable>,
     dependency_context: Option<work::DependencyContext>,
     attribution: SubmissionAttribution,
+    structured_submission: Option<PromptSubmission>,
     heartbeat_cancel: CancelToken,
 }
 
@@ -450,6 +476,11 @@ struct UiState {
     /// Per-Router bounded memory inbox for coalescing Worker terminal events.
     /// Strict leaf lock.
     router_inboxes: Mutex<HashMap<String, work_events::RouterInbox>>,
+    /// Bounded recent Router turn submission scopes keyed by
+    /// `(router_id, submission_id)` for Router-to-Worker inheritance and card
+    /// resumes. Strict leaf lock.
+    router_turn_submissions:
+        Mutex<VecDeque<(String, String, RouterTurnSubmissionContext)>>,
     max_concurrent_works: AtomicUsize,
     accepted_lease_ms: AtomicU64,
     autonomous_drain: AtomicBool,
@@ -567,6 +598,7 @@ impl UiState {
             workspace_locks: WorkspaceLockTable::new(),
             deferred_terminal_statuses: Mutex::new(HashMap::new()),
             router_inboxes: Mutex::new(HashMap::new()),
+            router_turn_submissions: Mutex::new(VecDeque::new()),
             max_concurrent_works: AtomicUsize::new(
                 DEFAULT_MAX_CONCURRENT_WORKS,
             ),
@@ -698,6 +730,41 @@ impl UiState {
             "session storage failure reached the UI"
         );
         self.push_update(AgentUpdate::StorageError);
+    }
+
+    fn record_router_turn_submission(
+        &self,
+        router_id: &str,
+        submission_id: &str,
+        context: RouterTurnSubmissionContext,
+    ) {
+        let mut entries = lock(&self.router_turn_submissions);
+        entries.retain(|(rid, sid, _)| {
+            !(rid == router_id && sid == submission_id)
+        });
+        if !context.is_empty() {
+            entries.push_back((
+                router_id.to_owned(),
+                submission_id.to_owned(),
+                context,
+            ));
+            while entries.len() > MAX_ROUTER_TURN_SUBMISSION_CONTEXTS {
+                entries.pop_front();
+            }
+        }
+        drop(entries);
+    }
+
+    fn router_turn_submission(
+        &self,
+        router_id: &str,
+        submission_id: &str,
+    ) -> Option<RouterTurnSubmissionContext> {
+        lock(&self.router_turn_submissions)
+            .iter()
+            .rev()
+            .find(|(rid, sid, _)| rid == router_id && sid == submission_id)
+            .map(|(_, _, ctx)| ctx.clone())
     }
 }
 
@@ -1244,10 +1311,53 @@ impl AgentHandle {
         text: &str,
         expected_active: Option<&str>,
         expected_generation: u64,
+        expected_workspace: Option<AgentWorkspace>,
+    ) -> Result<String, &'static str> {
+        self.submit_router_chat_inner(
+            submission,
+            text,
+            None,
+            expected_active,
+            expected_generation,
+            expected_workspace,
+        )
+    }
+
+    /// Atomically validate the UI's captured draft context, lazily create a
+    /// [`SessionRole::Router`] when no session is active, and submit a
+    /// structured [`PromptSubmission`] with idempotent `submission`.
+    pub fn submit_router_submission_if_active(
+        &self,
+        submission: u128,
+        prompt: PromptSubmission,
+        expected_active: Option<&str>,
+        expected_generation: u64,
+        expected_workspace: Option<AgentWorkspace>,
+    ) -> Result<String, &'static str> {
+        let text = prompt.text.clone();
+        self.submit_router_chat_inner(
+            submission,
+            &text,
+            Some(prompt),
+            expected_active,
+            expected_generation,
+            expected_workspace,
+        )
+    }
+
+    fn submit_router_chat_inner(
+        &self,
+        submission: u128,
+        text: &str,
+        structured: Option<PromptSubmission>,
+        expected_active: Option<&str>,
+        expected_generation: u64,
         mut expected_workspace: Option<AgentWorkspace>,
     ) -> Result<String, &'static str> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        let is_empty = structured
+            .as_ref()
+            .map_or_else(|| text.trim().is_empty(), PromptSubmission::is_empty);
+        if is_empty {
             return Err("notice.prompt_empty");
         }
         if self.inner.is_initializing() {
@@ -1285,13 +1395,14 @@ impl AgentHandle {
             if let Some(bound_root) = self.session_bound_workspace(router_id) {
                 validate_bound_workspace_dir(&bound_root)?;
             }
-            return self.inner.submit_message_targeted_locked(
-                Some(router_id),
-                text,
-                Some(submission),
-                None,
-                None,
-                None,
+            return self.inner.submit_request_locked(
+                submit::TargetedSubmitRequest {
+                    explicit_session_id: Some(router_id),
+                    text,
+                    structured_submission: structured,
+                    submission: Some(submission),
+                    ..Default::default()
+                },
             );
         }
         let origin = match &expected_workspace {
@@ -1317,14 +1428,15 @@ impl AgentHandle {
                     .join("workspaces")
                     .join(&router_id)
             });
-        match self.inner.submit_message_targeted_locked(
-            Some(&router_id),
-            text,
-            Some(submission),
-            None,
-            None,
-            None,
-        ) {
+        match self
+            .inner
+            .submit_request_locked(submit::TargetedSubmitRequest {
+                explicit_session_id: Some(&router_id),
+                text,
+                structured_submission: structured,
+                submission: Some(submission),
+                ..Default::default()
+            }) {
             Ok(sid) => {
                 if still_current {
                     *lock(&state.workspace_for_new_sessions) =
@@ -3795,17 +3907,17 @@ fn model_route(config: &LlmConfig) -> ModelRoute {
     }
 }
 
-fn prepare_skill_prompt(
-    text: &str,
-    skills: &[InstalledSkill],
-) -> Result<(PromptTurn, Vec<SkillId>), &'static str> {
-    let Some(command) = text.strip_prefix("/skill:") else {
-        return Ok((PromptTurn::plain(text), Vec::new()));
-    };
-    let (name, args) = command
-        .split_once(' ')
-        .map_or((command, ""), |(name, args)| (name, args.trim()));
-    let name = name.trim();
+struct CompiledSkillPrompt {
+    prompt: PromptTurn,
+    active_skills: Vec<SkillId>,
+    inherited_skills: Vec<SkillInvocationRef>,
+}
+
+fn resolve_installed_skill<'a>(
+    reference: &str,
+    skills: &'a [InstalledSkill],
+) -> Result<&'a InstalledSkill, &'static str> {
+    let name = reference.trim();
     if name.is_empty() {
         return Err("notice.skill_not_found");
     }
@@ -3815,19 +3927,401 @@ fn prepare_skill_prompt(
             skill.name == name
                 || format!("{}/{}", skill.id.owner_handle, skill.id.slug)
                     == name
+                || format!(
+                    "{}/{}@{}",
+                    skill.id.owner_handle, skill.id.slug, skill.id.version
+                ) == name
         })
         .collect();
-    let skill = match matches.len() {
-        0 => return Err("notice.skill_not_found"),
-        1 => matches.remove(0),
-        _ => return Err("notice.skill_ambiguous"),
+    match matches.len() {
+        0 => Err("notice.skill_not_found"),
+        1 => Ok(matches.remove(0)),
+        _ => Err("notice.skill_ambiguous"),
+    }
+}
+
+fn normalize_skill_invocations(
+    refs: &[SkillInvocationRef],
+) -> Vec<SkillInvocationRef> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in refs {
+        let skill_id = item.skill_id.trim();
+        if skill_id.is_empty() || !seen.insert(skill_id.to_owned()) {
+            continue;
+        }
+        if out.len() >= MAX_SKILL_INVOCATIONS {
+            tracing::warn!(
+                target: "flowy.prompt",
+                max = MAX_SKILL_INVOCATIONS,
+                omitted = skill_id,
+                "capped explicit skill invocations at MAX_SKILL_INVOCATIONS"
+            );
+            break;
+        }
+        let label = item.display_label.trim();
+        out.push(SkillInvocationRef {
+            skill_id: skill_id.to_owned(),
+            display_label: if label.is_empty() {
+                skill_id.to_owned()
+            } else {
+                label.to_owned()
+            },
+        });
+    }
+    out
+}
+
+fn synthesize_submission_display(submission: &PromptSubmission) -> String {
+    let mut parts = Vec::new();
+    for att in &submission.attachments {
+        let name = att.display_name.trim();
+        if name.is_empty() {
+            let path_text = att.path.display().to_string();
+            if !path_text.trim().is_empty() {
+                parts.push(format!("[{path_text}]"));
+            }
+        } else {
+            parts.push(format!("[{name}]"));
+        }
+    }
+    if parts.is_empty() {
+        for reference in &submission.references {
+            let label = reference.summary_label();
+            let label = label.trim();
+            if !label.is_empty() {
+                parts.push(format!("@{label}"));
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+fn followup_display_text(
+    text: &str,
+    submission: Option<&PromptSubmission>,
+) -> String {
+    let Some(sub) = submission else {
+        return text.to_owned();
     };
-    let model =
-        format_skill_invocation(skill, (!args.is_empty()).then_some(args));
-    Ok((
-        PromptTurn::with_display(model, text),
-        vec![skill.id.clone()],
-    ))
+    if let Some(display) = sub
+        .display_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return display.to_owned();
+    }
+    let body = sub.text.trim();
+    if !sub.skills.is_empty() {
+        let badges: Vec<String> = sub
+            .skills
+            .iter()
+            .take(MAX_SKILL_INVOCATIONS)
+            .filter_map(|skill| {
+                let label = skill.display_label.trim();
+                if label.is_empty() {
+                    let id = skill.skill_id.trim();
+                    (!id.is_empty()).then(|| format!("/skill:{id}"))
+                } else {
+                    Some(format!("/{label}"))
+                }
+            })
+            .collect();
+        if !badges.is_empty() {
+            let prefix = badges.join(" ");
+            return if body.is_empty() {
+                prefix
+            } else {
+                format!("{prefix} {body}")
+            };
+        }
+    }
+    if !body.is_empty() {
+        return body.to_owned();
+    }
+    let synthesized = synthesize_submission_display(sub);
+    if !synthesized.is_empty() {
+        return synthesized;
+    }
+    text.to_owned()
+}
+
+fn prepare_skill_prompt(
+    text: &str,
+    structured: Option<&PromptSubmission>,
+    skills: &[InstalledSkill],
+) -> Result<CompiledSkillPrompt, &'static str> {
+    let raw_text =
+        structured.map_or_else(|| text.trim(), |sub| sub.text.trim());
+    let (legacy_ref, body_text) =
+        if let Some(command) = raw_text.strip_prefix("/skill:") {
+            let (name, args) = command
+                .split_once(char::is_whitespace)
+                .map_or((command, ""), |(n, a)| (n, a.trim()));
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("notice.skill_not_found");
+            }
+            (Some(name), args)
+        } else {
+            (None, raw_text)
+        };
+
+    let mut requested: Vec<(&str, Option<&str>)> = Vec::new();
+    if let Some(name) = legacy_ref {
+        requested.push((name, None));
+    }
+    if let Some(sub) = structured {
+        for skill_ref in &sub.skills {
+            let label = skill_ref.display_label.trim();
+            requested.push((
+                skill_ref.skill_id.as_str(),
+                (!label.is_empty()).then_some(label),
+            ));
+        }
+    }
+
+    let mut resolved: Vec<(&InstalledSkill, String)> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for (reference, explicit_label) in requested {
+        let skill = resolve_installed_skill(reference, skills)?;
+        if !seen_ids.insert(skill.id.clone()) {
+            continue;
+        }
+        if resolved.len() >= MAX_SKILL_INVOCATIONS {
+            tracing::warn!(
+                target: "flowy.prompt",
+                max = MAX_SKILL_INVOCATIONS,
+                omitted = %skill.name,
+                "capped compiled prompt skills at MAX_SKILL_INVOCATIONS"
+            );
+            continue;
+        }
+        let label =
+            explicit_label.map_or_else(|| skill.name.clone(), str::to_owned);
+        resolved.push((skill, label));
+    }
+
+    let active_skills: Vec<SkillId> =
+        resolved.iter().map(|(skill, _)| skill.id.clone()).collect();
+    let inherited_skills: Vec<SkillInvocationRef> = resolved
+        .iter()
+        .map(|(skill, label)| SkillInvocationRef {
+            skill_id: format!(
+                "{}/{}@{}",
+                skill.id.owner_handle, skill.id.slug, skill.id.version
+            ),
+            display_label: label.clone(),
+        })
+        .collect();
+
+    let model = if resolved.is_empty() {
+        body_text.to_owned()
+    } else {
+        let mut blocks: Vec<String> = resolved
+            .iter()
+            .map(|(skill, _)| format_skill_invocation(skill, None))
+            .collect();
+        if !body_text.is_empty() {
+            blocks.push(body_text.to_owned());
+        }
+        blocks.join("\n\n")
+    };
+
+    let explicit_display = structured
+        .and_then(|sub| sub.display_text.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let display = if let Some(explicit) = explicit_display {
+        Some(explicit)
+    } else if resolved.is_empty() {
+        structured
+            .filter(|_| body_text.is_empty())
+            .map(synthesize_submission_display)
+            .filter(|s| !s.is_empty())
+    } else if legacy_ref.is_some()
+        && structured.is_none_or(|sub| sub.skills.is_empty())
+    {
+        Some(raw_text.to_owned())
+    } else {
+        let badges = resolved
+            .iter()
+            .map(|(_, label)| format!("/{label}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if body_text.is_empty() {
+            Some(badges)
+        } else {
+            Some(format!("{badges} {body_text}"))
+        }
+    };
+
+    let prompt = match display {
+        Some(display_text) => PromptTurn::with_display(model, display_text),
+        None => PromptTurn::plain(model),
+    };
+    Ok(CompiledSkillPrompt {
+        prompt,
+        active_skills,
+        inherited_skills,
+    })
+}
+
+fn append_submission_context_to_prompt(
+    prompt: &mut PromptTurn,
+    data_root: &Path,
+    submission: &PromptSubmission,
+) {
+    let mut lines = Vec::new();
+    let staged_root = crate::local_path::resolve_safe_local_dir(
+        &data_root.join("composer_staged"),
+    );
+    for reference in &submission.references {
+        match reference {
+            ContextReference::WorkspaceFile {
+                path,
+                display_label,
+                is_dir,
+            } => {
+                let kind = if *is_dir { "directory" } else { "file" };
+                let label = display_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(label) = label {
+                    lines.push(format!(
+                        "- workspace_{kind}: {} (label: {label})",
+                        path.display()
+                    ));
+                } else {
+                    lines.push(format!(
+                        "- workspace_{kind}: {}",
+                        path.display()
+                    ));
+                }
+            }
+            ContextReference::DeliverableArtifact {
+                artifact_id,
+                display_name,
+            } => {
+                let name = display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(artifact_id.as_str());
+                lines.push(format!(
+                    "- deliverable_artifact: id={artifact_id} name={name}"
+                ));
+            }
+            ContextReference::ConversationThread { session_id, title } => {
+                let label = title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(session_id.as_str());
+                lines.push(format!(
+                    "- conversation_thread: session_id={session_id} title={label}"
+                ));
+            }
+            ContextReference::ExternalUrl { url, display_label } => {
+                let label = display_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(label) = label {
+                    lines.push(format!(
+                        "- external_url: {url} (label: {label})"
+                    ));
+                } else {
+                    lines.push(format!("- external_url: {url}"));
+                }
+            }
+            ContextReference::PastedSnippet {
+                staging_id,
+                staged_path,
+                byte_len,
+                line_count,
+                preview,
+            } => {
+                let safe_path = staged_path
+                    .as_ref()
+                    .and_then(|p| p.to_str())
+                    .and_then(crate::local_path::resolve_safe_local_file)
+                    .filter(|safe| {
+                        staged_root
+                            .as_ref()
+                            .is_some_and(|root| guards::within(root, safe))
+                    });
+                let preview_note = preview
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_default(|p| {
+                        format!(
+                            " preview=\"{}\"",
+                            flowy_agent_core::log_preview(p, 120)
+                        )
+                    });
+                if let Some(safe) = safe_path {
+                    lines.push(format!(
+                        "- pasted_snippet (read_only): staging_id={staging_id} bytes={byte_len} lines={line_count} path={}{preview_note}",
+                        safe.display()
+                    ));
+                } else {
+                    lines.push(format!(
+                        "- pasted_snippet: staging_id={staging_id} bytes={byte_len} lines={line_count}{preview_note}"
+                    ));
+                }
+            }
+            ContextReference::ConnectorResource {
+                connector_id,
+                resource_id,
+                display_label,
+            } => {
+                let label = display_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(resource_id.as_str());
+                lines.push(format!(
+                    "- connector_resource: connector={connector_id} resource={resource_id} label={label}"
+                ));
+            }
+        }
+    }
+    for attachment in &submission.attachments {
+        let Some(raw) = attachment.path.to_str() else {
+            continue;
+        };
+        let Some(safe) = crate::local_path::resolve_safe_local_file(raw) else {
+            continue;
+        };
+        if attachment.staged
+            && !staged_root
+                .as_ref()
+                .is_some_and(|root| guards::within(root, &safe))
+        {
+            continue;
+        }
+        lines.push(format!(
+            "- attachment (read_only): name={} mime={} bytes={} staged={} path={}",
+            attachment.display_name,
+            attachment.mime,
+            attachment.byte_len,
+            attachment.staged,
+            safe.display()
+        ));
+    }
+    if lines.is_empty() {
+        return;
+    }
+    if !prompt.model.trim().is_empty() {
+        prompt.model.push_str("\n\n");
+    }
+    prompt.model.push_str("[SubmissionContext]\n");
+    prompt.model.push_str(&lines.join("\n"));
 }
 
 const BASE_BEHAVIOR_PROMPT: &str = "Always respond in the same language as the user's latest message unless explicitly asked otherwise.";

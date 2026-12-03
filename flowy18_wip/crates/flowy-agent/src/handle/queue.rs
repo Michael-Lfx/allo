@@ -12,8 +12,8 @@ use super::{
     lock, now_ms, submission_committed_in_session,
 };
 use flowy_agent_core::{
-    DraftTarget, SessionOrigin, SessionRole, SessionWorkspace,
-    SubmissionAttribution,
+    DraftTarget, PromptSubmission, SessionOrigin, SessionRole,
+    SessionWorkspace, SubmissionAttribution,
 };
 
 const CLOCK_JUMP_THRESHOLD_MS: i128 = 5_000;
@@ -211,7 +211,13 @@ impl AgentHandle {
                 },
             )
         };
-        self.accept_deferred_inner(hint.as_deref(), text, false, Some(target))
+        self.accept_deferred_inner(
+            hint.as_deref(),
+            text,
+            None,
+            false,
+            Some(target),
+        )
     }
 
     /// Durably accept a cold-start empty-draft prompt while preserving the
@@ -230,7 +236,32 @@ impl AgentHandle {
             workspace: workspace.map(|ws| SessionWorkspace { root: ws.root }),
             role,
         };
-        self.accept_deferred_inner(None, text, false, Some(target))
+        self.accept_deferred_inner(None, text, None, false, Some(target))
+    }
+
+    /// Durably accept a cold-start structured [`PromptSubmission`] draft while
+    /// preserving skills, context references, read-only attachments, workspace,
+    /// and target role across queue replay and restarts.
+    pub fn accept_deferred_draft_submission(
+        &self,
+        submission: PromptSubmission,
+        origin: SessionOrigin,
+        workspace: Option<AgentWorkspace>,
+        role: SessionRole,
+    ) -> Result<AcceptedMessage, &'static str> {
+        let target = DraftTarget {
+            origin,
+            workspace: workspace.map(|ws| SessionWorkspace { root: ws.root }),
+            role,
+        };
+        let text = submission.text.clone();
+        self.accept_deferred_inner(
+            None,
+            &text,
+            Some(submission),
+            false,
+            Some(target),
+        )
     }
 
     /// Durably accept a cold-start prompt strictly targeted at an existing
@@ -244,18 +275,42 @@ impl AgentHandle {
         if self.inner.session_role(router_id) != SessionRole::Router {
             return Err("notice.agent_failed");
         }
-        self.accept_deferred_inner(Some(router_id), text, true, None)
+        self.accept_deferred_inner(Some(router_id), text, None, true, None)
+    }
+
+    /// Durably accept a structured [`PromptSubmission`] strictly targeted at an
+    /// existing Router conversation.
+    pub fn accept_deferred_router_submission(
+        &self,
+        router_id: &str,
+        submission: PromptSubmission,
+    ) -> Result<AcceptedMessage, &'static str> {
+        if self.inner.session_role(router_id) != SessionRole::Router {
+            return Err("notice.agent_failed");
+        }
+        let text = submission.text.clone();
+        self.accept_deferred_inner(
+            Some(router_id),
+            &text,
+            Some(submission),
+            true,
+            None,
+        )
     }
 
     fn accept_deferred_inner(
         &self,
         session_hint: Option<&str>,
         text: &str,
+        submission: Option<PromptSubmission>,
         strict_target: bool,
         target: Option<DraftTarget>,
     ) -> Result<AcceptedMessage, &'static str> {
         let text = text.trim();
-        if text.is_empty() {
+        let is_empty = submission
+            .as_ref()
+            .map_or_else(|| text.is_empty(), PromptSubmission::is_empty);
+        if is_empty {
             return Err("notice.prompt_empty");
         }
         if self.is_initializing() {
@@ -275,19 +330,28 @@ impl AgentHandle {
         if let Some(sid) = session_hint {
             self.inner.validate_session_bound_workspace(sid)?;
         }
-        let receipt = AcceptanceQueue::new(self.inner.state.root.clone())
-            .accept_with_target(
+        let queue = AcceptanceQueue::new(self.inner.state.root.clone());
+        let receipt = match submission {
+            Some(structured) => queue.accept_with_submission(
+                session_hint,
+                structured,
+                strict_target,
+                target,
+                now_ms(),
+            ),
+            None => queue.accept_with_target(
                 session_hint,
                 text,
                 strict_target,
                 target,
                 None,
                 now_ms(),
-            )
-            .map_err(|_| {
-                self.inner.state.report_storage_error();
-                "notice.session_storage_failed"
-            })?;
+            ),
+        }
+        .map_err(|_| {
+            self.inner.state.report_storage_error();
+            "notice.session_storage_failed"
+        })?;
         let root_session_id = session_hint.map(|id| self.root_session_id(id));
         tracing::info!(
             target: "flowy.acceptance",
@@ -915,6 +979,7 @@ impl Harness {
             expected_deliverables: claimed.expected_deliverables.clone(),
             dependency_context: claimed_dependency_context,
             attribution: claim_attribution,
+            structured_submission: claimed.submission.clone(),
             heartbeat_cancel: heartbeat_cancel.clone(),
         };
         // `submit_message_targeted` re-checks receipt liveness inside
@@ -2049,6 +2114,7 @@ mod tests {
                 expected_deliverables: Vec::new(),
                 dependency_context: None,
                 attribution: SubmissionAttribution::default(),
+                structured_submission: None,
                 heartbeat_cancel: CancelToken::new(),
             },
         );

@@ -4,8 +4,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 use flowy_agent_core::{
-    SessionOrigin, ToolDefinition, ToolPolicyContext, ToolProviderContext,
-    ToolSource, WorkAccessMode,
+    AttachmentReference, ContextReference, PromptSubmission, SessionOrigin,
+    ToolDefinition, ToolPolicyContext, ToolProviderContext, ToolSource,
+    WorkAccessMode,
     tools::{ShellPolicyDecision, evaluate_shell_command},
 };
 use flowy_skills::{InstalledSkill, SkillId};
@@ -664,11 +665,147 @@ pub(super) fn session_working_directory(
     workspace.map_or_else(|| ensure_tool_cwd(root), |item| item.root.clone())
 }
 
+/// Validated read-only file whitelist for outside-workspace attachments
+/// (including `composer_staged/` files) authorized for one Worker turn.
+#[derive(Clone, Debug, Default)]
+pub(super) struct AuthorizedReadAttachments {
+    canonical_keys: HashSet<String>,
+}
+
+fn normalize_safe_file_key(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        path.to_string_lossy().replace('/', "\\").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+impl AuthorizedReadAttachments {
+    pub(super) fn from_submission(
+        data_root: &Path,
+        submission: Option<&PromptSubmission>,
+    ) -> Self {
+        let Some(submission) = submission else {
+            return Self::default();
+        };
+        Self::from_parts(
+            data_root,
+            &submission.attachments,
+            &submission.references,
+        )
+    }
+
+    fn from_parts(
+        data_root: &Path,
+        attachments: &[AttachmentReference],
+        references: &[ContextReference],
+    ) -> Self {
+        let mut canonical_keys = HashSet::new();
+        let needs_staged_root = attachments.iter().any(|item| item.staged)
+            || references.iter().any(|reference| {
+                matches!(
+                    reference,
+                    ContextReference::PastedSnippet {
+                        staged_path: Some(_),
+                        ..
+                    }
+                )
+            });
+        let staged_root = needs_staged_root
+            .then(|| {
+                crate::local_path::resolve_safe_local_dir(
+                    &data_root.join("composer_staged"),
+                )
+            })
+            .flatten();
+        let mut admit = |path: &Path, require_staged: bool| {
+            let Some(raw) = path.to_str() else {
+                return;
+            };
+            let Some(safe) = crate::local_path::resolve_safe_local_file(raw)
+            else {
+                tracing::warn!(
+                    target: "flowy.sandbox",
+                    path = %path.display(),
+                    staged = require_staged,
+                    "rejected unsafe or non-regular attachment path from worker whitelist"
+                );
+                return;
+            };
+            if require_staged
+                && !staged_root.as_ref().is_some_and(|root| within(root, &safe))
+            {
+                tracing::warn!(
+                    target: "flowy.sandbox",
+                    path = %path.display(),
+                    resolved = %safe.display(),
+                    "rejected staged attachment escaping composer_staged directory"
+                );
+                return;
+            }
+            canonical_keys.insert(normalize_safe_file_key(&safe));
+        };
+        for attachment in attachments {
+            admit(&attachment.path, attachment.staged);
+        }
+        for reference in references {
+            if let ContextReference::PastedSnippet {
+                staged_path: Some(path),
+                ..
+            } = reference
+            {
+                admit(path, true);
+            }
+        }
+        Self { canonical_keys }
+    }
+
+    pub(super) fn permits(&self, root: &Path, raw: &str) -> bool {
+        if self.canonical_keys.is_empty() {
+            return false;
+        }
+        let candidate = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            root.join(raw)
+        };
+        let Some(candidate_str) = candidate.to_str() else {
+            return false;
+        };
+        let Some(safe) =
+            crate::local_path::resolve_safe_local_file(candidate_str)
+        else {
+            return false;
+        };
+        self.canonical_keys
+            .contains(&normalize_safe_file_key(&safe))
+    }
+}
+
 pub fn tool_registry(
     cwd: &Path,
     data_root: &Path,
     skills: &[InstalledSkill],
     active_skills: Vec<SkillId>,
+) -> ToolRegistry {
+    tool_registry_with_attachments(
+        cwd,
+        data_root,
+        skills,
+        active_skills,
+        AuthorizedReadAttachments::default(),
+    )
+}
+
+pub(super) fn tool_registry_with_attachments(
+    cwd: &Path,
+    data_root: &Path,
+    skills: &[InstalledSkill],
+    active_skills: Vec<SkillId>,
+    authorized_attachments: AuthorizedReadAttachments,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
     register_builtin_tools(&registry);
@@ -683,7 +820,13 @@ pub fn tool_registry(
     let skills_for_paths = skills.to_vec();
     let path_active = Arc::clone(&active);
     let file_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
-        path_guard(&root, &skills_for_paths, &path_active, args)
+        path_guard(
+            &root,
+            &skills_for_paths,
+            &path_active,
+            &authorized_attachments,
+            args,
+        )
     });
     registry.add_guard(file_guard);
     let skills_for_shell = skills.to_vec();
@@ -703,10 +846,25 @@ pub fn tool_registry(
 /// Exposes the built-in inspection tools (`read_file`, `glob`, `grep`)
 /// confined by `path_guard`, with zero shell, write, deck, or publish tools.
 /// Callers add the built-in `web_search` and `web_fetch` tools on top.
+#[cfg(test)]
 pub fn read_only_tool_registry(
     cwd: &Path,
     skills: &[InstalledSkill],
     active_skills: Vec<SkillId>,
+) -> ToolRegistry {
+    read_only_tool_registry_with_attachments(
+        cwd,
+        skills,
+        active_skills,
+        AuthorizedReadAttachments::default(),
+    )
+}
+
+pub(super) fn read_only_tool_registry_with_attachments(
+    cwd: &Path,
+    skills: &[InstalledSkill],
+    active_skills: Vec<SkillId>,
+    authorized_attachments: AuthorizedReadAttachments,
 ) -> ToolRegistry {
     let registry = ToolRegistry::new();
     register_builtin_tools(&registry);
@@ -718,7 +876,13 @@ pub fn read_only_tool_registry(
     let active = Arc::new(Mutex::new(skill_scope(skills, active_skills)));
     let skills_for_paths = skills.to_vec();
     let file_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
-        path_guard(&root, &skills_for_paths, &active, args)
+        path_guard(
+            &root,
+            &skills_for_paths,
+            &active,
+            &authorized_attachments,
+            args,
+        )
     });
     registry.add_guard(file_guard);
     registry
@@ -763,6 +927,7 @@ pub(super) fn path_guard(
     root: &Path,
     skills: &[InstalledSkill],
     active: &Arc<Mutex<HashSet<SkillId>>>,
+    authorized_attachments: &AuthorizedReadAttachments,
     args: &ToolCallArgs,
 ) -> Option<String> {
     let key = match args.name.as_str() {
@@ -784,6 +949,11 @@ pub(super) fn path_guard(
     if writable {
         return Some(format!("path escapes the working directory: {raw}"));
     }
+    if matches!(args.name.as_str(), "read_file" | "grep")
+        && authorized_attachments.permits(root, raw)
+    {
+        return None;
+    }
     let path = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else {
@@ -804,9 +974,26 @@ pub(super) fn path_guard(
     None
 }
 
-/// An absolute local regular file, after UNC, device, and symlink checks.
+/// An absolute local regular file outside any private `composer_staged`
+/// directory, after UNC, device, and symlink checks.
 fn host_file_read_allowed(raw: &str) -> bool {
-    crate::local_path::resolve_safe_local_file(raw).is_some()
+    if is_under_composer_staged(Path::new(raw)) {
+        return false;
+    }
+    let Some(safe) = crate::local_path::resolve_safe_local_file(raw) else {
+        return false;
+    };
+    !is_under_composer_staged(&safe)
+}
+
+fn is_under_composer_staged(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(name)
+                if name.eq_ignore_ascii_case("composer_staged")
+        )
+    })
 }
 
 pub(super) fn skill_scope(

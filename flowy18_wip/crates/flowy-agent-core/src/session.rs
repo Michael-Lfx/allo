@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Message, TodoItem};
+use crate::types::{Message, PromptSubmission, TodoItem};
 
 /// Durable origin label. Older sessions default to `Unknown`; callers must
 /// opt a newly created global-home session into artifact delivery explicitly.
@@ -571,6 +571,8 @@ pub struct PendingRouterFollowup {
     pub reply_to_object_id: Option<String>,
     #[serde(default)]
     pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<PromptSubmission>,
 }
 
 /// Durable lineage linking one executed `submission_id` (or accepted receipt)
