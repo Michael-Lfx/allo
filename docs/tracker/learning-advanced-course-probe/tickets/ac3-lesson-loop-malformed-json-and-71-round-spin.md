@@ -1,9 +1,9 @@
 ---
 id: ac3
 title: 课时生成 ls_patch_activities 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区
-type: research
-status: open
-assignee:
+type: task
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -60,5 +60,39 @@ part_of: map.md
   2. **同轮原样 `round_retry` 100% 撞服务端缓存**，0.5–2.3s 原样重放同一坏 `call_id`，而 `round_feedback` 立破缓存；
   3. **45–71 轮滚雪球真凶是 `scope_boundary_hit` 反复打回 + 7 次重复调 `ls_set_section_manifest`**（Run 1：45 calls / 191s / 1.21M chars；无此命中的 Run 2：19 calls / 92s / 325k chars）。
 - **本票保持 `open` 等待 Step 2 裁决与施工**（三项精准改法已写入上述取证报告）。
+
+## Step 2 结果与部分结案（2026-12-03）
+
+**结论速览**：三项修复已合入 `feat/learn1202`（`ccb5bfedd`，合并 `78483b524`）。2 轮对照实机复现证明**两项根治、一项未解并移交 `ac9`**。
+
+| 指标 | Step 1 后 Run 1 | Step 1 后 Run 2 | **Step 2 后 Run 1** | **Step 2 后 Run 2** |
+| --- | --- | --- | --- | --- |
+| 耗时 | 190.7s | 92.3s | 287.3s | 88.3s |
+| LLM 调用 | 45 | 19 | 59 | 19 |
+| 输入字符 | 1.21M | 325k | 3.11M | 439k |
+| 坏 JSON 触发 | 2 轮 × 2 次 | 1 轮 × 2 次 | **0** | **0** |
+
+### 已证实根治（本票关闭）
+1. **Fix 2 · 扁平化 `ls_patch_activities`**：`LessonOp` 同时接受单层扁平与旧嵌套两种形状，工具描述示例改为扁平；坏 JSON 由 3/3 必现降至 **0/2**，`failed-provider-sse` 零落盘。
+2. **Fix 3 · 坏 JSON 跳过原样 `round_retry` 直走 `round_feedback`**：消除 100% 撞服务端缓存的无效重发。
+3. **Fix 1A · `generate` 环 danger 节允许就地重写**：行为正确、保留；它打破了「已写节一律幂等跳过」的死锁。
+
+### 未解并移交 [`ac9`](ac9-scope-boundary-hit-hard-discipline-deadlock.md)
+- **Fix 1B · 无进展早停未触发**：判据是「`revision` 连续 3 轮不变」，但 Fix 1A 放行重写后模型每轮重写一节、`revision` 每轮推进，检测永不触发（Spec 评审预判的盲点完全命中）。
+- Run 1 仍烧满 50 轮且比修复前更糟，唯一死因是 `scope_boundary_hit` / `activity_scope_boundary_hit` 反复打回。
+- **根因不在循环层，在该闸门的判据**：本节点 `scope` 的排除词「不教边界层厚度的定量定义，不教层流与湍流之分」恰是讲边界层时无法回避的近邻概念。
+- 该闸门于 `e742e7b02`（2026-11-19，`sq2`）由报告级升为 danger；此后真实课时生成仅跑过 1 次未命中，硬学科课程从未测过。
+
+### 历史归因（为什么以前测试没暴露）
+- `sq2` 验收夹具的 `scope`（「不教指针/引用语法，不教回收细节」）是写课时可以真正绕开的排除词，单测与冒烟因此全绿。
+- 从未覆盖的形态：**排除词是本主题不可回避的近邻概念**——硬学科课程几乎全是这种结构。
+- 教训：该家族的后续验收必须用真实硬学科课程，不能只靠夹具。
+
+### 收尾清理
+- 双轴 `code-review`（`5e333c5b6...78483b524`）零硬违规；清理项（`emit_round_trace` 中已不可达的 `round_retry` 分支、`agent_loop_end` 行 `round` 为 `undefined`、`LessonOp` 反序列化重复形状抽 helper、早停退出原因通道加注释）在 `feat/learn1202` 收口。
+
+## Resolution
+
+**本票关闭**：坏 JSON 根治（扁平化）、缓存重试根治、常开轮次观测三项已合入 `feat/learn1202` 并通过实机对照；`scope_boundary_hit` 死磕拆至 `ac9`，循环层无进展熔断的判据修订随 `ac9` 一并处理。
 
 

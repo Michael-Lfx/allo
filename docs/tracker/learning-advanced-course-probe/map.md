@@ -29,7 +29,7 @@
 
 ---
 
-## 二、票据总览（分三组，全为 `research` 待深入分析验证）
+## 二、票据总览（分三组；A 组已施工收口，B/C 组为 `research` 待深入分析验证）
 
 ### A 组：确定性工程缺陷（已有精确日志与代码锚点，优先验证收口）
 
@@ -37,7 +37,8 @@
 | --- | --- | --- | --- | --- | --- |
 | `ac1` | 切页往返后课时完成不刷新、卸载僵尸轮询与 `completed` 早于落库竞态 | task | — | closed | [tickets/ac1-lesson-completion-sync-and-poll-leak.md](tickets/ac1-lesson-completion-sync-and-poll-leak.md) |
 | `ac2` | 概念登记表幽灵词条复活与跨学科命名复用错并 | task | — | closed | [tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) |
-| `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区（Step 1 已完并复现取证，Step 2 待定案） | research | — | open | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
+| `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区 | task | — | closed | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
+| `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | research | — | open | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
 
 ### B 组：高起点 / 中间态场景架构瓶颈（问题一核心线）
 
@@ -84,7 +85,19 @@
 - **2026-12-03 A 组收口（`feat/learn1202`）**：
   - [`ac1`](tickets/ac1-lesson-completion-sync-and-poll-leak.md) **已关闭**：后端双路径落库后再发 `COMPLETED` + 前端卸载/切课中止轮询 + 图课/传统课统一 `useLessonCompletionResync` 刷新（评审修复后 Rust 1301/0、UI 50/0、typecheck/i18n/theme 全绿）。
   - [`ac2`](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) **已关闭**：迁移 `072` 实库验证精准退役 8 孤儿（112→104）+ 活引用读面双保险 + 候选 `原定义` 双边透传 + 精确同名防线；真模型跨学科探针 **18/18 满分通过**。
-  - [`ac3`](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) **Step 1 完成并拿到实机铁证**（[`assets/ac3-step1-live-repro-2026-12-03.md`](assets/ac3-step1-live-repro-2026-12-03.md)）：坏 JSON 100% 为 `ls_patch_activities` 双层嵌套漏闭合 `}`（甚至 1 题 435 字符也漏）+ `round_retry` 100% 撞服务端缓存 + 45–71 轮死磕主因是 `scope_boundary_hit` 与 7 次重复 `ls_set_section_manifest`；Step 2 精准三项改法待确认施工。
+  - [`ac3`](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) **Step 1 完成并拿到实机铁证**（[`assets/ac3-step1-live-repro-2026-12-03.md`](assets/ac3-step1-live-repro-2026-12-03.md)）：坏 JSON 100% 为 `ls_patch_activities` 双层嵌套漏闭合 `}`（甚至 1 题 435 字符也漏）+ `round_retry` 100% 撞服务端缓存 + 45–71 轮死磕主因是 `scope_boundary_hit` 与 7 次重复 `ls_set_section_manifest`。
+  - [`ac3`](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) **已关闭（Step 2，`ccb5bfedd` / `78483b524`）**：扁平化 `ls_patch_activities` 后坏 JSON 由 3/3 降至 **0/2**；坏 JSON 直走 `round_feedback` 根治缓存重试；常开轮次观测保留。**`scope_boundary_hit` 死磕未解并拆至 `ac9`**——Fix 1B 无进展检测以 `revision` 为代理，Fix 1A 放行重写后每轮推进 `revision`，检测永不触发；Step 2 后对照 Run 1 仍烧满 50 轮（287s / 59 calls / 3.11M chars），Run 2 正常（88s / 19 calls）。
+  - [`ac9`](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) **已开票**：根因在闸门判据而非循环层。历史归因——该门于 `e742e7b02`（2026-11-19，`sq2`）由报告级升 danger，此后真实课时生成仅跑过 1 次未命中；`sq2` 夹具的排除词可绕开，从未覆盖「排除词是本主题不可回避的近邻概念」这一硬学科课程普遍形态。验收必须用真实硬学科课程。
+
+### 下一步入口（新会话接手用）
+
+- **分支**：`feat/learn1202`（worktree `C:\Users\test\Desktop\work\allo-review-probe`），全部工作已推送；`main` 零改动。
+- **零依赖可立即开工**：`ac4`（建课弹窗缺 `learner_basis`/`proficiency_statement` 输入口，B/C 组的前置）、`ac9`（`scope_boundary_hit` 死磕，先做 finding 分类账取证）。
+- **依赖 `ac4`**：`ac5`、`ac6`、`ac7` → `ac8`。
+- **接手须知**：
+  - 实机复现用隔离快照，勿动活库 `Nomi-dev`：`VACUUM INTO` 出 DB + 复制 `encryption_key` / `config.yaml` / `storage-generation` + 改写三份工作根绑定（`.nomifun-work-root-binding.json` / `.nomifun-work-root-owner.json` / `dataset-v3.json`），启动须带 `--data-dir` 与 `--work-dir` 同指向快照目录。
+  - 课时生成的逐轮真相在 `<data-dir>/observation/learning-live/<date>/lesson-rounds.jsonl`（`ac3` Step 1 新增，常开）；坏 JSON 现场在 `diagnostics/failed-provider-sse/*.json` 的 `malformed_args_excerpt`。
+  - 测试课程 `01a23988-5fd5-7dc0-a306-f544e4d4f464`（SWBLI）仍在活库中，《边界层》节点 `01a23994-5284-7a10-9a33-ce71829b8fa2` 是 `ac9` 的现成复现对象。
 
 ## 五、Not yet specified（雾区）
 
