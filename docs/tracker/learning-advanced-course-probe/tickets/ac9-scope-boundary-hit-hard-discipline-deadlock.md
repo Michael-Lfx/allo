@@ -161,6 +161,12 @@ N 轮不变」在盲改期会误杀干净臂）。
   「缺正文」。按第一版，任何 ≥5 节、逐节写的课时都会中途被打断。Q22 的动机
   （before 臂 48–49 次原样复现）从头到尾只有 scope 命中一类；其余 danger 种类
   在有死磕证据之前不计数。`patch_danger_codes` 观测面照旧记全部 danger 种类。
+- **修订施工记录（2026-12-04，`d6148c4d9`）**：`GENERATE_STICKY_FINDING_KINDS`
+  白名单只进粘滞计数；新增测试 `incremental_writing_six_sections_does_not_trigger_
+  sticky_handoff`（6 节逐节写、未写节连续 ≥5 次「缺正文」→ 不移交，走正常 finish
+  发布），原四个粘滞测试改用 scope 命中搭建；`agent_loop_end` 行落 `reason`
+  （修订前真机上移交原因不可得，只能从相邻轮重建）。`nomifun-ai-agent`
+  lib 1221/0（3 ignored）。待含修订的二进制重跑 7 轮。
 
 ## 第二段施工记录（2026-12-03，子代理在 `feat/learn1202-ac` 施工，并回主干 `bc3271250`）
 
