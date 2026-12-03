@@ -32,7 +32,7 @@ use nomifun_learning::{
 use crate::factory::provider_config::resolve_provider_config;
 use crate::knowledge_completer::resolve_default_model;
 use crate::learning_loop::{FlowCycle, HistoryCompaction, LoopBudgets, LoopChannel, WireConfig, run_loops};
-use crate::loop_core::{LoopEventSink, json_compact, truncate_metadata};
+use crate::loop_core::{LoopEventSink, json_compact, sanitize_round_tool_error};
 use crate::one_shot::{OneShotDeps, OneShotTool, one_shot_handler};
 
 /// 课时内容循环的显式预算表（ADR-0004）：与 loop_core 的共享默认逐字一致
@@ -417,30 +417,56 @@ pub struct LiveLessonContentAgentEngine {
     >,
 }
 
+fn append_lesson_round_sync(observation_root: &std::path::Path, record: &serde_json::Value) {
+    use std::io::Write;
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let dir = observation_root.join("learning-live").join(day);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("lesson-rounds.jsonl"))
+    else {
+        return;
+    };
+    let Ok(line) = serde_json::to_string(record) else {
+        return;
+    };
+    let _ = writeln!(file, "{line}");
+}
+
 /// 轻量常开课时轮次日志落盘汇（ac3 Step 1）：将每轮纯元数据 JSONL 行追加到
 /// `{observation_root}/learning-live/<YYYY-MM-DD>/lesson-rounds.jsonl`。
-/// 任何建目录/打开/写盘失败均静默降级，绝不阻断或拖慢课时生成。
+/// - 在 Tokio 异步运行时内通过有界 `spawn_blocking` 卸载磁盘 I/O（并发上限 64），
+///   异步轮次线程绝不阻塞在文件系统调用上；阻塞池内以细粒度互斥锁串行化同目录追加；
+/// - 同步测试路径无 Tokio 运行时时直接同步落盘，保证单测确定性；
+/// - 任何建目录/打开/写盘失败或排队满均静默降级，绝不阻断或拖慢课时生成。
 pub fn lesson_rounds_file_observer(
     observation_root: PathBuf,
 ) -> Arc<dyn Fn(serde_json::Value) + Send + Sync> {
+    const MAX_PENDING_WRITES: usize = 64;
+    let pending = Arc::new(AtomicUsize::new(0));
+    let write_lock = Arc::new(Mutex::new(()));
     Arc::new(move |record: serde_json::Value| {
-        use std::io::Write;
-        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let dir = observation_root.join("learning-live").join(day);
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            if pending.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING_WRITES {
+                pending.fetch_sub(1, Ordering::AcqRel);
+                return;
+            }
+            let root = observation_root.clone();
+            let pending_guard = Arc::clone(&pending);
+            let lock = Arc::clone(&write_lock);
+            handle.spawn_blocking(move || {
+                if let Ok(_guard) = lock.lock() {
+                    append_lesson_round_sync(&root, &record);
+                }
+                pending_guard.fetch_sub(1, Ordering::AcqRel);
+            });
+        } else if let Ok(_guard) = write_lock.lock() {
+            append_lesson_round_sync(&observation_root, &record);
         }
-        let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("lesson-rounds.jsonl"))
-        else {
-            return;
-        };
-        let Ok(line) = serde_json::to_string(&record) else {
-            return;
-        };
-        let _ = writeln!(file, "{line}");
     })
 }
 
@@ -985,8 +1011,6 @@ impl MathVerifyCounters {
     }
 }
 
-const ROUND_TOOL_ERROR_MAX_CHARS: usize = 200;
-
 /// Extract danger finding codes (e.g. `evidence_missing`, `section_invalid`)
 /// from a formatted `LessonDraft::audit_report` string.
 fn extract_audit_danger_codes(report: &str) -> Vec<String> {
@@ -1030,10 +1054,9 @@ impl LoopContext {
     ) {
         if let Ok(mut state) = self.round_trace.lock() {
             for (op, reason) in rejected {
-                state.rejected_errors.push(truncate_metadata(
-                    &format!("{tool}: rejected {op}: {reason}"),
-                    ROUND_TOOL_ERROR_MAX_CHARS,
-                ));
+                state.rejected_errors.push(sanitize_round_tool_error(&format!(
+                    "{tool}: rejected {op}: {reason}"
+                )));
             }
         }
     }
@@ -1093,7 +1116,7 @@ impl LoopContext {
                         errors
                             .iter()
                             .filter_map(serde_json::Value::as_str)
-                            .map(|err| truncate_metadata(err, ROUND_TOOL_ERROR_MAX_CHARS))
+                            .map(sanitize_round_tool_error)
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1136,7 +1159,7 @@ impl LoopContext {
                 if let Some(error) = fields.get("error").and_then(serde_json::Value::as_str)
                     && !error.is_empty()
                 {
-                    tool_errors.push(truncate_metadata(error, ROUND_TOOL_ERROR_MAX_CHARS));
+                    tool_errors.push(sanitize_round_tool_error(error));
                 }
                 let mut record = serde_json::json!({
                     "event": event,
@@ -1168,6 +1191,46 @@ impl LoopContext {
                 }
                 observer(record);
             }
+            "agent_loop_end"
+                if fields.get("exit").and_then(serde_json::Value::as_str)
+                    == Some("stream_error") =>
+            {
+                let revision_before = if let Ok(mut state) = self.round_trace.lock() {
+                    state.total_rounds += 1;
+                    state.rejected_errors.clear();
+                    state.audit_danger_codes.clear();
+                    state.revision_before
+                } else {
+                    None
+                };
+                let Some(observer) = self.round_observer.as_ref() else {
+                    return;
+                };
+                let mut tool_errors = Vec::new();
+                if let Some(error) = fields.get("error").and_then(serde_json::Value::as_str)
+                    && !error.is_empty()
+                {
+                    tool_errors.push(sanitize_round_tool_error(error));
+                }
+                observer(serde_json::json!({
+                    "event": "stream_error",
+                    "ts": nomifun_common::now_ms(),
+                    "lesson_id": self.context.lesson_id,
+                    "draft_id": self.current_draft_id(),
+                    "resumed": self.resumed,
+                    "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "round": fields.get("rounds").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "tool_names": Vec::<String>::new(),
+                    "tool_errors": tool_errors,
+                    "audit_danger_codes": Vec::<String>::new(),
+                    "revision_before": revision_before,
+                    "revision_after": self.current_revision(),
+                    "stop_reason": "stream_error",
+                    "input_chars": fields.get("input_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "output_chars": fields.get("output_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                }));
+            }
             "session_end" => {
                 let Some(observer) = self.round_observer.as_ref() else {
                     return;
@@ -1189,8 +1252,7 @@ impl LoopContext {
                     "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
                 });
                 if let Some(error) = fields.get("error").and_then(serde_json::Value::as_str) {
-                    record["error"] =
-                        serde_json::json!(truncate_metadata(error, ROUND_TOOL_ERROR_MAX_CHARS));
+                    record["error"] = serde_json::json!(sanitize_round_tool_error(error));
                 }
                 observer(record);
             }
@@ -3358,6 +3420,42 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        // 挂一条未删课程活跃引用（满足 ac2 / ADR-0017 读侧活跃引用双保险）。
+        sqlx::query(
+            "INSERT INTO learning_courses \
+             (course_id, title, description, domain, version, course_kind, learning_goal, \
+              learning_scope, structure_json, created_at, updated_at) \
+             VALUES ('0190f5fe-7c00-7a00-8abc-aaaaaaaaaaaa', '活跃锚课', '', 'general', 1, \
+                     'learning_graph', '', '', '{}', 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO learning_modules (module_id, course_id, title, description, position) \
+             VALUES ('0190f5fe-7c00-7a00-8abc-bbbbbbbbbbbb', \
+                     '0190f5fe-7c00-7a00-8abc-aaaaaaaaaaaa', '模块', '', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO learning_lessons \
+             (lesson_id, module_id, title, summary, purpose, position, estimated_minutes) \
+             VALUES ('0190f5fe-7c00-7a00-8abc-cccccccccccc', \
+                     '0190f5fe-7c00-7a00-8abc-bbbbbbbbbbbb', '节点', '', 'p', 0, 10)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO learning_lesson_concepts (lesson_id, concept_id, role, tier) \
+             VALUES ('0190f5fe-7c00-7a00-8abc-cccccccccccc', ?, 'assumes', 'know')",
+        )
+        .bind(REGISTRY_CONCEPT)
+        .execute(&pool)
+        .await
+        .unwrap();
         (Arc::new(LearningService::new(pool.clone())), pool)
     }
 
@@ -5380,6 +5478,8 @@ mod tests {
 
     // ── ac3 Step 1: 轻量常开轮次观测（lesson-rounds.jsonl）─────────────────
 
+    use crate::loop_core::ROUND_TOOL_ERROR_MAX_CHARS;
+
     #[tokio::test]
     async fn round_observer_emits_metadata_only_lines_with_errors_audit_codes_revisions_and_zero_prose() {
         let (service, _dir) = test_service().await;
@@ -5525,7 +5625,7 @@ mod tests {
         assert!(r1["output_chars"].as_u64().unwrap_or(0) > 0);
         assert!(r1["elapsed_ms"].as_u64().is_some());
 
-        // Round 2: rejected op captured in tool_errors (<= 200 chars)
+        // Round 2: rejected op captured in tool_errors (<= ROUND_TOOL_ERROR_MAX_CHARS, single-line)
         let r2 = &lines[1];
         assert_eq!(r2["event"], "round");
         assert_eq!(r2["round"], 2);
@@ -5537,7 +5637,12 @@ mod tests {
             "rejected ls_patch_activities op must appear in tool_errors: {r2}"
         );
         for err in r2_errors {
-            assert!(err.as_str().unwrap().chars().count() <= 200, "error truncated <= 200 chars: {err}");
+            let text = err.as_str().unwrap();
+            assert!(
+                text.chars().count() <= ROUND_TOOL_ERROR_MAX_CHARS,
+                "error truncated <= {ROUND_TOOL_ERROR_MAX_CHARS} chars: {err}"
+            );
+            assert!(!text.contains('\n') && !text.contains('\r'), "no newlines: {err}");
         }
 
         // Round 3: round_retry then round_feedback
@@ -5623,5 +5728,122 @@ mod tests {
         std::fs::write(&blocked_root, b"file blocks mkdir").expect("create blocking file");
         let degraded = lesson_rounds_file_observer(blocked_root);
         degraded(serde_json::json!({ "event": "round", "round": 1 }));
+    }
+
+    #[tokio::test]
+    async fn lesson_rounds_file_observer_offloads_writes_inside_tokio_runtime() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let observer = lesson_rounds_file_observer(dir.path().to_path_buf());
+        observer(serde_json::json!({ "event": "round", "round": 1 }));
+        observer(serde_json::json!({ "event": "session_end", "ok": true, "total_rounds": 1 }));
+
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let path = dir
+            .path()
+            .join("learning-live")
+            .join(day)
+            .join("lesson-rounds.jsonl");
+        let mut parsed = Vec::new();
+        for _ in 0..100 {
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                parsed = content
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .collect();
+                if parsed.len() == 2 {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(parsed.len(), 2, "spawn_blocking must persist both JSONL lines");
+    }
+
+    #[tokio::test]
+    async fn round_observer_logs_fatal_stream_error_on_agent_loop_end() {
+        let (service, _dir) = test_service().await;
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |value| {
+                recorded_sink.lock().unwrap().push(value);
+            });
+
+        let mut eng = engine(Arc::clone(&service));
+        eng.round_observer = Some(Arc::clone(&round_observer));
+
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: lesson_context(),
+            draft_slot: Arc::new(Mutex::new(None)),
+            published_slot: Arc::new(Mutex::new(None)),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(round_observer),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+
+        let provider = ScriptedProvider::new(vec![vec![LlmEvent::Error(
+            "HTTP 502 Bad Gateway: upstream disconnected\nSECRET_RAW_PROSE_BODY_DO_NOT_LEAK".into(),
+        )]]);
+        let session_started = std::time::Instant::now();
+        let result = run_loops(
+            &eng,
+            provider,
+            "test-model",
+            &lesson_user_text(&ctx.context),
+            Arc::clone(&ctx),
+            BUDGETS.round_tokens,
+        )
+        .await;
+        assert!(result.is_err(), "fatal stream error must fail the loop");
+        let err = result.unwrap_err();
+        ctx.log(
+            "session_end",
+            serde_json::json!({
+                "ok": false,
+                "error": err.to_string(),
+                "elapsed_ms": session_started.elapsed().as_millis() as u64,
+            }),
+        );
+
+        let lines = recorded.lock().unwrap().clone();
+        let stream_err = lines
+            .iter()
+            .find(|row| row["event"] == "stream_error")
+            .expect("fatal agent_loop_end stream_error must emit a round line");
+        assert_eq!(stream_err["round"], 1);
+        assert_eq!(stream_err["stop_reason"], "stream_error");
+        assert!(stream_err["input_chars"].as_u64().unwrap_or(0) > 0);
+        assert!(stream_err["elapsed_ms"].as_u64().is_some());
+        let errors = stream_err["tool_errors"].as_array().expect("tool_errors array");
+        assert_eq!(errors.len(), 1);
+        let msg = errors[0].as_str().unwrap();
+        assert!(msg.contains("HTTP 502 Bad Gateway"));
+        assert!(
+            !msg.contains("SECRET_RAW_PROSE_BODY_DO_NOT_LEAK"),
+            "second-line prose must not leak into tool_errors: {msg}"
+        );
+        assert!(msg.chars().count() <= ROUND_TOOL_ERROR_MAX_CHARS);
+
+        let end = lines.last().expect("session_end");
+        assert_eq!(end["event"], "session_end");
+        assert_eq!(end["ok"], false);
+        assert_eq!(end["total_rounds"], 1);
+    }
+
+    #[test]
+    fn sanitize_round_tool_error_strips_multiline_prose_and_caps_at_shared_limit() {
+        let raw = "\n  ls_finish: audit_blocked\t[danger]  \n第二行原始正文与提示词片段\n第三行内容";
+        let sanitized = sanitize_round_tool_error(raw);
+        assert_eq!(sanitized, "ls_finish: audit_blocked [danger]");
+        assert!(!sanitized.contains('\n') && !sanitized.contains('\r'));
+
+        let long = "长错误诊断头".repeat(60);
+        let capped = sanitize_round_tool_error(&long);
+        assert_eq!(capped.chars().count(), ROUND_TOOL_ERROR_MAX_CHARS);
+        assert!(capped.ends_with('…'));
     }
 }

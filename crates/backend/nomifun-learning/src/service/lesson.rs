@@ -1671,9 +1671,9 @@ impl LearningService {
         Ok((!known.is_empty()).then(|| known.into_iter().collect()))
     }
 
-    /// 一组正名概念的活跃别名（R3 投影词表；退役别名不占池）。正名 →
+    /// 一组正名概念的活跃别名（R3 投影词表；退役别名不占池，退役概念不渗入）。正名 →
     /// 别名列表，仅多名概念入表。
-    async fn active_aliases_for(        &self,
+    pub(super) async fn active_aliases_for(        &self,
         canonicals: &[String],
     ) -> Result<Vec<(String, Vec<String>)>, AppError> {
         if canonicals.is_empty() {
@@ -1681,7 +1681,7 @@ impl LearningService {
         }
         let mut query = sqlx::QueryBuilder::new(
             "SELECT reg.canonical, reg.aliases_json FROM learning_concept_registry reg \
-             WHERE reg.canonical IN (",
+             WHERE reg.deprecated = 0 AND reg.canonical IN (",
         );
         let mut separated = query.separated(", ");
         for canonical in canonicals {

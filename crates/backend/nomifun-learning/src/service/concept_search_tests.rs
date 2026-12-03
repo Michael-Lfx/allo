@@ -40,6 +40,9 @@ async fn insert_concept(
     .execute(service.pool_for_tests())
     .await
     .unwrap();
+    if deprecated == 0 {
+        anchor_concept_live(service.pool_for_tests(), concept_id).await;
+    }
 }
 
 /// 登记表全量快照（只读自证的比对面：行数 + 各行内容 + 时间戳）。

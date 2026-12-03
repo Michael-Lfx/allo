@@ -197,7 +197,7 @@ const taskRow = (lessonId: string, state: string, detail: string | null = null):
   queue_position: null,
 });
 
-const mountHook = async () => {
+const mountHook = async (initialCourseId = 'course-1') => {
   configService.setLocal('learning.autogenModel', {
     provider_id: 'provider-1' as ProviderId,
     model: 'model-1',
@@ -207,8 +207,9 @@ const mountHook = async () => {
   const busyCalls: Array<string | null> = [];
   let hook: ReturnType<typeof useCourseLearning> | undefined;
 
-  function Probe(): null {
+  function Probe({ courseId }: { courseId: string }): null {
     hook = useCourseLearning({
+      courseId,
       load: async () => {
         loads += 1;
       },
@@ -224,19 +225,23 @@ const mountHook = async () => {
   }
 
   root = createRoot(container);
-  await act(async () => {
-    root!.render(
-      <CloudAuthProvider>
-        <Probe />
-      </CloudAuthProvider>
-    );
-  });
-  await flush(3);
+  const renderCourse = async (courseId: string) => {
+    await act(async () => {
+      root!.render(
+        <CloudAuthProvider>
+          <Probe courseId={courseId} />
+        </CloudAuthProvider>
+      );
+    });
+    await flush(3);
+  };
+  await renderCourse(initialCourseId);
   if (!hook) throw new Error('hook probe did not mount');
   return {
     get hook() {
       return hook!;
     },
+    rerenderCourse: renderCourse,
     loads: () => loads,
     conflicts: () => conflicts,
     busyCalls,
@@ -408,5 +413,50 @@ describe('useCourseLearning 卸载中止（ac1 / Q7）', () => {
 
     // load 不应因已卸载组件的预生成完成而被再次调用。
     expect(mounted.loads()).toBe(1);
+  });
+
+  test('切课（courseId 从 course-1 切到 course-2，组件保持挂载）：立刻中止旧课轮询并清空旧课 busyId', async () => {
+    let pollReads = 0;
+    const generatedIds: string[] = [];
+    learningApi.generateLesson = async (id) => {
+      generatedIds.push(id);
+      return {
+        task_key: `lesson:course-1:${id}`,
+        lesson_id: id,
+        course_id: 'course-1',
+        state: 'running',
+        poll: '/api/learning/generation-tasks',
+      };
+    };
+    learningApi.generationTasks = async () => {
+      pollReads += 1;
+      return [taskRow('l1', 'running')];
+    };
+
+    const mounted = await mountHook('course-1');
+    const l1 = lessonFixture('l1', '课时一', false);
+    const l2 = lessonFixture('l2', '课时二', false);
+
+    const timersBefore = new Set(longTimers.keys());
+    const pending = mounted.hook.generateLesson(l1, [l1, l2]);
+    await flush(4);
+    expect(pollReads).toBe(1);
+    const pollTimers = [...longTimers.keys()].filter((handle) => !timersBefore.has(handle));
+    expect(pollTimers.length).toBe(1);
+
+    // 切课（组件不卸载，仅 courseId 变更）。
+    await mounted.rerenderCourse('course-2');
+    const outcome = await Promise.race([
+      pending.then(() => 'settled' as const),
+      new Promise<'hung'>((resolve) => realSetTimeout(() => resolve('hung'), 80)),
+    ]);
+    await flush(3);
+
+    expect(outcome).toBe('settled');
+    expect(pollTimers.filter((handle) => longTimers.has(handle)).length).toBe(0);
+    expect(pollReads).toBe(1);
+    expect(mounted.loads()).toBe(0);
+    expect(generatedIds).toEqual(['l1']);
+    expect(mounted.busyCalls[mounted.busyCalls.length - 1]).toBeNull();
   });
 });

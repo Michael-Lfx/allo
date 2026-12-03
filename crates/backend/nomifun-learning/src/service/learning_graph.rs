@@ -71,6 +71,28 @@ pub const DEFAULT_AUTO_REFILL_ENABLED: bool = true;
 /// 无界（渲染/扩邻需要全集），detail 走 concept_id 精确查不受限。
 const SEARCH_REGISTRY_LIMIT: i64 = 500;
 
+/// 活跃非删课程引用 SQL 谓词（ac2 / ADR-0017 2026-12-03 修正案 §4 读侧双保险）：
+/// 要求 `learning_concept_registry` 别名 `reg` 存在至少一条来自未删课程（含归档课，
+/// `c.deleted_at IS NULL`）的课时概念引用或已会声明锚引用。用于 `registry_entries`、
+/// `registry_entries_bounded`、`render_registry_excerpt`，确保即便存在未回填的
+/// `deprecated = 0` 零引用孤儿行也不会渗入命名池与检索结果。
+macro_rules! live_concept_ref_sql {
+    () => {
+        "(EXISTS (\
+            SELECT 1 FROM learning_lesson_concepts lc \
+            JOIN learning_lessons l ON l.lesson_id = lc.lesson_id \
+            JOIN learning_modules m ON m.module_id = l.module_id \
+            JOIN learning_courses c ON c.course_id = m.course_id AND c.deleted_at IS NULL \
+            WHERE lc.concept_id = reg.concept_id\
+        ) OR EXISTS (\
+            SELECT 1 FROM learning_basis_declarations d \
+            JOIN learning_courses c ON c.course_id = d.course_id AND c.deleted_at IS NULL, \
+            json_each(d.concept_ids_json) je \
+            WHERE je.value = reg.concept_id\
+        ))"
+    };
+}
+
 /// 布尔偏好的宽容解析（bool / "true"|"1"|"yes" / 1|0 / 其它回退缺省）：
 /// maintenance 与 autoRefill 两个开关同式（k02 读侧纪律，坏值不报错）。
 fn parse_bool_pref(parsed: &serde_json::Value, default: bool) -> bool {
@@ -3437,18 +3459,7 @@ impl LearningService {
                 ));
             }
             for candidate in &plan.candidates {
-                let definition = candidate.definition.trim();
-                if definition.is_empty() {
-                    lines.push(format!(
-                        "- {}（{}）：{}",
-                        candidate.canonical, candidate.concept_id, candidate.reason
-                    ));
-                } else {
-                    lines.push(format!(
-                        "- {}（{}）：{}｜原定义：{}",
-                        candidate.canonical, candidate.concept_id, candidate.reason, definition
-                    ));
-                }
+                lines.push(candidate.format_line("- ", "："));
             }
             if let Some(block) =
                 crate::learning_graph::mint_evidence::render_evidence_block(&plan.evidence)
@@ -4074,85 +4085,16 @@ impl LearningService {
             );
         }
 
-        // 铸名撞登记表现有名 → 机械复用（t4 扩展；run-1792402566347 实录：
-        // 撞名红条打回后模型只会重提同名，烧光重裁预算）。名字唯一池下
-        // 「直接引用即可」与「复用落别名」同旨——后者是机械可判定的，不送
-        // 模型；对应 ng.mints.collision 红条在此吸收。窄条件：canonical 撞
-        // 池、未入池别名不撞**别的**概念，且新旧定义兼容（ac2 Q6：跨学科
-        // 低相似定义不得静默劫持，保留 ng.mints.collision 红条并附既有原定义
-        // 指引教练改用带语境限定的正名）。
-        let registry_by_id: HashMap<&str, &crate::learning_graph::defnear::RegistryEntry> =
-            registry_entries
-                .iter()
-                .map(|entry| (entry.concept_id.as_str(), entry))
-                .collect();
-        let mut auto_reusals: HashMap<String, String> = HashMap::new();
-        let mut auto_reusal_names: Vec<String> = Vec::new();
-        let mut cross_domain_collision_notes: HashMap<String, (String, String)> = HashMap::new();
-        for mint in &batch.mints {
-            let canonical = mint.canonical.trim();
-            let key = canonical.to_lowercase();
-            let Some((host_id, host_canonical)) = registry_name_hosts.get(&key) else {
-                continue;
-            };
-            let alias_conflict = mint.aliases.iter().any(|alias| {
-                registry_name_hosts
-                    .get(&alias.trim().to_lowercase())
-                    .is_some_and(|(owner, _)| owner != host_id)
-            });
-            if alias_conflict {
-                continue;
-            }
-            if let Some(host_entry) = registry_by_id.get(host_id.as_str())
-                && !crate::learning_graph::defnear::exact_name_auto_reusable(
-                    &mint.definition,
-                    &host_entry.definition,
-                )
-            {
-                tracing::warn!(
-                    course = course_id.as_str(),
-                    name = canonical,
-                    concept_id = %host_id,
-                    "mint canonical matches existing registry name with low definition similarity — refusing silent auto-reuse (ac2 Q6)"
-                );
-                cross_domain_collision_notes.insert(
-                    canonical.to_owned(),
-                    (host_canonical.clone(), host_entry.definition.trim().to_owned()),
-                );
-                continue;
-            }
-            tracing::warn!(
-                course = course_id.as_str(),
-                name = canonical,
-                concept_id = %host_id,
-                "mint canonical already owned by the registry — mechanically reused (j04 pooling), collision error absorbed"
-            );
-            auto_reusal_names.push(canonical.to_owned());
-            auto_reusals.insert(key, host_id.clone());
-        }
-        if !auto_reusal_names.is_empty() {
-            errors.retain(|error| {
-                !(error.kind == "ng.mints.collision"
-                    && auto_reusal_names
-                        .iter()
-                        .any(|name| error.message.contains(&format!("「{name}」"))))
-            });
-        }
-        if !cross_domain_collision_notes.is_empty() {
-            for error in &mut errors {
-                if error.kind != "ng.mints.collision" {
-                    continue;
-                }
-                for (name, (owner, host_def)) in &cross_domain_collision_notes {
-                    if error.message.contains(&format!("「{name}」")) {
-                        error.message = format!(
-                            "铸名「{name}」与概念登记表现有概念「{owner}」（原定义：{host_def}）同名但定义差异明显——若属同一学科同一概念，请直接引用「{owner}」不要重复铸名；若属跨学科异义概念，请改用带语境限定的正名（如「{name}（学科/语境限定）」）独立铸名"
-                        );
-                        break;
-                    }
-                }
-            }
-        }
+        // 铸名撞登记表现有名处理（t4 + ac2 Q6 单源，与 CoachBatchDraft::finish_audit 共用）：
+        // 定义兼容则机械复用并吸收 ng.mints.collision；跨学科低相似定义拒绝静默劫持，
+        // 保留红条并附既有原定义指引教练改用带语境限定的正名。
+        let auto_reusals = crate::learning_graph::resolve_exact_name_collisions(
+            course_id.as_str(),
+            &batch.mints,
+            &registry_entries,
+            &registry_name_hosts,
+            &mut errors,
+        );
 
         // 同批互不供给的机械剪枝（learnhub 约束过滤纯代码同旨——可机械判定
         // 的不送模型）：节点 assumes 引用了「本课程内未教过、但本批兄弟正在
@@ -6127,18 +6069,20 @@ impl LearningService {
 
     /// 登记表全名集合（canonical ∪ 别名，小写、未退役）。
     /// 登记表活跃条目（j04 复用通道的装配面）：canonical + 定义 + 活跃别名
-    /// （退役不占）。deprecated = 0 单源口径。pub(super) 供服务侧投影测试
-    /// （m11：deprecated 排除是扩邻匹配域的前置机械保证）。
+    /// 登记表活跃条目全量投影（`deprecated = 0` 且存在未删课程活跃引用，
+    /// ac2 / ADR-0017 2026-12-03 修正案 §4 读侧双保险；别名池退役不占）。
+    /// pub(super) 供服务侧投影测试（m11：deprecated 排除是扩邻匹配域的前置机械保证）。
     ///
     /// **无界**：渲染/扩邻需要全集，语义不动。检索工具有自己的有界取行
     /// （[`Self::registry_entries_bounded`]）。
     pub(super) async fn registry_entries(
         &self,
     ) -> Result<Vec<crate::learning_graph::defnear::RegistryEntry>, AppError> {
-        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
-            "SELECT concept_id, canonical, definition, aliases_json, doc_version \
-             FROM learning_concept_registry WHERE deprecated = 0",
-        )
+        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(concat!(
+            "SELECT reg.concept_id, reg.canonical, reg.definition, reg.aliases_json, reg.doc_version \
+             FROM learning_concept_registry reg WHERE reg.deprecated = 0 AND ",
+            live_concept_ref_sql!(),
+        ))
         .fetch_all(&self.pool)
         .await
         .map_err(internal)?;
@@ -6148,20 +6092,21 @@ impl LearningService {
             .collect())
     }
 
-    /// 检索专用的有界取行（y03 评审）：`ORDER BY canonical LIMIT ?`，上限
-    /// [`SEARCH_REGISTRY_LIMIT`]。命中上限即截断（`warn!` 留痕），读侧不报错
-    /// ——工具的 top-5 输出本就只需要有界候选；detail 走 concept_id 精确查，
-    /// 不受本上限影响。
+    /// 检索专用的有界取行（y03 评审 + ac2 读侧活跃引用双保险）：
+    /// `ORDER BY reg.canonical LIMIT ?`，上限 [`SEARCH_REGISTRY_LIMIT`]。
+    /// 命中上限即截断（`warn!` 留痕），读侧不报错——工具的 top-5 输出本就只需
+    /// 要有界候选；detail 走 concept_id 精确查，不受本上限影响。
     pub(super) async fn registry_entries_bounded(
         &self,
         limit: i64,
     ) -> Result<Vec<crate::learning_graph::defnear::RegistryEntry>, AppError> {
         let limit = limit.clamp(1, SEARCH_REGISTRY_LIMIT);
-        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
-            "SELECT concept_id, canonical, definition, aliases_json, doc_version \
-             FROM learning_concept_registry WHERE deprecated = 0 \
-             ORDER BY canonical LIMIT ?",
-        )
+        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(concat!(
+            "SELECT reg.concept_id, reg.canonical, reg.definition, reg.aliases_json, reg.doc_version \
+             FROM learning_concept_registry reg WHERE reg.deprecated = 0 AND ",
+            live_concept_ref_sql!(),
+            " ORDER BY reg.canonical LIMIT ?",
+        ))
         .bind(limit)
         .fetch_all(&self.pool)
         .await
@@ -6349,12 +6294,14 @@ impl LearningService {
         Ok(text)
     }
 
-    /// 登记表切片（canonical（别名）一行一个，截断到上限）。
-    async fn render_registry_excerpt(&self) -> Result<String, AppError> {
-        let rows: Vec<(String, String, i64)> = sqlx::query_as(
-            "SELECT canonical, aliases_json, doc_version FROM learning_concept_registry \
-             WHERE deprecated = 0 ORDER BY canonical LIMIT ?",
-        )
+    /// 登记表切片（canonical（别名）一行一个，截断到上限；含 ac2 活跃引用双保险）。
+    pub(super) async fn render_registry_excerpt(&self) -> Result<String, AppError> {
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(concat!(
+            "SELECT reg.canonical, reg.aliases_json, reg.doc_version \
+             FROM learning_concept_registry reg WHERE reg.deprecated = 0 AND ",
+            live_concept_ref_sql!(),
+            " ORDER BY reg.canonical LIMIT ?",
+        ))
         .bind(REGISTRY_EXCERPT_LIMIT as i64)
         .fetch_all(&self.pool)
         .await
@@ -6891,18 +6838,8 @@ impl LearningService {
                     nomination.name, nomination.definition
                 ));
                 for candidate in candidates {
-                    let definition = candidate.definition.trim();
-                    if definition.is_empty() {
-                        user.push_str(&format!(
-                            "  - {}（{}）— {}\n",
-                            candidate.canonical, candidate.concept_id, candidate.reason
-                        ));
-                    } else {
-                        user.push_str(&format!(
-                            "  - {}（{}）— {}｜原定义：{}\n",
-                            candidate.canonical, candidate.concept_id, candidate.reason, definition
-                        ));
-                    }
+                    user.push_str(&candidate.format_line("  - ", "— "));
+                    user.push('\n');
                 }
             }
             let raw = match crate::generation::complete_json_coach(

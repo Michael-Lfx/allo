@@ -828,6 +828,54 @@ async fn wait_for_growth_batch(service: &LearningService, course_id: &str) {
     panic!("growth batch did not land in time");
 }
 
+/// 为直接向 `learning_concept_registry` 灌种子的测试夹具挂一条未删课程的活跃引用
+/// （`role = 'assumes'` 不污染 `taught_ledger` 全局已教账），满足 ac2 / ADR-0017
+/// 读侧活跃引用双保险。
+#[cfg(test)]
+pub(super) async fn anchor_concept_live(pool: &sqlx::SqlitePool, concept_id: &str) {
+    const ANCHOR_COURSE: &str = "0190f5fe-7c00-7a00-8abc-aaaaaaaaaaaa";
+    const ANCHOR_MODULE: &str = "0190f5fe-7c00-7a00-8abc-bbbbbbbbbbbb";
+    const ANCHOR_LESSON: &str = "0190f5fe-7c00-7a00-8abc-cccccccccccc";
+    sqlx::query(
+        "INSERT OR IGNORE INTO learning_courses \
+         (course_id, title, description, domain, version, course_kind, learning_goal, \
+          learning_scope, structure_json, created_at, updated_at) \
+         VALUES (?, '测试活跃锚课程', '', 'general', 1, 'learning_graph', '', '', '{}', 1, 1)",
+    )
+    .bind(ANCHOR_COURSE)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT OR IGNORE INTO learning_modules (module_id, course_id, title, description, position) \
+         VALUES (?, ?, '锚模块', '', 0)",
+    )
+    .bind(ANCHOR_MODULE)
+    .bind(ANCHOR_COURSE)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT OR IGNORE INTO learning_lessons \
+         (lesson_id, module_id, title, summary, purpose, position, estimated_minutes) \
+         VALUES (?, ?, '锚节点', '', 'p', 0, 10)",
+    )
+    .bind(ANCHOR_LESSON)
+    .bind(ANCHOR_MODULE)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT OR IGNORE INTO learning_lesson_concepts (lesson_id, concept_id, role, tier) \
+         VALUES (?, ?, 'assumes', 'know')",
+    )
+    .bind(ANCHOR_LESSON)
+    .bind(concept_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 #[cfg(test)]
 mod basis_tests;
 #[cfg(test)]

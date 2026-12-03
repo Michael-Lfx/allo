@@ -10,11 +10,10 @@ import { IconLeft, IconRight } from '@arco-design/web-react/icon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { ipcBridge } from '@/common';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import { learningApi } from '../api';
+import { useLessonCompletionResync } from '../hooks/useLessonCompletionResync';
 import { inFlightIdsWithPrefix } from '../learningInFlight';
-import { PHASE, TERMINAL_PHASES } from '../phaseMeta';
 import type {
   Activity,
   AttemptRecord,
@@ -50,12 +49,6 @@ import { coalesceInFlight, errorMessage, statusLabel } from '../utils';
 import { overloadedBadgeCount } from '../capacityFeedback';
 
 const { Title, Text, Paragraph } = Typography;
-
-/** 终态帧后的注册表再核节拍与上限（与 LearningGraphWorkspace 同口径，ac1）：
- * 后端先广播终态帧、后写注册表终态行，紧随帧的那次快照可能仍读到在途，隔拍
- * 有限次再核直至确认出队。 */
-const REGISTRY_SETTLE_DELAY_MS = 500;
-const REGISTRY_SETTLE_RECHECKS = 3;
 
 export function CourseWorkspace({
   detail,
@@ -101,17 +94,11 @@ export function CourseWorkspace({
     () => new Set(flatLessons.map((lesson) => lesson.id)),
     [flatLessons]
   );
-  // 最新课时集合与刷新回调（ac1）：WS 终态订阅只随课程 id 建一次，帧到来时经
-  // ref 过滤归属并触发最新 onRefresh，不因 detail 刷新重建订阅打断再核循环。
-  const flatLessonIdsRef = useRef(flatLessonIds);
-  flatLessonIdsRef.current = flatLessonIds;
-  const onRefreshRef = useRef(onRefresh);
-  onRefreshRef.current = onRefresh;
 
-  // ── 课时在途恢复与终态重同步（ac1，与 LearningGraphWorkspace 对齐）──────
+  // ── 课时在途恢复与终态重同步（ac1，与 LearningGraphWorkspace 共用 hook）──
   // 组件卸载后本地 busyId 即丢：挂载、409 令牌 bump、WS 终态帧与 ws.reconnected
   // 统一经在途合并入口重读 generationTasks 注册表快照 ∪ 会话级 pending，切页往返
-  // 自动承接转圈；收到 completed 且确认任务出队后触发 onRefresh() 翻新详情。
+  // 自动承接转圈；收到 completed 后（确认出队或再核兜底）触发 onRefresh() 翻新详情。
   const [registryBusyLessons, setRegistryBusyLessons] = useState<Set<string>>(() => new Set());
   const commitRegistryBusyRef = useRef<() => Promise<Set<string>>>(async () => new Set());
   const [refreshRegistryBusy] = useState(() =>
@@ -147,46 +134,12 @@ export function CourseWorkspace({
     void refreshRegistryBusy();
   }, [refreshRegistryBusy, taskGateResyncToken]);
 
-  useEffect(() => {
-    let disposed = false;
-    const settleTimers = new Set<ReturnType<typeof setTimeout>>();
-    const resyncLesson = async (lessonId: string, isCompleted: boolean): Promise<void> => {
-      for (let check = 0; check <= REGISTRY_SETTLE_RECHECKS; check += 1) {
-        if (check > 0) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(() => {
-              settleTimers.delete(timer);
-              resolve();
-            }, REGISTRY_SETTLE_DELAY_MS);
-            settleTimers.add(timer);
-          });
-          if (disposed) return;
-        }
-        const busyLessons = await refreshRegistryBusy();
-        if (disposed) return;
-        if (!busyLessons.has(lessonId)) {
-          if (isCompleted) onRefreshRef.current();
-          return;
-        }
-      }
-    };
-    const off = ipcBridge.learning.lessonGeneration.on((event) => {
-      if (!TERMINAL_PHASES.has(event.phase)) return;
-      const lessonId = event.lesson_id;
-      if (lessonId === undefined || !flatLessonIdsRef.current.has(lessonId)) return;
-      void resyncLesson(lessonId, event.phase === PHASE.completed);
-    });
-    const offReconnected = ipcBridge.conversation.reconnected.on(() => {
-      void refreshRegistryBusy();
-    });
-    return () => {
-      disposed = true;
-      off();
-      offReconnected();
-      for (const timer of settleTimers) clearTimeout(timer);
-      settleTimers.clear();
-    };
-  }, [course.id, refreshRegistryBusy]);
+  useLessonCompletionResync({
+    courseId: course.id,
+    hasLesson: (lessonId) => flatLessonIds.has(lessonId),
+    refreshBusyLessons: refreshRegistryBusy,
+    onRefresh,
+  });
   // 左侧大纲与右侧课时标题共用的跨模块连续编号
   const lessonNumbers = useMemo(() => {
     const numbers = new Map<string, number>();

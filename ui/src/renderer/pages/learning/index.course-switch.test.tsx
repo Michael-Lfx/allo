@@ -637,7 +637,7 @@ describe('LearningPage 课程级状态隔离（sf3）', () => {
 });
 
 describe('LearningPage 迟到 load 守卫（sf3 R-c）', () => {
-  test('课时生成轮询结束后的刷新迟到（A 课发起，用户已切到 B）：刷新落在当前课程，页面不翻回 A', async () => {
+  test('课时生成轮询在途时切到 B 课（ac1 / Q7）：A 课轮询随切课中止，终态迟到不再刷新也不翻回 A', async () => {
     const tasks = deferred<LearningGenerationTaskView[]>();
     const getCourseCalls: string[] = [];
     stubPageApi({
@@ -648,7 +648,7 @@ describe('LearningPage 迟到 load 守卫（sf3 R-c）', () => {
       },
     });
     details[COURSE_A] = graphDetail(COURSE_A, TITLE_A, [lesson('l1', '节点甲', false)]);
-    // generateLesson 的模型门：未选模型直接拦截、不会走到轮询后的刷新。
+    // generateLesson 的模型门：未选模型直接拦截、不会走到轮询。
     configService.setLocal('learning.autogenModel', {
       provider_id: 'provider-1' as ProviderId,
       model: 'model-1',
@@ -659,18 +659,17 @@ describe('LearningPage 迟到 load 守卫（sf3 R-c）', () => {
     await click(generate!);
     await flush(2);
 
-    // 轮询在途时切到 B。
+    // 轮询在途时切到 B：useCourseLearning 随 courseId 变更中止 A 课轮询。
     await switchToCourseB();
     expectStaysOnCourseB();
     expect(getCourseCalls).toEqual([COURSE_A, COURSE_B]);
-    // 终态到达 → A 课渲染时捕获的 load 迟到。
+    // 迟到的任务快照落定：A 课轮询已中止，不再触发额外刷新、不预生成、也不翻回 A。
     await act(async () => {
       tasks.resolve([lessonTask('done')]);
     });
     await flush();
     expectStaysOnCourseB();
-    // 迟到的刷新转交给最新闭包：刷的是当前课程（B），旧 id 不再取数。
-    expect(getCourseCalls).toEqual([COURSE_A, COURSE_B, COURSE_B]);
+    expect(getCourseCalls).toEqual([COURSE_A, COURSE_B]);
   });
 
   test('补充节点完成后的刷新迟到（A 课发起，用户已切到 B）：页面不翻回 A', async () => {

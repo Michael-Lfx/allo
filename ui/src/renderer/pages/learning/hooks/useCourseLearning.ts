@@ -35,6 +35,9 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
 }
 
 export interface UseCourseLearningOptions {
+  /** 当前路由课程 id（ac1 / Q7）：LearningPage 在 `/learn/:id1` → `/learn/:id2`
+   * 之间保持挂载；传入 courseId 让切课与卸载同样立刻中止旧课轮询与自动预生成。 */
+  courseId?: string;
   load: () => Promise<void>;
   t: Translate;
   setBusyId: (id: string | null) => void;
@@ -45,6 +48,7 @@ export interface UseCourseLearningOptions {
 
 /** 课程学习域：课时进度、活动作答与按需生成（打开课程即自动加入） */
 export function useCourseLearning({
+  courseId,
   load,
   t,
   setBusyId,
@@ -53,23 +57,34 @@ export function useCourseLearning({
   const [attemptResults, setAttemptResults] = useState<Record<string, AttemptRecord>>({});
   // 学习页统一模型偏好：携带用户选择的 AI 模型批改反思题；未选择时后端回落默认模型
   const { choice: modelChoice } = useLearningAutogenModel();
-  // 组件卸载中止守卫（ac1 / Q7）：切页离开立刻中止前端轮询、状态写入、错误提示
-  // 与下一课自动预生成；后台已入队的生成任务脱离请求生命周期照常完成，返回课程页
-  // 后由工作区按注册表与 WS 终态帧自动承接。
+  // 切课 / 组件卸载中止守卫（ac1 / Q7）：离开当前课程页（无论路由切课还是整页卸载）
+  // 立刻中止前端轮询、状态写入、错误提示与下一课自动预生成；后台已入队的生成任务
+  // 脱离请求生命周期照常完成，返回原课程页后由工作区按注册表与 WS 终态帧自动承接。
   const unmountedRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const prevCourseIdRef = useRef(courseId);
+  const setBusyIdRef = useRef(setBusyId);
+  setBusyIdRef.current = setBusyId;
   useEffect(() => {
     unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (prevCourseIdRef.current !== courseId) {
+      prevCourseIdRef.current = courseId;
+      setBusyIdRef.current(null);
+    }
     const controller = new AbortController();
     abortControllerRef.current = controller;
     return () => {
-      unmountedRef.current = true;
       controller.abort();
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
     };
-  }, []);
+  }, [courseId]);
 
   const attemptRequest = useCallback(
     (response: unknown): SubmitAttemptRequest => ({

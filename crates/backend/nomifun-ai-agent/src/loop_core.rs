@@ -163,6 +163,11 @@ pub(crate) fn log_text(text: &str) -> String {
     format!("{truncated}…")
 }
 
+/// 轮次元数据观测（ac3 Step 1）的单条工具/流错误最大字符数（`loop_core` 与
+/// `lesson_content_loop` 单源共用）。控制在短诊断头体量内，避免长段正文或
+/// 提示词片段渗入 `lesson-rounds.jsonl`。
+pub(crate) const ROUND_TOOL_ERROR_MAX_CHARS: usize = 160;
+
 /// Truncate metadata error strings to strictly `<= cap` Unicode scalar values
 /// (UTF-8 safe, appending `…` when truncated).
 pub(crate) fn truncate_metadata(text: &str, cap: usize) -> String {
@@ -177,6 +182,20 @@ pub(crate) fn truncate_metadata(text: &str, cap: usize) -> String {
     }
     let truncated: String = text.chars().take(cap - 1).collect();
     format!("{truncated}…")
+}
+
+/// Sanitize a tool/stream error for lightweight `lesson-rounds.jsonl` metadata
+/// (ac3 Step 1): keep only the first non-empty diagnostic header line, collapse
+/// whitespace so no newlines/raw prose blocks leak, and cap to
+/// [`ROUND_TOOL_ERROR_MAX_CHARS`].
+pub(crate) fn sanitize_round_tool_error(text: &str) -> String {
+    let header = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let compact = header.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_metadata(&compact, ROUND_TOOL_ERROR_MAX_CHARS)
 }
 
 /// 请求侧的字符量（e1 相位耗时读数与 ac3 轮次观测共用口径）：system + 全部
@@ -392,6 +411,9 @@ pub(crate) async fn run_agent_loop(
                             "rounds": round + 1,
                             "exit": "stream_error",
                             "error": message,
+                            "input_chars": input_chars,
+                            "output_chars": output_chars,
+                            "elapsed_ms": elapsed_ms,
                         }));
                     }
                     return Err(AppError::BadGateway(format!("LLM stream error: {message}")));
@@ -469,7 +491,7 @@ pub(crate) async fn run_agent_loop(
             let (content, is_error) = match outcome {
                 Ok(content) => (content, false),
                 Err(message) => {
-                    tool_errors.push(truncate_metadata(&format!("{name}: {message}"), 200));
+                    tool_errors.push(sanitize_round_tool_error(&format!("{name}: {message}")));
                     (message, true)
                 }
             };

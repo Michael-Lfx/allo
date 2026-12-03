@@ -1469,6 +1469,90 @@ pub struct GateOutcome {
     pub name_hints: usize,
 }
 
+/// 铸名撞登记表现有名的确定性处理（t4 + ac2 Q6 单源，供 `gate_batch` 与
+/// `CoachBatchDraft::finish_audit` 共用）：
+/// - canonical 撞池、未入池别名不撞**别的**概念、且新旧定义兼容（`exact_name_auto_reusable`）
+///   → 记入 `auto_reusals` 并吸收 `errors` 中对应的 `ng.mints.collision` 红条；
+/// - 撞池但新旧定义相似度低（跨学科异义同名）→ 拒绝静默复用，保留 `ng.mints.collision`
+///   红条并把既有原定义写入错误提示，指引教练改用带语境限定的正名。
+pub(crate) fn resolve_exact_name_collisions(
+    course_label: &str,
+    mints: &[ConceptMint],
+    registry_entries: &[defnear::RegistryEntry],
+    registry_name_hosts: &HashMap<String, (String, String)>,
+    errors: &mut Vec<GateError>,
+) -> HashMap<String, String> {
+    let registry_by_id: HashMap<&str, &defnear::RegistryEntry> = registry_entries
+        .iter()
+        .map(|entry| (entry.concept_id.as_str(), entry))
+        .collect();
+    let mut auto_reusals: HashMap<String, String> = HashMap::new();
+    let mut auto_reusal_names: Vec<String> = Vec::new();
+    let mut cross_domain_collision_notes: HashMap<String, (String, String)> = HashMap::new();
+    for mint in mints {
+        let canonical = mint.canonical.trim();
+        let key = canonical.to_lowercase();
+        let Some((host_id, host_canonical)) = registry_name_hosts.get(&key) else {
+            continue;
+        };
+        let alias_conflict = mint.aliases.iter().any(|alias| {
+            registry_name_hosts
+                .get(&alias.trim().to_lowercase())
+                .is_some_and(|(owner, _)| owner != host_id)
+        });
+        if alias_conflict {
+            continue;
+        }
+        if let Some(host_entry) = registry_by_id.get(host_id.as_str())
+            && !defnear::exact_name_auto_reusable(&mint.definition, &host_entry.definition)
+        {
+            tracing::warn!(
+                course = course_label,
+                name = canonical,
+                concept_id = %host_id,
+                "mint canonical matches existing registry name with low definition similarity — refusing silent auto-reuse (ac2 Q6)"
+            );
+            cross_domain_collision_notes.insert(
+                canonical.to_owned(),
+                (host_canonical.clone(), host_entry.definition.trim().to_owned()),
+            );
+            continue;
+        }
+        tracing::warn!(
+            course = course_label,
+            name = canonical,
+            concept_id = %host_id,
+            "mint canonical already owned by the registry — mechanically reused (j04 pooling), collision error absorbed"
+        );
+        auto_reusal_names.push(canonical.to_owned());
+        auto_reusals.insert(key, host_id.clone());
+    }
+    if !auto_reusal_names.is_empty() {
+        errors.retain(|error| {
+            !(error.kind == "ng.mints.collision"
+                && auto_reusal_names
+                    .iter()
+                    .any(|name| error.message.contains(&format!("「{name}」"))))
+        });
+    }
+    if !cross_domain_collision_notes.is_empty() {
+        for error in errors.iter_mut() {
+            if error.kind != "ng.mints.collision" {
+                continue;
+            }
+            for (name, (owner, host_def)) in &cross_domain_collision_notes {
+                if error.message.contains(&format!("「{name}」")) {
+                    error.message = format!(
+                        "铸名「{name}」与概念登记表现有概念「{owner}」（原定义：{host_def}）同名但定义差异明显——若属同一学科同一概念，请直接引用「{owner}」不要重复铸名；若属跨学科异义概念，请改用带语境限定的正名（如「{name}（学科/语境限定）」）独立铸名"
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    auto_reusals
+}
+
 /// 锚来源三值（f1；A1 放行域三源）：撞名机械绑定 / 定义直定复用 /
 /// 评审裁决复用。前两源 gate 评审前已知（`external_anchors_mech`），第三源
 /// 响应后经 [`verify_reuse_rulings`] 核验产生。

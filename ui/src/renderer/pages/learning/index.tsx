@@ -302,6 +302,7 @@ const LearningPage: React.FC = () => {
 
   // 各功能域：课程学习（报名/诊断/进度/作答）、复习会话、创建课程
   const courseLearning = useCourseLearning({
+    courseId: id,
     load: refresh,
     t,
     setBusyId,

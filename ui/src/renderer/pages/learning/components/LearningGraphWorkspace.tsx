@@ -24,7 +24,6 @@ import { ipcBridge } from '@/common';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import NomiCollapse from '@/renderer/components/base/NomiCollapse';
 import { lessonStatusTagColors } from '../model';
-import { PHASE, TERMINAL_PHASES } from '../phaseMeta';
 import { batchStatusMeta, buildSystemActionRows } from '../systemActions';
 import { overloadedBadgeCount } from '../capacityFeedback';
 import { contentColumnWidth, STANDARD_GRAPH_MAX_WIDTH } from '../layout';
@@ -53,6 +52,7 @@ import {
 } from '../structureReadout';
 import { useGraphGenerationEvents } from '../hooks/useGraphGenerationEvents';
 import { useAutoRefill } from '../hooks/useAutoRefill';
+import { useLessonCompletionResync } from '../hooks/useLessonCompletionResync';
 import { learningApi } from '../api';
 import type {
   Activity,
@@ -93,14 +93,6 @@ const STRUCTURE_ROUND_TERMINAL_FRAMES: ReadonlySet<string> = new Set([
   'structure_mount_failed',
   'structure_mount_cancelled',
 ]);
-
-/** 终态帧后的注册表再核节拍与上限（sf4 R-a）：后端先广播终态帧、后写注册表
- * 终态行（lesson.rs：emit 在 run 内，finish 在 run 返回之后；completed 与 finish
- * 之间还隔着落盘），紧随帧的那次快照可能仍读到在途。仍报在途就隔一拍再核，
- * 有限次——再核期间真有新一轮在跑（快照如实报 running）则按上限停手，读数
- * 保持「在途」不说谎。 */
-const REGISTRY_SETTLE_DELAY_MS = 500;
-const REGISTRY_SETTLE_RECHECKS = 3;
 
 /** 任务门读数：注册表快照行 ∪ 会话级在途标记（d6/d7）。 */
 type RegistryBusy = {
@@ -179,15 +171,6 @@ const LearningGraphWorkspace: React.FC<{
     () => new Map(lessons.map((lesson) => [lesson.id, lesson])),
     [lessons]
   );
-  // 最新节点集（sf4）：课时通道订阅只按课程 id 建一次，帧到来时经 ref 判
-  // 「这个课时属不属于本课」——页面每次刷新 detail 都会换一张新 Map，放进
-  // 订阅的依赖里会让再核循环随刷新中途失效。
-  const lessonsByIdRef = React.useRef(lessonsById);
-  lessonsByIdRef.current = lessonsById;
-  // 最新刷新回调（ac1）：课时完成帧经注册表确认出队后调用，通过 ref 取最新
-  // 闭包，保持任务门订阅只随课程 id 建一次、不随渲染重挂。
-  const onRefreshRef = React.useRef(onRefresh);
-  onRefreshRef.current = onRefresh;
   // 零节点 = 首批未生长（e3 声明窗分支；原读点在早退之后，f3 因检测区
   // 渲染门与检测读数拉取都挂在它上，上提到 hooks 区——hooks 不可跨早退）。
   const zeroNodes = lessons.length === 0;
@@ -649,54 +632,17 @@ const LearningGraphWorkspace: React.FC<{
   useEffect(() => {
     void refreshRegistryBusy();
   }, [refreshRegistryBusy, taskGateResyncToken]);
-  // 任务门重同步订阅（sf4 R-a / R-b + ac1）：
-  // - 课时通道终态帧 → 重算 + 注册表落定前的有限再核。课时生成在跑时离开再返
-  //   回，挂载时按注册表记为忙；任务落定后只有这一路通知到达（轮询随页面卸载
-  //   已中止）——听到即重算，否则失败 / 取消后按钮一直转圈到重挂；若是
-  //   `completed` 终态帧，后端保证先 `persist_lesson_output` 落库再广播，
-  //   注册表确认该课时已出队后立即触发 `onRefresh()` 让 `lesson.generated` 翻真。
-  // - 重连成功 → 重算：断线期间的帧不重放，注册表行只能重取追上。
-  useEffect(() => {
-    let disposed = false;
-    const settleTimers = new Set<ReturnType<typeof setTimeout>>();
-    const resyncLesson = async (lessonId: string, isCompleted: boolean): Promise<void> => {
-      for (let check = 0; check <= REGISTRY_SETTLE_RECHECKS; check += 1) {
-        if (check > 0) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(() => {
-              settleTimers.delete(timer);
-              resolve();
-            }, REGISTRY_SETTLE_DELAY_MS);
-            settleTimers.add(timer);
-          });
-          if (disposed) return;
-        }
-        const busy = await refreshRegistryBusy();
-        if (disposed) return;
-        if (!busy.lessons.has(lessonId)) {
-          if (isCompleted) onRefreshRef.current();
-          return;
-        }
-      }
-    };
-    const off = ipcBridge.learning.lessonGeneration.on((event) => {
-      if (!TERMINAL_PHASES.has(event.phase)) return;
-      const lessonId = event.lesson_id;
-      // 课时帧不带 course_id：按本课节点集归属过滤，别的课的终态帧不重算。
-      if (lessonId === undefined || !lessonsByIdRef.current.has(lessonId)) return;
-      void resyncLesson(lessonId, event.phase === PHASE.completed);
-    });
-    const offReconnected = ipcBridge.conversation.reconnected.on(() => {
-      void refreshRegistryBusy();
-    });
-    return () => {
-      disposed = true;
-      off();
-      offReconnected();
-      for (const timer of settleTimers) clearTimeout(timer);
-      settleTimers.clear();
-    };
-  }, [detail.course.id, refreshRegistryBusy]);
+  // 任务门重同步订阅（sf4 R-a / R-b + ac1，与 CourseWorkspace 共用 hook）。
+  const refreshBusyLessons = useCallback(
+    () => refreshRegistryBusy().then((busy) => busy.lessons),
+    [refreshRegistryBusy]
+  );
+  useLessonCompletionResync({
+    courseId: detail.course.id,
+    hasLesson: (lessonId) => lessonsById.has(lessonId),
+    refreshBusyLessons,
+    onRefresh,
+  });
 
   // structureRunning 三源并集（G3）：WS 旗（不重放，刷新即丢）∪ 注册表快照
   // 行（上字段补位）。既有 load() 消解不动（投影非空才清 WS 旗）；快照源

@@ -10451,6 +10451,7 @@ async fn reuse_ruling_accepts_registry_host_outside_the_candidate_set() {
         .execute(service.pool_for_tests())
         .await
         .unwrap();
+        anchor_concept_live(service.pool_for_tests(), &concept_id).await;
     }
     let batch_json = r#"{
         "nodes": [
@@ -10844,6 +10845,7 @@ async fn mint_colliding_with_cross_domain_definition_is_not_silently_auto_reused
     .execute(service.pool_for_tests())
     .await
     .unwrap();
+    anchor_concept_live(service.pool_for_tests(), &chem_id).await;
 
     let mut batch: crate::learning_graph::ProposedBatch = serde_json::from_str(
         r#"{
@@ -11746,6 +11748,7 @@ async fn seed_registry_concept(
     .execute(service.pool_for_tests())
     .await
     .unwrap();
+    anchor_concept_live(service.pool_for_tests(), concept_id).await;
 }
 
 /// 别名打回带近邻与三条出路（sf15 R-a）：别名提名未被裁决为复用时，打回
@@ -14113,6 +14116,7 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         .execute(service.pool_for_tests())
         .await
         .unwrap();
+        anchor_concept_live(service.pool_for_tests(), &concept_id).await;
         let entries = service.registry_entries().await.unwrap();
         let entry = entries
             .iter()
@@ -16551,17 +16555,19 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
             ("555555555555", "丙概念"),
             ("666666666666", "丁概念"),
         ] {
+            let cid = format!("0190f5fe-7c00-7a00-8abc-{suffix}");
             sqlx::query(
                 "INSERT INTO learning_concept_registry \
                  (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
                  VALUES (?, ?, '[]', ?, 1, 1)",
             )
-            .bind(format!("0190f5fe-7c00-7a00-8abc-{suffix}"))
+            .bind(&cid)
             .bind(canonical)
             .bind(format!("「{canonical}」的独立判据定义"))
             .execute(service.pool_for_tests())
             .await
             .unwrap();
+            anchor_concept_live(service.pool_for_tests(), &cid).await;
         }
         let search = MintCannedSearch::new(&["丁概念在中学课程里的通行讲法"]);
         service.set_mint_search_provider(search.clone());
@@ -16687,6 +16693,7 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
         .execute(service.pool_for_tests())
         .await
         .unwrap();
+        anchor_concept_live(service.pool_for_tests(), "0190f5fe-7c00-7a00-8abc-777777777777").await;
         let entries = service.registry_entries().await.unwrap();
         let ids: Vec<&str> = entries
             .iter()
@@ -16700,6 +16707,115 @@ async fn structure_repair_skips_when_no_triggers_and_audits() {
             !ids.contains(&"0190f5fe-7c00-7a00-8abc-888888888888"),
             "退役条目不进投影（扩邻不扩退役）:{ids:?}"
         );
+    }
+
+    /// ac2 回归：退役同名幽灵概念的别名绝不渗漏到新铸同名活跃概念上。
+    #[tokio::test]
+    async fn active_aliases_for_excludes_retired_homonym_aliases() {
+        let (service, _knowledge, _owner) = job_test_service().await;
+        let retired_id = LearningConceptId::new().into_string();
+        let active_id = LearningConceptId::new().into_string();
+        sqlx::query(
+            "INSERT INTO learning_concept_registry \
+             (concept_id, canonical, aliases_json, definition, deprecated, created_at, updated_at) \
+             VALUES \
+             (?, '质量守恒', '[{\"name\":\"化学原子不灭\",\"status\":\"active\"}]', '化学反应前后原子质量守恒', 1, 1, 1), \
+             (?, '质量守恒', '[{\"name\":\"连续性方程\",\"status\":\"active\"}]', '流体控制体质量通量平衡', 0, 2, 2)",
+        )
+        .bind(&retired_id)
+        .bind(&active_id)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+
+        let aliases = service
+            .active_aliases_for(&["质量守恒".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(
+            aliases,
+            vec![("质量守恒".to_owned(), vec!["连续性方程".to_owned()])],
+            "退役同名概念的别名不得渗入活跃别名池"
+        );
+    }
+
+    /// ac2 / ADR-0017 §4 读侧活跃引用双保险：`registry_entries` / `registry_entries_bounded` /
+    /// `render_registry_excerpt` 除 `deprecated = 0` 外还要求存在未删课程（含归档）节点引用
+    /// 或已会声明引用，零引用 `deprecated = 0` 幽灵行绝不进入命名池与切片。
+    #[tokio::test]
+    async fn naming_pool_reads_require_live_course_or_basis_reference() {
+        let (service, _knowledge, _owner) = job_test_service().await;
+        let orphan_id = LearningConceptId::new().into_string();
+        let lesson_ref_id = LearningConceptId::new().into_string();
+        let basis_ref_id = LearningConceptId::new().into_string();
+        let deleted_course_ref_id = LearningConceptId::new().into_string();
+        for (cid, name) in [
+            (&orphan_id, "无引用幽灵"),
+            (&lesson_ref_id, "课时活引用"),
+            (&basis_ref_id, "声明活引用"),
+            (&deleted_course_ref_id, "已删课引用"),
+        ] {
+            sqlx::query(
+                "INSERT INTO learning_concept_registry \
+                 (concept_id, canonical, aliases_json, definition, deprecated, created_at, updated_at) \
+                 VALUES (?, ?, '[]', '定义', 0, 1, 1)",
+            )
+            .bind(cid)
+            .bind(name)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+        }
+        // 1) 未删课程课时引用
+        anchor_concept_live(service.pool_for_tests(), &lesson_ref_id).await;
+        // 2) 未删课程已会声明引用
+        let (live_course_id, _, _) = seed_graph_course(&service).await;
+        sqlx::query(
+            "INSERT INTO learning_basis_declarations \
+             (course_id, doors_json, blocks_json, concept_ids_json, declared_at, note) \
+             VALUES (?, '[\"G1\"]', '[]', ?, 1, '')",
+        )
+        .bind(&live_course_id)
+        .bind(serde_json::to_string(&[&basis_ref_id]).unwrap())
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+        // 3) 已软删课程的课时引用（不算活跃引用）
+        let (deleted_course_id, deleted_lesson_id, _) = seed_graph_course(&service).await;
+        sqlx::query(
+            "INSERT INTO learning_lesson_concepts (lesson_id, concept_id, role, tier) \
+             VALUES (?, ?, 'teaches', 'know')",
+        )
+        .bind(&deleted_lesson_id)
+        .bind(&deleted_course_ref_id)
+        .execute(service.pool_for_tests())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE learning_courses SET deleted_at = 999 WHERE course_id = ?")
+            .bind(&deleted_course_id)
+            .execute(service.pool_for_tests())
+            .await
+            .unwrap();
+
+        let all = service.registry_entries().await.unwrap();
+        let all_ids: Vec<&str> = all.iter().map(|e| e.concept_id.as_str()).collect();
+        assert!(all_ids.contains(&lesson_ref_id.as_str()));
+        assert!(all_ids.contains(&basis_ref_id.as_str()));
+        assert!(!all_ids.contains(&orphan_id.as_str()));
+        assert!(!all_ids.contains(&deleted_course_ref_id.as_str()));
+
+        let bounded = service.registry_entries_bounded(50).await.unwrap();
+        let bounded_ids: Vec<&str> = bounded.iter().map(|e| e.concept_id.as_str()).collect();
+        assert!(bounded_ids.contains(&lesson_ref_id.as_str()));
+        assert!(bounded_ids.contains(&basis_ref_id.as_str()));
+        assert!(!bounded_ids.contains(&orphan_id.as_str()));
+        assert!(!bounded_ids.contains(&deleted_course_ref_id.as_str()));
+
+        let excerpt = service.render_registry_excerpt().await.unwrap();
+        assert!(excerpt.contains("课时活引用"));
+        assert!(excerpt.contains("声明活引用"));
+        assert!(!excerpt.contains("无引用幽灵"));
+        assert!(!excerpt.contains("已删课引用"));
     }
     // ── 定义审计（m9：三层用语表 × 只读报告；夹具红绿是验收核心）─────────
 

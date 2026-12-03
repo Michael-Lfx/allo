@@ -36,6 +36,25 @@ pub struct NeighborCandidate {
     pub reason: String,
 }
 
+impl NeighborCandidate {
+    /// 统一渲染近邻候选行（ac2 去重，供 `render_nomination_candidates` 与
+    /// `declare_basis` 复用裁决共用）：非空原定义固定附 `｜原定义：{def}`。
+    pub fn format_line(&self, prefix: &str, reason_sep: &str) -> String {
+        let definition = self.definition.trim();
+        if definition.is_empty() {
+            format!(
+                "{prefix}{}（{}）{reason_sep}{}",
+                self.canonical, self.concept_id, self.reason
+            )
+        } else {
+            format!(
+                "{prefix}{}（{}）{reason_sep}{}｜原定义：{definition}",
+                self.canonical, self.concept_id, self.reason
+            )
+        }
+    }
+}
+
 /// 归一化：全角折叠（ASCII 区）+ 剥空白与标点 + 小写。CJK 保持原字。
 pub fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

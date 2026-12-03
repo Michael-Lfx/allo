@@ -318,6 +318,17 @@ impl CoachBatchDraft {
             &name_owner,
             &facts.existing_titles,
         );
+        // 铸名撞登记表现有名处理（t4 + ac2 Q6，与 gate_batch 同一单源）：
+        // 在整批红条拦断前先跑：定义兼容则机械复用并吸收 ng.mints.collision；
+        // 跨学科低相似定义则拒绝静默复用并在红条里附既有原定义指引改名。
+        let registry_name_hosts = facts.registry_name_hosts();
+        let auto_reusals = super::resolve_exact_name_collisions(
+            "coach_draft_kernel",
+            &batch.mints,
+            &facts.registry_entries,
+            &registry_name_hosts,
+            &mut errors,
+        );
         // 提名候选装配（j04 复用通道；与生产 gate_batch 同一单源——本模块只
         // 放宽可见性，不另抄装配体）。
         let (nominations, nomination_errors) =
@@ -338,41 +349,11 @@ impl CoachBatchDraft {
         }
         // GateOutcome 装配（gate_batch 顺序镜像；DB 三面 declared/course_taught
         // 探针缺省 = 空——纯零基础首批场景不依赖它们）。
-        let registry_name_hosts = facts.registry_name_hosts();
         let registry_concept_ids: HashSet<String> = facts
             .registry_entries
             .iter()
             .map(|entry| entry.concept_id.clone())
             .collect();
-        let registry_by_id: HashMap<&str, &super::defnear::RegistryEntry> = facts
-            .registry_entries
-            .iter()
-            .map(|entry| (entry.concept_id.as_str(), entry))
-            .collect();
-        let mut auto_reusals: HashMap<String, String> = HashMap::new();
-        for mint in &batch.mints {
-            let key = mint.canonical.trim().to_lowercase();
-            let Some((host_id, _)) = registry_name_hosts.get(&key) else {
-                continue;
-            };
-            let alias_conflict = mint.aliases.iter().any(|alias| {
-                registry_name_hosts
-                    .get(&alias.trim().to_lowercase())
-                    .is_some_and(|(owner, _)| owner != host_id)
-            });
-            if alias_conflict {
-                continue;
-            }
-            if let Some(host_entry) = registry_by_id.get(host_id.as_str())
-                && !super::defnear::exact_name_auto_reusable(
-                    &mint.definition,
-                    &host_entry.definition,
-                )
-            {
-                continue;
-            }
-            auto_reusals.insert(key, host_id.clone());
-        }
         let mut provenance_pool: HashSet<String> = facts.coverage.keys().cloned().collect();
         provenance_pool.extend(registry_names.iter().cloned());
         for mint in &batch.mints {
@@ -868,6 +849,70 @@ mod tests {
         let result: Result<CoachNodePatch, _> =
             serde_json::from_str(r#"{"teach":["x"]}"#);
         assert!(result.is_err(), "patch 未知键要给出可读死因，不静默吞");
+    }
+
+    #[test]
+    fn finish_audit_handles_exact_name_collisions_like_gate_batch() {
+        // 兼容定义同名 → 机械吸收为 auto_reusals 并过门。
+        let host_id = "0190f5fe-7c00-7a00-8abc-999999999901".to_owned();
+        let mut facts = empty_facts();
+        facts.registry_entries.push(super::super::defnear::RegistryEntry {
+            concept_id: host_id.clone(),
+            canonical: "质量守恒".to_owned(),
+            definition: "化学反应前后各元素原子数目与总质量保持不变的定律。".to_owned(),
+            active_aliases: Vec::new(),
+        });
+
+        let mut compatible = CoachBatchDraft::new();
+        compatible.apply(
+            CoachDraftOp::AddNode {
+                node: node("认识化学质量守恒", &[("质量守恒", super::super::ConceptTier::Know)]),
+            },
+            &facts,
+        );
+        compatible.apply(
+            CoachDraftOp::AddMint {
+                mint: ConceptMint {
+                    canonical: "质量守恒".to_owned(),
+                    aliases: Vec::new(),
+                    definition: "化学反应前后各元素原子数目与总质量保持不变的基本定律".to_owned(),
+                    source: Some("教材原文".to_owned()),
+                },
+            },
+            &facts,
+        );
+        let passed = compatible
+            .finish_audit(&facts)
+            .expect("同义精确撞名应被机械吸收为 auto_reusals");
+        assert_eq!(passed.gate.auto_reusals.get("质量守恒"), Some(&host_id));
+
+        // 跨学科低相似同名 → 拒绝静默复用并保留带原定义的 ng.mints.collision 红条。
+        let mut cross_domain = CoachBatchDraft::new();
+        cross_domain.apply(
+            CoachDraftOp::AddNode {
+                node: node("控制体质量守恒", &[("质量守恒", super::super::ConceptTier::Know)]),
+            },
+            &facts,
+        );
+        cross_domain.apply(
+            CoachDraftOp::AddMint {
+                mint: ConceptMint {
+                    canonical: "质量守恒".to_owned(),
+                    aliases: Vec::new(),
+                    definition: "流体控制体内质量随时间变化率等于净流入质量通量".to_owned(),
+                    source: Some("流体力学".to_owned()),
+                },
+            },
+            &facts,
+        );
+        let death = cross_domain
+            .finish_audit(&facts)
+            .expect_err("跨学科低相似同名不得静默复用");
+        assert!(death.contains("ng.mints.collision"), "{death}");
+        assert!(
+            death.contains("化学反应前后各元素原子数目与总质量保持不变的定律"),
+            "错误提示必须携带既有原定义：{death}"
+        );
     }
 
     // ── 公开缝薄封装钉（rs10 R-a「前后逐字段相等」同款）────────────────────

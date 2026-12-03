@@ -498,6 +498,7 @@ async fn basis_declaration_ambiguous_nomination_goes_through_reuse_ruling() {
     .execute(service.pool_for_tests())
     .await
     .unwrap();
+    anchor_concept_live(service.pool_for_tests(), &host_id).await;
 
     let out = service
         .declare_basis(&user, &course, basis_request(&["G1"]))
@@ -1171,6 +1172,7 @@ async fn ruling_phase_cancel_before_transaction_persists_nothing() {
     .execute(service.pool_for_tests())
     .await
     .unwrap();
+    anchor_concept_live(service.pool_for_tests(), &host_id).await;
     let cancelling = CancellingScriptedCompleter::new(
         service.clone(),
         2,
@@ -1502,6 +1504,7 @@ async fn basis_declaration_exact_name_low_similarity_goes_to_ruling_and_disambig
     .execute(service.pool_for_tests())
     .await
     .unwrap();
+    anchor_concept_live(service.pool_for_tests(), &host_id).await;
 
     let out = service
         .declare_basis(&user, &course, basis_request(&["G1"]))
@@ -1567,6 +1570,7 @@ async fn basis_declaration_exact_name_low_similarity_reuses_when_ruling_confirms
     .execute(service.pool_for_tests())
     .await
     .unwrap();
+    anchor_concept_live(service.pool_for_tests(), &host_id).await;
 
     let out = service
         .declare_basis(&user, &course, basis_request(&["G1"]))
