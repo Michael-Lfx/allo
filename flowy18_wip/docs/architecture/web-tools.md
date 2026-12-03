@@ -16,7 +16,7 @@ Agent 在 Worker 里做调研、核对资料时需要实时网页信息。Flowy 
 1. **没有联网能力**：`ReadOnly` Worker 只有 `read_file` / `glob` / `grep`，扩展 `ToolProvider` 又只能挂在 `ReadWrite` / `Standard`，想联网只能放开写权限。
 2. **单一服务商不可靠**：免费端点会超时、限流、改 schema；任何一家单点失败都会让调研中断。
 3. **隐私与注入风险**：查询词会发给第三方；返回内容是不可信文本，可能带提示注入；失败日志若记录 prompt 前缀会泄露搜索主题。
-4. **现有 MCP 客户端不适用**：`flowy-mcp` 首版只做 stdio（见 [mcp-client.md](mcp-client.md) D5），而三个端点都是 Streamable HTTP。
+4. **远程 MCP 不在用户能力范围内**：产品不提供用户自配 MCP；三个搜索端点都是 Streamable HTTP，需要内置最小 transport。
 
 ### 1.3 能力对比矩阵
 
@@ -191,7 +191,7 @@ sequenceDiagram
 | **D1** | 联网权限形态 | **（已被 D9 取代）** `ReadOnly` Worker + 派发时显式 `web_access`，只加内置 `web_search` | ❌ 新增 `ReadOnlyNetwork` 档位（原稿方案）：多一套档位与锁语义，而 `web_access` 已能表达“不放宽工作区权限”；❌ 把网络工具放进扩展 Provider：`ReadOnly` 不允许挂扩展 |
 | **D2** | Provider 范围与顺序 | **三家默认启用，顺序 Parallel → Exa → You.com** | ❌ 首版只上 Parallel：三家 adapter 已就绪且都已探测，单点失败风险更高 |
 | **D3** | 未解析文本是否降级 | **有文本则作为 degraded 答案结束；全空才降级** | ❌ 一律降级：服务端换格式时换一家也不更有可能成功，且多耗额度；❌ 一律结束：全空回复没有任何信息 |
-| **D4** | 远程传输 | **在 `flowy-mcp::remote` 内置最小 Streamable HTTP，仅用于内置搜索** | ❌ 扩成通用远程 MCP 客户端：违背 [mcp-client.md](mcp-client.md) D5 对用户自配 server 的范围；这是内置搜索的例外，不是更新原决策 |
+| **D4** | 远程传输 | **在 `flowy-mcp::remote` 内置最小 Streamable HTTP，仅用于内置搜索** | ❌ 扩成通用远程 MCP 客户端：当前产品不提供用户自配 MCP；这是内置搜索的专用 transport，不是通用 MCP 能力 |
 | **D5** | 日志脱敏边界 | **日志与遥测脱敏，聊天投影保留** | ❌ 连聊天投影也隐去查询词：需要改产品行为让 UI 不显示工具调用，且模型历史里本来就有 |
 | **D6** | 失败日志里的 prompt | **只记 `prompt_chars`** | ❌ 保留前 200 字符预览：Worker brief 可能带搜索主题 |
 | **D7** | 韧性项 | **推迟到 M2，文档明确标注** | ❌ 现在实现熔断与缓存：当前三家降级已能保证正确性，先收敛范围 |
@@ -265,7 +265,7 @@ sequenceDiagram
 - LLM 始终只看到两个内置工具名：`web_search`、`web_fetch`。服务商选择、降级、解析、超时全部藏在 Rust 内部。
 - `web_search` 首版接入三家免费 MCP 端点，按降级策略串联：Parallel → Exa → You.com。
 - 联网总开关默认开启；安全边界、隐私开关、日志脱敏、输出限长是 M1 的验收前置条件。
-- 不为三家搜索服务把现有 `flowy-mcp` 扩成大而全的远程客户端。
+- 不把 `flowy-mcp::remote` 扩成通用远程 MCP 客户端。
 
 ### 非目标（首版）
 
@@ -307,7 +307,7 @@ flowchart LR
 | 工具注册 | `flowy-agent` 新增 `web_tools` 模块 | `WebToolProvider`：只注册 schema 与异步执行函数，注册时不联网 |
 | 搜索编排 | `web_tools::search` | `SearchRouter`、`SearchProvider` trait、三个 adapter、熔断与预算 |
 | 抓取骨架 | `web_tools::fetch` | `FetchService` trait + `NotImplemented` 实现，不注册为工具 |
-| 远程传输 | `flowy-mcp`（最小增量） | 最小 Streamable HTTP 传输：JSON / SSE 响应、取消、错误分类；复用连接与调用能力，不经过 Hub 暴露原始工具 |
+| 远程传输 | `flowy-mcp`（最小增量） | 最小 Streamable HTTP 传输：JSON / SSE 响应、取消、错误分类；只暴露内置工具，不暴露远程 server 的原始工具 |
 | HTTP 工厂 | `flowy-net` | 增加异步 HTTP client 工厂（复用系统代理配置），为后续 `web_fetch` 预留 |
 | 权限档位 | `flowy-agent::handle::{submit,guards}` | 新增 `ReadOnlyNetwork`，独立网络策略 |
 | 设置与开关 | 设置页 + 配置 | 联网总开关（默认开）、provider 开关/顺序、说明文案 |

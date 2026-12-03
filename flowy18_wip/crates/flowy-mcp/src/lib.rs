@@ -1,28 +1,12 @@
-//! MCP client for Flowy.
+//! Minimal remote MCP client for Flowy's built-in web tools.
 //!
-//! Each configured MCP server becomes one [`flowy_agent_core::tools::ToolProvider`]
-//! whose tools are mounted only in full-capability Worker turns.
+//! This crate deliberately does not host user-configured MCP servers. It only
+//! implements the fixed-endpoint `tools/list` / `tools/call` subset needed by
+//! `web_search`.
 
-pub mod config;
-pub mod connection;
-pub mod hub;
-pub mod mapping;
-pub mod provider;
 pub mod remote;
-pub mod stdio;
 
-pub use config::{
-    ConfigError, McpConfig, McpServerConfig, McpTransport, provider_id,
-};
-pub use connection::{
-    McpServerStatus, ServerConnection, StatusChanged, ToolListSnapshot,
-};
-pub use hub::{ConnectorFactory, McpHub, ProviderSink, default_connectors};
-pub use provider::McpServerProvider;
 pub use remote::{
     CallToolOutput, Handshake, RemoteError, RemoteMcpClient, RemoteProfile,
     RemoteTool,
 };
-
-#[cfg(test)]
-mod tests;

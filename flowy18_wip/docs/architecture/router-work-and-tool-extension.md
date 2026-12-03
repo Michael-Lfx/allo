@@ -88,7 +88,7 @@ flowchart TD
         PromptSeam["router.rs::append_worker_capabilities_section<br/>限长汇总 WorkerCapabilities + 声明 read_write"]
     end
 
-    subgraph AutoCrate["扩展 Crate 参考模板 · 零改 handle/（A 类 flowy-automation 与 flowy-mcp 已落地）"]
+    subgraph AutoCrate["扩展 Crate 参考模板 · 零改 handle/（A 类 flowy-automation 已落地）"]
         AutoTools["AutomationToolProvider implements ToolProvider<br/>内部持有 Arc Service · 按 session_id 过滤 · 无需 writable 降级"]
         AutoPolicy["evaluate_pre_tool 风险策略 + is_read_only 标注<br/>Allow / Ask 挂审批卡 / Deny"]
         AutoResLock["内部异步独占资源锁<br/>防多 Home Worker 抢占全局鼠标或浏览器 Profile"]
@@ -223,11 +223,11 @@ sequenceDiagram
 
 ### 3.3 零冲突有状态接入契约 (`ToolProvider` + `ToolExposure::Deferred` + 通用审批)
 
-独立扩展 Crate（如后续 B 类执行扩展、插件，或参考仓内已落地的 **`flowy-mcp`**；注意仓内 A 类定时调度 **`flowy18_wip/crates/flowy-automation`** 已落地并通过宿主 `automation_tools.rs` / `handle/automation.rs` 接线，下方 `AutomationToolProvider` 保留作为已落地接口规范下的**通用扩展 Crate 接入参考模板**）只需依赖 `flowy-agent-core`（绝不依赖 `flowy-agent` 或 `flowy-studio`），实现 [`ToolProvider`](../../crates/flowy-agent-core/src/tools/provider.rs#L33-L87) Trait 并在应用启动处调一行 `agent_handle.register_tool_provider(Arc::new(...))` 即可完成全链路接入——**全程无需修改 `handle/mod.rs`、`handle/submit.rs`、`guards.rs` 或 `router.rs`**。
+独立扩展 Crate（如后续 B 类执行扩展、插件，注意仓内 A 类定时调度 **`flowy18_wip/crates/flowy-automation`** 已落地并通过宿主 `automation_tools.rs` / `handle/automation.rs` 接线，下方 `AutomationToolProvider` 保留作为已落地接口规范下的**通用扩展 Crate 接入参考模板**）只需依赖 `flowy-agent-core`（绝不依赖 `flowy-agent` 或 `flowy-studio`），实现 [`ToolProvider`](../../crates/flowy-agent-core/src/tools/provider.rs#L33-L87) Trait 并在应用启动处调一行 `agent_handle.register_tool_provider(Arc::new(...))` 即可完成全链路接入——**全程无需修改 `handle/mod.rs`、`handle/submit.rs`、`guards.rs` 或 `router.rs`**。
 
 ```rust
 // 示例扩展 Crate：crates/your-extension-provider/src/lib.rs
-// （以自动化扩展为参考模板演示 `ToolProvider` 接入契约；仓内 `flowy-mcp` 为已落地实装参考）
+// （以自动化扩展为参考模板演示 `ToolProvider` 接入契约）
 use std::sync::Arc;
 use flowy_agent_core::{
     PreToolDecision, ToolCallArgs, ToolDefinition, ToolExecutionResult,

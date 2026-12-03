@@ -8,8 +8,8 @@
 
 | 要改什么 | 先看什么 |
 | --- | --- |
-| Router、Worker、能力发现、MCP 接入 | [工具扩展规范](router-work-and-tool-extension.md) · [工具注册](../../crates/flowy-agent/src/handle/router.rs) · [ToolProvider](../../crates/flowy-agent-core/src/tools/provider.rs)。现有注册、延迟发现、审批和版本绑定可为新的 MCP Provider 复用。 |
-| MCP 客户端与服务器设置 | [MCP 客户端架构](mcp-client.md) · [MCP 设置页](../../crates/flowy-app/src/app/settings_mcp.rs)。stdio 传输、工具发现、审批、状态同步与配置故障处理均以此处为准。 |
+| Router、Worker、能力发现、ToolProvider 扩展 | [工具扩展规范](router-work-and-tool-extension.md) · [工具注册](../../crates/flowy-agent/src/handle/router.rs) · [ToolProvider](../../crates/flowy-agent-core/src/tools/provider.rs)。现有注册、延迟发现、审批和版本绑定可供后续执行扩展复用。 |
+| MCP 历史设计 | [MCP 客户端架构（已移除）](mcp-client.md)。用户自配 stdio MCP 已移除；当前只保留内置联网工具的远程 MCP 子集。 |
 | 会话、目录、待处理卡与结果归属 | [对话提交](../../crates/flowy-studio/src/panel/submit.rs) · [提醒与卡片定位](../../crates/flowy-studio/src/work_actions.rs) · [Worker 结果投递](../../crates/flowy-agent/src/handle/work_events.rs) · [会话投影与结果对齐](../../crates/flowy-agent/src/handle/mod.rs) · [历史水合](../../crates/flowy-agent/src/handle/observer.rs) · [单一路径安全校验](../../crates/flowy-agent/src/local_path.rs) · [Studio 路径端口](../../crates/flowy-studio/src/ports/local_path.rs) · [延迟队列](../../crates/flowy-agent/src/handle/queue.rs) · [后台任务窗格](../../crates/flowy-studio/src/router_works.rs)。#555 改为会话优先绑定目录；#556 让已提交结果直接回原问题；#572 隔离 `legacy_fallback` 与未归属结果不跨轮误投；#573/#575 收口 `flowy_agent::local_path` 单一路径安全校验并退役 `Standard` 双发送路径（提供 `continue_legacy_in_new_chat` 新对话交接，同时保留 `draft_target == None` 历史回放）。 |
 | 进度看板、任务详情和外部打开 | [看板入口与总览](../../crates/flowy-studio/src/board/mod.rs) · [单会话态势与操作](../../crates/flowy-studio/src/board/session_view.rs) · [默认应用打开规则](../../crates/flowy-agent/src/artifact_store/io_helpers.rs)。修改时核对筛选、窄窗布局及外部打开的允许和拒绝用例。 |
 | 验核和资料库 | [验核实现](../../crates/flowy-agent/src/verify/mod.rs) · [交付门禁](../../crates/flowy-agent/src/delivery.rs) · [资料库实施和待验收记录](../plans/conversation-artifact-library-execution.zh.md)。 |
