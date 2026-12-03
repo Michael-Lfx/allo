@@ -1,0 +1,54 @@
+---
+id: ac12
+title: 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲
+type: research
+status: open
+assignee:
+blocked_by: []
+part_of: ../map.md
+---
+
+## Question
+
+ac9 最终验收（after-r2 二进制）Run 5《雷诺数》暴露的第三种烧轮形态，与教学范围
+闸门无关：generate 段 46 轮里，**第 3–40 轮连打 38 次 `verify_math`**，一次只验
+一个 claim，全部成功（仅第 4 轮一次格式错 `missing field kind`），期间 revision
+恒为 0、一个字没写；第 42 轮才落 manifest，第 46 轮被粘滞 finding 熔断移交修复
+段（见 [验收报告](../assets/ac9-final-acceptance-2026-12-03.md)）。离 50 轮上限只差
+4 轮——多几个候选数字就会撞满。
+
+### 已核验的现场证据
+
+1. **轮次日志**（`ac9-final/run-5/rounds.jsonl`）：R3–R40 `tool_names=["verify_math"]`
+   ×38，`revision_before=0`、`revision_after=0`、`tool_errors=[]`、
+   `patch_danger_codes=[]`；R41 `ls_inspect`，R42 manifest（rev 0→1）。
+2. **既有两道熔断都看不见它**：revision 停滞判据要求 `revision_before > 0`
+   （`lesson_content_loop.rs` 停滞跟踪：`revision_before.is_some_and(|rev| rev > 0)`，
+   为允许开写前的规划期而设）；粘滞 finding 判据只看 patch 报告（自旋期零 patch）。
+3. **普查（零 LLM，脚本 `%TEMP%/ac-live-probe/scripts/verify-spin-census.mjs`）**：
+   存档 16 次课时生成里只出现 1 次（38 连击），其余最长连击 ≤2；同课《雷诺数》另
+   一轮（Run 2）连击 1。罕见（约 6%）但一旦发生就贴着上限。数值计算类课时（雷诺
+   数实算）更易触发。
+4. 根因侧：`verify_math` 的 `claims` 是数组，模型却一次只提交一个 claim，逐个验算
+   38 次；R14 核算义务 + 数值例题把「先算完再写」放大成自旋。
+
+### 候选修法（探针先行，均为模型可见改动）
+
+- **A 批量提示（最小）**：连续 K 次（如 6）单 claim `verify_math` 且 revision 未动
+  → 工具返回值附带一句机械提示「claims 是数组：剩余待验算的 claim 请一次批量提交；
+  先落 manifest 再继续」。不改提示词、不加新工具。
+- **B 开写前停滞判据**：revision 恒 0 且连续 N 轮（如 12）只调非写入类工具
+  （verify_math / search_concepts / ls_inspect）→ `round_feedback` 点名「尚未写入任
+  何内容」；不提前移交（空草稿移交修复段无意义）。
+- **C 工具描述加一句**：「claims 支持批量，一次提交全部待验算项」。最便宜但覆盖
+  面最不确定（模型是否读进去）。
+
+### 结案标准
+
+真模型 A/B（冻结二进制 + 隔离快照，《雷诺数》×3 + 数值类节点 ×2）：自旋连击长
+度、总轮数、是否撞满；零回归面 = 非数值课时轮数不变。再决定转 task 与缺省。
+
+### 本波处置
+
+2026-12-04 自主裁决：**只立票不施工**——ac9 验收的主线（scope 闸门）已达标，这是
+独立机制，按探针先行纪律单独立项；候选 A 为推荐起点。
