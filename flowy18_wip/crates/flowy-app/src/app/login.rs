@@ -219,7 +219,7 @@ impl FlowyApp {
                         div()
                             .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
-                            .font_family("Menlo")
+                            .font_family(theme::mono_font().family)
                             .child(self.t("login.brand_flow")),
                     )
                     .child(
@@ -609,7 +609,7 @@ fn progress_step(
     let badge = match mark {
         StepMark::Number(number) => badge
             .text_size(theme.caption_size())
-            .font_family("Menlo")
+            .font_family(theme::mono_font().family)
             .child(number.to_string())
             .into_any_element(),
         StepMark::Done => badge
@@ -652,7 +652,7 @@ fn otp_cells(theme: &flowy_ui::ResolvedTheme, code: &str) -> impl IntoElement {
                 .justify_center()
                 .text_size(theme.heading_size())
                 .font_weight(FontWeight::SEMIBOLD)
-                .font_family("Menlo")
+                .font_family(theme::mono_font().family)
                 .text_color(theme.ink())
                 .child(if filled {
                     ch.to_string()

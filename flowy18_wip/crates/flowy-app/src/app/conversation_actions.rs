@@ -11,8 +11,9 @@ fn context_menu_width(
     window: &Window,
     labels: &[&str],
     font_size: Pixels,
+    locale_code: &str,
 ) -> Pixels {
-    let font = ui::ui_font();
+    let font = ui::ui_font_for_locale(locale_code);
     let text = labels
         .iter()
         .map(|label| {
@@ -257,6 +258,7 @@ impl FlowyApp {
                 delete_label.as_str(),
             ],
             self.theme.body_size(),
+            self.i18n.locale().code(),
         );
         ui::menu(
             "conversation-menu",

@@ -1305,6 +1305,7 @@ impl Render for FlowyApp {
             .flex()
             .flex_col()
             .bg(self.theme.canvas())
+            .font(flowy_ui::ui_font_for_locale(self.i18n.locale().code()))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|app, _: &InsertIndent, window, cx| {

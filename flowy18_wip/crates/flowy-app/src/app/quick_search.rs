@@ -640,7 +640,7 @@ impl FlowyApp {
             self.quick_search.selected.min(rows.len() - 1)
         };
         self.quick_search.selected = selected;
-        let sub_font = ui::ui_font();
+        let sub_font = ui::ui_font_for_locale(self.i18n.locale().code());
         let mut title_font = sub_font.clone();
         title_font.weight = FontWeight::MEDIUM;
         let accent = self.theme.status_active();

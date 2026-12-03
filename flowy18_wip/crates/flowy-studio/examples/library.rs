@@ -19,6 +19,7 @@ use actions::{Capture, Next, Previous, ToggleTheme};
 struct LibraryDemo {
     panel: Entity<LibraryPanel>,
     ui: UiContext,
+    locale_code: &'static str,
 }
 
 impl Render for LibraryDemo {
@@ -31,6 +32,7 @@ impl Render for LibraryDemo {
             .update(cx, |panel, cx| panel.sync_overlays(window, cx));
         div()
             .size_full()
+            .font(flowy_ui::ui_font_for_locale(self.locale_code))
             .on_action(|_: &Next, window, cx| window.focus_next(cx))
             .on_action(|_: &Previous, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
@@ -84,6 +86,7 @@ fn main() {
         // fields render with. Install it first so the demo's own bindings win
         // at the same context depth.
         gpui_kit::base::init(cx);
+        flowy_ui::init_system_fonts(cx);
         cx.bind_keys([
             // Tab moves focus instead of inserting an indent in a field.
             KeyBinding::new("tab", Next, Some("Input")),
@@ -199,6 +202,7 @@ fn main() {
                     }
                     let first = items.first().map(|item| item.id.clone());
                     let preview = args.iter().any(|arg| arg == "--preview");
+                    let locale_code = i18n.locale().code();
                     cx.new(|cx| {
                         let panel = cx.new(|cx| {
                             let mut panel =
@@ -252,7 +256,11 @@ fn main() {
                             });
                         }
                         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
-                        LibraryDemo { panel, ui }
+                        LibraryDemo {
+                            panel,
+                            ui,
+                            locale_code,
+                        }
                     })
                 },
             )

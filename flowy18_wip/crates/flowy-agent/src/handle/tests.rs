@@ -3001,7 +3001,17 @@ mod s4_concurrency_tests {
         let sid_a = create_project_session(&handle, "p-a", root.join("proj-a"));
         let sid_b = create_project_session(&handle, "p-b", root.join("proj-b"));
 
-        // Seed a Retrying receipt on free proj-b with a 180ms backoff window.
+        // Start the long-running task on proj-a first so cold setup and HTTP
+        // arrival finish before the backoff clock starts ticking.
+        handle.select_session(&sid_a).unwrap();
+        let r_long = handle.accept_deferred("long-slot-a").unwrap();
+        handle.set_autonomous_drain(true);
+        gate.wait_for_arrivals(1, Duration::from_secs(5));
+        assert_eq!(handle.active_claim_count(), 1);
+
+        // Now seed a Retrying receipt on free proj-b with a fresh 350ms backoff
+        // window and re-kick the autonomous drain so it schedules its sleep
+        // timer while long-slot-a holds slot 1.
         let queue = AcceptanceQueue::new(root.clone());
         let now = now_ms();
         let r_backoff =
@@ -3010,18 +3020,12 @@ mod s4_concurrency_tests {
             .take(&r_backoff.id, "att-prev", now, 5_000)
             .unwrap()
             .unwrap();
-        assert!(queue.release(&r_backoff.id, "att-prev", now, 180).unwrap());
+        assert!(queue.release(&r_backoff.id, "att-prev", now, 350).unwrap());
         assert_eq!(
             handle.receipt_state(&r_backoff.id),
             Some(ReceiptState::Retrying)
         );
-
-        // Start a long-running task occupying slot 1 in proj-a.
-        handle.select_session(&sid_a).unwrap();
-        let r_long = handle.accept_deferred("long-slot-a").unwrap();
         handle.set_autonomous_drain(true);
-        gate.wait_for_arrivals(1, Duration::from_secs(5));
-        assert_eq!(handle.active_claim_count(), 1);
 
         // While long-slot-a STILL holds slot 1, backoff-slot-b MUST wake up
         // on its own timer and complete in slot 2 without starvation!

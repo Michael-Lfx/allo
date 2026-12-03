@@ -804,11 +804,6 @@ impl Render for PreviewPanel {
         } else if let Some(text) =
             self.document.as_ref().and_then(|doc| doc.code_text())
         {
-            let mono = if cfg!(target_os = "windows") {
-                "Consolas"
-            } else {
-                "monospace"
-            };
             scroll_body = scroll_body.child(
                 div().w_full().p(px(16.)).child(
                     div()
@@ -820,7 +815,7 @@ impl Render for PreviewPanel {
                         .bg(t.card())
                         .border_1()
                         .border_color(t.hairline())
-                        .font_family(mono)
+                        .font_family(ui::mono_font().family)
                         .text_xs()
                         .text_color(t.ink())
                         .whitespace_normal()

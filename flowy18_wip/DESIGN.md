@@ -26,32 +26,32 @@ colors:
   danger-dark: "#f67e7e"
 typography:
   hero:
-    fontFamily: "Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    fontFamily: "system-ui (SF Pro / Segoe UI / probed Linux sans), locale-scoped OS CJK fallback"
     fontSize: "32px"
     fontWeight: 600
     lineHeight: "40px"
   page-title:
-    fontFamily: "Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    fontFamily: "system-ui (SF Pro / Segoe UI / probed Linux sans), locale-scoped OS CJK fallback"
     fontSize: "20px"
     fontWeight: 500
     lineHeight: "28px"
   section-title:
-    fontFamily: "Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    fontFamily: "system-ui (SF Pro / Segoe UI / probed Linux sans), locale-scoped OS CJK fallback"
     fontSize: "15px"
     fontWeight: 500
     lineHeight: "22px"
   body:
-    fontFamily: "Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    fontFamily: "system-ui (SF Pro / Segoe UI / probed Linux sans), locale-scoped OS CJK fallback"
     fontSize: "14px"
     fontWeight: 400
     lineHeight: "21px"
   control:
-    fontFamily: "Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    fontFamily: "system-ui (SF Pro / Segoe UI / probed Linux sans), locale-scoped OS CJK fallback"
     fontSize: "14px"
     fontWeight: 500
     lineHeight: "20px"
   helper:
-    fontFamily: "Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif"
+    fontFamily: "system-ui (SF Pro / Segoe UI / probed Linux sans), locale-scoped OS CJK fallback"
     fontSize: "12px"
     fontWeight: 400
     lineHeight: "18px"
@@ -217,7 +217,11 @@ Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, o
 
 ### Font Stack and Rendering Constraints
 
-- **System Sans Stack** ([`ui_font()`](crates/flowy-ui/src/typeface.rs)): `Segoe UI` primary on Windows with ordered fallbacks `Microsoft YaHei`, `PingFang SC`, and `Noto Sans CJK SC`. Never bundle external webfonts.
+- **Pure OS-Native Sans & Mono Stacks** ([`typeface.rs`](crates/flowy-ui/src/typeface.rs)): Zero bundled external webfonts. `init_system_fonts(cx)` probes `cx.text_system().all_font_names()` once at startup so every platform resolves a real multi-weight installed family without falling into GPUI's weight-400 fallback stack:
+  - **UI Sans (`ui_font()` / `ui_font_for_locale(code)`)**: macOS `.SystemUIFont` (`SF Pro`), Windows `Segoe UI`, Linux probed installed sans (`Inter` → `IBM Plex Sans` → `Noto Sans` → `Ubuntu` → `Cantarell` → `Adwaita Sans` → `DejaVu Sans` → `Liberation Sans`).
+  - **Monospace (`mono_font()`)**: macOS `SF Mono` → `Menlo` → `Monaco`, Windows `Cascadia Mono` → `Consolas`, Linux `JetBrains Mono` → `Noto Sans Mono` → `Ubuntu Mono` → `Liberation Mono` → `DejaVu Sans Mono`. Never hardcode `"Menlo"`, `"Consolas"`, `"Segoe UI"`, CSS generics like `"monospace"`, or `Font::default()` outside `flowy-ui/src/typeface.rs`.
+  - **Locale-Scoped CJK Fallback**: Only the 5 CJK locales (`zh-CN`, `zh-TW`, `zh-HK`, `ja`, `ko`) prepend their script-specific native OS family (`PingFang SC/TC/HK` / `Hiragino Sans` / `Apple SD Gothic Neo` on macOS; `Microsoft YaHei UI` / `Microsoft JhengHei UI` / `Yu Gothic UI` / `Malgun Gothic` on Windows; `Noto Sans CJK SC/TC/HK/JP/KR` on Linux). All other 18 locales keep `fallbacks: None` so the OS cascade handles scripts and emoji without cross-script Han hijacking.
+  - **Root Attachment & `.font()` Weight Rule**: Attach `ui_font_for_locale(locale.code())` at the window root (`FlowyApp::render`) and on explicit `TextRun` builders (`markdown`, `quick_search`, `conversation_actions`). Because GPUI's `.font(Font)` resets `font_weight` to `NORMAL`, always place `.font_weight(...)` *after* `.font(ui_font())`, and never call `.font(ui_font())` on a child node whose parent owns `.font_weight(...)`.
 - **No `letter_spacing`**: `gpui-pre =0.3.14` does not implement `.letter_spacing(...)`. Hierarchy relies solely on size, line-height, weight, and ink contrast.
 - **Numeric & Prose Discipline**: Use tabular figures where metrics or counters update inline. Cap prose width near `65-75ch` (`PAGE_MAX_WIDTH = 980px` max primary column with pure-flex `PAGE_INSET = 24px` horizontal inset in `PageHeader` / `PageColumn`, avoiding stale `window.viewport_size()`).
 

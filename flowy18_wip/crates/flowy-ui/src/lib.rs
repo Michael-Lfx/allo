@@ -46,7 +46,8 @@ pub use theme::*;
 pub use tooltip::tooltip_trigger;
 pub use typeface::{
     PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, PageHeader, SectionHeader, Text,
-    TextRole, Title, TitleLevel, TypeMetrics, page_inset, ui_font,
+    TextRole, Title, TitleLevel, TypeMetrics, init_system_fonts, mono_font,
+    page_inset, ui_font, ui_font_for_locale,
 };
 
 use gpui::{Div, Stateful};
