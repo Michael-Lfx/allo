@@ -62,7 +62,6 @@ pub enum StudioEvent {
     Initialized,
     SessionsChanged,
     SkillsChanged,
-    McpStatusChanged,
     /// A turn reached a terminal state; credit balance may have changed.
     TurnFinished,
     /// A root conversation (foreground or background) settled with a completed result.
@@ -915,11 +914,6 @@ impl StudioPanel {
             .any(|update| matches!(update, flowy_agent::AgentUpdate::Skills))
         {
             cx.emit(StudioEvent::SkillsChanged);
-        }
-        if updates.iter().any(|update| {
-            matches!(update, flowy_agent::AgentUpdate::McpStatus { .. })
-        }) {
-            cx.emit(StudioEvent::McpStatusChanged);
         }
         if updates.iter().any(|update| {
             matches!(update, flowy_agent::AgentUpdate::StorageError)

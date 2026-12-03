@@ -85,7 +85,6 @@ impl AgentHandle {
         }
         self.inner.schedule_pending_card_resolutions();
         self.inner.schedule_pending_router_followups();
-        self.start_mcp();
         tracing::debug!(
             target: "flowy.boot",
             stage = "AgentHandle::with_config",

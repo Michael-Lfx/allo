@@ -47,34 +47,54 @@ struct CachedSystemProxyConfig {
 static SYSTEM_PROXY_CACHE: LazyLock<Mutex<Option<CachedSystemProxyConfig>>> =
     LazyLock::new(|| Mutex::new(None));
 
-/// Apply the OS proxy when the process has not already set proxy env vars.
+/// Apply the OS proxy to a blocking builder when the process has not already
+/// set proxy env vars.
 pub fn apply_proxy(
-    mut builder: reqwest::blocking::ClientBuilder,
+    builder: reqwest::blocking::ClientBuilder,
 ) -> reqwest::blocking::ClientBuilder {
+    system_proxies()
+        .into_iter()
+        .fold(builder, reqwest::blocking::ClientBuilder::proxy)
+}
+
+/// Same detection as [`apply_proxy`], for the async client used by tool calls
+/// running inside a Tokio runtime.
+pub fn apply_proxy_async(
+    builder: reqwest::ClientBuilder,
+) -> reqwest::ClientBuilder {
+    system_proxies()
+        .into_iter()
+        .fold(builder, reqwest::ClientBuilder::proxy)
+}
+
+/// Proxies to install on a builder. Empty when the process already has proxy
+/// env vars (reqwest reads those itself) or the OS has no proxy configured.
+fn system_proxies() -> Vec<reqwest::Proxy> {
     if process_has_proxy_env() {
-        return builder;
+        return Vec::new();
     }
     let Some(config) = system_proxy_config() else {
-        return builder;
+        return Vec::new();
     };
     let no_proxy = effective_no_proxy(&config);
 
     if let Some(proxy_url) = config.all_proxy.as_deref()
         && let Ok(proxy) = reqwest::Proxy::all(proxy_url)
     {
-        return builder.proxy(proxy.no_proxy(no_proxy));
+        return vec![proxy.no_proxy(no_proxy)];
     }
+    let mut proxies = Vec::new();
     if let Some(proxy_url) = config.http_proxy.as_deref()
         && let Ok(proxy) = reqwest::Proxy::http(proxy_url)
     {
-        builder = builder.proxy(proxy.no_proxy(no_proxy.clone()));
+        proxies.push(proxy.no_proxy(no_proxy.clone()));
     }
     if let Some(proxy_url) = config.https_proxy.as_deref()
         && let Ok(proxy) = reqwest::Proxy::https(proxy_url)
     {
-        builder = builder.proxy(proxy.no_proxy(no_proxy));
+        proxies.push(proxy.no_proxy(no_proxy));
     }
-    builder
+    proxies
 }
 
 fn process_has_proxy_env() -> bool {

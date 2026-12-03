@@ -62,9 +62,6 @@ mod attention;
 mod automation;
 mod boot;
 mod guards;
-mod mcp;
-#[cfg(test)]
-mod mcp_tests;
 mod observer;
 #[cfg(test)]
 mod provider_tests;
@@ -146,11 +143,6 @@ pub enum AgentUpdate {
     },
     /// The session index could not be loaded or saved.
     StorageError,
-    /// An MCP server changed its connection lifecycle state.
-    McpStatus {
-        server: String,
-        status: flowy_mcp::McpServerStatus,
-    },
     /// A conversation (or one of its Workers) settled with a completed turn.
     SessionResultSettled {
         session_id: String,
@@ -710,7 +702,6 @@ struct Harness {
     skills: Mutex<Vec<InstalledSkill>>,
     process_nonce: String,
     next_provider_registration_id: AtomicU64,
-    mcp: OnceLock<flowy_mcp::McpHub>,
     providers: Mutex<Vec<RegisteredProvider>>,
 }
 
@@ -822,7 +813,6 @@ impl AgentHandle {
                 process_nonce,
                 next_provider_registration_id: AtomicU64::new(1),
                 providers: Mutex::new(Vec::new()),
-                mcp: OnceLock::new(),
             }),
             _runtime: owner,
         }
