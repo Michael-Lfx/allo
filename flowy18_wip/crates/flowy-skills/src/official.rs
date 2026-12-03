@@ -49,6 +49,9 @@ pub fn bundled_markdown(slug: &str) -> Option<&'static str> {
         "skill-creator" => {
             Some(include_str!("../assets/official/skill-creator/SKILL.md"))
         }
+        "find-skills" => {
+            Some(include_str!("../assets/official/find-skills/SKILL.md"))
+        }
         _ => None,
     }
 }
@@ -95,6 +98,10 @@ pub fn bundled_resources(
                 ),
             ),
         ],
+        "find-skills" => &[(
+            "LICENSE.txt",
+            include_str!("../assets/official/find-skills/LICENSE.txt"),
+        )],
         _ => &[],
     }
 }
@@ -237,6 +244,20 @@ mod tests {
     }
 
     #[test]
+    fn bundled_catalog_contains_find_skills_and_allows_auto_invoke() {
+        let skills = bundled_official().unwrap();
+        let find_skills = skills
+            .iter()
+            .find(|skill| skill.id.slug == "find-skills")
+            .unwrap();
+        assert_eq!(find_skills.id.owner_handle, "flowy");
+        assert!(find_skills.auto_invoke);
+        let markdown = bundled_markdown("find-skills").unwrap();
+        assert!(markdown.contains("# Find Skills"));
+        assert!(markdown.contains("npx skills find"));
+    }
+
+    #[test]
     fn malformed_official_entry_fails_the_whole_catalog() {
         let body = r#"
         [
@@ -271,7 +292,7 @@ mod tests {
     fn seed_is_idempotent_and_preserves_user_toggles() {
         let dir = TestDir::new("seed");
         let records = seed_official(&dir.0).unwrap();
-        assert_eq!(records.len(), 3);
+        assert_eq!(records.len(), 4);
         let creator = records
             .iter()
             .find(|record| record.id.slug == "skill-creator")
@@ -281,6 +302,13 @@ mod tests {
         assert!(creator_dir.join("scripts/init_skill.py").is_file());
         assert!(creator_dir.join("references/workflows.md").is_file());
         assert!(creator_dir.join("LICENSE.txt").is_file());
+        let find_skills = records
+            .iter()
+            .find(|record| record.id.slug == "find-skills")
+            .unwrap();
+        let find_skills_dir = install_dir(&dir.0, &find_skills.id);
+        assert!(find_skills_dir.join("SKILL.md").is_file());
+        assert!(find_skills_dir.join("LICENSE.txt").is_file());
         let excel = records
             .iter()
             .find(|record| record.id.slug == "excel")

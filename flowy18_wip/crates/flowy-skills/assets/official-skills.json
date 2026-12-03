@@ -22,5 +22,13 @@
     "title": "Skill Creator",
     "summary": "Guide for creating effective skills",
     "auto_invoke": true
+  },
+  {
+    "owner_handle": "flowy",
+    "slug": "find-skills",
+    "version": "1.0.0",
+    "title": "Find Skills",
+    "summary": "Discover and install agent skills",
+    "auto_invoke": true
   }
 ]
