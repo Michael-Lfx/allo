@@ -41,6 +41,7 @@ use crate::session::{
     RequiredDeliverable, SessionOrigin, SessionRole, SessionWorkspace,
     WorkDependencySpec,
 };
+use crate::types::PromptSubmission;
 
 /// Captured conversation origin, workspace, and role intent for a cold-start
 /// empty-draft receipt accepted before any live session exists.
@@ -81,6 +82,7 @@ struct AcceptParams<'a> {
     dispatch_request_id: Option<&'a str>,
     target: Option<DraftTarget>,
     origin: DispatchOrigin,
+    submission: Option<PromptSubmission>,
     now_ms: u64,
 }
 
@@ -184,6 +186,11 @@ pub struct AcceptedMessage {
     /// Required file deliverables pinned on the current dispatch contract.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected_deliverables: Vec<RequiredDeliverable>,
+    /// Optional structured submission payload (skills, context references,
+    /// authorized attachments, and display text) persisted across replay,
+    /// retries, and journal compaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<PromptSubmission>,
 }
 
 /// Reason metadata persisted atomically alongside terminal dead settlement.
@@ -284,6 +291,8 @@ enum JournalEntry {
         dependency: Option<WorkDependencySpec>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         expected_deliverables: Vec<RequiredDeliverable>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission: Option<Box<PromptSubmission>>,
     },
     Taken {
         id: String,
@@ -677,6 +686,7 @@ impl AcceptanceQueue {
             dispatch_request_id: None,
             target: None,
             origin: DispatchOrigin::default(),
+            submission: None,
             now_ms,
         })
     }
@@ -699,6 +709,30 @@ impl AcceptanceQueue {
             dispatch_request_id,
             target,
             origin: DispatchOrigin::default(),
+            submission: None,
+            now_ms,
+        })
+    }
+
+    /// Accept a structured [`PromptSubmission`] with explicit cold-start draft
+    /// intent or strict session targeting.
+    pub fn accept_with_submission(
+        &self,
+        session_hint: Option<&str>,
+        submission: PromptSubmission,
+        strict_target: bool,
+        target: Option<DraftTarget>,
+        now_ms: u64,
+    ) -> io::Result<AcceptedMessage> {
+        let text = receipt_text_for_submission(&submission);
+        self.accept_inner(AcceptParams {
+            session_hint,
+            text: &text,
+            strict_target,
+            dispatch_request_id: None,
+            target,
+            origin: DispatchOrigin::default(),
+            submission: Some(submission),
             now_ms,
         })
     }
@@ -722,6 +756,7 @@ impl AcceptanceQueue {
             dispatch_request_id,
             target: None,
             origin: DispatchOrigin::default(),
+            submission: None,
             now_ms,
         })
     }
@@ -743,6 +778,31 @@ impl AcceptanceQueue {
             dispatch_request_id,
             target: None,
             origin,
+            submission: None,
+            now_ms,
+        })
+    }
+
+    /// Accept a structured [`PromptSubmission`] strictly bound to `worker_id`
+    /// while atomically persisting dispatch lineage and propagated skills,
+    /// context references, and read-only attachments.
+    pub fn accept_strict_with_submission(
+        &self,
+        worker_id: &str,
+        submission: PromptSubmission,
+        dispatch_request_id: Option<&str>,
+        origin: DispatchOrigin,
+        now_ms: u64,
+    ) -> io::Result<AcceptedMessage> {
+        let text = receipt_text_for_submission(&submission);
+        self.accept_inner(AcceptParams {
+            session_hint: Some(worker_id),
+            text: &text,
+            strict_target: true,
+            dispatch_request_id,
+            target: None,
+            origin,
+            submission: Some(submission),
             now_ms,
         })
     }
@@ -758,6 +818,7 @@ impl AcceptanceQueue {
             dispatch_request_id,
             target,
             origin,
+            submission,
             now_ms,
         } = params;
         let lock = self.queue_lock();
@@ -781,6 +842,7 @@ impl AcceptanceQueue {
             expected_task_version: origin.expected_task_version,
             dependency: origin.dependency.clone(),
             expected_deliverables: origin.expected_deliverables.clone(),
+            submission: submission.clone().map(Box::new),
         };
         self.append_locked(&entry)?;
         Ok(AcceptedMessage {
@@ -813,6 +875,7 @@ impl AcceptanceQueue {
             expected_task_version: origin.expected_task_version,
             dependency: origin.dependency,
             expected_deliverables: origin.expected_deliverables,
+            submission,
         })
     }
 
@@ -903,6 +966,7 @@ impl AcceptanceQueue {
                 expected_task_version: dead.expected_task_version,
                 dependency: dead.dependency.clone(),
                 expected_deliverables: dead.expected_deliverables.clone(),
+                submission: dead.submission.clone().map(Box::new),
             },
             JournalEntry::Superseded {
                 id: id.to_owned(),
@@ -944,6 +1008,7 @@ impl AcceptanceQueue {
             expected_task_version: dead.expected_task_version,
             dependency: dead.dependency.clone(),
             expected_deliverables: dead.expected_deliverables.clone(),
+            submission: dead.submission.clone(),
         }))
     }
 
@@ -1747,6 +1812,7 @@ impl AcceptanceQueue {
                 expected_task_version: r.expected_task_version,
                 dependency: r.dependency.clone(),
                 expected_deliverables: r.expected_deliverables.clone(),
+                submission: r.submission.clone().map(Box::new),
             });
             if r.attempts > 0 {
                 let taken_at = r.taken_at_ms.unwrap_or(r.created_at_ms);
@@ -2163,6 +2229,49 @@ fn replay_bytes(bytes: &[u8]) -> ReplayParseOutput {
     )
 }
 
+fn receipt_text_for_submission(submission: &PromptSubmission) -> String {
+    let trimmed = submission.text.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    if let Some(display) = submission
+        .display_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return display.to_owned();
+    }
+    if let Some(skill) = submission.skills.first() {
+        let label = skill.display_label.trim();
+        if !label.is_empty() {
+            return format!("/{label}");
+        }
+        let id = skill.skill_id.trim();
+        if !id.is_empty() {
+            return format!("/skill:{id}");
+        }
+    }
+    if let Some(att) = submission.attachments.first() {
+        let name = att.display_name.trim();
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+        let path_text = att.path.display().to_string();
+        if !path_text.trim().is_empty() {
+            return path_text;
+        }
+    }
+    if let Some(reference) = submission.references.first() {
+        let label = reference.summary_label();
+        let label = label.trim();
+        if !label.is_empty() {
+            return format!("@{label}");
+        }
+    }
+    String::new()
+}
+
 fn apply_journal_entry(
     receipts: &mut Vec<AcceptedMessage>,
     index_by_id: &mut HashMap<String, usize>,
@@ -2184,6 +2293,7 @@ fn apply_journal_entry(
             expected_task_version,
             dependency,
             expected_deliverables,
+            submission,
         } => {
             let pos = receipts.len();
             index_by_id.entry(id.clone()).or_insert(pos);
@@ -2219,6 +2329,7 @@ fn apply_journal_entry(
                 expected_task_version,
                 dependency,
                 expected_deliverables,
+                submission: submission.map(|boxed| *boxed),
             });
         }
         JournalEntry::Taken {

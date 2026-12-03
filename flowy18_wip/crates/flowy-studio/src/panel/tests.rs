@@ -1,4 +1,3 @@
-use super::submit::format_skill_prompt;
 use super::*;
 use crate::drawer::PreviewBody;
 use flowy_agent::{AgentWorkspace, FileEntry};
@@ -1716,27 +1715,6 @@ fn active_popover_enforces_mutual_exclusion_and_overlay_dismissal(
     let _ = std::fs::remove_dir_all(root);
 }
 
-#[test]
-fn format_skill_prompt_uses_real_slash_skill_protocol() {
-    let chip = crate::ports::SkillChip {
-        id: "flowy/xlsx-summary".into(),
-        title: "Excel Summary".into(),
-        summary: String::new(),
-        official: true,
-    };
-    assert_eq!(
-        format_skill_prompt(Some(&chip), "summarize Q3.xlsx"),
-        "/skill:flowy/xlsx-summary summarize Q3.xlsx"
-    );
-    // Never double-prefix if the user already typed `/skill:...`.
-    assert_eq!(
-        format_skill_prompt(Some(&chip), "/skill:other/foo run"),
-        "/skill:other/foo run"
-    );
-    assert_eq!(format_skill_prompt(Some(&chip), ""), "");
-    assert_eq!(format_skill_prompt(None, "plain prompt"), "plain prompt");
-}
-
 #[gpui::test]
 fn pr2b_entry_paths_create_zero_empty_sessions_and_new_task_resets_workspace(
     cx: &mut TestAppContext,
@@ -2272,17 +2250,27 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
         );
     });
 
-    // Cold-start deferred send with mounted `/skill:` preserves `/skill:` prefix & quote cleanly.
+    // Cold-start deferred send with mounted inline `/skill:` preserves Skill & quote cleanly.
     panel.update(cx, |panel, cx| {
-        panel.selected_skill = Some(crate::ports::SkillChip {
+        let skill = crate::ports::SkillChip {
             id: "flowy/xlsx-summary".into(),
             title: "表格总结".into(),
             summary: String::new(),
             official: true,
+        };
+        let prefill = panel.composer.update(cx, |composer, _| {
+            composer.prepare_skill_prefill_content(&skill, "整理本季度销售报表")
         });
+        panel.set_prompt_content(prefill, cx);
+        let compiled = panel.composer.read(cx).compile_submission(
+            panel.pending_prompt_content().as_ref(),
+            panel.active_quote.as_ref(),
+            cx,
+        );
+        assert_eq!(compiled.skills.len(), 1);
+        assert_eq!(compiled.skills[0].skill_id, "flowy/xlsx-summary");
         panel.catalog_loading = true;
         panel.cloud_ready = false;
-        panel.fill_prompt("整理本季度销售报表", cx);
         panel.send_prompt(cx);
         assert!(
             panel.active_quote.is_none(),
@@ -2291,9 +2279,9 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
         let pending = panel.agent.pending_acceptances();
         assert_eq!(pending.len(), 1);
         assert!(
-            pending[0]
-                .text
-                .starts_with("/skill:flowy/xlsx-summary > \u{275d} Flowy: 会话 A 的关键结论\n\n整理本季度销售报表"),
+            pending[0].text.starts_with(
+                "> \u{275d} Flowy: 会话 A 的关键结论\n\n整理本季度销售报表"
+            ),
             "packed deferred text was: {}",
             pending[0].text
         );

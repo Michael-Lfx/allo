@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Element, ElementId, Entity,
-    IntoElement, ParentElement, RenderOnce, SpringAnimation, SpringConfig,
-    Styled, Transformation, Window, div, px, radians,
+    IntoElement, ParentElement, Pixels, RenderOnce, Rgba, SpringAnimation,
+    SpringConfig, Styled, Transformation, Window, div, px, radians,
 };
 
+use crate::icons::Icon;
 use crate::{MotionPolicy, PrepaintBounds};
 
 /// Subtle fast opacity fade for hover tooltips and information popovers.
@@ -47,10 +48,27 @@ pub const COPY_FEEDBACK: Duration = Duration::from_millis(1200);
 pub const DRAWER_COPY_FEEDBACK: Duration = Duration::from_millis(1500);
 /// Auto-dismiss window for conversation archive undo notices.
 pub const ARCHIVE_UNDO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Vector stroke-draw animation duration for [`crate::drawn_icon::DrawnIcon`] hover playback.
+pub const DRAW_STROKE: Duration = Duration::from_millis(280);
+/// Minimum pointer-leave duration before [`crate::drawn_icon::DrawnIcon`] re-arms hover playback.
+pub(crate) const DRAW_ICON_REARM_COOLDOWN: Duration =
+    Duration::from_millis(120);
+/// Inline token paper-settle reveal duration.
+const TOKEN_SETTLE: Duration = Duration::from_millis(190);
+/// Composer sparkle nod / greeting gesture duration.
+pub const SPARKLE_NOD: Duration = Duration::from_millis(320);
+/// Brief post-send guard window before presenting the Stop control to prevent double-click cancellation.
+pub const STOP_AFTER_SEND_GUARD: Duration = Duration::from_millis(400);
 
 /// Entrance travel in pixels. Fading alone is invisible on a dark surface;
 /// movement is what the eye actually catches.
 pub const ENTER_OFFSET: f32 = 8.;
+/// Minimum composer editor height in logical pixels for [`soft_wrap_spring`].
+pub const COMPOSER_MIN_HEIGHT: f32 = 48.0;
+/// Maximum composer editor height in logical pixels for [`soft_wrap_spring`].
+pub const COMPOSER_MAX_HEIGHT: f32 = 168.0;
+const HOME_TO_CHAT_MAX_FLIP_PX: f32 = 48.0;
+const SPARKLE_NOD_DEGREES: f32 = 15.0;
 
 /// Snappy spring physics for compact floating surfaces (popovers, menus, icon flips).
 #[must_use]
@@ -70,6 +88,12 @@ pub const fn spring_sheet() -> SpringConfig {
 #[must_use]
 pub const fn spring_crit() -> SpringConfig {
     SpringConfig::new(400.0, 40.0, 1.0)
+}
+
+/// Fast critically damped spring (`omega_0 = 45 rad/s`, `zeta = 1.0`) for
+/// composer height transitions (`~135–160ms`, zero overshoot).
+const fn spring_composer_height() -> SpringConfig {
+    SpringConfig::new(2025.0, 90.0, 1.0)
 }
 
 /// Scales positional travel for accessibility: returns `0.0` under reduced
@@ -582,6 +606,243 @@ pub fn flip_row(
     }
 }
 
+/// Applies a FLIP horizontal glide driven by [`FlipState`] when `offset` is
+/// present and motion is active (e.g. closing gaps in an attachment tray row).
+pub fn horizontal_flip_row(
+    id: impl Into<ElementId>,
+    offset: Option<(u64, f32)>,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let scale = travel_scale(policy);
+    if let Some((epoch, offset_px)) = offset
+        && scale > 0.0
+        && offset_px.is_finite()
+        && offset_px.abs() >= 0.5
+    {
+        let keyed_id: ElementId =
+            (id.into(), gpui::SharedString::from(epoch.to_string())).into();
+        div()
+            .child(content)
+            .with_animation(
+                keyed_id,
+                Animation::new(FLIP).with_easing(flip_glide()),
+                move |el, delta| {
+                    el.relative().left(px(offset_px * scale * (1.0 - delta)))
+                },
+            )
+            .into_any_element()
+    } else {
+        content.into_any_element()
+    }
+}
+
+/// Gentle zero-overshoot `15°` nod on a sparkle [`Icon`] (`0 -> 15° -> 0` over
+/// [`SPARKLE_NOD`]). Renders statically with zero animation frames under
+/// [`MotionPolicy::Reduced`].
+pub fn sparkle_nod(
+    id: impl Into<ElementId>,
+    policy: MotionPolicy,
+    icon: Icon,
+) -> AnyElement {
+    if travel_scale(policy) <= 0.0 {
+        return icon.into_any_element();
+    }
+    let peak_rad = SPARKLE_NOD_DEGREES.to_radians();
+    icon.with_animation(
+        id,
+        Animation::new(SPARKLE_NOD).with_easing(pulsing_sine()),
+        move |el, t| {
+            el.with_transformation(Transformation::rotate(radians(
+                t * peak_rad,
+            )))
+        },
+    )
+    .into_any_element()
+}
+
+/// Monotonic text crossfade with subtle vertical arrival (`4px -> 0`) so text
+/// swaps remain legible on dark surfaces without bounce.
+pub fn text_crossfade(
+    id: impl Into<ElementId>,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let scale = travel_scale(policy);
+    if scale <= 0.0 {
+        return content.into_any_element();
+    }
+    div()
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(FAST).with_easing(out_quint()),
+            move |el, delta| {
+                el.opacity(delta)
+                    .relative()
+                    .top(px(4.0 * scale * (1.0 - delta)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Crisp `190ms` paper-settle reveal when a new inline token pill lands in the
+/// composer (`opacity 0.35 -> 1.0`, `2px -> 0` settle, zero overshoot).
+pub fn token_settle(
+    id: impl Into<ElementId>,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let scale = travel_scale(policy);
+    if scale <= 0.0 {
+        return content.into_any_element();
+    }
+    div()
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(TOKEN_SETTLE).with_easing(out_quint()),
+            move |el, delta| {
+                el.opacity(0.65_f32.mul_add(delta, 0.35))
+                    .relative()
+                    .top(px(2.0 * scale * (1.0 - delta)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Brief warm border pulse when an inline token is revived via Undo (`Ctrl+Z`).
+///
+/// Uses a crisp `1px` border fade (`0 -> 0.65 -> 0`) with zero glow halo or
+/// bounce, painted as an inset absolute overlay so the wrapped inline pill
+/// preserves identical layout width and height across [`MotionPolicy::Full`]
+/// and [`MotionPolicy::Reduced`].
+pub fn token_revive(
+    id: impl Into<ElementId>,
+    border_tint: Rgba,
+    corner_radius: Pixels,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    if travel_scale(policy) <= 0.0 {
+        return content.into_any_element();
+    }
+    div()
+        .relative()
+        .child(content)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(corner_radius)
+                .border_1()
+                .with_animation(
+                    id,
+                    Animation::new(MODERATE).with_easing(pulsing_sine()),
+                    move |el, t| el.border_color(border_tint.opacity(0.65 * t)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Clamps a measured composer content height into the bounded soft-wrap range
+/// between [`COMPOSER_MIN_HEIGHT`] and [`COMPOSER_MAX_HEIGHT`] (`48..=168px`).
+const fn clamp_composer_height(target_height_px: f32) -> f32 {
+    if target_height_px.is_finite() {
+        target_height_px.clamp(COMPOSER_MIN_HEIGHT, COMPOSER_MAX_HEIGHT)
+    } else {
+        COMPOSER_MIN_HEIGHT
+    }
+}
+
+/// Smoothly springs the composer editor shell height across soft-wrap line
+/// changes within `48..=168px` using a critically damped spring (`~135–160ms`).
+///
+/// Always applies a definite `.h(px(..))` so `Textarea`'s inner `h_full()`
+/// never collapses, and snaps immediately with zero spring frames under
+/// [`MotionPolicy::Reduced`].
+pub fn soft_wrap_spring(
+    id: impl Into<ElementId>,
+    target_height_px: f32,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let clamped = clamp_composer_height(target_height_px);
+    if travel_scale(policy) <= 0.0 {
+        return div()
+            .w_full()
+            .h(px(clamped))
+            .child(content)
+            .into_any_element();
+    }
+    div()
+        .w_full()
+        .child(content)
+        .with_spring(
+            id,
+            SpringAnimation::new(spring_composer_height())
+                .to(clamped)
+                .with_epsilon(0.35),
+            |el, height| el.h(px(clamp_composer_height(height))),
+        )
+        .into_any_element()
+}
+
+/// Upward launch cue for the composer send arrow (`0 -> -5px -> 0` over
+/// [`FAST`]) that returns cleanly to rest without overshoot.
+pub fn send_launch(
+    id: impl Into<ElementId>,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let scale = travel_scale(policy);
+    if scale <= 0.0 {
+        return content.into_any_element();
+    }
+    div()
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(FAST).with_easing(pulsing_sine()),
+            move |el, t| el.relative().top(px(-5.0 * scale * t)),
+        )
+        .into_any_element()
+}
+
+/// Bounded vertical FLIP transition for handing the shared composer surface
+/// from Home draft mode into `ActiveChat` mode (`|delta| <= 48px`).
+pub fn home_to_chat_flip(
+    id: impl Into<ElementId>,
+    delta_y_px: f32,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let scale = travel_scale(policy);
+    let clamped = if delta_y_px.is_finite() {
+        delta_y_px.clamp(-HOME_TO_CHAT_MAX_FLIP_PX, HOME_TO_CHAT_MAX_FLIP_PX)
+    } else {
+        0.0
+    };
+    let wrapper = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .justify_center()
+        .child(content);
+    if scale <= 0.0 || clamped.abs() < 0.5 {
+        return wrapper.into_any_element();
+    }
+    wrapper
+        .with_animation(
+            id,
+            Animation::new(FLIP).with_easing(flip_glide()),
+            move |el, delta| {
+                el.relative().top(px(clamped * scale * (1.0 - delta)))
+            },
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,6 +858,23 @@ mod tests {
         assert_eq!(COPY_FEEDBACK.as_millis(), 1200);
         assert_eq!(DRAWER_COPY_FEEDBACK.as_millis(), 1500);
         assert_eq!(ARCHIVE_UNDO_TIMEOUT.as_secs(), 5);
+        assert_eq!(DRAW_STROKE.as_millis(), 280);
+        assert_eq!(DRAW_ICON_REARM_COOLDOWN.as_millis(), 120);
+        assert_eq!(TOKEN_SETTLE.as_millis(), 190);
+        assert_eq!(SPARKLE_NOD.as_millis(), 320);
+        assert_eq!(STOP_AFTER_SEND_GUARD.as_millis(), 400);
+        assert!(
+            (clamp_composer_height(10.0) - COMPOSER_MIN_HEIGHT).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (clamp_composer_height(400.0) - COMPOSER_MAX_HEIGHT).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (clamp_composer_height(f32::NAN) - COMPOSER_MIN_HEIGHT).abs()
+                < f32::EPSILON
+        );
         assert!(SLOW.as_millis() < 800);
         assert!(FLIP.as_millis() < 400);
         assert!(AUTO_HEIGHT.as_millis() < 400);
@@ -1568,5 +1846,84 @@ mod tests {
             (red_start_y - red_end_y).abs() < 0.01,
             "reduced counter_roll_reveal must have 0 vertical travel"
         );
+    }
+
+    #[gpui::test]
+    fn token_revive_preserves_exact_pill_size_across_full_and_reduced(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct TokenReviveLayoutHarness {
+            full_bounds:
+                std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+            reduced_bounds:
+                std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+        }
+
+        impl gpui::Render for TokenReviveLayoutHarness {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<'_, Self>,
+            ) -> impl IntoElement {
+                let theme = crate::ResolvedTheme::default();
+                div()
+                    .w(px(260.))
+                    .h(px(64.))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .on_children_prepainted({
+                                let out = self.full_bounds.clone();
+                                move |bounds, _, _| {
+                                    out.set(bounds.first().copied());
+                                }
+                            })
+                            .child(token_revive(
+                                "revive-full",
+                                theme.focus_ring(),
+                                px(6.),
+                                MotionPolicy::Full,
+                                div().w(px(72.)).h(px(20.)),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .on_children_prepainted({
+                                let out = self.reduced_bounds.clone();
+                                move |bounds, _, _| {
+                                    out.set(bounds.first().copied());
+                                }
+                            })
+                            .child(token_revive(
+                                "revive-reduced",
+                                theme.focus_ring(),
+                                px(6.),
+                                MotionPolicy::Reduced,
+                                div().w(px(72.)).h(px(20.)),
+                            )),
+                    )
+            }
+        }
+
+        let full_bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let reduced_bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (_view, cx) = cx.add_window_view({
+            let full_bounds = full_bounds.clone();
+            let reduced_bounds = reduced_bounds.clone();
+            move |_, _| TokenReviveLayoutHarness {
+                full_bounds,
+                reduced_bounds,
+            }
+        });
+        cx.run_until_parked();
+
+        let full = full_bounds.get().expect("full token_revive measured");
+        let reduced =
+            reduced_bounds.get().expect("reduced token_revive measured");
+        assert_eq!(full.size, gpui::size(px(72.), px(20.)));
+        assert_eq!(reduced.size, gpui::size(px(72.), px(20.)));
+        assert_eq!(full.size, reduced.size);
     }
 }

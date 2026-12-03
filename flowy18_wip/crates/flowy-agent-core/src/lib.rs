@@ -58,9 +58,10 @@ pub use transport::{
 };
 
 pub use types::{
-    ArtifactReceipt, CancelToken, ContentBlock, Message, MessageId,
-    MessageSource, PromptTurn, Role, TodoItem, TodoSink, TodoStatus,
-    ToolCallArgs, ToolExecutionResult, ToolRunContext, ToolSchema,
+    ArtifactReceipt, AttachmentReference, CancelToken, ContentBlock,
+    ContextReference, MAX_SKILL_INVOCATIONS, Message, MessageId, MessageSource,
+    PromptSubmission, PromptTurn, Role, SkillInvocationRef, TodoItem, TodoSink,
+    TodoStatus, ToolCallArgs, ToolExecutionResult, ToolRunContext, ToolSchema,
 };
 
 #[cfg(test)]
@@ -213,11 +214,22 @@ mod router_core_tests {
         assert_eq!(engine.child_session_ids("r-1"), vec!["w-1".to_owned()]);
 
         let sub_id = format!("submission-{:032x}", 42_u128);
+        let structured_followup = PromptSubmission {
+            text: "second question".into(),
+            display_text: Some("/demo second question".into()),
+            skills: vec![SkillInvocationRef {
+                skill_id: "owner/demo@1.0.0".into(),
+                display_label: "demo".into(),
+            }],
+            references: Vec::new(),
+            attachments: Vec::new(),
+        };
         let item = PendingRouterFollowup {
             submission_id: sub_id,
-            text: "second question".into(),
+            text: "/demo second question".into(),
             reply_to_object_id: None,
             created_at_ms: 10,
+            submission: Some(structured_followup.clone()),
         };
         assert_eq!(
             engine
@@ -240,6 +252,7 @@ mod router_core_tests {
                         text: "third".into(),
                         reply_to_object_id: None,
                         created_at_ms: 11,
+                        submission: None,
                     },
                     1,
                 )
@@ -278,7 +291,19 @@ mod router_core_tests {
                 .worker_id,
             "w-1"
         );
-        assert_eq!(reopened.pending_router_followups("r-1").len(), 1);
+        let reopened_followups = reopened.pending_router_followups("r-1");
+        assert_eq!(reopened_followups.len(), 1);
+        assert_eq!(
+            reopened_followups[0].submission.as_ref(),
+            Some(&structured_followup),
+            "PendingRouterFollowup.submission must persist across Engine reload"
+        );
+        // Legacy PendingRouterFollowup JSON without `submission` deserializes cleanly.
+        let legacy_followup: PendingRouterFollowup = serde_json::from_str(
+            r#"{"submission_id":"sub-legacy","text":"legacy","created_at_ms":1}"#,
+        )
+        .expect("deserialize legacy PendingRouterFollowup");
+        assert!(legacy_followup.submission.is_none());
 
         // Starting the queued follow-up pops it atomically in Engine::prepare.
         let rt = tokio::runtime::Runtime::new().unwrap();

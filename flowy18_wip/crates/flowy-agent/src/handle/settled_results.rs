@@ -741,6 +741,7 @@ mod tests {
                 text: "Follow-up".into(),
                 reply_to_object_id: None,
                 created_at_ms: 1_000,
+                submission: None,
             },
         );
         assert!(

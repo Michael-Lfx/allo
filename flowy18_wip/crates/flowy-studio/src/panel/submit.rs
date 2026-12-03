@@ -17,23 +17,6 @@ fn new_submission_id() -> u128 {
     (timestamp << 32) | u128::from(std::process::id() ^ (sequence as u32))
 }
 
-/// Formats an outgoing prompt using `flowy-agent`'s real `/skill:<owner>/<slug>`
-/// invocation protocol when an installed skill chip is mounted.
-pub(super) fn format_skill_prompt(
-    selected: Option<&crate::ports::SkillChip>,
-    trimmed: &str,
-) -> String {
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if let Some(skill) = selected
-        && !trimmed.starts_with("/skill:")
-    {
-        return format!("/skill:{} {trimmed}", skill.id);
-    }
-    trimmed.to_owned()
-}
-
 impl StudioPanel {
     pub(super) fn sync_quote_session(&mut self) {
         let current = self.agent.active_session_id();
@@ -52,6 +35,9 @@ impl StudioPanel {
         self.submission_pending = false;
         self.submission_stop = None;
         self.submission = None;
+        let _ = self
+            .composer
+            .update(cx, |composer, _| composer.rollback_submit_transaction());
         self.refresh_working(cx);
     }
 
@@ -228,12 +214,20 @@ impl StudioPanel {
         self.draft_workspace = None;
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
+        self.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+            composer.sync_draft_context(
+                crate::composer::ComposerSurfaceMode::ActiveChat,
+                Some(&new_router_id),
+            );
+        });
         self.set_prompt_text(draft_text, cx);
         self.sync_receipts();
         self.refresh_active_workspace_availability();
         self.refresh_chat(cx);
         self.refresh_board_snapshot();
         self.refresh_trace_cache();
+        self.refresh_mention_threads();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
         cx.notify();
@@ -248,28 +242,38 @@ impl StudioPanel {
             self.emit_notice(Some("library.loading"), cx);
             return;
         }
+        if self.composer.read(cx).has_invalid_attachments() {
+            self.emit_notice(Some("composer.attachment_invalid_notice"), cx);
+            return;
+        }
         let model = self.catalog.selected_model().map(|m| m.id.clone());
-        // Text queued for the next render has not reached the prompt state yet;
-        // it is still what the user asked to send.
+        // Text or rich token content queued for the next render has not reached
+        // the prompt state yet; it is still what the user asked to send.
         let typed = self.prompt_text(cx);
-        let trimmed = typed.trim();
-        let trimmed_draft = trimmed.to_owned();
-        let after_skill =
-            format_skill_prompt(self.selected_skill.as_ref(), trimmed);
+        let trimmed_draft = typed.trim().to_owned();
         let submitted_quote = self.active_quote.clone();
-        let text = crate::composer::compose_quoted_prompt(
+        let pending_override = self.pending_prompt_content();
+        let submission = self.composer.read(cx).compile_submission(
+            pending_override.as_ref(),
             submitted_quote.as_ref(),
-            &after_skill,
+            cx,
         );
+        let text = if submission.text.trim().is_empty() {
+            submission.display_text.clone().unwrap_or_default()
+        } else {
+            submission.text.clone()
+        };
         tracing::debug!(
             target: "flowy.prompt",
             stage = "StudioPanel::send_prompt",
             cloud_ready = self.cloud_ready,
             model = ?model,
             chars = text.chars().count(),
+            skills = submission.skills.len(),
+            refs = submission.references.len(),
             "enter"
         );
-        if after_skill.is_empty() {
+        if submission.is_empty() {
             tracing::debug!(
                 target: "flowy.prompt",
                 stage = "StudioPanel::send_prompt",
@@ -354,7 +358,8 @@ impl StudioPanel {
                 return;
             }
             let accepted = if let Some(router_id) = active_session.as_deref() {
-                self.agent.accept_deferred_router(router_id, &text)
+                self.agent
+                    .accept_deferred_router_submission(router_id, submission)
             } else {
                 let draft_origin = match &draft_workspace {
                     Some(ws) => flowy_agent::SessionOrigin::Project {
@@ -363,8 +368,8 @@ impl StudioPanel {
                     },
                     None => flowy_agent::SessionOrigin::Home,
                 };
-                self.agent.accept_deferred_draft(
-                    &text,
+                self.agent.accept_deferred_draft_submission(
+                    submission,
                     draft_origin,
                     draft_workspace,
                     flowy_agent::SessionRole::Router,
@@ -378,6 +383,13 @@ impl StudioPanel {
                         receipt = %receipt.id,
                         "accepted-deferred"
                     );
+                    self.composer.update(cx, |composer, cx| {
+                        composer.commit_deferred_submission(
+                            pending_override.as_ref(),
+                            submitted_quote.clone(),
+                            cx,
+                        );
+                    });
                     self.set_prompt_text("", cx);
                     self.active_quote = None;
                     if let Some(sid) = active_session.as_deref() {
@@ -411,6 +423,13 @@ impl StudioPanel {
         self.submission_pending = true;
         let stop = Arc::new(AtomicBool::new(false));
         self.submission_stop = Some(stop.clone());
+        self.composer.update(cx, |composer, cx| {
+            composer.begin_submit_transaction(
+                pending_override.as_ref(),
+                submitted_quote.clone(),
+                cx,
+            );
+        });
         self.refresh_working(cx);
         self.refresh_popover_works();
         cx.notify();
@@ -418,7 +437,6 @@ impl StudioPanel {
         let expected_generation = agent.context_generation();
         let expected_active = active_session;
         let expected_workspace = self.draft_workspace();
-        let submitted_text = text.clone();
         let expected = expected_active.clone();
         let worker_stop = stop.clone();
         let worker_agent = agent.clone();
@@ -430,9 +448,9 @@ impl StudioPanel {
             }) {
                 Err("project.folder_unavailable")
             } else {
-                worker_agent.submit_router_chat_if_active(
+                worker_agent.submit_router_submission_if_active(
                     id,
-                    &submitted_text,
+                    submission,
                     expected.as_deref(),
                     expected_generation,
                     expected_workspace,
@@ -480,6 +498,10 @@ impl StudioPanel {
                         if active.as_deref() == Some(session_id.as_str()) =>
                     {
                         panel.submission = None;
+                        panel.composer.update(cx, |composer, cx| {
+                            composer
+                                .commit_submit_transaction(draft_matches, cx);
+                        });
                         if draft_matches {
                             panel.set_prompt_text("", cx);
                         }
@@ -497,6 +519,7 @@ impl StudioPanel {
                         panel.surface = StudioSurface::Chat;
                         panel.refresh_chat(cx);
                         panel.refresh_board_snapshot();
+                        panel.refresh_mention_threads();
                         panel.emit_notice(None, cx);
                         cx.emit(StudioEvent::SessionsChanged);
                     }
@@ -504,6 +527,9 @@ impl StudioPanel {
                         // User switched context mid-send: keep the new context's
                         // draft untouched while refreshing sessions/board.
                         panel.submission = None;
+                        panel.composer.update(cx, |composer, cx| {
+                            composer.commit_submit_transaction(true, cx);
+                        });
                         if submitted_quote.is_some()
                             && panel.draft_quotes.get(&session_id)
                                 == submitted_quote.as_ref()
@@ -511,18 +537,27 @@ impl StudioPanel {
                             panel.draft_quotes.remove(&session_id);
                         }
                         panel.refresh_board_snapshot();
+                        panel.refresh_mention_threads();
                         cx.emit(StudioEvent::SessionsChanged);
                     }
                     Err(key)
                         if active == expected_active
                             || expected_active.is_none() =>
                     {
+                        let _ = panel.composer.update(cx, |composer, _| {
+                            composer.rollback_submit_transaction()
+                        });
                         if !draft_matches {
                             panel.submission = None;
                         }
                         panel.emit_notice(Some(key), cx);
                     }
-                    _ => panel.submission = None,
+                    _ => {
+                        let _ = panel.composer.update(cx, |composer, _| {
+                            composer.rollback_submit_transaction()
+                        });
+                        panel.submission = None;
+                    }
                 }
                 panel.refresh_working(cx);
                 cx.notify();
@@ -631,11 +666,27 @@ impl StudioPanel {
     }
 
     /// The prompt text the user sees, including text queued for the next render.
-    pub(super) fn prompt_text(&self, cx: &Context<'_, Self>) -> String {
-        match self.prompt_pending.as_deref() {
-            Some(pending) => pending.to_owned(),
-            None => self.prompt.read(cx).value().to_string(),
+    pub(crate) fn prompt_text(&self, cx: &Context<'_, Self>) -> String {
+        if let Some(pending) = self.prompt_pending.as_deref() {
+            return pending.to_owned();
         }
+        if let Some(content) = self.prompt_pending_content.as_ref() {
+            return content.text().to_string();
+        }
+        self.prompt.read(cx).value().to_string()
+    }
+
+    /// Queued programmatic prompt content (rich tokens or plain text) awaiting
+    /// installation into `TextareaState` on the next render pass.
+    pub(crate) fn pending_prompt_content(
+        &self,
+    ) -> Option<flowy_ui::InputContent> {
+        if let Some(content) = self.prompt_pending_content.as_ref() {
+            return Some(content.clone());
+        }
+        self.prompt_pending
+            .as_deref()
+            .map(flowy_ui::InputContent::new)
     }
 
     /// Queue prompt text for the render pass.
@@ -649,25 +700,36 @@ impl StudioPanel {
         text: impl Into<String>,
         cx: &mut Context<'_, Self>,
     ) {
+        self.prompt_pending_content = None;
         self.prompt_pending = Some(text.into());
         cx.notify();
     }
 
-    /// Install queued prompt text once a window is available.
+    /// Queue rich [`flowy_ui::InputContent`] (preserving inline tokens) for
+    /// the next render pass.
+    pub(crate) fn set_prompt_content(
+        &mut self,
+        content: flowy_ui::InputContent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.prompt_pending = None;
+        self.prompt_pending_content = Some(content);
+        cx.notify();
+    }
+
+    /// Install queued prompt text or rich content once a window is available.
     pub(super) fn apply_prompt_pending(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(text) = self.prompt_pending.take() else {
+        let Some(content) = self.prompt_pending_content.take().or_else(|| {
+            self.prompt_pending.take().map(flowy_ui::InputContent::new)
+        }) else {
             return;
         };
-        self.prompt.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-            // `set_value` resets a multi-line selection to the start; a
-            // programmatic fill leaves the caret where typing continues.
-            let end = state.value().len();
-            state.set_selected_range(end..end, cx);
+        self.composer.update(cx, |composer, cx| {
+            composer.apply_programmatic_content(content, window, cx);
         });
     }
 
@@ -680,13 +742,51 @@ impl StudioPanel {
         self.fill_prompt(&text, cx);
     }
 
-    /// Fills the prompt from a starter. Picking one means "show me this
-    /// prompt", so an existing draft is replaced without asking.
-    pub(crate) fn request_fill_prompt(
-        &mut self,
-        text: String,
+    pub(crate) fn mount_composer_skill(
+        &self,
+        skill: flowy_agent::SkillInvocationRef,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.fill_prompt(&text, cx);
+        self.composer.update(cx, |composer, cx| {
+            composer.mount_skill(&skill, window, cx);
+        });
+    }
+
+    pub(crate) fn pick_composer_local_files(&self, cx: &Context<'_, Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(self.t("composer.add_local_files").into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = picked.await;
+            let _ = weak.update(cx, |panel, cx| {
+                let Ok(Ok(Some(paths))) = result else {
+                    return;
+                };
+                if paths.is_empty() {
+                    return;
+                }
+                panel.pending_picked_files.extend(paths);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_pending_picked_files(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.pending_picked_files.is_empty() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.pending_picked_files);
+        self.composer.update(cx, |composer, cx| {
+            composer.insert_local_files(paths, window, cx);
+        });
     }
 }

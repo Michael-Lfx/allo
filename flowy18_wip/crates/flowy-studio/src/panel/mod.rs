@@ -277,6 +277,7 @@ pub struct StudioPanel {
     pub(crate) popover_works: crate::router_works::PopoverWorksSnapshot,
     pub(crate) local_env: crate::ports::LocalEnvSnapshot,
     pub(crate) workspace_width_px: f32,
+    pub(crate) workspace_height_px: f32,
     pub(crate) board_state: crate::board::BoardState,
     pub(crate) trace_filter: crate::board::TraceFilter,
     /// Dirty-cached redacted traces for the currently open Trace tab so
@@ -287,8 +288,18 @@ pub struct StudioPanel {
     pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
     pub(crate) drawer_open: bool,
     pub(crate) drawer_expanded: bool,
-    pub(crate) selected_skill: Option<crate::ports::SkillChip>,
     pub(crate) installed_skills: Vec<crate::ports::SkillChip>,
+    pub(crate) home_sparkle_epoch: u64,
+    pub(crate) home_greeting_epoch: u64,
+    pub(crate) home_sparkle_clicks: u8,
+    pub(crate) starter_confirm: Option<usize>,
+    pub(crate) home_recovery_available: bool,
+    pub(crate) pending_picked_files: Vec<PathBuf>,
+    /// Event-driven cached `@` mention seeds so `Render::render` never scans
+    /// `AgentHandle::list_sessions()` or clones feed artifacts per frame.
+    pub(crate) cached_mention_deliverables:
+        Vec<crate::composer::DeliverableMentionSeed>,
+    pub(crate) cached_mention_threads: Vec<crate::composer::ThreadMentionSeed>,
     pub(crate) board_generation: u64,
     pub(crate) last_board_refresh: Option<std::time::Instant>,
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,
@@ -363,6 +374,8 @@ pub struct StudioPanel {
     /// Prompt text waiting for the next render, which is the first point after
     /// most callers where a `Window` is available to install it.
     prompt_pending: Option<String>,
+    /// Rich prompt content (including inline tokens) waiting for the next render.
+    prompt_pending_content: Option<flowy_ui::InputContent>,
     _prompt_sub: gpui::Subscription,
     pump: Option<Task<()>>,
 }
@@ -440,12 +453,36 @@ impl StudioPanel {
         });
         let prompt_sub = cx.subscribe(
             &prompt,
-            |panel, _, _: &gpui_kit::base::input::InputEvent, cx| {
-                if !panel.submission_pending {
-                    panel.submission = None;
-                }
-                if panel.surface != StudioSurface::Chat {
-                    cx.notify();
+            |panel, _, event: &gpui_kit::base::input::InputEvent, cx| {
+                match event {
+                    gpui_kit::base::input::InputEvent::Focus => {
+                        if panel.surface == StudioSurface::Home {
+                            panel.bump_home_sparkle(cx);
+                        }
+                    }
+                    gpui_kit::base::input::InputEvent::Change => {
+                        panel.starter_confirm = None;
+                        if panel.surface == StudioSurface::Home {
+                            panel.home_recovery_available = false;
+                        }
+                        if !panel.submission_pending {
+                            panel.submission = None;
+                        }
+                        if panel.surface != StudioSurface::Chat {
+                            cx.notify();
+                        }
+                    }
+                    gpui_kit::base::input::InputEvent::Blur
+                    | gpui_kit::base::input::InputEvent::PressEnter {
+                        ..
+                    } => {
+                        if !panel.submission_pending {
+                            panel.submission = None;
+                        }
+                        if panel.surface != StudioSurface::Chat {
+                            cx.notify();
+                        }
+                    }
                 }
             },
         );
@@ -567,6 +604,7 @@ impl StudioPanel {
                 prompt.clone(),
                 i18n.clone(),
                 model,
+                Some(&store_root),
                 cx,
             )
         });
@@ -593,10 +631,6 @@ impl StudioPanel {
                         panel.toggle_popover(ActivePopover::AddMenu);
                         cx.notify();
                     }
-                    ComposerEvent::OpenAddMenu => {
-                        panel.open_popover(ActivePopover::AddMenu);
-                        cx.notify();
-                    }
                     ComposerEvent::WorkspaceMenu => {
                         panel.toggle_popover(ActivePopover::WorkspacePicker);
                         cx.notify();
@@ -605,8 +639,24 @@ impl StudioPanel {
                         panel.close_all_popovers();
                         panel.bind_default_workspace(cx);
                     }
-                    ComposerEvent::ClearSkill => {
-                        panel.selected_skill = None;
+                    ComposerEvent::SkillLimitReached => {
+                        panel.emit_notice(
+                            Some("composer.skill_limit_reached"),
+                            cx,
+                        );
+                    }
+                    ComposerEvent::Notice(key) => {
+                        panel.emit_notice(Some(key), cx);
+                    }
+                    ComposerEvent::HomeDraftRestored(quote) => {
+                        panel.home_recovery_available = false;
+                        if let Some(q) = quote {
+                            panel.active_quote = Some(q.clone());
+                        }
+                        cx.notify();
+                    }
+                    ComposerEvent::HomeDraftDismissed => {
+                        panel.home_recovery_available = false;
                         cx.notify();
                     }
                     ComposerEvent::ClearQuote => {
@@ -624,8 +674,16 @@ impl StudioPanel {
                             cx,
                         );
                     }
+                    ComposerEvent::NewTask => {
+                        panel.new_task(cx);
+                    }
+                    ComposerEvent::TokenActivated(action) => {
+                        panel.handle_composer_token_action(action, cx);
+                    }
                 }
             });
+        let home_recovery_available =
+            composer.read(cx).recoverable_home_draft_excerpt().is_some();
         let status = agent.turn_status();
         let (recent_workspaces, recent_workspace_store_failed) =
             match crate::workspaces::load_or_migrate(&store_root) {
@@ -699,6 +757,9 @@ impl StudioPanel {
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
             local_env: crate::ports::LocalEnvSnapshot::default(),
             workspace_width_px: 0.0,
+            workspace_height_px: 0.0,
+            cached_mention_deliverables: Vec::new(),
+            cached_mention_threads: Vec::new(),
             board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,
@@ -706,8 +767,13 @@ impl StudioPanel {
             drawer_tab_scroll: gpui::ScrollHandle::new(),
             drawer_open: false,
             drawer_expanded: false,
-            selected_skill: None,
             installed_skills: Vec::new(),
+            home_sparkle_epoch: 0,
+            home_greeting_epoch: 0,
+            home_sparkle_clicks: 0,
+            starter_confirm: None,
+            home_recovery_available,
+            pending_picked_files: Vec::new(),
             board_generation: 0,
             last_board_refresh: None,
             last_popover_works_refresh: None,
@@ -759,11 +825,13 @@ impl StudioPanel {
             draft_quotes: std::collections::HashMap::new(),
             _quote_sub: quote_sub,
             prompt_pending: None,
+            prompt_pending_content: None,
             _prompt_sub: prompt_sub,
             pump: None,
         };
         panel.start_pump(cx);
         panel.refresh_chat(cx);
+        panel.refresh_mention_threads();
         panel.refresh_board_snapshot();
         panel.refresh_local_env();
         // A persisted failed status must be visible on the first frame too.
@@ -957,6 +1025,7 @@ impl StudioPanel {
         let status_changed = self.status != prev_status;
         if structural_update || status_changed {
             self.refresh_board_snapshot();
+            self.refresh_mention_threads();
             self.last_trace_refresh = Some(std::time::Instant::now());
         } else {
             let active_sid = self.agent.active_session_id();
@@ -1193,6 +1262,7 @@ impl StudioPanel {
             .update(cx, |composer, cx| composer.sync_i18n(i18n.clone(), cx));
         self.feed.update(cx, |feed, cx| feed.sync_i18n(i18n, cx));
         self.refresh_working(cx);
+        self.refresh_mention_threads();
         self.refresh_board_snapshot();
         cx.notify();
     }
@@ -1296,6 +1366,73 @@ impl StudioPanel {
     pub fn note(&mut self, key: &'static str, cx: &mut Context<'_, Self>) {
         self.emit_notice(Some(key), cx);
     }
+
+    pub(crate) fn refresh_mention_deliverables(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        self.cached_mention_deliverables = self
+            .feed
+            .read(cx)
+            .artifact_items()
+            .into_iter()
+            .take(40)
+            .map(|item| crate::composer::DeliverableMentionSeed {
+                artifact_id: item.id,
+                display_name: item.title,
+                subtitle: (!item.description.trim().is_empty())
+                    .then_some(item.description),
+            })
+            .collect();
+    }
+
+    pub(crate) fn refresh_mention_threads(&mut self) {
+        self.cached_mention_threads = self
+            .agent
+            .list_sessions()
+            .into_iter()
+            .filter(|s| !s.archived)
+            .take(40)
+            .map(|session| {
+                let title = crate::ports::redact_trace_text(&session.title);
+                let title = if title.trim().is_empty() {
+                    self.t("dock.chief_assistant")
+                } else {
+                    title
+                };
+                crate::composer::ThreadMentionSeed {
+                    session_id: session.id,
+                    title,
+                    subtitle: None,
+                }
+            })
+            .collect();
+    }
+
+    fn handle_composer_token_action(
+        &mut self,
+        action: &crate::composer::TokenVisualAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match action {
+            crate::composer::TokenVisualAction::RevealWorkspaceFile(path) => {
+                self.reveal_file(&path.to_string_lossy(), cx);
+            }
+            crate::composer::TokenVisualAction::PreviewArtifact(id) => {
+                cx.emit(StudioEvent::PreviewArtifact(id.clone()));
+            }
+            crate::composer::TokenVisualAction::OpenConversation(sid) => {
+                self.open_session(sid, cx);
+            }
+            crate::composer::TokenVisualAction::OpenExternalUrl(url) => {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let _ = open::that(url);
+                }
+            }
+            crate::composer::TokenVisualAction::InspectSkill(_)
+            | crate::composer::TokenVisualAction::InspectPastedSnippet(_) => {}
+        }
+    }
 }
 
 impl Render for StudioPanel {
@@ -1304,13 +1441,23 @@ impl Render for StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        self.apply_prompt_pending(window, cx);
-        self.apply_pending_card_scroll_and_focus(window, cx);
         let model_label = self.model_label();
         let can_submit = self.can_submit_prompt();
         let active_sid = self.agent.active_session_id();
+        let surface_mode = if self.surface == StudioSurface::Chat {
+            crate::composer::ComposerSurfaceMode::ActiveChat
+        } else {
+            crate::composer::ComposerSurfaceMode::HomeDraft
+        };
         let show_workspace_picker = self.surface == StudioSurface::Home;
         let bound_draft = self.draft_workspace.as_deref();
+        let mention_workspace_root = if self.surface == StudioSurface::Home {
+            self.draft_workspace.clone()
+        } else {
+            self.agent
+                .active_bound_workspace()
+                .or_else(|| self.draft_workspace.clone())
+        };
         let workspace_label = bound_draft.map_or_else(
             || self.t("composer.workspace_default"),
             crate::workspaces::folder_basename,
@@ -1319,10 +1466,6 @@ impl Render for StudioPanel {
             gpui::SharedString::from(crate::ports::display_path(root))
         });
         let workspace_bound = bound_draft.is_some();
-        let skill_label = self
-            .selected_skill
-            .as_ref()
-            .map(|skill| gpui::SharedString::from(skill.title.clone()));
         let stop_targets = active_sid
             .as_deref()
             .map_or_default(|sid| self.agent.session_stop_targets(sid));
@@ -1334,7 +1477,32 @@ impl Render for StudioPanel {
                 self.agent.session_role(sid)
                     == flowy_agent::SessionRole::Standard
             });
+        let draft_recovery = (self.surface == StudioSurface::Home
+            && self.home_recovery_available
+            && self.composer.read(cx).is_editor_empty(cx))
+        .then(|| {
+            self.composer.read(cx).recoverable_home_draft_excerpt().map(
+                |excerpt| {
+                    let preview_excerpt = if excerpt.is_empty() {
+                        self.t("composer.home_recovery_prefix")
+                    } else {
+                        format!(
+                            "{}: {excerpt}",
+                            self.t("composer.home_recovery_prefix")
+                        )
+                    };
+                    crate::composer::banners::DraftRecoveryBannerSpec {
+                        preview_excerpt,
+                        restore_label: self.t("composer.restore_home_draft"),
+                        dismiss_label: self.t("composer.dismiss_home_draft"),
+                    }
+                },
+            )
+        })
+        .flatten();
         let composer_state = crate::composer::ComposerViewState {
+            surface_mode,
+            active_session_id: active_sid,
             model: self.model,
             model_menu_open: self.is_model_menu_open(),
             running: self.submission_pending
@@ -1350,14 +1518,24 @@ impl Render for StudioPanel {
             workspace_label: gpui::SharedString::from(workspace_label),
             workspace_full_path,
             workspace_bound,
-            skill_label,
+            mention_workspace_root,
+            installed_skills: self.installed_skills.clone(),
+            deliverables: self.cached_mention_deliverables.clone(),
+            threads: self.cached_mention_threads.clone(),
             active_quote: self.active_quote.clone(),
             revision_target: self.revision_target.clone(),
+            draft_recovery,
             add_menu_open: self.is_add_menu_open(),
         };
+        // Synchronize composer surface/session draft key BEFORE applying any
+        // queued programmatic prompt so session/surface switches never stamp
+        // into the previous session's or Home's persisted draft slot.
         self.composer.update(cx, |composer, cx| {
             composer.sync_state(composer_state, cx);
         });
+        self.apply_prompt_pending(window, cx);
+        self.apply_pending_picked_files(window, cx);
+        self.apply_pending_card_scroll_and_focus(window, cx);
         self.workspace(window, cx)
     }
 }

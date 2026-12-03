@@ -38,6 +38,7 @@ fn review_attention_blocks_existing_worker_continuation_and_revision() {
         caller_submission_id: None,
         completes_request: true,
         dependency: None,
+        ..Default::default()
     };
     let first = handle
         .inner
@@ -108,6 +109,7 @@ fn read_only_dispatch_with_deliverables_is_rejected_before_queueing() {
         caller_submission_id: None,
         completes_request: true,
         dependency: None,
+        ..Default::default()
     };
     let err = handle
         .inner
@@ -132,6 +134,7 @@ fn read_only_dispatch_with_deliverables_is_rejected_before_queueing() {
                 caller_submission_id: None,
                 completes_request: true,
                 dependency: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -150,6 +153,7 @@ fn read_only_dispatch_with_deliverables_is_rejected_before_queueing() {
                 caller_submission_id: None,
                 completes_request: true,
                 dependency: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -264,6 +268,7 @@ fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
             expected_deliverables: Vec::new(),
             dependency_context: None,
             attribution: SubmissionAttribution::default(),
+            structured_submission: None,
             heartbeat_cancel: CancelToken::new(),
         },
     );
@@ -11929,6 +11934,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
                 mode: DependencyMode::CurrentValid,
                 pinned_version: None,
             }),
+            ..Default::default()
         },
     );
     assert!(
@@ -11952,6 +11958,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
                 mode: DependencyMode::PinnedVersion,
                 pinned_version: Some(0),
             }),
+            ..Default::default()
         },
     );
     assert!(zero_pin.is_err(), "pinned_version == 0 must be rejected");
@@ -17890,4 +17897,1535 @@ fn open_goal_continues_after_a_prerequisite_and_rejects_the_same_brief() {
     assert_eq!(goal.steps.len(), 2);
     assert_eq!(goal.continuations_used, 1);
     assert_eq!(goal.objective, "refactor the service");
+}
+
+#[cfg(windows)]
+fn create_router_test_dir_link(
+    link: &std::path::Path,
+    target: &std::path::Path,
+) {
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &link.to_string_lossy(),
+            &target.to_string_lossy(),
+        ])
+        .status()
+        .expect("invoke cmd mklink /J");
+    assert!(status.success(), "mklink /J failed");
+}
+
+#[cfg(unix)]
+fn create_router_test_dir_link(
+    link: &std::path::Path,
+    target: &std::path::Path,
+) {
+    std::os::unix::fs::symlink(target, link).expect("create dir symlink");
+}
+
+#[test]
+fn composer_structured_submission_propagates_skills_refs_and_readonly_attachments_to_worker()
+ {
+    use flowy_agent_core::{
+        AttachmentReference, ContextReference, PromptSubmission,
+        SkillInvocationRef,
+    };
+    use flowy_skills::{InstallOrigin, InstalledSkill, parse_skill_id};
+
+    let root = temp_dir("p1-1-propagation");
+    let data_root = root.join("data");
+    let staged_dir = data_root.join("composer_staged");
+    let external_dir = root.join("external_attachments");
+    let forbidden_dir = root.join("forbidden_secrets");
+    std::fs::create_dir_all(&staged_dir).unwrap();
+    std::fs::create_dir_all(&external_dir).unwrap();
+    std::fs::create_dir_all(&forbidden_dir).unwrap();
+
+    let authorized_note = external_dir.join("authorized_note.txt");
+    let forbidden_note = forbidden_dir.join("forbidden_note.txt");
+    let staged_paste = staged_dir.join("paste-e2e.txt");
+    let unwhitelisted_staged = staged_dir.join("other-session-secret.txt");
+    std::fs::write(&authorized_note, "SECRET_AUTHORIZED_TOKEN_42").unwrap();
+    std::fs::write(&forbidden_note, "FORBIDDEN_TOKEN_99").unwrap();
+    std::fs::write(&staged_paste, "STAGED_PASTE_TOKEN_77").unwrap();
+    std::fs::write(&unwhitelisted_staged, "FORBIDDEN_STAGED_TOKEN_88").unwrap();
+
+    let escape_junc = staged_dir.join("escape_junc");
+    create_router_test_dir_link(&escape_junc, &forbidden_dir);
+    let escaped_note = escape_junc.join("forbidden_note.txt");
+
+    let alpha_root = root.join("skills/alpha");
+    let beta_root = root.join("skills/beta");
+    std::fs::create_dir_all(&alpha_root).unwrap();
+    std::fs::create_dir_all(&beta_root).unwrap();
+    std::fs::write(
+        alpha_root.join("SKILL.md"),
+        "---\nname: alpha\n---\nAlpha instructions.",
+    )
+    .unwrap();
+    std::fs::write(
+        beta_root.join("SKILL.md"),
+        "---\nname: beta\n---\nBeta instructions.",
+    )
+    .unwrap();
+
+    let skills = vec![
+        InstalledSkill {
+            id: parse_skill_id("owner", "alpha", "1.0.0").unwrap(),
+            name: "alpha".into(),
+            description: "Alpha skill".into(),
+            root: alpha_root.clone(),
+            skill_path: alpha_root.join("SKILL.md"),
+            content: "---\nname: alpha\n---\nAlpha instructions.".into(),
+            auto_invoke: false,
+            scripts_enabled: false,
+            origin: InstallOrigin::Community,
+            latest_version: Some("1.0.0".into()),
+        },
+        InstalledSkill {
+            id: parse_skill_id("owner", "beta", "1.0.0").unwrap(),
+            name: "beta".into(),
+            description: "Beta skill".into(),
+            root: beta_root.clone(),
+            skill_path: beta_root.join("SKILL.md"),
+            content: "---\nname: beta\n---\nBeta instructions.".into(),
+            auto_invoke: false,
+            scripts_enabled: true,
+            origin: InstallOrigin::Community,
+            latest_version: Some("1.0.0".into()),
+        },
+    ];
+
+    let shell_tool = if cfg!(windows) { "powershell" } else { "bash" };
+    let worker1_step = Arc::new(AtomicUsize::new(0));
+    let worker1_results = Arc::new(Mutex::new(Vec::<String>::new()));
+    let worker1_prompt = Arc::new(Mutex::new(String::new()));
+    let router_turn1_system = Arc::new(Mutex::new(String::new()));
+    let router_turn1_user = Arc::new(Mutex::new(String::new()));
+    let worker2_result = Arc::new(Mutex::new(String::new()));
+    let worker2_prompt = Arc::new(Mutex::new(String::new()));
+
+    let w1_step_c = Arc::clone(&worker1_step);
+    let w1_results_c = Arc::clone(&worker1_results);
+    let w1_prompt_c = Arc::clone(&worker1_prompt);
+    let r1_sys_c = Arc::clone(&router_turn1_system);
+    let r1_usr_c = Arc::clone(&router_turn1_user);
+    let w2_res_c = Arc::clone(&worker2_result);
+    let w2_prompt_c = Arc::clone(&worker2_prompt);
+    let auth_path_str = authorized_note.display().to_string();
+    let staged_path_str = staged_paste.display().to_string();
+    let unwhitelisted_staged_str = unwhitelisted_staged.display().to_string();
+    let forbidden_path_str = forbidden_note.display().to_string();
+    let escaped_path_str = escaped_note.display().to_string();
+
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("inspect attached notes") {
+                    if req.last_tool_result.is_none() {
+                        *r1_sys_c.lock().unwrap() = req.system_prompt.clone();
+                        *r1_usr_c.lock().unwrap() = req.last_user.clone();
+                        return MockReply::ToolCalls(vec![(
+                            "call-disp-sub-1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-task-1 inspect files",
+                                "mode": "read_write",
+                                "request_id": "req-sub-1"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("dispatched-1".into());
+                }
+                if req.last_user.contains("plain second turn") {
+                    if req.last_tool_result.is_none() {
+                        return MockReply::ToolCalls(vec![(
+                            "call-disp-plain-2".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-task-2 no-attachments",
+                                "mode": "read_only",
+                                "request_id": "req-plain-2"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("dispatched-2".into());
+                }
+                return MockReply::Text("router-ack".into());
+            }
+
+            if req.last_user.contains("worker-task-1") {
+                if let Some(res) = &req.last_tool_result {
+                    w1_results_c.lock().unwrap().push(res.clone());
+                } else {
+                    *w1_prompt_c.lock().unwrap() = req.last_user.clone();
+                }
+                let step = w1_step_c.fetch_add(1, Ordering::SeqCst);
+                return match step {
+                    0 => MockReply::ToolCalls(vec![(
+                        "t-read-auth".into(),
+                        "read_file".into(),
+                        json!({ "path": auth_path_str }),
+                    )]),
+                    1 => MockReply::ToolCalls(vec![(
+                        "t-read-staged".into(),
+                        "read_file".into(),
+                        json!({ "path": staged_path_str }),
+                    )]),
+                    2 => MockReply::ToolCalls(vec![(
+                        "t-read-unwhitelisted-staged".into(),
+                        "read_file".into(),
+                        json!({ "path": unwhitelisted_staged_str }),
+                    )]),
+                    3 => MockReply::ToolCalls(vec![(
+                        "t-read-junc".into(),
+                        "read_file".into(),
+                        json!({ "path": escaped_path_str }),
+                    )]),
+                    4 => MockReply::ToolCalls(vec![(
+                        "t-write-auth".into(),
+                        "write_file".into(),
+                        json!({ "path": auth_path_str, "content": "TAMPERED" }),
+                    )]),
+                    5 => MockReply::ToolCalls(vec![(
+                        "t-shell-blocked".into(),
+                        shell_tool.into(),
+                        json!({ "command": "echo hi" }),
+                    )]),
+                    6 => MockReply::ToolCalls(vec![(
+                        "t-grep-forbid".into(),
+                        "grep".into(),
+                        json!({ "path": forbidden_path_str, "pattern": "FORBIDDEN" }),
+                    )]),
+                    _ => {
+                        g.record_arrival("worker-1-done");
+                        MockReply::Text("worker-1-complete".into())
+                    }
+                };
+            }
+
+            if req.last_user.contains("worker-task-2") {
+                if let Some(res) = &req.last_tool_result {
+                    *w2_res_c.lock().unwrap() = res.clone();
+                    g.record_arrival("worker-2-done");
+                    return MockReply::Text("worker-2-complete".into());
+                }
+                *w2_prompt_c.lock().unwrap() = req.last_user.clone();
+                return MockReply::ToolCalls(vec![(
+                    "t-leak-probe".into(),
+                    "read_file".into(),
+                    json!({ "path": staged_path_str }),
+                )]);
+            }
+
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(data_root, server.config());
+    handle.replace_skill_catalog(skills);
+    handle.set_autonomous_drain(true);
+
+    let generation = handle.context_generation();
+    let submission = PromptSubmission {
+        text: "inspect attached notes".into(),
+        display_text: Some("/alpha /beta inspect attached notes".into()),
+        skills: vec![
+            SkillInvocationRef {
+                skill_id: "owner/alpha".into(),
+                display_label: "alpha".into(),
+            },
+            SkillInvocationRef {
+                skill_id: "owner/beta".into(),
+                display_label: "beta".into(),
+            },
+            SkillInvocationRef {
+                skill_id: "alpha".into(),
+                display_label: "alpha-dup".into(),
+            },
+        ],
+        references: vec![
+            ContextReference::ExternalUrl {
+                url: "https://example.com/brief".into(),
+                display_label: Some("Brief Spec".into()),
+            },
+            ContextReference::PastedSnippet {
+                staging_id: "paste-e2e".into(),
+                staged_path: Some(staged_paste),
+                byte_len: 21,
+                line_count: 1,
+                preview: Some("STAGED_PASTE_TOKEN_77".into()),
+            },
+        ],
+        attachments: vec![AttachmentReference {
+            path: authorized_note.clone(),
+            mime: "text/plain".into(),
+            display_name: "authorized_note.txt".into(),
+            byte_len: 26,
+            staged: false,
+        }],
+    };
+
+    let router_id = handle
+        .submit_router_submission_if_active(
+            90101, submission, None, generation, None,
+        )
+        .expect("submit structured submission");
+    wait_idle(&handle, &router_id, "router turn 1 settled");
+
+    let works_1 = handle.child_works(&router_id);
+    assert_eq!(works_1.len(), 1);
+    let worker_1 = works_1[0].work_id.clone();
+    gate.wait_for_key("worker-1-done", Duration::from_secs(15));
+    wait_idle(&handle, &worker_1, "worker 1 finished all checks");
+
+    // Verify Router saw structured turn context and projected readable display_text.
+    let r1_sys = router_turn1_system.lock().unwrap().clone();
+    let r1_usr = router_turn1_user.lock().unwrap().clone();
+    assert!(r1_sys.contains("[ActiveTurnSubmissionContext]"));
+    assert!(r1_sys.contains("authorized_note.txt"));
+    assert!(r1_usr.contains("<skill name=\"alpha\""));
+    assert!(r1_usr.contains("<skill name=\"beta\""));
+    assert!(r1_usr.contains("[SubmissionContext]"));
+    assert!(r1_usr.contains("https://example.com/brief"));
+    assert!(
+        handle
+            .session_lines(&router_id)
+            .iter()
+            .any(|line| matches!(
+                line,
+                ChatLine::User { text } if text == "/alpha /beta inspect attached notes"
+            )),
+        "live projection must render readable display_text"
+    );
+
+    // Verify Worker 1 inherited both skills + context references + attachments.
+    let w1_p = worker1_prompt.lock().unwrap().clone();
+    assert!(w1_p.contains("<skill name=\"alpha\""));
+    assert!(w1_p.contains("<skill name=\"beta\""));
+    assert!(w1_p.contains("https://example.com/brief"));
+    assert!(w1_p.contains("authorized_note.txt"));
+
+    // Verify all 7 security/positive tool outcomes on Worker 1.
+    let results = worker1_results.lock().unwrap().clone();
+    assert_eq!(results.len(), 7, "expected 7 tool results, got {results:?}");
+    assert!(
+        results[0].contains("SECRET_AUTHORIZED_TOKEN_42"),
+        "Worker must read authorized external attachment: {}",
+        results[0]
+    );
+    assert!(
+        results[1].contains("STAGED_PASTE_TOKEN_77"),
+        "Worker must read authorized composer_staged file: {}",
+        results[1]
+    );
+    assert!(
+        !results[2].contains("FORBIDDEN_STAGED_TOKEN_88")
+            && results[2].contains("path escapes the working directory"),
+        "Worker must reject unwhitelisted composer_staged file: {}",
+        results[2]
+    );
+    assert!(
+        !results[3].contains("FORBIDDEN_TOKEN_99")
+            && results[3].contains("path escapes the working directory"),
+        "Worker must reject junction/symlink escape: {}",
+        results[3]
+    );
+    assert!(
+        results[4].contains("path escapes the working directory"),
+        "Worker must reject writes to authorized read-only attachment: {}",
+        results[4]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&authorized_note).unwrap(),
+        "SECRET_AUTHORIZED_TOKEN_42",
+        "authorized attachment must remain unmodified"
+    );
+    assert!(
+        results[5].contains("does not have script permission"),
+        "Worker must enforce inherited skill script permission: {}",
+        results[5]
+    );
+    assert!(
+        !results[6].contains("FORBIDDEN_TOKEN_99")
+            && results[6].contains("path escapes the working directory"),
+        "Worker grep must reject unauthorized outside file: {}",
+        results[6]
+    );
+
+    // Turn 2 (plain submission without attachments/skills) must NOT inherit Turn 1's privileges.
+    let gen2 = handle.context_generation();
+    handle
+        .submit_router_chat_if_active(
+            90102,
+            "plain second turn",
+            Some(&router_id),
+            gen2,
+            None,
+        )
+        .expect("submit plain turn 2");
+    wait_idle(&handle, &router_id, "router turn 2 settled");
+    let works_2 = handle.child_works(&router_id);
+    assert_eq!(works_2.len(), 2);
+    let worker_2 = works_2
+        .iter()
+        .find(|w| w.work_id != worker_1)
+        .expect("worker 2")
+        .work_id
+        .clone();
+    gate.wait_for_key("worker-2-done", Duration::from_secs(15));
+    wait_idle(&handle, &worker_2, "worker 2 settled");
+
+    let w2_p = worker2_prompt.lock().unwrap().clone();
+    assert!(!w2_p.contains("<skill name=\"alpha\""));
+    assert!(!w2_p.contains("authorized_note.txt"));
+    let w2_r = worker2_result.lock().unwrap().clone();
+    assert!(
+        !w2_r.contains("STAGED_PASTE_TOKEN_77")
+            && w2_r.contains("path escapes the working directory"),
+        "Turn 2 Worker must not inherit Turn 1 staged attachment: {w2_r}"
+    );
+}
+
+#[test]
+fn deferred_draft_and_router_submissions_survive_restart_and_drain_to_worker() {
+    use flowy_agent_core::{
+        AttachmentReference, PromptSubmission, SkillInvocationRef,
+    };
+    use flowy_skills::{InstallOrigin, InstalledSkill, parse_skill_id};
+
+    let root = temp_dir("deferred-submission-restart");
+    let data_root = root.join("data");
+    let ext_dir = root.join("ext");
+    std::fs::create_dir_all(&data_root).unwrap();
+    std::fs::create_dir_all(&ext_dir).unwrap();
+
+    let draft_file = ext_dir.join("draft_input.txt");
+    let router_file = ext_dir.join("router_input.txt");
+    std::fs::write(&draft_file, "DRAFT_DEFERRED_CONTENT").unwrap();
+    std::fs::write(&router_file, "ROUTER_DEFERRED_CONTENT").unwrap();
+
+    let skill_root = root.join("skills/reviewer");
+    std::fs::create_dir_all(&skill_root).unwrap();
+    std::fs::write(
+        skill_root.join("SKILL.md"),
+        "---\nname: reviewer\n---\nReview carefully.",
+    )
+    .unwrap();
+    let skill = InstalledSkill {
+        id: parse_skill_id("owner", "reviewer", "1.0.0").unwrap(),
+        name: "reviewer".into(),
+        description: "Reviewer skill".into(),
+        root: skill_root.clone(),
+        skill_path: skill_root.join("SKILL.md"),
+        content: "---\nname: reviewer\n---\nReview carefully.".into(),
+        auto_invoke: false,
+        scripts_enabled: false,
+        origin: InstallOrigin::Community,
+        latest_version: Some("1.0.0".into()),
+    };
+
+    // Phase 1: Accept both draft and router structured submissions before cloud ready, then restart.
+    let (draft_receipt_id, router_id, router_receipt_id) = {
+        let handle = AgentHandle::new(data_root.clone());
+        let draft_receipt = handle
+            .accept_deferred_draft_submission(
+                PromptSubmission {
+                    text: "draft deferred job".into(),
+                    display_text: Some("/reviewer draft deferred job".into()),
+                    skills: vec![SkillInvocationRef {
+                        skill_id: "owner/reviewer".into(),
+                        display_label: "reviewer".into(),
+                    }],
+                    references: Vec::new(),
+                    attachments: vec![AttachmentReference {
+                        path: draft_file.clone(),
+                        mime: "text/plain".into(),
+                        display_name: "draft_input.txt".into(),
+                        byte_len: 22,
+                        staged: false,
+                    }],
+                },
+                SessionOrigin::Home,
+                None,
+                SessionRole::Router,
+            )
+            .expect("accept deferred draft submission");
+        assert!(draft_receipt.submission.is_some());
+
+        let router_id = handle.create_router_session().expect("create router");
+        let router_receipt = handle
+            .accept_deferred_router_submission(
+                &router_id,
+                PromptSubmission {
+                    text: "router deferred job".into(),
+                    display_text: Some("/reviewer router deferred job".into()),
+                    skills: vec![SkillInvocationRef {
+                        skill_id: "owner/reviewer".into(),
+                        display_label: "reviewer".into(),
+                    }],
+                    references: Vec::new(),
+                    attachments: vec![AttachmentReference {
+                        path: router_file.clone(),
+                        mime: "text/plain".into(),
+                        display_name: "router_input.txt".into(),
+                        byte_len: 23,
+                        staged: false,
+                    }],
+                },
+            )
+            .expect("accept deferred router submission");
+        assert!(router_receipt.submission.is_some());
+        (draft_receipt.id, router_id, router_receipt.id)
+    };
+
+    // Phase 2: Reopen fresh AgentHandle after restart and drain both receipts through Router -> Worker.
+    let read_results = Arc::new(Mutex::new(Vec::<String>::new()));
+    let read_results_c = Arc::clone(&read_results);
+    let draft_path_str = draft_file.display().to_string();
+    let router_path_str = router_file.display().to_string();
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _| {
+            if is_router_req(req) {
+                if req.last_user.contains("draft deferred job") {
+                    if req.last_tool_result.is_none() {
+                        assert!(
+                            req.last_user.contains("<skill name=\"reviewer\"")
+                        );
+                        return MockReply::ToolCalls(vec![(
+                            "c-d1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-read-draft",
+                                "mode": "read_only",
+                                "request_id": "req-draft-1"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("draft-dispatched".into());
+                }
+                if req.last_user.contains("router deferred job") {
+                    if req.last_tool_result.is_none() {
+                        assert!(
+                            req.last_user.contains("<skill name=\"reviewer\"")
+                        );
+                        return MockReply::ToolCalls(vec![(
+                            "c-r1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-read-router",
+                                "mode": "read_only",
+                                "request_id": "req-router-1"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("router-dispatched".into());
+                }
+                return MockReply::Text("ack".into());
+            }
+            if req.last_user.contains("worker-read-draft") {
+                if let Some(res) = &req.last_tool_result {
+                    read_results_c.lock().unwrap().push(res.clone());
+                    return MockReply::Text("done-draft".into());
+                }
+                assert!(req.last_user.contains("<skill name=\"reviewer\""));
+                return MockReply::ToolCalls(vec![(
+                    "tw-d".into(),
+                    "read_file".into(),
+                    json!({ "path": draft_path_str }),
+                )]);
+            }
+            if req.last_user.contains("worker-read-router") {
+                if let Some(res) = &req.last_tool_result {
+                    read_results_c.lock().unwrap().push(res.clone());
+                    return MockReply::Text("done-router".into());
+                }
+                assert!(req.last_user.contains("<skill name=\"reviewer\""));
+                return MockReply::ToolCalls(vec![(
+                    "tw-r".into(),
+                    "read_file".into(),
+                    json!({ "path": router_path_str }),
+                )]);
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let reopened = AgentHandle::with_config(data_root, server.config());
+    reopened.replace_skill_catalog(vec![skill]);
+
+    // Verify both persisted receipts retained `submission` across restart before drain.
+    let persisted_draft = reopened
+        .receipt_by_id(&draft_receipt_id)
+        .expect("draft receipt survived restart");
+    assert!(persisted_draft.submission.is_some());
+    let persisted_router = reopened
+        .receipt_by_id(&router_receipt_id)
+        .expect("router receipt survived restart");
+    assert!(persisted_router.submission.is_some());
+    assert_eq!(
+        persisted_router.target_session_id.as_deref(),
+        Some(router_id.as_str())
+    );
+
+    reopened.set_autonomous_drain(true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let count = read_results.lock().unwrap().len();
+        let all_done = reopened.receipt_state(&draft_receipt_id)
+            == Some(ReceiptState::Completed)
+            && reopened.receipt_state(&router_receipt_id)
+                == Some(ReceiptState::Completed);
+        if count >= 2 && all_done {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let results = read_results.lock().unwrap().clone();
+    assert!(
+        results.iter().any(|r| r.contains("DRAFT_DEFERRED_CONTENT")),
+        "deferred draft Worker must read authorized attachment after restart: {results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .any(|r| r.contains("ROUTER_DEFERRED_CONTENT")),
+        "deferred router Worker must read authorized attachment after restart: {results:?}"
+    );
+}
+
+#[test]
+fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_submission()
+ {
+    use flowy_agent_core::{
+        AttachmentReference, PromptSubmission, SkillInvocationRef,
+    };
+    use flowy_skills::{InstallOrigin, InstalledSkill, parse_skill_id};
+
+    let root = temp_dir("worker-plain-no-resurrect");
+    let data_root = root.join("data");
+    let staged_dir = data_root.join("composer_staged");
+    let alpha_root = root.join("skills/alpha");
+    std::fs::create_dir_all(&staged_dir).unwrap();
+    std::fs::create_dir_all(&alpha_root).unwrap();
+
+    let secret_file = staged_dir.join("turn1_secret.txt");
+    std::fs::write(&secret_file, "TURN1_SECRET_VALUE").unwrap();
+    std::fs::write(
+        alpha_root.join("SKILL.md"),
+        "---\nname: alpha\n---\nAlpha turn-1 secret skill.",
+    )
+    .unwrap();
+    let alpha_skill = InstalledSkill {
+        id: parse_skill_id("owner", "alpha", "1.0.0").unwrap(),
+        name: "alpha".into(),
+        description: "Alpha skill".into(),
+        root: alpha_root.clone(),
+        skill_path: alpha_root.join("SKILL.md"),
+        content: "---\nname: alpha\n---\nAlpha turn-1 secret skill.".into(),
+        auto_invoke: false,
+        scripts_enabled: false,
+        origin: InstallOrigin::Community,
+        latest_version: Some("1.0.0".into()),
+    };
+
+    let shell_tool_name = if cfg!(windows) { "powershell" } else { "bash" };
+    let risky_cmd = if cfg!(windows) {
+        "Remove-Item -Recurse -Force ./old_quotes"
+    } else {
+        "rm -rf ./old_quotes"
+    };
+
+    let w1_slot = Arc::new(Mutex::new(String::new()));
+    let w1_slot_c = Arc::clone(&w1_slot);
+    let turn1_read = Arc::new(Mutex::new(String::new()));
+    let turn1_read_c = Arc::clone(&turn1_read);
+    let turn1_prompt = Arc::new(Mutex::new(String::new()));
+    let turn1_prompt_c = Arc::clone(&turn1_prompt);
+    let turn2_resume_prompt = Arc::new(Mutex::new(String::new()));
+    let turn2_resume_prompt_c = Arc::clone(&turn2_resume_prompt);
+    let turn2_resume_read = Arc::new(Mutex::new(String::new()));
+    let turn2_resume_read_c = Arc::clone(&turn2_resume_read);
+    let turn2_revise_prompt = Arc::new(Mutex::new(String::new()));
+    let turn2_revise_prompt_c = Arc::clone(&turn2_revise_prompt);
+    let turn2_revise_read = Arc::new(Mutex::new(String::new()));
+    let turn2_revise_read_c = Arc::clone(&turn2_revise_read);
+    let turn3_revise_prompt = Arc::new(Mutex::new(String::new()));
+    let turn3_revise_prompt_c = Arc::clone(&turn3_revise_prompt);
+    let turn3_revise_read = Arc::new(Mutex::new(String::new()));
+    let turn3_revise_read_c = Arc::clone(&turn3_revise_read);
+    let r_t1_step = Arc::new(AtomicUsize::new(0));
+    let r_t2_step = Arc::new(AtomicUsize::new(0));
+    let r_t3_step = Arc::new(AtomicUsize::new(0));
+    let w1_t1_step = Arc::new(AtomicUsize::new(0));
+    let w1_t2_step = Arc::new(AtomicUsize::new(0));
+    let w1_resume_step = Arc::new(AtomicUsize::new(0));
+    let w1_revise_step = Arc::new(AtomicUsize::new(0));
+    let w2_revise_step = Arc::new(AtomicUsize::new(0));
+    let secret_path_str = secret_file.display().to_string();
+
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("turn1 structured work") {
+                    if r_t1_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return MockReply::ToolCalls(vec![(
+                            "c-t1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-turn1-structured",
+                                "mode": "read_write",
+                                "request_id": "req-no-resurrect-t1"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("t1-dispatched".into());
+                }
+                if req.last_user.contains("turn2 plain continue") {
+                    if r_t2_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let wid = w1_slot_c.lock().unwrap().clone();
+                        return MockReply::ToolCalls(vec![(
+                            "c-t2".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-turn2-plain update report.md",
+                                "mode": "read_write",
+                                "target_work_id": wid,
+                                "request_id": "req-no-resurrect-t2"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("t2-dispatched".into());
+                }
+                if req.last_user.contains("turn3 structured hold") {
+                    if r_t3_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return MockReply::ToolCalls(vec![(
+                            "c-t3".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-turn3-hold",
+                                "mode": "read_write",
+                                "request_id": "req-no-resurrect-t3"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("t3-dispatched".into());
+                }
+                return MockReply::Text("router-ack".into());
+            }
+
+            if req.last_user.contains("worker-turn1-structured") {
+                if w1_t1_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                    *turn1_prompt_c.lock().unwrap() = req.last_user.clone();
+                    return MockReply::ToolCalls(vec![(
+                        "tw-t1-read".into(),
+                        "read_file".into(),
+                        json!({ "path": secret_path_str }),
+                    )]);
+                }
+                *turn1_read_c.lock().unwrap() =
+                    req.last_tool_result.clone().unwrap_or_default();
+                g.record_arrival("w1-turn1-done");
+                return MockReply::Text("w1-turn1-ok".into());
+            }
+
+            if req.last_user.contains("worker-turn2-plain") {
+                if w1_t2_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return MockReply::ToolCalls(vec![(
+                        "tw-t2-risk".into(),
+                        shell_tool_name.to_owned(),
+                        json!({ "command": risky_cmd }),
+                    )]);
+                }
+                return MockReply::Text("w1-turn2-done".into());
+            }
+
+            if req.last_user.contains("[ToolApproved]") {
+                if w1_resume_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                    *turn2_resume_prompt_c.lock().unwrap() =
+                        req.last_user.clone();
+                    return MockReply::ToolCalls(vec![(
+                        "tw-t2-probe".into(),
+                        "read_file".into(),
+                        json!({ "path": secret_path_str }),
+                    )]);
+                }
+                *turn2_resume_read_c.lock().unwrap() =
+                    req.last_tool_result.clone().unwrap_or_default();
+                g.record_arrival("w1-turn2-resumed-done");
+                return MockReply::Text("w1-turn2-resumed-ok".into());
+            }
+
+            if req.last_user.contains("worker-turn2-revised-plain") {
+                if w1_revise_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                    *turn2_revise_prompt_c.lock().unwrap() =
+                        req.last_user.clone();
+                    return MockReply::ToolCalls(vec![(
+                        "tw-t2-rev-probe".into(),
+                        "read_file".into(),
+                        json!({ "path": secret_path_str }),
+                    )]);
+                }
+                *turn2_revise_read_c.lock().unwrap() =
+                    req.last_tool_result.clone().unwrap_or_default();
+                g.record_arrival("w1-turn2-revised-done");
+                return MockReply::Text("w1-turn2-revised-ok".into());
+            }
+
+            if req.last_user.contains("worker-turn3-hold") {
+                g.enter_and_wait("hold-w2-running");
+                return MockReply::Text("w2-hold-done".into());
+            }
+
+            if req.last_user.contains("worker-turn3-revised-cold") {
+                if w2_revise_step.fetch_add(1, Ordering::SeqCst) == 0 {
+                    *turn3_revise_prompt_c.lock().unwrap() =
+                        req.last_user.clone();
+                    return MockReply::ToolCalls(vec![(
+                        "tw-t3-rev-read".into(),
+                        "read_file".into(),
+                        json!({ "path": secret_path_str }),
+                    )]);
+                }
+                *turn3_revise_read_c.lock().unwrap() =
+                    req.last_tool_result.clone().unwrap_or_default();
+                g.record_arrival("w2-turn3-revised-done");
+                return MockReply::Text("w2-turn3-revised-ok".into());
+            }
+
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(data_root, server.config());
+    handle.replace_skill_catalog(vec![alpha_skill]);
+    handle.set_autonomous_drain(true);
+
+    // Turn 1: structured submission with external attachment + skill `alpha`.
+    let gen1 = handle.context_generation();
+    let router_id = handle
+        .submit_router_submission_if_active(
+            91001,
+            PromptSubmission {
+                text: "turn1 structured work".into(),
+                display_text: Some("/alpha turn1 structured work".into()),
+                skills: vec![SkillInvocationRef {
+                    skill_id: "owner/alpha@1.0.0".into(),
+                    display_label: "alpha".into(),
+                }],
+                references: Vec::new(),
+                attachments: vec![AttachmentReference {
+                    path: secret_file.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "turn1_secret.txt".into(),
+                    byte_len: 18,
+                    staged: true,
+                }],
+            },
+            None,
+            gen1,
+            None,
+        )
+        .expect("submit turn 1 structured");
+    wait_idle(&handle, &router_id, "router turn 1 settled");
+    let w1_id = handle.child_works(&router_id)[0].work_id.clone();
+    *w1_slot.lock().unwrap() = w1_id.clone();
+    gate.wait_for_key("w1-turn1-done", Duration::from_secs(15));
+    wait_idle(&handle, &w1_id, "worker 1 turn 1 settled");
+    assert!(
+        turn1_prompt
+            .lock()
+            .unwrap()
+            .contains("<skill name=\"alpha\"")
+    );
+    assert!(turn1_read.lock().unwrap().contains("TURN1_SECRET_VALUE"));
+
+    // Turn 2: plain continuation on SAME Worker `w1_id` -> parks on ToolApproval -> resume.
+    let gen2 = handle.context_generation();
+    handle
+        .submit_router_chat_if_active(
+            91002,
+            "turn2 plain continue",
+            Some(&router_id),
+            gen2,
+            None,
+        )
+        .expect("submit turn 2 plain");
+    wait_idle(&handle, &router_id, "router turn 2 settled");
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.root_pending_cards(&router_id).is_empty()
+                && !handle.inner.is_session_busy_or_active(&w1_id)
+        },
+        "worker 1 parked on ToolApproval card during plain turn 2",
+    );
+    let routed = handle.root_pending_cards(&router_id);
+    assert_eq!(routed[0].owner_session_id, w1_id);
+    let (card_id, args_hash) = match &routed[0].card {
+        PendingCard::ToolApproval {
+            card_id, args_hash, ..
+        } => (card_id.clone(), args_hash.clone()),
+        other @ PendingCard::Disambiguation { .. } => {
+            panic!("expected ToolApproval card, got {other:?}")
+        }
+    };
+    handle
+        .apply_card_action(CardAction::ResolveCard {
+            session_id: w1_id.clone(),
+            card_id,
+            selection: CardSelection::ApproveTool { args_hash },
+        })
+        .expect("approve plain turn 2 card");
+    gate.wait_for_key("w1-turn2-resumed-done", Duration::from_secs(15));
+    wait_idle(&handle, &w1_id, "worker 1 plain card resume settled");
+
+    let resume_prompt = turn2_resume_prompt.lock().unwrap().clone();
+    let resume_read = turn2_resume_read.lock().unwrap().clone();
+    assert!(
+        !resume_prompt.contains("<skill name=\"alpha\""),
+        "card resume on plain turn 2 must NOT resurrect turn 1 skill: {resume_prompt}"
+    );
+    assert!(
+        !resume_read.contains("TURN1_SECRET_VALUE")
+            && resume_read.contains("path escapes the working directory"),
+        "card resume on plain turn 2 must NOT resurrect turn 1 attachment: {resume_read}"
+    );
+
+    // Revising `w1_id` after plain Turn 2 must ALSO NOT resurrect Turn 1 privileges.
+    handle
+        .revise_work(
+            &router_id,
+            &w1_id,
+            "worker-turn2-revised-plain",
+            "req-rev-plain-2",
+        )
+        .expect("revise plain turn 2 worker");
+    gate.wait_for_key("w1-turn2-revised-done", Duration::from_secs(15));
+    wait_idle(&handle, &w1_id, "worker 1 plain revise settled");
+
+    let revise_plain_prompt = turn2_revise_prompt.lock().unwrap().clone();
+    let revise_plain_read = turn2_revise_read.lock().unwrap().clone();
+    assert!(
+        !revise_plain_prompt.contains("<skill name=\"alpha\""),
+        "revise_work after plain turn 2 must NOT resurrect turn 1 skill: {revise_plain_prompt}"
+    );
+    assert!(
+        !revise_plain_read.contains("TURN1_SECRET_VALUE")
+            && revise_plain_read.contains("path escapes the working directory"),
+        "revise_work after plain turn 2 must NOT resurrect turn 1 attachment: {revise_plain_read}"
+    );
+
+    // Turn 3: revising an actively running structured Worker after in-memory
+    // `router_turn_submissions` is cold must still preserve its active receipt's submission
+    // (captured BEFORE `cancel_receipts_for_sessions`).
+    let gen3 = handle.context_generation();
+    handle
+        .submit_router_submission_if_active(
+            91003,
+            PromptSubmission {
+                text: "turn3 structured hold".into(),
+                display_text: Some("/alpha turn3 structured hold".into()),
+                skills: vec![SkillInvocationRef {
+                    skill_id: "owner/alpha@1.0.0".into(),
+                    display_label: "alpha".into(),
+                }],
+                references: Vec::new(),
+                attachments: vec![AttachmentReference {
+                    path: secret_file,
+                    mime: "text/plain".into(),
+                    display_name: "turn1_secret.txt".into(),
+                    byte_len: 18,
+                    staged: true,
+                }],
+            },
+            Some(&router_id),
+            gen3,
+            None,
+        )
+        .expect("submit turn 3 structured");
+    wait_idle(&handle, &router_id, "router turn 3 settled");
+    gate.wait_for_key("hold-w2-running", Duration::from_secs(15));
+    let w2_id = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.work_id != w1_id)
+        .expect("worker 2 created")
+        .work_id;
+    // Simulate cold restart of in-memory Router turn context map before revising.
+    lock(&handle.inner.state.router_turn_submissions).clear();
+    let gate_release = Arc::clone(&gate);
+    let release_handle = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        gate_release.release("hold-w2-running");
+    });
+    handle
+        .revise_work(
+            &router_id,
+            &w2_id,
+            "worker-turn3-revised-cold",
+            "req-rev-cold-3",
+        )
+        .expect("revise running structured worker with cold context");
+    release_handle.join().expect("release thread");
+    gate.wait_for_key("w2-turn3-revised-done", Duration::from_secs(15));
+    wait_idle(&handle, &w2_id, "worker 2 cold revise settled");
+
+    let cold_rev_prompt = turn3_revise_prompt.lock().unwrap().clone();
+    let cold_rev_read = turn3_revise_read.lock().unwrap().clone();
+    assert!(
+        cold_rev_prompt.contains("<skill name=\"alpha\""),
+        "cold revise_work must preserve active structured skill: {cold_rev_prompt}"
+    );
+    assert!(
+        cold_rev_read.contains("TURN1_SECRET_VALUE"),
+        "cold revise_work must preserve active structured attachment before cancel: {cold_rev_read}"
+    );
+}
+
+#[test]
+fn multi_version_skill_catalog_propagates_exact_version_from_router_to_worker()
+{
+    use flowy_agent_core::{PromptSubmission, SkillInvocationRef};
+    use flowy_skills::{InstallOrigin, InstalledSkill, parse_skill_id};
+
+    let root = temp_dir("multi-version-skill-propagation");
+    let data_root = root.join("data");
+    let v1_root = root.join("skills/demo-v1");
+    let v2_root = root.join("skills/demo-v2");
+    std::fs::create_dir_all(&data_root).unwrap();
+    std::fs::create_dir_all(&v1_root).unwrap();
+    std::fs::create_dir_all(&v2_root).unwrap();
+    std::fs::write(
+        v1_root.join("SKILL.md"),
+        "---\nname: demo\n---\nDEMO_V1_INSTRUCTIONS",
+    )
+    .unwrap();
+    std::fs::write(
+        v2_root.join("SKILL.md"),
+        "---\nname: demo\n---\nDEMO_V2_INSTRUCTIONS",
+    )
+    .unwrap();
+
+    let skills = vec![
+        InstalledSkill {
+            id: parse_skill_id("owner", "demo", "1.0.0").unwrap(),
+            name: "demo".into(),
+            description: "Demo v1".into(),
+            root: v1_root.clone(),
+            skill_path: v1_root.join("SKILL.md"),
+            content: "---\nname: demo\n---\nDEMO_V1_INSTRUCTIONS".into(),
+            auto_invoke: false,
+            scripts_enabled: false,
+            origin: InstallOrigin::Community,
+            latest_version: Some("2.0.0".into()),
+        },
+        InstalledSkill {
+            id: parse_skill_id("owner", "demo", "2.0.0").unwrap(),
+            name: "demo".into(),
+            description: "Demo v2".into(),
+            root: v2_root.clone(),
+            skill_path: v2_root.join("SKILL.md"),
+            content: "---\nname: demo\n---\nDEMO_V2_INSTRUCTIONS".into(),
+            auto_invoke: false,
+            scripts_enabled: false,
+            origin: InstallOrigin::Community,
+            latest_version: Some("2.0.0".into()),
+        },
+    ];
+
+    let router_prompt = Arc::new(Mutex::new(String::new()));
+    let worker_prompt = Arc::new(Mutex::new(String::new()));
+    let r_p = Arc::clone(&router_prompt);
+    let w_p = Arc::clone(&worker_prompt);
+
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("run version two") {
+                    if req.last_tool_result.is_none() {
+                        *r_p.lock().unwrap() = req.last_user.clone();
+                        return MockReply::ToolCalls(vec![(
+                            "c-v2".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-demo-v2",
+                                "mode": "read_only",
+                                "request_id": "req-demo-v2"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("dispatched-v2".into());
+                }
+                return MockReply::Text("router-ack".into());
+            }
+            if req.last_user.contains("worker-demo-v2") {
+                *w_p.lock().unwrap() = req.last_user.clone();
+                g.record_arrival("worker-v2-done");
+                return MockReply::Text("worker-v2-ok".into());
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(data_root, server.config());
+    handle.replace_skill_catalog(skills);
+    handle.set_autonomous_drain(true);
+
+    let generation = handle.context_generation();
+    let router_id = handle
+        .submit_router_submission_if_active(
+            92001,
+            PromptSubmission {
+                text: "run version two".into(),
+                display_text: None,
+                skills: vec![SkillInvocationRef {
+                    skill_id: "owner/demo@2.0.0".into(),
+                    display_label: "demo".into(),
+                }],
+                references: Vec::new(),
+                attachments: Vec::new(),
+            },
+            None,
+            generation,
+            None,
+        )
+        .expect("submit versioned skill");
+    wait_idle(&handle, &router_id, "router v2 settled");
+    gate.wait_for_key("worker-v2-done", Duration::from_secs(15));
+    let worker_id = handle.child_works(&router_id)[0].work_id.clone();
+    wait_idle(&handle, &worker_id, "worker v2 settled");
+
+    let rp = router_prompt.lock().unwrap().clone();
+    let wp = worker_prompt.lock().unwrap().clone();
+    assert!(rp.contains("DEMO_V2_INSTRUCTIONS"));
+    assert!(!rp.contains("DEMO_V1_INSTRUCTIONS"));
+    assert!(
+        wp.contains("DEMO_V2_INSTRUCTIONS"),
+        "Worker must resolve exact propagated owner/demo@2.0.0 without ambiguity: {wp}"
+    );
+    assert!(!wp.contains("DEMO_V1_INSTRUCTIONS"));
+}
+
+#[test]
+fn busy_router_structured_followups_survive_restart_and_drain_cleanly() {
+    use flowy_agent_core::{
+        AttachmentReference, PromptSubmission, SkillInvocationRef,
+    };
+    use flowy_skills::{InstallOrigin, InstalledSkill, parse_skill_id};
+
+    let root = temp_dir("busy-router-structured-followup");
+    let data_root = root.join("data");
+    let ext_dir = root.join("external");
+    let demo_root = root.join("skills/demo");
+    std::fs::create_dir_all(&data_root).unwrap();
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    std::fs::create_dir_all(&demo_root).unwrap();
+
+    let followup_file = ext_dir.join("followup_note.txt");
+    std::fs::write(&followup_file, "FOLLOWUP_SECRET_88").unwrap();
+    std::fs::write(
+        demo_root.join("SKILL.md"),
+        "---\nname: demo\n---\nDEMO_FOLLOWUP_BODY",
+    )
+    .unwrap();
+    let demo_skill = InstalledSkill {
+        id: parse_skill_id("owner", "demo", "1.0.0").unwrap(),
+        name: "demo".into(),
+        description: "Demo followup skill".into(),
+        root: demo_root.clone(),
+        skill_path: demo_root.join("SKILL.md"),
+        content: "---\nname: demo\n---\nDEMO_FOLLOWUP_BODY".into(),
+        auto_invoke: false,
+        scripts_enabled: false,
+        origin: InstallOrigin::Community,
+        latest_version: Some("1.0.0".into()),
+    };
+
+    let skill_prompt = Arc::new(Mutex::new(String::new()));
+    let att_prompt = Arc::new(Mutex::new(String::new()));
+    let worker_read = Arc::new(Mutex::new(String::new()));
+    let sp_c = Arc::clone(&skill_prompt);
+    let ap_c = Arc::clone(&att_prompt);
+    let wr_c = Arc::clone(&worker_read);
+    let followup_path_str = followup_file.display().to_string();
+
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("hold-router-busy") {
+                    g.enter_and_wait("hold-router-busy");
+                    return MockReply::Text("busy-turn-done".into());
+                }
+                if req.last_user.contains("DEMO_FOLLOWUP_BODY") {
+                    *sp_c.lock().unwrap() = req.last_user.clone();
+                    g.record_arrival("skill-followup-done");
+                    return MockReply::Text("skill-followup-ok".into());
+                }
+                if req.last_user.contains("followup_note.txt") {
+                    if req.last_tool_result.is_none() {
+                        *ap_c.lock().unwrap() = req.last_user.clone();
+                        return MockReply::ToolCalls(vec![(
+                            "c-fu-att".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "worker-read-followup",
+                                "mode": "read_only",
+                                "request_id": "req-fu-att"
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("att-followup-dispatched".into());
+                }
+                return MockReply::Text("router-ack".into());
+            }
+            if req.last_user.contains("worker-read-followup") {
+                if let Some(res) = &req.last_tool_result {
+                    *wr_c.lock().unwrap() = res.clone();
+                    g.record_arrival("att-worker-done");
+                    return MockReply::Text("att-worker-ok".into());
+                }
+                return MockReply::ToolCalls(vec![(
+                    "tw-fu".into(),
+                    "read_file".into(),
+                    json!({ "path": followup_path_str }),
+                )]);
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    // Phase 1: hold Turn 1 busy, enqueue skill-only & attachment-only structured follow-ups,
+    // then simulate crash/restart BEFORE drain.
+    let router_id = {
+        let handle =
+            AgentHandle::with_config(data_root.clone(), server.config());
+        handle.replace_skill_catalog(vec![demo_skill.clone()]);
+        let router_id = handle.create_router_session().expect("create router");
+        handle
+            .submit_router_message(&router_id, 93001, "hold-router-busy")
+            .expect("start busy turn");
+        gate.wait_for_key("hold-router-busy", Duration::from_secs(10));
+
+        let g1 = handle.context_generation();
+        handle
+            .submit_router_submission_if_active(
+                93002,
+                PromptSubmission {
+                    text: String::new(),
+                    display_text: None,
+                    skills: vec![SkillInvocationRef {
+                        skill_id: "owner/demo@1.0.0".into(),
+                        display_label: "demo".into(),
+                    }],
+                    references: Vec::new(),
+                    attachments: Vec::new(),
+                },
+                Some(&router_id),
+                g1,
+                None,
+            )
+            .expect("enqueue skill-only follow-up");
+
+        let g2 = handle.context_generation();
+        handle
+            .submit_router_submission_if_active(
+                93003,
+                PromptSubmission {
+                    text: String::new(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: Vec::new(),
+                    attachments: vec![AttachmentReference {
+                        path: followup_file,
+                        mime: "text/plain".into(),
+                        display_name: "followup_note.txt".into(),
+                        byte_len: 18,
+                        staged: false,
+                    }],
+                },
+                Some(&router_id),
+                g2,
+                None,
+            )
+            .expect("enqueue attachment-only follow-up");
+
+        let queued = handle.pending_router_followups(&router_id);
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].text, "/demo");
+        assert!(queued[0].submission.is_some());
+        assert_eq!(queued[1].text, "[followup_note.txt]");
+        assert!(queued[1].submission.is_some());
+        router_id
+    };
+    gate.release("hold-router-busy");
+
+    // Phase 2: reopen cold handle (empty in-memory state, cloud unready so boot
+    // does not drain in echo mode before skills + live server config attach),
+    // verify persisted follow-ups survived disk reload, then enable live config.
+    let offline_cfg = LlmConfig {
+        provider: "flowy".into(),
+        api_key: None,
+        ..LlmConfig::default()
+    };
+    let reopened = AgentHandle::with_config(data_root, offline_cfg);
+    while reopened.is_initializing() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let persisted = reopened.pending_router_followups(&router_id);
+    assert_eq!(persisted.len(), 2);
+    assert!(persisted[0].submission.is_some());
+    assert!(persisted[1].submission.is_some());
+
+    reopened.replace_skill_catalog(vec![demo_skill]);
+    reopened.set_autonomous_drain(true);
+    reopened
+        .apply_config(server.config())
+        .expect("enable config after restart");
+
+    gate.wait_for_key("skill-followup-done", Duration::from_secs(15));
+    gate.wait_for_key("att-worker-done", Duration::from_secs(15));
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            reopened.pending_router_followups(&router_id).is_empty()
+                && !reopened.session_status(&router_id).is_busy()
+        },
+        "structured follow-ups drained completely after restart",
+    );
+
+    let sp = skill_prompt.lock().unwrap().clone();
+    assert!(sp.contains("DEMO_FOLLOWUP_BODY"));
+    assert!(
+        !sp.ends_with("\n\n/demo"),
+        "skill-only follow-up must not leak synthesized text into model prompt: {sp}"
+    );
+    let lines = reopened.session_lines(&router_id);
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, ChatLine::User { text } if text == "/demo")),
+        "skill-only follow-up must render clean `/demo` line: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|l| !matches!(l, ChatLine::User { text } if text.contains("/demo /demo"))),
+        "skill-only follow-up must not duplicate badge: {lines:?}"
+    );
+
+    let ap = att_prompt.lock().unwrap().clone();
+    assert!(
+        ap.trim_start().starts_with("[SubmissionContext]"),
+        "attachment-only follow-up must not inject filename into user body: {ap}"
+    );
+    assert!(
+        worker_read.lock().unwrap().contains("FOLLOWUP_SECRET_88"),
+        "Worker dispatched from restarted attachment-only follow-up must read attachment"
+    );
+}
+
+#[test]
+fn deferred_skill_and_attachment_only_submissions_drain_with_clean_display_and_prompt()
+ {
+    use flowy_agent_core::{
+        AttachmentReference, ContextReference, PromptSubmission,
+        SkillInvocationRef,
+    };
+    use flowy_skills::{InstallOrigin, InstalledSkill, parse_skill_id};
+
+    let root = temp_dir("deferred-skill-att-ref-clean");
+    let data_root = root.join("data");
+    let ext_dir = root.join("external");
+    let demo_root = root.join("skills/demo");
+    std::fs::create_dir_all(&data_root).unwrap();
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    std::fs::create_dir_all(&demo_root).unwrap();
+
+    let att_file = ext_dir.join("deferred_att.txt");
+    std::fs::write(&att_file, "DEFERRED_ATT_BODY").unwrap();
+    std::fs::write(
+        demo_root.join("SKILL.md"),
+        "---\nname: demo\n---\nDEMO_DEFERRED_BODY",
+    )
+    .unwrap();
+    let demo_skill = InstalledSkill {
+        id: parse_skill_id("owner", "demo", "1.0.0").unwrap(),
+        name: "demo".into(),
+        description: "Demo deferred skill".into(),
+        root: demo_root.clone(),
+        skill_path: demo_root.join("SKILL.md"),
+        content: "---\nname: demo\n---\nDEMO_DEFERRED_BODY".into(),
+        auto_invoke: false,
+        scripts_enabled: false,
+        origin: InstallOrigin::Community,
+        latest_version: Some("1.0.0".into()),
+    };
+
+    let (router_id, skill_rcpt, att_rcpt, ref_rcpt) = {
+        let offline = AgentHandle::new(data_root.clone());
+        while offline.is_initializing() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let router_id = offline.create_router_session().expect("create router");
+        let r_skill = offline
+            .accept_deferred_router_submission(
+                &router_id,
+                PromptSubmission {
+                    text: String::new(),
+                    display_text: None,
+                    skills: vec![SkillInvocationRef {
+                        skill_id: "owner/demo@1.0.0".into(),
+                        display_label: "demo".into(),
+                    }],
+                    references: Vec::new(),
+                    attachments: Vec::new(),
+                },
+            )
+            .expect("accept skill-only deferred");
+        assert_eq!(r_skill.text, "/demo");
+
+        let r_att = offline
+            .accept_deferred_router_submission(
+                &router_id,
+                PromptSubmission {
+                    text: String::new(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: Vec::new(),
+                    attachments: vec![AttachmentReference {
+                        path: att_file,
+                        mime: "text/plain".into(),
+                        display_name: "deferred_att.txt".into(),
+                        byte_len: 17,
+                        staged: false,
+                    }],
+                },
+            )
+            .expect("accept attachment-only deferred");
+        assert_eq!(r_att.text, "deferred_att.txt");
+
+        let r_ref = offline
+            .accept_deferred_router_submission(
+                &router_id,
+                PromptSubmission {
+                    text: String::new(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: vec![ContextReference::ExternalUrl {
+                        url: "https://example.com/ref-doc".into(),
+                        display_label: Some("RefDoc".into()),
+                    }],
+                    attachments: Vec::new(),
+                },
+            )
+            .expect("accept reference-only deferred");
+        assert_eq!(r_ref.text, "@RefDoc");
+
+        (router_id, r_skill.id, r_att.id, r_ref.id)
+    };
+
+    let seen_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_c = Arc::clone(&seen_prompts);
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _| {
+            seen_c.lock().unwrap().push(req.last_user.clone());
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let offline_cfg = LlmConfig {
+        provider: "flowy".into(),
+        api_key: None,
+        ..LlmConfig::default()
+    };
+    let reopened = AgentHandle::with_config(data_root, offline_cfg);
+    while reopened.is_initializing() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    reopened.replace_skill_catalog(vec![demo_skill]);
+    reopened.set_autonomous_drain(true);
+    reopened
+        .apply_config(server.config())
+        .expect("apply config for drain");
+
+    wait_until(
+        Duration::from_secs(15),
+        || {
+            reopened.receipt_state(&skill_rcpt) == Some(ReceiptState::Completed)
+                && reopened.receipt_state(&att_rcpt)
+                    == Some(ReceiptState::Completed)
+                && reopened.receipt_state(&ref_rcpt)
+                    == Some(ReceiptState::Completed)
+        },
+        "all 3 deferred receipts completed",
+    );
+
+    let prompts = seen_prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 3, "expected 3 drained prompts: {prompts:?}");
+    let skill_p = prompts
+        .iter()
+        .find(|p| p.contains("DEMO_DEFERRED_BODY"))
+        .expect("skill-only drained prompt");
+    assert!(
+        !skill_p.ends_with("\n\n/demo"),
+        "deferred skill-only drain must not leak receipt.text into model prompt: {skill_p}"
+    );
+    let att_p = prompts
+        .iter()
+        .find(|p| p.contains("deferred_att.txt"))
+        .expect("attachment-only drained prompt");
+    assert!(
+        att_p.trim_start().starts_with("[SubmissionContext]"),
+        "deferred attachment-only drain must not leak filename into user body: {att_p}"
+    );
+    let ref_p = prompts
+        .iter()
+        .find(|p| p.contains("https://example.com/ref-doc"))
+        .expect("reference-only drained prompt");
+    assert!(
+        ref_p.trim_start().starts_with("[SubmissionContext]"),
+        "deferred reference-only drain must not leak `@RefDoc` into user body: {ref_p}"
+    );
+
+    let lines = reopened.session_lines(&router_id);
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, ChatLine::User { text } if text == "/demo")),
+        "deferred skill-only drain must project `/demo`: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|l| !matches!(l, ChatLine::User { text } if text.contains("/demo /demo"))),
+        "deferred skill-only drain must NOT project duplicate `/demo /demo`: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, ChatLine::User { text } if text == "[deferred_att.txt]")),
+        "deferred attachment-only drain must project `[deferred_att.txt]`: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, ChatLine::User { text } if text == "@RefDoc")),
+        "deferred reference-only drain must project `@RefDoc`: {lines:?}"
+    );
 }

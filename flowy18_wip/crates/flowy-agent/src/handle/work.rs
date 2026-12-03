@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use flowy_agent_core::{
     CorrectionStatus, DeliveryCommit, DeliveryCommitter, DependencyMode,
-    DispatchOrigin, DispatchRecord, SessionRole, SubmissionAttribution,
-    ToolProviderContext, ToolRegistry, TrackedObjectKind, WorkContract,
-    WorkDependencySpec,
+    DispatchOrigin, DispatchRecord, PromptSubmission, SessionRole,
+    SubmissionAttribution, ToolProviderContext, ToolRegistry,
+    TrackedObjectKind, WorkContract, WorkDependencySpec,
 };
 
 use super::guards::{
@@ -1577,6 +1577,33 @@ impl Harness {
         }
     }
 
+    fn latest_worker_receipt(
+        &self,
+        worker_id: &str,
+    ) -> Option<flowy_agent_core::AcceptedMessage> {
+        AcceptanceQueue::new(self.state.root.clone())
+            .all()
+            .ok()?
+            .into_iter()
+            .rev()
+            .find(|receipt| {
+                !receipt.cancelled
+                    && receipt
+                        .target_session_id
+                        .as_deref()
+                        .or(receipt.session_hint.as_deref())
+                        == Some(worker_id)
+            })
+    }
+
+    pub(super) fn latest_worker_submission(
+        &self,
+        worker_id: &str,
+    ) -> Option<PromptSubmission> {
+        self.latest_worker_receipt(worker_id)
+            .and_then(|receipt| receipt.submission)
+    }
+
     fn resume_after_card_resolution(
         self: &Arc<Self>,
         spec: CardResumeSpec<'_>,
@@ -1588,7 +1615,7 @@ impl Harness {
             removed_card,
             previous_contract,
             visible_prompt,
-            resumed,
+            mut resumed,
             approval_grant,
             restored_pending_binding,
             denial_rollback,
@@ -1596,6 +1623,10 @@ impl Harness {
         let is_router = engine
             .with_session(session_id, |rec| rec.role == SessionRole::Router)
             .unwrap_or(false);
+        if !is_router && resumed.structured_submission.is_none() {
+            resumed.structured_submission =
+                self.latest_worker_submission(session_id);
+        }
         let has_remaining_cards = engine
             .with_session(session_id, |rec| !rec.pending_cards.is_empty())
             .unwrap_or(false);
@@ -2030,6 +2061,8 @@ impl Harness {
             target_version,
             origin_message_id,
             already_enqueued,
+            latest_receipt_is_plain,
+            prior_worker_submission,
         ) = {
             let _dispatch = lock(&self.state.dispatch);
             let engine =
@@ -2121,6 +2154,24 @@ impl Harness {
                 })?;
             lock(&self.state.worker_task_versions)
                 .insert(worker_id.to_owned(), target_version);
+            // Capture the worker's latest active receipt submission BEFORE
+            // `cancel_receipts_for_sessions` marks it cancelled so cold-restart
+            // revisions preserve active turn scope while plain continuations
+            // never resurrect an earlier turn's attachments or skills.
+            let latest_receipt = self.latest_worker_receipt(worker_id);
+            let latest_receipt_is_plain = latest_receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.submission.is_none());
+            let prior_worker_submission = latest_receipt.and_then(|receipt| {
+                let origin_matches = match (
+                    origin_message_id.as_deref(),
+                    receipt.origin_message_id.as_deref(),
+                ) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    _ => true,
+                };
+                origin_matches.then_some(receipt.submission).flatten()
+            });
             let _ = super::observer::cancel_receipts_for_sessions(
                 &self.state,
                 std::iter::once(worker_id),
@@ -2138,6 +2189,8 @@ impl Harness {
                 target_version,
                 origin_message_id,
                 false,
+                latest_receipt_is_plain,
+                prior_worker_submission,
             )
         };
         let _ = already_enqueued;
@@ -2214,28 +2267,61 @@ impl Harness {
             }
             let now = now_ms();
             let queue = AcceptanceQueue::new(self.state.root.clone());
-            let receipt = queue
-                .accept_strict_with_origin(
+            let dispatch_origin = DispatchOrigin {
+                router_session_id: Some(root_session_id.to_owned()),
+                origin_message_id: origin_message_id.clone(),
+                dispatch_identity: dispatch_identity.clone(),
+                dispatch_fingerprint: Some(fingerprint.clone()),
+                expected_task_version: Some(target_version),
+                expected_deliverables:
+                    crate::verify::BriefContract::from_brief(brief)
+                        .required_items,
+                dependency: None,
+            };
+            let inherited_submission = if latest_receipt_is_plain {
+                None
+            } else {
+                origin_message_id
+                    .as_deref()
+                    .and_then(|oid| {
+                        self.state.router_turn_submission(root_session_id, oid)
+                    })
+                    .filter(|ctx| !ctx.is_empty())
+                    .map(|ctx| PromptSubmission {
+                        text: brief.to_owned(),
+                        display_text: None,
+                        skills: ctx.inherited_skills,
+                        references: ctx.context_references,
+                        attachments: ctx.authorized_attachments,
+                    })
+                    .or_else(|| {
+                        prior_worker_submission.map(|mut sub| {
+                            brief.clone_into(&mut sub.text);
+                            sub.display_text = None;
+                            sub
+                        })
+                    })
+            };
+            let receipt = match inherited_submission {
+                Some(structured) => queue.accept_strict_with_submission(
+                    worker_id,
+                    structured,
+                    req_id,
+                    dispatch_origin,
+                    now,
+                ),
+                None => queue.accept_strict_with_origin(
                     worker_id,
                     brief,
                     req_id,
-                    DispatchOrigin {
-                        router_session_id: Some(root_session_id.to_owned()),
-                        origin_message_id: origin_message_id.clone(),
-                        dispatch_identity: dispatch_identity.clone(),
-                        dispatch_fingerprint: Some(fingerprint.clone()),
-                        expected_task_version: Some(target_version),
-                        expected_deliverables:
-                            crate::verify::BriefContract::from_brief(brief)
-                                .required_items,
-                        dependency: None,
-                    },
+                    dispatch_origin,
                     now,
-                )
-                .map_err(|_| {
-                    self.state.report_storage_error();
-                    "notice.session_storage_failed"
-                })?;
+                ),
+            }
+            .map_err(|_| {
+                self.state.report_storage_error();
+                "notice.session_storage_failed"
+            })?;
             let _ = engine.mark_work_correction_enqueued(
                 worker_id,
                 &corr_id,

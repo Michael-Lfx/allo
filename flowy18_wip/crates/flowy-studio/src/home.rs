@@ -1,12 +1,40 @@
-//! Home (Fresh Desk) stage rendering.
-//!
-//! Extracted from `studio.rs` so the Home / Spaces experience can evolve
-//! independently from the active Router chat timeline.
+//! Home (Fresh Desk) stage rendering, Sparkle focus/click greeting & 3x easter
+//! egg, and background-resume pill.
 
+use chrono::Timelike as _;
 use flowy_ui as theme;
 use gpui::{Context, Window, div, prelude::*, px};
 
 impl crate::panel::StudioPanel {
+    pub(crate) fn cycle_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
+        self.home_sparkle_clicks = (self.home_sparkle_clicks + 1) % 4;
+        self.home_sparkle_epoch = self.home_sparkle_epoch.wrapping_add(1);
+        self.home_greeting_epoch = self.home_greeting_epoch.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn bump_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
+        self.home_sparkle_epoch = self.home_sparkle_epoch.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn home_greeting_title(&self) -> String {
+        match self.home_sparkle_clicks {
+            1 => {
+                let hour = chrono::Local::now().hour();
+                let key = match hour {
+                    5..=11 => "home.greeting_morning",
+                    12..=17 => "home.greeting_afternoon",
+                    18..=22 => "home.greeting_evening",
+                    _ => "home.greeting_night",
+                };
+                self.t(key)
+            }
+            3 => self.t("home.sparkle_easter_egg"),
+            _ => self.t("home.title"),
+        }
+    }
+
     pub(crate) fn studio(
         &self,
         window: &Window,
@@ -54,10 +82,38 @@ impl crate::panel::StudioPanel {
     }
 
     fn home_hero(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let title = self.t("home.title");
+        let title = self.home_greeting_title();
         let bg_pill = self.router_bg_pill_summary();
         let hero_metrics =
             self.theme.title_metrics(theme::TitleLevel::Hero, px(1280.));
+        let policy = self.theme.motion_policy();
+        let easter_egg_active = self.home_sparkle_clicks == 3;
+        let sparkle_icon = theme::icons::sparkles().size(px(16.)).text_color(
+            if easter_egg_active {
+                self.theme.status_attention()
+            } else {
+                self.theme.assistant_badge_fg()
+            },
+        );
+        let sparkle_el = if self.home_sparkle_epoch > 0 {
+            theme::motion::sparkle_nod(
+                ("home-sparkle-nod", self.home_sparkle_epoch),
+                policy,
+                sparkle_icon,
+            )
+        } else {
+            sparkle_icon.into_any_element()
+        };
+        let title_el = if self.home_greeting_epoch > 0 {
+            theme::motion::text_crossfade(
+                ("home-greeting-fade", self.home_greeting_epoch),
+                policy,
+                title.clone(),
+            )
+        } else {
+            title.clone().into_any_element()
+        };
+
         div()
             // `w_full` collapses inside a centred flex row; `flex_1` takes the
             // width from the parent so narrow windows stay responsive.
@@ -69,34 +125,50 @@ impl crate::panel::StudioPanel {
             .items_center()
             .gap(self.theme.space(12.))
             .child(
-                div()
-                    .size(px(36.))
-                    .rounded(self.theme.radius_tile())
-                    .bg(self.theme.assistant_badge_bg())
-                    .text_color(self.theme.assistant_badge_fg())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        theme::icons::sparkles()
-                            .size(px(16.))
-                            .text_color(self.theme.assistant_badge_fg()),
-                    ),
+                theme::interactive(
+                    "home-sparkle-badge",
+                    title.clone(),
+                    &self.theme,
+                )
+                .debug_selector(|| "home-sparkle-badge".to_owned())
+                .size(px(36.))
+                .rounded(self.theme.radius_tile())
+                .border_1()
+                .border_color(if easter_egg_active {
+                    self.theme.status_attention().opacity(0.55)
+                } else {
+                    self.theme.assistant_badge_bg()
+                })
+                .bg(self.theme.assistant_badge_bg())
+                .text_color(self.theme.assistant_badge_fg())
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.92))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(sparkle_el)
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.cycle_home_sparkle(cx);
+                })),
             )
             .child(
                 div()
                     .id("home-goal")
                     .role(gpui::Role::Heading)
                     .aria_level(1)
-                    .aria_label(title.clone())
+                    .aria_label(title)
                     .w_full()
                     .font(theme::ui_font())
                     .text_size(hero_metrics.size)
                     .line_height(hero_metrics.line_height)
                     .font_weight(hero_metrics.weight)
-                    .text_color(self.theme.ink())
+                    .text_color(if easter_egg_active {
+                        self.theme.starter_ink()
+                    } else {
+                        self.theme.ink()
+                    })
                     .text_center()
-                    .child(title),
+                    .child(title_el),
             )
             .child(
                 div()
