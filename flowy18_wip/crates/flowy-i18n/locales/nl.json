@@ -687,6 +687,8 @@
   "chat.rename_empty": "Titel mag niet leeg zijn.",
   "chat.archive": "Archiveren",
   "chat.unarchive": "Uit archief halen",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "Vastgezet",
   "chat.archived_badge": "Gearchiveerd",
   "search.placeholder": "Zoek sessies, bibliotheek, projecten of vaardigheden…",

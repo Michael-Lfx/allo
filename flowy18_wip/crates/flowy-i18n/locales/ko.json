@@ -687,6 +687,8 @@
   "chat.rename_empty": "제목은 비워 둘 수 없습니다.",
   "chat.archive": "보관",
   "chat.unarchive": "보관 해제",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "고정됨",
   "chat.archived_badge": "보관됨",
   "search.placeholder": "대화, 자료실 파일, 프로젝트 또는 스킬 검색…",

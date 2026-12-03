@@ -687,6 +687,8 @@
   "chat.rename_empty": "لا يمكن أن يكون العنوان فارغًا.",
   "chat.archive": "أرشفة",
   "chat.unarchive": "إلغاء الأرشفة",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "مثبّت",
   "chat.archived_badge": "مؤرشف",
   "search.placeholder": "ابحث في الجلسات أو المكتبة أو المشاريع أو المهارات…",

@@ -687,6 +687,8 @@
   "chat.rename_empty": "Назва не може бути порожньою.",
   "chat.archive": "Архівувати",
   "chat.unarchive": "Розархівувати",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "Закріплено",
   "chat.archived_badge": "В архіві",
   "search.placeholder": "Пошук сесій, бібліотеки, проєктів або навичок…",

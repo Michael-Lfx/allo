@@ -687,6 +687,8 @@
   "chat.rename_empty": "शीर्षक खाली नहीं हो सकता।",
   "chat.archive": "आर्काइव करें",
   "chat.unarchive": "आर्काइव से हटाएँ",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "पिन किया गया",
   "chat.archived_badge": "आर्काइव",
   "search.placeholder": "सत्र, लाइब्रेरी फ़ाइलें, प्रोजेक्ट या स्किल खोजें…",

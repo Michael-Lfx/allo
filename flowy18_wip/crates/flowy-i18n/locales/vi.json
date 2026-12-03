@@ -687,6 +687,8 @@
   "chat.rename_empty": "Tiêu đề không được để trống.",
   "chat.archive": "Lưu trữ",
   "chat.unarchive": "Bỏ lưu trữ",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "Đã ghim",
   "chat.archived_badge": "Đã lưu trữ",
   "search.placeholder": "Tìm phiên, tệp thư viện, dự án hoặc kỹ năng…",

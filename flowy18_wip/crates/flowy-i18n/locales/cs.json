@@ -687,6 +687,8 @@
   "chat.rename_empty": "Název nemůže být prázdný.",
   "chat.archive": "Archivovat",
   "chat.unarchive": "Obnovit z archivu",
+  "chat.copy_id": "Copy conversation ID",
+  "chat.id_copied": "Conversation ID copied",
   "chat.pinned_badge": "Připnuto",
   "chat.archived_badge": "Archivováno",
   "search.placeholder": "Hledat relace, knihovnu, projekty nebo dovednosti…",
