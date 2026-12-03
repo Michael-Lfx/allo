@@ -263,11 +263,13 @@ Business code in `flowy-app` and `flowy-studio` must use named tokens on `Resolv
 
 | Token (`ResolvedTheme`) | Value | Sole Applicable Surfaces |
 | --- | --- | --- |
-| `radius_control()` | `8px` | Single-line `TextField`, `SearchField`, `SelectField`, `Button`, navigation selected rows, `menu_item` |
+| `radius_control()` | `8px` | Single-line `TextField`, `SearchField`, `SelectField`, `Button`, navigation selected rows, `menu_item`, `TopBarTab`, top-bar buttons, credits/workspace/environment chips |
 | `radius_tile()` | `10px` | Compact selection tiles (Light/Dark/Auto theme cards), `36x36` icon tiles inside `ObjectCard`, `icon_segment_group` track |
 | `radius_card()` | `12px` | `ObjectCard` (skills, connectors, library items, home starter cards), embedded form sections, `TextAreaField` |
 | `modal_radius()` | `16px` | Every modal shell (`ModalShell`, `SplitModalShell`, `dialog`) and large floating panel (replaces legacy `20px`) |
-| `radius_composer()` / `radius_pill()` | `20px` / `999px` | Main chat Composer outer container (`20px`); `status_pill`, circular send button, `Switch` track/thumb (`999px`) |
+| `radius_composer()` / `radius_pill()` | `20px` / `999px` | Main chat Composer outer container (`20px`); strictly circles, avatars, `32x32` send button, `6px` status dots, `Switch` track/thumb, and scrollbar thumbs (`999px`) |
+
+- **Strict `radius_pill()` (`999px`) Whitelist**: Reserve `radius_pill()` (`999px`) strictly for true circular elements (avatars, `32x32` circular send button, `6px` status dots), `Switch` tracks/thumbs, and scrollbar thumbs. Never use `999px` / `.rounded_full()` on top-bar buttons, credits chips, workspace chips, environment chips, tabs, or counter badges—use `radius_control()` (`8px`) for interactive top-bar chips/buttons/tabs and concentric `5-6px` (`px(5.)` via `top_bar_badge`) rounded rectangles for inline counter badges.
 
 ### 3-Tier Stroke Tokens and Divider Builders
 
@@ -374,6 +376,18 @@ Defined in [`crates/flowy-ui/src/chrome.rs`](crates/flowy-ui/src/chrome.rs) and 
 - **Geometry & Tokens**: Locked to `theme.control_height(ControlSize::Small)` (`28px`), `radius_control()` (`8px`) outer track (`theme.soft()` + `1px hairline()`, `p(2px)` + `gap(2px)`), `helper_size()` (`12px`) / `control_line_height_for(Small)` (`18px`) option typography, and elevated `px(6.)`-radius sliding active pill (`theme.card()` + `hairline()` in Light; elevated warm graphite + `control_border()` in Dark) rendered via GPU `paint_quad` underneath `interactive()` (`Role::Button`) options.
 - **Physics & Accessibility**: Tracks option bounds relative to the track via `PrepaintBounds` + `window.use_keyed_state`, snaps before frame-0 bounds exist, glides via `spring_crit()` under `MotionPolicy::Full` and snaps immediately under `MotionPolicy::Reduced`, and avoids `Role::MenuItemRadio` or `.aria_expanded(...)` to preserve Windows UIA `InvokePattern`.
 
+### Unified Top Bar (`TopBar` and `TopBarTabStrip`)
+
+Built in [`crates/flowy-ui/src/top_bar.rs`](crates/flowy-ui/src/top_bar.rs) and [`crates/flowy-ui/src/native_titlebar.rs`](crates/flowy-ui/src/native_titlebar.rs):
+
+- **Fixed `44px` Single-Row Geometry (`TOP_BAR_HEIGHT = 44.0`)**: `TopBar` locks `h(px(TOP_BAR_HEIGHT))` and `flex_shrink_0()` across `TopBarSurface::{Canvas, Dock, Card}` with single-row `items_center()` `leading`, `center`, and `trailing` slots plus an optional bottom `1px` `h_divider(theme)` (`bottom_divider(true)` by default).
+- **Hard `<= 32px` Control Ceiling (`top_bar_control_height`)**: Controls inside `TopBar` scale cleanly by density (`Compact = 28px`, `Regular = 30px`, `Comfortable = 32px`) with a hard `<= 32px` ceiling across all densities and font sizes (`12..=16px`) so single-row chrome never clips inside `44px`.
+- **Unified Pinned & Dynamic Tabs (`TopBarTab` + `TopBarTabStrip`)**:
+  - Pinned (`pinned: true`, no close button; supports `compact: true` for narrow-drawer inactive pinned tabs showing icon + optional badge while keeping localized `aria_label`) and dynamic (`pinned: false`, inline `×` close `IconButton`) tabs share one visual language: `radius_control()` (`8px`), `h(top_bar_control_height(theme))`, `Role::TabList` / `Role::Tab` / `aria_selected`, optional `6px` `attention_dot`, optional concentric `5px` `top_bar_badge`, and optional trailing `+` trigger (`on_add`).
+  - Overflowing strips wrap tabs in a single-row horizontal `scroll_area` (`ScrollArea::horizontal()`), never raw `.overflow_x_scroll()`.
+- **Concentric Badges (`top_bar_badge`) & Persistent Nav (`shell_nav_controls`)**: Inline counter/status badges inside top-bar buttons and tabs use `px(5.)` concentric rounded rectangles with `caption` typography and neutral warm-ink tint (never `999px`). `shell_nav_controls` renders `titlebar-toggle-dock`, `titlebar-search`, `titlebar-back`, and `titlebar-forward` with optional `split` grouping divider.
+- **Native Titlebar Sync (`sync_native_titlebar_appearance`)**: On Windows, updates `DWMWA_USE_IMMERSIVE_DARK_MODE`, `DWMWA_CAPTION_COLOR` (`theme.canvas()`), and `DWMWA_TEXT_COLOR` (`theme.ink()`) via `HWND` while ignoring unsupported Win10 errors and headless test windows; non-Windows platforms remain clean no-ops alongside macOS `cx.set_window_appearance`.
+
 ### Text Inputs (`TextField`, `TextAreaField`, `SearchField`)
 
 Defined in [`crates/flowy-ui/src/controls.rs`](crates/flowy-ui/src/controls.rs) and [`crates/flowy-ui/src/chrome.rs`](crates/flowy-ui/src/chrome.rs). Direct raw `text_input()` calls outside `flowy-ui` are forbidden by static gate (except registered allowlist exceptions such as transparent 6-cell OTP input overlays); shared multiline surfaces use `TextAreaField` or `text_area_with_padding()`.
@@ -430,14 +444,14 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
    - `InputState::new(window, cx)` and `TextareaState::new(window, cx)` require `&mut Window` (no `Default`).
    - `set_value` emits **no** `InputEvent`; compute the final value, enqueue the UI write for frame-top drain, and submit the final value directly. Never queue updates onto a field the user is actively typing in because frame-top drain unconditionally replaces text and resets selection.
    - `gpui-base` binds `"Input"` directly on the focused editor, which sits deeper in the keymap tree than any ancestor `.key_context("...")`. Override keys (e.g. multiline `Tab` indent) on `Some("Input")` registered after defaults, or handle bubbled actions (`Enter`) via `on_action`.
-10. **Windows UIA `InvokePattern` ban (`accesskit_consumer 0.38`)**: `gpui-pre 0.3.14` only wires `Click`/`Focus`/`Blur`. Adding `.aria_expanded(...)`, `.aria_toggled(...)`, `.aria_selected(...)`, `Role::MenuItemRadio`, or `Role::RadioButton` to clickable triggers causes `accesskit_consumer::Node::is_invocable()` to return false and breaks Windows UIA invocation. Keep clickable triggers, disclosure buttons, menu items, and nav rows on `interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard `Switch` / `Tabs` / `RadioGroup` live solely in `flowy-ui/src/controls.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
+10. **Windows UIA `InvokePattern` ban (`accesskit_consumer 0.38`)**: `gpui-pre 0.3.14` only wires `Click`/`Focus`/`Blur`. Adding `.aria_expanded(...)`, `.aria_toggled(...)`, `.aria_selected(...)`, `Role::MenuItemRadio`, or `Role::RadioButton` to clickable triggers causes `accesskit_consumer::Node::is_invocable()` to return false and breaks Windows UIA invocation. Keep clickable triggers, disclosure buttons, menu items, and nav rows on `interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard `Switch` / `Tabs` / `RadioGroup` live in `flowy-ui/src/controls.rs` and `TopBarTabStrip` lives in `flowy-ui/src/top_bar.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
 11. **Custom interactive GPUI plots & composited status pills**: Snap pointer coordinates to a discrete item index inside `MouseMoveEvent` using a local `Cell<Option<usize>>` and call `cx.notify()` only when the discrete index changes; always clear hover on `MouseExitEvent`, respect `hitbox.is_hovered(window)` so popovers/scrims are not pierced, filter click triggers to `MouseButton::Left`, and guard all chart geometry against non-finite (`NaN`/`Inf`) inputs and non-positive steps. Give stretched custom columns (such as topology edge layers) `.items_stretch()` on their parent row (never `.items_center()`, which collapses Taffy height to `0px`) and assert non-zero layout bounds in headless `#[gpui::test]`; assert WCAG AA (`>= 4.5:1`) composited luminance for translucent status pills over both `card()` and `canvas()` in Light and Dark themes.
 
 ## Do's and Don'ts
 
 **Do**
 
-- Use `ResolvedTheme` tokens (`canvas`, `dock`, `card`, `soft`, `ink`, `muted`, `accent`, `focus_ring`, `hairline`, `control_border`, `modal_border`) and `flowy-ui` builders (`ModalShell`, `SplitModalShell`, `Button`, `TextField`, `TextAreaField`, `SearchField`, `SelectField`, `SettingSection`, `SettingRow`, `ObjectCard`, `h_divider`, `v_divider`, `scroll_area`).
+- Use `ResolvedTheme` tokens (`canvas`, `dock`, `card`, `soft`, `ink`, `muted`, `accent`, `focus_ring`, `hairline`, `control_border`, `modal_border`) and `flowy-ui` builders (`TopBar`, `TopBarTabStrip`, `top_bar_badge`, `shell_nav_controls`, `ModalShell`, `SplitModalShell`, `Button`, `TextField`, `TextAreaField`, `SearchField`, `SelectField`, `SettingSection`, `SettingRow`, `ObjectCard`, `h_divider`, `v_divider`, `scroll_area`).
 - Keep `ActiveDialog` in the app layer as business owner and `OverlayHost` as presentation/focus owner.
 - Use `scripts/dev-hotpatch.ps1` (Windows) or `scripts/dev-hotpatch.sh` (macOS) for live layout iteration, and verify tests with `window.draw(cx).clear(cx)` before reading `debug_bounds()` in `#[gpui::test]`.
 - Keep all user-visible labels and `a11y.*` keys localized symmetrically in `crates/flowy-i18n/locales/`.

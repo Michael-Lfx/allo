@@ -14,11 +14,13 @@ mod controls;
 mod feedback;
 mod layout;
 pub mod motion;
+mod native_titlebar;
 mod overlays;
 mod panel_resize;
 pub mod scroll;
 mod theme;
 mod tooltip;
+mod top_bar;
 mod typeface;
 
 pub mod icons;
@@ -36,6 +38,9 @@ pub use feedback::*;
 pub use layout::{
     ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
 };
+pub use native_titlebar::{
+    rgba_to_win32_colorref, sync_native_titlebar_appearance,
+};
 pub use overlays::*;
 pub use panel_resize::{
     PANEL_RESIZE_HIT_W, PanelResizeDrag, PanelResizeEdge, h_resize_handle,
@@ -47,6 +52,11 @@ pub use scroll::{
 };
 pub use theme::*;
 pub use tooltip::tooltip_trigger;
+pub use top_bar::{
+    ShellNavCommand, ShellNavLabels, ShellNavState, TOP_BAR_HEIGHT, TopBar,
+    TopBarSurface, TopBarTab, TopBarTabStrip, shell_nav_controls,
+    top_bar_badge, top_bar_control_height,
+};
 pub use typeface::{
     PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, PageHeader, SectionHeader, Text,
     TextRole, Title, TitleLevel, TypeMetrics, init_system_fonts, mono_font,

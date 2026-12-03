@@ -690,6 +690,9 @@ pub fn build_render_image(
 }
 
 #[cfg(target_os = "windows")]
+pub use platform::window_hwnd;
+
+#[cfg(target_os = "windows")]
 mod platform {
     use super::ClientPixelSize;
     use gpui::Window;
@@ -711,7 +714,7 @@ mod platform {
         PW_RENDERFULLCONTENT,
     };
 
-    fn window_hwnd(window: &Window) -> Option<HWND> {
+    pub fn window_hwnd(window: &Window) -> Option<HWND> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         match handle.as_raw() {
             RawWindowHandle::Win32(win32) => {
