@@ -35,9 +35,9 @@
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
-| `ac1` | 切页往返后课时完成不刷新、卸载僵尸轮询与 `completed` 早于落库竞态 | research | — | open | [tickets/ac1-lesson-completion-sync-and-poll-leak.md](tickets/ac1-lesson-completion-sync-and-poll-leak.md) |
-| `ac2` | 概念登记表幽灵词条复活与跨学科命名复用错并 | research | — | open | [tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) |
-| `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区 | research | — | open | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
+| `ac1` | 切页往返后课时完成不刷新、卸载僵尸轮询与 `completed` 早于落库竞态 | task | — | closed | [tickets/ac1-lesson-completion-sync-and-poll-leak.md](tickets/ac1-lesson-completion-sync-and-poll-leak.md) |
+| `ac2` | 概念登记表幽灵词条复活与跨学科命名复用错并 | task | — | closed | [tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) |
+| `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区（Step 1 已完并复现取证，Step 2 待定案） | research | — | open | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
 
 ### B 组：高起点 / 中间态场景架构瓶颈（问题一核心线）
 
@@ -81,6 +81,10 @@
   - **Q2 & Q6（`ac2` 跨学科概念复用）**：复用 = 同一学科语境与核心定义对象的别名投影，跨学科不同义不得复用；`NeighborCandidate` 补齐 `definition` 并在声明面（Call 3）与生长面（`concept_review`）双边透传，去除单向复用偏置；精确同名命中若定义相似度低亦走语义核与限定名消歧（保持活跃正名唯一不变量）。
   - **Q3 & Q7（`ac1` 课时完成态同步）**：一次收口后端图课 + 传统课两条路径的 `persist_lesson_output → emit COMPLETED` 顺序、`useCourseLearning` 卸载中止（切页离开停前端轮询与下一课预生成，当前课后台照常完成），以及 `LearningGraphWorkspace` + `CourseWorkspace` 双工作区 WS 终态重同步刷新。
   - **Q4 & Q8（`ac3` 71 轮死磕排查）**：先补轻量常开轮次日志（`observation/learning-live/<date>/lesson-rounds.jsonl`，仅元数据零正文）+ `failed-provider-sse` 坏 JSON 出错列 ±500 字符摘要，跑 2 次《边界层》实机复现抓出第 13–53 轮真实死因后，再定拆批与无进展熔断改法。
+- **2026-12-03 A 组收口（`feat/learn1202`）**：
+  - [`ac1`](tickets/ac1-lesson-completion-sync-and-poll-leak.md) **已关闭**：后端双路径落库后再发 `COMPLETED` + 前端卸载/切课中止轮询 + 图课/传统课统一 `useLessonCompletionResync` 刷新（评审修复后 Rust 1301/0、UI 50/0、typecheck/i18n/theme 全绿）。
+  - [`ac2`](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) **已关闭**：迁移 `072` 实库验证精准退役 8 孤儿（112→104）+ 活引用读面双保险 + 候选 `原定义` 双边透传 + 精确同名防线；真模型跨学科探针 **18/18 满分通过**。
+  - [`ac3`](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) **Step 1 完成并拿到实机铁证**（[`assets/ac3-step1-live-repro-2026-12-03.md`](assets/ac3-step1-live-repro-2026-12-03.md)）：坏 JSON 100% 为 `ls_patch_activities` 双层嵌套漏闭合 `}`（甚至 1 题 435 字符也漏）+ `round_retry` 100% 撞服务端缓存 + 45–71 轮死磕主因是 `scope_boundary_hit` 与 7 次重复 `ls_set_section_manifest`；Step 2 精准三项改法待确认施工。
 
 ## 五、Not yet specified（雾区）
 

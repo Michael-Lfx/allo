@@ -1,9 +1,9 @@
 ---
 id: ac2
 title: 概念登记表幽灵词条复活与跨学科命名复用错并
-type: research
-status: open
-assignee:
+type: task
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -61,4 +61,13 @@ part_of: map.md
   2. `REUSE_RULING_SYSTEM` 与 `CONCEPT_REVIEW_TAIL` 判据 3 去除「宁可复用」单向偏置，明确「仅同一学科语境与核心定义对象的投影可复用；跨学科异义不得复用」。
   3. 保持活跃正名全局唯一不变量；精确同名（`exact`）命中但新旧定义低相似（跨学科异义）时，不再跳过语义核静默绑定——声明面送裁并在裁决新铸时改用限定正名，生长面由评审打回要求教练改用限定正名。
 - **探针纪律**：提示词改动前先跑跨学科碰撞对（化学质量守恒 vs 流体控制体守恒、数学域 vs 作用域、物理场 vs 数据库字段、正例同义复用）真模型探针验证误并率与召回率。
+
+## Resolution
+
+**结论速览**：已完成、通过双轴评审修复与真实库/真模型验证（`62ab60255` + 合并 `6311a2f03` + 评审修复 `0a68daac4`）。
+
+- **孤儿退役与背填**：新增幂等迁移 `072_learning_concept_orphan_retire_backfill.sql`；`delete_course` / `delete_courses_by_title` / `revoke_basis` 事务尾调用 `retire_orphaned_concepts_tx`；`registry_entries` / `registry_entries_bounded` / `render_registry_excerpt` / `concepts_overview` 全部落齐 `deprecated = 0` + 活引用双保险，`lesson.rs` `active_aliases_for` 补齐 `reg.deprecated = 0` 根治退役别名泄漏。
+- **跨学科防错并**：`NeighborCandidate` 补 `definition` 并经单源 `format_line` 在声明面与生长面双边透传；`REUSE_RULING_SYSTEM` 与 `CONCEPT_REVIEW_TAIL` 去除单向复用偏置并明禁跨学科硬并；精确同名低定义相似度不再静默并错（声明面走 Call 3 裁决 + `disambiguate_homonym_name`，生长面 `gate_batch` / `coach_draft_kernel` 共享 `resolve_exact_name_collisions`）。
+- **验证**：`cargo test -p nomifun-db` **947/0**、`cargo test -p nomifun-learning` **1,301/0**；真实 `Nomi-dev` 快照执行迁移 `072` 精准退役 8 条零引用孤儿（112→104，活课零误伤）；`AIPC-deepseek-v4.1-flash` 3 轮真模型跨学科探针 **18/18 满分通过**（跨学科异义 12/12 `mint`，同域同义 6/6 `reuse`）。
+
 

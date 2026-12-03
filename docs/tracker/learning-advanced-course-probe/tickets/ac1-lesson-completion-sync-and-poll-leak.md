@@ -1,9 +1,9 @@
 ---
 id: ac1
 title: 切页往返后课时完成不刷新、卸载僵尸轮询与 completed 早于落库竞态
-type: research
-status: open
-assignee:
+type: task
+status: closed
+assignee: zhangyj
 blocked_by: []
 part_of: map.md
 ---
@@ -51,4 +51,13 @@ part_of: map.md
   3. 前端 `LearningGraphWorkspace.tsx` + `CourseWorkspace.tsx`：统一接上 `registryBusy` + WS 终态重同步，收到 `completed` 且确认任务出队后调用 `onRefresh()`（与 `load()` 合并防双刷）。
 - **切页卸载边界（Q7）**：切页离开即中止前端轮询与下一课自动预生成（不引入全局轮询单例）；当前课时后台照常完成，返回课程页由工作区自动承接转圈并在完成后刷新。
 - **施工纪律**：先写红测试（后端 `persist → COMPLETED` 顺序断言；前端切页卸载→重挂→收 WS `completed` 自动刷新 + 卸载中止轮询断言），再实施。
+
+## Resolution
+
+**结论速览**：已完成并在 `feat/learn1202` 合并收口（`d585ef276` + `d28a322eb` + 合并 `0d961103e` + 评审修复 `0a68daac4`）。
+
+- **后端**：`service/lesson.rs` 图课与传统课（agent + legacy 两条路径）统一经 `persist_and_emit_lesson_completion` 落库提交后再发 `COMPLETED`（落库失败发 `FAILED`）。
+- **前端**：`useCourseLearning.ts` 接入 `AbortController` 并在组件卸载或跨课切换（`courseId` 变化）时中止轮询与下一课预生成；抽离共享 hook `useLessonCompletionResync.ts` 供 `LearningGraphWorkspace` 与 `CourseWorkspace` 复用，收 `completed` 终态出队后（含 1.5s 重检超时兜底）调用 `onRefresh()`，并与 `index.tsx` 的 `coalesceInFlight` 合并防双刷。
+- **验证**：`cargo test -p nomifun-learning` **1,301 passed / 0 failed**；前端学习页相关测试 **50 passed / 0 failed**；`typecheck` / `check:i18n` / `check:theme` 全绿。
+
 

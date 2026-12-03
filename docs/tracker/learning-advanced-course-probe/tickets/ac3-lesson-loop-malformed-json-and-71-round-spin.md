@@ -52,3 +52,13 @@ part_of: map.md
   2. 在 `failed-provider-sse` 诊断 `.json` 元数据中补记解析报错列（如 `col 7477`）前后约 500 字符的原始参数切片，消除 262KB 截断盲区。
   3. 落地 Step 1 后，以相同《边界层》上下文在 `AIPC-deepseek-v4.1-flash` 上实跑 2 次复现，拿到逐轮死因后再收敛 Step 2（单批题数上限、无进展早切 `repair` 环、`u06` 历史压缩核查）。
 
+## Step 1 进展与实机复现结论（2026-12-03，Step 2 待定案）
+
+- **Step 1 已合入 `feat/learn1202`**：`ec468e2ab` + `533d64f30` + 评审修复 `0a68daac4`（异步 `spawn_blocking` 隔离、致命 `stream_error` 落行、`ROUND_TOOL_ERROR_MAX_CHARS = 160` 统一脱敏截断）；`nomi-providers` 297/0、`nomifun-ai-agent` 1,242/0。
+- **2 轮《边界层》隔离实机复现已完成**（详见 [`assets/ac3-step1-live-repro-2026-12-03.md`](../assets/ac3-step1-live-repro-2026-12-03.md)），直接定位出三大非直觉真因：
+  1. **坏 JSON 根因是 `ls_patch_activities` 双层嵌套 `{"op": "add_activity", "activity": {...}}` 漏一个 `}`**——3/3 必现，甚至 1 题 435 字符也漏，单纯拆小批量治不了本；
+  2. **同轮原样 `round_retry` 100% 撞服务端缓存**，0.5–2.3s 原样重放同一坏 `call_id`，而 `round_feedback` 立破缓存；
+  3. **45–71 轮滚雪球真凶是 `scope_boundary_hit` 反复打回 + 7 次重复调 `ls_set_section_manifest`**（Run 1：45 calls / 191s / 1.21M chars；无此命中的 Run 2：19 calls / 92s / 325k chars）。
+- **本票保持 `open` 等待 Step 2 裁决与施工**（三项精准改法已写入上述取证报告）。
+
+
