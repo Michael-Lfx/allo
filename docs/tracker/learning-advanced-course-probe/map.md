@@ -45,8 +45,8 @@
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
-| `ac4` | 建课弹窗缺失基础声明/程度声明输入口与前后端契约断层 | research | — | open | [tickets/ac4-create-modal-missing-basis-and-proficiency.md](tickets/ac4-create-modal-missing-basis-and-proficiency.md) |
-| `ac10` | 基础声明输入口、课程行持久化与重生成补传（`ac4` 的施工票） | task | — | open | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
+| `ac4` | 建课弹窗缺失基础声明/程度声明输入口与前后端契约断层 | research | — | closed | [tickets/ac4-create-modal-missing-basis-and-proficiency.md](tickets/ac4-create-modal-missing-basis-and-proficiency.md) |
+| `ac10` | 基础声明输入口、课程行持久化与重生成补传（`ac4` 的施工票；已合入主干，真机核验待做） | task | — | open | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
 | `ac5` | 已会声明在进阶与中间态场景下的覆盖天花板与地板以下失灵 | research | `ac4` | open | [tickets/ac5-basis-declaration-ceiling-and-open-floor.md](tickets/ac5-basis-declaration-ceiling-and-open-floor.md) |
 | `ac6` | 进阶课程首批生长撞死零基础封闭评审门（130 碎片 / 7.3 万思考 / 降级放行） | research | `ac4` | open | [tickets/ac6-advanced-growth-review-closed-world-clash.md](tickets/ac6-advanced-growth-review-closed-world-clash.md) |
 
@@ -96,6 +96,11 @@
   - **`ac4` → 施工票 `ac10`**：建课弹窗只加默认折叠的单一「我的基础（可选）」文本域（程度声明不暴露）；基础声明与程度声明落课程行两列作单一真相源（[`ADR-0020`](../../adr/0020-learner-basis-course-row-single-source.md)），地形回执降为纯回执不回灌；重生成接口可补传；存量课不做补录界面；基础声明进课时正文归 `ac6` 线 C。探针 = 结构 5 臂（SWBLI × 零基础/工科本科/气动研究生 + 中间态目标 × 零基础/工科本科）+ 首生长 2 臂（本科、研究生）。
   - **执行编排**：主树冻结为 before 臂源码；开发工作树 `feat/learn1202-ac` 承载全部代码改动；真机臂由专职子代理严格串行；具体执行交子代理。
   - **领域术语落册**（[`GLOSSARY.md`](../../../GLOSSARY.md)）：教学范围、裸排除、限定排除、边界句、基础声明、假定起点、程度声明、已会声明。
+- **2026-12-03 晚施工与取证**：
+  - [`ac9`](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) 主体修复合入 `e36b3c138`（限定语分布 + 命中句摘录；`nomifun-learning` 1310/0）。[before 臂分类账](assets/ac9-before-ledger-2026-12-03.md)推翻票面根因：死磕弹药 **100% 是闸门假阳性**——粘滞命中是跨词界子串「那**层流**体」（48 次）而非概念泄漏，另 1 次是对诚实边界句「不分」的误伤；全程零真越界；盲改期轮次日志 danger 码恒空。[after 早期读数](assets/ac9-after-early-reading-2026-12-03.md)（仅主体修复）60s / 16 轮 / 0 命中，干净过闸，题干原样出现「那层流体」不再被打回。
+  - [`ac10`](tickets/ac10-learner-basis-input-and-course-row-persistence.md) 合入 `3a2f7a3b2` + `7685730a9`（迁移 073、课程行单源、重生成补传、前端折叠输入口）；合并后闸门：`nomifun-db` 950/0、`nomifun-learning` 1316/0、typecheck / i18n / theme 全绿。
+  - [`ac4` 关闭](tickets/ac4-create-modal-missing-basis-and-proficiency.md)，[探针报告](assets/ac4-learner-basis-probe-2026-12-03.md)：基础声明**真的抬高了地形地板**且抬到声明水平；`basic` 档变成「离地板的距离」（`expert` 塌到 1 块、课不变短）；高基础首生长不再撞死但机械墙与教练语域原样（`ac6` 线 A/C 需求成立）。网关对相同 prompt 有确定性缓存（A1 5s 回放）。
+  - **第三轮 grill 待答复**：Q21 正文面豁免词表六项最小集（不分/不区分/不作区分/不定义/不讨论/不在本节）、Q22 熔断判据改为「同一 danger 在连续 5 次 patch 报告中原样复现」、Q23 两项并入 ac9 后一次性 7 轮验收。
 
 ### 下一步入口（新会话接手用）
 
@@ -103,10 +108,11 @@
   晚起用双车道：**主树冻结为 before 臂源码**（只做文档、构建与合并），Rust 与前端
   改动走开发工作树分支 `feat/learn1202-ac`（共享主仓缓存），完成后并回主干并立即
   清理工作树。
-- **零依赖施工中**：`ac9`（限定语分布 + 命中句摘录）、`ac10`（基础声明输入口与
-  持久化，`ac4` 的施工票）。
-- **真机臂**（专职串行，冻结二进制 + 隔离快照）：`ac9` before 臂捕获 → `ac4` 结构
-  5 臂 + 首生长 2 臂 → `ac9` after 臂 7 轮。
+- **零依赖施工中**：`ac9`（主体修复已合入；待 Q21–Q23 答复后补豁免词表与熔断，再跑
+  7 轮验收）、`ac10`（已合入主干；待真机核验）。`ac4` 已关闭。
+- **真机臂**（专职串行，冻结二进制 + 隔离快照，产物在 `%LOCALAPPDATA%/Temp/ac-live-probe/`）：
+  before 二进制 `bin/nomicore-before.exe`（含捕获钩子）、主体修复后 `bin/nomicore-after-d1d4.exe`。
+  剩余：ac9 最终 after 臂 7 轮（边界层 3 + 雷诺数 2 + 《递归调用》2）、ac10 真机核验。
 - **依赖链**：`ac11` 依赖 `ac9`；`ac5`、`ac6`、`ac7` 依赖 `ac4` 探针数据 → `ac8`。
 - **接手须知**：
   - 实机复现用隔离快照，勿动活库 `Nomi-dev`：`VACUUM INTO` 出 DB + 复制 `encryption_key` / `config.yaml` / `storage-generation` + 改写三份工作根绑定（`.nomifun-work-root-binding.json` / `.nomifun-work-root-owner.json` / `dataset-v3.json`），启动须带 `--data-dir` 与 `--work-dir` 同指向快照目录。
