@@ -6,12 +6,13 @@
 //! breathing liveness.
 
 use std::collections::HashMap;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Element, ElementId, Entity,
-    IntoElement, ParentElement, SpringConfig, Styled, div, px,
+    IntoElement, ParentElement, RenderOnce, SpringAnimation, SpringConfig,
+    Styled, Transformation, Window, div, px, radians,
 };
 
 use crate::{MotionPolicy, PrepaintBounds};
@@ -61,6 +62,14 @@ pub const fn spring_snappy() -> SpringConfig {
 #[must_use]
 pub const fn spring_sheet() -> SpringConfig {
     SpringConfig::new(320.0, 30.0, 1.0)
+}
+
+/// Strictly critically damped spring physics (`zeta = 1.0`, exact zero
+/// overshoot) for geometric bounds, sliding indicators, charts, sliders, and
+/// collapsible height interpolation.
+#[must_use]
+pub const fn spring_crit() -> SpringConfig {
+    SpringConfig::new(400.0, 40.0, 1.0)
 }
 
 /// Scales positional travel for accessibility: returns `0.0` under reduced
@@ -340,6 +349,211 @@ pub fn live_dot(
     } else {
         dot.into_any_element()
     }
+}
+
+/// Smoothly rotates an [`Icon`](crate::icons::Icon) to `target_radians` using
+/// a persistent-ID snappy spring (`spring_snappy()`), preserving velocity
+/// across mid-flight reversals.
+///
+/// Snaps directly to `target_radians` with zero spring callbacks under
+/// [`MotionPolicy::Reduced`].
+pub fn rotating_icon(
+    id: impl Into<ElementId>,
+    icon: crate::icons::Icon,
+    target_radians: f32,
+    policy: MotionPolicy,
+) -> AnyElement {
+    if travel_scale(policy) <= 0.0 {
+        return icon
+            .with_transformation(Transformation::rotate(radians(
+                target_radians,
+            )))
+            .into_any_element();
+    }
+    icon.with_spring(
+        id,
+        SpringAnimation::new(spring_snappy()).to(target_radians),
+        |icon, angle| {
+            icon.with_transformation(Transformation::rotate(radians(angle)))
+        },
+    )
+    .into_any_element()
+}
+
+/// Smoothly rotates `chevron_right` between collapsed (`0` rad) and expanded
+/// (`PI / 2` rad) poses via [`rotating_icon`].
+pub fn rotating_chevron(
+    id: impl Into<ElementId>,
+    expanded: bool,
+    size: gpui::Pixels,
+    policy: MotionPolicy,
+) -> AnyElement {
+    let target = if expanded { FRAC_PI_2 } else { 0.0 };
+    rotating_icon(
+        id,
+        crate::icons::chevron_right().size(size).flex_none(),
+        target,
+        policy,
+    )
+}
+
+#[derive(gpui::IntoElement)]
+struct CollapsibleReveal {
+    id: ElementId,
+    expanded: bool,
+    measured: Entity<f32>,
+    estimated_height: f32,
+    policy: MotionPolicy,
+    content: AnyElement,
+}
+
+impl RenderOnce for CollapsibleReveal {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if travel_scale(self.policy) <= 0.0 {
+            if self.expanded {
+                return div()
+                    .w_full()
+                    .child(measure_height(
+                        div().w_full().child(self.content),
+                        self.measured,
+                    ))
+                    .into_any_element();
+            }
+            return div()
+                .w_full()
+                .h(px(0.))
+                .overflow_hidden()
+                .into_any_element();
+        }
+
+        let measured_h = *self.measured.read(cx);
+        let target_h = if measured_h > 1.0 {
+            measured_h
+        } else {
+            self.estimated_height.max(0.0)
+        };
+        let target_phase = if self.expanded { 1.0_f32 } else { 0.0_f32 };
+        let expanded = self.expanded;
+        let measured = self.measured;
+        let content = self.content;
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .with_spring(
+                self.id,
+                SpringAnimation::new(spring_crit()).to(target_phase),
+                move |el, phase| {
+                    if !expanded && phase <= 0.005 {
+                        return el.h(px(0.)).overflow_hidden();
+                    }
+                    let clamped = phase.clamp(0.0, 1.0);
+                    let el = el.opacity(clamped);
+                    let inner = div().w_full().flex_shrink_0().child(
+                        measure_height(div().w_full().child(content), measured),
+                    );
+                    if expanded && phase >= 0.995 {
+                        el.child(inner)
+                    } else {
+                        el.overflow_hidden()
+                            .h(px((target_h * clamped).max(0.0)))
+                            .child(inner)
+                    }
+                },
+            )
+            .into_any_element()
+    }
+}
+
+/// Bidirectional, mid-flight interruptible collapsible container driven by
+/// [`spring_crit()`].
+///
+/// Uses `measured` once populated (`> 1.0px`) and falls back to
+/// `estimated_height` so the first expand glides smoothly from `0` without
+/// jumping. Unmounts children completely once collapsed (`!expanded && phase <= 0.005`,
+/// or immediately when `!expanded` under [`MotionPolicy::Reduced`]) to eliminate
+/// focus and UIA leaks, and releases `.h(...)` / `.overflow_hidden()` once
+/// settled open (`expanded && phase >= 0.995`). Place inner top spacing inside
+/// `content` rather than parent flex `gap` so collapsed height stays `0px`.
+pub fn collapsible_reveal(
+    id: impl Into<ElementId>,
+    expanded: bool,
+    measured: Entity<f32>,
+    estimated_height: f32,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    CollapsibleReveal {
+        id: id.into(),
+        expanded,
+        measured,
+        estimated_height,
+        policy,
+        content: content.into_any_element(),
+    }
+    .into_any_element()
+}
+
+/// Directional horizontal view/tab reveal (`MODERATE` 240ms + `out_quint()`).
+///
+/// Travels from `ENTER_OFFSET * direction_sign` under [`MotionPolicy::Full`]
+/// and degrades to a pure opacity fade with zero spatial travel under
+/// [`MotionPolicy::Reduced`].
+pub fn view_transition_reveal(
+    id: impl Into<ElementId>,
+    direction_sign: f32,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let scale = travel_scale(policy);
+    div()
+        .w_full()
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(MODERATE).with_easing(out_quint()),
+            move |el, delta| {
+                let el = el.opacity(delta.clamp(0.0, 1.0));
+                if scale > 0.0 {
+                    el.relative().left(px(ENTER_OFFSET
+                        * direction_sign
+                        * scale
+                        * (1.0 - delta)))
+                } else {
+                    el
+                }
+            },
+        )
+        .into_any_element()
+}
+
+/// Inline counter/pill roll reveal (`COUNTER_ROLL` 180ms + `out_quint()`).
+///
+/// Pairs opacity fade with subtle `4px` upward settle under
+/// [`MotionPolicy::Full`], degrading to a pure opacity fade with zero spatial
+/// travel under [`MotionPolicy::Reduced`].
+pub fn counter_roll_reveal(
+    id: impl Into<ElementId>,
+    policy: MotionPolicy,
+    content: impl IntoElement,
+) -> AnyElement {
+    let scale = travel_scale(policy);
+    div()
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(COUNTER_ROLL).with_easing(out_quint()),
+            move |el, delta| {
+                let el = el.opacity(delta.clamp(0.0, 1.0));
+                if scale > 0.0 {
+                    el.relative().top(px(4.0 * scale * (1.0 - delta)))
+                } else {
+                    el
+                }
+            },
+        )
+        .into_any_element()
 }
 
 /// Applies a FLIP vertical glide when `offset` is present and motion is active.
@@ -629,6 +843,730 @@ mod tests {
             renders.get(),
             initial_renders,
             "GPU-clock SVG rotation must not trigger view re-renders"
+        );
+    }
+
+    struct CritSpringHarness {
+        phases: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
+    }
+
+    impl gpui::Render for CritSpringHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            let phases = self.phases.clone();
+            div().w(px(160.)).h(px(160.)).child(
+                div().w(px(80.)).h(px(40.)).with_spring(
+                    "spring-crit-test",
+                    gpui::SpringAnimation::new(spring_crit())
+                        .to(1.0_f32)
+                        .from(0.0_f32),
+                    move |el, phase| {
+                        phases.borrow_mut().push(phase);
+                        el.opacity(phase.clamp(0.0, 1.0))
+                    },
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn spring_crit_is_strictly_monotonic_with_zero_overshoot_and_settles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let phases = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_view, cx) = cx.add_window_view({
+            let phases = phases.clone();
+            move |_, _| CritSpringHarness { phases }
+        });
+        cx.run_until_parked();
+        assert_eq!(phases.borrow().first().copied(), Some(0.0));
+
+        let mut settled = false;
+        for _ in 0..80 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let callbacks = cx.update(gpui::Window::simulate_next_frame);
+            cx.run_until_parked();
+            if callbacks == 0 {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "spring_crit must settle with zero callbacks");
+
+        let recorded = phases.borrow();
+        assert!(
+            recorded.len() >= 3,
+            "spring_crit must animate over multiple frames"
+        );
+        let mut prev = 0.0_f32;
+        for &phase in recorded.iter() {
+            assert!(
+                (0.0..=1.0).contains(&phase),
+                "spring_crit must never overshoot [0, 1]: {phase}"
+            );
+            assert!(
+                phase + 1e-6 >= prev,
+                "spring_crit must be monotonically non-decreasing: prev={prev}, cur={phase}"
+            );
+            prev = phase;
+        }
+        assert!(
+            recorded.iter().any(|&p| p > 0.0 && p < 1.0),
+            "spring_crit must pass through intermediate frames"
+        );
+        assert!(
+            (*recorded.last().expect("recorded final") - 1.0).abs() <= 0.005
+        );
+    }
+
+    #[gpui::test]
+    fn spring_crit_snaps_in_one_frame_under_reduce_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let phases = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_view, cx) = cx.add_window_view({
+            let phases = phases.clone();
+            move |_, _| CritSpringHarness { phases }
+        });
+        cx.run_until_parked();
+        assert_eq!(*phases.borrow(), vec![1.0]);
+        assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+    }
+
+    struct ChevronHarness {
+        expanded: bool,
+        policy: MotionPolicy,
+    }
+
+    impl gpui::Render for ChevronHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            div().w(px(64.)).h(px(64.)).child(rotating_chevron(
+                "chevron-test",
+                self.expanded,
+                px(14.),
+                self.policy,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn rotating_chevron_reverses_mid_flight_smoothly_and_settles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| ChevronHarness {
+            expanded: false,
+            policy: MotionPolicy::Full,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.update(gpui::Window::simulate_next_frame),
+            0,
+            "initial settled chevron must schedule 0 callbacks"
+        );
+
+        view.update(cx, |v, cx| {
+            v.expanded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_millis(32));
+        let forward_cb = cx.update(gpui::Window::simulate_next_frame);
+        assert!(forward_cb > 0, "opening chevron must animate");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Reverse mid-flight back to 0 before settling.
+        view.update(cx, |v, cx| {
+            v.expanded = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let reverse_cb = cx.update(gpui::Window::simulate_next_frame);
+        assert!(
+            reverse_cb > 0,
+            "mid-flight reversal must continue animating without snapping"
+        );
+
+        let mut settled = false;
+        for _ in 0..80 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.executor().advance_clock(Duration::from_millis(24));
+            if cx.update(gpui::Window::simulate_next_frame) == 0 {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "reversed chevron must settle to 0 callbacks");
+    }
+
+    #[gpui::test]
+    fn rotating_icon_reverses_angle_trajectory_without_snapping(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct AngleHarness {
+            target: f32,
+            angles: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
+        }
+        impl gpui::Render for AngleHarness {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<'_, Self>,
+            ) -> impl IntoElement {
+                let angles = self.angles.clone();
+                div().size(px(32.)).with_spring(
+                    "rot-angle-test",
+                    SpringAnimation::new(spring_snappy()).to(self.target),
+                    move |el, angle| {
+                        angles.borrow_mut().push(angle);
+                        el
+                    },
+                )
+            }
+        }
+
+        let angles = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view({
+            let angles = angles.clone();
+            move |_, _| AngleHarness {
+                target: 0.0,
+                angles,
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(*angles.borrow(), vec![0.0]);
+
+        view.update(cx, |v, cx| {
+            v.target = FRAC_PI_2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(32));
+        assert!(cx.update(gpui::Window::simulate_next_frame) > 0);
+        cx.run_until_parked();
+        let mid = *angles.borrow().last().expect("mid angle");
+        assert!(mid > 0.0 && mid < FRAC_PI_2, "unexpected mid angle {mid}");
+
+        view.update(cx, |v, cx| {
+            v.target = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let right_after_flip = *angles.borrow().last().expect("flip angle");
+        assert!(
+            right_after_flip >= mid - 0.01,
+            "reversal must not snap immediately to 0: mid={mid}, after={right_after_flip}"
+        );
+
+        let mut settled = false;
+        for _ in 0..80 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            let cb = cx.update(gpui::Window::simulate_next_frame);
+            cx.run_until_parked();
+            if cb == 0 {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled);
+        let end = *angles.borrow().last().expect("end angle");
+        assert!(end.abs() <= 0.005, "angle must settle near 0, got {end}");
+    }
+
+    #[gpui::test]
+    fn rotating_icon_and_chevron_snap_under_reduced_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| ChevronHarness {
+            expanded: true,
+            policy: MotionPolicy::Reduced,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+
+        view.update(cx, |v, cx| {
+            v.expanded = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+
+        // Also verify global reduce_motion snaps MotionPolicy::Full with 0 callbacks.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        view.update(cx, |v, cx| {
+            v.policy = MotionPolicy::Full;
+            v.expanded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+    }
+
+    struct CollapsibleHarness {
+        expanded: bool,
+        measured: Entity<f32>,
+        estimated_height: f32,
+        policy: MotionPolicy,
+        child_height: f32,
+        interactive_child: bool,
+    }
+
+    impl gpui::Render for CollapsibleHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            use gpui::{
+                InteractiveElement as _, StatefulInteractiveElement as _,
+            };
+            let theme = crate::ResolvedTheme::default();
+            let mut inner = div().w_full();
+            if self.child_height > 0.0 {
+                inner = inner.h(px(self.child_height));
+            }
+            if self.interactive_child {
+                inner = inner.child(
+                    crate::interactive(
+                        "collapsible-secret-btn",
+                        "Hidden Action",
+                        &theme,
+                    )
+                    .h(px(32.))
+                    .on_click(|_, _, _| {}),
+                );
+            }
+            div().w(px(320.)).h(px(400.)).child(
+                div()
+                    .w_full()
+                    .debug_selector(|| "collapsible-shell".to_owned())
+                    .child(collapsible_reveal(
+                        "collapsible-test",
+                        self.expanded,
+                        self.measured.clone(),
+                        self.estimated_height,
+                        self.policy,
+                        inner,
+                    )),
+            )
+        }
+    }
+
+    fn shell_height(cx: &mut gpui::VisualTestContext) -> f32 {
+        cx.debug_bounds("collapsible-shell")
+            .map_or(0.0, |b| f32::from(b.size.height))
+    }
+
+    #[gpui::test]
+    fn collapsible_reveal_first_open_from_zero_measured_glides_through_estimated_height(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let measured = cx.update(|cx| cx.new(|_| 0.0_f32));
+        let (view, cx) = cx.add_window_view({
+            move |_, _| CollapsibleHarness {
+                expanded: false,
+                measured,
+                estimated_height: 120.0,
+                policy: MotionPolicy::Full,
+                child_height: 120.0,
+                interactive_child: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(shell_height(cx) <= 0.5);
+
+        view.update(cx, |v, cx| {
+            v.expanded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_millis(32));
+        assert!(cx.update(gpui::Window::simulate_next_frame) > 0);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mid_h = shell_height(cx);
+        assert!(
+            mid_h > 0.5 && mid_h < 119.5,
+            "first expand from measured=0 must produce intermediate height in (0, 120), got {mid_h}"
+        );
+
+        let mut settled = false;
+        for _ in 0..80 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            let cb = cx.update(gpui::Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if cb == 0 {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled);
+        let final_h = shell_height(cx);
+        assert!(
+            (final_h - 120.0).abs() <= 1.0,
+            "settled expanded height must reach 120px, got {final_h}"
+        );
+    }
+
+    #[gpui::test]
+    fn collapsible_reveal_uses_estimated_height_even_when_child_has_zero_natural_height(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let measured = cx.update(|cx| cx.new(|_| 0.0_f32));
+        let (view, cx) = cx.add_window_view({
+            move |_, _| CollapsibleHarness {
+                expanded: false,
+                measured,
+                estimated_height: 120.0,
+                policy: MotionPolicy::Full,
+                child_height: 0.0,
+                interactive_child: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        view.update(cx, |v, cx| {
+            v.expanded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_millis(32));
+        assert!(cx.update(gpui::Window::simulate_next_frame) > 0);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mid_h = shell_height(cx);
+        assert!(
+            mid_h > 0.5 && mid_h < 119.5,
+            "estimated_height=120 must drive intermediate height in (0, 120), got {mid_h}"
+        );
+    }
+
+    #[gpui::test]
+    fn collapsible_reveal_mid_flight_reversal_reverses_smoothly_and_settles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let measured = cx.update(|cx| cx.new(|_| 0.0_f32));
+        let (view, cx) = cx.add_window_view({
+            move |_, _| CollapsibleHarness {
+                expanded: false,
+                measured,
+                estimated_height: 120.0,
+                policy: MotionPolicy::Full,
+                child_height: 120.0,
+                interactive_child: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        view.update(cx, |v, cx| {
+            v.expanded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..2 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            assert!(cx.update(gpui::Window::simulate_next_frame) > 0);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let mid_h = shell_height(cx);
+        assert!(mid_h > 5.0 && mid_h < 115.0, "expected mid_h, got {mid_h}");
+
+        // Interrupt mid-flight and reverse to collapsed.
+        view.update(cx, |v, cx| {
+            v.expanded = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_millis(16));
+        assert!(
+            cx.update(gpui::Window::simulate_next_frame) > 0,
+            "collapsing reversal must schedule animation frames"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let post_reverse_h = shell_height(cx);
+        assert!(
+            post_reverse_h > 0.5,
+            "reversal must not snap immediately to 0: got {post_reverse_h}"
+        );
+
+        let mut settled = false;
+        for _ in 0..80 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            let cb = cx.update(gpui::Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if cb == 0 {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled);
+        assert!(
+            shell_height(cx) <= 0.5,
+            "settled collapsed shell must return to 0px"
+        );
+    }
+
+    #[gpui::test]
+    fn collapsible_reveal_collapsed_state_renders_zero_interactive_children(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        use gpui_kit::test::TestQueryExt as _;
+        let measured = cx.update(|cx| cx.new(|_| 0.0_f32));
+        let (view, cx) = cx.add_window_view({
+            move |_, _| CollapsibleHarness {
+                expanded: false,
+                measured,
+                estimated_height: 80.0,
+                policy: MotionPolicy::Full,
+                child_height: 60.0,
+                interactive_child: true,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            assert!(
+                window.find_all_by_label("Hidden Action").is_empty(),
+                "initial collapsed state must mount 0 interactive child nodes"
+            );
+        });
+
+        view.update(cx, |v, cx| {
+            v.expanded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..80 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            let cb = cx.update(gpui::Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if cb == 0 {
+                break;
+            }
+        }
+        cx.update(|window, _| {
+            let visible = window
+                .find_all_by_label("Hidden Action")
+                .into_iter()
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .count();
+            assert_eq!(
+                visible, 1,
+                "expanded state must render interactive child"
+            );
+        });
+
+        view.update(cx, |v, cx| {
+            v.expanded = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..80 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            let cb = cx.update(gpui::Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if cb == 0 {
+                break;
+            }
+        }
+        // One extra draw ensures unmounted element registrations are pruned.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            let any_visible = window
+                .find_all_by_label("Hidden Action")
+                .into_iter()
+                .any(|el| el.visible());
+            assert!(
+                !any_visible,
+                "collapsed settled state must render 0 visible interactive nodes"
+            );
+            assert!(
+                window.find_all_by_label("Hidden Action").is_empty(),
+                "collapsed settled state must drop interactive child nodes"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn collapsible_reveal_reduced_motion_snaps_immediately_with_zero_callbacks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        use gpui_kit::test::TestQueryExt as _;
+        let measured = cx.update(|cx| cx.new(|_| 0.0_f32));
+        let (view, cx) = cx.add_window_view({
+            move |_, _| CollapsibleHarness {
+                expanded: false,
+                measured,
+                estimated_height: 120.0,
+                policy: MotionPolicy::Reduced,
+                child_height: 120.0,
+                interactive_child: true,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+        assert!(shell_height(cx) <= 0.5);
+        cx.update(|window, _| {
+            assert!(window.find_all_by_label("Hidden Action").is_empty());
+        });
+
+        view.update(cx, |v, cx| {
+            v.expanded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+        assert!((shell_height(cx) - 120.0).abs() <= 1.0);
+        cx.update(|window, _| {
+            let visible = window
+                .find_all_by_label("Hidden Action")
+                .into_iter()
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .count();
+            assert_eq!(visible, 1);
+        });
+
+        view.update(cx, |v, cx| {
+            v.expanded = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+        assert!(shell_height(cx) <= 0.5);
+    }
+
+    #[gpui::test]
+    fn view_transition_and_counter_roll_respect_full_vs_reduced_motion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct RevealAnimHarness {
+            policy: MotionPolicy,
+        }
+        impl gpui::Render for RevealAnimHarness {
+            fn render(
+                &mut self,
+                _window: &mut gpui::Window,
+                _cx: &mut gpui::Context<'_, Self>,
+            ) -> impl IntoElement {
+                use gpui::InteractiveElement as _;
+                div()
+                    .w(px(320.))
+                    .h(px(200.))
+                    .child(view_transition_reveal(
+                        "view-trans-test",
+                        1.0,
+                        self.policy,
+                        div()
+                            .w(px(120.))
+                            .h(px(40.))
+                            .debug_selector(|| "view-trans-inner".to_owned()),
+                    ))
+                    .child(counter_roll_reveal(
+                        "counter-roll-test",
+                        self.policy,
+                        div()
+                            .w(px(48.))
+                            .h(px(20.))
+                            .debug_selector(|| "counter-roll-inner".to_owned()),
+                    ))
+            }
+        }
+
+        // Full motion: spatial travel occurs from initial offset back to 0.
+        let (_full_view, full_cx) =
+            cx.add_window_view(|_, _| RevealAnimHarness {
+                policy: MotionPolicy::Full,
+            });
+        full_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let start_x = f32::from(
+            full_cx
+                .debug_bounds("view-trans-inner")
+                .expect("view-trans start")
+                .origin
+                .x,
+        );
+        let start_y = f32::from(
+            full_cx
+                .debug_bounds("counter-roll-inner")
+                .expect("counter start")
+                .origin
+                .y,
+        );
+        assert!((start_x - ENTER_OFFSET).abs() < 0.5);
+
+        full_cx.executor().advance_clock(Duration::from_millis(320));
+        let _ = full_cx.update(gpui::Window::simulate_next_frame);
+        full_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let end_x = f32::from(
+            full_cx
+                .debug_bounds("view-trans-inner")
+                .expect("view-trans end")
+                .origin
+                .x,
+        );
+        let end_y = f32::from(
+            full_cx
+                .debug_bounds("counter-roll-inner")
+                .expect("counter end")
+                .origin
+                .y,
+        );
+        assert!(end_x.abs() < 0.5, "settled x must reach 0, got {end_x}");
+        assert!(
+            (start_y - end_y - 4.0).abs() < 0.5,
+            "counter roll must travel 4px vertically: start={start_y}, end={end_y}"
+        );
+
+        // Reduced policy: zero spatial displacement across frames (pure opacity fade).
+        let (_red_view, red_cx) =
+            cx.add_window_view(|_, _| RevealAnimHarness {
+                policy: MotionPolicy::Reduced,
+            });
+        red_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let red_start_x = f32::from(
+            red_cx
+                .debug_bounds("view-trans-inner")
+                .expect("reduced view-trans")
+                .origin
+                .x,
+        );
+        let red_start_y = f32::from(
+            red_cx
+                .debug_bounds("counter-roll-inner")
+                .expect("reduced counter")
+                .origin
+                .y,
+        );
+        assert!(
+            red_start_x.abs() < 0.5,
+            "reduced view_transition_reveal must have 0 horizontal travel: {red_start_x}"
+        );
+
+        red_cx.executor().advance_clock(Duration::from_millis(320));
+        let _ = red_cx.update(gpui::Window::simulate_next_frame);
+        red_cx.update(|window, cx| window.draw(cx).clear(cx));
+        let red_end_y = f32::from(
+            red_cx
+                .debug_bounds("counter-roll-inner")
+                .expect("reduced counter end")
+                .origin
+                .y,
+        );
+        assert!(
+            (red_start_y - red_end_y).abs() < 0.01,
+            "reduced counter_roll_reveal must have 0 vertical travel"
         );
     }
 }
