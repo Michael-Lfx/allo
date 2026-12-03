@@ -625,6 +625,107 @@ async fn run_turn_stops_at_max_tool_turns_cap() {
 }
 
 #[tokio::test]
+async fn long_tool_run_gets_one_steering_message_before_the_cap() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let captured_ref = Arc::clone(&captured);
+    let stream = rpi_agent::stream_fn(move |model, context, _| {
+        let idx = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if idx == super::TOOL_TURN_STEERING_AT {
+            *captured_ref.lock().unwrap() = Some(context.messages.clone());
+        }
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        if idx < super::TOOL_TURN_STEERING_AT {
+            msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+                kind: rpi_ai::types::ToolCallType,
+                id: format!("steer-call-{idx}"),
+                name: "noop_tool".into(),
+                arguments: serde_json::json!({}),
+                thought_signature: None,
+                namespace: None,
+                recorded: None,
+            })];
+            msg.stop_reason = StopReason::ToolUse;
+        } else {
+            msg.content = vec![Content::text("final synthesis")];
+            msg.stop_reason = StopReason::Stop;
+        }
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Start {
+                    partial: Arc::new(msg.clone()),
+                })
+                .await;
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::Stop,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let tool = make_test_tool(crate::tools::ToolDefinition::new(
+        "noop_tool",
+        "always succeeds",
+        serde_json::json!({"type": "object"}),
+        |_args, _ctx| {
+            Box::pin(async {
+                crate::types::ToolExecutionResult::success_text(
+                    "ok",
+                    serde_json::json!({"ok": true}),
+                )
+            })
+        },
+    ));
+    let (emitter, _events) = CollectorEmitter::new();
+    let result = run_turn(
+        TurnRequest {
+            session_id: None,
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "long task".into(),
+            route: route(),
+            tools: vec![tool],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::new(),
+            signal: CancelToken::new(),
+            pre_tool_hook: None,
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.outcome, LoopOutcome::Completed);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        super::TOOL_TURN_STEERING_AT + 1
+    );
+    let context = captured.lock().unwrap().clone().expect("steering context");
+    assert!(context.iter().any(|message| matches!(
+        message,
+        rpi_ai::types::Message::User(user)
+            if matches!(&user.content, rpi_ai::types::UserContent::Text(text)
+                if text == super::TOOL_TURN_STEERING_TEXT)
+    )));
+    assert!(!result.messages.iter().any(|message| {
+        message.role == Role::User
+            && message.text() == super::TOOL_TURN_STEERING_TEXT
+    }));
+}
+
+#[tokio::test]
 async fn complete_structured_extracts_tool_call_arguments_in_one_request() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls_ref = Arc::clone(&calls);
