@@ -554,6 +554,7 @@ impl Engine {
             }
             return Err(error);
         }
+        drop(inner);
         Ok(true)
     }
 

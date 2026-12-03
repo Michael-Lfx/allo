@@ -2224,8 +2224,7 @@ fn format_goal_continuation(
             .iter()
             .rev()
             .find(|result| result.worker_id == step.work_id)
-            .map(|result| clip_chars(result.body.trim(), 240))
-            .unwrap_or_default();
+            .map_or_default(|result| clip_chars(result.body.trim(), 240));
         let _ = writeln!(
             out,
             "{}. brief: {}\n   outcome: {outcome}\n   evidence: {evidence}",
@@ -2321,8 +2320,7 @@ fn schedule_goal_continuation(harness: &Arc<Harness>, router_id: &str) {
             let latest = record.open_goals[index]
                 .steps
                 .last()
-                .map(|step| step.work_id.clone())
-                .unwrap_or_default();
+                .map_or_default(|step| step.work_id.clone());
             if latest.is_empty()
                 || record.open_goals[index]
                     .continued_through_work_id
