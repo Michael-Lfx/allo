@@ -447,6 +447,13 @@ pub(crate) async fn run_loops<F: FlowCycle>(
             return Ok(publish(flow, &ctx, output, nomifun_learning::phase::GENERATE, None));
         }
     }
+    // ac3 Step 2 约定：生成循环的 `Ok(String)` 是一条故意重载的应答通道——
+    // 正常 end_turn 退出时携带模型最终答复；`generate_early_handoff` 命中时
+    // 携带早切原因便签（`agent_loop_end` 汇点事件 `exit:
+    // "early_handoff_repair"`，见 loop_core `run_agent_loop` 的约定文档）。
+    // `run_loops` 不把它当答复消费：草稿取自 draft slot，控制流直接进入
+    // 下方 finish 门 / 修复循环；该便签只进 `generate_loop_end` 的 trace
+    // 文本。两者的可观测区分在汇点事件的 `exit` 字段，不在应答类型里。
     let final_text = loop_result.map_err(|error| flow.map_loop_error(ctx.as_ref(), error))?;
     if !flow.publish_before_error() {
         if let Some(output) = take_published::<F>(&ctx) {

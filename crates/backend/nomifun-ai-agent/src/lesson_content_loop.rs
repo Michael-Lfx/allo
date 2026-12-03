@@ -1225,11 +1225,13 @@ impl LoopContext {
                     "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
                 }));
             }
-            "round_retry" | "round_feedback" => {
+            // ac3 Step 2 cleanup: loop_core no longer emits `round_retry`
+            // (a malformed tool-call JSON goes straight to `round_feedback`,
+            // busting the provider cache instead of cache-hitting a verbatim
+            // replay), so only the feedback event translates here.
+            "round_feedback" => {
                 let revision_before = if let Ok(mut state) = self.round_trace.lock() {
-                    if event == "round_feedback" {
-                        state.total_rounds += 1;
-                    }
+                    state.total_rounds += 1;
                     state.rejected_errors.clear();
                     state.audit_danger_codes.clear();
                     state.revision_before
@@ -1247,7 +1249,7 @@ impl LoopContext {
                     tool_errors.push(sanitize_round_tool_error(error));
                 }
                 let mut record = serde_json::json!({
-                    "event": event,
+                    "event": "round_feedback",
                     "ts": nomifun_common::now_ms(),
                     "lesson_id": self.context.lesson_id,
                     "draft_id": self.current_draft_id(),
@@ -1264,11 +1266,6 @@ impl LoopContext {
                     "output_chars": fields.get("output_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
                 });
-                if let Some(retries_used) =
-                    fields.get("retries_used").and_then(serde_json::Value::as_u64)
-                {
-                    record["retries_used"] = serde_json::json!(retries_used);
-                }
                 if let Some(feedbacks_used) =
                     fields.get("feedbacks_used").and_then(serde_json::Value::as_u64)
                 {
@@ -1304,7 +1301,7 @@ impl LoopContext {
                     "draft_id": self.current_draft_id(),
                     "resumed": self.resumed,
                     "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
-                    "round": fields.get("rounds").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "round": fields.get("round").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "tool_names": Vec::<String>::new(),
                     "tool_errors": tool_errors,
                     "audit_danger_codes": Vec::<String>::new(),
@@ -1323,6 +1320,10 @@ impl LoopContext {
                 let Some(observer) = self.round_observer.as_ref() else {
                     return;
                 };
+                // `round` is always numeric (0 when the payload omits it) so
+                // `row.round` readers never see undefined — the live repro
+                // printed `[agent_loop_end] Rundefined` when this record
+                // only carried `rounds`.
                 observer(serde_json::json!({
                     "event": "agent_loop_end",
                     "ts": nomifun_common::now_ms(),
@@ -1330,8 +1331,26 @@ impl LoopContext {
                     "draft_id": self.current_draft_id(),
                     "resumed": self.resumed,
                     "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
-                    "rounds": fields.get("rounds").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "round": fields.get("round").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "exit": "early_handoff_repair",
+                    "revision_after": self.current_revision(),
+                }));
+            }
+            "agent_loop_end"
+                if fields.get("exit").and_then(serde_json::Value::as_str) == Some("max_rounds") =>
+            {
+                let Some(observer) = self.round_observer.as_ref() else {
+                    return;
+                };
+                observer(serde_json::json!({
+                    "event": "agent_loop_end",
+                    "ts": nomifun_common::now_ms(),
+                    "lesson_id": self.context.lesson_id,
+                    "draft_id": self.current_draft_id(),
+                    "resumed": self.resumed,
+                    "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "round": fields.get("round").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "exit": "max_rounds",
                     "revision_after": self.current_revision(),
                 }));
             }
@@ -6299,7 +6318,102 @@ mod tests {
             .find(|row| row["event"] == "agent_loop_end" && row["exit"] == "early_handoff_repair")
             .expect("lesson-rounds.jsonl must record early_handoff_repair");
         assert_eq!(handoff["loop"], "generate");
-        assert_eq!(handoff["rounds"], 5);
+        assert_eq!(
+            handoff["round"].as_u64(),
+            Some(5),
+            "trace line must carry the numeric 1-based round reached: {handoff:?}"
+        );
+    }
+
+    /// ac3 Step 2 cleanup: the `agent_loop_end` trace line must carry a
+    /// numeric `round` for both non-fatal exits — the live repro printed
+    /// `[agent_loop_end] Rundefined` when the early-handoff record only
+    /// carried `rounds`, and the round-budget-exhausted exit emitted no
+    /// trace line at all. A payload missing `round` must still serialize a
+    /// numeric value (never a missing key) so `row.round` readers never see
+    /// undefined.
+    #[tokio::test]
+    async fn agent_loop_end_trace_line_carries_numeric_round_for_handoff_and_budget_exits() {
+        let (service, _dir) = test_service().await;
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |value| {
+                recorded_sink.lock().unwrap().push(value);
+            });
+
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: lesson_context(),
+            draft_slot: Arc::new(Mutex::new(None)),
+            published_slot: Arc::new(Mutex::new(None)),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(Arc::clone(&round_observer)),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+
+        ctx.log(
+            "agent_loop_end",
+            serde_json::json!({
+                "loop": nomifun_learning::phase::GENERATE,
+                "round": 5,
+                "exit": "early_handoff_repair",
+                "reason": "stalled",
+            }),
+        );
+        ctx.log(
+            "agent_loop_end",
+            serde_json::json!({
+                "loop": nomifun_learning::phase::REPAIR,
+                "round": 20,
+                "exit": "max_rounds",
+            }),
+        );
+
+        let lines = recorded.lock().unwrap().clone();
+        let handoff = lines
+            .iter()
+            .find(|row| row["exit"] == "early_handoff_repair")
+            .expect("early-handoff exit must emit a trace line");
+        assert_eq!(
+            handoff["round"].as_u64(),
+            Some(5),
+            "early-handoff trace line must carry a numeric round: {handoff:?}"
+        );
+        let exhausted = lines
+            .iter()
+            .find(|row| row["exit"] == "max_rounds")
+            .expect("round-budget exhaustion must emit a trace line");
+        assert_eq!(
+            exhausted["round"].as_u64(),
+            Some(20),
+            "budget-exhausted trace line must carry a numeric round: {exhausted:?}"
+        );
+
+        // Tolerance: a payload missing `round` still serializes a numeric 0
+        // (never a missing key) so downstream `row.round` readers never see
+        // undefined.
+        ctx.log(
+            "agent_loop_end",
+            serde_json::json!({
+                "loop": nomifun_learning::phase::GENERATE,
+                "exit": "max_rounds",
+            }),
+        );
+        let lines = recorded.lock().unwrap().clone();
+        let tolerated = lines
+            .iter()
+            .filter(|row| row["exit"] == "max_rounds")
+            .last()
+            .expect("payload without round must still emit a trace line");
+        assert_eq!(
+            tolerated["round"].as_u64(),
+            Some(0),
+            "missing round must serialize as numeric 0, never a missing key: {tolerated:?}"
+        );
     }
 
     /// ac3 Step 2 (Fix 1B negative control): consecutive clean research /

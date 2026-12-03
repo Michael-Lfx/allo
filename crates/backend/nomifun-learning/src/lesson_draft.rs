@@ -533,7 +533,12 @@ pub struct LessonDraft {
 /// `add_activity` and `update_activity` accept BOTH the flattened single-level
 /// shape (`{"op": "add_activity", "kind": "...", ...}` — recommended, avoids
 /// nested `}}` drops on flash models) and the legacy nested shape
-/// (`{"op": "add_activity", "activity": {"kind": "...", ...}}`).
+/// (`{"op": "add_activity", "activity": {"kind": "...", ...}}`). The flat
+/// shape is the contract advertised in `PATCH_ACTIVITIES_DESCRIPTION`
+/// (nomifun-ai-agent's `ls_patch_activities` tool); the nested shape is a
+/// backward-compat alias retained so older prompts and persisted sessions
+/// keep deserializing. Extraction lives in one place — see
+/// [`activity_payload`] below the `Deserialize` impl.
 #[derive(Debug, Clone)]
 pub enum LessonOp {
     SetDocument {
@@ -625,16 +630,8 @@ impl<'de> serde::Deserialize<'de> for LessonOp {
                 Ok(Self::SetEstimatedMinutes { minutes })
             }
             "add_activity" => {
-                // Accept both legacy nested `{"op":"add_activity","activity":{...}}`
-                // and flattened single-level `{"op":"add_activity","kind":...}`.
-                // Stray unknown keys like `position` are ignored naturally by
-                // `ActivityPack` while required fields (e.g. `kind`) stay strict.
-                let activity_value = match map.remove("activity").filter(|value| !value.is_null()) {
-                    Some(nested) => nested,
-                    None => serde_json::Value::Object(map),
-                };
-                let activity: ActivityPack =
-                    serde_json::from_value(activity_value).map_err(serde::de::Error::custom)?;
+                let activity: ActivityPack = serde_json::from_value(activity_payload(&mut map))
+                    .map_err(serde::de::Error::custom)?;
                 Ok(Self::AddActivity { activity })
             }
             "update_activity" => {
@@ -643,12 +640,8 @@ impl<'de> serde::Deserialize<'de> for LessonOp {
                     .ok_or_else(|| serde::de::Error::missing_field("position"))?;
                 let position: usize =
                     serde_json::from_value(position_value).map_err(serde::de::Error::custom)?;
-                let activity_value = match map.remove("activity").filter(|value| !value.is_null()) {
-                    Some(nested) => nested,
-                    None => serde_json::Value::Object(map),
-                };
-                let activity: ActivityPack =
-                    serde_json::from_value(activity_value).map_err(serde::de::Error::custom)?;
+                let activity: ActivityPack = serde_json::from_value(activity_payload(&mut map))
+                    .map_err(serde::de::Error::custom)?;
                 Ok(Self::UpdateActivity { position, activity })
             }
             "remove_activity" => {
@@ -673,6 +666,22 @@ impl<'de> serde::Deserialize<'de> for LessonOp {
                 ],
             )),
         }
+    }
+}
+
+/// Activity payload extraction shared by the `add_activity` / `update_activity`
+/// arms (dual-shape contract — see the `LessonOp` doc above): a non-null
+/// nested `{"activity": {...}}` key wins — the legacy backward-compat alias
+/// retained for older prompts and persisted sessions; otherwise the remaining
+/// flat single-level map IS the payload, the shape advertised in
+/// `PATCH_ACTIVITIES_DESCRIPTION` (nomifun-ai-agent). Stray unknown keys like
+/// `position` are ignored naturally by `ActivityPack` while required fields
+/// (e.g. `kind`) stay strict. Consumes the map so the caller cannot
+/// re-read stale keys afterwards.
+fn activity_payload(map: &mut serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    match map.remove("activity").filter(|value| !value.is_null()) {
+        Some(nested) => nested,
+        None => serde_json::Value::Object(std::mem::take(map)),
     }
 }
 

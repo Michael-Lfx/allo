@@ -254,6 +254,20 @@ pub(crate) fn stop_reason_name(reason: Option<StopReason>) -> String {
 /// injects an in-loop `round_feedback` user message immediately so the
 /// provider cache is busted and the model can re-emit (see
 /// [`CORRUPT_FEEDBACK_LIMIT`]).
+///
+/// # Exit-reason channel convention (ac3 Step 2)
+///
+/// `Ok(String)` is a deliberately overloaded reply channel: it carries
+/// EITHER the model's final answer (normal `end_turn` exit) OR — when an
+/// [`EarlyHandoffCheck`] fired — the handoff reason note
+/// (`agent_loop_end` sink event with `exit: "early_handoff_repair"`). The
+/// two are deliberately NOT distinguished in the type: the only caller that
+/// mounts an early handoff (`learning_loop::run_loops` for the lesson
+/// generate loop) never treats the string as an answer — it takes the draft
+/// from the draft slot and flows straight into the finish gate / repair
+/// loops, surfacing the note only as trace text. The observable distinction
+/// lives in the sink's `agent_loop_end` `exit` field, not in the reply.
+/// Callers without an early-handoff check always receive a final answer.
 pub(crate) async fn run_agent_loop(
     provider: Arc<dyn LlmProvider>,
     model: &str,
@@ -377,9 +391,13 @@ pub(crate) async fn run_agent_loop(
                         break;
                     }
                     if let Some(sink) = sink {
+                        // `round` is the single-source field name for the
+                        // 1-based round reached on EVERY `agent_loop_end`
+                        // payload — the round-observer trace reads it and a
+                        // missing field renders as `Rundefined` downstream.
                         sink.log("agent_loop_end", serde_json::json!({
                             "loop": loop_label,
-                            "rounds": round + 1,
+                            "round": round + 1,
                             "exit": "stream_error",
                             "error": message,
                             "input_chars": input_chars,
@@ -417,7 +435,7 @@ pub(crate) async fn run_agent_loop(
                 }));
                 sink.log("agent_loop_end", serde_json::json!({
                     "loop": loop_label,
-                    "rounds": round + 1,
+                    "round": round + 1,
                     "exit": "end_turn",
                     "stop_reason": stop_reason_name(stop_reason),
                     "text": log_text(&text),
@@ -503,7 +521,7 @@ pub(crate) async fn run_agent_loop(
             if let Some(sink) = sink {
                 sink.log("agent_loop_end", serde_json::json!({
                     "loop": loop_label,
-                    "rounds": round + 1,
+                    "round": round + 1,
                     "exit": "early_handoff_repair",
                     "reason": reason,
                 }));
@@ -516,7 +534,7 @@ pub(crate) async fn run_agent_loop(
     if let Some(sink) = sink {
         sink.log("agent_loop_end", serde_json::json!({
             "loop": loop_label,
-            "rounds": max_rounds,
+            "round": max_rounds,
             "exit": "max_rounds",
         }));
     }
@@ -532,8 +550,8 @@ mod tests {
     use nomi_types::llm::{LlmEvent, ThinkingConfig};
     use nomi_types::message::{ContentBlock, Role, StopReason};
 
-    use super::{LoopEventSink, run_agent_loop};
-    use crate::learning_loop::test_support::{ScriptedProvider, done};
+    use super::{EarlyHandoffCheck, LoopEventSink, run_agent_loop};
+    use crate::learning_loop::test_support::{ScriptedProvider, done, tool_use};
 
     #[derive(Default)]
     struct EventRecorder(Mutex<Vec<(String, serde_json::Value)>>);
@@ -611,5 +629,92 @@ mod tests {
             &seen_messages[1][1].content[0],
             ContentBlock::Text { text } if text.contains("工具调用参数格式有误")
         ));
+    }
+
+    /// Every `agent_loop_end` sink payload must carry a numeric 1-based
+    /// `round` — the round-observer trace (`emit_round_trace`) reads it for
+    /// the trace line, and a missing field surfaced as `[agent_loop_end]
+    /// Rundefined` in the live repro for both the `early_handoff_repair`
+    /// and `max_rounds` exits.
+    #[tokio::test]
+    async fn agent_loop_end_carries_numeric_round_for_handoff_and_budget_exits() {
+        // Early-handoff exit: one completed tool round, then the check fires.
+        let provider = ScriptedProvider::new(vec![vec![
+            tool_use("ls_noop", serde_json::json!({})),
+            done(StopReason::ToolUse),
+        ]]);
+        let sink = EventRecorder::default();
+        let check = || Some("stalled: no revision advance".to_owned());
+        let early_handoff: Option<&EarlyHandoffCheck> = Some(&check);
+
+        let reply = run_agent_loop(
+            provider.clone(),
+            "test-model",
+            "sys",
+            "initial prompt",
+            &[],
+            10,
+            1024,
+            ThinkingConfig::Disabled,
+            None,
+            "generate",
+            Some(&sink),
+            None,
+            early_handoff,
+        )
+        .await
+        .expect("early handoff must exit cleanly with Ok(reason)");
+        assert_eq!(reply, "stalled: no revision advance");
+
+        let events = sink.events();
+        let handoff = events
+            .iter()
+            .find(|(name, _)| name == "agent_loop_end")
+            .map(|(_, fields)| fields)
+            .expect("early handoff must log agent_loop_end");
+        assert_eq!(handoff["exit"], "early_handoff_repair");
+        assert_eq!(
+            handoff["round"].as_u64(),
+            Some(1),
+            "1-based round reached: {handoff:?}"
+        );
+
+        // Round-budget-exhausted exit: every round makes a (whitelist-
+        // rejected) tool call, the cap is hit, and the final payload still
+        // names the round reached.
+        let provider = ScriptedProvider::new(vec![
+            vec![tool_use("ls_noop", serde_json::json!({})), done(StopReason::ToolUse)],
+            vec![tool_use("ls_noop", serde_json::json!({})), done(StopReason::ToolUse)],
+        ]);
+        let sink = EventRecorder::default();
+        let result = run_agent_loop(
+            provider.clone(),
+            "test-model",
+            "sys",
+            "initial prompt",
+            &[],
+            2,
+            1024,
+            ThinkingConfig::Disabled,
+            None,
+            "generate",
+            Some(&sink),
+            None,
+            None,
+        )
+        .await;
+        assert!(result.is_err(), "round budget exhaustion must fail the loop");
+
+        let events = sink.events();
+        let exhausted = events
+            .iter()
+            .find(|(name, fields)| name == "agent_loop_end" && fields["exit"] == "max_rounds")
+            .map(|(_, fields)| fields)
+            .expect("budget exhaustion must log agent_loop_end");
+        assert_eq!(
+            exhausted["round"].as_u64(),
+            Some(2),
+            "1-based round reached: {exhausted:?}"
+        );
     }
 }
