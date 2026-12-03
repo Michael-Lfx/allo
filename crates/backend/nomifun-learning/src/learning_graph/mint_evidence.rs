@@ -135,6 +135,7 @@ pub fn evidence_expansions(
             out.push(NeighborCandidate {
                 concept_id: entry.concept_id.clone(),
                 canonical: entry.canonical.clone(),
+                definition: entry.definition.clone(),
                 reason: format!("外部证据命中：{title}"),
             });
         }
@@ -382,6 +383,7 @@ mod tests {
         NeighborCandidate {
             concept_id: id.to_owned(),
             canonical: canonical.to_owned(),
+            definition: String::new(),
             reason: "词面补位".to_owned(),
         }
     }

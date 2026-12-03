@@ -16,6 +16,7 @@ const BASIS_DECLARE_CAN: &str = r#"{"concepts":[
 struct SequencedCompleter {
     replies: std::sync::Mutex<Vec<String>>,
     calls: std::sync::atomic::AtomicUsize,
+    user_prompts: std::sync::Mutex<Vec<String>>,
 }
 
 impl SequencedCompleter {
@@ -23,6 +24,7 @@ impl SequencedCompleter {
         Arc::new(Self {
             replies: std::sync::Mutex::new(replies),
             calls: std::sync::atomic::AtomicUsize::new(0),
+            user_prompts: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -30,9 +32,14 @@ impl SequencedCompleter {
         self.calls.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn record(&self, _user: &str) -> Result<String, AppError> {
+    fn user_prompts(&self) -> Vec<String> {
+        self.user_prompts.lock().unwrap().clone()
+    }
+
+    fn record(&self, user: &str) -> Result<String, AppError> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.user_prompts.lock().unwrap().push(user.to_owned());
         let mut replies = self.replies.lock().unwrap();
         match replies.len() {
             0 => Err(AppError::Internal("empty script".into())),
@@ -433,12 +440,12 @@ async fn basis_declaration_reuses_existing_concept_via_naming_gate() {
     ]}"#
     .to_owned()]);
     let (service, user, course) = seed_basis_course(completer).await;
-    // 预置登记表概念「加法」（宿主）。
+    // 预置登记表概念「加法」（宿主；定义与提名高相似，触发机械精确复用）。
     let host_id = LearningConceptId::new().into_string();
     sqlx::query(
         "INSERT INTO learning_concept_registry \
          (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
-         VALUES (?, '加法', '[]', '求和的运算', 1, 1)",
+         VALUES (?, '加法', '[]', '合并两数得总数的运算方法', 1, 1)",
     )
     .bind(&host_id)
     .execute(service.pool_for_tests())
@@ -510,6 +517,14 @@ async fn basis_declaration_ambiguous_nomination_goes_through_reuse_ruling() {
     assert!(aliases_json.contains("加法运算"), "提名名落池：{aliases_json}");
     // 两次调用：概念清单 + 复用裁决（j04 通道）。
     assert_eq!(completer.call_count(), 2);
+    // ac2 Q2：Call 3 复用裁决 prompt 必须把候选概念的原定义传给模型。
+    let prompts = completer.user_prompts();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("求和的运算"),
+        "Call 3 候选清单必须包含候选概念原定义：{}",
+        prompts[1]
+    );
 }
 
 /// learnhub 506d107 同名测试移植：已会声明的概念（无学习节点）必须让下游
@@ -1245,3 +1260,323 @@ async fn course_deleted_mid_call_writes_nothing() {
     assert_eq!(basis_anchor_count(&service, &course).await, 0, "墓碑课零锚行");
     assert_eq!(basis_registry_count(&service).await, 0, "墓碑课零新概念");
 }
+
+// ── ac2 Q1：孤儿概念自动退役（delete_course / delete_courses_by_title / revoke_basis）──
+
+/// ac2 Q1：`revoke_basis` 撤销本课声明后，已无任何未删课（含归档课）引用的概念
+/// 自动置 `deprecated = 1` 退出活跃命名池（表行与来源标记保留供历史审计）；
+/// 仍被其他未删课（含归档课）引用的概念留在活跃池。
+#[tokio::test]
+#[serial_test::serial]
+async fn basis_revoke_retires_orphaned_concepts_while_preserving_shared_ones() {
+    let completer = SequencedCompleter::new(vec![BASIS_DECLARE_CAN.to_owned()]);
+    let (service, user, course) = seed_basis_course(completer).await;
+    let out = service
+        .declare_basis(&user, &course, basis_request(&["G1", "G2"]))
+        .await
+        .unwrap();
+    assert_eq!(out.concepts.len(), 2);
+    let shared_id = out.concepts[0].concept_id.clone();
+    let orphan_id = out.concepts[1].concept_id.clone();
+
+    // 另一门归档课（deleted_at IS NULL, enabled = 0）引用 shared_id。
+    let archived_course_id = LearningCourseId::new().into_string();
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO learning_courses \
+         (course_id, title, description, domain, version, enabled, course_kind, \
+          learning_goal, learning_scope, created_at, updated_at) \
+         VALUES (?, '归档支撑课', '', 'general', 1, 0, 'learning_graph', '支撑', '', ?, ?)",
+    )
+    .bind(&archived_course_id)
+    .bind(now)
+    .bind(now)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+    seed_declaration_anchor(
+        &service,
+        &LearningCourseId::parse(&archived_course_id).unwrap(),
+        &["G1"],
+        &[&shared_id],
+    )
+    .await;
+
+    let revoked = service.revoke_basis(&user, &course).await.unwrap();
+    assert_eq!(revoked, 1);
+
+    // 物理行均保留（零 DELETE），仅孤儿置 deprecated = 1。
+    assert_eq!(basis_registry_count(&service).await, 2, "不物理删除概念行");
+    let shared_dep: i64 = sqlx::query_scalar(
+        "SELECT deprecated FROM learning_concept_registry WHERE concept_id = ?",
+    )
+    .bind(&shared_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    let orphan_dep: i64 = sqlx::query_scalar(
+        "SELECT deprecated FROM learning_concept_registry WHERE concept_id = ?",
+    )
+    .bind(&orphan_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert_eq!(shared_dep, 0, "归档课仍引用的概念必须保持活跃");
+    assert_eq!(orphan_dep, 1, "撤销后零活引用的概念必须自动退役");
+
+    let active_ids: Vec<String> = service
+        .registry_entries()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.concept_id)
+        .collect();
+    assert!(active_ids.contains(&shared_id));
+    assert!(!active_ids.contains(&orphan_id));
+}
+
+/// ac2 Q1：`delete_course` 删课后，仅被该课（节点或声明）引用的概念自动置
+/// `deprecated = 1` 退出活跃池，历史行保留可查；仍被归档课引用的概念继续存活。
+#[tokio::test]
+#[serial_test::serial]
+async fn delete_course_retires_orphaned_concepts_and_preserves_archived_refs() {
+    let completer = SequencedCompleter::new(vec![]);
+    let (service, user, course) = seed_basis_course(completer).await;
+    let pool = service.pool_for_tests();
+    let now = now_ms();
+
+    let only_lesson_id = LearningConceptId::new().into_string();
+    let only_basis_id = LearningConceptId::new().into_string();
+    let shared_archived_id = LearningConceptId::new().into_string();
+    for (id, canonical, def) in [
+        (&only_lesson_id, "化学质量守恒", "化学反应前后原子与总质量不变"),
+        (&only_basis_id, "仅声明孤儿", "仅由待删课声明的概念"),
+        (&shared_archived_id, "归档共享概念", "由归档课继续支撑的概念"),
+    ] {
+        sqlx::query(
+            "INSERT INTO learning_concept_registry \
+             (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+             VALUES (?, ?, '[]', ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(canonical)
+        .bind(def)
+        .bind(now)
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    // 待删课：节点引用 only_lesson_id + shared_archived_id，声明引用 only_basis_id。
+    let (_l1, l2) = seed_module_with_two_lessons(&service, &course, &only_lesson_id).await;
+    sqlx::query(
+        "INSERT INTO learning_lesson_concepts (lesson_id, concept_id, role, tier) \
+         VALUES (?, ?, 'teaches', 'know')",
+    )
+    .bind(&l2)
+    .bind(&shared_archived_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    seed_declaration_anchor(&service, &course, &["G1"], &[&only_basis_id]).await;
+
+    // 归档课（deleted_at IS NULL, enabled = 0）：节点引用 shared_archived_id。
+    let archived_id = LearningCourseId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_courses \
+         (course_id, title, description, domain, version, enabled, course_kind, \
+          learning_goal, learning_scope, created_at, updated_at) \
+         VALUES (?, '归档课', '', 'general', 1, 0, 'learning_graph', '归档目标', '', ?, ?)",
+    )
+    .bind(&archived_id)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    let archived_course = LearningCourseId::parse(&archived_id).unwrap();
+    let _ = seed_module_with_two_lessons(&service, &archived_course, &shared_archived_id).await;
+
+    service.delete_course(&course, &user).await.unwrap();
+
+    // 物理行全部保留。
+    assert_eq!(basis_registry_count(&service).await, 3, "删课不物理删除概念行");
+
+    let dep = |id: &str| {
+        let id = id.to_owned();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT deprecated FROM learning_concept_registry WHERE concept_id = ?",
+            )
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(dep(&only_lesson_id).await, 1, "已删课独占节点概念必须退役");
+    assert_eq!(dep(&only_basis_id).await, 1, "已删课独占声明概念必须退役");
+    assert_eq!(dep(&shared_archived_id).await, 0, "归档课仍引用的概念必须保持活跃");
+
+    // 活跃命名池与总览不再含已退役幽灵。
+    let active_ids: Vec<String> = service
+        .registry_entries()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.concept_id)
+        .collect();
+    assert_eq!(active_ids, vec![shared_archived_id.clone()]);
+    let overview_ids: Vec<String> = service
+        .concepts_overview()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.concept_id)
+        .collect();
+    assert_eq!(overview_ids, vec![shared_archived_id]);
+
+    // 历史审计按 concept_id 仍可反查已退役概念。
+    let detail = service.concept_detail(&user, &only_lesson_id).await.unwrap();
+    assert!(detail.deprecated, "历史审计面可见退役标志");
+}
+
+/// ac2 Q1：`delete_courses_by_title`（种子替换硬删）同样触发孤儿概念自动退役。
+#[tokio::test]
+#[serial_test::serial]
+async fn delete_courses_by_title_retires_orphaned_concepts() {
+    let completer = SequencedCompleter::new(vec![]);
+    let (service, _user, course) = seed_basis_course(completer).await;
+    let pool = service.pool_for_tests();
+    let now = now_ms();
+    let concept_id = LearningConceptId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, '硬删课概念', '[]', '仅属种子课', ?, ?)",
+    )
+    .bind(&concept_id)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    let _ = seed_module_with_two_lessons(&service, &course, &concept_id).await;
+
+    service.delete_courses_by_title("声明课程").await.unwrap();
+
+    let deprecated: i64 = sqlx::query_scalar(
+        "SELECT deprecated FROM learning_concept_registry WHERE concept_id = ?",
+    )
+    .bind(&concept_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(deprecated, 1, "硬删后零活引用概念必须退役");
+}
+
+// ── ac2 Q6：精确同名跨学科防线（低相似送语义核 + 裁新铸限定名消歧）────────
+
+/// ac2 Q6：登记表已有活跃概念「质量守恒」（化学定义），声明面提名同名「质量守恒」
+/// （流体控制体定义）→ 定义相似度低，不得跳过语义核静默绑定；必须送 Call 3（带
+/// 候选原定义），模型裁 `mint` 后改用带语境限定的正名独立铸名，不劫持既有化学行。
+#[tokio::test]
+#[serial_test::serial]
+async fn basis_declaration_exact_name_low_similarity_goes_to_ruling_and_disambiguates_on_mint() {
+    let host_id = LearningConceptId::new().into_string();
+    let completer = SequencedCompleter::new(vec![
+        r#"{"concepts":[
+            {"name":"质量守恒","slug":"mass-conservation","definition":"流体控制体内质量随时间变化率等于净流入质量通量","source":"流体控制体"}
+        ]}"#
+        .to_owned(),
+        r#"{"rulings":[{"name":"质量守恒","verdict":"mint"}]}"#.to_owned(),
+    ]);
+    let (service, user, course) = seed_basis_course(completer.clone()).await;
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, '质量守恒', '[]', '化学反应前后各元素原子数目与总质量保持不变的定律。', 1, 1)",
+    )
+    .bind(&host_id)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+
+    let out = service
+        .declare_basis(&user, &course, basis_request(&["G1"]))
+        .await
+        .unwrap();
+
+    // 必须经过 Call 3 复用裁决，且 prompt 携带原化学定义。
+    assert_eq!(completer.call_count(), 2, "低相似精确同名不得绕过复用裁决");
+    let prompts = completer.user_prompts();
+    assert!(
+        prompts[1].contains("化学反应前后各元素原子数目与总质量保持不变的定律"),
+        "Call 3 必须向模型展示精确命中宿主的原定义：{}",
+        prompts[1]
+    );
+
+    // 裁 mint → 独立新铸、限定名消歧，活跃正名全局唯一且不污染原化学概念。
+    assert_eq!((out.minted, out.reused), (1, 0));
+    assert_eq!(basis_registry_count(&service).await, 2, "跨学科同名必须铸新行");
+    assert_eq!(out.concepts.len(), 1);
+    assert!(out.concepts[0].minted);
+    assert_ne!(out.concepts[0].concept_id, host_id, "不得绑到化学宿主");
+    assert!(
+        out.concepts[0].name.starts_with("质量守恒（") && out.concepts[0].name.ends_with('）'),
+        "新铸正名必须带语境限定以保持活跃正名唯一：{}",
+        out.concepts[0].name
+    );
+
+    // 原化学概念定义与别名完全未被污染。
+    let (orig_def, orig_aliases): (String, String) = sqlx::query_as(
+        "SELECT definition, aliases_json FROM learning_concept_registry WHERE concept_id = ?",
+    )
+    .bind(&host_id)
+    .fetch_one(service.pool_for_tests())
+    .await
+    .unwrap();
+    assert!(orig_def.contains("化学反应"));
+    assert_eq!(orig_aliases, "[]");
+}
+
+/// ac2 Q6：精确同名低相似送 Call 3 后，若模型确认确属同概念异述并裁 `reuse`，
+/// 正常复用原宿主且不重铸。
+#[tokio::test]
+#[serial_test::serial]
+async fn basis_declaration_exact_name_low_similarity_reuses_when_ruling_confirms() {
+    let host_id = LearningConceptId::new().into_string();
+    let ruling = format!(
+        r#"{{"rulings":[{{"name":"加法","verdict":"reuse","concept_id":"{host_id}"}}]}}"#
+    );
+    let completer = SequencedCompleter::new(vec![
+        r#"{"concepts":[
+            {"name":"加法","slug":"addition","definition":"合并两数得总数的运算","source":"声明自述"}
+        ]}"#
+        .to_owned(),
+        ruling,
+    ]);
+    let (service, user, course) = seed_basis_course(completer.clone()).await;
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, '加法', '[]', '求和的运算', 1, 1)",
+    )
+    .bind(&host_id)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+
+    let out = service
+        .declare_basis(&user, &course, basis_request(&["G1"]))
+        .await
+        .unwrap();
+
+    assert_eq!(completer.call_count(), 2, "低相似精确同名走 Call 3 核对");
+    assert_eq!((out.minted, out.reused), (0, 1));
+    assert_eq!(out.concepts[0].concept_id, host_id);
+    assert_eq!(basis_registry_count(&service).await, 1);
+}
+
+

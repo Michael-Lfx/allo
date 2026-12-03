@@ -837,11 +837,18 @@ impl LearningService {
         .execute(&mut *transaction)
         .await
         .map_err(internal)?;
+        // 孤儿概念自动退役（ac2 Q1，ADR-0017 2026-12-03 修正案）：本课的
+        // learning_lesson_concepts 与 learning_basis_declarations 已清且课程
+        // 已打墓碑，全库已无任何未删课（含归档课）引用的活跃概念置 deprecated = 1
+        // 退出活跃命名池（表行保留供历史审计，不物理删除）。
+        let retired_concepts =
+            super::learning_graph::retire_orphaned_concepts_tx(&mut transaction, now).await?;
         transaction.commit().await.map_err(internal)?;
         tracing::info!(
             course = course_id.as_str(),
             cancelled_tasks,
             cleared_drafts,
+            retired_concepts,
             "course deleted; in-flight tasks/wakes/drafts cleaned"
         );
         Ok(())
@@ -924,6 +931,9 @@ impl LearningService {
                 .await
                 .map_err(internal)?;
         }
+        // 孤儿概念自动退役（ac2 Q1，ADR-0017 2026-12-03 修正案）：硬删同源收尾。
+        let _ = super::learning_graph::retire_orphaned_concepts_tx(&mut transaction, now_ms())
+            .await?;
         transaction.commit().await.map_err(internal)?;
         Ok(())
     }
