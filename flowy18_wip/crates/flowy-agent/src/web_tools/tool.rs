@@ -37,17 +37,6 @@ pub fn web_search_definition(
     enabled: Arc<AtomicBool>,
     router: Arc<SearchRouter>,
 ) -> ToolDefinition {
-    web_search_definition_with_trust(enabled, router, None)
-}
-
-/// [`web_search_definition`] that also records the URL of every result in
-/// `trust`, so `web_fetch` may open what the search returned.
-#[must_use]
-pub fn web_search_definition_with_trust(
-    enabled: Arc<AtomicBool>,
-    router: Arc<SearchRouter>,
-    trust: Option<super::fetch::SharedTrust>,
-) -> ToolDefinition {
     ToolDefinition::new(
         WEB_SEARCH_TOOL,
         DESCRIPTION,
@@ -72,32 +61,13 @@ pub fn web_search_definition_with_trust(
         move |args: ToolCallArgs, ctx: ToolRunContext| {
             let enabled = Arc::clone(&enabled);
             let router = Arc::clone(&router);
-            let trust = trust.clone();
             Box::pin(async move {
-                let result =
-                    run(&enabled, &router, &args.arguments, &ctx.signal).await;
-                if let Some(trust) = &trust {
-                    record_trusted_results(trust, &result);
-                }
-                result
+                run(&enabled, &router, &args.arguments, &ctx.signal).await
             })
         },
     )
     .with_read_only(true)
     .with_tags(["web", "search", "internet"])
-}
-
-/// Remember the URLs a successful search returned. Errors add nothing.
-fn record_trusted_results(
-    trust: &super::fetch::SharedTrust,
-    result: &ToolExecutionResult,
-) {
-    if let ToolExecutionResult::Success { value, .. } = result {
-        trust
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .add_search_results(value);
-    }
 }
 
 pub(crate) async fn run(

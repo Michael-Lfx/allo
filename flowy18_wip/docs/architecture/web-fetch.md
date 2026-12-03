@@ -1,7 +1,7 @@
 # 联网工具 `web_fetch` · 技术方案
 
 > **状态**:🔧 部分实现(Phase 1–4 已实现;Phase 5 自动化已完成，真实站点手动验收待做;v4 删除 fake-ip 代理模式、代理设置页与白名单、审批卡片,见 §10)
-> **核心原则**:纯本地安全抓取,不引入 Firecrawl 或任何云端抓取兜底;模型只看到内置工具 `web_fetch`;SSRF 防护、数据外传防线、体积硬上限、隐藏元素纵深清洗、`robots.txt` 合规与全链路脱敏同时成立。
+> **核心原则**:纯本地安全抓取,不引入 Firecrawl 或任何云端抓取兜底;模型只看到内置工具 `web_fetch`;SSRF 防护、体积硬上限、隐藏元素纵深清洗、`robots.txt` 合规与全链路脱敏同时成立。防外传信任集已于 2026-12-03 删除,见 §3.6。
 
 > 本文是 [web-tools.md](web-tools.md) 里程碑 M3 的展开。`web_fetch` 相关内容与 `web-tools.md` 冲突时以本文为准;`web-tools.md` 的附录 §5 与状态表在 Phase 5 回写。
 > 本文基于 2026-12-02 的代码现状(分支 `feat/web-search-tools`)。设计评审的历史版本(v1、v2)未入库。
@@ -31,7 +31,7 @@
 ### 1.3 三个痛点
 
 1. **没有读取页面的能力**:只靠搜索摘要,模型无法核对原文。
-2. **抓取天然危险**:SSRF、压缩炸弹、隐藏提示注入、通过 URL 外传本地数据,每一项都会让本地优先的应用变成攻击跳板。
+2. **抓取天然危险**:SSRF、压缩炸弹、隐藏提示注入会让本地优先的应用变成攻击跳板。把本地机密拼进 URL 查询串外传,不再用来源信任集拦截。
 3. **国内 Windows 环境特殊**:Clash 等工具的 TUN fake-ip 模式会把域名解析到 `198.18.0.0/15`。v4 决定不为此增加模式与设置页:默认直连并拒绝该网段,返回 `blocked (fake_ip_detected)` 并提示用户关闭 TUN 或改用系统代理。
 
 ## 2. 方案全景与架构设计
@@ -41,7 +41,7 @@
 ```mermaid
 flowchart LR
     W["Worker<br/>read_only 或 read_write"] --> T["web_fetch 工具入口"]
-    T --> G{"总开关与来源校验"}
+    T --> G{"总开关与入参校验"}
     G -->|"拒绝"| B["disabled 或 blocked"]
     G -->|"放行"| S["FetchService<br/>重定向循环与限流"]
     S --> R["robots 缓存"]
@@ -56,8 +56,8 @@ flowchart LR
 
 | 类别 | 内容 |
 | --- | --- |
-| 目标 | 本地抓取 HTML 与文本类资源并提取 Markdown;SSRF 与外传防线;体积、时间、并发硬上限;robots 合规;日志零 URL 零正文 |
-| 非目标 | PDF 与二进制解析;JS 渲染(`needs_render` 只告知,不处理);Firecrawl 或云端兜底;让 Router 自己联网;绕过 robots 的模型入参 |
+| 目标 | 本地抓取 HTML 与文本类资源并提取 Markdown;SSRF 防护;体积、时间、并发硬上限;robots 合规;日志零 URL 零正文 |
+| 非目标 | PDF 与二进制解析;JS 渲染(`needs_render` 只告知,不处理);Firecrawl 或云端兜底;让 Router 自己联网;绕过 robots 的模型入参;按 URL 来源做防外传信任集 |
 
 ### 2.3 架构不变量
 
@@ -76,7 +76,7 @@ flowchart LR
 
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
-| 工具入口 | `web_tools/tool.rs` | 总开关、入参校验、URL 来源校验(防外传)、调用 `FetchService`、按 `start_index` 与 `max_chars` 切片、经 `untrusted.rs` 包装 |
+| 工具入口 | `web_tools/fetch/tool.rs` | 总开关、入参校验、调用 `FetchService`、按 `start_index` 与 `max_chars` 切片、经信封包装 |
 | 编排 | `web_tools/fetch/service.rs` | 全局与每主机并发限流、总 deadline、取消适配、会话级结果缓存、`for hop in 0..=5` 循环 |
 | 单跳传输 | `flowy-net/src/safe_http.rs` | IP 字面量预检、DNS 解析即校验、固定直连、响应头校验、流式解压与双级体积上限 |
 | 净化 | `web_tools/fetch/{extract,shell_detect}.rs` | 带信号量的 `spawn_blocking` 内按固定顺序解码、清洗、提取、检测空壳 |
@@ -91,7 +91,7 @@ sequenceDiagram
     participant H as SafeHttpClient
     participant X as 提取层
     M->>T: url max_chars start_index
-    T->>T: 总开关 URL 校验 来源校验
+    T->>T: 总开关 URL 校验
     T->>S: fetch request cancel
     S->>S: 查会话缓存
     loop 每一跳 最多 5 跳
@@ -190,18 +190,17 @@ sequenceDiagram
 
 **`needs_render`**:工具描述与系统提示词要求模型收到后不要重试同一 URL,改用 `web_search` 找其他来源,或告诉用户该页面需要浏览器渲染。
 
-### 3.6 数据外传防线
+### 3.6 抓取授权
 
-`ReadOnly` Worker 同时拥有私有本地数据(`read_file`、`glob`、`grep`)、不可信输入和对外通信(`web_fetch`)。被注入的网页可诱导模型把本地内容拼进 `https://evil.com/?q=...`。
+2026-12-03 起不再维护防外传信任集(`fetch/trust.rs` 已删除)。模型可以打开任意通过传输层校验的 `http`/`https` URL,包括它自己拼出来的地址。页面诱导把本地机密放进 `https://evil.example/?q=...` 不再被来源校验拦住。
 
-1. **URL 来源校验(核心防线)**:宿主维护受信任 URL 集合,目标 URL 解析后命中集合才放行,否则直接返回 `blocked (url_not_trusted)`,**不做审批卡片**。集合包含:
-   - 本会话内所有用户消息里的 URL;
-   - 本会话 `web_search` 返回的 URL;
-   - 本会话已成功抓取页面中的链接,且与该页面同 origin(scheme、host、port 精确相同)。
-2. **Worker 的受信集合来自 Router 会话里的用户消息**,由宿主在派发时写入 Worker 会话,**不从 `dispatch_work` 的 brief 文本提取**(brief 由模型生成,可被注入)。
-3. **规范化规则(仅用于比较)**:按解析后的字段比较(scheme、host 小写、去默认端口、去 fragment),禁止用字符串前缀匹配(`trusted.com.evil.com` 类绕过)。从用户消息提取 URL 时处理 Markdown 链接、`<url>` 包裹,并剥掉尾随标点。不预置任何受信域名。
-4. **重定向目标沿用原请求的授权**,但每一跳的 query 仍受 `512` 字节上限约束。
-5. **UI 展示完整 URL**:工具调用卡片展示将访问的完整 URL。日志与遥测脱敏边界不变,聊天投影与会话历史保留。
+仍然生效的限制:
+
+1. scheme、userinfo、URL 与 query 长度、主机名黑名单、IP 字面量与 DNS 解析后的公网校验。
+2. 逐跳重定向重新做上述校验,并检查 robots。每一跳的 query 仍受 `512` 字节上限约束。
+3. 返回正文按不可信外部内容包装。
+
+工具调用卡片展示将访问的完整 URL。日志与遥测脱敏边界不变,聊天投影与会话历史保留。
 
 ### 3.7 对模型的接口
 
@@ -237,7 +236,7 @@ sequenceDiagram
 | `cancelled` | 无 | 用户取消 |
 | `transport_error` | `error_kind` | DNS、TLS、断连等 |
 
-`blocked.reason` 取值:`private_address`、`fake_ip_detected`、`redirect_limit`、`invalid_scheme`、`userinfo_not_allowed`、`url_too_long`、`host_not_allowed`、`url_not_trusted`。Rust 枚举为 `BlockReason`,序列化为 snake_case。
+`blocked.reason` 取值:`private_address`、`fake_ip_detected`、`redirect_limit`、`invalid_scheme`、`userinfo_not_allowed`、`url_too_long`、`host_not_allowed`。Rust 枚举为 `BlockReason`,序列化为 snake_case。不再有 `url_not_trusted`。
 
 结果缓存:键为 `(session_id, normalized_url)`,严格按会话隔离;缓存对象是净化后的完整 Markdown 加元信息;TTL `10min`,容量 `64`。`start_index` 续读直接命中缓存。
 
@@ -261,8 +260,8 @@ sequenceDiagram
 | **D2** | robots.txt 重定向 | **最多 5 跳,每跳做 IP 校验,跳转本身不再查 robots,超限按保守拒绝** | ❌ robots 只走单跳:`example.com` 到 `www.example.com` 的 301 很常见,会被误判;❌ 递归查 robots:可能死循环 |
 | **D3** | DOM 元素上限 | **`50_000`,深度 `128`** | ❌ 保留 `10_000`:实测 5 个页面中,最大一个的 `<tag` 计数是 27,757,会被误杀;❌ 提到 `100_000` 以上:没有实测依据,阻塞线程风险变大 |
 | **D4** | identity 响应体积 | **`identity` 按 `4 MiB` 限制,只对 gzip、br、deflate 用 `2 MiB`** | ❌ 一律 `2 MiB`:实测最大页面原文约 1.76 MiB,余量不足 |
-| **D5** | 来源校验放行范围 | **用户消息 + `web_search` 结果 + 已抓页面的同 origin 链接** | ❌ 仅用户消息与搜索结果:模型顺着正文链接读下去每次都被拒绝,调研不可用;❌ 放行所有页面内链接:跨 origin 链接就是外传通道 |
-| **D6** | Worker 受信集合来源 | **来自 Router 会话的用户消息,派发时由宿主写入** | ❌ 从 `brief` 提取:brief 由模型生成,可被注入 |
+| **D5** | 抓取授权 | **不做法来源信任集**:任意通过传输校验的 http(s) URL 都可抓取 | ❌ 用户消息 + `web_search` 结果 + 同 origin 链接:会拦住模型顺着正文或自己拼出的 URL 继续读。该信任集已于 2026-12-03 删除 |
+| **D6** | Worker 受信集合来源 | **不再维护受信集合** | ❌ 从 Router 用户消息或 `brief` 提取:集合本身已删除 |
 | **D7** | 默认代理行为 | **`DirectOnly` 永远直连,不读系统代理** | ❌ 默认跟随系统代理:本地无法证明出口 IP,削弱 SSRF 防护 |
 | **D8** | `<meta refresh>` | **按重定向处理,限延迟与正文长度,排除 `<noscript>`** | ❌ 一律返回 `needs_render`:它本质是重定向;❌ 无条件跟随:可构成循环并绕过上限 |
 | **D9** | 日志脱敏边界 | **日志、遥测、错误链脱敏;聊天投影与会话历史保留** | ❌ 连聊天投影也隐去:需改产品行为,且模型历史里本来就有 |
@@ -314,8 +313,8 @@ sequenceDiagram
 | TC-WF-20 | JS 空壳 | 空 `#root`、`<noscript>` 提示页返回 `needs_render`;普通短文章返回 `ok`;`<noscript>` 内的 refresh 被忽略 |
 | TC-WF-21 | meta refresh | 延迟 ≤ 5s 且正文少时按重定向跟随并计跳数;延迟过长或正文充足时不跟随 |
 | TC-WF-22 | 截断、续读与缓存隔离 | 中文按 `char_indices` 截断无 panic;`start_index` 命中缓存;不同 `session_id` 不共享 |
-| TC-WF-23 | 来源校验与规范化 | 用户消息与搜索结果中的 URL 放行;同 origin 链接放行;跨 origin 与模型拼造的 URL 直接 `url_not_trusted`;`trusted.com.evil.com` 不被前缀匹配放行;大小写、默认端口、fragment、尾随标点规范化后命中 |
-| TC-WF-24 | Worker 受信集合来源 | `brief` 里出现的 URL 不会进入受信集合;Router 会话用户消息里的 URL 会 |
+| TC-WF-23 | 来源信任集 | 已删除。任意通过传输校验的 URL 都会进入抓取,不再返回 `url_not_trusted` |
+| TC-WF-24 | Worker 受信集合来源 | 已删除,不再从用户消息或 brief 收集 URL |
 | TC-WF-25 | 权限与总开关 | 总开关关时零网络调用;两种 Worker 都挂载 `web_search` 与 `web_fetch`;Router 不可见 |
 | TC-WF-26 | 并发限流 | 超过全局与每主机上限的请求排队,不打爆连接与 `spawn_blocking` |
 | TC-WF-27 | 零 URL 脱敏 | `redact_tool_target` 返回空串;`{}`、`{:?}`、`{:#?}` 与整条 `source()` 链均不含 URL、查询串、正文 |
@@ -376,17 +375,19 @@ sequenceDiagram
 - `PendingCard::ToolApproval` 外传审批路径与审批弹窗文案;`exfil_approval_required` 改为直接拒绝的 `url_not_trusted`。
 - 为上述功能新增的 locale 文案(23 个 locale 不再补代理与审批文案)。
 
-**必须保留**:scheme 限制、IP 字面量与 DNS 解析后校验并钉住连接、逐跳重定向校验、解压后体积上限(`limit + 1`)、总超时与取消、不可信内容信封、`RESERVED_HOST_TOOLS`、`redact_tool_target` 与脱敏 `Debug`、`web_tools_enabled` 总开关、URL 来源校验(直接拒绝)。
+**必须保留**:scheme 限制、IP 字面量与 DNS 解析后校验并钉住连接、逐跳重定向校验、解压后体积上限(`limit + 1`)、总超时与取消、不可信内容信封、`RESERVED_HOST_TOOLS`、`redact_tool_target` 与脱敏 `Debug`、`web_tools_enabled` 总开关。
 
-**与主流方案的对照结论**:Anthropic `web_fetch` 同样只允许抓取对话中出现过的 URL,所以来源校验保留;白名单类比较必须用解析后的 host 做精确匹配。Claude Code 用小模型中转页面内容,Flowy 暂不做,记入风险。
+**2026-12-03 再删**:防外传信任集(`fetch/trust.rs`、`url_not_trusted`、搜索结果回写、Router 用户消息提取)。模型可抓取任意通过传输校验的 http(s) URL。
+
+**与主流方案的对照结论**:Anthropic `web_fetch` 只允许抓取对话中出现过的 URL。Flowy 不采用这道来源校验。Claude Code 用小模型中转页面内容,Flowy 暂不做,记入风险。
 
 **实施清单**:
 
 - [x] Phase 0:定稿文档、许可证核对、分支基线。
 - [x] Phase 1:`flowy-net` 单跳传输层(33 项测试通过);已删除第四种代理模式。
-- [x] Phase 2:`fetch/{types,extract,shell_detect}.rs` 与 fixture;`BlockReason` 增加 `redirect_limit`、`url_not_trusted`(22 项测试)。
+- [x] Phase 2:`fetch/{types,extract,shell_detect}.rs` 与 fixture;`BlockReason` 曾增加 `redirect_limit`、`url_not_trusted`。`url_not_trusted` 已于 2026-12-03 随信任集删除。
 - [x] Phase 3:`cache.rs`、`robots.rs`、`service.rs`;robots 重定向最多 5 跳(含 `service_tests.rs` 的端到端用例)。
-- [x] Phase 4:`fetch/{trust,envelope,tool,host}.rs`、来源校验(未受信 URL 直接拒绝)、`handle/{mod,submit}.rs` 挂载与提示词、`router_tests.rs` 断言;`prefs.rs` 与设置页没有新增字段。`RESERVED_HOST_TOOLS` 与 `redact_tool_target` 原本就含 `web_fetch`,无需改动。
+- [x] Phase 4:`fetch/{envelope,tool,host}.rs`、`handle/{mod,submit}.rs` 挂载与提示词、`router_tests.rs` 断言。`fetch/trust.rs` 与来源校验曾在本阶段落地,已于 2026-12-03 删除。`prefs.rs` 与设置页没有新增字段。`RESERVED_HOST_TOOLS` 与 `redact_tool_target` 原本就含 `web_fetch`,无需改动。
 - [~] Phase 5:自动化部分完成(`flowy-net` 31 项、`flowy-agent` 524 项、`clippy -D warnings`、`fmt --check`、`cargo check -p flowy-desktop --locked`、`check-ui-contracts` 均通过)。**手动验收尚未做**:真实 HTTPS 站点(SNI 与证书按域名)、GBK 真实页面、长页面、Clash TUN fake-ip 提示。
 
 **已决定**:`SystemProxyHostChecked`、`DenyWhenProxied`、`ProxyMode`、`ProxyDetector`、`AllowFakeIpPolicy`、`BlockReason::ProxyPolicy` 已从 `flowy-net` 删除,传输层固定直连。

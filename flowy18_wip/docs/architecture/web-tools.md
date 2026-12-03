@@ -30,7 +30,7 @@ Agent 在 Worker 里做调研、核对资料时需要实时网页信息。Flowy 
 | 注入防护 | 无 | 不可信包装 + 限长 + URL 过滤 | ✅ 已实现 |
 | 日志脱敏 | 失败日志含 prompt 前 200 字符 | 不记录查询词、URL、正文 | ✅ 已实现（失败日志只记 `prompt_chars`） |
 | 总开关 | 无 | 用户可配置，默认开，带披露 | 🔧 内存开关已有，设置页与持久化未接 |
-| `web_fetch` | 无 | 本地抓取：SSRF 防护、robots、正文提取、JS 空壳检测、来源校验 | ✅ 已实现（自动化测试通过；真实站点手动验收待做，见 `web-fetch.md` §10） |
+| `web_fetch` | 无 | 本地抓取：SSRF 防护、robots、正文提取、JS 空壳检测 | ✅ 已实现（自动化测试通过；真实站点手动验收待做，见 `web-fetch.md` §10）。防外传信任集已于 2026-12-03 删除 |
 
 ## 2. 方案全景与架构设计
 
@@ -57,7 +57,7 @@ flowchart LR
 
 | 类别 | 内容 |
 | --- | --- |
-| 目标 | 模型只看到 `web_search` / `web_fetch`；搜索三家按序降级；抓取具备 SSRF、robots、正文提取与来源校验；总 deadline；用户取消终止整链；结果不可信包装；日志不含查询词与 URL |
+| 目标 | 模型只看到 `web_search` / `web_fetch`；搜索三家按序降级；抓取具备 SSRF、robots、正文提取；总 deadline；用户取消终止整链；结果不可信包装；日志不含查询词与 URL |
 | 非目标（当前） | Firecrawl；通用动态工具映射；跨用户查询缓存；让 Router 自己联网 |
 
 不接 Firecrawl 的理由：减少依赖、密钥/登录/额度管理与渲染策略复杂度，并不是因为它必须 API Key。
@@ -83,7 +83,7 @@ flowchart LR
 | `web_tools/untrusted.rs` | 不可信包装、URL 过滤去重、字段与总量限长 |
 | `flowy-mcp::remote` | 最小 Streamable HTTP 传输：JSON / SSE 响应、取消、错误分类 |
 | `flowy-agent/src/handle/{router,submit,guards}.rs` | 两种 Worker 挂载 `web_search` / `web_fetch`、保留名；Router 不挂载 |
-| `flowy-agent/src/web_tools/fetch/` | `web_fetch` 的来源校验、单跳安全传输编排、robots、净化提取、缓存与不可信信封 |
+| `flowy-agent/src/web_tools/fetch/` | `web_fetch` 的单跳安全传输编排、robots、净化提取、缓存与不可信信封 |
 
 ### 3.2 异步交互时序
 
@@ -179,7 +179,7 @@ sequenceDiagram
 | M1 | 最小远程 HTTP 传输；三家 provider；顺序降级、总预算、取消；不可信包装与限长；日志脱敏。权限形态后由 D9 改为两种 Worker 默认联网 | ✅ 已完成 |
 | M1 未完成项 | 总开关接入设置页与持久化，并披露“查询词会发送给第三方” | 📋 单独一轮做 |
 | M2 | 熔断、429 冷却、每 provider 并发上限、短 TTL 结果缓存 | 📋 未实现 |
-| M3 | 本地 `web_fetch`：SSRF、robots、正文提取、JS 空壳检测与来源校验（详见 [web-fetch.md](web-fetch.md)） | ✅ 已实现；真实站点手动验收待做 |
+| M3 | 本地 `web_fetch`：SSRF、robots、正文提取、JS 空壳检测（详见 [web-fetch.md](web-fetch.md)）。来源信任集已删除 | ✅ 已实现；真实站点手动验收待做 |
 | M4 | 指标面板或导出 | 📋 后置 |
 
 已知风险（M2 之前）：某家被限流后，每次搜索仍会先试它再降级，只多花时间，不影响正确性。
@@ -195,7 +195,7 @@ sequenceDiagram
 | **D5** | 日志脱敏边界 | **日志与遥测脱敏，聊天投影保留** | ❌ 连聊天投影也隐去查询词：需要改产品行为让 UI 不显示工具调用，且模型历史里本来就有 |
 | **D6** | 失败日志里的 prompt | **只记 `prompt_chars`** | ❌ 保留前 200 字符预览：Worker brief 可能带搜索主题 |
 | **D7** | 韧性项 | **推迟到 M2，文档明确标注** | ❌ 现在实现熔断与缓存：当前三家降级已能保证正确性，先收敛范围 |
-| **D8** | `web_fetch` 交付范围 | **移入 M3 并完成真实抓取、SSRF、robots、正文提取、JS 空壳检测与来源校验** | ❌ 在 M1 只补无调用方的骨架：会增加抽象而不提供用户能力；❌ 交给云端抓取服务：引入隐私、凭据与额外安全边界 |
+| **D8** | `web_fetch` 交付范围 | **移入 M3 并完成真实抓取、SSRF、robots、正文提取、JS 空壳检测**。来源信任集已于 2026-12-03 删除 | ❌ 在 M1 只补无调用方的骨架：会增加抽象而不提供用户能力；❌ 交给云端抓取服务：引入隐私、凭据与额外安全边界 |
 | **D9** | 联网是否还要单独开关 | **两种 Worker 默认都有 `web_search` / `web_fetch`，派发不再接受 `web_access`** | ❌ 保留 D1：边查边改必须拆成只读联网 Worker 和读写 Worker。结果仍按不可信内容包装，联网仍受总开关约束。Router 仍然不联网 |
 
 ## 5. 验收标准与验证矩阵
