@@ -177,15 +177,18 @@ impl WindowCaptionBar {
             ))
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                window.listener_for(&should_move, |armed, event, window, _| {
-                    if event.click_count == 2 {
-                        *armed = false;
-                        window.zoom_window();
-                    } else {
-                        *armed = event.click_count == 1
-                            && !window.default_prevented();
-                    }
-                }),
+                window.listener_for(
+                    &should_move,
+                    |armed, event: &gpui::MouseDownEvent, window, _| {
+                        if event.click_count == 2 {
+                            *armed = false;
+                            window.zoom_window();
+                        } else {
+                            *armed = event.click_count == 1
+                                && !window.default_prevented();
+                        }
+                    },
+                ),
             )
             .on_mouse_up(
                 gpui::MouseButton::Left,
