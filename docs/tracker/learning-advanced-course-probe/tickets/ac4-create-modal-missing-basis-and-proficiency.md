@@ -39,3 +39,42 @@ part_of: map.md
 ### 结案标准
 
 产出：(1) 前端缺失与后端持久化链路核查报告；(2) 带 `learner_basis` 的真模型三阶段探针对比记录（零基础 vs 中间态 vs 专家态）；(3) 前端最小交互方案，随后拆出 `task` 票并解锁 `ac5`/`ac6`/`ac7`。
+
+## 核查报告（2026-12-03，结案标准 1）
+
+**前端——d5 删除，不是从未接线。** 建课弹窗是
+`ui/src/renderer/pages/learning/components/CreateCourseDialog.tsx`（学习图页签只有
+目标 TextArea 与模型选择器）。`c2a92e037`（2026-11-10，d5）删掉了 `graphBasis` /
+`graphProficiency` 两个输入、对应 props/state，以及 `coursePlan.ts` 的
+`buildPlanRequest` 图分支里的两个字段（理由是后端 DTO 三者皆 `#[serde(default)]`）。
+`coursePlan.test.ts:71-72` 现在反过来钉死缺席；`types.ts:67-69` 的 TS 镜像字段仍在
+但从不赋值。读侧能呈现回执（`types.ts:752` 程度声明、`:839` 假定起点）。
+
+**后端——链路完整，但声明没有存放处。**
+
+- DTO `models.rs:58-64` 两个 `#[serde(default)]` 可选字段 → `routes.rs:38`
+  `POST /api/learning/courses/generate` → `service/learning_graph.rs:325`
+  `generate_learning_graph_course` → 校验 `optional_statement`（trim、空即 None、
+  超 500 字 400）→ 课程行 INSERT 只存 `course_kind` 与 `learning_goal`，声明随
+  `StructureInput` 进后台任务。
+- 结构生成 `structure_gen.rs:226-300`：先 `prerequisite-terrain`（基础声明缺席 →
+  占位「未提供——按纯零基础处理」），再 `goal-decomposition`（程度声明缺席 →
+  「请依据目标扩写」），≤3 次尝试。
+- 持久化只靠 `structure_json` 回执：程度声明 = `structure.proficiency_statement`，
+  基础声明 = `terrain.learner_basis_assumed`。
+- 消费面：`COACH_SYSTEM`（`mod.rs:538/564`，每轮生长从回执拼 `CoachContext`）、
+  `structure-mount`、`structure-repair`、`basis/declare` 都从回执读。
+
+**五个断层**
+
+1. 前端入口被 d5 删除；native agent 建课工具路径也硬编码 `None`
+   （`nomifun-ai-agent/src/learning_course.rs:73-74`，传统课专用）。
+2. 没有专用列，声明只活在 `structure_json` 里。
+3. 首次结构生成失败或写前取消 → 声明永久丢失（只存在于任务入参）。
+4. 回执「纯零基础（未声明）」非空，重生成时被当成已提供的基础声明回灌。
+5. **`learner_basis` 从不进课时正文生成**：`service/lesson.rs:9-21`
+   `structure_degree_statement()` 只取程度声明，`GraphLessonContext` 无基础声明
+   字段；学习者的基础只能经教练生长出的 `assumes` 边间接传到课时。
+
+**处置**：断层 1–4 → 施工票 `ac10`；断层 5 → `ac6` 线 C 探针（是否把基础声明注入
+课时上下文以切换语域）。

@@ -1,7 +1,7 @@
 # Map: 进阶复杂课程实测发现与待验证问题（ac1–ac8）
 
 <!-- wayfinder:map -->
-<!-- 状态：**A 组已收口（ac1/ac2/ac3 关闭、ac9 待取证），B/C 组待深入分析验证**（2026-12-03）。
+<!-- 状态：**A 组已收口（ac1/ac2/ac3 关闭）；ac9 转 task 施工中；B/C 组 grill 定案后进入探针与施工**（2026-12-03）。
      本波源自 2026-12-03 针对学习模块「进阶/复杂场景」的讨论与真机实测
      （测试课程：`01a23988-5fd5-7dc0-a306-f544e4d4f464`《空气动力学-跨声速
      激波-边界层干扰（SWBLI）机理分析与流动控制》，模型 `AIPC-deepseek-v4.1-flash`，
@@ -38,13 +38,15 @@
 | `ac1` | 切页往返后课时完成不刷新、卸载僵尸轮询与 `completed` 早于落库竞态 | task | — | closed | [tickets/ac1-lesson-completion-sync-and-poll-leak.md](tickets/ac1-lesson-completion-sync-and-poll-leak.md) |
 | `ac2` | 概念登记表幽灵词条复活与跨学科命名复用错并 | task | — | closed | [tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) |
 | `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区 | task | — | closed | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
-| `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | research | — | open | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
+| `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | open | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
+| `ac11` | 教学范围排除词漏提取（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面） | task | `ac9` | open | [tickets/ac11-scope-exclusion-under-extraction.md](tickets/ac11-scope-exclusion-under-extraction.md) |
 
 ### B 组：高起点 / 中间态场景架构瓶颈（问题一核心线）
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
 | `ac4` | 建课弹窗缺失基础声明/程度声明输入口与前后端契约断层 | research | — | open | [tickets/ac4-create-modal-missing-basis-and-proficiency.md](tickets/ac4-create-modal-missing-basis-and-proficiency.md) |
+| `ac10` | 基础声明输入口、课程行持久化与重生成补传（`ac4` 的施工票） | task | — | open | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
 | `ac5` | 已会声明在进阶与中间态场景下的覆盖天花板与地板以下失灵 | research | `ac4` | open | [tickets/ac5-basis-declaration-ceiling-and-open-floor.md](tickets/ac5-basis-declaration-ceiling-and-open-floor.md) |
 | `ac6` | 进阶课程首批生长撞死零基础封闭评审门（130 碎片 / 7.3 万思考 / 降级放行） | research | `ac4` | open | [tickets/ac6-advanced-growth-review-closed-world-clash.md](tickets/ac6-advanced-growth-review-closed-world-clash.md) |
 
@@ -88,18 +90,33 @@
   - [`ac3`](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) **Step 1 完成并拿到实机铁证**（[`assets/ac3-step1-live-repro-2026-12-03.md`](assets/ac3-step1-live-repro-2026-12-03.md)）：坏 JSON 100% 为 `ls_patch_activities` 双层嵌套漏闭合 `}`（甚至 1 题 435 字符也漏）+ `round_retry` 100% 撞服务端缓存 + 45–71 轮死磕主因是 `scope_boundary_hit` 与 7 次重复 `ls_set_section_manifest`。
   - [`ac3`](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) **已关闭（Step 2，`ccb5bfedd` / `78483b524`）**：扁平化 `ls_patch_activities` 后坏 JSON 由 3/3 降至 **0/2**；坏 JSON 直走 `round_feedback` 根治缓存重试；常开轮次观测保留。**`scope_boundary_hit` 死磕未解并拆至 `ac9`**——Fix 1B 无进展检测以 `revision` 为代理，Fix 1A 放行重写后每轮推进 `revision`，检测永不触发；Step 2 后对照 Run 1 仍烧满 50 轮（287s / 59 calls / 3.11M chars），Run 2 正常（88s / 19 calls）。
   - [`ac9`](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) **已开票**：根因在闸门判据而非循环层。历史归因——该门于 `e742e7b02`（2026-11-19，`sq2`）由报告级升 danger，此后真实课时生成仅跑过 1 次未命中；`sq2` 夹具的排除词可绕开，从未覆盖「排除词是本主题不可回避的近邻概念」这一硬学科课程普遍形态。验收必须用真实硬学科课程。
+- **2026-12-03 grill 第一、二轮定案（Q1–Q20，详见 `ac9` / `ac10` 票面）**：
+  - **`ac9`**：限定排除采用**限定语分布**（「不教 A 与 B 的 Q」每个并列项都带限定语，「A 与 B 之分」整串不拆），不再拦裸词、不新增拦截面；只在「两项 + 连词」时分布；finding 附命中行摘录。与 `ac6` 不同源。验收 = 边界层 3 轮 + 雷诺数 2 轮 + 编程课《递归调用》2 轮，无一撞满 50 轮。
+  - **取证修正**：《边界层》被提取的 5 个词里只有 `分离`、`逆压梯度` 是真·裸排除近邻，`层流` 来自解析缺陷；活库 40 条 `scope` 普查另发现三类反向漏提取，拆至 **`ac11`**（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面须独立对照）。
+  - **`ac4` → 施工票 `ac10`**：建课弹窗只加默认折叠的单一「我的基础（可选）」文本域（程度声明不暴露）；基础声明与程度声明落课程行两列作单一真相源（[`ADR-0020`](../../adr/0020-learner-basis-course-row-single-source.md)），地形回执降为纯回执不回灌；重生成接口可补传；存量课不做补录界面；基础声明进课时正文归 `ac6` 线 C。探针 = 结构 5 臂（SWBLI × 零基础/工科本科/气动研究生 + 中间态目标 × 零基础/工科本科）+ 首生长 2 臂（本科、研究生）。
+  - **执行编排**：主树冻结为 before 臂源码；开发工作树 `feat/learn1202-ac` 承载全部代码改动；真机臂由专职子代理严格串行；具体执行交子代理。
+  - **领域术语落册**（[`GLOSSARY.md`](../../../GLOSSARY.md)）：教学范围、裸排除、限定排除、边界句、基础声明、假定起点、程度声明、已会声明。
 
 ### 下一步入口（新会话接手用）
 
-- **分支**：`feat/learn1202`（已推送至 `origin/feat/learn1202`，`main` 零改动；临时 worktree 已清理，直接从主仓库切该分支或按需新建 worktree）。
-- **零依赖可立即开工**：`ac4`（建课弹窗缺 `learner_basis`/`proficiency_statement` 输入口，B/C 组的前置）、`ac9`（`scope_boundary_hit` 死磕，先做 finding 分类账取证）。
-- **依赖 `ac4`**：`ac5`、`ac6`、`ac7` → `ac8`。
+- **分支与车道**：波主干 `feat/learn1202`（已推送至 `origin/feat/learn1202`）。2026-12-03
+  晚起用双车道：**主树冻结为 before 臂源码**（只做文档、构建与合并），Rust 与前端
+  改动走开发工作树分支 `feat/learn1202-ac`（共享主仓缓存），完成后并回主干并立即
+  清理工作树。
+- **零依赖施工中**：`ac9`（限定语分布 + 命中句摘录）、`ac10`（基础声明输入口与
+  持久化，`ac4` 的施工票）。
+- **真机臂**（专职串行，冻结二进制 + 隔离快照）：`ac9` before 臂捕获 → `ac4` 结构
+  5 臂 + 首生长 2 臂 → `ac9` after 臂 7 轮。
+- **依赖链**：`ac11` 依赖 `ac9`；`ac5`、`ac6`、`ac7` 依赖 `ac4` 探针数据 → `ac8`。
 - **接手须知**：
   - 实机复现用隔离快照，勿动活库 `Nomi-dev`：`VACUUM INTO` 出 DB + 复制 `encryption_key` / `config.yaml` / `storage-generation` + 改写三份工作根绑定（`.nomifun-work-root-binding.json` / `.nomifun-work-root-owner.json` / `dataset-v3.json`），启动须带 `--data-dir` 与 `--work-dir` 同指向快照目录。
+  - 真机二进制用 `NOMI_CHANNEL=dev cargo build --release -p nomifun-app --bin nomicore`（渠道是编译期的；dev 渠道下调用档案才默认开；debug 二进制有栈溢水线）。课时生成没有 smoke 子命令，走 `POST /api/learning/lessons/{id}/generate?wait=true`。
   - 课时生成的逐轮真相在 `<data-dir>/observation/learning-live/<date>/lesson-rounds.jsonl`（`ac3` Step 1 新增，常开）；坏 JSON 现场在 `diagnostics/failed-provider-sse/*.json` 的 `malformed_args_excerpt`。
-  - 测试课程 `01a23988-5fd5-7dc0-a306-f544e4d4f464`（SWBLI）仍在活库中，《边界层》节点 `01a23994-5284-7a10-9a33-ce71829b8fa2` 是 `ac9` 的现成复现对象。
+  - 测试课程 `01a23988-5fd5-7dc0-a306-f544e4d4f464`（SWBLI）仍在活库中：《边界层》`01a23994-5284-7a10-9a33-ce71829b8fa2` 与《雷诺数》`01a23994-5288-7323-8872-6682d76539fd` 是 `ac9` 的现成复现对象；编程课《递归调用》`01a1e3b1-082e-74f0-bc91-611341b88946` 是另一门课的第三形态。
 
 ## 五、Not yet specified（雾区）
 
-- 进阶/熟手用户的产品边界定位：学习图是否要原生支持「专家直入免证区」，还是把带一手论文/教材的深水专题明确引导至 `traditional` v2 知识库模式？待 `ac4`/`ac5`/`ac6` 探针数据出炉后裁决。
-- `ac9` 选型（限定语感知排除词提取 / 上游自相矛盾 `scope` 约束 / danger 集合不变熔断）：待拉出 R30/R41/R50 完整 finding 分类账后裁决。
+- 进阶/熟手用户的产品边界定位：学习图是否要原生支持「专家直入免证区」，还是把带一手论文/教材的深水专题明确引导至 `traditional` v2 知识库模式？待 `ac4` 探针数据（结构 5 臂 + 首生长 2 臂）出炉后裁决。
+- `ac9` 的两项后续取舍（等 before 臂捕获后第三轮 grill）：正文面否定性豁免词表是否扩；循环层无进展熔断的判据形态（候选修法 C）。
+- 存量课在界面上补录基础声明的入口（`ac10` 只做接口补传，不做补录界面）。
+- 《边界层》课时为迁就「不教厚度的定量定义」自造「u 恰好回升到外部值 6.0」判据——闸门过宽与教学失真的因果链，作为 `ac7` 的输入。
