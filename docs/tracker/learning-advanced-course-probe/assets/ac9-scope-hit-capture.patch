@@ -1,0 +1,136 @@
+diff --git a/crates/backend/nomifun-learning/src/learning_graph/scope_findings.rs b/crates/backend/nomifun-learning/src/learning_graph/scope_findings.rs
+index 0cc10d420..94c9e39e0 100644
+--- a/crates/backend/nomifun-learning/src/learning_graph/scope_findings.rs
++++ b/crates/backend/nomifun-learning/src/learning_graph/scope_findings.rs
+@@ -230,14 +230,17 @@ pub fn activity_boundary_hits(
+         return Vec::new();
+     }
+     let mut hits: Vec<String> = Vec::new();
+-    for term in &terms.stems {
+-        if prompt.contains(term.as_str()) || options.iter().any(|option| option.contains(term)) {
+-            hits.push(format!("{term}（词干）"));
+-        }
+-    }
+-    for term in &terms.whole {
+-        if prompt.contains(term.as_str()) || options.iter().any(|option| option.contains(term)) {
+-            hits.push(term.clone());
++    for (term, suffix) in terms.stems.iter().map(|t| (t, "（词干）")).chain(terms.whole.iter().map(|t| (t, ""))) {
++        let in_prompt = prompt.contains(term.as_str());
++        let hit_options: Vec<&str> = options.iter().copied().filter(|o| o.contains(term)).collect();
++        if in_prompt || !hit_options.is_empty() {
++            if in_prompt {
++                trace_scope_hit("activity_scope_boundary_hit", term, "题干", prompt);
++            }
++            for option in hit_options {
++                trace_scope_hit("activity_scope_boundary_hit", term, "选项", option);
++            }
++            hits.push(format!("{term}{suffix}"));
+         }
+     }
+     hits
+@@ -303,6 +306,33 @@ pub fn rescan_body_messages(scope: &str, known_names: &[String], body: &str) ->
+     messages
+ }
+ 
++/// TEMP(ac9 probe, DO NOT COMMIT): env-gated capture of every scope-boundary
++/// hit together with the flagged line, for the (a)/(b)/(c) finding ledger.
++pub(crate) fn trace_scope_hit(kind: &str, term: &str, where_: &str, line: &str) {
++    use std::sync::OnceLock;
++    static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
++    let Some(path) = PATH.get_or_init(|| {
++        std::env::var_os("NOMI_LEARNING_SCOPE_TRACE").map(std::path::PathBuf::from)
++    }) else {
++        return;
++    };
++    let ts = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| d.as_millis());
++    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
++    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++        use std::io::Write as _;
++        let _ = writeln!(
++            file,
++            "{{\"ts\":{ts},\"kind\":\"{}\",\"term\":\"{}\",\"where\":\"{}\",\"line\":\"{}\"}}",
++            esc(kind),
++            esc(term),
++            esc(where_),
++            esc(line)
++        );
++    }
++}
++
+ /// 扫一节（allo 分节契约，ADR-0002）：节标题与正文各为扫描面——排除词串
+ /// 出现且非否定性提及 → 逐条一条 findings。文案指名来源字段（教学范围）
+ /// 与命中位置（节 N 标题/正文）。空 scope = 零扫描（旧档零开销）。
+@@ -331,6 +361,7 @@ pub fn scan_section_with_terms(
+     }
+     for term in terms.all_terms() {
+         if has_unexempted_mention(title, &term) {
++            trace_scope_hit("scope_boundary_hit", &term, &format!("节 {section_key} 标题"), title);
+             findings.push(format!(
+                 "范围声明排除「{term}」（来源：教学范围），但节 {section_key} 标题「{title}」出现该词"
+             ));
+@@ -339,6 +370,7 @@ pub fn scan_section_with_terms(
+     for line in body.lines() {
+         for term in terms.all_terms() {
+             if has_unexempted_mention(line, &term) {
++                trace_scope_hit("scope_boundary_hit", &term, &format!("节 {section_key} 正文"), line);
+                 findings.push(format!(
+                     "范围声明排除「{term}」（来源：教学范围），但节 {section_key} 正文出现该词"
+                 ));
+@@ -365,6 +397,7 @@ pub fn scan_body(terms: &ExcludedTerms, body: &str) -> Vec<String> {
+             section = header.to_string();
+             for term in &all_terms {
+                 if has_unexempted_mention(line, term) {
++                    trace_scope_hit("scope_boundary_hit", term, "整篇节标题", line);
+                     findings.push(format!(
+                         "范围声明排除「{term}」（来源：教学范围），但节标题「{section}」出现该词"
+                     ));
+@@ -374,6 +407,7 @@ pub fn scan_body(terms: &ExcludedTerms, body: &str) -> Vec<String> {
+         }
+         for term in &all_terms {
+             if has_unexempted_mention(line, term) {
++                trace_scope_hit("scope_boundary_hit", term, "整篇正文", line);
+                 let where_ = if section.is_empty() {
+                     "文首".to_string()
+                 } else {
+@@ -710,4 +744,39 @@ mod tests {
+             "短词/停用词/边界自指过滤：{terms:?}"
+         );
+     }
++
++    /// TEMP(ac9 probe, DO NOT COMMIT): extraction survey over every real lesson
++    /// scope, with the live registry as the known-name list.
++    #[test]
++    fn tmp_ac9_survey() {
++        let (Ok(path), Ok(known_path)) = (
++            std::env::var("AC9_SCOPES_JSON"),
++            std::env::var("AC9_KNOWN_JSON"),
++        ) else {
++            return;
++        };
++        let rows: Vec<serde_json::Value> =
++            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
++        let known: Vec<String> =
++            serde_json::from_str(&std::fs::read_to_string(known_path).unwrap()).unwrap();
++        let mut with_terms = 0usize;
++        for row in &rows {
++            let scope = row["scope"].as_str().unwrap_or("");
++            let dual = excluded_terms_dual(scope, &known);
++            if !dual.is_empty() {
++                with_terms += 1;
++            }
++            println!(
++                "{}\t{}\t{}\t| scope: {} | stems: {:?} | whole: {:?}",
++                row["course_title"].as_str().unwrap_or("").chars().take(10).collect::<String>(),
++                row["lesson_id"].as_str().unwrap_or(""),
++                row["title"].as_str().unwrap_or(""),
++                scope,
++                dual.stems,
++                dual.whole
++            );
++        }
++        println!("TOTAL rows={}", rows.len());
++        println!("WITH_TERMS {with_terms}");
++    }
+ }
