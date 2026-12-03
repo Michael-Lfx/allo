@@ -16,7 +16,7 @@
 //! contracts (enforced deterministically by the lesson draft audit), so the
 //! agent path and the legacy two-stage path produce interchangeable output.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -745,6 +745,13 @@ impl FlowCycle for LiveLessonContentAgentEngine {
         // ac3 Step 2：生成环连续 3 轮无进度（revision > 0 未推进且至少一轮命中
         // 审计 danger / 幂等跳过 / 拒绝操作）时提前退出生成环，立即把存活草稿
         // 交接给干净上下文的修复循环，避免在膨胀历史上空烧 50 轮。
+        //
+        // ac9 Q22（OR 组合，判据互不替代）：同一 danger finding（kind +
+        // section 身份）连续 N 次 patch 报告原样复现也移交——before 臂死磕
+        // 形态里 revision 每轮推进 + `audit_danger_codes` 全程为空，stall
+        // 判据两次失明，而每次 patch 报告都带着同一条 finding（连续 48 次）。
+        // 两条判据共享同一出口（agent_loop_end exit = "early_handoff_repair"，
+        // 草稿存活移交修复环），理由串各自点名判据与阈值。
         let ctx = Arc::clone(ctx);
         Some(Arc::new(move || {
             let published = ctx
@@ -759,11 +766,28 @@ impl FlowCycle for LiveLessonContentAgentEngine {
                 state.generate_stalled_rounds >= GENERATE_STALL_HANDOFF_ROUNDS
                     && state.generate_stall_had_friction
             });
-            stalled.then(|| {
+            let stalled_reason = stalled.then(|| {
                 format!(
                     "生成循环连续 {GENERATE_STALL_HANDOFF_ROUNDS} 轮无进度（revision 未推进且命中审计/跳过/拒绝），提前转入干净上下文修复循环"
                 )
-            })
+            });
+            let sticky_reason = ctx.round_trace.lock().ok().and_then(|state| {
+                state.sticky_patch_findings.iter().find_map(
+                    |((kind, section_key), count)| {
+                        (*count >= GENERATE_STICKY_FINDING_PATCHES).then(|| {
+                            let where_ = if section_key.is_empty() {
+                                kind.clone()
+                            } else {
+                                format!("{kind} @ 节 {section_key}")
+                            };
+                            format!(
+                                "生成循环连续 {GENERATE_STICKY_FINDING_PATCHES} 次 patch 报告原样复现同一 danger finding（{where_}），提前转入干净上下文修复循环"
+                            )
+                        })
+                    },
+                )
+            });
+            stalled_reason.or(sticky_reason)
         }))
     }
 
@@ -906,20 +930,34 @@ impl StoredWrites {
 /// `generate` early and handing off to the fresh-context `repair` loop.
 const GENERATE_STALL_HANDOFF_ROUNDS: usize = 3;
 
+/// ac9（grill Q22）：同一 danger finding（kind + section 身份）在生成环连续
+/// N 次 patch 报告中原样复现即早移交。before 臂死磕取证（2026-12-03 分类
+/// 账）：模型 R24 唯一一次 `ls_audit` 打回后连写 26 轮正文、再未审计——
+/// `audit_danger_codes` 全程为空、revision 每轮 +1（既有 stall 判据两次
+/// 失明），而每次 patch 的 `LessonPatchReport.findings` 都带着同一条
+/// scope_boundary_hit（连续 48 次）——数据面零新增管线，循环层补上消费面。
+/// N=5 对该形态绰绰有余（ticket 评测原话），又留足单次误报余量。
+const GENERATE_STICKY_FINDING_PATCHES: usize = 5;
+
 /// Per-round metadata scratchpad for `lesson-rounds.jsonl` (ac3 Step 1) and
 /// generate-loop no-progress early handoff tracking (ac3 Step 2): holds
 /// revision snapshots, rejected op summaries, audit danger codes, stall
 /// counters, and total round count without ever storing prose bodies or prompt
-/// text.
+/// text. ac9 Q22 adds two patch-report sinks: the per-round `patch_danger_codes`
+/// observation list (danger codes carried by this round's patch reports) and
+/// the cross-round sticky-finding counters `(kind, section_key) -> consecutive
+/// carrying patch reports` consumed by the generate-loop early handoff.
 #[derive(Default)]
 struct RoundTraceState {
     revision_before: Option<u64>,
     published_revision: Option<u64>,
     rejected_errors: Vec<String>,
     audit_danger_codes: Vec<String>,
+    patch_danger_codes: Vec<String>,
     idempotent_skip: bool,
     generate_stalled_rounds: usize,
     generate_stall_had_friction: bool,
+    sticky_patch_findings: BTreeMap<(String, String), usize>,
     total_rounds: usize,
 }
 
@@ -1083,6 +1121,7 @@ impl LoopContext {
             state.published_revision = None;
             state.rejected_errors.clear();
             state.audit_danger_codes.clear();
+            state.patch_danger_codes.clear();
             state.idempotent_skip = false;
         }
     }
@@ -1116,6 +1155,55 @@ impl LoopContext {
         }
     }
 
+    /// ac9（grill Q22）粘滞 finding 记账：每个拿到 `LessonPatchReport` 的
+    /// 落库类工具（`ls_set_section_manifest` / `ls_set_section_body` /
+    /// `ls_set_document` / `ls_patch_activities` 四个 handler 单点走本
+    /// helper）调用一次。只数 **danger** 级（severity 字面量与
+    /// nomifun-learning 的 `SEV_DANGER` 同值——该常量 pub(crate) 不外导，
+    /// 测试同款字面量）：
+    /// ① danger kind 并入本轮 `patch_danger_codes`（sorted dedup 在出口处
+    /// 做，见 `emit_round_trace`）——观测面，绝不落 prose；
+    /// ② 按 (kind, section_key) 身份（section_key 缺席记 `""`）更新粘滞计
+    /// 数——本报告携带该身份 → +1，不携带 → 归零（一次缺席即断连续性；
+    /// 同一身份在一份报告里重复出现只记一次）；无 patch 报告的轮次不动
+    /// 计数（调用侧零调用保证）。warning 级两侧都不进。
+    fn record_patch_report(&self, report: &nomifun_learning::LessonPatchReport) {
+        let mut identities: Vec<(String, String)> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.severity == "danger")
+            .map(|finding| {
+                (
+                    finding.kind.clone(),
+                    finding.section_key.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        identities.sort();
+        identities.dedup();
+        if let Ok(mut state) = self.round_trace.lock() {
+            state.patch_danger_codes.extend(
+                identities
+                    .iter()
+                    .map(|(kind, _)| kind.clone()),
+            );
+            let mut keys: Vec<(String, String)> =
+                state.sticky_patch_findings.keys().cloned().collect();
+            keys.extend(identities.iter().cloned());
+            keys.sort();
+            keys.dedup();
+            for key in keys {
+                let carrying = identities.binary_search(&key).is_ok();
+                let counter = state.sticky_patch_findings.entry(key).or_default();
+                if carrying {
+                    *counter += 1;
+                } else {
+                    *counter = 0;
+                }
+            }
+        }
+    }
+
     fn record_published_revision(&self, revision: Option<u64>) {
         if let Ok(mut state) = self.round_trace.lock() {
             state.published_revision = revision;
@@ -1133,6 +1221,7 @@ impl LoopContext {
                     published_revision,
                     rejected_errors,
                     audit_danger_codes,
+                    mut patch_danger_codes,
                     idempotent_skip,
                 ) = if let Ok(mut state) = self.round_trace.lock() {
                     state.total_rounds += 1;
@@ -1141,11 +1230,16 @@ impl LoopContext {
                         state.published_revision.take(),
                         std::mem::take(&mut state.rejected_errors),
                         std::mem::take(&mut state.audit_danger_codes),
+                        std::mem::take(&mut state.patch_danger_codes),
                         std::mem::replace(&mut state.idempotent_skip, false),
                     )
                 } else {
-                    (None, None, Vec::new(), Vec::new(), false)
+                    (None, None, Vec::new(), Vec::new(), Vec::new(), false)
                 };
+                // ac9 Q22：patch danger 码 sorted dedup 出口处做（一份报告可
+                // 重复携带同一 kind）——round 行元数据形状与 audit 码对齐。
+                patch_danger_codes.sort();
+                patch_danger_codes.dedup();
                 let revision_after = self.current_revision().or(published_revision);
                 let loop_name = fields
                     .get("loop")
@@ -1184,6 +1278,7 @@ impl LoopContext {
                         .ok()
                         .is_some_and(|slot| slot.is_some());
                     let has_friction = !audit_danger_codes.is_empty()
+                        || !patch_danger_codes.is_empty()
                         || !tool_errors.is_empty()
                         || idempotent_skip;
                     if let Ok(mut state) = self.round_trace.lock() {
@@ -1217,6 +1312,7 @@ impl LoopContext {
                     "tool_names": tool_names,
                     "tool_errors": tool_errors,
                     "audit_danger_codes": audit_danger_codes,
+                    "patch_danger_codes": patch_danger_codes,
                     "revision_before": revision_before,
                     "revision_after": revision_after,
                     "stop_reason": fields.get("stop_reason").and_then(serde_json::Value::as_str).unwrap_or("none"),
@@ -1234,6 +1330,7 @@ impl LoopContext {
                     state.total_rounds += 1;
                     state.rejected_errors.clear();
                     state.audit_danger_codes.clear();
+                    state.patch_danger_codes.clear();
                     state.revision_before
                 } else {
                     None
@@ -1259,6 +1356,7 @@ impl LoopContext {
                     "tool_names": Vec::<String>::new(),
                     "tool_errors": tool_errors,
                     "audit_danger_codes": Vec::<String>::new(),
+                    "patch_danger_codes": Vec::<String>::new(),
                     "revision_before": revision_before,
                     "revision_after": revision_after,
                     "stop_reason": "error",
@@ -1281,6 +1379,7 @@ impl LoopContext {
                     state.total_rounds += 1;
                     state.rejected_errors.clear();
                     state.audit_danger_codes.clear();
+                    state.patch_danger_codes.clear();
                     state.revision_before
                 } else {
                     None
@@ -1305,6 +1404,7 @@ impl LoopContext {
                     "tool_names": Vec::<String>::new(),
                     "tool_errors": tool_errors,
                     "audit_danger_codes": Vec::<String>::new(),
+                    "patch_danger_codes": Vec::<String>::new(),
                     "revision_before": revision_before,
                     "revision_after": self.current_revision(),
                     "stop_reason": "stream_error",
@@ -2002,6 +2102,8 @@ fn ls_set_section_manifest(ctx: Arc<LoopContext>) -> OneShotTool {
                         }],
                     )
                     .map_err(|error| error.to_string())?;
+                // ac9 Q22：patch 报告的 danger findings 进粘滞计数与轮次观测。
+                ctx.record_patch_report(&report);
                 ctx.record_rejected_ops(
                     "ls_set_section_manifest",
                     report
@@ -2105,6 +2207,10 @@ fn ls_set_section_body(ctx: Arc<LoopContext>, repair_face: bool) -> OneShotTool 
                         vec![nomifun_learning::LessonOp::SetSectionBody { section_key, body }],
                     )
                     .map_err(|error| error.to_string())?;
+                // ac9 Q22：patch 报告的 danger findings 进粘滞计数与轮次观测
+                // ——死磕臂取证：就地重写路径的每份报告都带着同一条 scope
+                // finding，循环层补上消费面（幂等跳过路径无报告，不进）。
+                ctx.record_patch_report(&report);
                 ctx.record_rejected_ops(
                     "ls_set_section_body",
                     report
@@ -2190,6 +2296,9 @@ fn ls_set_document(ctx: Arc<LoopContext>) -> OneShotTool {
                         }],
                     )
                     .map_err(|error| error.to_string())?;
+                // ac9 Q22：单篇契约（仅修复轮）同样走粘滞记账——计数只被
+                // 生成环的早移交检查消费，修复面行为不变。
+                ctx.record_patch_report(&report);
                 ctx.record_rejected_ops(
                     "ls_set_document",
                     report
@@ -2262,6 +2371,10 @@ fn ls_patch_activities(ctx: Arc<LoopContext>) -> OneShotTool {
                     .service
                     .patch_lesson_draft(&draft_id, ops)
                     .map_err(|error| error.to_string())?;
+                // ac9 Q22：patch 报告的 danger findings 进粘滞计数与轮次观测
+                // ——add/update/remove（含 update_activity 重写该题）的批次
+                // 报告同面。
+                ctx.record_patch_report(&report);
                 ctx.record_rejected_ops(
                     "ls_patch_activities",
                     report
@@ -6515,5 +6628,496 @@ mod tests {
             lines.iter().all(|row| row.get("exit").and_then(serde_json::Value::as_str) != Some("early_handoff_repair")),
             "clean research rounds must not emit early_handoff_repair: {lines:?}"
         );
+    }
+
+    // ── ac9 Q22：粘滞 danger finding 的生成环早移交（循环层消费 patch 报告）──
+
+    /// ac9 Q22 专用图节点上下文：scope 带裸排除「不教湍流转捩」——正文非
+    /// 否定子句提到「湍流转捩」即 danger `scope_boundary_hit` @ 该节（真实
+    /// 死磕形态的最小复现：danger 节允许就地重写，模型每轮换措辞、每轮
+    /// +1 revision，finding 原样复现）。
+    fn scoped_lesson_context() -> LessonGenerationContext {
+        let mut context = lesson_context();
+        context.graph = Some(GraphLessonContext {
+            goal: "理解贴壁薄层的无滑移条件".into(),
+            degree_statement: "能在给定流场图上圈出贴壁薄层".into(),
+            prerequisite_path: String::new(),
+            upcoming_nodes: String::new(),
+            concept_faces: None,
+            est_minutes: Some(15),
+            known_names: None,
+            teaches_tiers: Vec::new(),
+            precedents: Vec::new(),
+            intent: Some("建立边界层贴壁黏性直观".into()),
+            scope: Some("只教无滑移条件与贴壁薄层；不教湍流转捩".into()),
+        });
+        context
+    }
+
+    /// 每轮「换措辞但保留触发词」的死磕正文（before 臂变体 A/C/B 的测试
+    /// 形态）：正文过节级质检（表格兑现 表格 承诺 + 长度下限），末行非否定
+    /// 提到排除词 → patch 报告恒带同一 danger（kind = scope_boundary_hit，
+    /// section = s1）。
+    fn scope_violating_concept_body(variant: &str) -> String {
+        format!(
+            "## 概念：期权的定义\n\n| 头寸 | 权利 |\n| --- | --- |\n| 买方 | 有 |\n\n{}\n随后流动进入湍流转捩并产生剧烈脉动（{variant}）。\n",
+            "这是一个足够长的正文段落，用于通过节级质检门的长度下限要求。".repeat(12)
+        )
+    }
+
+    /// 粘滞测试的节清单（s1 概念表格 + s2 练习）。
+    fn sticky_manifest() -> Vec<nomifun_learning::SectionPack> {
+        serde_json::from_value(serde_json::json!([
+            { "section_key": "s1", "kind": "concept", "title": "概念：期权的定义", "points": "权利义务不对称", "visual": "表格" },
+            { "section_key": "s2", "kind": "practice", "title": "练习：期权判断", "points": "判断题自测", "visual": "无" }
+        ]))
+        .expect("manifest sections")
+    }
+
+    /// 预置粘滞测试草稿：清单 + 违规 s1 + 干净 s2 + 合法题库一次到位——让
+    /// 每轮 patch 报告携带的 danger 身份只有 (scope_boundary_hit, s1)。
+    /// s2 缺文与题库缺额各自以其它 danger 身份（section_body_missing @ s2、
+    /// 活动下限）原样复现，会污染粘滞计数，必须预置排除。
+    fn seed_sticky_draft(service: &LearningService, ctx: &LoopContext) -> String {
+        let view = service
+            .create_lesson_draft(ctx.context.clone())
+            .expect("draft created");
+        let draft_id = view.draft_id.clone();
+        service
+            .patch_lesson_draft(
+                &draft_id,
+                vec![
+                    LessonOp::SetSectionManifest {
+                        sections: sticky_manifest(),
+                        capacity_note: None,
+                    },
+                    LessonOp::SetSectionBody {
+                        section_key: "s1".into(),
+                        body: scope_violating_concept_body("初始"),
+                    },
+                    LessonOp::SetSectionBody {
+                        section_key: "s2".into(),
+                        body: practice_body(),
+                    },
+                ],
+            )
+            .expect("seed sections");
+        let ops: Vec<LessonOp> = serde_json::from_value(
+            valid_activity_ops().get("operations").cloned().unwrap(),
+        )
+        .expect("activity ops");
+        service
+            .patch_lesson_draft(&draft_id, ops)
+            .expect("seed activities");
+        draft_id
+    }
+
+    /// ac9 Q22（e2e）：每轮 patch 报告原样携带同一 danger（scope_boundary_hit
+    /// @ s1）而 revision 每轮推进——既有 stall 判据（keyed on audit danger
+    /// + revision 冻结）全程失明（before 臂 R24 后 26 轮盲改的形态），粘滞
+    /// 计数到 5 后生成环早移交，草稿经干净上下文修复环发布。
+    #[tokio::test]
+    async fn generate_loop_hands_off_early_after_five_consecutive_sticky_patch_reports() {
+        let (service, _dir) = test_service().await;
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |value| {
+                recorded_sink.lock().unwrap().push(value);
+            });
+
+        let mut eng = engine(Arc::clone(&service));
+        eng.round_observer = Some(Arc::clone(&round_observer));
+
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: scoped_lesson_context(),
+            draft_slot: Arc::new(Mutex::new(None)),
+            published_slot: Arc::new(Mutex::new(None)),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(round_observer),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+        let draft_id = seed_sticky_draft(&service, &ctx);
+        *ctx.draft_slot.lock().unwrap() = Some(draft_id);
+
+        let violating_rewrite = |variant: &str| {
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({
+                        "section_key": "s1",
+                        "body": scope_violating_concept_body(variant),
+                    }),
+                ),
+                done(StopReason::ToolUse),
+            ]
+        };
+
+        let provider = ScriptedProvider::new(vec![
+            // Generate R1-R5: 每轮就地重写 danger 节 s1（换措辞不换触发词），
+            // rev 每轮 +1，patch 报告连续 5 次携带同一 danger 身份 → 第 5 次
+            // 后粘滞判据早移交。
+            violating_rewrite("甲"),
+            violating_rewrite("乙"),
+            violating_rewrite("丙"),
+            violating_rewrite("丁"),
+            violating_rewrite("戊"),
+            // Repair R1: 干净上下文换写 s1 + 发布。
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s1", "body": concept_body() }),
+                ),
+                tool_use("ls_finish", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            vec![LlmEvent::TextDelta("修复完成".into()), done(StopReason::EndTurn)],
+        ]);
+
+        let output = run_loops(
+            &eng,
+            provider.clone(),
+            "test-model",
+            &lesson_user_text(&ctx.context),
+            Arc::clone(&ctx),
+            BUDGETS.round_tokens,
+        )
+        .await
+        .expect("sticky-finding handoff must land the draft in repair and publish");
+        assert_eq!(output.activities.len(), 3, "publish via repair");
+
+        // Call 6 (index 5) must already be the fresh-context repair loop.
+        let efforts = provider.seen_effort.lock().unwrap().clone();
+        assert_eq!(efforts.len(), 7, "5 generate + 2 repair calls: {efforts:?}");
+        assert!(
+            efforts[..5].iter().all(|e| e.is_none()),
+            "first 5 calls are generate: {efforts:?}"
+        );
+        assert_eq!(
+            efforts[5].as_deref(),
+            crate::loop_core::REPAIR_REASONING_EFFORT,
+            "6th call must already be inside the fresh-context repair loop: {efforts:?}"
+        );
+        let seen_messages = provider.seen_messages.lock().unwrap();
+        assert_eq!(
+            seen_messages[5].len(),
+            1,
+            "repair loop must start with fresh 1-message context"
+        );
+        drop(seen_messages);
+
+        let lines = recorded.lock().unwrap().clone();
+        let handoff = lines
+            .iter()
+            .find(|row| row["event"] == "agent_loop_end" && row["exit"] == "early_handoff_repair")
+            .expect("lesson-rounds.jsonl must record early_handoff_repair");
+        assert_eq!(handoff["loop"], "generate");
+        assert_eq!(
+            handoff["round"].as_u64(),
+            Some(5),
+            "handoff must fire right after the 5th consecutive carrying patch report: {handoff:?}"
+        );
+
+        // 每轮 round 行带 patch_danger_codes（sorted dedup）；轮 1-5 都携带
+        // scope_boundary_hit；revision 每轮推进（stall 判据全程失明）。
+        let mut revisions = Vec::new();
+        for round in 1..=5u64 {
+            let row = lines
+                .iter()
+                .find(|row| row["event"] == "round" && row["round"] == round)
+                .unwrap_or_else(|| panic!("round {round} row missing"));
+            assert_eq!(
+                row["patch_danger_codes"],
+                serde_json::json!(["scope_boundary_hit"]),
+                "round {round} must surface the carried patch danger code: {row}"
+            );
+            revisions.push(row["revision_after"].as_u64().unwrap());
+        }
+        assert!(
+            revisions.windows(2).all(|pair| pair[1] > pair[0]),
+            "revision must advance every round (the stall breaker stays blind): {revisions:?}"
+        );
+    }
+
+    /// ac9 Q22（e2e 负对照）：同一 finding 在 ≤4 次连续携带后被清除 → 本判
+    /// 据不触发，生成环继续走到发布（零修复环）。
+    #[tokio::test]
+    async fn sticky_patch_finding_cleared_within_threshold_does_not_handoff() {
+        let (service, _dir) = test_service().await;
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |value| {
+                recorded_sink.lock().unwrap().push(value);
+            });
+
+        let mut eng = engine(Arc::clone(&service));
+        eng.round_observer = Some(Arc::clone(&round_observer));
+
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: scoped_lesson_context(),
+            draft_slot: Arc::new(Mutex::new(None)),
+            published_slot: Arc::new(Mutex::new(None)),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(round_observer),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+        let draft_id = seed_sticky_draft(&service, &ctx);
+        *ctx.draft_slot.lock().unwrap() = Some(draft_id);
+
+        let violating_rewrite = |variant: &str| {
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({
+                        "section_key": "s1",
+                        "body": scope_violating_concept_body(variant),
+                    }),
+                ),
+                done(StopReason::ToolUse),
+            ]
+        };
+
+        let provider = ScriptedProvider::new(vec![
+            // Generate R1-R4: 连续 4 次携带（< 阈值 5）。
+            violating_rewrite("甲"),
+            violating_rewrite("乙"),
+            violating_rewrite("丙"),
+            violating_rewrite("丁"),
+            // Generate R5: 干净重写 → finding 清除（报告不携带该身份）。
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s1", "body": concept_body() }),
+                ),
+                done(StopReason::ToolUse),
+            ],
+            // Generate R6: 发布。
+            vec![tool_use("ls_finish", serde_json::json!({})), done(StopReason::ToolUse)],
+            vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)],
+        ]);
+
+        let output = run_loops(
+            &eng,
+            provider.clone(),
+            "test-model",
+            &lesson_user_text(&ctx.context),
+            Arc::clone(&ctx),
+            BUDGETS.round_tokens,
+        )
+        .await
+        .expect("clearing within threshold must publish inside generate");
+        assert_eq!(output.activities.len(), 3);
+
+        let efforts = provider.seen_effort.lock().unwrap().clone();
+        assert!(
+            efforts.iter().all(|e| e.is_none()),
+            "all calls must stay in generate (no repair handoff): {efforts:?}"
+        );
+        let lines = recorded.lock().unwrap().clone();
+        assert!(
+            lines
+                .iter()
+                .all(|row| row.get("exit").and_then(serde_json::Value::as_str)
+                    != Some("early_handoff_repair")),
+            "clearing within threshold must not hand off: {lines:?}"
+        );
+        // 轮 5（清除轮）的 patch 报告不再携带该身份 → patch_danger_codes 空。
+        let r5 = lines
+            .iter()
+            .find(|row| row["event"] == "round" && row["round"] == 5)
+            .expect("round 5 row");
+        assert_eq!(
+            r5["patch_danger_codes"],
+            serde_json::json!([]),
+            "clearing round carries no patch danger codes: {r5}"
+        );
+    }
+
+    /// ac9 Q22（handler 级）：计数连续性语义钉死——消失一次即归零，重现后
+    /// 重新累计；到 5 触发时早移交理由必须点名 finding（kind + section）与
+    /// 阈值。
+    #[tokio::test]
+    async fn sticky_finding_counter_restarts_after_a_clearing_patch_and_reason_names_the_finding()
+    {
+        let (service, _dir) = test_service().await;
+        let eng = engine(Arc::clone(&service));
+        let (ctx, draft_slot, _published) = context_with(service.clone(), scoped_lesson_context());
+        let draft_id = seed_sticky_draft(&service, &ctx);
+        *draft_slot.lock().unwrap() = Some(draft_id.clone());
+
+        let check = FlowCycle::generate_early_handoff(&eng, &ctx).expect("handoff check mounted");
+        assert!(check().is_none(), "零 patch 报告不触发");
+
+        let generation_face = lesson_content_tools(Arc::clone(&ctx), false)
+            .into_iter()
+            .find(|tool| tool.name == "ls_set_section_body")
+            .unwrap();
+
+        // 连续 4 次携带：不触发。
+        for variant in ["甲", "乙", "丙", "丁"] {
+            let output = (generation_face.handler)(serde_json::json!({
+                "section_key": "s1",
+                "body": scope_violating_concept_body(variant),
+            }))
+            .await
+            .expect("in-place rewrite of the danger section");
+            assert!(
+                output.contains("replaced"),
+                "重写必须真的走 patch 路径（幂等跳过不产报告）：{output}"
+            );
+        }
+        assert!(check().is_none(), "连续 4 次 < 阈值 5，不触发");
+
+        // 第 5 次连续携带：触发，理由点名 kind + section + 阈值。
+        let output = (generation_face.handler)(serde_json::json!({
+            "section_key": "s1",
+            "body": scope_violating_concept_body("戊"),
+        }))
+        .await
+        .expect("in-place rewrite of the danger section");
+        assert!(output.contains("replaced"), "{output}");
+        let reason = check().expect("第 5 次连续携带必须触发早移交");
+        assert!(
+            reason.contains("scope_boundary_hit") && reason.contains("s1") && reason.contains('5'),
+            "早移交理由必须点名 finding（kind + section）与阈值：{reason}"
+        );
+
+        // 清除臂：干净重写（报告不携带该身份）→ 计数归零，检查复位。
+        (generation_face.handler)(serde_json::json!({
+            "section_key": "s1",
+            "body": concept_body(),
+        }))
+        .await
+        .expect("clean rewrite clears the finding");
+        assert!(check().is_none(), "清除一次即归零");
+
+        // 重现臂：经服务层重新播种违规正文（服务层 patch 不走工具 handler，
+        // 计数不动；此刻 s1 已无 danger，生成面重写会被幂等跳过——播种同时
+        // 恢复就地重写通道），再重新累计：新的连续 5 次才再触发。
+        service
+            .patch_lesson_draft(
+                &draft_id,
+                vec![LessonOp::SetSectionBody {
+                    section_key: "s1".into(),
+                    body: scope_violating_concept_body("重现播种"),
+                }],
+            )
+            .expect("re-seed the violation via service");
+        assert!(check().is_none(), "服务层播种不动计数");
+        for variant in ["己", "庚", "辛", "壬"] {
+            let output = (generation_face.handler)(serde_json::json!({
+                "section_key": "s1",
+                "body": scope_violating_concept_body(variant),
+            }))
+            .await
+            .expect("danger section rewritten again");
+            assert!(
+                output.contains("replaced"),
+                "重现期重写必须真的走 patch 路径：{output}"
+            );
+        }
+        assert!(check().is_none(), "重现后连续 4 次 < 5，不触发");
+        let output = (generation_face.handler)(serde_json::json!({
+            "section_key": "s1",
+            "body": scope_violating_concept_body("癸"),
+        }))
+        .await
+        .expect("danger section rewritten again");
+        assert!(output.contains("replaced"), "{output}");
+        let reason = check().expect("重现后的第 5 次连续携带再次触发");
+        assert!(
+            reason.contains("scope_boundary_hit") && reason.contains("s1"),
+            "再次触发的理由同形：{reason}"
+        );
+    }
+
+    /// ac9 Q22（severity 界）：warning 级 finding 的 patch 报告不进粘滞计
+    /// 数、不进 patch_danger_codes（真实服务路径——跨节点承诺措辞是 warning
+    /// 报告面）；对照臂同 helper 收 danger 报告照常进。只有 danger 级计数。
+    #[tokio::test]
+    async fn warning_findings_in_patch_reports_never_count_toward_sticky_handoff() {
+        let (service, _dir) = test_service().await;
+        let eng = engine(Arc::clone(&service));
+        let (ctx, draft_slot, _published) = context_with(service.clone(), lesson_context());
+        let view = service
+            .create_lesson_draft(ctx.context.clone())
+            .expect("draft created");
+        let draft_id = view.draft_id.clone();
+        // 预置：清单 + 干净 s1 + 合法题库——让 s2 写入产生的报告只带
+        // warning（跨节点承诺措辞），零 danger 身份。
+        service
+            .patch_lesson_draft(
+                &draft_id,
+                vec![
+                    LessonOp::SetSectionManifest {
+                        sections: sticky_manifest(),
+                        capacity_note: None,
+                    },
+                    LessonOp::SetSectionBody {
+                        section_key: "s1".into(),
+                        body: concept_body(),
+                    },
+                ],
+            )
+            .expect("seed manifest + s1");
+        let ops: Vec<LessonOp> = serde_json::from_value(
+            valid_activity_ops().get("operations").cloned().unwrap(),
+        )
+        .expect("activity ops");
+        service
+            .patch_lesson_draft(&draft_id, ops)
+            .expect("seed activities");
+        *draft_slot.lock().unwrap() = Some(draft_id.clone());
+
+        let check = FlowCycle::generate_early_handoff(&eng, &ctx).expect("handoff check mounted");
+
+        // 生成面 handler 写 s2（正文带跨节点承诺措辞）→ 报告只带 warning。
+        let promise_body = format!(
+            "## 练习：期权判断\n\n{}\n本节的要点回收在下一节点展开。\n",
+            "完成以下判断题，检验你对权利义务不对称的理解；作答后阅读解析，回顾关键区别。"
+        );
+        let generation_face = lesson_content_tools(Arc::clone(&ctx), false)
+            .into_iter()
+            .find(|tool| tool.name == "ls_set_section_body")
+            .unwrap();
+        (generation_face.handler)(serde_json::json!({
+            "section_key": "s2",
+            "body": promise_body,
+        }))
+        .await
+        .expect("s2 write");
+        // 报告确实携带 warning（证据在案）：草稿 findings 含 cross_node_promise。
+        let view = service.inspect_lesson_draft(&draft_id).unwrap();
+        assert!(
+            view.findings
+                .iter()
+                .any(|finding| finding.severity != "danger" && finding.kind == "cross_node_promise"),
+            "fixture must actually carry a warning finding: {:?}",
+            view.findings
+        );
+        // warning 不计数：粘滞表空、本轮 patch danger 码空、检查不触发。
+        {
+            let state = ctx.round_trace.lock().unwrap();
+            assert!(
+                state.sticky_patch_findings.is_empty(),
+                "warning 级不进粘滞计数：{:?}",
+                state.sticky_patch_findings
+            );
+            assert!(
+                state.patch_danger_codes.is_empty(),
+                "warning 级不进 patch_danger_codes：{:?}",
+                state.patch_danger_codes
+            );
+        }
+        assert!(check().is_none(), "warning 级永不触发粘滞早移交");
     }
 }
