@@ -8,11 +8,11 @@ use std::sync::{Arc, Weak};
 use flowy_agent_core::{
     AcceptanceQueue, BranchHeartbeat, CorrectionStatus, DependencyMode,
     DisambiguationOption, DispatchOrigin, DispatchRecord, Engine, FactStatus,
-    ObjectVerifyState, PendingCard, PreToolDecision, PreToolHook, ReceiptState,
-    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
-    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
-    TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode,
-    WorkDependencySpec,
+    GoalPhase, ObjectVerifyState, OpenGoal, PendingCard, PreToolDecision,
+    PreToolHook, ReceiptState, SessionOrigin, SessionRecord, SessionRole,
+    SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
+    WorkAccessMode, WorkDependencySpec, brief_fingerprint,
     tools::{ToolDefinition, ToolRegistry},
     types::{CancelToken, ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -101,6 +101,9 @@ pub(super) struct DispatchWorkRequest {
     pub(super) call_id: Option<String>,
     pub(super) caller_submission_id: Option<String>,
     pub(super) dependency: Option<WorkDependencySpec>,
+    /// False when this worker is only a prerequisite of the user request.
+    /// Omitted tool arguments default to true so a single-step dispatch stays one step.
+    pub(super) completes_request: bool,
 }
 
 /// Verify that `worker_id` exists, has [`SessionRole::Worker`], and belongs to
@@ -342,6 +345,119 @@ fn resolve_dispatch_expected_deliverables(
         }
     }
     out
+}
+
+fn gate_open_goal_dispatch(
+    engine: &Engine,
+    router_id: &str,
+    parent: &SessionRecord,
+    origin_message_id: &str,
+    brief: &str,
+) -> Result<(), &'static str> {
+    let Some(goal) = parent
+        .open_goals
+        .iter()
+        .find(|goal| goal.origin_message_id == origin_message_id)
+    else {
+        return Ok(());
+    };
+    if goal.phase == GoalPhase::Blocked {
+        return Err("GOAL_BUDGET_EXHAUSTED");
+    }
+    if goal.phase != GoalPhase::Active {
+        return Ok(());
+    }
+    let hash = brief_fingerprint(brief);
+    if goal.steps.iter().any(|step| step.brief_hash == hash) {
+        return Err("GOAL_SAME_PATH");
+    }
+    if goal.steps.is_empty() || goal.continuations_used < goal.budget {
+        return Ok(());
+    }
+    let origin = origin_message_id.to_owned();
+    let _ = engine.update_open_goals(router_id, |record| {
+        let Some(goal) = record
+            .open_goals
+            .iter_mut()
+            .find(|goal| goal.origin_message_id == origin)
+        else {
+            return false;
+        };
+        if goal.phase != GoalPhase::Active {
+            return false;
+        }
+        goal.phase = GoalPhase::Blocked;
+        true
+    });
+    Err("GOAL_BUDGET_EXHAUSTED")
+}
+
+fn record_goal_step(
+    engine: &Engine,
+    router_id: &str,
+    origin_message_id: &str,
+    objective: &str,
+    work_id: &str,
+    brief: &str,
+    completes_request: bool,
+) -> std::io::Result<()> {
+    let origin = origin_message_id.to_owned();
+    let objective: String = objective.chars().take(2_000).collect();
+    let work_id = work_id.to_owned();
+    let preview: String = brief.trim().chars().take(180).collect();
+    let hash = brief_fingerprint(brief);
+    engine
+        .update_open_goals(router_id, |record| {
+            let phase = if completes_request {
+                GoalPhase::Done
+            } else {
+                GoalPhase::Active
+            };
+            if let Some(goal) = record
+                .open_goals
+                .iter_mut()
+                .find(|goal| goal.origin_message_id == origin)
+            {
+                if goal.phase == GoalPhase::Blocked
+                    || goal.steps.iter().any(|step| step.work_id == work_id)
+                {
+                    return false;
+                }
+                if !goal.steps.is_empty() {
+                    goal.continuations_used =
+                        goal.continuations_used.saturating_add(1);
+                }
+                goal.steps.push(flowy_agent_core::GoalStep {
+                    work_id,
+                    brief_hash: hash,
+                    brief_preview: preview,
+                    failure_sig: None,
+                });
+                if completes_request || goal.phase == GoalPhase::Active {
+                    goal.phase = phase;
+                }
+                return true;
+            }
+            if completes_request {
+                return false;
+            }
+            record.open_goals.push(OpenGoal {
+                origin_message_id: origin,
+                objective,
+                phase,
+                continuations_used: 0,
+                budget: flowy_agent_core::GOAL_CONTINUATION_BUDGET,
+                steps: vec![flowy_agent_core::GoalStep {
+                    work_id,
+                    brief_hash: hash,
+                    brief_preview: preview,
+                    failure_sig: None,
+                }],
+                continued_through_work_id: None,
+            });
+            true
+        })
+        .map(|_| ())
 }
 
 fn text_promises_file(text: &str) -> bool {
@@ -620,7 +736,8 @@ pub(super) fn dispatch_work_tool(
                 "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. Both modes include built-in `web_search` and `web_fetch`. `read_only` otherwise ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Reading an existing .docx, .xlsx, or .pptx file is `read_only` because `read_file` returns Markdown. Tasks needing shell commands, curl, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
-                "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit deliverables promised to the user (e.g. `news_brief.md` or `.md`) to bind to this task's contract." },
+                "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit deliverables promised to the user (e.g. `news_brief.md` or `.md`) to bind to this task's contract. List only files this worker must create. Do not list files it should only read." },
+                "completes_request": { "type": "boolean", "description": "True only when this worker's success finishes the user's request. Set false when this step is a prerequisite. The host then wakes a later turn that can dispatch the next step. Defaults to true when omitted." },
                 "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." },
                 "depends_on_work_id": { "type": "string", "description": "Optional predecessor child Worker ID that this task depends on." },
                 "dependency_mode": { "type": "string", "enum": ["current_valid", "pinned_version"], "description": "Dependency binding mode: `current_valid` (default, re-runs if predecessor revises before commit) or `pinned_version`." },
@@ -683,6 +800,17 @@ pub(super) fn dispatch_work_tool(
                             .map(str::to_owned)
                             .collect()
                     });
+                let completes_request =
+                    match args.arguments.get("completes_request") {
+                        None | Some(Value::Null) => true,
+                        Some(Value::Bool(value)) => *value,
+                        Some(_) => {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`completes_request` must be a boolean",
+                            );
+                        }
+                    };
                 let request_id = arg_opt_str(&args.arguments, "request_id");
                 let depends_on_work_id =
                     arg_opt_str(&args.arguments, "depends_on_work_id");
@@ -767,6 +895,7 @@ pub(super) fn dispatch_work_tool(
                     call_id,
                     caller_submission_id: ctx.submission_id,
                     dependency,
+                    completes_request,
                 };
                 let caller_sub_for_err = req.caller_submission_id.clone();
                 let brief_for_err = req.brief.clone();
@@ -1866,6 +1995,9 @@ pub(super) fn build_router_system_prompt(
     );
     if !is_announcement {
         out.push_str(
+            "\n(0d) Set `dispatch_work.completes_request` to false when this worker is only a prerequisite and does not itself finish the user's request. Do not ask the user to confirm the remaining work. The host wakes a `[GoalContinuation]` turn that has the normal tools. On that turn, dispatch the next step, reuse constraints the user already gave, and change the brief after a rejected repeat. Set `completes_request` to true only for the step whose success finishes the request. If the request is met, impossible, or cannot proceed, say where it stopped in one sentence and do not dispatch.",
+        );
+        out.push_str(
             "\n(6) Full-text / result display requests: when the user asks to paste, inspect, or display the full text of a completed result, call `query_work_status(include_full_text=true)`. Leave IDs unset for a follow-up about the latest dispatched question. Pass specific IDs only if the user refers to another known task or file; NEVER pass `artifact_id` to `dispatch_work(target_object_ids=...)`, NEVER guess filenames, and NEVER dispatch an unbound `read_only` scan of empty workspace folders.",
         );
     }
@@ -2187,6 +2319,11 @@ impl Harness {
                 req.caller_submission_id.as_deref().and_then(|sub| {
                     engine.origin_message_id_for_submission(router_id, sub)
                 });
+            if let Some(origin) = origin_message_id.as_deref() {
+                gate_open_goal_dispatch(
+                    &engine, router_id, &parent, origin, brief,
+                )?;
+            }
 
             // Resolve optional `target_object_ids`: supports both Worker contract objects
             // (`obj-...`) and confirmed workspace target candidates (`file:...`).
@@ -2604,6 +2741,30 @@ impl Harness {
                 mode = ?access_mode,
                 "work accepted into durable queue"
             );
+            if let Some(origin) = origin_message_id.as_deref() {
+                let objective = parent
+                    .messages
+                    .iter()
+                    .find(|message| message.id == origin)
+                    .map(flowy_agent_core::Message::text)
+                    .unwrap_or_default();
+                if record_goal_step(
+                    &engine,
+                    router_id,
+                    origin,
+                    &objective,
+                    &worker_id,
+                    brief,
+                    req.completes_request,
+                )
+                .is_err()
+                {
+                    let _ = queue.cancel(&receipt.id, now_ms());
+                    rollback_new_worker();
+                    self.state.report_storage_error();
+                    return Err("STORAGE_ERROR");
+                }
+            }
             let _ = engine.record_worker_receipt_attribution(
                 &worker_id,
                 &receipt.id,

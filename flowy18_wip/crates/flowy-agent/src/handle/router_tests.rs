@@ -36,6 +36,7 @@ fn review_attention_blocks_existing_worker_continuation_and_revision() {
         request_id: None,
         call_id: None,
         caller_submission_id: None,
+        completes_request: true,
         dependency: None,
     };
     let first = handle
@@ -105,6 +106,7 @@ fn read_only_dispatch_with_deliverables_is_rejected_before_queueing() {
         request_id: Some("ro-deliverable-new".into()),
         call_id: None,
         caller_submission_id: None,
+        completes_request: true,
         dependency: None,
     };
     let err = handle
@@ -128,6 +130,7 @@ fn read_only_dispatch_with_deliverables_is_rejected_before_queueing() {
                 request_id: Some("ro-search".into()),
                 call_id: None,
                 caller_submission_id: None,
+                completes_request: true,
                 dependency: None,
             },
         )
@@ -145,6 +148,7 @@ fn read_only_dispatch_with_deliverables_is_rejected_before_queueing() {
                 request_id: Some("ro-deliverable-reuse".into()),
                 call_id: None,
                 caller_submission_id: None,
+                completes_request: true,
                 dependency: None,
             },
         )
@@ -11919,6 +11923,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             request_id: None,
             call_id: None,
             caller_submission_id: None,
+            completes_request: true,
             dependency: Some(WorkDependencySpec {
                 depends_on_work_id: w_a.clone(),
                 mode: DependencyMode::CurrentValid,
@@ -11941,6 +11946,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             request_id: None,
             call_id: None,
             caller_submission_id: None,
+            completes_request: true,
             dependency: Some(WorkDependencySpec {
                 depends_on_work_id: w_a.clone(),
                 mode: DependencyMode::PinnedVersion,
@@ -17781,4 +17787,107 @@ fn pr4_r14_revise_work_fails_closed_before_cancelling_running_worker() {
     gate.release("proj-running-work");
     wait_idle(&handle, &worker_id, "worker finished cleanly");
     assert_eq!(revised_ran.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn open_goal_continues_after_a_prerequisite_and_rejects_the_same_brief() {
+    let root = temp_dir("open-goal-continuation");
+    let gate = PromptGate::new();
+    let continuation_tools = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let tools_slot = Arc::clone(&continuation_tools);
+    let saw_same_path = Arc::new(AtomicBool::new(false));
+    let same_path_slot = Arc::clone(&saw_same_path);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _| {
+            if is_router_req(req) {
+                if req.last_user.starts_with("[GoalContinuation]") {
+                    tools_slot.lock().unwrap().push(req.tool_names.clone());
+                    if req
+                        .last_tool_result
+                        .as_deref()
+                        .is_some_and(|text| text.contains("GOAL_SAME_PATH"))
+                    {
+                        same_path_slot.store(true, Ordering::SeqCst);
+                        return MockReply::ToolCalls(vec![(
+                            "c-next".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "implement-step",
+                                "request_id": "step-2",
+                                "completes_request": true
+                            }),
+                        )]);
+                    }
+                    if req.last_tool_result.is_none() {
+                        return MockReply::ToolCalls(vec![(
+                            "c-again".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "survey-step",
+                                "request_id": "step-dup",
+                                "completes_request": false
+                            }),
+                        )]);
+                    }
+                    return MockReply::Text("goal settled".into());
+                }
+                if req.last_user == "refactor the service"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "survey-step",
+                            "request_id": "step-1",
+                            "completes_request": false
+                        }),
+                    )]);
+                }
+                return MockReply::Text("router-ok".into());
+            }
+            if req.last_user == "survey-step" {
+                return MockReply::Text("survey done".into());
+            }
+            if req.last_user == "implement-step" {
+                return MockReply::Text("implemented".into());
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+    handle
+        .submit_router_message(&router_id, 91_001, "refactor the service")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(8),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 2
+                && saw_same_path.load(Ordering::SeqCst)
+        },
+        "goal continuation dispatches the next step",
+    );
+    let tools = continuation_tools.lock().unwrap().clone();
+    assert!(
+        tools.iter().any(|names| {
+            names.iter().any(|name| name == "dispatch_work")
+                && names.iter().any(|name| name == "ask_user_choice")
+        }),
+        "continuation turn keeps the normal router tools: {tools:?}"
+    );
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+    let goal = engine
+        .session(&router_id)
+        .and_then(|record| record.open_goals.into_iter().next())
+        .expect("open goal");
+    assert_eq!(goal.phase, flowy_agent_core::GoalPhase::Done);
+    assert_eq!(goal.steps.len(), 2);
+    assert_eq!(goal.continuations_used, 1);
+    assert_eq!(goal.objective, "refactor the service");
 }

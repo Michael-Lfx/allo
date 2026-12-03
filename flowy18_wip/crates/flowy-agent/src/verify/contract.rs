@@ -617,72 +617,87 @@ fn rfind_marker(haystack: &str, marker: &str) -> Option<usize> {
     None
 }
 
-fn is_input_source_context(prefix: &str) -> bool {
+const INPUT_MARKERS: &[&str] = &[
+    "根据",
+    "基于",
+    "参考",
+    "读取",
+    "打开",
+    "上传了",
+    "上传",
+    "附件",
+    "已有",
+    "按照",
+    "按",
+    "依据",
+    "从",
+    "由",
+    "原有",
+    "原",
+    "based on",
+    "using",
+    "from",
+    "read",
+    "open",
+    "uploaded",
+];
+
+const OUTPUT_MARKERS: &[&str] = &[
+    "生成",
+    "输出",
+    "制作",
+    "整理",
+    "保存为",
+    "导出为",
+    "写入",
+    "保存",
+    "创建",
+    "命名为",
+    "改名为",
+    "重命名为",
+    "更名为",
+    "改为",
+    "改成",
+    "交付",
+    "做",
+    "写",
+    "叫",
+    "create",
+    "build",
+    "make",
+    "generate",
+    "deliver",
+    "publish",
+    "save as",
+    "write",
+    "rename to",
+    "to",
+    "output",
+];
+
+fn marker_positions(prefix: &str) -> (Option<usize>, Option<usize>) {
     let lower = prefix.to_ascii_lowercase();
-    let input_markers = [
-        "根据",
-        "基于",
-        "参考",
-        "读取",
-        "打开",
-        "上传了",
-        "上传",
-        "附件",
-        "已有",
-        "按照",
-        "按",
-        "依据",
-        "从",
-        "由",
-        "原有",
-        "原",
-        "based on",
-        "using",
-        "from",
-        "read",
-        "open",
-        "uploaded",
-    ];
-    let output_markers = [
-        "生成",
-        "输出",
-        "制作",
-        "整理",
-        "保存为",
-        "导出为",
-        "命名为",
-        "改名为",
-        "重命名为",
-        "更名为",
-        "改为",
-        "改成",
-        "交付",
-        "做",
-        "写",
-        "叫",
-        "create",
-        "build",
-        "make",
-        "generate",
-        "deliver",
-        "publish",
-        "save as",
-        "rename to",
-        "to",
-        "output",
-    ];
-    let last_input = input_markers
+    let last_input = INPUT_MARKERS
         .iter()
-        .filter_map(|m| rfind_marker(&lower, m))
+        .filter_map(|marker| rfind_marker(&lower, marker))
         .max();
+    let last_output = OUTPUT_MARKERS
+        .iter()
+        .filter_map(|marker| rfind_marker(&lower, marker))
+        .max();
+    (last_input, last_output)
+}
+
+fn is_input_source_context(prefix: &str) -> bool {
+    let (last_input, last_output) = marker_positions(prefix);
     let Some(in_pos) = last_input else {
         return false;
     };
-    let last_output = output_markers
-        .iter()
-        .filter_map(|m| rfind_marker(&lower, m))
-        .max();
     last_output.is_none_or(|out_pos| in_pos > out_pos)
+}
+
+fn clause_requests_output(prefix: &str) -> bool {
+    marker_positions(prefix).1.is_some()
 }
 
 const fn is_filename_boundary_char(ch: char) -> bool {
@@ -888,6 +903,81 @@ pub fn parse_deliverable_specs(specs: &[String]) -> Vec<RequiredDeliverable> {
     out
 }
 
+/// Sentence that names the only file the worker may create.
+///
+/// When that sentence contains a filename, every other filename in the brief
+/// is a mention, not a deliverable.
+fn exclusive_write_span(brief: &str) -> Option<(usize, usize)> {
+    const MARKERS: &[&str] = &[
+        "唯一允许的写入",
+        "唯一允许写入",
+        "唯一可以写入",
+        "只允许写入",
+        "只允许创建",
+        "only file you may write",
+        "only file you may create",
+        "only allowed write",
+        "only write",
+    ];
+    let lower = brief.to_ascii_lowercase();
+    let (pos, marker_len) = MARKERS
+        .iter()
+        .filter_map(|marker| {
+            let needle = marker.to_ascii_lowercase();
+            lower.find(&needle).map(|found| (found, needle.len()))
+        })
+        .min_by_key(|(found, _)| *found)?;
+    let rest = &brief[pos + marker_len..];
+    let end_rel = rest.find(['。', '\n', ';', '；']).unwrap_or(rest.len());
+    Some((pos, pos + marker_len + end_rel))
+}
+
+fn fileish_token(token: &str) -> bool {
+    let token = token.trim().trim_matches(|ch| {
+        matches!(ch, '`' | '"' | '\'' | '(' | ')' | '（' | '）')
+    });
+    if let Some(ext) = token.strip_prefix("*.") {
+        return !ext.is_empty()
+            && ext.chars().all(|ch| ch.is_ascii_alphanumeric());
+    }
+    let Some((stem, ext)) = token.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && !ext.is_empty()
+        && ext.len() <= 8
+        && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
+}
+
+/// `package.json / go.mod / requirements.txt` lists inputs. A path such as
+/// `docs/rust-refactor/00-current-state.md` is one file, not a list.
+fn is_inventory_filename(clause: &str, candidate: &str) -> bool {
+    let Some(rel) = clause.rfind(candidate) else {
+        return false;
+    };
+    let is_sep = |ch: char| matches!(ch, '/' | '、' | '|' | ',' | '，');
+    let before = clause[..rel].trim_end().trim_end_matches(['`', '"', '\'']);
+    let after = clause[rel + candidate.len()..]
+        .trim_start()
+        .trim_start_matches(['`', '"', '\'']);
+    let left = before.trim_end_matches(is_sep).trim_end();
+    let right = after.trim_start_matches(is_sep).trim_start();
+    let neighbor = |text: &str, from_left: bool| -> bool {
+        let token = if from_left {
+            text.split(['/', '、', '|', ' ', '，', ',', '`'])
+                .next_back()
+                .unwrap_or("")
+        } else {
+            text.split(['/', '、', '|', ' ', '，', ',', '`', '。', '（', '('])
+                .next()
+                .unwrap_or("")
+        };
+        fileish_token(token)
+    };
+    (before.ends_with(is_sep) && neighbor(left, true))
+        || (after.starts_with(is_sep) && neighbor(right, false))
+}
+
 pub fn extract_explicit_filenames(brief: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let lower = brief.to_ascii_lowercase();
@@ -943,7 +1033,17 @@ pub fn extract_explicit_filenames(brief: &str) -> Vec<String> {
         }
     }
     hits.sort_by_key(|(pos, _)| *pos);
+    let exclusive = exclusive_write_span(brief);
+    let exclusive_has_hit = exclusive.is_some_and(|(start, end)| {
+        hits.iter().any(|(pos, _)| *pos >= start && *pos < end)
+    });
     for (ext_pos, ext_end) in hits {
+        if exclusive_has_hit
+            && let Some((start, end)) = exclusive
+            && (ext_pos < start || ext_pos >= end)
+        {
+            continue;
+        }
         let before = &brief[..ext_pos];
         let mut stem_start = ext_pos;
         for (idx, ch) in before.char_indices().rev() {
@@ -982,6 +1082,19 @@ pub fn extract_explicit_filenames(brief: &str) -> Vec<String> {
             .rev()
             .collect();
         if is_input_source_context(&tail_chars) {
+            continue;
+        }
+        // A slash or comma list of filenames is an inventory of inputs unless
+        // this same clause asks to create those files. `clause_prefix` stops
+        // at the filename, so the following words have to be included too.
+        let after_clause = brief[ext_end..]
+            .split(['。', '\n', ';', '；', '，', ','])
+            .next()
+            .unwrap_or("");
+        let clause = format!("{clause_prefix}{candidate}{after_clause}");
+        if is_inventory_filename(&clause, &candidate)
+            && !clause_requests_output(&clause)
+        {
             continue;
         }
         if !out

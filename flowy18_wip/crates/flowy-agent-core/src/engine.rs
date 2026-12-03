@@ -525,6 +525,38 @@ impl Engine {
         .flatten()
     }
 
+    /// Mutate `open_goals` on `router_id` and persist when `update` returns true.
+    ///
+    /// The closure must only change `open_goals`. A failed save restores that field.
+    pub fn update_open_goals(
+        &self,
+        router_id: &str,
+        update: impl FnOnce(&mut SessionRecord) -> bool,
+    ) -> std::io::Result<bool> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(router_id) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {router_id} not found"),
+            ));
+        };
+        let previous = record.open_goals.clone();
+        let previous_updated = record.updated_at;
+        if !update(record) {
+            record.open_goals = previous;
+            return Ok(false);
+        }
+        record.updated_at = now_ms();
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(router_id) {
+                record.open_goals = previous;
+                record.updated_at = previous_updated;
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     /// Return all durable FIFO follow-ups currently queued on `router_id`.
     #[must_use]
     pub fn pending_router_followups(

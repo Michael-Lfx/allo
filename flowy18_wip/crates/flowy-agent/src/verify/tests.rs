@@ -84,6 +84,30 @@ fn brief_contract_extracts_counts_and_skips_ordinals() {
     );
 }
 
+#[test]
+fn inventory_filenames_are_not_deliverables_and_exclusive_write_is_exact() {
+    let inventory = extract_explicit_filenames(
+        "2. 现有技术栈与版本：package.json / go.mod / pom.xml / requirements.txt / Cargo.toml / *.csproj",
+    );
+    assert!(
+        inventory.is_empty(),
+        "a slash-separated inventory is not a deliverable: {inventory:?}"
+    );
+
+    let survey = "先摸清现状，并把结果写入文件 docs/rust-refactor/00-current-state.md。\n\
+        2. 现有技术栈与版本：package.json / go.mod / requirements.txt / Cargo.toml\n\
+        唯一允许的写入是创建 docs/rust-refactor/00-current-state.md。";
+    assert_eq!(
+        extract_explicit_filenames(survey),
+        vec!["00-current-state.md".to_owned()]
+    );
+
+    let exclusive = extract_explicit_filenames(
+        "写入 draft.md。唯一允许的写入是创建 final.md。",
+    );
+    assert_eq!(exclusive, vec!["final.md".to_owned()]);
+}
+
 #[tokio::test]
 async fn shrinking_deck_below_brief_min_slides_fails_even_when_worker_lowers_declared_slides()
  {

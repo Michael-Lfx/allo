@@ -616,6 +616,74 @@ pub struct DispatchRecord {
     pub created_at_ms: u64,
 }
 
+/// How far an open user request has progressed.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalPhase {
+    /// The request is not finished and may dispatch another step.
+    #[default]
+    Active,
+    /// Automatic continuation stopped because the budget was used up.
+    Blocked,
+    /// The request was finished, cancelled, or replaced by a later user message.
+    Done,
+}
+
+/// One dispatched step of an [`OpenGoal`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalStep {
+    pub work_id: String,
+    /// Stable hash of the worker brief. A later dispatch with the same hash is rejected.
+    pub brief_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub brief_preview: String,
+    /// `None` while the step is running. `Some("")` once it succeeded.
+    /// Any other value is the failure or partial signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_sig: Option<String>,
+}
+
+fn default_goal_budget() -> u32 {
+    GOAL_CONTINUATION_BUDGET
+}
+
+/// Automatic continuation dispatches allowed after the opening step.
+pub const GOAL_CONTINUATION_BUDGET: u32 = 4;
+
+/// Host-owned record of a user request that one worker step did not finish.
+///
+/// Worker completion only updates evidence. While `phase` is [`GoalPhase::Active`]
+/// the host wakes one router turn that can dispatch the next step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenGoal {
+    pub origin_message_id: String,
+    pub objective: String,
+    #[serde(default)]
+    pub phase: GoalPhase,
+    #[serde(default)]
+    pub continuations_used: u32,
+    #[serde(default = "default_goal_budget")]
+    pub budget: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<GoalStep>,
+    /// Latest settled step that already woke a continuation turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_through_work_id: Option<String>,
+}
+
+/// Stable brief identity used to reject a repeated path.
+#[must_use]
+pub fn brief_fingerprint(brief: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in brief.trim().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// One durable session: metadata plus the full structured message history.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionRecord {
@@ -721,6 +789,10 @@ pub struct SessionRecord {
     /// deliverables, and real task state intact while clearing old alerts.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub dismissed_attentions: BTreeSet<String>,
+    /// User requests whose latest worker step did not finish the request.
+    /// Absent on sessions written before goal continuation existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_goals: Vec<OpenGoal>,
 }
 
 /// How a dependent Worker binds to a predecessor Worker's task version.
