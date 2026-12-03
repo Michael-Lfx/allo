@@ -583,6 +583,33 @@ pub fn scope_self_consistent_enabled() -> bool {
     )
 }
 
+/// goal-decomposition 地板相对措辞开关（ac5-2，`NOMI_LEARNING_STRUCTURE_FLOOR_WORDING`）：
+/// **缺省 off**——这是措辞自洽修复（grill Q24：有基础声明时「basic 档从零
+/// 基础起步」与门位口径的地板句相抵），不指望改变模型行为，A/B 的作用是
+/// 证明无回归，故不缺省开（与 m9/u06 同款「缺省关、显式开」反向语义）：
+/// - 未设 / off / 0 / false = 关（结构装配逐字节回基线资产——零基础行为
+///   机械不变）；
+/// - 其它取值（on/1/true/…）= 开：**且仅当**课程声明了基础声明（learner_basis
+///   非空）时，结构装配改用 `goal-decomposition-floor` 地板相对措辞变体；
+///   未声明基础的课程在任何开关状态下逐字节不变（双保险：选材缝在
+///   `learning_graph::structure_gen::goal_decomposition_spec`）。
+pub const STRUCTURE_FLOOR_WORDING_SWITCH_ENV: &str = "NOMI_LEARNING_STRUCTURE_FLOOR_WORDING";
+
+/// 地板相对措辞开关判定（**缺省关**——取值语义与 [`verify_batch_enabled_value`]
+/// 反向，见常量注记；取值注入面，纯函数——测试不触进程 env）：未设 = 关；
+/// 显式非 off 取值 = 开。
+pub fn structure_floor_wording_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 地板相对措辞开关的进程读数（[`structure_floor_wording_enabled_value`]
+/// 同款语义）。
+pub fn structure_floor_wording_enabled() -> bool {
+    structure_floor_wording_enabled_value(
+        std::env::var(STRUCTURE_FLOOR_WORDING_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,6 +820,35 @@ mod tests {
                 "{value:?} = 开（显式 on 永远生效）"
             );
         }
+    }
+
+    /// 地板相对措辞开关（ac5-2，grill Q24）：**缺省 off**（措辞自洽修复不
+    /// 指望改变模型行为——A/B 只为证明无回归，有数据前不缺省开）；显式非
+    /// off 取值 = 开。纯函数面测试（不触进程 env）。
+    #[test]
+    fn structure_floor_wording_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !structure_floor_wording_enabled_value(None),
+            "未设 = 关（缺省 off——基线逐字节对照臂）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!structure_floor_wording_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(structure_floor_wording_enabled_value(Some(value)), "{value:?} = 开");
+        }
+    }
+
+    /// 地板相对措辞开关的进程读数（env 是进程全局态：`#[serial]` + Drop 恢复
+    /// 守卫——仓库铁律）。
+    #[test]
+    #[serial_test::serial]
+    fn structure_floor_wording_env_reader_follows_switch() {
+        let _on = switch_env_guard(STRUCTURE_FLOOR_WORDING_SWITCH_ENV, Some("on"));
+        assert!(structure_floor_wording_enabled(), "on = 开");
+        drop(_on);
+        let _unset = switch_env_guard(STRUCTURE_FLOOR_WORDING_SWITCH_ENV, None);
+        assert!(!structure_floor_wording_enabled(), "未设 = 关（缺省 off）");
     }
 
     // ── 收拢面（u 系五开关 + EST_BUDGET）：三件套的纯函数取值判定统一住
