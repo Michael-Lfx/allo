@@ -1,0 +1,16 @@
+//! Search providers behind the unified `web_search` tool.
+
+mod common;
+pub mod exa;
+pub mod host;
+pub mod parallel;
+pub mod router;
+#[cfg(test)]
+mod testing;
+pub mod you;
+
+pub use exa::{EXA_ENDPOINT, ExaProvider};
+pub use host::RemoteToolHost;
+pub use parallel::{PARALLEL_ENDPOINT, ParallelProvider};
+pub use router::{Attempt, RoutedOutcome, SearchRouter};
+pub use you::{YOU_ENDPOINT, YouProvider};

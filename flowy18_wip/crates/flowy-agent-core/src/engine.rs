@@ -1572,6 +1572,31 @@ impl Engine {
         Ok(())
     }
 
+    /// Persist the web-tool capability flag on a Worker session.
+    pub fn set_web_access(
+        &self,
+        id: &str,
+        web_access: bool,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        let prev = record.web_access;
+        record.web_access = web_access;
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.web_access = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
     /// Persist initial task version (`v1` or normalized) on a newly created Worker.
     pub fn initialize_worker_task_version(
         &self,
@@ -2635,7 +2660,7 @@ impl Engine {
                             stage = "Engine::run_prepared",
                             session = %session_id,
                             error = %crate::loop_runner::log_preview(error, 500),
-                            prompt_preview = %crate::loop_runner::log_preview(prompt, 200),
+                            prompt_chars = prompt.chars().count(),
                             new_messages = result.messages.len(),
                             "turn failed"
                         );
@@ -2785,7 +2810,7 @@ impl Engine {
                         stage = "Engine::run_prepared",
                         session = %session_id,
                         error = %crate::loop_runner::log_preview(&message, 500),
-                        prompt_preview = %crate::loop_runner::log_preview(prompt, 200),
+                        prompt_chars = prompt.chars().count(),
                         "turn failed"
                     );
                     record.status = TurnState::Error {

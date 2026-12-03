@@ -241,7 +241,8 @@ pub async fn run_turn(
         chars = request.prompt.chars().count(),
         "→ run_agent_loop"
     );
-    let prompt_preview = log_preview(&request.prompt, 200);
+    // Length only: the prompt may carry user content such as search topics.
+    let prompt_chars = request.prompt.chars().count();
     let prompts = vec![AgentMessage::User(UserMessage::new(
         UserContent::Text(request.prompt),
         now_ms(),
@@ -451,7 +452,7 @@ pub async fn run_turn(
                     stage = "run_turn",
                     assistant_turns,
                     tool = %trip.tool_name,
-                    target = %log_preview(&trip.target_sig, 80),
+                    target = %log_preview(breaker_log_target(trip), 80),
                     error_sig = %log_preview(&trip.error_sig, 120),
                     streak = trip.streak,
                     transient = trip.transient,
@@ -542,7 +543,7 @@ pub async fn run_turn(
             ?outcome,
             new_messages = messages.len(),
             error = error.as_deref().unwrap_or(""),
-            prompt_preview = %prompt_preview,
+            prompt_chars,
             "done"
         );
     } else {
@@ -872,6 +873,17 @@ struct SameErrorTrip {
     error_sig: String,
     streak: usize,
     transient: bool,
+}
+
+/// Target text that is safe to put in the circuit-breaker log.
+///
+/// Search terms and fetched URLs are user content, so for the web tools we
+/// never log them.
+fn breaker_log_target(trip: &SameErrorTrip) -> &str {
+    if matches!(trip.tool_name.as_str(), "web_search" | "web_fetch") {
+        return "";
+    }
+    &trip.target_sig
 }
 
 fn is_readonly_idempotent_tool(tool_name: &str) -> bool {

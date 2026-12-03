@@ -24,6 +24,7 @@ mod publish_tool;
 mod semantic_verify;
 mod title;
 mod verify;
+pub mod web_tools;
 
 pub use artifact_store::{
     ArtifactManifest, ArtifactPreference, ArtifactRecord, ArtifactStore,
