@@ -153,3 +153,21 @@ N 轮不变」在盲改期会误杀干净臂）。
   danger 码恒空，该判据会误杀干净臂；粘滞 finding 恰是审计缺席时循环层唯一能看见
   的信号。只动生成段，修复段与提示词不动。
 - **Q23 并入本票**：两项施工后重建二进制，一次性跑 7 轮验收（Q6 / Q19）。
+
+## 第二段施工记录（2026-12-03，子代理在 `feat/learn1202-ac` 施工，并回主干 `bc3271250`）
+
+- **Q21**：`MENTION_NEGATIONS_EXTRA` 增六项，`BOUNDARY_MARKERS` 未动；新增测试
+  `ac9_q21_body_face_negation_lexicon_exempts_boundary_restatements`（裸排除 + 七种
+  边界句逐行豁免；同行非否定子句照拦；题面「以下不分…」照拦；重扫面同词表）。
+  红测试证据：扩表前该测试以 `scope_boundary_hit` finding 失败。
+- **Q22**：`GENERATE_STICKY_FINDING_PATCHES = 5`；`LoopContext::record_patch_report`
+  （`lesson_content_loop.rs:1170`）是唯一喂入口，由全部四个 `patch_lesson_draft`
+  调用点触发——`ls_set_section_manifest` / `ls_set_section_body` / `ls_set_document`
+  / `ls_patch_activities`（含 add / update / remove 三种 op）；只计 `"danger"` 级
+  finding；身份 = `(kind, section_key)`，一次不含该身份的 patch 报告即归零。熔断
+  与 revision 停滞判据取或，走同一 `generate_early_handoff`，理由点名 finding 与
+  阈值；patch danger 同时计入 `has_friction`。轮次行新增 `patch_danger_codes`
+  （排序去重，仅元数据），与 `audit_danger_codes` 同点清空。修复段行为不变。
+- **测试读数**：`nomifun-learning` 1316 → 1317 / 0；`nomifun-ai-agent` 1247 →
+  1252 / 0（+4：粘滞 5 次触发、≤4 次不触发、中断后重新计数、warning 不计）。
+- **待办**：含本段的二进制重建后跑 7 轮最终验收（见下节验收）。

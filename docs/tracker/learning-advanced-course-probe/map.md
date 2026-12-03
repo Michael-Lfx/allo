@@ -2,7 +2,7 @@
 
 <!-- wayfinder:map -->
 <!-- 状态：**A 组已收口（ac1/ac2/ac3 关闭）；ac9 第二段（Q21/Q22）施工中；ac4/ac5/ac6
-     研究票关闭并拆出施工票 ac10/ac5-1/ac5-2/ac6-1/ac6-2；ac7 样本集 1 生成中；
+     研究票关闭并拆出施工票 ac10/ac5-1/ac5-2/ac6-1/ac6-2；ac7 样本集 1 已生成待内行复核；
      ac10 输入口因 d5 简化动机重开 grill（Q35）**（2026-12-03 晚）。
      本波源自 2026-12-03 针对学习模块「进阶/复杂场景」的讨论与真机实测
      （测试课程：`01a23988-5fd5-7dc0-a306-f544e4d4f464`《空气动力学-跨声速
@@ -59,7 +59,7 @@
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
-| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 生成中） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
+| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 已生成，待内行复核 + Q32） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
 | `ac8` | 复杂内容试题设计质量瓶颈、机械验证缺口与高阶练习形态探索 | research | `ac7` | open | [tickets/ac8-complex-quiz-quality-and-higher-order-formats.md](tickets/ac8-complex-quiz-quality-and-higher-order-formats.md) |
 
 ---
@@ -118,11 +118,13 @@
   晚起用双车道：**主树冻结为 before 臂源码**（只做文档、构建与合并），Rust 与前端
   改动走开发工作树分支 `feat/learn1202-ac`（共享主仓缓存），完成后并回主干并立即
   清理工作树。
-- **施工中**：`ac9` 第二段（Q21 豁免词表 + Q22 粘滞 finding 熔断，开发工作树
-  `allo-ac-dev`，子代理施工）；`ac7` 样本集 1（A3 课五节点课时生成，冻结二进制
-  `nomicore-after-d1d4.exe`，隔离快照副本，子代理串行）。
-- **待用户**：grill 第四轮 Q35（`ac10` 建课输入口在 d5 简化动机下的去留与形态）、
-  Q32（内行评审课程领域）。
+- **施工中**：`ac9` 第二段已并回（`bc3271250`）；`ac5-1`（工作树 `allo-ac10`，分支
+  `feat/learn1202-ac5`）与 `ac6-2`（工作树 `allo-ac-dev`，分支 `feat/learn1202-ac6`）
+  子代理施工中；`ac7` 样本集 1 已完成（[报告](assets/ac7-sample-set1-swbli-2026-12-03.md)：
+  五课全发布、106 轮零 scope 命中，但 11 处可实证错误全部通过审计——「闸门全绿、
+  语义全错」，待内行复核）。
+- **待用户**：grill 第四轮 Q35–Q37（`ac10` 建课输入口在 d5 简化动机下的去留、文案、
+  是否先探针快捷项）、Q38 = Q32（内行评审课程领域）。
 - **真机臂**（专职串行，冻结二进制 + 隔离快照，产物在 `%LOCALAPPDATA%/Temp/ac-live-probe/`）：
   before 二进制 `bin/nomicore-before.exe`（含捕获钩子）、主体修复后 `bin/nomicore-after-d1d4.exe`。
   剩余：ac9 第二段并回后重建二进制 → 7 轮验收（边界层 3 + 雷诺数 2 + 《递归调用》2）
