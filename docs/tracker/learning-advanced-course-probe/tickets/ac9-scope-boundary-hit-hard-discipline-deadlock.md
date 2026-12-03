@@ -2,7 +2,7 @@
 id: ac9
 title: scope_boundary_hit 闸门在硬学科课程上死磕——排除词是不可回避的近邻概念时课时永不收敛
 type: task
-status: open
+status: closed
 assignee:
 blocked_by: []
 part_of: map.md
@@ -166,7 +166,40 @@ N 轮不变」在盲改期会误杀干净臂）。
   sticky_handoff`（6 节逐节写、未写节连续 ≥5 次「缺正文」→ 不移交，走正常 finish
   发布），原四个粘滞测试改用 scope 命中搭建；`agent_loop_end` 行落 `reason`
   （修订前真机上移交原因不可得，只能从相邻轮重建）。`nomifun-ai-agent`
-  lib 1221/0（3 ignored）。待含修订的二进制重跑 7 轮。
+  lib 1221/0（3 ignored）。
+
+## 最终验收（2026-12-04，after-r3 二进制，[报告](../assets/ac9-final-acceptance-r3-2026-12-04.md)）
+
+**Q19 判据 PASS**：7/7 发布（边界层 ×3、雷诺数 ×2、《递归调用》×2），0/7 撞满 50 轮，
+0 坏 JSON / 坏 SSE。126 轮 / 422s / 242 万输入字符（首次验收 after-r2：171 轮 / 616s /
+265 万）。
+
+- **Q22 修订实证**：粘滞类移交 **0 次**（r2 臂 6 次）；Run 4 连续 6 次、Run 6 连续 9 次
+  「缺正文 / 题太少」patch 报告均未打断写作直至自然 finish；Run 3 恰好连续 5 次
+  缺失码 patch（r2 规则必移交）被白名单忽略——直接 A/B。两次移交都是 revision 停滞
+  （`reason` 逐字落盘：Run 2 @gen R5 三轮只 `verify_math`；Run 3 @gen R10 视觉拒收 +
+  幂等检查）。
+- **scope 闸门**：3 次命中（Run 2 修复段 1 次、Run 6 generate 段 2 次）全部 1–2 轮
+  自愈，`activity_scope_boundary_hit` 0；题面零豁免与裸排除照拦由单测钉死。
+- **Q21**：本轮六项新词表句式 0 次出现（r2 臂有 2 次，含 `不在本节` 直接实证）；
+  9 处既有词表边界句全部零 finding 通过。无回归证据。
+- **残余**：Run 4 单上下文 25 轮 / 71 万字符 / 84s 为本轮最大开销，仍远低于 before
+  死磕（65 轮 / 294 万）；`verify_math` 连续段最长 3（ac12 的 38 轮形态未复现）。
+
+## Resolution
+
+关闭。交付 = `e36b3c138`（限定语分布 + 命中句摘录）+ `bc3271250`（豁免词表六项 +
+粘滞 finding 熔断 + `patch_danger_codes`）+ `d6148c4d9`（粘滞计数只认内容闸门类 +
+移交原因落盘）。真机三次读数链：before 死磕 65 轮 → after-d1d4 60s / 16 轮 →
+after-r2 171 轮（Q22 误触发 6/7）→ after-r3 126 轮（误触发归零）。
+
+遗留（已立票 / 记录）：
+- [`ac11`](ac11-scope-exclusion-under-extraction.md) 反向漏提取（顿号吞并 / 标记词
+  缺口 / 括注垃圾词）未开工。
+- [`ac12`](ac12-verify-math-prewrite-spin.md) 开写前核算自旋只立票。
+- 观测缺口：scope finding 文本仍不落盘（只有 danger 码），命中句摘录只在模型反馈里。
+- 非目标形态：`planned visual 未交付` 的工具拒收在 6/7 轮出现（ac7 亦记录）——
+  形式交付类摩擦，不属本票。
 
 ## 第二段施工记录（2026-12-03，子代理在 `feat/learn1202-ac` 施工，并回主干 `bc3271250`）
 

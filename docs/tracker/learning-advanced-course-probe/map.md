@@ -1,7 +1,7 @@
 # Map: 进阶复杂课程实测发现与待验证问题（ac1–ac8）
 
 <!-- wayfinder:map -->
-<!-- 状态：**A 组已收口（ac1/ac2/ac3 关闭）；ac9 第二段（Q21/Q22）施工中；ac4/ac5/ac6
+<!-- 状态：**A 组已收口（ac1/ac2/ac3/ac9 关闭）；ac4/ac5/ac6
      研究票关闭并拆出施工票 ac10/ac5-1/ac5-2/ac6-1/ac6-2；ac7 样本集 1 已生成待内行复核；
      ac10 输入口因 d5 简化动机重开 grill（Q35）**（2026-12-03 晚）。
      本波源自 2026-12-03 针对学习模块「进阶/复杂场景」的讨论与真机实测
@@ -39,7 +39,7 @@
 | `ac1` | 切页往返后课时完成不刷新、卸载僵尸轮询与 `completed` 早于落库竞态 | task | — | closed | [tickets/ac1-lesson-completion-sync-and-poll-leak.md](tickets/ac1-lesson-completion-sync-and-poll-leak.md) |
 | `ac2` | 概念登记表幽灵词条复活与跨学科命名复用错并 | task | — | closed | [tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md](tickets/ac2-concept-registry-ghost-and-cross-domain-collision.md) |
 | `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区 | task | — | closed | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
-| `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | open（after-r2 验收 PASS；Q22 修订施工中，修订后重跑 7 轮） | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
+| `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | closed（after-r3 最终验收 PASS，见 [报告](assets/ac9-final-acceptance-r3-2026-12-04.md)） | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
 | `ac11` | 教学范围排除词漏提取（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面） | task | `ac9` | open | [tickets/ac11-scope-exclusion-under-extraction.md](tickets/ac11-scope-exclusion-under-extraction.md) |
 | `ac12` | 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲 | research | — | open（只立票，候选 A 批量提示待探针） | [tickets/ac12-verify-math-prewrite-spin.md](tickets/ac12-verify-math-prewrite-spin.md) |
 | `ac13` | 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败） | research | — | open（只立票，闸门语义待裁决） | [tickets/ac13-schedule-redline-domain-words.md](tickets/ac13-schedule-redline-domain-words.md) |
