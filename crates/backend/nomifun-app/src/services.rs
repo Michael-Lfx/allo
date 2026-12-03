@@ -3005,6 +3005,12 @@ impl AppServices {
                 round_logs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
                 // 生产无首轮观测（冒烟存档专用）。
                 prompt_observer: None,
+                // 轻量常开轮次元数据观测（ac3 Step 1）：零正文、零提示词，
+                // 落 `{data_dir}/observation/learning-live/<YYYY-MM-DD>/lesson-rounds.jsonl`，
+                // 写失败静默降级、绝不阻断课时生成。
+                round_observer: Some(nomifun_ai_agent::lesson_rounds_file_observer(
+                    data_dir.join("observation"),
+                )),
                 // 生产无 provider 装饰（e4 冒烟瞬断注入专用接缝）。
                 provider_decorator: None,
             },

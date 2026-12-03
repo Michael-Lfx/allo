@@ -17,6 +17,7 @@
 //! agent path and the legacy two-stage path produce interchangeable output.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -31,7 +32,7 @@ use nomifun_learning::{
 use crate::factory::provider_config::resolve_provider_config;
 use crate::knowledge_completer::resolve_default_model;
 use crate::learning_loop::{FlowCycle, HistoryCompaction, LoopBudgets, LoopChannel, WireConfig, run_loops};
-use crate::loop_core::{LoopEventSink, json_compact};
+use crate::loop_core::{LoopEventSink, json_compact, truncate_metadata};
 use crate::one_shot::{OneShotDeps, OneShotTool, one_shot_handler};
 
 /// 课时内容循环的显式预算表（ADR-0004）：与 loop_core 的共享默认逐字一致
@@ -402,6 +403,10 @@ pub struct LiveLessonContentAgentEngine {
     /// viz_lint_events, scope_findings, math_verify}`。
     /// 生产接线恒 None（引擎自带 provider，不经 ArchivingCompleter）。
     pub prompt_observer: Option<Arc<dyn Fn(serde_json::Value) + Send + Sync>>,
+    /// 轻量常开轮次观测钩子（ac3 Step 1）：每轮仅落元数据（零正文、零提示词），
+    /// 生产接线落 `{data_dir}/observation/learning-live/<YYYY-MM-DD>/lesson-rounds.jsonl`
+    /// （见 [`lesson_rounds_file_observer`]），写失败静默降级、绝不阻断课时生成。
+    pub round_observer: Option<Arc<dyn Fn(serde_json::Value) + Send + Sync>>,
     /// 可选 provider 装饰钩子（e4 冒烟瞬断注入面）：引擎解析出真实 provider
     /// 后经它包装再进计数层（`None` = 直通，生产接线恒 None）。smoke content
     /// 档注入「先掐断两次再放行」的 flaky 包装，钉「provider 层单次重试吸收
@@ -410,6 +415,33 @@ pub struct LiveLessonContentAgentEngine {
     pub provider_decorator: Option<
         Arc<dyn Fn(Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> + Send + Sync>,
     >,
+}
+
+/// 轻量常开课时轮次日志落盘汇（ac3 Step 1）：将每轮纯元数据 JSONL 行追加到
+/// `{observation_root}/learning-live/<YYYY-MM-DD>/lesson-rounds.jsonl`。
+/// 任何建目录/打开/写盘失败均静默降级，绝不阻断或拖慢课时生成。
+pub fn lesson_rounds_file_observer(
+    observation_root: PathBuf,
+) -> Arc<dyn Fn(serde_json::Value) + Send + Sync> {
+    Arc::new(move |record: serde_json::Value| {
+        use std::io::Write;
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let dir = observation_root.join("learning-live").join(day);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("lesson-rounds.jsonl"))
+        else {
+            return;
+        };
+        let Ok(line) = serde_json::to_string(&record) else {
+            return;
+        };
+        let _ = writeln!(file, "{line}");
+    })
 }
 
 #[async_trait::async_trait]
@@ -526,6 +558,7 @@ impl LiveLessonContentAgentEngine {
                 "user": user_text,
             }));
         }
+        let resumed = resume_draft.is_some();
         let ctx = Arc::new(LoopContext {
             service: Arc::clone(&self.service),
             context: context.clone(),
@@ -534,8 +567,12 @@ impl LiveLessonContentAgentEngine {
             channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
             math_verify: Arc::new(MathVerifyCounters::default()),
             stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            resumed,
+            round_observer: self.round_observer.clone(),
+            round_trace: Mutex::new(RoundTraceState::default()),
         });
 
+        let session_started = std::time::Instant::now();
         match tokio::time::timeout(
             std::time::Duration::from_secs(BUDGETS.timeout_secs),
             run_loops(
@@ -562,6 +599,7 @@ impl LiveLessonContentAgentEngine {
                     "ok": true,
                     "activities": output.activities.len(),
                     "estimated_minutes": output.estimated_minutes,
+                    "elapsed_ms": session_started.elapsed().as_millis() as u64,
                 }));
                 // 发布观测（冒烟读数面）：超容自报与 est 的实际产物。
                 if let Some(observer) = self.prompt_observer.as_ref() {
@@ -579,6 +617,7 @@ impl LiveLessonContentAgentEngine {
                 ctx.log("session_end", serde_json::json!({
                     "ok": false,
                     "error": error.to_string(),
+                    "elapsed_ms": session_started.elapsed().as_millis() as u64,
                 }));
                 Err(error)
             }
@@ -607,6 +646,7 @@ impl LiveLessonContentAgentEngine {
                 ctx.log("session_end", serde_json::json!({
                     "ok": false,
                     "error": "timeout",
+                    "elapsed_ms": session_started.elapsed().as_millis() as u64,
                 }));
                 // 显式超时 = 可重试失败（e4 错误两桶：judge 90s 形态的移植）。
                 // tokio 超时在 await 点丢弃管线 future——在途流连接随之断开，
@@ -806,6 +846,18 @@ impl StoredWrites {
     }
 }
 
+/// Per-round metadata scratchpad for `lesson-rounds.jsonl` (ac3 Step 1):
+/// holds revision snapshots, rejected op summaries, audit danger codes and
+/// total round count without ever storing prose bodies or prompt text.
+#[derive(Default)]
+struct RoundTraceState {
+    revision_before: Option<u64>,
+    published_revision: Option<u64>,
+    rejected_errors: Vec<String>,
+    audit_danger_codes: Vec<String>,
+    total_rounds: usize,
+}
+
 /// Everything the tool handlers need, captured once per generation. The two
 /// slots are the only mutable cross-round state: which draft is active and
 /// which lesson output (if any) was published by `ls_finish`. 线上翻译与轮
@@ -822,6 +874,12 @@ pub(crate) struct LoopContext {
     /// u06 已落库写记录（压缩实验）：写侧工具在落库成功后记账、压缩钩子
     /// 读账。开关 off 时记录照记（几个字节的开销）、钩子不装配。
     stored_writes: Arc<Mutex<StoredWrites>>,
+    /// Whether this generation session resumed from an existing draft.
+    resumed: bool,
+    /// Optional per-round metadata sink (ac3 Step 1).
+    round_observer: Option<Arc<dyn Fn(serde_json::Value) + Send + Sync>>,
+    /// Per-round metadata accumulator for `round_observer`.
+    round_trace: Mutex<RoundTraceState>,
 }
 
 /// verify_math 调用计数（w1/A5）：calls/passed/failed/unresolved 四个原子
@@ -927,12 +985,226 @@ impl MathVerifyCounters {
     }
 }
 
+const ROUND_TOOL_ERROR_MAX_CHARS: usize = 200;
+
+/// Extract danger finding codes (e.g. `evidence_missing`, `section_invalid`)
+/// from a formatted `LessonDraft::audit_report` string.
+fn extract_audit_danger_codes(report: &str) -> Vec<String> {
+    report
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("- [danger] ")?;
+            let code = rest.split(':').next()?.trim();
+            (!code.is_empty()).then(|| code.to_owned())
+        })
+        .collect()
+}
+
 impl LoopContext {
+    fn current_draft_id(&self) -> Option<String> {
+        self.draft_slot.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn current_revision(&self) -> Option<u64> {
+        let draft_id = self.current_draft_id()?;
+        self.service
+            .inspect_lesson_draft(&draft_id)
+            .ok()
+            .map(|view| view.revision as u64)
+    }
+
+    fn on_round_start(&self) {
+        let rev = self.current_revision();
+        if let Ok(mut state) = self.round_trace.lock() {
+            state.revision_before = rev;
+            state.published_revision = None;
+            state.rejected_errors.clear();
+            state.audit_danger_codes.clear();
+        }
+    }
+
+    fn record_rejected_ops<'a>(
+        &self,
+        tool: &str,
+        rejected: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) {
+        if let Ok(mut state) = self.round_trace.lock() {
+            for (op, reason) in rejected {
+                state.rejected_errors.push(truncate_metadata(
+                    &format!("{tool}: rejected {op}: {reason}"),
+                    ROUND_TOOL_ERROR_MAX_CHARS,
+                ));
+            }
+        }
+    }
+
+    fn record_audit_danger_codes(&self, codes: &[String]) {
+        if codes.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = self.round_trace.lock() {
+            state.audit_danger_codes.extend(codes.iter().cloned());
+        }
+    }
+
+    fn record_published_revision(&self, revision: Option<u64>) {
+        if let Ok(mut state) = self.round_trace.lock() {
+            state.published_revision = revision;
+        }
+    }
+
+    fn emit_round_trace(&self, event: &str, fields: &serde_json::Value) {
+        match event {
+            "agent_round_start" => {
+                self.on_round_start();
+            }
+            "agent_round" => {
+                let (revision_before, published_revision, rejected_errors, audit_danger_codes) =
+                    if let Ok(mut state) = self.round_trace.lock() {
+                        state.total_rounds += 1;
+                        (
+                            state.revision_before,
+                            state.published_revision.take(),
+                            std::mem::take(&mut state.rejected_errors),
+                            std::mem::take(&mut state.audit_danger_codes),
+                        )
+                    } else {
+                        (None, None, Vec::new(), Vec::new())
+                    };
+                let Some(observer) = self.round_observer.as_ref() else {
+                    return;
+                };
+                let revision_after = self.current_revision().or(published_revision);
+                let tool_names: Vec<String> = fields
+                    .get("tool_calls")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .filter_map(|call| call.get("name").and_then(serde_json::Value::as_str))
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut tool_errors: Vec<String> = fields
+                    .get("tool_errors")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|errors| {
+                        errors
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(|err| truncate_metadata(err, ROUND_TOOL_ERROR_MAX_CHARS))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                tool_errors.extend(rejected_errors);
+                observer(serde_json::json!({
+                    "event": "round",
+                    "ts": nomifun_common::now_ms(),
+                    "lesson_id": self.context.lesson_id,
+                    "draft_id": self.current_draft_id(),
+                    "resumed": self.resumed,
+                    "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "round": fields.get("round").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "tool_names": tool_names,
+                    "tool_errors": tool_errors,
+                    "audit_danger_codes": audit_danger_codes,
+                    "revision_before": revision_before,
+                    "revision_after": revision_after,
+                    "stop_reason": fields.get("stop_reason").and_then(serde_json::Value::as_str).unwrap_or("none"),
+                    "input_chars": fields.get("input_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "output_chars": fields.get("output_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                }));
+            }
+            "round_retry" | "round_feedback" => {
+                let revision_before = if let Ok(mut state) = self.round_trace.lock() {
+                    if event == "round_feedback" {
+                        state.total_rounds += 1;
+                    }
+                    state.rejected_errors.clear();
+                    state.audit_danger_codes.clear();
+                    state.revision_before
+                } else {
+                    None
+                };
+                let Some(observer) = self.round_observer.as_ref() else {
+                    return;
+                };
+                let revision_after = self.current_revision();
+                let mut tool_errors = Vec::new();
+                if let Some(error) = fields.get("error").and_then(serde_json::Value::as_str)
+                    && !error.is_empty()
+                {
+                    tool_errors.push(truncate_metadata(error, ROUND_TOOL_ERROR_MAX_CHARS));
+                }
+                let mut record = serde_json::json!({
+                    "event": event,
+                    "ts": nomifun_common::now_ms(),
+                    "lesson_id": self.context.lesson_id,
+                    "draft_id": self.current_draft_id(),
+                    "resumed": self.resumed,
+                    "loop": fields.get("loop").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "round": fields.get("round").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "tool_names": Vec::<String>::new(),
+                    "tool_errors": tool_errors,
+                    "audit_danger_codes": Vec::<String>::new(),
+                    "revision_before": revision_before,
+                    "revision_after": revision_after,
+                    "stop_reason": "error",
+                    "input_chars": fields.get("input_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "output_chars": fields.get("output_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                });
+                if let Some(retries_used) =
+                    fields.get("retries_used").and_then(serde_json::Value::as_u64)
+                {
+                    record["retries_used"] = serde_json::json!(retries_used);
+                }
+                if let Some(feedbacks_used) =
+                    fields.get("feedbacks_used").and_then(serde_json::Value::as_u64)
+                {
+                    record["feedbacks_used"] = serde_json::json!(feedbacks_used);
+                }
+                observer(record);
+            }
+            "session_end" => {
+                let Some(observer) = self.round_observer.as_ref() else {
+                    return;
+                };
+                let total_rounds = self
+                    .round_trace
+                    .lock()
+                    .ok()
+                    .map(|state| state.total_rounds)
+                    .unwrap_or(0);
+                let mut record = serde_json::json!({
+                    "event": "session_end",
+                    "ts": nomifun_common::now_ms(),
+                    "lesson_id": self.context.lesson_id,
+                    "draft_id": self.current_draft_id(),
+                    "resumed": self.resumed,
+                    "ok": fields.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                    "total_rounds": total_rounds,
+                    "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                });
+                if let Some(error) = fields.get("error").and_then(serde_json::Value::as_str) {
+                    record["error"] =
+                        serde_json::json!(truncate_metadata(error, ROUND_TOOL_ERROR_MAX_CHARS));
+                }
+                observer(record);
+            }
+            _ => {}
+        }
+    }
+
     /// Mirror loop events onto the WebSocket progress stream (the shared
-    /// progress channel — no session files). Best-effort and never fails
+    /// progress channel — no session files) and emit lightweight round metadata
+    /// when a `round_observer` is mounted. Best-effort and never fails
     /// the caller.
     fn log(&self, event: &str, fields: serde_json::Value) {
         self.channel.emit(&self.service, event, &fields);
+        self.emit_round_trace(event, &fields);
     }
 
     fn require_draft(&self) -> Result<String, String> {
@@ -1545,6 +1817,13 @@ fn ls_set_section_manifest(ctx: Arc<LoopContext>) -> OneShotTool {
                         }],
                     )
                     .map_err(|error| error.to_string())?;
+                ctx.record_rejected_ops(
+                    "ls_set_section_manifest",
+                    report
+                        .rejected
+                        .iter()
+                        .map(|item| (item.op.as_str(), item.reason.as_str())),
+                );
                 // f1 相位化进度：op 接纳才发 plan 帧（`{"phase":"plan",
                 // "total":N}`，N = 新清单节数；重规划随新清单重发）——学习
                 // 面呈现「规划节清单」，裸轮次数字退出学习者面。
@@ -1637,6 +1916,13 @@ fn ls_set_section_body(ctx: Arc<LoopContext>, repair_face: bool) -> OneShotTool 
                         vec![nomifun_learning::LessonOp::SetSectionBody { section_key, body }],
                     )
                     .map_err(|error| error.to_string())?;
+                ctx.record_rejected_ops(
+                    "ls_set_section_body",
+                    report
+                        .rejected
+                        .iter()
+                        .map(|item| (item.op.as_str(), item.reason.as_str())),
+                );
                 // u06 落库记账：op 被接纳时从 inspect 视图回读该节字符数
                 // （与 ls_inspect/续跑开场同一读数源），压缩钩子据此换占位
                 // 符。op 被拒（lint 打回等）不记账——历史原样留给模型看。
@@ -1715,6 +2001,13 @@ fn ls_set_document(ctx: Arc<LoopContext>) -> OneShotTool {
                         }],
                     )
                     .map_err(|error| error.to_string())?;
+                ctx.record_rejected_ops(
+                    "ls_set_document",
+                    report
+                        .rejected
+                        .iter()
+                        .map(|item| (item.op.as_str(), item.reason.as_str())),
+                );
                 // u06 落库记账（修复面单篇契约）：与节写同款——接纳才记、
                 // 字符数从 inspect 视图回读（单源）。
                 if report.rejected.is_empty() {
@@ -1780,6 +2073,13 @@ fn ls_patch_activities(ctx: Arc<LoopContext>) -> OneShotTool {
                     .service
                     .patch_lesson_draft(&draft_id, ops)
                     .map_err(|error| error.to_string())?;
+                ctx.record_rejected_ops(
+                    "ls_patch_activities",
+                    report
+                        .rejected
+                        .iter()
+                        .map(|item| (item.op.as_str(), item.reason.as_str())),
+                );
                 // f1 相位化进度：批次有 op 被接纳才发 activities 帧
                 // `{"phase":"activities"}`（出题相位——学习面呈现「出题中」；
                 // 出题与逐节写作交错进行，帧随批如实重复）。全拒批次不发帧
@@ -1805,9 +2105,12 @@ fn ls_audit(ctx: Arc<LoopContext>) -> OneShotTool {
             let ctx = Arc::clone(&ctx);
             async move {
                 let draft_id = ctx.require_draft()?;
-                ctx.service
+                let report = ctx
+                    .service
                     .audit_lesson_draft(&draft_id)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error.to_string())?;
+                ctx.record_audit_danger_codes(&extract_audit_danger_codes(&report));
+                Ok(report)
             }
         }),
     }
@@ -1851,11 +2154,13 @@ fn ls_finish(ctx: Arc<LoopContext>) -> OneShotTool {
                     "publishing",
                     serde_json::json!({ "phase": nomifun_learning::phase::PUBLISHING }),
                 );
+                let revision_before_finish = ctx.current_revision();
                 match ctx
                     .service
                     .finish_lesson_draft(&draft_id, ctx.math_verify.unresolved_u32())
                 {
                     Ok(output) => {
+                        ctx.record_published_revision(revision_before_finish);
                         let chars =
                             output.summary.chars().filter(|c| !c.is_whitespace()).count();
                         *ctx.published_slot
@@ -1868,7 +2173,11 @@ fn ls_finish(ctx: Arc<LoopContext>) -> OneShotTool {
                             output.estimated_minutes
                         ))
                     }
-                    Err(error) => Err(error.to_string()),
+                    Err(error) => {
+                        let message = error.to_string();
+                        ctx.record_audit_danger_codes(&extract_audit_danger_codes(&message));
+                        Err(message)
+                    }
                 }
             }
         }),
@@ -2966,6 +3275,7 @@ mod tests {
             deps: test_deps(),
             round_logs: Arc::new(Mutex::new(HashMap::new())),
             prompt_observer: None,
+            round_observer: None,
             provider_decorator: None,
         }
     }
@@ -2998,6 +3308,9 @@ mod tests {
             channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
             stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
             math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: None,
+            round_trace: Mutex::new(RoundTraceState::default()),
         });
         (ctx, draft_slot, published_slot)
     }
@@ -4669,6 +4982,9 @@ mod tests {
             channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
             math_verify: Arc::new(MathVerifyCounters::default()),
             stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            resumed: false,
+            round_observer: None,
+            round_trace: Mutex::new(RoundTraceState::default()),
         });
         let provider = ScriptedProvider::new(vec![
             // ── generation loop: finish immediately, blocked (no activities) ──
@@ -4749,6 +5065,9 @@ mod tests {
             channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
             math_verify: Arc::new(MathVerifyCounters::default()),
             stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            resumed: true,
+            round_observer: None,
+            round_trace: Mutex::new(RoundTraceState::default()),
         });
 
         let provider = ScriptedProvider::new(vec![
@@ -5057,5 +5376,252 @@ mod tests {
 
         let after = registry_snapshot(&pool).await;
         assert_eq!(before, after, "search_concepts 只读：登记表行与内容零变化");
+    }
+
+    // ── ac3 Step 1: 轻量常开轮次观测（lesson-rounds.jsonl）─────────────────
+
+    #[tokio::test]
+    async fn round_observer_emits_metadata_only_lines_with_errors_audit_codes_revisions_and_zero_prose() {
+        let (service, _dir) = test_service().await;
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+            Arc::new(move |value| {
+                recorded_sink.lock().unwrap().push(value);
+            });
+
+        let mut eng = engine(Arc::clone(&service));
+        eng.round_observer = Some(Arc::clone(&round_observer));
+
+        let draft_slot = Arc::new(Mutex::new(None));
+        let published_slot = Arc::new(Mutex::new(None));
+        let ctx = Arc::new(LoopContext {
+            service: Arc::clone(&service),
+            context: lesson_context(),
+            draft_slot: Arc::clone(&draft_slot),
+            published_slot: Arc::clone(&published_slot),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(round_observer),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        });
+
+        let prose_sentinel = "PROSE_SENTINEL_DO_NOT_LEAK_XYZ";
+        let s1_body = format!(
+            "{}\n买方持有权利，卖方负有义务。卖方承担履约义务。{prose_sentinel}\n",
+            concept_body()
+        );
+        let malformed_err = "OpenAI-compatible provider returned malformed JSON arguments for tool `ls_patch_activities` (call `c1`): key must be a string at line 1 column 7477";
+
+        let provider = ScriptedProvider::new(vec![
+            // Round 1: ls_start + ls_set_section_manifest (revision: null -> 1)
+            vec![
+                LlmEvent::TextDelta("模型思考开场白_MODEL_PROSE_SENTINEL".into()),
+                tool_use("ls_start", serde_json::json!({})),
+                tool_use("ls_set_section_manifest", section_manifest_ops()),
+                done(StopReason::ToolUse),
+            ],
+            // Round 2: ls_set_section_body (s1) + invalid ls_patch_activities (rejected op)
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s1", "body": s1_body }),
+                ),
+                tool_use(
+                    "ls_patch_activities",
+                    serde_json::json!({
+                        "operations": [
+                            { "op": "remove_activity", "position": 99 }
+                        ]
+                    }),
+                ),
+                done(StopReason::ToolUse),
+            ],
+            // Round 3 attempt 1: malformed JSON -> round_retry
+            vec![LlmEvent::Error(malformed_err.into())],
+            // Round 3 attempt 2 (same round replayed): malformed JSON again -> round_feedback
+            vec![LlmEvent::Error(malformed_err.into())],
+            // Round 4: ls_audit + ls_finish (blocked with danger codes)
+            vec![
+                tool_use("ls_audit", serde_json::json!({})),
+                tool_use("ls_finish", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            // Round 5: ls_set_section_body (s2) + valid_activity_ops + ls_finish -> publish!
+            vec![
+                tool_use(
+                    "ls_set_section_body",
+                    serde_json::json!({ "section_key": "s2", "body": practice_body() }),
+                ),
+                tool_use("ls_patch_activities", valid_activity_ops()),
+                tool_use("ls_finish", serde_json::json!({})),
+                done(StopReason::ToolUse),
+            ],
+            // End turn after publish
+            vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)],
+        ]);
+
+        let started = std::time::Instant::now();
+        let output = run_loops(
+            &eng,
+            provider,
+            "test-model",
+            &lesson_user_text(&ctx.context),
+            Arc::clone(&ctx),
+            BUDGETS.round_tokens,
+        )
+        .await
+        .expect("scripted generation must succeed");
+        ctx.log(
+            "session_end",
+            serde_json::json!({
+                "ok": true,
+                "activities": output.activities.len(),
+                "estimated_minutes": output.estimated_minutes,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+            }),
+        );
+
+        let lines = recorded.lock().unwrap().clone();
+        assert!(!lines.is_empty(), "round observer must emit records");
+
+        // Zero prose / zero prompt leakage invariant across EVERY record.
+        for record in &lines {
+            let serialized = serde_json::to_string(record).unwrap();
+            assert!(
+                !serialized.contains(prose_sentinel),
+                "prose body leaked into lesson-rounds.jsonl: {serialized}"
+            );
+            assert!(
+                !serialized.contains("MODEL_PROSE_SENTINEL"),
+                "model prose leaked into lesson-rounds.jsonl: {serialized}"
+            );
+            assert!(
+                record.get("text").is_none()
+                    && record.get("system").is_none()
+                    && record.get("user").is_none(),
+                "prompt/text fields must not appear in metadata log: {serialized}"
+            );
+            assert_eq!(record["lesson_id"], "lesson-1");
+            assert_eq!(record["resumed"], false);
+            assert!(record["ts"].as_i64().is_some());
+        }
+
+        // Round 1: ls_start + ls_set_section_manifest, revision null -> 1
+        let r1 = &lines[0];
+        assert_eq!(r1["event"], "round");
+        assert_eq!(r1["loop"], "generate");
+        assert_eq!(r1["round"], 1);
+        assert_eq!(
+            r1["tool_names"],
+            serde_json::json!(["ls_start", "ls_set_section_manifest"])
+        );
+        assert!(r1["revision_before"].is_null());
+        assert_eq!(r1["revision_after"], 1);
+        assert_eq!(r1["stop_reason"], "tool_use");
+        assert!(r1["input_chars"].as_u64().unwrap_or(0) > 0);
+        assert!(r1["output_chars"].as_u64().unwrap_or(0) > 0);
+        assert!(r1["elapsed_ms"].as_u64().is_some());
+
+        // Round 2: rejected op captured in tool_errors (<= 200 chars)
+        let r2 = &lines[1];
+        assert_eq!(r2["event"], "round");
+        assert_eq!(r2["round"], 2);
+        assert_eq!(r2["revision_before"], 1);
+        assert_eq!(r2["revision_after"], 2);
+        let r2_errors = r2["tool_errors"].as_array().expect("tool_errors array");
+        assert!(
+            !r2_errors.is_empty(),
+            "rejected ls_patch_activities op must appear in tool_errors: {r2}"
+        );
+        for err in r2_errors {
+            assert!(err.as_str().unwrap().chars().count() <= 200, "error truncated <= 200 chars: {err}");
+        }
+
+        // Round 3: round_retry then round_feedback
+        let retry_ev = lines
+            .iter()
+            .find(|row| row["event"] == "round_retry")
+            .expect("round_retry event must be recorded");
+        assert_eq!(retry_ev["round"], 3);
+        assert_eq!(retry_ev["revision_before"], 2);
+        assert_eq!(retry_ev["revision_after"], 2);
+        assert!(!retry_ev["tool_errors"].as_array().unwrap().is_empty());
+
+        let feedback_ev = lines
+            .iter()
+            .find(|row| row["event"] == "round_feedback")
+            .expect("round_feedback event must be recorded");
+        assert_eq!(feedback_ev["round"], 3);
+        assert_eq!(feedback_ev["revision_before"], 2);
+        assert_eq!(feedback_ev["revision_after"], 2);
+
+        // Round 4: ls_audit + blocked ls_finish -> audit_danger_codes non-empty + tool_errors non-empty
+        let r4 = lines
+            .iter()
+            .find(|row| row["event"] == "round" && row["round"] == 4)
+            .expect("round 4 must be recorded");
+        let danger_codes = r4["audit_danger_codes"]
+            .as_array()
+            .expect("audit_danger_codes array");
+        assert!(
+            !danger_codes.is_empty(),
+            "ls_audit / blocked ls_finish must populate audit_danger_codes: {r4}"
+        );
+        assert!(
+            !r4["tool_errors"].as_array().unwrap().is_empty(),
+            "blocked ls_finish must populate tool_errors: {r4}"
+        );
+        assert_eq!(r4["revision_before"], 2);
+        assert_eq!(r4["revision_after"], 2);
+
+        // Round 5: publish succeeds, revision_after preserved (non-null)
+        let r5 = lines
+            .iter()
+            .find(|row| row["event"] == "round" && row["round"] == 5)
+            .expect("round 5 must be recorded");
+        assert!(
+            r5["revision_after"].as_u64().is_some_and(|rev| rev > 2),
+            "published round must preserve revision_after instead of null: {r5}"
+        );
+
+        // session_end summary line
+        let end = lines.last().expect("session_end record");
+        assert_eq!(end["event"], "session_end");
+        assert_eq!(end["ok"], true);
+        assert!(end["total_rounds"].as_u64().unwrap_or(0) >= 5);
+        assert!(end["elapsed_ms"].as_u64().is_some());
+        assert!(end.get("error").is_none());
+    }
+
+    #[test]
+    fn lesson_rounds_file_observer_appends_jsonl_and_silently_degrades_on_unwritable_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let observer = lesson_rounds_file_observer(dir.path().to_path_buf());
+        observer(serde_json::json!({ "event": "round", "round": 1 }));
+        observer(serde_json::json!({ "event": "session_end", "ok": true, "total_rounds": 1 }));
+
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let path = dir
+            .path()
+            .join("learning-live")
+            .join(day)
+            .join("lesson-rounds.jsonl");
+        let content = std::fs::read_to_string(&path).expect("lesson-rounds.jsonl must exist");
+        let parsed: Vec<serde_json::Value> = content
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid JSONL line"))
+            .collect();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0]["event"], "round");
+        assert_eq!(parsed[1]["event"], "session_end");
+
+        // Unwritable path: regular file used as observation root directory.
+        let blocked_root = dir.path().join("not-a-dir");
+        std::fs::write(&blocked_root, b"file blocks mkdir").expect("create blocking file");
+        let degraded = lesson_rounds_file_observer(blocked_root);
+        degraded(serde_json::json!({ "event": "round", "round": 1 }));
     }
 }

@@ -548,6 +548,11 @@ pub(crate) async fn send_initial_with_key_rotation(
     }))
 }
 
+pub(crate) struct ToolCallArgsError {
+    pub(crate) message: String,
+    pub(crate) malformed_excerpt: Option<crate::failed_sse_capture::MalformedArgsExcerpt>,
+}
+
 /// Parse the completed argument payload of a provider-emitted tool call.
 ///
 /// OpenAI-compatible APIs encode function arguments as a JSON string, while
@@ -561,26 +566,49 @@ pub(crate) fn parse_tool_call_arguments(
     tool_id: &str,
     raw: &str,
 ) -> Result<Value, String> {
+    parse_tool_call_arguments_with_diagnostic(provider, tool_name, tool_id, raw)
+        .map_err(|error| error.message)
+}
+
+/// Same fail-closed parser as [`parse_tool_call_arguments`], additionally
+/// capturing a bounded UTF-8-safe excerpt around `serde_json::Error`'s
+/// `(line, column)` when JSON parsing fails so failed-SSE metadata preserves
+/// the exact syntax error even when the raw `.sse` capture truncates.
+pub(crate) fn parse_tool_call_arguments_with_diagnostic(
+    provider: &str,
+    tool_name: &str,
+    tool_id: &str,
+    raw: &str,
+) -> Result<Value, ToolCallArgsError> {
     if tool_name.trim().is_empty() {
-        return Err(format!(
-            "{provider} returned a tool call with a missing function name (call `{}`)",
-            if tool_id.trim().is_empty() {
-                "<missing>"
-            } else {
-                tool_id
-            }
-        ));
+        return Err(ToolCallArgsError {
+            message: format!(
+                "{provider} returned a tool call with a missing function name (call `{}`)",
+                if tool_id.trim().is_empty() {
+                    "<missing>"
+                } else {
+                    tool_id
+                }
+            ),
+            malformed_excerpt: None,
+        });
     }
     if tool_id.trim().is_empty() {
-        return Err(format!(
-            "{provider} returned tool `{tool_name}` without a call id"
-        ));
+        return Err(ToolCallArgsError {
+            message: format!("{provider} returned tool `{tool_name}` without a call id"),
+            malformed_excerpt: None,
+        });
     }
 
-    let mut value = serde_json::from_str::<Value>(raw).map_err(|error| {
-        format!(
+    let mut value = serde_json::from_str::<Value>(raw).map_err(|error| ToolCallArgsError {
+        message: format!(
             "{provider} returned malformed JSON arguments for tool `{tool_name}` (call `{tool_id}`): {error}"
-        )
+        ),
+        malformed_excerpt: Some(
+            crate::failed_sse_capture::MalformedArgsExcerpt::from_parse_error(
+                tool_name, tool_id, raw, &error,
+            ),
+        ),
     })?;
 
     // A few OpenAI-compatible gateways double-encode the completed argument
@@ -589,22 +617,33 @@ pub(crate) fn parse_tool_call_arguments(
     // rewriting happens in the provider protocol parser.
     if let Value::String(encoded) = &value {
         if encoded.len() > MAX_DOUBLE_ENCODED_TOOL_ARGUMENT_BYTES {
-            return Err(format!(
-                "{provider} returned double-encoded arguments for tool `{tool_name}` (call `{tool_id}`) larger than the {MAX_DOUBLE_ENCODED_TOOL_ARGUMENT_BYTES}-byte safety limit"
-            ));
+            return Err(ToolCallArgsError {
+                message: format!(
+                    "{provider} returned double-encoded arguments for tool `{tool_name}` (call `{tool_id}`) larger than the {MAX_DOUBLE_ENCODED_TOOL_ARGUMENT_BYTES}-byte safety limit"
+                ),
+                malformed_excerpt: None,
+            });
         }
-        value = serde_json::from_str::<Value>(encoded).map_err(|error| {
-            format!(
+        value = serde_json::from_str::<Value>(encoded).map_err(|error| ToolCallArgsError {
+            message: format!(
                 "{provider} returned malformed double-encoded JSON arguments for tool `{tool_name}` (call `{tool_id}`): {error}"
-            )
+            ),
+            malformed_excerpt: Some(
+                crate::failed_sse_capture::MalformedArgsExcerpt::from_parse_error(
+                    tool_name, tool_id, encoded, &error,
+                ),
+            ),
         })?;
     }
 
     if !value.is_object() {
-        return Err(format!(
-            "{provider} returned non-object arguments for tool `{tool_name}` (call `{tool_id}`); expected a JSON object, got {}",
-            json_value_kind(&value)
-        ));
+        return Err(ToolCallArgsError {
+            message: format!(
+                "{provider} returned non-object arguments for tool `{tool_name}` (call `{tool_id}`); expected a JSON object, got {}",
+                json_value_kind(&value)
+            ),
+            malformed_excerpt: None,
+        });
     }
 
     Ok(value)

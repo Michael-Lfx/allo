@@ -13,7 +13,7 @@ use nomi_types::message::{ContentBlock, Message, Role, StopReason, TokenUsage};
 use nomi_types::tool::{ToolDef, truncate_deferred_description};
 
 use crate::anthropic_shared::StreamOutcome;
-use crate::failed_sse_capture::{FailedSseCapture, FailedSseCaptureContext};
+use crate::failed_sse_capture::{FailedSseCapture, FailedSseCaptureContext, MalformedArgsExcerpt};
 use crate::{LlmProvider, ProviderError, WireFacts};
 
 /// Bound sparse provider indices before they reach `Vec` growth. A malformed
@@ -1015,6 +1015,10 @@ struct StreamState {
     /// Reasons for calls settled as `ToolUseMalformed`, kept so the raw SSE
     /// is still persisted for diagnosis although the turn did not fail.
     isolated_reasons: Vec<String>,
+    /// Bounded excerpt around the JSON parse error column of the first
+    /// malformed tool-call argument payload in this turn, preserved in
+    /// failed-SSE metadata even if the raw `.sse` capture truncates.
+    malformed_args_excerpt: Option<MalformedArgsExcerpt>,
 }
 
 impl StreamState {
@@ -1033,7 +1037,12 @@ impl StreamState {
             fatal_reason: None,
             isolate_malformed: false,
             isolated_reasons: Vec::new(),
+            malformed_args_excerpt: None,
         }
+    }
+
+    fn malformed_args_excerpt(&self) -> Option<&MalformedArgsExcerpt> {
+        self.malformed_args_excerpt.as_ref()
     }
 
     fn diagnostic_reason(&self) -> Option<String> {
@@ -1434,7 +1443,7 @@ async fn process_sse_stream_with_capture(
             Err(e) => {
                 let err = ProviderError::Connection(e.to_string());
                 let reason = err.to_string();
-                persist_failed_sse_capture(failure_capture.as_ref(), Some(&reason));
+                persist_failed_sse_capture(failure_capture.as_ref(), Some(&reason), None);
                 return if emitted_content {
                     StreamOutcome::FailedPartial(err)
                 } else {
@@ -1457,7 +1466,11 @@ async fn process_sse_stream_with_capture(
                 ) {
                     let _ = tx.send(event).await;
                 }
-                persist_failed_sse_capture(failure_capture.as_ref(), state.fatal_reason());
+                persist_failed_sse_capture(
+                    failure_capture.as_ref(),
+                    state.fatal_reason(),
+                    state.malformed_args_excerpt(),
+                );
                 return StreamOutcome::Ok;
             };
             let line = line.trim();
@@ -1478,7 +1491,11 @@ async fn process_sse_stream_with_capture(
                     // legal usage-only tail has updated token counts.
                     let terminal_events = state.drain_terminal_events();
                     if let Some(reason) = state.diagnostic_reason() {
-                        persist_failed_sse_capture(failure_capture.as_ref(), Some(&reason));
+                        persist_failed_sse_capture(
+                            failure_capture.as_ref(),
+                            Some(&reason),
+                            state.malformed_args_excerpt(),
+                        );
                     }
                     for event in terminal_events {
                         if tx.send(event).await.is_err() {
@@ -1508,7 +1525,11 @@ async fn process_sse_stream_with_capture(
                     // The parser already emitted the one actionable Error.
                     // Stop consuming immediately so a later valid-looking
                     // finish chunk or [DONE] cannot commit this turn.
-                    persist_failed_sse_capture(failure_capture.as_ref(), state.fatal_reason());
+                    persist_failed_sse_capture(
+                    failure_capture.as_ref(),
+                    state.fatal_reason(),
+                    state.malformed_args_excerpt(),
+                );
                     return StreamOutcome::Ok;
                 }
             }
@@ -1527,7 +1548,11 @@ async fn process_sse_stream_with_capture(
             ) {
                 let _ = tx.send(event).await;
             }
-            persist_failed_sse_capture(failure_capture.as_ref(), state.fatal_reason());
+            persist_failed_sse_capture(
+                failure_capture.as_ref(),
+                state.fatal_reason(),
+                state.malformed_args_excerpt(),
+            );
             return StreamOutcome::Ok;
         }
     };
@@ -1538,14 +1563,22 @@ async fn process_sse_stream_with_capture(
             ) {
                 let _ = tx.send(event).await;
             }
-            persist_failed_sse_capture(failure_capture.as_ref(), state.fatal_reason());
+            persist_failed_sse_capture(
+                failure_capture.as_ref(),
+                state.fatal_reason(),
+                state.malformed_args_excerpt(),
+            );
             return StreamOutcome::Ok;
         };
         if data == "[DONE]" {
             state.infer_terminal_from_done();
             let terminal_events = state.drain_terminal_events();
             if let Some(reason) = state.diagnostic_reason() {
-                persist_failed_sse_capture(failure_capture.as_ref(), Some(&reason));
+                persist_failed_sse_capture(
+                    failure_capture.as_ref(),
+                    Some(&reason),
+                    state.malformed_args_excerpt(),
+                );
             }
             for event in terminal_events {
                 if tx.send(event).await.is_err() {
@@ -1571,7 +1604,11 @@ async fn process_sse_stream_with_capture(
             }
         }
         if state.fatal_error() {
-            persist_failed_sse_capture(failure_capture.as_ref(), state.fatal_reason());
+            persist_failed_sse_capture(
+                failure_capture.as_ref(),
+                state.fatal_reason(),
+                state.malformed_args_excerpt(),
+            );
             return StreamOutcome::Ok;
         }
     }
@@ -1583,7 +1620,11 @@ async fn process_sse_stream_with_capture(
     if state.finish_seen {
         let terminal_events = state.drain_terminal_events();
         if let Some(reason) = state.diagnostic_reason() {
-            persist_failed_sse_capture(failure_capture.as_ref(), Some(&reason));
+            persist_failed_sse_capture(
+                failure_capture.as_ref(),
+                Some(&reason),
+                state.malformed_args_excerpt(),
+            );
         }
         for event in terminal_events {
             if tx.send(event).await.is_err() {
@@ -1596,7 +1637,7 @@ async fn process_sse_stream_with_capture(
             "OpenAI-compatible stream ended before finish_reason".to_string(),
         );
         let reason = error.to_string();
-        persist_failed_sse_capture(failure_capture.as_ref(), Some(&reason));
+        persist_failed_sse_capture(failure_capture.as_ref(), Some(&reason), None);
         if emitted_content {
             StreamOutcome::FailedPartial(error)
         } else {
@@ -1605,12 +1646,16 @@ async fn process_sse_stream_with_capture(
     }
 }
 
-fn persist_failed_sse_capture(capture: Option<&FailedSseCapture>, reason: Option<&str>) {
+fn persist_failed_sse_capture(
+    capture: Option<&FailedSseCapture>,
+    reason: Option<&str>,
+    malformed_args_excerpt: Option<&MalformedArgsExcerpt>,
+) {
     let Some(capture) = capture else {
         return;
     };
     let reason = reason.unwrap_or("OpenAI-compatible stream failed without a diagnostic reason");
-    match capture.persist(reason) {
+    match capture.persist(reason, malformed_args_excerpt) {
         Ok(path) => tracing::warn!(
             target: "nomi_providers",
             path = %path.display(),
@@ -1760,32 +1805,38 @@ fn finalize_structured_tool_calls(
         } else {
             tc.id
         };
-        let input = match crate::parse_tool_call_arguments(
+        let input = match crate::parse_tool_call_arguments_with_diagnostic(
             "OpenAI-compatible provider",
             &tc.name,
             &id,
             &tc.arguments,
         ) {
             Ok(input) => input,
-            Err(error)
-                if state.isolate_malformed && crate::is_malformed_tool_arguments_text(&error) =>
-            {
-                state.isolated_reasons.push(error.clone());
-                events.push(LlmEvent::ToolUseMalformed {
-                    id,
-                    name: tc.name,
-                    error: format!(
-                        "{error}. Received arguments (first {MALFORMED_ARGUMENT_EXCERPT_CHARS} chars): {}",
-                        tc.arguments
-                            .chars()
-                            .take(MALFORMED_ARGUMENT_EXCERPT_CHARS)
-                            .collect::<String>()
-                    ),
-                    extra: tc.extra,
-                });
-                continue;
+            Err(error) => {
+                if state.malformed_args_excerpt.is_none() && error.malformed_excerpt.is_some() {
+                    state.malformed_args_excerpt = error.malformed_excerpt;
+                }
+                if state.isolate_malformed
+                    && crate::is_malformed_tool_arguments_text(&error.message)
+                {
+                    state.isolated_reasons.push(error.message.clone());
+                    events.push(LlmEvent::ToolUseMalformed {
+                        id,
+                        name: tc.name,
+                        error: format!(
+                            "{}. Received arguments (first {MALFORMED_ARGUMENT_EXCERPT_CHARS} chars): {}",
+                            error.message,
+                            tc.arguments
+                                .chars()
+                                .take(MALFORMED_ARGUMENT_EXCERPT_CHARS)
+                                .collect::<String>()
+                        ),
+                        extra: tc.extra,
+                    });
+                    continue;
+                }
+                return Err(error.message);
             }
-            Err(error) => return Err(error),
         };
         events.push(LlmEvent::ToolUse {
             id,
@@ -5466,6 +5517,99 @@ mod tests {
         assert!(metadata["failure_reason"]
             .as_str()
             .is_some_and(|reason| reason.contains("malformed JSON arguments")));
+
+        std::fs::remove_dir_all(directory).expect("remove test diagnostics");
+    }
+
+    #[tokio::test]
+    async fn truncated_sse_malformed_tool_args_persists_error_column_excerpt_in_metadata() {
+        let directory = std::env::temp_dir().join(format!(
+            "nomi-openai-sse-truncated-malformed-{}",
+            uuid::Uuid::now_v7()
+        ));
+        // Build an SSE stream larger than 256 KiB so the raw `.sse` file is
+        // truncated before the broken JSON syntax appears in the tool arguments.
+        let mut body = String::new();
+        body.push_str(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_big\",\"type\":\"function\",\"function\":{\"name\":\"ls_patch_activities\",\"arguments\":\"{\\\"ops\\\":[{\\\"text\\\":\\\"\"}}]},\"finish_reason\":null}]}\n\n",
+        );
+        // Each SSE event is ~150 bytes; 2200 events > 330 KiB (> 256 KiB cap).
+        let filler_chunk = "边界层黏性底层分析";
+        let mut expected_raw = String::from("{\"ops\":[{\"text\":\"");
+        for _ in 0..2200 {
+            body.push_str(&format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"arguments\":\"{filler_chunk}\"}}}}]}},\"finish_reason\":null}}]}}\n\n"
+            ));
+            expected_raw.push_str(filler_chunk);
+        }
+        let broken_tail = "\"}, unquoted_bad_key: \"激波干扰后缀\"]}";
+        let escaped_tail = serde_json::to_string(broken_tail).expect("escape tail");
+        body.push_str(&format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"arguments\":{escaped_tail}}}}}]}},\"finish_reason\":\"tool_calls\"}}]}}\n\n"
+        ));
+        body.push_str("data: [DONE]\n\n");
+        expected_raw.push_str(broken_tail);
+
+        let response = reqwest::Response::from(
+            http::Response::builder()
+                .status(200)
+                .body(body)
+                .expect("build truncated malformed SSE response"),
+        );
+        let capture = FailedSseCaptureContext::with_directory(
+            directory.clone(),
+            "openai-compatible",
+            "test-model",
+            Some("turn-truncated-malformed".into()),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+
+        assert!(matches!(
+            process_sse_stream_with_capture(response, &tx, false, false, Some(capture)).await,
+            StreamOutcome::Ok
+        ));
+        drop(tx);
+        let mut saw_error = false;
+        while let Some(event) = rx.recv().await {
+            if let LlmEvent::Error(message) = event
+                && message.contains("malformed JSON arguments")
+            {
+                saw_error = true;
+            }
+        }
+        assert!(saw_error, "malformed tool arguments must emit LlmEvent::Error");
+
+        let sse_path = std::fs::read_dir(&directory)
+            .expect("capture directory exists")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|extension| extension == "sse"))
+            .expect("failed stream is persisted");
+        let sse_text = String::from_utf8_lossy(&std::fs::read(&sse_path).expect("read SSE"))
+            .into_owned();
+        assert!(
+            !sse_text.contains("unquoted_bad_key"),
+            "test precondition: .sse capture must truncate before the broken tail"
+        );
+
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(sse_path.with_extension("json")).expect("read metadata"),
+        )
+        .expect("metadata JSON");
+        assert_eq!(metadata["truncated"], true);
+        let excerpt = &metadata["malformed_args_excerpt"];
+        assert_eq!(excerpt["tool"], "ls_patch_activities");
+        assert_eq!(excerpt["call_id"], "call_big");
+        assert_eq!(excerpt["total_chars"], expected_raw.chars().count());
+        assert!(excerpt["error_column"].as_u64().is_some_and(|col| col > 1000));
+        let excerpt_text = excerpt["excerpt"]
+            .as_str()
+            .expect("malformed_args_excerpt.excerpt must be a string");
+        assert!(
+            excerpt_text.contains("unquoted_bad_key"),
+            "excerpt must preserve the broken token past the 256KiB SSE truncation limit: {excerpt_text}"
+        );
+        assert!(excerpt_text.chars().count() <= 1001);
 
         std::fs::remove_dir_all(directory).expect("remove test diagnostics");
     }

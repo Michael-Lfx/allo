@@ -402,6 +402,9 @@ async fn wire(
             },
             round_logs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             prompt_observer: lesson_observer,
+            round_observer: Some(nomifun_ai_agent::lesson_rounds_file_observer(
+                cli.data_dir.join("observation"),
+            )),
             provider_decorator: Some(Arc::new(move |provider| {
                 nomifun_ai_agent::flaky_provider::FlakyStreamProvider::new(
                     provider,
