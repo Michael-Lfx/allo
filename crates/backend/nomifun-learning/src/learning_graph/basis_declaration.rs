@@ -86,13 +86,14 @@ pub static BASIS_DECLARATION: PromptSpec = PromptSpec {
 /// 污染后续生成——上限 60 与最小可教单元条款是同一条教训的两半）。
 pub const MAX_DECLARED_CONCEPTS: usize = 60;
 
-/// 命名门复用裁决的评审系统提示词（j04 reuse 通道，声明面的窄化版）：仅当
-/// 机械面（名字精确占用 / 定义归一化直定宿主）无法定夺、且近邻候选非空时
-/// 才送裁；裁决落池必经登记单点。失败 = 如实失败（零部分写入），不绕门。
-pub const REUSE_RULING_SYSTEM: &str = r#"你是概念登记表的命名裁决员。学习者声明已会的内容正在铸概念入册，对每条提名，依据它的近邻候选（登记表现有概念 + 入选理由），逐条裁决「复用 | 新铸」：
-- 复用 = 该提名的名字或定义其实是候选中某个既有概念的另一投影——该概念已在册，不重铸新行；提名名会落为该概念的活跃别名。
-- 新铸 = 提名确实是登记表里没有的新概念。
-判据：定义近邻/名字近形只是机械线索；拿不准时按「同一概念用了两个不同名字应复用既有名」与候选定义比对裁决——宁可复用也不重铸同义概念，但确实不同的对象不要硬并成一条。
+/// 命名门复用裁决的评审系统提示词（j04 reuse 通道，声明面的窄化版；ac2 Q2
+/// 去除单向复用偏置、显式要求比对候选原定义并禁止跨学科异义复用）：仅当
+/// 机械面无法定夺、且近邻候选非空时才送裁；裁决落池必经登记单点。失败 =
+/// 如实失败（零部分写入），不绕门。
+pub const REUSE_RULING_SYSTEM: &str = r#"你是概念登记表的命名裁决员。学习者声明已会的内容正在铸概念入册，对每条提名，依据它的近邻候选（登记表现有概念 + 入选理由 + 候选原定义），逐条裁决「复用 | 新铸」：
+- 复用 = 提名与候选在**同一学科语境下指向同一核心定义对象**，只是不同名字或措辞的投影——该概念已在册，不重铸新行；提名名会落为该概念的活跃别名。
+- 新铸 = 提名与候选的核心定义对象或学科语境不同（哪怕名字相同或近形，如化学反应原子守恒的「质量守恒」与流体控制体通量守恒的「质量守恒方程」、数学「域」与程序「作用域」、物理「场」与数据库「字段」），必须各自独立成条、不得复用。
+判据：定义近邻/名字近形只是机械召回线索，必须逐字比对提名定义与候选原定义——仅当两者在同一学科语境下描述同一核心定义对象时才裁「复用」；核心对象或学科边界不同时，一律裁「新铸」，绝不把跨学科同名/近形概念硬并成一条。
 只输出 JSON（除它之外不输出任何字符）：{"rulings":[{"name":"<提名名逐字照抄>","verdict":"reuse","concept_id":"<该提名候选清单里真实存在的 concept_id>"} 或 {"name":"<提名名逐字照抄>","verdict":"mint"}]}。每条提名恰一条裁决，不得遗漏、不得发明候选之外的 concept_id。"#;
 
 /// 概念铸造调用的系统提示词（装配模板走 user 消息——structure_gen 同款双段
@@ -222,6 +223,69 @@ pub fn normalize_nominations(
     (kept, warnings)
 }
 
+/// 跨学科同名新铸的限定正名消歧（ac2 Q6）：活跃命名池维持正名全局唯一不变量；
+/// 当精确同名命中但复用裁决判定为跨学科异义（`mint`）时，从提名出处或课程/块语境
+/// 提取简短限定词拼成 `原名（限定词）`，并与 `occupied_normalized` 查重（若限定名
+/// 仍占池，依次追加 `·2` / `·3` ... 直到活跃池唯一），同时把选中的归一化名写入
+/// `occupied_normalized` 以防同批内二次碰撞。
+pub fn disambiguate_homonym_name(
+    base_name: &str,
+    source_hint: &str,
+    context_qualifier: &str,
+    occupied_normalized: &mut std::collections::HashSet<String>,
+) -> String {
+    let base = base_name.trim();
+    let clean_qualifier = |raw: &str| -> String {
+        let trimmed = raw
+            .trim()
+            .trim_matches(|ch: char| {
+                ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        '（' | '）' | '(' | ')' | '「' | '」' | '《' | '》' | '。' | '，' | '、' | '：' | ':'
+                    )
+            });
+        // 取首段简短语境标签（遇到常见分隔符截断，再限长 12 字）。
+        let head = trimmed
+            .split(['—', '－', '-', '：', ':', '，', '、', '/', '|', '（', '('])
+            .next()
+            .unwrap_or(trimmed)
+            .trim();
+        let concise: String = head.chars().take(12).collect();
+        concise
+    };
+    let is_boilerplate = |text: &str| {
+        matches!(
+            text.trim(),
+            "" | "声明自述" | "已会声明" | "basis-declaration" | "学习者自述" | "自述"
+        )
+    };
+    let base_norm = super::defnear::normalize(base);
+    let qualifier = [source_hint, context_qualifier]
+        .into_iter()
+        .filter(|raw| !is_boilerplate(raw))
+        .map(clean_qualifier)
+        .find(|cand| {
+            let norm = super::defnear::normalize(cand);
+            !norm.is_empty() && norm != base_norm
+        })
+        .unwrap_or_default();
+
+    let mut suffix = 1usize;
+    loop {
+        let candidate = match (qualifier.is_empty(), suffix) {
+            (false, 1) => format!("{base}（{qualifier}）"),
+            (false, n) => format!("{base}（{qualifier}·{n}）"),
+            (true, n) => format!("{base}（{}）", n + 1),
+        };
+        let norm = super::defnear::normalize(&candidate);
+        if occupied_normalized.insert(norm) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +384,41 @@ mod tests {
         let (kept, warnings) = normalize_nominations(flood);
         assert_eq!(kept.len(), MAX_DECLARED_CONCEPTS);
         assert_eq!(warnings.len(), 1, "截断必须出警告");
+    }
+
+    /// ac2 Q2：REUSE_RULING_SYSTEM 必须去除「宁可复用也不重铸」单向偏置，
+    /// 明确「同一学科语境与核心定义对象」才复用，跨学科异义必须新铸。
+    #[test]
+    fn reuse_ruling_system_forbids_cross_domain_merge_and_removes_one_sided_bias() {
+        assert!(
+            !REUSE_RULING_SYSTEM.contains("宁可复用"),
+            "不得保留单向复用偏置：{REUSE_RULING_SYSTEM}"
+        );
+        assert!(
+            REUSE_RULING_SYSTEM.contains("原定义"),
+            "必须显式指向候选原定义：{REUSE_RULING_SYSTEM}"
+        );
+        assert!(
+            REUSE_RULING_SYSTEM.contains("同一学科语境")
+                && REUSE_RULING_SYSTEM.contains("跨学科"),
+            "必须明确同一学科语境复用与跨学科不得复用：{REUSE_RULING_SYSTEM}"
+        );
+    }
+
+    #[test]
+    fn disambiguate_homonym_name_uses_source_or_context_and_avoids_collisions() {
+        let mut occupied: std::collections::HashSet<String> = [
+            crate::learning_graph::defnear::normalize("质量守恒"),
+            crate::learning_graph::defnear::normalize("质量守恒（流体控制体）"),
+        ]
+        .into_iter()
+        .collect();
+        // 非模板 source 优先；已占池则递增后缀直到唯一。
+        let first = disambiguate_homonym_name("质量守恒", "流体控制体", "空气动力学", &mut occupied);
+        assert_eq!(first, "质量守恒（流体控制体·2）");
+        // 模板 source（声明自述）回落到 context_qualifier。
+        let second = disambiguate_homonym_name("质量守恒", "声明自述", "流体力学基础—控制体", &mut occupied);
+        assert_eq!(second, "质量守恒（流体力学基础）");
     }
 
     /// 提示词资产：占位符双向互锁 + 围栏 + 注册表自洽（structure_prompts 同款三闸）。

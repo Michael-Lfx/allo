@@ -344,6 +344,11 @@ impl CoachBatchDraft {
             .iter()
             .map(|entry| entry.concept_id.clone())
             .collect();
+        let registry_by_id: HashMap<&str, &super::defnear::RegistryEntry> = facts
+            .registry_entries
+            .iter()
+            .map(|entry| (entry.concept_id.as_str(), entry))
+            .collect();
         let mut auto_reusals: HashMap<String, String> = HashMap::new();
         for mint in &batch.mints {
             let key = mint.canonical.trim().to_lowercase();
@@ -356,6 +361,14 @@ impl CoachBatchDraft {
                     .is_some_and(|(owner, _)| owner != host_id)
             });
             if alias_conflict {
+                continue;
+            }
+            if let Some(host_entry) = registry_by_id.get(host_id.as_str())
+                && !super::defnear::exact_name_auto_reusable(
+                    &mint.definition,
+                    &host_entry.definition,
+                )
+            {
                 continue;
             }
             auto_reusals.insert(key, host_id.clone());

@@ -292,3 +292,21 @@ async fn graph_concepts_other_courses_carries_ids_and_excludes_self() {
     assert_eq!(row.other_courses.len(), 1);
     assert_eq!(row.other_courses[0].course_id, course_x);
 }
+
+/// ac2 Q1 双保险：即使表里残留 deprecated=0 的零引用幽灵行，concepts_overview
+/// 也不得将其暴露给总览页。
+#[tokio::test]
+#[serial_test::serial]
+async fn concepts_overview_excludes_unreferenced_ghost_rows() {
+    let (service, _owner) = seeded_service().await;
+    let live_id = concept_uuid();
+    let ghost_id = concept_uuid();
+    seed_concept(&service, &live_id, "活课概念", "在学课引用的概念", "[]", false).await;
+    seed_concept(&service, &ghost_id, "零引用幽灵", "无任何未删课引用", "[]", false).await;
+    let _ = seed_course(&service, "在学课", &[("节点一", &live_id, "teaches")]).await;
+
+    let rows = service.concepts_overview().await.unwrap();
+    let names: Vec<&str> = rows.iter().map(|row| row.canonical.as_str()).collect();
+    assert_eq!(names, vec!["活课概念"]);
+}
+

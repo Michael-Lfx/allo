@@ -26,11 +26,13 @@ pub struct RegistryEntry {
     pub active_aliases: Vec<String>,
 }
 
-/// 近邻候选（评审裁决的指向面；`reason` 供评审消息与人读报告）。
+/// 近邻候选（评审裁决的指向面；`definition` 与 `reason` 供声明面与生长面
+/// 双边评审消息比对原定义、防止跨学科同名/近形错并）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeighborCandidate {
     pub concept_id: String,
     pub canonical: String,
+    pub definition: String,
     pub reason: String,
 }
 
@@ -242,6 +244,7 @@ pub fn assemble_neighbors(nomination: &Nomination, registry: &[RegistryEntry]) -
                 NeighborCandidate {
                     concept_id: entry.concept_id.clone(),
                     canonical: entry.canonical.clone(),
+                    definition: entry.definition.clone(),
                     reason: "名字精确占用（该名字已是登记表活跃名）".into(),
                 },
             );
@@ -256,6 +259,7 @@ pub fn assemble_neighbors(nomination: &Nomination, registry: &[RegistryEntry]) -
                 NeighborCandidate {
                     concept_id: entry.concept_id.clone(),
                     canonical: entry.canonical.clone(),
+                    definition: entry.definition.clone(),
                     reason: "定义归一化后与该概念逐字相同".into(),
                 },
             );
@@ -269,6 +273,7 @@ pub fn assemble_neighbors(nomination: &Nomination, registry: &[RegistryEntry]) -
                 NeighborCandidate {
                     concept_id: entry.concept_id.clone(),
                     canonical: entry.canonical.clone(),
+                    definition: entry.definition.clone(),
                     reason: format!("定义近邻（相似度 {similarity:.2}）"),
                 },
             );
@@ -284,6 +289,7 @@ pub fn assemble_neighbors(nomination: &Nomination, registry: &[RegistryEntry]) -
                 NeighborCandidate {
                     concept_id: entry.concept_id.clone(),
                     canonical: entry.canonical.clone(),
+                    definition: entry.definition.clone(),
                     reason: "名字近形（互包含）".into(),
                 },
             );
@@ -297,6 +303,7 @@ pub fn assemble_neighbors(nomination: &Nomination, registry: &[RegistryEntry]) -
             NeighborCandidate {
                 concept_id: entry.concept_id.clone(),
                 canonical: entry.canonical.clone(),
+                definition: entry.definition.clone(),
                 reason: format!("词面补位（共享二元组 {score}）"),
             },
         );
@@ -315,6 +322,19 @@ pub fn definition_exact_host<'a>(
         return None;
     }
     registry.iter().find(|entry| normalize(&entry.definition) == normalized)
+}
+
+/// 精确同名命中时，新旧定义是否足以机械认定为同一概念（ac2 Q6 跨学科同名防线）：
+/// - 任一定义归一化后为空 → 无可冲突的原定义（兼容历史空定义种子），允许机械复用；
+/// - 归一化逐字相同，或字符 trigram Jaccard ≥ [`DEFINITION_NEAR_THRESHOLD`] → 同义机械复用；
+/// - 双方均有非空定义且相似度低于阈值 → 存在跨学科同名异义风险，不得静默绑定，必须送语义核。
+pub fn exact_name_auto_reusable(nomination_definition: &str, host_definition: &str) -> bool {
+    let left = normalize(nomination_definition);
+    let right = normalize(host_definition);
+    if left.is_empty() || right.is_empty() {
+        return true;
+    }
+    left == right || trigram_jaccard(nomination_definition, host_definition) >= DEFINITION_NEAR_THRESHOLD
 }
 
 #[cfg(test)]
@@ -386,6 +406,55 @@ mod tests {
         };
         let candidates = assemble_neighbors(&nomination, &registry);
         assert_eq!(candidates[0].concept_id, "c1");
+        assert_eq!(candidates[0].definition, "无限逼近的值");
         assert!(candidates[0].reason.contains("精确占用"));
+    }
+
+    #[test]
+    fn assemble_neighbors_carries_registry_definition_on_every_candidate() {
+        let registry = vec![
+            entry(
+                "c1",
+                "质量守恒",
+                "化学反应前后各元素原子数目与总质量保持不变的定律。",
+                &[],
+            ),
+            entry("c2", "动量方程", "控制体动量变化率等于合外力", &[]),
+        ];
+        let nomination = Nomination {
+            name: "定常质量守恒".into(),
+            definition: "流体控制体内质量通量净流入为零".into(),
+        };
+        let candidates = assemble_neighbors(&nomination, &registry);
+        let c1 = candidates
+            .iter()
+            .find(|candidate| candidate.concept_id == "c1")
+            .expect("near-name candidate present");
+        assert_eq!(
+            c1.definition,
+            "化学反应前后各元素原子数目与总质量保持不变的定律。"
+        );
+        let c2 = candidates
+            .iter()
+            .find(|candidate| candidate.concept_id == "c2")
+            .expect("word-face fallback candidate present");
+        assert_eq!(c2.definition, "控制体动量变化率等于合外力");
+    }
+
+    #[test]
+    fn exact_name_auto_reusable_blocks_low_similarity_cross_domain_homonyms() {
+        assert!(!exact_name_auto_reusable(
+            "流体控制体内质量随时间变化率等于净流入质量通量",
+            "化学反应前后各元素原子数目与总质量保持不变的定律。",
+        ));
+        assert!(!exact_name_auto_reusable(
+            "程序中标识符可见与有效的代码范围",
+            "配有加法和乘法且非零元构成群的代数结构",
+        ));
+        assert!(exact_name_auto_reusable(
+            "合并两数得总数的运算",
+            "合并两数得总数的运算方法",
+        ));
+        assert!(exact_name_auto_reusable("有方向的量", ""));
     }
 }

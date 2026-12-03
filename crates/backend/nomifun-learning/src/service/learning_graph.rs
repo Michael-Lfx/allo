@@ -3437,10 +3437,18 @@ impl LearningService {
                 ));
             }
             for candidate in &plan.candidates {
-                lines.push(format!(
-                    "- {}（{}）：{}",
-                    candidate.canonical, candidate.concept_id, candidate.reason
-                ));
+                let definition = candidate.definition.trim();
+                if definition.is_empty() {
+                    lines.push(format!(
+                        "- {}（{}）：{}",
+                        candidate.canonical, candidate.concept_id, candidate.reason
+                    ));
+                } else {
+                    lines.push(format!(
+                        "- {}（{}）：{}｜原定义：{}",
+                        candidate.canonical, candidate.concept_id, candidate.reason, definition
+                    ));
+                }
             }
             if let Some(block) =
                 crate::learning_graph::mint_evidence::render_evidence_block(&plan.evidence)
@@ -3935,7 +3943,7 @@ impl LearningService {
     /// 结构门所需的全部事实（全局已教账按 canonical 名折叠）+ 提名候选集
     /// 装配（j04 复用通道：defnear 机械面）。近形归一（ng.refs.nearform）会
     /// 就地改写批内引用名——因此拿 `&mut`。
-    async fn gate_batch(
+    pub(super) async fn gate_batch(
         &self,
         course_id: &LearningCourseId,
         batch: &mut crate::learning_graph::ProposedBatch,
@@ -4070,13 +4078,21 @@ impl LearningService {
         // 撞名红条打回后模型只会重提同名，烧光重裁预算）。名字唯一池下
         // 「直接引用即可」与「复用落别名」同旨——后者是机械可判定的，不送
         // 模型；对应 ng.mints.collision 红条在此吸收。窄条件：canonical 撞
-        // 池且未入池别名不撞**别的**概念（否则落池 Conflict，照常红条打回）。
+        // 池、未入池别名不撞**别的**概念，且新旧定义兼容（ac2 Q6：跨学科
+        // 低相似定义不得静默劫持，保留 ng.mints.collision 红条并附既有原定义
+        // 指引教练改用带语境限定的正名）。
+        let registry_by_id: HashMap<&str, &crate::learning_graph::defnear::RegistryEntry> =
+            registry_entries
+                .iter()
+                .map(|entry| (entry.concept_id.as_str(), entry))
+                .collect();
         let mut auto_reusals: HashMap<String, String> = HashMap::new();
         let mut auto_reusal_names: Vec<String> = Vec::new();
+        let mut cross_domain_collision_notes: HashMap<String, (String, String)> = HashMap::new();
         for mint in &batch.mints {
             let canonical = mint.canonical.trim();
             let key = canonical.to_lowercase();
-            let Some((host_id, _)) = registry_name_hosts.get(&key) else {
+            let Some((host_id, host_canonical)) = registry_name_hosts.get(&key) else {
                 continue;
             };
             let alias_conflict = mint.aliases.iter().any(|alias| {
@@ -4085,6 +4101,24 @@ impl LearningService {
                     .is_some_and(|(owner, _)| owner != host_id)
             });
             if alias_conflict {
+                continue;
+            }
+            if let Some(host_entry) = registry_by_id.get(host_id.as_str())
+                && !crate::learning_graph::defnear::exact_name_auto_reusable(
+                    &mint.definition,
+                    &host_entry.definition,
+                )
+            {
+                tracing::warn!(
+                    course = course_id.as_str(),
+                    name = canonical,
+                    concept_id = %host_id,
+                    "mint canonical matches existing registry name with low definition similarity — refusing silent auto-reuse (ac2 Q6)"
+                );
+                cross_domain_collision_notes.insert(
+                    canonical.to_owned(),
+                    (host_canonical.clone(), host_entry.definition.trim().to_owned()),
+                );
                 continue;
             }
             tracing::warn!(
@@ -4103,6 +4137,21 @@ impl LearningService {
                         .iter()
                         .any(|name| error.message.contains(&format!("「{name}」"))))
             });
+        }
+        if !cross_domain_collision_notes.is_empty() {
+            for error in &mut errors {
+                if error.kind != "ng.mints.collision" {
+                    continue;
+                }
+                for (name, (owner, host_def)) in &cross_domain_collision_notes {
+                    if error.message.contains(&format!("「{name}」")) {
+                        error.message = format!(
+                            "铸名「{name}」与概念登记表现有概念「{owner}」（原定义：{host_def}）同名但定义差异明显——若属同一学科同一概念，请直接引用「{owner}」不要重复铸名；若属跨学科异义概念，请改用带语境限定的正名（如「{name}（学科/语境限定）」）独立铸名"
+                        );
+                        break;
+                    }
+                }
+            }
         }
 
         // 同批互不供给的机械剪枝（learnhub 约束过滤纯代码同旨——可机械判定
@@ -5759,7 +5808,6 @@ impl LearningService {
             let definition: String = registry_row.try_get("definition").map_err(internal)?;
             let aliases_json: String = registry_row.try_get("aliases_json").map_err(internal)?;
             let doc_version: i64 = registry_row.try_get("doc_version").map_err(internal)?;
-            entries.push((concept_id.clone(), canonical.clone(), definition.clone()));
             let (course_count, ref_count) = usage_counts
                 .get(&concept_id)
                 .copied()
@@ -5768,6 +5816,13 @@ impl LearningService {
                 .get(&concept_id)
                 .map(|set| set.len() as u32)
                 .unwrap_or(0);
+            // ac2 Q1 双保险（ADR-0017 2026-12-03 修正案）：概念总览只暴露有活
+            // 引用（未删课含归档课的节点或已会声明）的活跃概念，零引用幽灵行
+            // 不进入总览与互指关系计算。
+            if course_count == 0 && declared_course_count == 0 {
+                continue;
+            }
+            entries.push((concept_id.clone(), canonical.clone(), definition.clone()));
             rows.push(crate::models::ConceptOverviewRowView {
                 alias_count: Self::alias_views(&aliases_json, doc_version).len() as u32,
                 course_count,
@@ -6764,10 +6819,12 @@ impl LearningService {
         }
 
         // 既有命名门（不得绕过登记单点）：
-        // 1) 名字精确占用 → 机械复用宿主（与生长门 auto_reusals 同口径）；
-        // 2) 定义归一化直定宿主 → 机械复用（defnear 直定不送裁）；
-        // 3) 其余近邻候选非空 → j04 复用裁决通道（一次评审调用，缺席 = 新铸）；
-        //    候选为空 → 干净新铸。
+        // 1) 定义归一化直定宿主 → 无歧义机械复用（defnear 直定不送裁）；
+        // 2) 名字精确占用：仅当定义亦足够兼容（exact_name_auto_reusable）时才机械
+        //    复用；低相似（跨学科同名异义风险，ac2 Q6）不得静默绑定，必须送入复用
+        //    裁决携带候选原定义语义核；
+        // 3) 其余近邻候选非空（含低相似精确同名）→ j04 复用裁决通道（一次评审调用，
+        //    缺席 = 新铸）；候选为空 → 干净新铸。
         let registry = self.registry_entries().await?;
         let mut resolutions: Vec<(String, std::result::Result<String, ()>)> = Vec::new();
         let mut ambiguous: Vec<(
@@ -6779,25 +6836,33 @@ impl LearningService {
                 name: nomination.name.clone(),
                 definition: nomination.definition.clone(),
             };
-            // 1) 名字精确占用（活跃名全库查重，大小写折叠）。
+            // 1) 定义归一化直定宿主。
+            if let Some(host) =
+                crate::learning_graph::defnear::definition_exact_host(&nominate, &registry)
+            {
+                resolutions.push((nominate.name.clone(), Ok(host.concept_id.clone())));
+                continue;
+            }
+            // 2) 名字精确占用（活跃名全库查重，大小写折叠 + 定义兼容守卫 ac2 Q6）。
             let exact = registry.iter().find(|entry| {
-                let names: Vec<&str> = std::iter::once(entry.canonical.as_str())
+                std::iter::once(entry.canonical.as_str())
                     .chain(entry.active_aliases.iter().map(String::as_str))
-                    .collect();
-                names
-                    .iter()
                     .any(|name| {
                         crate::learning_graph::defnear::normalize(name)
                             == crate::learning_graph::defnear::normalize(&nominate.name)
                     })
             });
-            // 2) 定义归一化直定宿主。
-            let direct = crate::learning_graph::defnear::definition_exact_host(&nominate, &registry);
-            if let Some(host) = exact.or(direct) {
+            if let Some(host) = exact
+                && crate::learning_graph::defnear::exact_name_auto_reusable(
+                    &nominate.definition,
+                    &host.definition,
+                )
+            {
                 resolutions.push((nominate.name.clone(), Ok(host.concept_id.clone())));
                 continue;
             }
-            // 3) 近邻候选（剥掉词面补位——那是评审保底可见面，不是复用信号）。
+            // 3) 近邻候选（含低相似精确同名——assemble_neighbors 会把精确占用宿主放首位
+            //    并带原定义；剥掉词面补位——那是评审保底可见面，不是复用信号）。
             let strong: Vec<_> = crate::learning_graph::defnear::assemble_neighbors(
                 &nominate,
                 &registry,
@@ -6826,10 +6891,18 @@ impl LearningService {
                     nomination.name, nomination.definition
                 ));
                 for candidate in candidates {
-                    user.push_str(&format!(
-                        "  - {}（{}）— {}\n",
-                        candidate.canonical, candidate.concept_id, candidate.reason
-                    ));
+                    let definition = candidate.definition.trim();
+                    if definition.is_empty() {
+                        user.push_str(&format!(
+                            "  - {}（{}）— {}\n",
+                            candidate.canonical, candidate.concept_id, candidate.reason
+                        ));
+                    } else {
+                        user.push_str(&format!(
+                            "  - {}（{}）— {}｜原定义：{}\n",
+                            candidate.canonical, candidate.concept_id, candidate.reason, definition
+                        ));
+                    }
                 }
             }
             let raw = match crate::generation::complete_json_coach(
@@ -6920,6 +6993,18 @@ impl LearningService {
             }
             _ => return Err(AppError::NotFound(format!("course {course_id}"))),
         }
+        let mut occupied_normalized: HashSet<String> = registry
+            .iter()
+            .flat_map(|entry| {
+                std::iter::once(entry.canonical.as_str())
+                    .chain(entry.active_aliases.iter().map(String::as_str))
+                    .map(crate::learning_graph::defnear::normalize)
+            })
+            .collect();
+        let context_qualifier = target_rows
+            .first()
+            .map(|row| row.name.as_str())
+            .unwrap_or(goal.as_str());
         let mut concepts: Vec<crate::learning_graph::basis_declaration::DeclaredConceptView> =
             Vec::new();
         let mut minted = 0u32;
@@ -6930,8 +7015,7 @@ impl LearningService {
                 .find(|(name, _)| name == &nomination.name)
                 .map(|(_, resolution)| resolution.clone())
                 .unwrap_or(Err(()));
-            let minted_this = resolution.is_err();
-            let concept_id = match resolution {
+            let (concept_id, resolved_name, minted_this) = match resolution {
                 Ok(host) => {
                     // 复用即落池（登记单点幂等：宿主已含活跃同名 = Skipped）。
                     let spec = crate::learning_graph::alias_records::AliasSpec::projection(
@@ -6946,12 +7030,31 @@ impl LearningService {
                     )
                     .await?;
                     reused += 1;
-                    host
+                    (host, nomination.name.clone(), false)
                 }
                 Err(()) => {
+                    // ac2 Q6：精确同名跨学科异义经复用裁决判 `mint` 时，改用带语境
+                    // 限定的唯一正名独立铸名，保持活跃正名全局唯一且不回退劫持原宿主。
+                    let norm_name = crate::learning_graph::defnear::normalize(&nomination.name);
+                    let target_name = if occupied_normalized.contains(&norm_name) {
+                        let disambiguated = basis::disambiguate_homonym_name(
+                            &nomination.name,
+                            &nomination.source,
+                            context_qualifier,
+                            &mut occupied_normalized,
+                        );
+                        warnings.push(format!(
+                            "概念「{}」与登记表跨学科同名，已按限定正名「{}」独立铸名",
+                            nomination.name, disambiguated
+                        ));
+                        disambiguated
+                    } else {
+                        occupied_normalized.insert(norm_name);
+                        nomination.name.trim().to_owned()
+                    };
                     // 事务内幂等重查防并发（与生长落库同律）：并发铸名撞池
                     // = 复用既有概念（警告留痕）。
-                    let key = nomination.name.trim().to_lowercase();
+                    let key = target_name.trim().to_lowercase();
                     let existing: Option<String> = sqlx::query_scalar(
                         "SELECT concept_id FROM learning_concept_registry \
                          WHERE (lower(canonical) = ? \
@@ -6969,11 +7072,11 @@ impl LearningService {
                         Some(concept_id) => {
                             warnings.push(format!(
                                 "概念「{}」在铸名落库时撞登记表现有名，已改为复用",
-                                nomination.name
+                                target_name
                             ));
                             let spec =
                                 crate::learning_graph::alias_records::AliasSpec::projection(
-                                    &nomination.name,
+                                    &target_name,
                                     Some(&nomination.definition),
                                     Some(&nomination.source),
                                 );
@@ -6984,7 +7087,7 @@ impl LearningService {
                             )
                             .await?;
                             reused += 1;
-                            concept_id
+                            (concept_id, target_name, false)
                         }
                         None => {
                             let concept_id = LearningConceptId::new().into_string();
@@ -6994,7 +7097,7 @@ impl LearningService {
                                  VALUES (?, ?, '[]', ?, ?, ?, ?)",
                             )
                             .bind(&concept_id)
-                            .bind(nomination.name.trim())
+                            .bind(target_name.trim())
                             .bind(nomination.definition.trim())
                             // 来源标记（m2 定案：恒 'basis-declaration'——
                             // 概念行来源徽标与「来自哪次声明」反查的锚点）。
@@ -7005,7 +7108,7 @@ impl LearningService {
                             .await
                             .map_err(internal)?;
                             minted += 1;
-                            concept_id
+                            (concept_id, target_name, true)
                         }
                     }
                 }
@@ -7017,7 +7120,7 @@ impl LearningService {
                 concepts.push(
                     crate::learning_graph::basis_declaration::DeclaredConceptView {
                         concept_id,
-                        name: nomination.name.clone(),
+                        name: resolved_name,
                         minted: minted_this,
                     },
                 );
@@ -7163,8 +7266,10 @@ impl LearningService {
         })
     }
 
-    /// 撤销本课全部已会声明（删锚行）：概念留池——登记表全局有效，来源标
-    /// 记保留不抹；已知投影收缩随锚行删除自然生效。返回删除的声明数。
+    /// 撤销本课全部已会声明（删锚行）：单事务删锚行并自动退役已无任何未删课
+    /// （含归档课）引用的孤儿概念（`deprecated = 1`，表行与来源标记保留供历史
+    /// 审计，不再参与新课复用）；仍被其他未删课引用的概念留在活跃池。返回删除
+    /// 的声明数。
     pub async fn revoke_basis(
         &self,
         user_id: &UserId,
@@ -7181,30 +7286,77 @@ impl LearningService {
         self.require_live_graph_course(course_id).await?;
         let slot_key = format!("basis-declare-{}", course_id.as_str());
         let _slot = self.acquire_generation_slot(user_id, slot_key)?;
+        let now = now_ms();
+        let mut transaction = self.pool.begin().await.map_err(internal)?;
         let result = sqlx::query("DELETE FROM learning_basis_declarations WHERE course_id = ?")
             .bind(course_id.as_str())
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await
             .map_err(internal)?;
         let revoked = result.rows_affected() as u32;
+        let retired = if revoked > 0 {
+            retire_orphaned_concepts_tx(&mut transaction, now).await?
+        } else {
+            0
+        };
+        transaction.commit().await.map_err(internal)?;
         if revoked > 0 {
             tracing::info!(
                 course = course_id.as_str(),
                 revoked,
-                "已会声明撤销：锚行已删，概念留池（声明可撤、概念不灭）"
+                retired,
+                "已会声明撤销：锚行已删，无活引用概念自动退役（表行与来源标记保留）"
             );
             self.emit_graph_event(
                 course_id,
                 "basis_revoked",
                 serde_json::json!({
                     "phase": crate::events::phase::BASIS_REVOKED,
-                    "text": "已会声明已撤销：本课已知投影收缩，铸出的概念保留",
+                    "text": "已会声明已撤销：本课已知投影收缩，无活引用概念已退出活跃命名池",
                     "revoked": revoked,
                 }),
             );
         }
         Ok(revoked)
     }
+}
+
+/// 孤儿概念自动退役单源（ac2 Q1，ADR-0017 2026-12-03 修正案）：在删课
+/// （`delete_course` / `delete_courses_by_title`）与撤声明（`revoke_basis`）
+/// 事务尾执行。将全库已无任何未删课程（含归档课，`deleted_at IS NULL`）的
+/// `learning_lesson_concepts` 或 `learning_basis_declarations` 引用的活跃概念
+/// 置为 `deprecated = 1`；保留历史表行（零 DELETE），供审计/日志按 `concept_id`
+/// 反查。与迁移 `072_learning_concept_orphan_retire_backfill.sql` 同一语义口径。
+pub(super) async fn retire_orphaned_concepts_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    now: i64,
+) -> Result<u64, AppError> {
+    let result = sqlx::query(
+        "UPDATE learning_concept_registry \
+         SET deprecated = 1, updated_at = ? \
+         WHERE deprecated = 0 \
+           AND NOT EXISTS ( \
+               SELECT 1 \
+               FROM learning_lesson_concepts lc \
+               JOIN learning_lessons l ON l.lesson_id = lc.lesson_id \
+               JOIN learning_modules m ON m.module_id = l.module_id \
+               JOIN learning_courses c ON c.course_id = m.course_id \
+               WHERE lc.concept_id = learning_concept_registry.concept_id \
+                 AND c.deleted_at IS NULL \
+           ) \
+           AND NOT EXISTS ( \
+               SELECT 1 \
+               FROM learning_basis_declarations d, json_each(d.concept_ids_json) je \
+               JOIN learning_courses c ON c.course_id = d.course_id \
+               WHERE je.value = learning_concept_registry.concept_id \
+                 AND c.deleted_at IS NULL \
+           )",
+    )
+    .bind(now)
+    .execute(&mut **transaction)
+    .await
+    .map_err(internal)?;
+    Ok(result.rows_affected())
 }
 
 /// 系统动作账本输入（y04）：trigger 决定是否记操作者——只有手动动作记
@@ -7568,13 +7720,17 @@ mod nomination_candidate_render_tests {
             vec![NeighborCandidate {
                 concept_id: "c1".to_owned(),
                 canonical: "波动率".to_owned(),
+                definition: "资产收益率在一段时间内的标准差".to_owned(),
                 reason: "定义近邻 0.86".to_owned(),
             }],
         );
         let empty = plan("无邻提名", Vec::new());
         let text = LearningService::render_nomination_candidates(&[with_candidates, empty]);
         assert!(text.contains("提名「历史波动率」的候选"), "{text}");
-        assert!(text.contains("- 波动率（c1）：定义近邻 0.86"), "{text}");
+        assert!(
+            text.contains("- 波动率（c1）：定义近邻 0.86｜原定义：资产收益率在一段时间内的标准差"),
+            "{text}"
+        );
         assert!(!text.contains("提名「无邻提名」的候选"), "空块省略：{text}");
         assert!(!text.contains("（登记表无近邻"), "有候选案不注记缺省：{text}");
     }

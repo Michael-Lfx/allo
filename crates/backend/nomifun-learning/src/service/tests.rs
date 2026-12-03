@@ -10826,6 +10826,60 @@ async fn mint_colliding_with_registry_name_is_mechanically_reused() {
     );
 }
 
+/// ac2 Q6：生长门精确同名但定义明显冲突（跨学科异义，如化学质量守恒 vs 流体
+/// 控制体质量守恒）时，不得机械吸收为 `auto_reusals` 静默劫持；必须保留
+/// `ng.mints.collision` 红条并附原定义，指引教练改用带语境限定的正名。
+#[tokio::test]
+async fn mint_colliding_with_cross_domain_definition_is_not_silently_auto_reused() {
+    let (service, _knowledge, _owner) = job_test_service().await;
+    let (course_id, _a, _b) = seed_graph_course(&service).await;
+    let course = nomifun_common::LearningCourseId::parse(&course_id).unwrap();
+    let chem_id = LearningConceptId::new().into_string();
+    sqlx::query(
+        "INSERT INTO learning_concept_registry \
+         (concept_id, canonical, aliases_json, definition, created_at, updated_at) \
+         VALUES (?, '质量守恒', '[]', '化学反应前后各元素原子数目与总质量保持不变的定律。', 1, 1)",
+    )
+    .bind(&chem_id)
+    .execute(service.pool_for_tests())
+    .await
+    .unwrap();
+
+    let mut batch: crate::learning_graph::ProposedBatch = serde_json::from_str(
+        r#"{
+            "nodes": [
+                {"title": "控制体质量守恒", "purpose": "流体质量平衡", "intent": "i", "scope": "s", "est": 15,
+                 "teaches": [{"name": "质量守恒", "tier": "know"}], "assumes": []}
+            ],
+            "mints": [
+                {"canonical": "质量守恒", "aliases": [], "definition": "流体控制体内质量随时间变化率等于净流入质量通量"}
+            ],
+            "new_aliases": [],
+            "note": "跨学科撞名"
+        }"#,
+    )
+    .unwrap();
+
+    let outcome = service.gate_batch(&course, &mut batch).await.unwrap();
+    assert!(
+        outcome.auto_reusals.is_empty(),
+        "跨学科低相似撞名不得静默吸收为 auto_reusals：{:?}",
+        outcome.auto_reusals
+    );
+    let collision = outcome
+        .errors
+        .iter()
+        .find(|error| error.kind == "ng.mints.collision")
+        .expect("跨学科撞名必须保留 ng.mints.collision 红条");
+    assert!(
+        collision
+            .message
+            .contains("化学反应前后各元素原子数目与总质量保持不变的定律"),
+        "撞名红条必须附既有概念原定义以便教练区分同义/异义：{}",
+        collision.message
+    );
+}
+
 /// 铸名 source 出处（t8，attestation 口径）：mint 带 source → registry 行
 /// 落 source 列；缺省合法（NULL），门禁不因缺 source 打回。
 #[tokio::test]
