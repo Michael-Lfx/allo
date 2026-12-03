@@ -49,7 +49,7 @@
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
 | `ac4` | 建课弹窗缺失基础声明/程度声明输入口与前后端契约断层 | research | — | closed | [tickets/ac4-create-modal-missing-basis-and-proficiency.md](tickets/ac4-create-modal-missing-basis-and-proficiency.md) |
-| `ac10` | 基础声明课程行持久化与重生成补传（后端已合入；**输入口重议中，Q35**） | task | — | open | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
+| `ac10` | 基础声明课程行持久化 + 重生成补传 + 建课弹窗文字链输入口（Q35 = a） | task | — | closed（后端真机九项 PASS；前端静态闸绿，目验欠账） | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
 | `ac5` | 已会声明在进阶与中间态场景下的覆盖天花板与地板以下失灵 | research | `ac4` | closed | [tickets/ac5-basis-declaration-ceiling-and-open-floor.md](tickets/ac5-basis-declaration-ceiling-and-open-floor.md) |
 | `ac5-1` | 入口清单里「暂无对应知识组」的门改为不可勾选的前提自检参考项（Q26） | task | — | closed | [tickets/ac5-1-gate-reference-items.md](tickets/ac5-1-gate-reference-items.md) |
 | `ac5-2` | goal-decomposition 的「从零基础起排」措辞按起点地板条件化（Q24，挂开关） | task | `ac10` | open（已并回 3e156235a，缺省 off；结构臂 A/B 待跑） | [tickets/ac5-2-goal-decomposition-floor-wording.md](tickets/ac5-2-goal-decomposition-floor-wording.md) |

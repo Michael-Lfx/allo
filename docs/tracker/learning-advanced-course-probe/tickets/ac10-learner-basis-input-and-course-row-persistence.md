@@ -2,7 +2,7 @@
 id: ac10
 title: 基础声明输入口、课程行持久化与重生成补传
 type: task
-status: open
+status: closed
 assignee:
 blocked_by: []
 part_of: map.md
@@ -115,3 +115,35 @@ part_of: map.md
   取样前需再长一批。
 
 **前端部分待办**：Q35 = a 的文字链 + Q36 文案尚未施工（已合入的折叠区要改）。
+
+## 前端改造（2026-12-04，Q35 = a + Q36，并回 `8b78e08fa`）
+
+- `CreateCourseDialog.tsx`：撤掉 Arco `Collapse` 折叠区，目标框正下方改为一枚安静的
+  原生 `<button type='button' aria-expanded>`（语义 token，次级文字色），默认收起；
+  点开在下方露出单行 Arco `Input`（`maxLength={500}`，aria 标签即链接文案），链接
+  留在上方充当标签 / 开关；再点收起——仅当值为空白时清空，绝不丢弃已输入文字；
+  关闭弹窗且值为空时复位收起态。
+- 文案：`learningGraphBasisLink` zh「已经学过一些？（可选）」/ en "Already know
+  some of this? (optional)"；占位 zh「一句话就行，例如：工科本科，学过流体力学，没
+  学过可压缩流动」；旧键 `learningGraphBasisSection` 对称移除，`gen:i18n` 刷新
+  （12656 键）。请求契约不变：未触碰 → 无 `learner_basis` 键；输入 → trim 后发送。
+- 测试：新增 `CreateCourseDialog.graph-basis.render.test.tsx`（链接可见 / 输入缺席 →
+  点开 → 输入并提交带 `learner_basis` → 未触碰提交无该键 → 双语断言）；
+  `coursePlan.test.ts`、`declarationPlainLanguage.test.ts` 同步。焦点测试 23/23。
+- 闸门：工作树 typecheck / i18n / theme / dead-css 绿；主树聚合闸 `bun run check`
+  EXIT 0（含工作树里超时的 button-layout）。
+
+## Resolution
+
+关闭。交付 = `3a2f7a3b2`（迁移 073 + 课程行单源 + regenerate 补传）+ `7685730a9`
+（折叠区，已被下一条取代）+ `8b78e08fa`（文字链输入口）。后端真机九项 PASS；前端
+静态闸全绿。
+
+遗留与欠账：
+- **真机目验欠账**：建课弹窗的文字链与输入（含 `ac5-1` 入口清单参考项与指路句）
+  只过了单测与静态闸，未在界面目验。
+- `CourseDetail` DTO 不镜像两列声明——课程页无法展示「我的基础」，存量课也无补录
+  / 修改入口（Q16 不做补录界面；展示面记雾区）。
+- 模型扩写程度声明的写回路径真机未触发（单测证据）——唯一试过的内行课目标被
+  `ac13` 挡在结构生成之前。
+- 快捷项（预设水平词）经探针否决（Q37），不做。
