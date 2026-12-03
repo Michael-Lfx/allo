@@ -593,7 +593,7 @@ M0 必须分别列出：
 | [library_actions.rs](../../crates/flowy-app/src/app/library_actions.rs) | 生产本地导入、默认打开与当前后台 Catalog |
 | [model.rs](../../crates/flowy-studio/src/library/model.rs) | 条目缺少来源；favorites 内存状态 |
 | [view.rs](../../crates/flowy-studio/src/library/view.rs) | 本地导入按钮、未接线下载/定位菜单、空态 |
-| [titlebar.rs](../../crates/flowy-app/src/app/titlebar.rs) | section 导航历史与 Back |
+| [app_top_bar.rs](../../crates/flowy-app/src/app/app_top_bar.rs) | section 导航历史与 Back |
 | [DESIGN.md](../../DESIGN.md) | 原生模态、裁切、主题与控件契约 |
 
 ## 附录 B：原始需求与历史记录

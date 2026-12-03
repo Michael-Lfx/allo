@@ -38,9 +38,7 @@ pub use feedback::*;
 pub use layout::{
     ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
 };
-pub use native_titlebar::{
-    rgba_to_win32_colorref, sync_native_titlebar_appearance,
-};
+pub use native_titlebar::sync_native_titlebar_appearance;
 pub use overlays::*;
 pub use panel_resize::{
     PANEL_RESIZE_HIT_W, PanelResizeDrag, PanelResizeEdge, h_resize_handle,

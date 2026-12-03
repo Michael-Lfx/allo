@@ -82,6 +82,7 @@ pub struct Button {
     pill: bool,
     full_width: bool,
     min_width: Option<gpui::Pixels>,
+    height: Option<gpui::Pixels>,
     toggled: Option<bool>,
 }
 impl Button {
@@ -103,6 +104,7 @@ impl Button {
             pill: false,
             full_width: false,
             min_width: None,
+            height: None,
             toggled: None,
         }
     }
@@ -157,6 +159,11 @@ impl Button {
     /// Sets a minimum button width (e.g. `px(72.)` to align sibling actions).
     pub const fn min_width(mut self, value: gpui::Pixels) -> Self {
         self.min_width = Some(value);
+        self
+    }
+    /// Pins a fixed button height (e.g. `top_bar_control_height` inside a 44px top bar).
+    pub const fn height(mut self, value: gpui::Pixels) -> Self {
+        self.height = Some(value);
         self
     }
     pub fn render(
@@ -214,7 +221,9 @@ impl Button {
         )
         .border_1()
         .border_color(colors.border)
-        .h(theme.control_height(self.size))
+        .h(self
+            .height
+            .unwrap_or_else(|| theme.control_height(self.size)))
         .when(self.full_width, Styled::w_full)
         .when_some(self.min_width, Styled::min_w)
         .px(horizontal_padding)

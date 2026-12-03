@@ -78,11 +78,30 @@ impl StudioPanel {
     }
 
     fn sync_active_drawer_tab(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync_active_drawer_tab_inner(true, cx);
+    }
+
+    fn sync_active_drawer_tab_inner(
+        &mut self,
+        backfill_deliverables: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // Evict any failed FilePreview tabs if fallback landed on another failed file.
+        while let DrawerTabId::FilePreview(path) =
+            self.drawer_deck.active().clone()
+        {
+            let path_str = path.to_string_lossy();
+            if self.is_preview_path_failed(&path_str, cx) {
+                self.drawer_deck.close(&DrawerTabId::FilePreview(path));
+            } else {
+                break;
+            }
+        }
         let active = self.drawer_deck.active().clone();
         match active {
             DrawerTabId::Deliverables => {
                 self.inspected_work = None;
-                if self.deliverables.is_none() {
+                if backfill_deliverables && self.deliverables.is_none() {
                     self.deliverables = self
                         .feed
                         .read(cx)
@@ -318,6 +337,7 @@ impl StudioPanel {
                         panel.drawer_deck.close(&DrawerTabId::FilePreview(
                             PathBuf::from(failed_path),
                         ));
+                        panel.sync_active_drawer_tab(cx);
                     }
                     panel.emit_notice(Some("verify.card.failed"), cx);
                     return;
@@ -343,6 +363,7 @@ impl StudioPanel {
             if self.surface != StudioSurface::Board {
                 self.drawer_deck
                     .close(&DrawerTabId::FilePreview(PathBuf::from(target)));
+                self.sync_active_drawer_tab(cx);
             }
             self.emit_notice(Some("verify.card.failed"), cx);
             return;
@@ -362,8 +383,10 @@ impl StudioPanel {
                 ) {
                     self.drawer_deck.set_active(&DrawerTabId::Deliverables);
                 }
+                self.sync_active_drawer_tab(cx);
+            } else {
+                cx.notify();
             }
-            cx.notify();
             return;
         };
         if self.surface != StudioSurface::Board {
@@ -740,7 +763,7 @@ impl StudioPanel {
         }));
     }
 
-    pub(super) fn sync_drawer_files(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn sync_drawer_files(&mut self, cx: &mut Context<'_, Self>) {
         if !self.drawer_open {
             return;
         }
@@ -779,9 +802,11 @@ impl StudioPanel {
             .cloned()
             .collect();
         let mut evicted_failed_preview = false;
+        let mut deck_changed = false;
         for tab in &failed_preview_tabs {
             if self.drawer_deck.close(tab) {
                 evicted_failed_preview = true;
+                deck_changed = true;
             }
         }
         if self
@@ -792,6 +817,10 @@ impl StudioPanel {
         {
             self.preview_state.clear();
             evicted_failed_preview = true;
+        }
+        if deck_changed {
+            self.sync_active_drawer_tab_inner(false, cx);
+            changed = false;
         }
         if evicted_failed_preview {
             self.emit_notice(Some("verify.card.failed"), cx);

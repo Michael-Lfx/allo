@@ -443,6 +443,7 @@ impl FlowyApp {
         theme::Button::new("skills-mine", self.t("skills.mine"))
             .framed()
             .size(theme::ControlSize::Small)
+            .height(theme::top_bar_control_height(&self.theme))
             .render(
                 &self.theme,
                 cx.listener(|app, _event, window, cx| {
@@ -461,12 +462,16 @@ impl FlowyApp {
                 self.t("skills.create"),
             )
             .size(theme::ControlSize::Small)
+            .height(theme::top_bar_control_height(&self.theme))
             .expanded(open)
             .render(
                 &self.theme,
                 cx.listener(|app, _event, _window, cx| {
                     cx.stop_propagation();
-                    app.skills.create_menu = !app.skills.create_menu;
+                    let next = !app.skills.create_menu;
+                    app.close_dock_popovers();
+                    app.prepare_dock_popover_toggle(cx);
+                    app.skills.create_menu = next;
                     cx.notify();
                 }),
             ),

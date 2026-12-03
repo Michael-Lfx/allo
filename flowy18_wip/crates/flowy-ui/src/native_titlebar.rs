@@ -7,8 +7,11 @@
 //! cleanly with no errors or panics.
 
 use crate::ResolvedTheme;
-use gpui::{Rgba, Window};
+#[cfg(any(target_os = "windows", test))]
+use gpui::Rgba;
+use gpui::Window;
 
+#[cfg(any(target_os = "windows", test))]
 fn channel_to_u8(value: f32) -> u8 {
     if value.is_nan() {
         return 0;
@@ -17,8 +20,9 @@ fn channel_to_u8(value: f32) -> u8 {
 }
 
 /// Converts a [`gpui::Rgba`] color into a Win32 `COLORREF` (`0x00BBGGRR`).
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
-pub fn rgba_to_win32_colorref(color: Rgba) -> u32 {
+fn rgba_to_win32_colorref(color: Rgba) -> u32 {
     let r = u32::from(channel_to_u8(color.r));
     let g = u32::from(channel_to_u8(color.g));
     let b = u32::from(channel_to_u8(color.b));

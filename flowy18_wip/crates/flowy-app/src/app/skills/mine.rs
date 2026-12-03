@@ -104,6 +104,7 @@ impl FlowyApp {
         )
         .framed()
         .size(theme::ControlSize::Small)
+        .height(theme::top_bar_control_height(&self.theme))
         .trailing_icon(theme::icons::arrow_right().size(px(14.)))
         .render(
             &self.theme,

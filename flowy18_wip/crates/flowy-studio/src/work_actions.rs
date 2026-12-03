@@ -326,6 +326,16 @@ impl StudioPanel {
         }
     }
 
+    /// Whether a host-mounted global status popover (`Credits` or `EnvStatus`)
+    /// is currently open.
+    #[must_use]
+    pub const fn has_global_status_popover(&self) -> bool {
+        matches!(
+            self.popover,
+            ActivePopover::Credits | ActivePopover::EnvStatus
+        )
+    }
+
     /// Dismisses whichever Studio popover, Board modal, or Board narrow drawer matches `scope`.
     /// Returns `true` when state changed and notified observers.
     pub fn dismiss_overlay(
@@ -347,7 +357,9 @@ impl StudioPanel {
             self.close_board_drawer(cx);
             return true;
         }
-        if self.popover.scope() == Some(scope) {
+        if (scope == "credit-card" && self.popover == ActivePopover::Credits)
+            || self.popover.scope() == Some(scope)
+        {
             self.close_all_popovers();
             cx.notify();
             return true;

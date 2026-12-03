@@ -2206,4 +2206,194 @@ mod tests {
         drop(panel);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[gpui::test]
+    fn drawer_add_tab_trigger_anchors_to_plus_button_not_full_strip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) = build_harness(cx, "add-tab-anchor", true);
+        panel.update(cx, |panel, cx| {
+            panel.surface = StudioSurface::Chat;
+            panel.drawer_open = true;
+            panel.drawer_expanded = true;
+            panel.open_drawer_tab(DrawerTabId::Steps, cx);
+            panel.open_drawer_tab(DrawerTabId::Trace, cx);
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+        draw_settled(cx);
+
+        let drawer_bar = cx
+            .debug_bounds("drawer-top-bar")
+            .expect("drawer-top-bar bounds");
+        let trigger = panel
+            .read_with(cx, |panel, cx| {
+                panel
+                    .ui
+                    .overlays
+                    .read(cx)
+                    .anchor_bounds("drawer-add-tab-trigger")
+            })
+            .expect("drawer-add-tab-trigger anchor must be measured");
+        assert!(
+            f32::from(trigger.size.width) <= 36.0
+                && f32::from(trigger.size.width) >= 24.0,
+            "drawer-add-tab-trigger must wrap strictly the '+' icon button (<= 36px), got {:?}",
+            trigger.size.width
+        );
+        assert!(
+            trigger.left() > drawer_bar.left() + gpui::px(80.),
+            "drawer-add-tab-trigger must sit beside the '+' button, not at strip left edge: trigger={trigger:?} vs bar={drawer_bar:?}"
+        );
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, root, cx) =
+            build_harness(cx, "preview-evict-fallback", true);
+        let work_dir = root.join("files");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let file_a = work_dir.join("alpha.md");
+        let file_b = work_dir.join("beta.md");
+        std::fs::write(&file_a, "# Alpha\nReady body.").unwrap();
+        std::fs::write(&file_b, "# Beta\nFailing body.").unwrap();
+        let a_str = file_a.to_string_lossy().into_owned();
+        let b_str = file_b.to_string_lossy().into_owned();
+
+        let entry_a = flowy_agent::FileEntry {
+            path: a_str.clone(),
+            change: flowy_agent::FileChangeKind::Add,
+            added: 2,
+            removed: 0,
+            binary: false,
+        };
+        let entry_b = flowy_agent::FileEntry {
+            path: b_str.clone(),
+            change: flowy_agent::FileChangeKind::Add,
+            added: 2,
+            removed: 0,
+            binary: false,
+        };
+        let verify_line = |id: &str, path: &str, ok: bool| {
+            flowy_agent::ChatLine::Verification {
+                report_id: id.into(),
+                artifact_path: path.into(),
+                artifact_hash: format!("hash-{id}"),
+                ok,
+                issues: Vec::new(),
+                semantic_hint: None,
+                override_used: false,
+                provenance_warnings: Vec::new(),
+                source_session_id: None,
+            }
+        };
+
+        // Open FilePreview(A) then FilePreview(B) so deck is [Deliverables, A, B] with B active.
+        panel.update(cx, |panel, cx| {
+            let sid = panel.agent.create_router_session().expect("session");
+            panel.open_session(&sid, cx);
+            panel.drawer_open = true;
+            panel.feed.update(cx, |feed, cx| {
+                feed.sync_history(
+                    Some(sid),
+                    flowy_agent::ChatHistory {
+                        pending_user_rows: 0,
+                        rows: vec![
+                            flowy_agent::ChatLine::FileChanges {
+                                files: vec![entry_a.clone(), entry_b.clone()],
+                            },
+                            verify_line("r-a", &a_str, true),
+                            verify_line("r-b", &b_str, true),
+                        ],
+                        streaming: None,
+                        status: flowy_agent::TurnStatus::Completed,
+                        ..flowy_agent::ChatHistory::default()
+                    },
+                    cx,
+                );
+            });
+            panel.set_preview_file(Some(a_str.clone()), cx);
+            panel.set_preview_file(Some(b_str.clone()), cx);
+        });
+        cx.run_until_parked();
+
+        // Mark B failed and run sync_drawer_files -> must evict B, fall back to A,
+        // emit verify.card.failed, and trigger loading A instead of stranding Loading.
+        panel.update(cx, |panel, cx| {
+            let sid = panel.agent.active_session_id().expect("active sid");
+            panel.feed.update(cx, |feed, cx| {
+                feed.sync_history(
+                    Some(sid),
+                    flowy_agent::ChatHistory {
+                        pending_user_rows: 0,
+                        rows: vec![
+                            flowy_agent::ChatLine::FileChanges {
+                                files: vec![entry_a.clone(), entry_b.clone()],
+                            },
+                            verify_line("r-a", &a_str, true),
+                            verify_line("r-b-fail", &b_str, false),
+                        ],
+                        streaming: None,
+                        status: flowy_agent::TurnStatus::Completed,
+                        ..flowy_agent::ChatHistory::default()
+                    },
+                    cx,
+                );
+            });
+            panel.sync_drawer_files(cx);
+            assert_eq!(panel.notice, Some("verify.card.failed"));
+            assert_eq!(
+                panel.drawer_deck.active(),
+                &DrawerTabId::FilePreview(file_a.clone()),
+                "evicting active FilePreview(B) must fall back to FilePreview(A)"
+            );
+            assert_eq!(
+                panel.preview_state.file.as_deref(),
+                Some(a_str.as_str()),
+                "fallback FilePreview(A) must immediately start loading"
+            );
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(
+                matches!(
+                    panel.preview_state.body,
+                    Some(crate::drawer::PreviewBody::Markdown(_))
+                ),
+                "fallback FilePreview(A) must finish loading instead of stranding Loading: {:?}",
+                panel.preview_state.body
+            );
+        });
+
+        // Also verify set_preview_file(None) falling back to WorkInspector restores inspected_work.
+        panel.update(cx, |panel, cx| {
+            panel.close_drawer_tab(&DrawerTabId::FilePreview(file_a.clone()), cx);
+            panel.open_work_inspector(
+                InspectedWork::Session {
+                    id: "child-fallback-1".into(),
+                    title: "Inspect Me".into(),
+                },
+                cx,
+            );
+            panel.set_preview_file(Some(a_str.clone()), cx);
+            assert!(panel.inspected_work.is_none());
+            panel.set_preview_file(None, cx);
+            assert_eq!(
+                panel.drawer_deck.active(),
+                &DrawerTabId::WorkInspector("child-fallback-1".into())
+            );
+            assert!(
+                panel.inspected_work.is_some(),
+                "set_preview_file(None) fallback to WorkInspector must restore inspected_work"
+            );
+        });
+
+        drop(panel);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

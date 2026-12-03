@@ -3,7 +3,7 @@
 use super::{FlowyApp, Screen, Section};
 use flowy_studio::StudioSurface;
 use flowy_ui as theme;
-use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, Context, SharedString, div, prelude::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PushSectionAction {
@@ -63,7 +63,7 @@ impl FlowyApp {
     ) {
         match cmd {
             theme::ShellNavCommand::ToggleDock => self.toggle_dock(cx),
-            theme::ShellNavCommand::OpenSearch => self.open_search_if_main(cx),
+            theme::ShellNavCommand::OpenSearch => self.open_search(cx),
             theme::ShellNavCommand::Back => self.navigate_back(cx),
             theme::ShellNavCommand::Forward => self.navigate_forward(cx),
         }
@@ -152,19 +152,11 @@ impl FlowyApp {
         cx.notify();
     }
 
-    fn open_search_if_main(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_search(&mut self, cx: &mut Context<'_, Self>) {
         if self.screen != Screen::Main {
             return;
         }
         self.open_quick_search(cx);
-    }
-
-    pub(super) fn open_search(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.open_search_if_main(cx);
     }
 
     pub(super) fn navigate_back(&mut self, cx: &mut Context<'_, Self>) {
@@ -215,6 +207,12 @@ impl FlowyApp {
         self.section = section;
         self.close_dock_popovers();
         self.task_menu = None;
+        self.skills.create_menu = false;
+        self.library
+            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
+        self.studio.update(cx, |panel, _| {
+            panel.close_all_popovers();
+        });
         if section == Section::Studio {
             self.notice = None;
         }
@@ -530,7 +528,7 @@ mod tests {
             "prepare_dock_popover_toggle must dismiss credit-card"
         );
 
-        // Close user menu, re-open credit-card, then verify close_overlay dismisses it cleanly.
+        // Close user menu, re-open credit-card, then verify OverlayHost -> StudioPanel::dismiss_overlay dismisses it cleanly.
         app.update(&mut vcx, |app, cx| {
             app.close_user_menu(cx);
         });
@@ -539,12 +537,17 @@ mod tests {
         settle_frames(&mut vcx);
         assert!(vcx.debug_bounds("credit-card").is_some());
         app.update(&mut vcx, |app, cx| {
-            app.close_overlay("credit-card", cx);
+            app.ui.overlays.update(cx, |_, cx| {
+                cx.emit(theme::OverlayEvent::CloseRequested {
+                    scope: "credit-card".into(),
+                    reason: theme::CloseReason::Outside,
+                });
+            });
         });
         settle_frames(&mut vcx);
         assert!(
             vcx.debug_bounds("credit-card").is_none(),
-            "close_overlay(credit-card) must dismiss credit-card"
+            "OverlayEvent::CloseRequested(credit-card) must dismiss credit-card via StudioPanel::dismiss_overlay"
         );
 
         drop(app);
@@ -1022,6 +1025,269 @@ mod tests {
         assert!(
             has_create_menu_item,
             "clicking skills-create in skills-top-bar must open create menu"
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("popover-mutual-exclusion");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        let create_label = app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.ota.checked = true;
+            app.push_section(Section::Library, cx);
+            app.t("skills.create")
+        });
+        settle_frames(&mut vcx);
+
+        // 1. On Library, open library-sort-menu and hover credit-pill:
+        //    hover MUST NOT open Credits while library-sort-menu owns active_scope.
+        let sort_bounds = vcx
+            .debug_bounds("library-sort")
+            .expect("library-sort in library-top-bar");
+        vcx.simulate_click(sort_bounds.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        assert!(vcx.debug_bounds("library-sort-newest").is_some());
+
+        let credit_trigger = app
+            .read_with(&vcx, |app, cx| {
+                app.ui
+                    .overlays
+                    .read(cx)
+                    .anchor_bounds("credit-pill-trigger")
+            })
+            .expect("credit-pill-trigger anchor on Library");
+        vcx.simulate_mouse_move(
+            credit_trigger.center(),
+            None,
+            Modifiers::none(),
+        );
+        settle_frames(&mut vcx);
+        assert!(
+            vcx.debug_bounds("credit-card").is_none(),
+            "hovering credit-pill while library-sort-menu is open must not mount credit-card"
+        );
+        assert!(
+            app.read_with(&vcx, |app, cx| {
+                !app.studio.read(cx).has_global_status_popover()
+            }),
+            "hovering credit-pill while library-sort-menu is open must not arm Credits"
+        );
+
+        // Move cursor off credit-pill before switching sections so hover does
+        // not auto-open Credits on Skills before the explicit click below.
+        vcx.simulate_mouse_move(
+            point(px(40.), px(260.)),
+            None,
+            Modifiers::none(),
+        );
+        settle_frames(&mut vcx);
+
+        // 2. Switching section clears library-sort-menu cleanly.
+        app.update(&mut vcx, |app, cx| {
+            app.push_section(Section::Skills, cx);
+        });
+        settle_frames(&mut vcx);
+        assert!(
+            app.read_with(&vcx, |app, cx| {
+                app.library.read(cx).popup_scope().is_none()
+            }),
+            "apply_section must clear stale Library popup"
+        );
+
+        // 3. On Skills, open credit-card, then open skills-create-menu -> credit-card closes;
+        //    hovering credit-pill while skills-create-menu is open must NOT leave zombie Credits.
+        let skills_credit = app
+            .read_with(&vcx, |app, cx| {
+                app.ui
+                    .overlays
+                    .read(cx)
+                    .anchor_bounds("credit-pill-trigger")
+            })
+            .expect("credit-pill-trigger anchor on Skills");
+        vcx.simulate_click(skills_credit.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        assert!(vcx.debug_bounds("credit-card").is_some());
+
+        let create_bounds = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&create_label)
+                .into_iter()
+                .find(|n| n.visible() && n.role() == Some(gpui::Role::Button))
+                .expect("skills-create visible")
+                .bounds()
+        });
+        vcx.simulate_click(create_bounds.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        assert!(
+            vcx.debug_bounds("credit-card").is_none(),
+            "clicking skills-create while credit-card is open must dismiss credit-card"
+        );
+        vcx.simulate_click(create_bounds.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        assert!(app.read_with(&vcx, |app, _| app.skills.create_menu));
+
+        vcx.simulate_mouse_move(
+            skills_credit.center(),
+            None,
+            Modifiers::none(),
+        );
+        settle_frames(&mut vcx);
+        assert!(
+            app.read_with(&vcx, |app, cx| {
+                !app.studio.read(cx).has_global_status_popover()
+            }),
+            "hovering credit-pill while skills-create-menu is open must not arm zombie Credits"
+        );
+        vcx.simulate_mouse_move(
+            point(px(40.), px(260.)),
+            None,
+            Modifiers::none(),
+        );
+        settle_frames(&mut vcx);
+
+        // 4. Closing skills-create-menu via section switch clears skills.create_menu and stale popovers.
+        app.update(&mut vcx, |app, cx| {
+            app.push_section(Section::More, cx);
+        });
+        settle_frames(&mut vcx);
+        assert!(
+            !app.read_with(&vcx, |app, _| app.skills.create_menu),
+            "apply_section must clear skills.create_menu"
+        );
+        assert!(
+            vcx.debug_bounds("credit-card").is_none(),
+            "no zombie credit-card may appear after closing skills-create-menu"
+        );
+
+        // 5. Open credit-card on More, then switch to Board -> must clear studio popover.
+        let more_credit = app
+            .read_with(&vcx, |app, cx| {
+                app.ui
+                    .overlays
+                    .read(cx)
+                    .anchor_bounds("credit-pill-trigger")
+            })
+            .expect("credit-pill-trigger anchor on More");
+        vcx.simulate_click(more_credit.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        assert!(vcx.debug_bounds("credit-card").is_some());
+        vcx.simulate_mouse_move(
+            point(px(40.), px(260.)),
+            None,
+            Modifiers::none(),
+        );
+        app.update(&mut vcx, |app, cx| {
+            app.push_section(Section::Board, cx);
+            assert!(
+                !app.studio.read(cx).has_global_status_popover(),
+                "apply_section(Board) must clear stale global status popover immediately"
+            );
+        });
+        settle_frames(&mut vcx);
+        assert!(
+            vcx.debug_bounds("credit-card").is_none(),
+            "apply_section(Board) must clear stale global status popover"
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn top_bar_controls_respect_32px_ceiling_at_comfortable_16px_font(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("topbar-32px-ceiling");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        let (mine_label, create_label, explore_label) =
+            vcx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.screen = Screen::Main;
+                    app.ota.checked = true;
+                    app.prefs.density = crate::prefs::Density::Comfortable;
+                    app.prefs.font_size = 16;
+                    app.apply_appearance(window, cx);
+                    app.push_section(Section::Skills, cx);
+                    (
+                        app.t("skills.mine"),
+                        app.t("skills.create"),
+                        app.t("skills.library_explore"),
+                    )
+                })
+            });
+        settle_frames(&mut vcx);
+
+        let find_button_height = |vcx: &mut gpui::VisualTestContext,
+                                  label: &str|
+         -> f32 {
+            vcx.update(|window, _| {
+                f32::from(
+                    window
+                        .find_all_by_label(label)
+                        .into_iter()
+                        .find(|n| {
+                            n.visible() && n.role() == Some(gpui::Role::Button)
+                        })
+                        .unwrap_or_else(|| panic!("missing button {label:?}"))
+                        .bounds()
+                        .size
+                        .height,
+                )
+            })
+        };
+
+        let mine_h = find_button_height(&mut vcx, &mine_label);
+        let create_h = find_button_height(&mut vcx, &create_label);
+        assert!(
+            mine_h <= 32.5,
+            "skills-mine must stay <= 32px at Comfortable/16px, got {mine_h}"
+        );
+        assert!(
+            create_h <= 32.5,
+            "skills-create must stay <= 32px at Comfortable/16px, got {create_h}"
+        );
+
+        // MySkills explore button must also respect <= 32px ceiling.
+        app.update(&mut vcx, |app, cx| {
+            app.push_section(Section::MySkills, cx);
+        });
+        settle_frames(&mut vcx);
+        let explore_h = find_button_height(&mut vcx, &explore_label);
+        assert!(
+            explore_h <= 32.5,
+            "my-skills-explore must stay <= 32px at Comfortable/16px, got {explore_h}"
+        );
+
+        // Library sort button & icon_segment_group must stay aligned and <= 32px.
+        app.update(&mut vcx, |app, cx| {
+            app.push_section(Section::Library, cx);
+        });
+        settle_frames(&mut vcx);
+        let sort_h = f32::from(
+            vcx.debug_bounds("library-sort")
+                .expect("library-sort bounds")
+                .size
+                .height,
+        );
+        let grid_h = f32::from(
+            vcx.debug_bounds("library-view-grid")
+                .expect("library-view-grid bounds")
+                .size
+                .height,
+        );
+        assert!(
+            sort_h <= 32.5 && grid_h <= 32.5,
+            "library top-bar controls must stay <= 32px: sort={sort_h}, grid={grid_h}"
+        );
+        assert!(
+            (sort_h - grid_h).abs() <= 6.0,
+            "library sort and segment height should stay aligned: sort={sort_h}, grid={grid_h}"
         );
 
         drop(app);

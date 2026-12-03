@@ -116,7 +116,7 @@ impl std::fmt::Debug for FilterTabs {
 
 pub fn icon_segment_group(theme: &ResolvedTheme) -> Div {
     div()
-        .h(px(32.))
+        .h(crate::top_bar_control_height(theme))
         .flex()
         .items_center()
         .p(px(2.))

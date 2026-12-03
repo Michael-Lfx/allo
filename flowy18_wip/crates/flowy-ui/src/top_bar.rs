@@ -1,8 +1,8 @@
 //! Unified 44px top-bar chrome, tab strips, badges, and shell navigation controls.
 
 use crate::{
-    ControlVariant, Density, IconButton, ResolvedTheme, TextRole, h_divider,
-    icons, interactive, scroll_area, ui_font,
+    ControlVariant, Density, IconButton, ResolvedTheme, TextRole, UiContext,
+    anchor_trigger, h_divider, icons, interactive, scroll_area, ui_font,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement,
@@ -435,6 +435,7 @@ pub struct TopBarTabStrip {
     scroll_handle: Option<ScrollHandle>,
     tabs: Vec<TopBarTab>,
     on_add: Option<(ElementId, SharedString, ClickHandler)>,
+    add_anchor: Option<(SharedString, UiContext)>,
 }
 
 impl TopBarTabStrip {
@@ -449,6 +450,7 @@ impl TopBarTabStrip {
             scroll_handle: None,
             tabs: Vec::new(),
             on_add: None,
+            add_anchor: None,
         }
     }
 
@@ -459,11 +461,6 @@ impl TopBarTabStrip {
 
     pub fn track_scroll(mut self, handle: &ScrollHandle) -> Self {
         self.scroll_handle = Some(handle.clone());
-        self
-    }
-
-    pub fn tab(mut self, tab: TopBarTab) -> Self {
-        self.tabs.push(tab);
         self
     }
 
@@ -479,6 +476,17 @@ impl TopBarTabStrip {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_add = Some((id.into(), label.into(), Box::new(on_click)));
+        self
+    }
+
+    /// Registers a measured overlay anchor wrapping strictly the trailing `+`
+    /// button rather than the full tab strip.
+    pub fn on_add_anchor(
+        mut self,
+        anchor_id: impl Into<SharedString>,
+        ui: &UiContext,
+    ) -> Self {
+        self.add_anchor = Some((anchor_id.into(), ui.clone()));
         self
     }
 
@@ -522,12 +530,21 @@ impl TopBarTabStrip {
             .child(scroll);
 
         if let Some((add_id, add_label, on_add)) = self.on_add {
+            let anchor_wrap_id: ElementId = (add_id.clone(), "anchor").into();
             let add_btn =
                 IconButton::new(add_id, add_label, icons::plus().size(px(14.)))
                     .variant(ControlVariant::Ghost)
                     .extent(top_bar_control_height(theme))
                     .render(theme, on_add);
-            row = row.child(div().flex_none().child(add_btn));
+            if let Some((anchor_id, ui)) = self.add_anchor {
+                row = row.child(anchor_trigger(
+                    div().id(anchor_wrap_id).flex_none().child(add_btn),
+                    anchor_id,
+                    &ui,
+                ));
+            } else {
+                row = row.child(div().flex_none().child(add_btn));
+            }
         }
         row
     }
@@ -779,8 +796,7 @@ mod tests {
                 let strip = TopBarTabStrip::new("test-tabs", "Open tabs")
                     .scroll_a11y_label("Tab strip scroll area")
                     .track_scroll(&self.scroll_handle)
-                    .tab(pinned_tab)
-                    .tab(dynamic_tab)
+                    .tabs([pinned_tab, dynamic_tab])
                     .on_add("add-tab", "Add tab", move |_, _, _| {
                         events_add.borrow_mut().push("add".into());
                     });
@@ -1039,18 +1055,16 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<'_, Self>,
             ) -> impl IntoElement {
-                let mut strip = TopBarTabStrip::new("overflow-tabs", "Tabs")
+                let strip = TopBarTabStrip::new("overflow-tabs", "Tabs")
                     .track_scroll(&self.scroll_handle)
-                    .on_add("overflow-add", "New tab", |_, _, _| {});
-                for i in 0..10_usize {
-                    strip = strip.tab(
+                    .tabs((0..10_usize).map(|i| {
                         TopBarTab::new(
                             ("overflow-tab", i),
                             format!("Workspace Tab {i}"),
                         )
-                        .active(i == 0),
-                    );
-                }
+                        .active(i == 0)
+                    }))
+                    .on_add("overflow-add", "New tab", |_, _, _| {});
                 let bar = TopBar::new("overflow-top-bar")
                     .surface(TopBarSurface::Card)
                     .center(strip.render(&self.theme))

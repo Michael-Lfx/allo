@@ -255,8 +255,6 @@ impl StudioPanel {
                 )
             });
 
-        let secondary =
-            self.theme.control_colors(theme::ControlVariant::Secondary);
         let trailing = div()
             .flex()
             .flex_none()
@@ -264,39 +262,19 @@ impl StudioPanel {
             .gap(self.theme.space(8.))
             .occlude()
             .when(can_return_to_chat, |row| {
-                let label = self.t("studio.return_to_chat");
                 row.child(
-                    theme::interactive(
+                    theme::Button::new(
                         "return-to-chat",
-                        label.clone(),
-                        &self.theme,
+                        self.t("studio.return_to_chat"),
                     )
-                    .h(control_h)
-                    .px(self.theme.space(10.))
-                    .rounded(self.theme.radius_control())
-                    .border_1()
-                    .border_color(secondary.border)
-                    .bg(secondary.background)
-                    .text_color(secondary.foreground)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .whitespace_nowrap()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .line_height(self.theme.control_line_height())
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(move |style| {
-                        style
-                            .bg(secondary.hover)
-                            .border_color(secondary.hover_border)
-                    })
-                    .child(label)
-                    .on_click(cx.listener(
-                        |panel, _, _, cx| {
+                    .size(theme::ControlSize::Small)
+                    .height(control_h)
+                    .render(
+                        &self.theme,
+                        cx.listener(|panel, _, _, cx| {
                             panel.set_surface(StudioSurface::Chat, cx);
-                        },
-                    )),
+                        }),
+                    ),
                 )
             })
             .when(in_chat, |row| {
@@ -419,9 +397,11 @@ impl StudioPanel {
         if hovered {
             self.credits_close = None;
             // Hovering the credits pill opens the summary only when no other
-            // click-triggered popover is open, so grazing the top bar never
-            // dismisses an active Model or Env popover.
-            if self.popover == ActivePopover::None {
+            // popup or modal is active, so grazing the top bar never overlaps
+            // or dismisses an active menu, Library popup, or dialog.
+            if self.popover == ActivePopover::None
+                && self.ui.overlays.read(cx).active_scope().is_none()
+            {
                 self.popover = ActivePopover::Credits;
                 cx.notify();
             }

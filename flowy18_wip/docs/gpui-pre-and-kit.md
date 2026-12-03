@@ -109,7 +109,7 @@ panel.set_prompt_text(..)  // 写（入队）
 | 字母间距 | `letter_spacing(px(..))` | 无 |
 | RTL 根方向 | `.rtl()` / `.ltr()` | 只有全局 `LayoutDirection` |
 | 输入框构造上下文 | `"EditableText"` | `"Input"` |
-| 修饰键 | `secondary-` | `ctrl-`（`gpui-pre` 的 `Keystroke::parse` 不认 `secondary`） |
+| 修饰键 | `KeyBinding::new("secondary-...", ...)` | `KeyBinding::new` / `Keystroke::parse` 传 `os: None` 不认 `secondary-`（会 panic）；跨端快捷键须改用 `KeyBinding::load`（经 `Keystroke::parse_with_os(source, cx.platform_info().os)` 在 macOS 解析为 `Cmd`、Windows/Linux 解析为 `Ctrl`，见 `flowy-app/src/app/bootstrap.rs`） |
 | 可视细滚动条与 UIA `ScrollPattern` | 原生滚动条 + 默认 UIA `Scroll` | **使用 [`flowy-ui/src/scroll.rs`](../crates/flowy-ui/src/scroll.rs) 的 `scroll_area` / `scroll_list_host`**（基于显式着色的 `gpui_kit::base::Scrollbar` + `ScrollA11yHost`），并由 [`patches/accesskit_windows`](../patches/accesskit_windows/FLOWY_PATCH.md) 通过 `[patch.crates-io]` 注入 Windows UIA `IScrollProvider`；`gpui-pre 0.3.14` 本身无补丁 |
 
 系统托盘**不在缺口里**：`gpui-tray 0.3.0` 用 `gpui-kit` feature 桥接类型图，其真包就是

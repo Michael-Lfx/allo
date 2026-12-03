@@ -13,11 +13,7 @@ impl StudioPanel {
         }
         if self.surface != surface {
             self.invalidate_submission(cx);
-            if !matches!(surface, StudioSurface::Home | StudioSurface::Chat)
-                && self.popover == ActivePopover::DrawerAddTab
-            {
-                self.close_all_popovers();
-            }
+            self.close_all_popovers();
             self.surface = surface;
             if matches!(surface, StudioSurface::Chat) {
                 self.refresh_active_workspace_availability();

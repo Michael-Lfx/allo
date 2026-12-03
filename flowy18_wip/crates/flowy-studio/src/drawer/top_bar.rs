@@ -16,7 +16,7 @@ use crate::panel::{ActivePopover, StudioPanel};
 const DRAWER_COMPACT_PINNED_W: f32 = 340.0;
 
 /// Maximum width when the drawer is toggled into expanded mode on wide windows.
-pub const DRAWER_EXPANDED_MAX_W: f32 = 840.0;
+pub(crate) const DRAWER_EXPANDED_MAX_W: f32 = 840.0;
 
 /// Identity of a tab hosted inside the right-hand workbench drawer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -302,12 +302,8 @@ impl StudioPanel {
                 panel.toggle_popover(ActivePopover::DrawerAddTab);
                 cx.notify();
             }),
-        );
-        let anchored_strip = theme::anchor_trigger(
-            strip.render(&self.theme),
-            "drawer-add-tab-trigger",
-            &self.ui,
-        );
+        )
+        .on_add_anchor("drawer-add-tab-trigger", &self.ui);
 
         let extent = theme::top_bar_control_height(&self.theme);
         let expand_label = if self.drawer_expanded {
@@ -390,7 +386,7 @@ impl StudioPanel {
 
         theme::TopBar::new("drawer-top-bar")
             .surface(theme::TopBarSurface::Card)
-            .leading(anchored_strip)
+            .leading(strip.render(&self.theme))
             .trailing(trailing)
             .render(&self.theme)
             .debug_selector(|| "drawer-top-bar".to_owned())

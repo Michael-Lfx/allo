@@ -1018,11 +1018,11 @@ mod tests {
         });
         vcx.run_until_parked();
 
-        vcx.update(|window, cx| {
+        vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
                 app.screen = Screen::Main;
                 app.ota.checked = true;
-                app.open_search(window, cx);
+                app.open_search(cx);
                 assert_eq!(app.active_dialog, ActiveDialog::QuickSearch);
             });
         });
@@ -1057,7 +1057,7 @@ mod tests {
         {
             let root = test_root(&format!("quick-search-{tag}"));
             let (app, mut vcx) = open_sized_app(cx, &root, width, height);
-            vcx.update(|window, cx| {
+            vcx.update(|_window, cx| {
                 app.update(cx, |app, cx| {
                     app.screen = Screen::Main;
                     app.ota.checked = true;
@@ -1070,7 +1070,7 @@ mod tests {
                             );
                         }
                     }
-                    app.open_search(window, cx);
+                    app.open_search(cx);
                     assert_eq!(app.active_dialog, ActiveDialog::QuickSearch);
                 });
             });

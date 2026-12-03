@@ -177,6 +177,8 @@ impl FlowyApp {
             panel.close_all_popovers();
             cx.notify();
         });
+        self.library
+            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
         self.task_menu = None;
         self.skills.create_menu = false;
         self.ui
@@ -219,19 +221,6 @@ impl FlowyApp {
             }
             "skills-create-menu" => {
                 self.skills.create_menu = false;
-            }
-            "credit-card" => {
-                self.studio.update(cx, |panel, cx| {
-                    if panel.active_popup_scope().is_none() {
-                        panel.close_all_popovers();
-                        cx.notify();
-                    }
-                });
-            }
-            "env-status-popover" => {
-                self.studio.update(cx, |panel, cx| {
-                    panel.dismiss_overlay(scope, cx);
-                });
             }
             "skill-unlock" => {
                 if let state::ActiveDialog::SkillUnlock(id) = self.active_dialog
@@ -418,9 +407,31 @@ impl FlowyApp {
             ),
             cx.observe(&studio, |app, _, cx| {
                 app.sync_section_from_studio(cx);
+                if app.studio.read(cx).has_global_status_popover() {
+                    app.close_dock_popovers();
+                    app.task_menu = None;
+                    app.skills.create_menu = false;
+                    app.library.update(
+                        cx,
+                        flowy_studio::library::LibraryPanel::close_popup,
+                    );
+                }
                 cx.notify();
             }),
-            cx.observe(&library, |_, _, cx| cx.notify()),
+            cx.observe(&library, |app, _, cx| {
+                if app.library.read(cx).popup_scope().is_some() {
+                    app.close_dock_popovers();
+                    app.task_menu = None;
+                    app.skills.create_menu = false;
+                    if app.studio.read(cx).has_global_status_popover() {
+                        app.studio.update(cx, |panel, cx| {
+                            panel.close_all_popovers();
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            }),
             cx.observe(&ui.overlays, |_, _, cx| cx.notify()),
             cx.observe(&ui.theme, |app, _, cx| {
                 app.theme = app.ui.theme.read(cx).resolved();
@@ -1397,13 +1408,13 @@ impl Render for FlowyApp {
                 }
                 app.navigate_forward(cx);
             }))
-            .on_action(cx.listener(|app, _: &OpenSearch, window, cx| {
+            .on_action(cx.listener(|app, _: &OpenSearch, _, cx| {
                 if app.active_dialog != state::ActiveDialog::None
                     && app.active_dialog != state::ActiveDialog::QuickSearch
                 {
                     return;
                 }
-                app.open_search(window, cx);
+                app.open_search(cx);
             }));
         root = root.relative();
         let background = if self.screen == Screen::Login {
@@ -1524,7 +1535,10 @@ impl Render for FlowyApp {
             }
             settings::Picker::None => None,
         };
-        let app_popover_open = menu.is_some() || self.task_menu.is_some();
+        let library_popup_open = self.section == Section::Library
+            && self.library.read(cx).popup_scope().is_some();
+        let app_popover_open =
+            menu.is_some() || self.task_menu.is_some() || library_popup_open;
         if let Some((id, anchor, content)) = menu {
             let popover = if id == "user-menu" {
                 flowy_ui::popover_above(
