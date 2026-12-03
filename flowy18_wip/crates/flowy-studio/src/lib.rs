@@ -25,6 +25,7 @@ pub mod ports;
 mod router_works;
 mod starter;
 mod studio;
+mod studio_top_bar;
 mod work_actions;
 mod workspace_picker;
 pub mod workspaces;

@@ -795,7 +795,7 @@ impl StudioPanel {
                 self.t("auto.conv_title"),
                 &self.theme,
             )
-            .h(self.theme.control_height(ui::ControlSize::Small))
+            .h(ui::top_bar_control_height(&self.theme))
             .px(self.theme.space(8.))
             .rounded(self.theme.radius_control())
             .border_1()

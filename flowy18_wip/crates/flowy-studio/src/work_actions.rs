@@ -229,22 +229,12 @@ impl StudioPanel {
             return Some(session_id.clone());
         }
         if self.drawer_open
-            && self.drawer_tab == crate::drawer::DrawerTab::Trace
+            && matches!(
+                self.drawer_deck.active(),
+                crate::drawer::DrawerTabId::Trace
+            )
         {
-            return match &self.inspected_work {
-                Some(crate::drawer::InspectedWork::Session { id, .. }) => {
-                    Some(id.clone())
-                }
-                Some(crate::drawer::InspectedWork::Receipt(r)) => Some(
-                    r.target_session_id
-                        .clone()
-                        .or_else(|| r.session_hint.clone())
-                        .unwrap_or_else(|| {
-                            crate::ports::UNASSIGNED_QUEUE_SESSION_ID.to_owned()
-                        }),
-                ),
-                None => self.agent.active_session_id(),
-            };
+            return self.agent.active_session_id();
         }
         None
     }

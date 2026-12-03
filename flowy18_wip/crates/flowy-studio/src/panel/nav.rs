@@ -13,6 +13,11 @@ impl StudioPanel {
         }
         if self.surface != surface {
             self.invalidate_submission(cx);
+            if !matches!(surface, StudioSurface::Home | StudioSurface::Chat)
+                && self.popover == ActivePopover::DrawerAddTab
+            {
+                self.close_all_popovers();
+            }
             self.surface = surface;
             if matches!(surface, StudioSurface::Chat) {
                 self.refresh_active_workspace_availability();
@@ -597,21 +602,41 @@ impl StudioPanel {
             self.surface = StudioSurface::Home;
             self.apply_draft_workspace(None);
             self.set_prompt_text("", cx);
-        } else if let Some(crate::drawer::InspectedWork::Session {
-            id, ..
-        }) = &self.inspected_work
-        {
-            let still_exists = sessions.iter().any(|session| {
-                session.id == *id
-                    || (self.agent.session_role(&session.id)
-                        == flowy_agent::SessionRole::Router
-                        && self
-                            .agent
-                            .child_works(&session.id)
-                            .iter()
-                            .any(|work| work.work_id == *id))
-            });
-            if !still_exists {
+        } else {
+            let still_exists = |id: &str| {
+                sessions.iter().any(|session| {
+                    session.id == id
+                        || (self.agent.session_role(&session.id)
+                            == flowy_agent::SessionRole::Router
+                            && self
+                                .agent
+                                .child_works(&session.id)
+                                .iter()
+                                .any(|work| work.work_id == id))
+                })
+            };
+            let dead_ids: Vec<String> =
+                self.inspected_work_cache
+                    .iter()
+                    .filter_map(|(key, work)| match work {
+                        crate::drawer::InspectedWork::Session {
+                            id, ..
+                        } if !still_exists(id) => Some(key.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            let active_inspected_dead = matches!(
+                &self.inspected_work,
+                Some(crate::drawer::InspectedWork::Session { id, .. })
+                    if !still_exists(id)
+            );
+            for dead_id in dead_ids {
+                self.close_drawer_tab(
+                    &crate::drawer::DrawerTabId::WorkInspector(dead_id),
+                    cx,
+                );
+            }
+            if active_inspected_dead {
                 self.reset_drawer();
             }
         }

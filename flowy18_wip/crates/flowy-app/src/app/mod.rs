@@ -1011,6 +1011,7 @@ impl FlowyApp {
             StudioEvent::FetchTurnUsage { turn_id } => {
                 self.fetch_turn_usage(turn_id.clone(), cx);
             }
+            StudioEvent::ShellNav(_) => {}
         }
         if section_synced {
             cx.notify();
