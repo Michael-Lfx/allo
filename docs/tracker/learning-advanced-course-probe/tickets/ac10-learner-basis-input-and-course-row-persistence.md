@@ -38,15 +38,30 @@ part_of: map.md
 
 ## 施工项
 
-1. **迁移**（append-only，`crates/backend/nomifun-db/migrations/`）：`learning_courses`
-   增两列可空文本；模型、仓储、迁移测试同步更新（高风险区，已获裁决）。
+1. **迁移**（append-only，`crates/backend/nomifun-db/migrations/`，续号 073）：
+   `learning_courses` 增两列可空文本；模型、仓储、迁移测试同步更新（高风险区，
+   已获裁决）。存量行处置按活库回执取证定：
+   - **程度声明回填**：`json_extract(structure_json, '$.structure.proficiency_statement')`
+     非空即回填——所有图课程的模型扩写程度声明都在回执里，教练上下文与课时生成
+     今天就读它，是课程事实。
+   - **基础声明不回填**：空列即未声明。现有回执要么是占位「纯零基础（未声明）」，
+     要么是模型写的假设起点；建课输入只在 dev 构建里存在过约一天，不存在真实的
+     用户声明。回执永不写入本列。
 2. **后端**：
-   - 建课落行时写入两列（`service/learning_graph.rs` 建课路径）。
-   - `StructureInput` 改为从课程行读取；首次生成与重生成同源。
-   - 重生成 DTO 增两个可选字段；传入则先更新课程行再重生成。
-   - 回执 `terrain.learner_basis_assumed` 照写（呈现面），不再被当作输入读回。
+   - 列语义：`learner_basis` 只存学习者的声明；`proficiency_statement` 是**生效的
+     程度声明**——建课时用户提供，否则结构生成成功后把模型扩写结果写回（仅当列
+     仍为空）。
+   - 建课落行时写入两列（`service/learning_graph.rs` 建课路径）；`StructureInput`
+     从课程行读取，首次生成与重生成同源。
+   - 重生成 DTO 增两个可选字段：未传沿用课程行；传入则先走同一校验并更新课程行
+     （显式空串 = 清空）。
+   - 回执读者全部切到课程行：重生成、教练上下文、结构挂载、结构修补、已会声明、
+     课时程度声明。基础声明只读列（空即占位路径）；程度声明读列、列为空时才退回
+     快照回执。回执照写（呈现面），不再被当作输入读回。
    - 测试：首次结构生成失败后重生成仍读到原始声明；未声明课程重生成不把占位
-     文案当声明；重生成补传后课程行更新。
+     文案当声明；重生成补传后课程行更新、未传保持、空串清空；列空时模型扩写的
+     程度声明写回；迁移测试含存量行（有回执 → 回填；无回执 → 空；基础声明永不
+     回填）。
 3. **前端**（`ui/src/renderer/pages/learning/`）：
    - `CreateCourseDialog.tsx` 学习图页签折叠区；`coursePlan.ts` 的 `buildPlanRequest`
      图分支带 `learner_basis`；`types.ts` 既有镜像字段保持。
