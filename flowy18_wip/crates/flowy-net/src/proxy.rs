@@ -153,17 +153,8 @@ fn detect_platform_proxy() -> Option<SystemProxyConfig> {
     parse_windows_proxy_settings(true, &proxy_server, proxy_override.as_deref())
 }
 
-#[cfg(target_os = "linux")]
-fn detect_platform_proxy() -> Option<SystemProxyConfig> {
-    None
-}
-
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "linux"
-)))]
-fn detect_platform_proxy() -> Option<SystemProxyConfig> {
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const fn detect_platform_proxy() -> Option<SystemProxyConfig> {
     None
 }
 
@@ -198,7 +189,7 @@ fn command_stdout_with_timeout(
     }
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos"))]
 fn parse_scutil_proxy(text: &str) -> Option<SystemProxyConfig> {
     let mut http_enable = false;
     let mut https_enable = false;
@@ -281,7 +272,7 @@ fn parse_scutil_proxy(text: &str) -> Option<SystemProxyConfig> {
     })
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos"))]
 fn enabled_proxy_url(
     enabled: bool,
     scheme: &str,
@@ -296,7 +287,7 @@ fn enabled_proxy_url(
     Some(format!("{scheme}://{host}:{port}"))
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos"))]
 fn non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
