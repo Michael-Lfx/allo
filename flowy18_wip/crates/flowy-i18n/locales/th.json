@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "ลงสีตามสถานะความสมบูรณ์ของงาน",
   "board.workspace_dist_title": "การกระจายพื้นที่ทำงาน",
   "board.workspace_empty": "ยังไม่มีบันทึกงานในเครื่อง",
-  "board.workspace_task_count": "{count} งาน"
+  "board.workspace_task_count": "{count} งาน",
+  "menubar.file": "ไฟล์",
+  "menubar.edit": "แก้ไข",
+  "menubar.view": "มุมมอง",
+  "menubar.quit": "ออก",
+  "menubar.undo": "เลิกทำ",
+  "menubar.redo": "ทำซ้ำ",
+  "menubar.cut": "ตัด",
+  "menubar.copy": "คัดลอก",
+  "menubar.paste": "วาง",
+  "menubar.select_all": "เลือกทั้งหมด",
+  "menubar.toggle_drawer": "สลับลิ้นชัก"
 }

@@ -49,13 +49,14 @@ pub struct WindowCaptionLabels {
     pub close: SharedString,
 }
 
-/// Compact `30px` warm-ink caption strip with brand mark, drag spacer, and
-/// platform-aware Minimize / Maximize / Close controls.
+/// Compact `30px` warm-ink caption strip with brand mark, optional menu bar,
+/// drag spacer, and platform-aware Minimize / Maximize / Close controls.
 #[must_use]
 pub struct WindowCaptionBar {
     id: ElementId,
     labels: WindowCaptionLabels,
     brand_mark: Option<AnyElement>,
+    menu_bar: Option<AnyElement>,
     on_close: Option<CloseHandler>,
 }
 
@@ -65,12 +66,18 @@ impl WindowCaptionBar {
             id: id.into(),
             labels,
             brand_mark: None,
+            menu_bar: None,
             on_close: None,
         }
     }
 
     pub fn brand_mark(mut self, mark: impl IntoElement) -> Self {
         self.brand_mark = Some(mark.into_any_element());
+        self
+    }
+
+    pub fn menu_bar(mut self, menu: impl IntoElement) -> Self {
+        self.menu_bar = Some(menu.into_any_element());
         self
     }
 
@@ -113,38 +120,70 @@ impl WindowCaptionBar {
         let bar_id = self.id;
         let caption = theme.text_metrics(TextRole::Caption);
 
-        let brand = div()
-            .pl(px(12.))
-            .pr(px(8.))
-            .h_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .when_some(self.brand_mark, |row, mark| {
-                row.child(
-                    div()
-                        .size(px(16.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(mark),
-                )
-            })
-            .child(
+        let brand_mark_slot = self.brand_mark.map(|mark| {
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark)
+        });
+
+        let (left_menu, drag_content) = if let Some(menu) = self.menu_bar {
+            let mark_lead = brand_mark_slot.map(|slot| {
                 div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .font(ui_font())
-                    .text_size(caption.size)
-                    .line_height(caption.line_height)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted())
-                    .child(self.labels.title),
-            );
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(slot)
+            });
+            let menu_wrap = div()
+                .when(mark_lead.is_none(), |d| d.pl(px(10.)))
+                .pr(px(8.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .occlude()
+                .child(menu);
+            let lead = div()
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .children(mark_lead)
+                .child(menu_wrap);
+            (Some(lead), None)
+        } else {
+            let title_el = div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .truncate()
+                .font(ui_font())
+                .text_size(caption.size)
+                .line_height(caption.line_height)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted())
+                .child(self.labels.title)
+                .debug_selector(|| "window-caption-title".to_owned());
+            let brand = div()
+                .pl(px(10.))
+                .pr(px(8.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .children(brand_mark_slot)
+                .child(title_el);
+            (None, Some(brand))
+        };
 
         let drag = div()
             .id((bar_id.clone(), "drag"))
@@ -154,8 +193,10 @@ impl WindowCaptionBar {
             .flex()
             .items_center()
             .window_control_area(WindowControlArea::Drag)
-            .child(brand)
+            .children(drag_content)
             .child(div().flex_1().h_full());
+        #[cfg(test)]
+        let drag = drag.debug_selector(|| "window-caption-drag".to_owned());
 
         // On Windows, `WindowControlArea::Drag` maps to `HTCAPTION`, so letting
         // double-click fall through to `DefWindowProcW` toggles maximize/restore
@@ -340,6 +381,7 @@ impl WindowCaptionBar {
                     .flex()
                     .flex_row()
                     .items_center()
+                    .children(left_menu)
                     .child(drag)
                     .child(buttons),
             )
@@ -353,6 +395,7 @@ impl std::fmt::Debug for WindowCaptionBar {
             .field("id", &self.id)
             .field("labels", &self.labels)
             .field("has_brand_mark", &self.brand_mark.is_some())
+            .field("has_menu_bar", &self.menu_bar.is_some())
             .field("has_on_close", &self.on_close.is_some())
             .finish()
     }
@@ -518,5 +561,77 @@ mod tests {
             .expect("close button remains visible");
         vcx.simulate_click(close_only_bounds.center(), Modifiers::none());
         assert_eq!(closed.get(), 2);
+    }
+
+    #[gpui::test]
+    fn caption_bar_with_menu_bar_omits_title_and_separates_occluded_triggers(
+        cx: &mut TestAppContext,
+    ) {
+        struct MenuHarness {
+            theme: ResolvedTheme,
+            with_menu: bool,
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for MenuHarness {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
+                let mut bar =
+                    WindowCaptionBar::new("test-menu-caption", test_labels());
+                if self.with_menu {
+                    let clicks = Rc::clone(&self.clicks);
+                    bar = bar.menu_bar(
+                        interactive("test-menu-trigger", "File", &self.theme)
+                            .h(px(22.))
+                            .px(px(8.))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                clicks.set(clicks.get() + 1);
+                            })
+                            .debug_selector(|| "test-menu-trigger".to_owned()),
+                    );
+                }
+                div().w(px(600.)).h(px(120.)).child(
+                    bar.render(window, cx, &self.theme)
+                        .debug_selector(|| "test-menu-caption".to_owned()),
+                )
+            }
+        }
+
+        let clicks = Rc::new(Cell::new(0));
+        let (view, vcx) = cx.add_window_view(|_, _| MenuHarness {
+            theme: ResolvedTheme::default(),
+            with_menu: false,
+            clicks: Rc::clone(&clicks),
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(vcx.debug_bounds("window-caption-title").is_some());
+        assert!(vcx.debug_bounds("test-menu-trigger").is_none());
+
+        view.update(vcx, |this, cx| {
+            this.with_menu = true;
+            cx.notify();
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let bar_bounds = vcx
+            .debug_bounds("test-menu-caption")
+            .expect("caption bar paints");
+        assert_eq!(bar_bounds.size.height, px(WINDOW_CAPTION_HEIGHT));
+        assert!(vcx.debug_bounds("window-caption-title").is_none());
+
+        let trigger_bounds = vcx
+            .debug_bounds("test-menu-trigger")
+            .expect("menu trigger paints");
+        let drag_bounds = vcx
+            .debug_bounds("window-caption-drag")
+            .expect("drag spacer paints");
+        assert!(trigger_bounds.right() <= drag_bounds.left());
+
+        vcx.simulate_click(trigger_bounds.center(), Modifiers::none());
+        assert_eq!(clicks.get(), 1);
     }
 }

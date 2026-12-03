@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "कार्य स्वास्थ्य के अनुसार रंगित",
   "board.workspace_dist_title": "कार्यक्षेत्र वितरण",
   "board.workspace_empty": "अभी कोई स्थानीय कार्य रिकॉर्ड नहीं",
-  "board.workspace_task_count": "{count} कार्य"
+  "board.workspace_task_count": "{count} कार्य",
+  "menubar.file": "फ़ाइल",
+  "menubar.edit": "संपादन",
+  "menubar.view": "दृश्य",
+  "menubar.quit": "बाहर निकलें",
+  "menubar.undo": "पूर्ववत करें",
+  "menubar.redo": "फिर से करें",
+  "menubar.cut": "काटें",
+  "menubar.copy": "कॉपी करें",
+  "menubar.paste": "पेस्ट करें",
+  "menubar.select_all": "सभी चुनें",
+  "menubar.toggle_drawer": "ड्रॉअर टॉगल करें"
 }

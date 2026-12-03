@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Coloré selon la santé des tâches",
   "board.workspace_dist_title": "Répartition par espace de travail",
   "board.workspace_empty": "Aucune tâche locale enregistrée",
-  "board.workspace_task_count": "{count} tâches"
+  "board.workspace_task_count": "{count} tâches",
+  "menubar.file": "Fichier",
+  "menubar.edit": "Édition",
+  "menubar.view": "Affichage",
+  "menubar.quit": "Quitter",
+  "menubar.undo": "Annuler",
+  "menubar.redo": "Rétablir",
+  "menubar.cut": "Couper",
+  "menubar.copy": "Copier",
+  "menubar.paste": "Coller",
+  "menubar.select_all": "Tout sélectionner",
+  "menubar.toggle_drawer": "Afficher/masquer le tiroir"
 }

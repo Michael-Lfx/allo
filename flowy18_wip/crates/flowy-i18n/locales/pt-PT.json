@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Colorido por estado das tarefas",
   "board.workspace_dist_title": "Distribuição por área de trabalho",
   "board.workspace_empty": "Ainda sem registos locais de tarefas",
-  "board.workspace_task_count": "{count} tarefas"
+  "board.workspace_task_count": "{count} tarefas",
+  "menubar.file": "Ficheiro",
+  "menubar.edit": "Editar",
+  "menubar.view": "Ver",
+  "menubar.quit": "Sair",
+  "menubar.undo": "Desfazer",
+  "menubar.redo": "Refazer",
+  "menubar.cut": "Cortar",
+  "menubar.copy": "Copiar",
+  "menubar.paste": "Colar",
+  "menubar.select_all": "Selecionar tudo",
+  "menubar.toggle_drawer": "Mostrar/ocultar painel"
 }

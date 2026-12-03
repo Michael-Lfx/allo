@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Diwarnai menurut kesehatan tugas",
   "board.workspace_dist_title": "Distribusi ruang kerja",
   "board.workspace_empty": "Belum ada catatan tugas lokal",
-  "board.workspace_task_count": "{count} tugas"
+  "board.workspace_task_count": "{count} tugas",
+  "menubar.file": "Berkas",
+  "menubar.edit": "Sunting",
+  "menubar.view": "Tampilan",
+  "menubar.quit": "Keluar",
+  "menubar.undo": "Urungkan",
+  "menubar.redo": "Ulangi",
+  "menubar.cut": "Potong",
+  "menubar.copy": "Salin",
+  "menubar.paste": "Tempel",
+  "menubar.select_all": "Pilih semua",
+  "menubar.toggle_drawer": "Alihkan laci"
 }

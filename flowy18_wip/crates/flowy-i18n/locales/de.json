@@ -1239,5 +1239,16 @@
   "board.workspace_dist_sub": "Gefärbt nach Aufgabenstatus",
   "board.workspace_dist_title": "Arbeitsbereichsverteilung",
   "board.workspace_empty": "Noch keine lokalen Aufgabeneinträge",
-  "board.workspace_task_count": "{count} Aufgaben"
+  "board.workspace_task_count": "{count} Aufgaben",
+  "menubar.file": "Datei",
+  "menubar.edit": "Bearbeiten",
+  "menubar.view": "Ansicht",
+  "menubar.quit": "Beenden",
+  "menubar.undo": "Rückgängig",
+  "menubar.redo": "Wiederholen",
+  "menubar.cut": "Ausschneiden",
+  "menubar.copy": "Kopieren",
+  "menubar.paste": "Einfügen",
+  "menubar.select_all": "Alles auswählen",
+  "menubar.toggle_drawer": "Ablage ein-/ausblenden"
 }

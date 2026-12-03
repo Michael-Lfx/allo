@@ -106,10 +106,10 @@ impl FlowyApp {
     pub(super) fn window_caption_bar(
         &self,
         window: &mut Window,
-        cx: &mut gpui::App,
+        cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let is_login = self.screen == super::Screen::Login;
-        theme::WindowCaptionBar::new(
+        let bar = theme::WindowCaptionBar::new(
             "window-caption-bar",
             theme::WindowCaptionLabels {
                 title: crate::brand::product().into(),
@@ -122,9 +122,14 @@ impl FlowyApp {
         .brand_mark(super::product_mark(16.))
         .on_close(move |window, cx| {
             super::bootstrap::handle_main_window_close(is_login, window, cx);
-        })
-        .render(window, cx, &self.theme)
-        .debug_selector(|| "window-caption-bar".to_owned())
+        });
+        let bar = if self.screen == super::Screen::Main {
+            bar.menu_bar(self.caption_menu_bar(cx))
+        } else {
+            bar
+        };
+        bar.render(window, cx, &self.theme)
+            .debug_selector(|| "window-caption-bar".to_owned())
     }
 
     pub(super) fn dock_top_bar(

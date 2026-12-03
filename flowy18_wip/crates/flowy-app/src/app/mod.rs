@@ -6,6 +6,7 @@ mod appearance;
 mod artifact_preview;
 mod automation;
 mod bootstrap;
+mod caption_menu;
 mod cloud_sync;
 mod conversation_actions;
 mod dock;
@@ -145,6 +146,8 @@ pub struct FlowyApp {
     automations: automation::AutomationState,
     shell_watch: Option<Task<()>>,
     subscriptions: Vec<Subscription>,
+    caption_menu: Option<caption_menu::CaptionMenu>,
+    caption_menu_saved_focus: Option<gpui::FocusHandle>,
     /// Programmatic input text waiting for a window; see [`FlowyApp::set_input_text`].
     pending_input_text: std::cell::RefCell<Vec<PendingText>>,
 }
@@ -164,15 +167,17 @@ impl std::fmt::Debug for FlowyApp {
 const BELL_POPOVER_GAP: gpui::Pixels = px(22.);
 
 impl FlowyApp {
-    pub(super) const fn close_dock_popovers(&mut self) {
+    pub(super) fn close_dock_popovers(&mut self) {
         self.user_menu = false;
         self.notification_popover = false;
+        self.close_caption_menu();
     }
 
     pub(super) fn prepare_dock_popover_toggle(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
+        self.close_caption_menu();
         self.studio.update(cx, |panel, cx| {
             panel.close_all_popovers();
             cx.notify();
@@ -221,6 +226,11 @@ impl FlowyApp {
             }
             "skills-create-menu" => {
                 self.skills.create_menu = false;
+            }
+            "caption-menu-file-popover"
+            | "caption-menu-edit-popover"
+            | "caption-menu-view-popover" => {
+                self.close_caption_menu();
             }
             "skill-unlock" => {
                 if let state::ActiveDialog::SkillUnlock(id) = self.active_dialog
@@ -411,7 +421,10 @@ impl FlowyApp {
             ),
             cx.observe(&studio, |app, _, cx| {
                 app.sync_section_from_studio(cx);
-                if app.studio.read(cx).has_global_status_popover() {
+                let studio = app.studio.read(cx);
+                if studio.has_global_status_popover()
+                    || studio.active_board_modal_scope().is_some()
+                {
                     app.close_dock_popovers();
                     app.task_menu = None;
                     app.skills.create_menu = false;
@@ -700,6 +713,8 @@ impl FlowyApp {
             automations: automation::AutomationState::default(),
             shell_watch: None,
             subscriptions,
+            caption_menu: None,
+            caption_menu_saved_focus: None,
             pending_input_text: std::cell::RefCell::new(Vec::new()),
         };
         tracing::debug!(
@@ -1318,6 +1333,13 @@ impl Render for FlowyApp {
             settings::Picker::None
                 if !modal_open
                     && self.screen == Screen::Main
+                    && let Some(active) = self.caption_menu =>
+            {
+                Some(active.popover_id())
+            }
+            settings::Picker::None
+                if !modal_open
+                    && self.screen == Screen::Main
                     && (studio_surface_active
                         || studio_popup_scope
                             == Some("env-status-popover")) =>
@@ -1571,6 +1593,17 @@ impl Render for FlowyApp {
                     "skills-create-menu",
                     "skills-create",
                     self.skills_create_menu(cx).into_any_element(),
+                ))
+            }
+            settings::Picker::None
+                if !modal_open
+                    && self.screen == Screen::Main
+                    && let Some(active) = self.caption_menu =>
+            {
+                Some((
+                    active.popover_id(),
+                    active.id(),
+                    self.caption_menu_popover(active, cx).into_any_element(),
                 ))
             }
             settings::Picker::None => None,
