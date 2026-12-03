@@ -27,6 +27,25 @@ impl crate::panel::StudioPanel {
         }
     }
 
+    pub(crate) fn render_notice_banner(
+        &self,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let notice = self.notice?;
+        let message = self.t(notice);
+        Some(
+            div()
+                .id("studio-notice")
+                .role(gpui::Role::Status)
+                .aria_label(message.clone())
+                .px(self.theme.space(32.))
+                .py(self.theme.space(8.))
+                .font(theme::ui_font())
+                .text_size(self.theme.body_size())
+                .text_color(self.theme.muted())
+                .child(message),
+        )
+    }
+
     pub(crate) fn workspace(
         &self,
         window: &mut Window,
@@ -41,22 +60,9 @@ impl crate::panel::StudioPanel {
             .flex()
             .flex_col();
         if chrome {
-            center_col = center_col.child(self.studio_top_bar(window, cx));
-        }
-        if let Some(notice) = self.notice {
-            let message = self.t(notice);
-            center_col = center_col.child(
-                div()
-                    .id("studio-notice")
-                    .role(gpui::Role::Status)
-                    .aria_label(message.clone())
-                    .px(self.theme.space(32.))
-                    .py(self.theme.space(8.))
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .text_color(self.theme.muted())
-                    .child(message),
-            );
+            center_col = center_col
+                .child(self.studio_top_bar(window, cx))
+                .children(self.render_notice_banner());
         }
         // The drawer sits only beside Home and Chat, never on the Global Visual
         // Board or Automation surfaces.
@@ -70,9 +76,9 @@ impl crate::panel::StudioPanel {
             crate::panel::StudioSurface::Board => self.board_canvas(window, cx),
             crate::panel::StudioSurface::Automation => {
                 if let Some(page) = &self.automation_page {
-                    self.automation_manager(page, window, cx).into_any_element()
+                    self.automation_manager(page, cx).into_any_element()
                 } else {
-                    self.automation_canvas(window).into_any_element()
+                    self.automation_canvas(cx).into_any_element()
                 }
             }
         };
@@ -211,6 +217,16 @@ impl crate::panel::StudioPanel {
                     }
                 }
             }
+        } else if !chrome
+            && !self.has_board_drawer()
+            && !self.host_owns_global_popovers
+            && matches!(
+                self.popover,
+                ActivePopover::EnvStatus | ActivePopover::Credits
+            )
+            && let Some(popover) = self.render_global_status_popover(window, cx)
+        {
+            workspace = workspace.child(popover);
         }
         if self.drawer_resize.is_some() {
             workspace = workspace.child(flowy_ui::panel_resize_capture(

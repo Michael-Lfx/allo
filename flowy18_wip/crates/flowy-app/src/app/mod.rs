@@ -389,6 +389,7 @@ impl FlowyApp {
             let ui = ui.clone();
             cx.new(move |cx| {
                 let mut panel = LibraryPanel::new(Vec::new(), i18n, ui, cx);
+                panel.set_host_top_bar(true);
                 panel.set_loading(true, cx);
                 panel
             })
@@ -1170,7 +1171,32 @@ impl FlowyApp {
         } else if self.section == Section::MySkills {
             canvas.child(self.my_skills_canvas(window, cx))
         } else if self.section == Section::Library {
-            canvas.child(self.library.clone())
+            let library_actions = self
+                .library
+                .update(cx, |panel, cx| panel.render_top_bar_actions(cx));
+            canvas.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.section_top_bar(
+                        "library-top-bar",
+                        self.t("dock.library"),
+                        Some(library_actions),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.library.clone()),
+                    ),
+            )
         } else {
             canvas.child(self.studio.clone())
         };

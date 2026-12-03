@@ -30,19 +30,10 @@ impl StudioPanel {
                 .flex()
                 .items_center()
                 .min_w_0()
-                .child(
-                    div()
-                        .min_w_0()
-                        .font(theme::ui_font())
-                        .text_size(self.theme.body_size())
-                        .line_height(self.theme.control_line_height())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(self.t("dock.board")),
-                );
+                .child(theme::top_bar_title(
+                    self.t("dock.board"),
+                    &self.theme,
+                ));
         }
         if self.surface == StudioSurface::Chat {
             let title = self
@@ -56,20 +47,7 @@ impl StudioPanel {
                 .items_center()
                 .gap(self.theme.space(8.))
                 .min_w_0()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink(1.0)
-                        .font(theme::ui_font())
-                        .text_size(self.theme.body_size())
-                        .line_height(self.theme.control_line_height())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(title),
-                )
+                .child(theme::top_bar_title(title, &self.theme))
                 .when_some(bound_root, |row, root| {
                     let available = self.is_bound_workspace_available(&root);
                     let full_path = crate::ports::display_path(&root);
@@ -166,6 +144,52 @@ impl StudioPanel {
                 });
         }
         div().id("studio-space-breadcrumb")
+    }
+
+    fn render_collapsed_shell_nav(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Option<gpui::Div> {
+        if self.shell_nav.dock_visible {
+            return None;
+        }
+        let labels = theme::ShellNavLabels {
+            toggle_dock: self.t("titlebar.toggle_dock").into(),
+            search: self.t("titlebar.search").into(),
+            back: self.t("titlebar.back").into(),
+            forward: self.t("titlebar.forward").into(),
+        };
+        let weak_panel = cx.entity().downgrade();
+        Some(theme::shell_nav_controls(
+            self.shell_nav,
+            labels,
+            false,
+            &self.theme,
+            move |cmd, _window, cx| {
+                let _ = weak_panel.update(cx, |_, cx| {
+                    cx.emit(StudioEvent::ShellNav(cmd));
+                });
+            },
+        ))
+    }
+
+    /// Co-planar 44px top bar for Automation canvas and manager views.
+    pub(crate) fn automation_top_bar(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let mut bar = theme::TopBar::new("automation-top-bar")
+            .surface(theme::TopBarSurface::Canvas)
+            .center(theme::top_bar_title(
+                self.t("dock.automation"),
+                &self.theme,
+            ))
+            .trailing(self.render_global_status_triggers(cx));
+        if let Some(nav) = self.render_collapsed_shell_nav(cx) {
+            bar = bar.leading(nav);
+        }
+        bar.render(&self.theme)
+            .debug_selector(|| "automation-top-bar".to_owned())
     }
 
     /// Main workspace 44px top bar composed strictly from `flowy-ui::TopBar`.
@@ -286,25 +310,8 @@ impl StudioPanel {
             .bottom_divider(!is_blank_home || self.drawer_open)
             .trailing(trailing);
 
-        if !self.shell_nav.dock_visible {
-            let labels = theme::ShellNavLabels {
-                toggle_dock: self.t("titlebar.toggle_dock").into(),
-                search: self.t("titlebar.search").into(),
-                back: self.t("titlebar.back").into(),
-                forward: self.t("titlebar.forward").into(),
-            };
-            let weak_panel = cx.entity().downgrade();
-            bar = bar.leading(theme::shell_nav_controls(
-                self.shell_nav,
-                labels,
-                false,
-                &self.theme,
-                move |cmd, _window, cx| {
-                    let _ = weak_panel.update(cx, |_, cx| {
-                        cx.emit(StudioEvent::ShellNav(cmd));
-                    });
-                },
-            ));
+        if let Some(nav) = self.render_collapsed_shell_nav(cx) {
+            bar = bar.leading(nav);
         }
 
         if !is_blank_home {
@@ -688,6 +695,45 @@ mod tests {
             });
             assert!(!has_global);
         });
+
+        // Automation welcome canvas and manager both render 44px `automation-top-bar`
+        // (with collapsed shell nav controls and global status triggers).
+        panel.update(vcx, |panel, cx| {
+            panel.set_surface(StudioSurface::Automation, cx);
+            panel.set_automation_page(None, cx);
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let auto_bar = vcx
+            .debug_bounds("automation-top-bar")
+            .expect("automation-top-bar must render on welcome canvas");
+        assert!(
+            (f32::from(auto_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT).abs()
+                < 1.0,
+            "automation-top-bar must stay 44px tall, got {:?}",
+            auto_bar.size.height
+        );
+
+        panel.update(vcx, |panel, cx| {
+            panel.set_automation_page(
+                Some(crate::AutomationPage::default()),
+                cx,
+            );
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let auto_mgr_bar = vcx
+            .debug_bounds("automation-top-bar")
+            .expect("automation-top-bar must render on manager view");
+        assert!(
+            (f32::from(auto_mgr_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT)
+                .abs()
+                < 1.0,
+            "automation-top-bar manager must stay 44px tall, got {:?}",
+            auto_mgr_bar.size.height
+        );
 
         drop(panel);
         let _ = std::fs::remove_dir_all(root);

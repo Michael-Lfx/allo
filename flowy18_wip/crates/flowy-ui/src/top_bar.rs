@@ -197,6 +197,26 @@ pub fn top_bar_badge(
         .child(label.into())
 }
 
+/// Single-line section/workspace title formatted for a [`TopBar`] center slot.
+#[must_use]
+pub fn top_bar_title(
+    title: impl Into<SharedString>,
+    theme: &ResolvedTheme,
+) -> Div {
+    div()
+        .min_w_0()
+        .flex_shrink(1.0)
+        .font(ui_font())
+        .text_size(theme.body_size())
+        .line_height(theme.control_line_height())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.ink())
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .truncate()
+        .child(title.into())
+}
+
 /// Single tab entry rendered inside [`TopBarTabStrip`].
 #[must_use]
 pub struct TopBarTab {

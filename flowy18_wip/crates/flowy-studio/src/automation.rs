@@ -1,5 +1,5 @@
 use flowy_ui::{self as ui, icons};
-use gpui::{FontWeight, Window, div, prelude::*, px};
+use gpui::{Context, FontWeight, div, prelude::*, px};
 
 use crate::panel::StudioPanel;
 
@@ -28,7 +28,7 @@ impl LaunchMode {
 impl StudioPanel {
     pub(crate) fn automation_canvas(
         &self,
-        window: &Window,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         div()
             .flex_1()
@@ -36,10 +36,8 @@ impl StudioPanel {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                ui::PageHeader::new(self.t("dock.automation"))
-                    .render(&self.theme, window),
-            )
+            .child(self.automation_top_bar(cx))
+            .children(self.render_notice_banner())
             .child(
                 ui::scroll_area("automation-welcome", &self.theme)
                     .a11y_label(self.t("a11y.scroll_automation_canvas"))

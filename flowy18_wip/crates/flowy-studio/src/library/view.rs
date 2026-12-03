@@ -152,6 +152,7 @@ pub struct LibraryPanel {
     status: Option<&'static str>,
     loading: bool,
     internal_previews: bool,
+    host_top_bar: bool,
     preview_request_id: u64,
     focus: FocusHandle,
     scroll: gpui::ScrollHandle,
@@ -224,6 +225,7 @@ impl LibraryPanel {
             status: None,
             loading: false,
             internal_previews: false,
+            host_top_bar: false,
             preview_request_id: 0,
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
@@ -313,6 +315,12 @@ impl LibraryPanel {
     /// keeps this off and routes `PreviewRequested` to the application dialog.
     pub const fn use_internal_previews(&mut self) {
         self.internal_previews = true;
+    }
+
+    /// Lets an outer shell (`FlowyApp`) host the 44px top bar alongside global
+    /// navigation and status triggers while standalone demos keep their own.
+    pub const fn set_host_top_bar(&mut self, owned: bool) {
+        self.host_top_bar = owned;
     }
 
     pub fn item_focus_handle(&self, id: &str) -> Option<FocusHandle> {
@@ -541,11 +549,13 @@ impl LibraryPanel {
         self.ui.theme.read(cx).resolved()
     }
 
-    fn toolbar(
+    /// Compact top-bar controls (`sort` menu trigger and grid/list switch)
+    /// hosted inside either the standalone `library-top-bar` or `FlowyApp`'s
+    /// shared `section_top_bar`.
+    pub fn render_top_bar_actions(
         &self,
-        window: &Window,
         cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
         let t = self.theme(cx);
         let sort = theme::IconButton::new(
             "library-sort",
@@ -553,6 +563,7 @@ impl LibraryPanel {
             theme::icons::sort_desc().size(px(14.)),
         )
         .framed()
+        .extent(theme::top_bar_control_height(&t))
         .render(
             &t,
             cx.listener(|panel, _, _, cx| {
@@ -568,6 +579,25 @@ impl LibraryPanel {
                 cx.notify();
             }),
         );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space(8.))
+            .child(theme::anchor_trigger(
+                div()
+                    .id("library-sort-anchor")
+                    .debug_selector(|| "library-sort".to_owned())
+                    .child(sort),
+                "library-sort",
+                &self.ui,
+            ))
+            .child(self.view_switch(cx))
+            .into_any_element()
+    }
+
+    fn toolbar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let t = self.theme(cx);
         let favorite = theme::Button::new(
             "library-favorites-only",
             self.t("library.favorite_only"),
@@ -587,65 +617,64 @@ impl LibraryPanel {
                 cx.notify();
             }),
         );
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .child(
-                theme::PageHeader::new(self.t("dock.library"))
-                    .trailing(theme::anchor_trigger(
-                        div()
-                            .id("library-sort-anchor")
-                            .debug_selector(|| "library-sort".to_owned())
-                            .child(sort),
-                        "library-sort",
-                        &self.ui,
-                    ))
-                    .trailing(self.view_switch(cx))
-                    .render(&t, window),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(960.))
-                    .mx_auto()
-                    .min_w_0()
-                    .px(px(24.))
-                    .pb(px(12.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child({
-                        let search_label = self.t("library.search");
-                        // The wrapper owns the toolbar slot so the search field
-                        // still grows to `max_w` inside it.
-                        div().flex_1().min_w_0().max_w(px(440.)).flex().child(
-                            theme::SearchField::new(
-                                "library-search",
-                                search_label.clone(),
-                                self.query_state(),
-                            )
-                            .placeholder(search_label)
-                            .clear_button(
-                                self.t("library.clear_search"),
-                                cx.listener(|panel, _, window, cx| {
-                                    panel.query_state().update(
-                                        cx,
-                                        |state, cx| {
-                                            state.set_value("", window, cx);
-                                        },
-                                    );
-                                    cx.notify();
-                                }),
-                            )
-                            .render(&t, cx)
-                            .debug_selector(|| "library-search".to_owned()),
+        let mut col = div().w_full().flex_shrink_0().flex().flex_col();
+        if !self.host_top_bar {
+            let center = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(t.space(8.))
+                .child(theme::top_bar_title(self.t("dock.library"), &t))
+                .child(div().flex_1().min_w_0())
+                .child(self.render_top_bar_actions(cx));
+            col = col.child(
+                theme::TopBar::new("library-top-bar")
+                    .surface(theme::TopBarSurface::Canvas)
+                    .center(center)
+                    .render(&t)
+                    .debug_selector(|| "library-top-bar".to_owned()),
+            );
+        }
+        col.child(
+            div()
+                .w_full()
+                .max_w(px(960.))
+                .mx_auto()
+                .min_w_0()
+                .px(px(24.))
+                .pt(px(12.))
+                .pb(px(12.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child({
+                    let search_label = self.t("library.search");
+                    // The wrapper owns the toolbar slot so the search field
+                    // still grows to `max_w` inside it.
+                    div().flex_1().min_w_0().max_w(px(440.)).flex().child(
+                        theme::SearchField::new(
+                            "library-search",
+                            search_label.clone(),
+                            self.query_state(),
                         )
-                    })
-                    .child(test_control("library-favorites", favorite)),
-            )
+                        .placeholder(search_label)
+                        .clear_button(
+                            self.t("library.clear_search"),
+                            cx.listener(|panel, _, window, cx| {
+                                panel.query_state().update(cx, |state, cx| {
+                                    state.set_value("", window, cx);
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .render(&t, cx)
+                        .debug_selector(|| "library-search".to_owned()),
+                    )
+                })
+                .child(test_control("library-favorites", favorite)),
+        )
     }
 
     fn view_switch(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -1804,12 +1833,13 @@ impl Render for LibraryPanel {
             .relative()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .h_full()
             .bg(t.canvas())
             .text_color(t.library_ink())
             .flex()
             .flex_col()
-            .child(self.toolbar(window, cx))
+            .child(self.toolbar(cx))
             // With no items the content area owns the error and its retry;
             // with items kept, a failed refresh is a non-blocking banner.
             .when_some(
@@ -2136,19 +2166,36 @@ mod tests {
         // content width instead of testing a full-width library in isolation.
         cx.simulate_resize(gpui::size(px(560.), px(600.)));
         draw(cx);
-        for selector in [
-            "library-search",
-            "library-favorites",
-            "library-sort",
-            "library-view-grid",
-            "library-view-list",
-        ] {
+        let top_bar = control_bounds(cx, "library-top-bar");
+        assert!(
+            (f32::from(top_bar.size.height) - theme::TOP_BAR_HEIGHT).abs()
+                < 1.0,
+            "standalone library-top-bar must be 44px tall: {top_bar:?}"
+        );
+        for selector in
+            ["library-sort", "library-view-grid", "library-view-list"]
+        {
             let bounds = control_bounds(cx, selector);
             assert!(
                 bounds.left() >= px(0.) && bounds.right() <= px(560.),
                 "{selector} exceeds narrow content: {bounds:?}"
             );
-            assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(600.));
+            assert!(
+                bounds.top() >= top_bar.top()
+                    && bounds.bottom() <= top_bar.bottom(),
+                "{selector} clipped outside 44px library-top-bar {top_bar:?}: {bounds:?}"
+            );
+        }
+        for selector in ["library-search", "library-favorites"] {
+            let bounds = control_bounds(cx, selector);
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= px(560.),
+                "{selector} exceeds narrow content: {bounds:?}"
+            );
+            assert!(
+                bounds.top() >= top_bar.bottom() && bounds.bottom() <= px(600.),
+                "{selector} overlaps top bar {top_bar:?}: {bounds:?}"
+            );
         }
         activate(cx, "library-favorites");
         cx.read_entity(&panel, |panel, _| assert!(panel.model.favorites_only));

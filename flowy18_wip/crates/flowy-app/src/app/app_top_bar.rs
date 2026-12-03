@@ -3,9 +3,7 @@
 use super::{FlowyApp, Screen, Section};
 use flowy_studio::StudioSurface;
 use flowy_ui as theme;
-use gpui::{
-    AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*,
-};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PushSectionAction {
@@ -123,20 +121,7 @@ impl FlowyApp {
             .flex()
             .items_center()
             .gap(self.theme.space(8.))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_shrink(1.0)
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .line_height(self.theme.control_line_height())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(self.theme.ink())
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(title),
-            )
+            .child(theme::top_bar_title(title, &self.theme))
             .when_some(center_trailing, |row, extra| {
                 row.child(div().flex_1().min_w_0())
                     .child(div().flex_none().flex().items_center().child(extra))
@@ -715,6 +700,328 @@ mod tests {
         assert!(
             !has_visible_toggle,
             "Screen::Login must render zero shell toolbar controls"
+        );
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("all-sections-top-bar");
+        let sessions = root.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("history.json"),
+            br#"{
+                "active": "s-topbar-all",
+                "sessions": [
+                    {
+                        "id": "s-topbar-all",
+                        "title": "TopBar Convergence Session",
+                        "titled": true,
+                        "updated_at": 1700000001000,
+                        "status": { "kind": "idle" },
+                        "messages": [
+                            {
+                                "id": "m-1",
+                                "role": "user",
+                                "content": [
+                                    { "type": "text", "text": "Check 44px top bar" }
+                                ],
+                                "source": { "kind": "user" }
+                            }
+                        ],
+                        "todos": []
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        let (mine_label, create_label, explore_label, new_skill_label) = app
+            .update(&mut vcx, |app, _| {
+                app.screen = Screen::Main;
+                app.ota.checked = true;
+                (
+                    app.t("skills.mine"),
+                    app.t("skills.create"),
+                    app.t("skills.library_explore"),
+                    app.t("skills.new_skill"),
+                )
+            });
+
+        let sections: [(&str, Section, Option<StudioSurface>, &'static str);
+            8] = [
+            (
+                "Home",
+                Section::Studio,
+                Some(StudioSurface::Home),
+                "studio-top-bar",
+            ),
+            (
+                "Chat",
+                Section::Studio,
+                Some(StudioSurface::Chat),
+                "studio-top-bar",
+            ),
+            (
+                "Board",
+                Section::Board,
+                Some(StudioSurface::Board),
+                "studio-top-bar",
+            ),
+            (
+                "Automation",
+                Section::Automation,
+                Some(StudioSurface::Automation),
+                "automation-top-bar",
+            ),
+            ("Library", Section::Library, None, "library-top-bar"),
+            ("Skills", Section::Skills, None, "skills-top-bar"),
+            ("MySkills", Section::MySkills, None, "my-skills-top-bar"),
+            ("More", Section::More, None, "more-top-bar"),
+        ];
+
+        for (width, height) in [(1280., 820.), (900., 640.)] {
+            vcx.simulate_resize(gpui::size(px(width), px(height)));
+            settle_frames(&mut vcx);
+
+            for (name, section, studio_surface, bar_selector) in sections {
+                app.update(&mut vcx, |app, cx| {
+                    app.push_section(section, cx);
+                    if let Some(surface) = studio_surface {
+                        app.studio.update(cx, |panel, cx| {
+                            if surface == StudioSurface::Chat {
+                                panel.open_session("s-topbar-all", cx);
+                            } else {
+                                panel.set_surface(surface, cx);
+                            }
+                        });
+                    }
+                });
+                settle_frames(&mut vcx);
+
+                let dock_bar =
+                    vcx.debug_bounds("dock-top-bar").unwrap_or_else(|| {
+                        panic!("{width}x{height} {name}: missing dock-top-bar")
+                    });
+                let section_bar =
+                    vcx.debug_bounds(bar_selector).unwrap_or_else(|| {
+                        panic!(
+                            "{width}x{height} {name}: missing {bar_selector}"
+                        )
+                    });
+                assert!(
+                    (f32::from(dock_bar.size.height) - theme::TOP_BAR_HEIGHT)
+                        .abs()
+                        < 1.0,
+                    "{width}x{height} {name}: dock-top-bar not 44px: {dock_bar:?}"
+                );
+                assert!(
+                    (f32::from(section_bar.size.height)
+                        - theme::TOP_BAR_HEIGHT)
+                        .abs()
+                        < 1.0,
+                    "{width}x{height} {name}: {bar_selector} not 44px: {section_bar:?}"
+                );
+                assert!(
+                    (dock_bar.top() - section_bar.top()).abs() <= px(0.5)
+                        && (dock_bar.bottom() - section_bar.bottom()).abs()
+                            <= px(0.5),
+                    "{width}x{height} {name}: {bar_selector} not co-planar with dock-top-bar: {dock_bar:?} vs {section_bar:?}"
+                );
+
+                let credit_trigger = app
+                    .read_with(&vcx, |app, cx| {
+                        app.ui
+                            .overlays
+                            .read(cx)
+                            .anchor_bounds("credit-pill-trigger")
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{width}x{height} {name}: missing credit-pill-trigger"
+                        )
+                    });
+                assert!(
+                    credit_trigger.top() >= section_bar.top() - px(0.5)
+                        && credit_trigger.bottom()
+                            <= section_bar.bottom() + px(0.5)
+                        && credit_trigger.right()
+                            <= section_bar.right() + px(0.5),
+                    "{width}x{height} {name}: credit-pill-trigger {credit_trigger:?} outside {section_bar:?}"
+                );
+
+                if section == Section::Library {
+                    for id in [
+                        "library-sort",
+                        "library-view-grid",
+                        "library-view-list",
+                    ] {
+                        let bounds =
+                            vcx.debug_bounds(id).unwrap_or_else(|| {
+                                panic!("{width}x{height} Library: missing {id}")
+                            });
+                        assert!(
+                            bounds.top() >= section_bar.top() - px(0.5)
+                                && bounds.bottom()
+                                    <= section_bar.bottom() + px(0.5)
+                                && bounds.right()
+                                    <= section_bar.right() + px(0.5),
+                            "{width}x{height} Library: {id} {bounds:?} clipped outside 44px {section_bar:?}"
+                        );
+                    }
+                    let search = vcx
+                        .debug_bounds("library-search")
+                        .expect("library-search bounds");
+                    assert!(
+                        search.top() >= section_bar.bottom(),
+                        "{width}x{height} Library: library-search {search:?} must sit below {section_bar:?}"
+                    );
+                }
+
+                if section == Section::Skills {
+                    for label in [&mine_label, &create_label] {
+                        let btn = vcx.update(|window, _| {
+                            window
+                                .find_all_by_label(label)
+                                .into_iter()
+                                .find(|n| {
+                                    n.visible()
+                                        && n.role()
+                                            == Some(gpui::Role::Button)
+                                })
+                                .unwrap_or_else(|| {
+                                    panic!("{width}x{height} Skills: missing button {label}")
+                                })
+                                .bounds()
+                        });
+                        assert!(
+                            btn.top() >= section_bar.top() - px(0.5)
+                                && btn.bottom()
+                                    <= section_bar.bottom() + px(0.5)
+                                && btn.right() <= section_bar.right() + px(0.5),
+                            "{width}x{height} Skills: {label} {btn:?} clipped outside 44px {section_bar:?}"
+                        );
+                    }
+                    let search = vcx
+                        .debug_bounds("skills-search")
+                        .expect("skills-search bounds");
+                    assert!(
+                        search.top() >= section_bar.bottom(),
+                        "{width}x{height} Skills: skills-search {search:?} must sit below {section_bar:?}"
+                    );
+                }
+
+                if section == Section::MySkills {
+                    let explore_btn = vcx.update(|window, _| {
+                        window
+                            .find_all_by_label(&explore_label)
+                            .into_iter()
+                            .find(|n| {
+                                n.visible()
+                                    && n.role() == Some(gpui::Role::Button)
+                            })
+                            .expect("my-skills-explore visible")
+                            .bounds()
+                    });
+                    assert!(
+                        explore_btn.top() >= section_bar.top() - px(0.5)
+                            && explore_btn.bottom()
+                                <= section_bar.bottom() + px(0.5)
+                            && explore_btn.right()
+                                <= section_bar.right() + px(0.5),
+                        "{width}x{height} MySkills: explore {explore_btn:?} clipped outside 44px {section_bar:?}"
+                    );
+                    let search = vcx
+                        .debug_bounds("my-skills-search")
+                        .expect("my-skills-search bounds");
+                    assert!(
+                        search.top() >= section_bar.bottom(),
+                        "{width}x{height} MySkills: my-skills-search {search:?} must sit below {section_bar:?}"
+                    );
+                }
+            }
+        }
+
+        // Verify credit-pill-trigger mounts root `credit-card` on both `Library`
+        // and `Skills`, and hosted Library/Skills top-bar popovers still open.
+        for section in [Section::Library, Section::Skills] {
+            app.update(&mut vcx, |app, cx| {
+                app.push_section(section, cx);
+            });
+            settle_frames(&mut vcx);
+
+            let trigger = app
+                .read_with(&vcx, |app, cx| {
+                    app.ui
+                        .overlays
+                        .read(cx)
+                        .anchor_bounds("credit-pill-trigger")
+                })
+                .expect("credit-pill-trigger measured");
+            vcx.simulate_click(trigger.center(), Modifiers::none());
+            settle_frames(&mut vcx);
+            assert!(
+                vcx.debug_bounds("credit-card").is_some(),
+                "{section:?}: clicking credit-pill-trigger must mount credit-card"
+            );
+            vcx.simulate_click(point(px(40.), px(260.)), Modifiers::none());
+            settle_frames(&mut vcx);
+            assert!(
+                vcx.debug_bounds("credit-card").is_none(),
+                "{section:?}: clicking outside must dismiss credit-card"
+            );
+        }
+
+        // Hosted Library sort menu opens from `library-top-bar` and closes cleanly.
+        app.update(&mut vcx, |app, cx| {
+            app.push_section(Section::Library, cx);
+        });
+        settle_frames(&mut vcx);
+        let sort_bounds = vcx
+            .debug_bounds("library-sort")
+            .expect("library-sort in library-top-bar");
+        vcx.simulate_click(sort_bounds.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        assert!(
+            vcx.debug_bounds("library-sort-newest").is_some(),
+            "clicking library-sort in host top bar must open sort popover"
+        );
+        app.update(&mut vcx, |app, cx| {
+            app.library
+                .update(cx, flowy_studio::library::LibraryPanel::close_popup);
+        });
+        settle_frames(&mut vcx);
+
+        // Skills create menu opens from `skills-top-bar`.
+        app.update(&mut vcx, |app, cx| {
+            app.push_section(Section::Skills, cx);
+        });
+        settle_frames(&mut vcx);
+        let create_bounds = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&create_label)
+                .into_iter()
+                .find(|n| n.visible() && n.role() == Some(gpui::Role::Button))
+                .expect("skills-create visible")
+                .bounds()
+        });
+        vcx.simulate_click(create_bounds.center(), Modifiers::none());
+        settle_frames(&mut vcx);
+        let has_create_menu_item = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&new_skill_label)
+                .iter()
+                .any(gpui_kit::test::ElementSnapshot::visible)
+        });
+        assert!(
+            has_create_menu_item,
+            "clicking skills-create in skills-top-bar must open create menu"
         );
 
         drop(app);

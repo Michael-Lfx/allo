@@ -129,7 +129,6 @@ impl StudioPanel {
     pub(crate) fn automation_manager(
         &self,
         page: &AutomationPage,
-        window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let unavailable =
@@ -159,10 +158,8 @@ impl StudioPanel {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                ui::PageHeader::new(self.t("dock.automation"))
-                    .render(&self.theme, window),
-            )
+            .child(self.automation_top_bar(cx))
+            .children(self.render_notice_banner())
             .child(
                 ui::scroll_area("automation-manager-scroll", &self.theme)
                     .a11y_label(self.t("a11y.scroll_automation_manager"))

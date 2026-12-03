@@ -334,10 +334,18 @@ impl FlowyApp {
     pub(super) fn skills_canvas(
         &self,
         window: &mut Window,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         self.arm_skills_follow(window, cx);
-        let page = theme::PageColumn::new().child(self.skills_filters(cx));
+        let filter_strip = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(self.theme.space(12.))
+            .child(self.skills_search_field(cx))
+            .child(self.skills_filters(cx));
+        let page = theme::PageColumn::new().child(filter_strip);
         let initial_loading =
             self.skills.loading && self.skills.cards.is_empty();
         let content = if initial_loading {
@@ -369,7 +377,7 @@ impl FlowyApp {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.skills_header(window, cx))
+            .child(self.skills_header(cx))
             .children(self.skills.import_error.map(|key| {
                 self.skills_import_error(key, cx).into_any_element()
             }))
@@ -393,40 +401,48 @@ impl FlowyApp {
             )
     }
 
-    fn skills_header(
-        &self,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        theme::PageHeader::new(self.t("more.skills"))
-            .trailing(
-                theme::SearchField::new(
-                    "skills-search",
-                    self.t("skills.search"),
-                    self.skills.query.clone(),
-                )
-                .placeholder(self.t("skills.search"))
-                .width(px(240.))
-                .clear_button(
-                    self.t("library.clear_search"),
-                    cx.listener(|app, _event, window, cx| {
-                        app.skills.query.update(cx, |input, cx| {
-                            input.set_value("", window, cx);
-                        });
-                        app.touch_skills_query(cx);
-                    }),
-                )
-                .render(&self.theme, cx)
-                .min_w(px(120.)),
+    fn skills_header(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(self.theme.space(8.))
+            .child(self.skills_mine_button(cx))
+            .child(self.skills_create_button(cx))
+            .into_any_element();
+        self.section_top_bar(
+            "skills-top-bar",
+            self.t("more.skills"),
+            Some(actions),
+            cx,
+        )
+    }
+
+    fn skills_search_field(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        div().w_full().min_w_0().max_w(px(440.)).flex().child(
+            theme::SearchField::new(
+                "skills-search",
+                self.t("skills.search"),
+                self.skills.query.clone(),
             )
-            .trailing(self.skills_mine_button(cx))
-            .trailing(self.skills_create_button(cx))
-            .render(&self.theme, window)
+            .placeholder(self.t("skills.search"))
+            .clear_button(
+                self.t("library.clear_search"),
+                cx.listener(|app, _event, window, cx| {
+                    app.skills.query.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                    app.touch_skills_query(cx);
+                }),
+            )
+            .render(&self.theme, cx)
+            .debug_selector(|| "skills-search".to_owned()),
+        )
     }
 
     fn skills_mine_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         theme::Button::new("skills-mine", self.t("skills.mine"))
             .framed()
+            .size(theme::ControlSize::Small)
             .render(
                 &self.theme,
                 cx.listener(|app, _event, window, cx| {
@@ -444,6 +460,7 @@ impl FlowyApp {
                 self.t("skills.create"),
                 self.t("skills.create"),
             )
+            .size(theme::ControlSize::Small)
             .expanded(open)
             .render(
                 &self.theme,

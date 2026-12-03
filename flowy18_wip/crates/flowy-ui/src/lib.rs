@@ -55,12 +55,12 @@ pub use tooltip::tooltip_trigger;
 pub use top_bar::{
     ShellNavCommand, ShellNavLabels, ShellNavState, TOP_BAR_HEIGHT, TopBar,
     TopBarSurface, TopBarTab, TopBarTabStrip, shell_nav_controls,
-    top_bar_badge, top_bar_control_height,
+    top_bar_badge, top_bar_control_height, top_bar_title,
 };
 pub use typeface::{
-    PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, PageHeader, SectionHeader, Text,
-    TextRole, Title, TitleLevel, TypeMetrics, init_system_fonts, mono_font,
-    page_inset, ui_font, ui_font_for_locale,
+    PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, SectionHeader, Text, TextRole,
+    Title, TitleLevel, TypeMetrics, init_system_fonts, mono_font, page_inset,
+    ui_font, ui_font_for_locale,
 };
 
 use gpui::{Div, Stateful};
