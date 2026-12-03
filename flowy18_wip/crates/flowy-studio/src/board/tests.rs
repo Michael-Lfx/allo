@@ -3698,3 +3698,73 @@ fn mini_bars_morph_heights_across_frames_settle_and_snap_on_reduced(
     assert!((snapped[0] - 1.0).abs() < 0.01);
     assert!((snapped[1] - 0.20).abs() < 0.01);
 }
+
+#[gpui::test]
+fn open_board_reentry_from_chat_resets_transition_epoch_and_schedules_zero_frames(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "board-reentry-reset");
+    drain_board_startup(&vcx);
+    let sid = panel.update(&mut vcx, |panel, cx| {
+        panel.open_board(cx);
+        let sid = panel.agent.create_session().expect("create session");
+        panel.enter_board_session(sid.clone(), cx);
+        sid
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+
+    let epoch_before = panel.read_with(&vcx, |panel, _| {
+        (
+            panel.surface,
+            panel.board_state.view_transition_epoch,
+            panel.board_state.view_transition_dir,
+        )
+    });
+    assert_eq!(epoch_before.0, StudioSurface::Board);
+    assert!(epoch_before.1 > 0);
+    assert!((epoch_before.2 - 1.0).abs() < 1e-4);
+    assert_eq!(
+        panel.read_with(&vcx, |panel, _| panel.board_state.scope.clone()),
+        BoardScope::Session(sid)
+    );
+
+    // Calling `open_board` while already on Board must preserve the transition epoch.
+    panel.update(&mut vcx, StudioPanel::open_board);
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+    assert_eq!(
+        panel.read_with(&vcx, |panel, _| panel
+            .board_state
+            .view_transition_epoch),
+        epoch_before.1
+    );
+
+    // Leaving Board to Chat and returning via `open_board` must reset epoch so no
+    // stale slide-in transition replays on re-entry.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.surface = StudioSurface::Chat;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+
+    panel.update(&mut vcx, StudioPanel::open_board);
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let after_reentry = panel.read_with(&vcx, |panel, _| {
+        (
+            panel.surface,
+            panel.board_state.view_transition_epoch,
+            panel.board_state.view_transition_dir,
+        )
+    });
+    assert_eq!(after_reentry.0, StudioSurface::Board);
+    assert_eq!(after_reentry.1, 0);
+    assert!((after_reentry.2 - 1.0).abs() < 1e-4);
+    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
