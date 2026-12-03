@@ -1,7 +1,7 @@
 # Map: 进阶复杂课程实测发现与待验证问题（ac1–ac8）
 
 <!-- wayfinder:map -->
-<!-- 状态：**已开波（待深入分析验证）**（2026-12-03）。
+<!-- 状态：**A 组已收口（ac1/ac2/ac3 关闭、ac9 待取证），B/C 组待深入分析验证**（2026-12-03）。
      本波源自 2026-12-03 针对学习模块「进阶/复杂场景」的讨论与真机实测
      （测试课程：`01a23988-5fd5-7dc0-a306-f544e4d4f464`《空气动力学-跨声速
      激波-边界层干扰（SWBLI）机理分析与流动控制》，模型 `AIPC-deepseek-v4.1-flash`，
@@ -91,7 +91,7 @@
 
 ### 下一步入口（新会话接手用）
 
-- **分支**：`feat/learn1202`（worktree `C:\Users\test\Desktop\work\allo-review-probe`），全部工作已推送；`main` 零改动。
+- **分支**：`feat/learn1202`（已推送至 `origin/feat/learn1202`，`main` 零改动；临时 worktree 已清理，直接从主仓库切该分支或按需新建 worktree）。
 - **零依赖可立即开工**：`ac4`（建课弹窗缺 `learner_basis`/`proficiency_statement` 输入口，B/C 组的前置）、`ac9`（`scope_boundary_hit` 死磕，先做 finding 分类账取证）。
 - **依赖 `ac4`**：`ac5`、`ac6`、`ac7` → `ac8`。
 - **接手须知**：
@@ -102,4 +102,4 @@
 ## 五、Not yet specified（雾区）
 
 - 进阶/熟手用户的产品边界定位：学习图是否要原生支持「专家直入免证区」，还是把带一手论文/教材的深水专题明确引导至 `traditional` v2 知识库模式？待 `ac4`/`ac5`/`ac6` 探针数据出炉后裁决。
-- `ac3` Step 2 具体改法（单批活动上限 / 无进展早停切 repair 环 / `u06` 历史压缩调优）：待 Step 1 轻量观测 + 2 次实机复现拿出现场证据后收敛。
+- `ac9` 选型（限定语感知排除词提取 / 上游自相矛盾 `scope` 约束 / danger 集合不变熔断）：待拉出 R30/R41/R50 完整 finding 分类账后裁决。
