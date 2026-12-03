@@ -19,8 +19,8 @@
 | `flowy-agent/src/web_tools/` | M1 代码已存在:`mod`、`tool`、`types`、`untrusted`、`search/*`,但**只在分支 `feat/web-search-tools` 上,尚未合入 `origin/main`**(2026-12-02 核对:`origin/main` 下没有 `flowy-agent/src/web_tools`;该分支领先 `origin/main` 5 个提交、落后 7 个提交) | 复用 `untrusted.rs` 的包装思路与 `tool.rs` 的定义模式 |
 | `handle/guards.rs` | `RESERVED_HOST_TOOLS` 已含 `web_search` 与 `web_fetch` | 保持不动 |
 | `handle/observer.rs` | `redact_tool_target` 已对 `web_search`、`web_fetch` 返回空串,并有单测 | 保持不动 |
-| `handle/submit.rs` | `ReadOnly` Worker 在 `web_access` 为真时只注册 `web_search`,提示词只提 `web_search` | 追加注册 `web_fetch` 并更新提示词 |
-| `handle/router.rs`、`router_tests.rs` | `dispatch_work` 的 `web_access` 描述写的是 expose `web_search`;测试断言只多出 `web_search` | 同步改描述与断言 |
+| `handle/submit.rs` | 两种 Worker 都注册 `web_search` 与 `web_fetch`,提示词同时提到这两个工具 | 保持 |
+| `handle/router.rs`、`router_tests.rs` | `dispatch_work` 不再有 `web_access`;两种 Worker 的测试都断言 `web_search` 与 `web_fetch` | 保持 |
 | 总开关 | `UiState.web_tools_enabled`(默认开)与 `set_web_tools_enabled` 已有;`flowy-app` 无任何调用 | 设置页与持久化未接,属于 M1 遗留项,需在 Phase 4 之前单独完成 |
 | `flowy-net` | `blocking_client`、`async_client`、`configure_async`;无 SSRF 校验;`tokio` 未开 `net` | 新增 `safe_http.rs`,并补 `tokio` 的 `net`、`io-util`、`time`、`macros` |
 | 根 `Cargo.toml` | `reqwest 0.12` 无 `stream`;`url`、`thiserror` 在 workspace 根;`tokio-util` 不在根,仅 `flowy-mcp` 与 `flowy-agent-core` 各自声明 `0.7` | `reqwest` 增开 `stream`;`tokio-util` 提升到 workspace 根 |
@@ -40,7 +40,7 @@
 
 ```mermaid
 flowchart LR
-    W["Worker ReadOnly<br/>web_access"] --> T["web_fetch 工具入口"]
+    W["Worker<br/>read_only 或 read_write"] --> T["web_fetch 工具入口"]
     T --> G{"总开关与来源校验"}
     G -->|"拒绝"| B["disabled 或 blocked"]
     G -->|"放行"| S["FetchService<br/>重定向循环与限流"]
@@ -57,11 +57,11 @@ flowchart LR
 | 类别 | 内容 |
 | --- | --- |
 | 目标 | 本地抓取 HTML 与文本类资源并提取 Markdown;SSRF 与外传防线;体积、时间、并发硬上限;robots 合规;日志零 URL 零正文 |
-| 非目标 | PDF 与二进制解析;JS 渲染(`needs_render` 只告知,不处理);Firecrawl 或云端兜底;让 `ReadWrite` Worker 联网;绕过 robots 的模型入参 |
+| 非目标 | PDF 与二进制解析;JS 渲染(`needs_render` 只告知,不处理);Firecrawl 或云端兜底;让 Router 自己联网;绕过 robots 的模型入参 |
 
 ### 2.3 架构不变量
 
-1. `web_fetch` 只出现在 `ReadOnly` Worker 且 `web_access` 为真时;`read_write` 加 `web_access` 在派发时被拒(沿用 M1)。
+1. `web_fetch` 与 `web_search` 一起出现在 `ReadOnly` 和 `ReadWrite` Worker 上。`ReadOnly` 仍然没有写入与 shell。Router 不挂载这两个工具。
 2. `robots.txt` 拒绝是终态,任何情况下不降级到别的服务。
 3. 来自网络的内容一律是不可信数据:先清洗、限长,再由 `untrusted.rs` 包装,才能进入模型上下文。
 4. 日志、Sentry、遥测里不出现 URL、主机名、查询串与正文;错误类型的 `Display`、`Debug`、`source()` 同样如此。
@@ -316,7 +316,7 @@ sequenceDiagram
 | TC-WF-22 | 截断、续读与缓存隔离 | 中文按 `char_indices` 截断无 panic;`start_index` 命中缓存;不同 `session_id` 不共享 |
 | TC-WF-23 | 来源校验与规范化 | 用户消息与搜索结果中的 URL 放行;同 origin 链接放行;跨 origin 与模型拼造的 URL 直接 `url_not_trusted`;`trusted.com.evil.com` 不被前缀匹配放行;大小写、默认端口、fragment、尾随标点规范化后命中 |
 | TC-WF-24 | Worker 受信集合来源 | `brief` 里出现的 URL 不会进入受信集合;Router 会话用户消息里的 URL 会 |
-| TC-WF-25 | 权限与总开关 | 总开关关时零网络调用;`ReadOnly` 加 `web_access` 同时挂载 `web_search` 与 `web_fetch`;普通 `ReadOnly` 不可见;`ReadWrite` 加 `web_access` 被拒 |
+| TC-WF-25 | 权限与总开关 | 总开关关时零网络调用;两种 Worker 都挂载 `web_search` 与 `web_fetch`;Router 不可见 |
 | TC-WF-26 | 并发限流 | 超过全局与每主机上限的请求排队,不打爆连接与 `spawn_blocking` |
 | TC-WF-27 | 零 URL 脱敏 | `redact_tool_target` 返回空串;`{}`、`{:?}`、`{:#?}` 与整条 `source()` 链均不含 URL、查询串、正文 |
 | TC-WF-28 | 仓库门禁 | `bun scripts/check-ui-contracts.mjs`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check` 全绿 |
