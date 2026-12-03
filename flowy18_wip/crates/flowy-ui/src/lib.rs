@@ -11,6 +11,7 @@ mod chrome;
 mod context;
 mod controls;
 
+pub mod drawn_icon;
 mod feedback;
 mod layout;
 pub mod motion;

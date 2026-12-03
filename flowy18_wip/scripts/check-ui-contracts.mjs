@@ -128,7 +128,7 @@ function inspect(path, source, prepared) {
         for (const item of rawEditorMatches.slice(allowedRawEditors)) {
           add(
             item.offset,
-            `raw ${item.name}() call exceeds baseline (${rawEditorMatches.length} > ${allowedRawEditors}); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}`,
+            `raw ${item.name}() call exceeds baseline (${rawEditorMatches.length} > ${allowedRawEditors}); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}`,
           );
         }
       }
@@ -136,7 +136,19 @@ function inspect(path, source, prepared) {
         const name = match[0].replace(/\s*\($/, "");
         add(
           match.index,
-          `direct ${name}() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}`,
+          `direct ${name}() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}`,
+        );
+      }
+    }
+
+    for (const match of code.matchAll(/\.\s*(?:token|with_renderer)\s*\(/g)) {
+      const open = match.index + match[0].length - 1;
+      const close = closing(code, open);
+      const body = code.slice(open + 1, close);
+      if (/\bRole::Button\b|\.\s*role\s*\(\s*(?:[\w:]+::)?Button\b|\binteractive\s*\(|\bbutton\s*\(|\b(?:Icon)?Button::/.test(body)) {
+        add(
+          match.index,
+          "inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click",
         );
       }
     }
@@ -730,15 +742,20 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "#[cfg(test)]\nfn test_anim() { Animation::new(Duration::new(0, 90)); }"), []));
 
   // Raw text editor rules (text_input/text_area + direct Input::new / Textarea::new)
-  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn form() { text_input(\"a\", &s, &t); }"), ["flowy-app/src/example.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area(\"a\", &s, &t); }"), ["flowy-studio/src/example.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn form() { text_input(\"a\", &s, &t); }"), ["flowy-app/src/example.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area(\"a\", &s, &t); }"), ["flowy-studio/src/example.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area_with_padding(\"a\", &s, &t, ui::editor_paddings()); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, a, _, _| a.render_default_pill(ctx)); }"), []));
   check(() => assert.deepEqual(inspect("flowy-ui/src/controls.rs", "fn field() { text_input(\"a\", &s, &t); Input::new(&s); Textarea::new(&a); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn otp() { text_input(\"otp\", &s, &t); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn otp() { text_input(\"otp\", &s, &t); text_input(\"email\", &e, &t); }"), ["flowy-app/src/app/login.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/chrome.rs", "fn search() { text_input(\"q\", &s, &t); }"), ["flowy-ui/src/chrome.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn otp() { gpui_kit::base::input::Input::new(&s); }"), ["flowy-app/src/app/login.rs:1: direct Input::new() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { Textarea::new(&s); }"), ["flowy-studio/src/composer.rs:1: direct Textarea::new() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn otp() { text_input(\"otp\", &s, &t); text_input(\"email\", &e, &t); }"), ["flowy-app/src/app/login.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/chrome.rs", "fn search() { text_input(\"q\", &s, &t); }"), ["flowy-ui/src/chrome.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "fn otp() { gpui_kit::base::input::Input::new(&s); }"), ["flowy-app/src/app/login.rs:1: direct Input::new() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { Textarea::new(&s); }"), ["flowy-studio/src/composer.rs:1: direct Textarea::new() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| div().role(Role::Button)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| div().role(Button)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| Button::new(\"id\", \"lbl\", &t)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::InlineTokenHandlers::new().with_renderer(|ctx, _, _, _| interactive(\"id\", \"lbl\", &t)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "#[cfg(test)]\nfn test_form() { text_input(\"a\", &s, &t); Input::new(&s); }"), []));
 
   // Direct modal_layer() / dialog() / .scrim() / .scrim_over_blur() forbidden outside flowy-ui
