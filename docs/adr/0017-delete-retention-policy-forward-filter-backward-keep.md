@@ -61,3 +61,27 @@ Date: 2026-11-13
    设计（archived 不夺首现）。
 4. 依赖不变量：供给面全宽以「无孤儿边」为前提——删除路径必须清
    `learning_lesson_concepts`（purge 单源，delete-hardening t2）。
+
+## Amendment 2026-12-03：概念命名池有效宽度（孤儿自动退役）
+
+2026-12-03 SWBLI 真机实测暴露：已删测试课（`launch-sim`）遗留在
+`learning_concept_registry` 中的零引用词条（化学定义「质量守恒」），虽已从
+已教供给面移除，却仍以 `deprecated = 0` 滞留在活跃命名池中，在后续新课的
+已会声明命名门里被近形检出并错并复活，污染了新课的概念账。此前「登记表用
+户级留池、删课不动登记表」的假设（默认无边即无害）已被实证推翻。
+
+据此将**概念命名池**的有效宽度对齐至本 ADR 2026-11-13 修正案的知识供给宽度：
+
+1. **命名池有效宽度 = 未删课程（含归档课）仍存在引用的概念**：一个概念只有在
+   全库仍被至少一门未删课程（`deleted_at IS NULL`）的 `learning_lesson_concepts`
+   或 `learning_basis_declarations` 引用时，才留在活跃命名池（`deprecated = 0`）。
+2. **孤儿自动退役（保留历史行、退出活跃池）**：在 `delete_course` 与
+   `revoke_basis` 事务收尾时，将不再被任何未删课程引用的概念置为
+   `deprecated = 1`；不物理删除表行，历史审计/日志反查仍可按 `concept_id` 定位。
+   `learning_concept_registry.canonical` 无唯一约束，退役后不阻塞未来同名概念
+   重新干净铸名。
+3. **存量背填**：通过一条幂等 append-only 迁移，将存量库中已无任何未删课程引
+   用的孤儿概念一次性置 `deprecated = 1`（与死卡背填迁移同纪律）。
+4. **检索面双保险**：命名门近邻检索（`defnear`）、教练词典切片与全局概念总览
+   均以活跃且有活引用为准，确保已删课幽灵词条不再复活。
+

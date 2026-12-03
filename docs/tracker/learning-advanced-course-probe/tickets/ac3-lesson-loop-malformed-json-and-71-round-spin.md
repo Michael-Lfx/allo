@@ -1,0 +1,54 @@
+---
+id: ac3
+title: 课时生成 ls_patch_activities 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区
+type: research
+status: open
+assignee:
+blocked_by: []
+part_of: map.md
+---
+
+## Question
+
+2026-12-03 生成 SWBLI 首节课《边界层：无滑移与黏性主导的贴壁薄层》耗时 **239 秒（3分59秒）**，触发 **71 次 LLM 请求**、消耗 **2,271,407 输入字符**（对比 2026-12-01 正常编程课时仅 `51.4 秒 / 12 次调用 / 191,833 输入字符`，请求数膨胀 6 倍、输入膨胀 12 倍）。
+
+### 已核验的现场证据
+
+1. **正文其实 32 秒就写完了**：
+   - `nomi.log` 精确时间轴：`09:52:42 → 09:53:14`（#01–#09，9 次调用，32s）完成建草稿 + 节清单 + 5 节正文（4,632 字 + 3 张 SVG）。
+2. **第 10 轮 `ls_patch_activities` 连续两次坏 JSON**：
+   - `diagnostics/failed-provider-sse/1796262807450-*.json` 与 `1796262808546-*.json`：
+     `OpenAI-compatible provider returned malformed JSON arguments for tool ls_patch_activities: key must be a string at line 1 column 7477`（SSE 抓包满 262KB 截断）。
+   - `loop_core.rs:280-299` 同轮重试一次仍败（1.08s 后复现同错），遂按降级路径把故障作为反馈塞回对话。
+3. **第 13–53 轮连续 41 次短调用打穿上限 + 自动续跑再跑 21 轮**：
+   - `09:53:28 → 09:55:25`：41 次调用每轮仅耗时 `1.2s–4.5s`，最终撞穿 `GENERATE_MAX_ROUNDS = 50` 报错退出。
+   - `09:55:25.389`：外层捕获草稿存活，自动触发 `resumed: true` 断点续跑，再打 21 轮（76s）于 `09:56:41` 过门落库。
+   - 最终落库的 `s4` 声明 `visual = 表格`，但 `body_md` 实为 3 条无序列表（317 字）——需查是否与审计/修复往返有关。
+4. **生产观测盲区**：
+   - `LiveLessonContentAgentEngine` 生产接线中 `prompt_observer = None`，`ctx.log` 仅推送 WS 事件不落盘；导致事后只能看到 `nomi.log` 里的 71 次请求时间戳与 2 份失败 SSE，无法直接看到第 13–53 轮每轮究竟调了哪个工具、被哪条 `ls_audit` 规则挡回。
+
+### 待深入分析与验证项
+
+1. **先补最小观测再归因（避免盲猜 41 轮死因）**：
+   - 检查 `lesson_content_loop.rs` / `learning_loop.rs` / `loop_core.rs` 的事件记录点：研究如何以极低开销（不落大段正文，只落每轮元数据：`round`、`loop`、`tool_names`、`tool_ok/err_code`、`audit_danger_codes`、`elapsed_ms`、`input_chars`、`stop_reason`）写入 `observation/learning-live/<date>/lesson-rounds.jsonl`（或并入既有观测目录）。
+   - 检查 `failed-provider-sse` 262KB 截断上限是否掩盖了 col 7477 的真实坏字符，评估如何精准记录解析出错位置前后 500 字符摘要。
+2. **定位 41 轮短循环与 `ls_patch_activities` 失稳根因**：
+   - 检查 `lesson_content_loop.rs` 中 `ls_patch_activities` 的 schema、工具描述与批量约束（目前允许每批 1–5 题，5 道带长解析+逐字 evidence 的题 JSON 轻易超过 7KB，对 flash 类模型易截断或语法错乱）。
+   - 检查 `loop_core.rs` 的 `HistoryCompaction` 在本轮是否生效、为何 71 轮累积出 227 万输入字符（平均每轮 3.2 万字符！）。
+   - 检查 `run_agent_loop` 是否有**同错/无进展早停机制**（连续 N 轮 `revision` 未变或连续命中同一 `ls_audit` danger 码时，当前似乎一直烧到 50 轮上限才退出，而不是提前切入升思考档的 `repair` 循环！）。
+3. **小样本复现探针**：
+   - 用同一 `边界层` 节点上下文（带轮次摘要观测）在 `AIPC-deepseek-v4.1-flash` 复跑 2–3 次，实锤 41 轮卡点到底是 `evidence` 逐字核、题型形状、`s4` 视觉门还是 `ls_patch_activities` 参数解析，再决定对症修改（如限制单批题数 ≤2、增加无进展早切 repair 环、优化 `HistoryCompaction`）。
+
+### 结案标准
+
+1. 明确 41 轮短循环的真实卡点（基于带轮次摘要的复现日志，非臆测）。
+2. 形成「轻量生产观测 + 批量上限/无进展熔断 + 历史压缩核查」三件套验证结论后转 `task` 票。
+
+## Grill 定案（2026-12-03，Q4 / Q8）
+
+- **两步推进策略（Q4）**：严格先补观测 + 2 次实机复现看清第 13–53 轮黑盒死因，再定 Step 2 的拆批上限与无进展熔断方案，不盲改。
+- **Step 1 轻量常开观测设计（Q8）**：
+  1. 在 `{data_dir}/observation/learning-live/<YYYY-MM-DD>/lesson-rounds.jsonl` 常开追加每轮元数据行（`ts` / `lesson_id` / `draft_id` / `loop` / `round` / `tool_names` / `tool_errors` / `audit_danger_codes` / `revision_before` / `revision_after` / `stop_reason` / `input_chars` / `output_chars` / `elapsed_ms`），**零正文、零提示词全文**，写失败静默降级不阻断任务。
+  2. 在 `failed-provider-sse` 诊断 `.json` 元数据中补记解析报错列（如 `col 7477`）前后约 500 字符的原始参数切片，消除 262KB 截断盲区。
+  3. 落地 Step 1 后，以相同《边界层》上下文在 `AIPC-deepseek-v4.1-flash` 上实跑 2 次复现，拿到逐轮死因后再收敛 Step 2（单批题数上限、无进展早切 `repair` 环、`u06` 历史压缩核查）。
+
