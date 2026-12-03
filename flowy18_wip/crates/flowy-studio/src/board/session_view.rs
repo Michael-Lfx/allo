@@ -3081,7 +3081,6 @@ impl StudioPanel {
                 )
                 .gap(3.0)
                 .show_track(false)
-                .motion_policy(self.theme.motion_policy())
                 .on_bar_click(move |_, _, cx| {
                     let _ = weak.update(cx, |panel, cx| {
                         panel.board_state.show_turn_ledger =

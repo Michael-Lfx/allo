@@ -1422,8 +1422,7 @@ impl StudioPanel {
                 self.theme,
             )
             .gap(6.0)
-            .show_track(true)
-            .motion_policy(self.theme.motion_policy());
+            .show_track(true);
 
             let mut axis_row = div()
                 .w_full()
@@ -2369,8 +2368,7 @@ impl StudioPanel {
                 total_calls.to_string(),
                 self.t("board.model_calls_center"),
                 self.theme,
-            )
-            .motion_policy(self.theme.motion_policy());
+            );
 
             let mut legend =
                 div().flex_1().min_w_0().flex().flex_col().gap(px(5.));
@@ -2725,8 +2723,7 @@ impl StudioPanel {
                     center_val,
                     self.t("board.credits_available_short"),
                     self.theme,
-                )
-                .motion_policy(self.theme.motion_policy());
+                );
 
                 let mut legend =
                     div().flex_1().min_w_0().flex().flex_col().gap(px(5.));
@@ -3681,8 +3678,7 @@ impl StudioPanel {
             self.theme,
         )
         .gap(2.5)
-        .show_track(false)
-        .motion_policy(self.theme.motion_policy());
+        .show_track(false);
 
         div()
             .w_full()

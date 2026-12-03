@@ -527,8 +527,6 @@ impl StudioPanel {
                     .child(
                         div()
                             .max_w_full()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
                             .truncate()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())

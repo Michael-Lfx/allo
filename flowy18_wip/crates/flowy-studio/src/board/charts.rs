@@ -99,11 +99,10 @@ fn hover_index_cell(
     })
 }
 
-fn wire_discrete_hover_inner<F>(
+fn wire_discrete_hover<F>(
     global_id: Option<&GlobalElementId>,
     hitbox: Option<&Hitbox>,
     window: &mut Window,
-    notify_view: bool,
     resolve_idx: F,
 ) where
     F: Fn(Point<Pixels>) -> Option<usize> + 'static,
@@ -120,11 +119,7 @@ fn wire_discrete_hover_inner<F>(
         .flatten();
     if cell.get() != initial {
         cell.set(initial);
-        if notify_view {
-            window.request_animation_frame();
-        } else {
-            window.refresh();
-        }
+        window.request_animation_frame();
     }
 
     let move_hitbox = hitbox.clone();
@@ -137,38 +132,19 @@ fn wire_discrete_hover_inner<F>(
                 .flatten();
             if move_cell.get() != next {
                 move_cell.set(next);
-                if notify_view {
-                    cx.notify(view);
-                } else {
-                    window.refresh();
-                }
+                cx.notify(view);
             }
         },
     );
 
     window.on_mouse_event(
-        move |_: &MouseExitEvent, _, window: &mut Window, cx: &mut App| {
+        move |_: &MouseExitEvent, _, _window: &mut Window, cx: &mut App| {
             if cell.get().is_some() {
                 cell.set(None);
-                if notify_view {
-                    cx.notify(view);
-                } else {
-                    window.refresh();
-                }
+                cx.notify(view);
             }
         },
     );
-}
-
-fn wire_discrete_hover<F>(
-    global_id: Option<&GlobalElementId>,
-    hitbox: Option<&Hitbox>,
-    window: &mut Window,
-    resolve_idx: F,
-) where
-    F: Fn(Point<Pixels>) -> Option<usize> + 'static,
-{
-    wire_discrete_hover_inner(global_id, hitbox, window, true, resolve_idx);
 }
 
 fn morph_progress(started_at: Instant, now: Instant) -> (f32, bool) {
@@ -837,8 +813,12 @@ impl InteractiveBarChart {
         self
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub const fn motion_policy(mut self, policy: MotionPolicy) -> Self {
+    pub(in crate::board) const fn motion_policy(
+        mut self,
+        policy: MotionPolicy,
+    ) -> Self {
         self.policy = policy;
         self
     }
@@ -1213,11 +1193,10 @@ impl Element for InteractiveBarChart {
             }
         }
 
-        wire_discrete_hover_inner(
+        wire_discrete_hover(
             global_id,
             prepaint.hitbox.as_ref(),
             window,
-            false,
             move |pos| {
                 bar_chart_hit_index(
                     count,

@@ -300,13 +300,13 @@ impl BoardState {
         }
     }
 
-    /// Clears transient board controls (override ack, active modal, and
-    /// active motion epochs) when dismissing overlays or re-entering the board.
+    /// Clears transient board controls (override ack, active modal, and the
+    /// agent switch epoch) when dismissing overlays or re-entering the board.
+    /// The view transition epoch is kept: it keys the visible board body, so
+    /// closing a modal must not rebuild descendant keyed state.
     pub fn close_action_drawer(&mut self) {
         self.override_ack_key = None;
         self.active_modal = None;
-        self.view_transition_epoch = 0;
-        self.view_transition_dir = 1.0;
         self.agent_switch_epoch = 0;
     }
 

@@ -3068,7 +3068,9 @@ fn board_state_view_and_agent_epochs_gate_on_real_switches_and_reset_cleanly(
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(settle_board_frames(&mut vcx, 60));
 
-    // close_board_drawer and prepare_for_sign_out reset transition & switch epochs cleanly.
+    // close_board_drawer keeps the visible board's view transition epoch (it
+    // keys the body animation, so a modal close must not rebuild keyed state)
+    // and clears the agent switch epoch; prepare_for_sign_out resets both.
     panel.update(&mut vcx, |panel, cx| {
         panel.enter_board_session(sid1.clone(), cx);
         panel.board_state.select_agent("w-epoch".into());
@@ -3078,8 +3080,16 @@ fn board_state_view_and_agent_epochs_gate_on_real_switches_and_reset_cleanly(
             ContextCategoryKind::SystemPrompt,
             cx,
         );
+        let epoch_before_close = panel.board_state.view_transition_epoch;
+        let dir_before_close = panel.board_state.view_transition_dir;
+        assert!(epoch_before_close > 0);
         panel.close_board_drawer(cx);
-        assert_eq!(panel.board_state.view_transition_epoch, 0);
+        assert!(panel.board_state.active_modal.is_none());
+        assert_eq!(panel.board_state.view_transition_epoch, epoch_before_close);
+        assert!(
+            (panel.board_state.view_transition_dir - dir_before_close).abs()
+                < 1e-4
+        );
         assert_eq!(panel.board_state.agent_switch_epoch, 0);
 
         panel.enter_board_session(sid1, cx);
@@ -3104,43 +3114,38 @@ fn work_switch_morphs_stable_donut_and_keeps_context_card_height_invariant(
     drain_board_startup(&vcx);
 
     for locale in [Locale::ZhCn, Locale::En] {
-        let (target_fill_work, body_bounds_before, card_bounds_before) = panel
-            .update(&mut vcx, |panel, cx| {
-                let mut i18n = I18n::embedded("Flowy");
-                i18n.set_locale(locale);
-                panel.sync_i18n(i18n, cx);
-                let mut group =
-                    make_session_group("s-morph", TestGroupState::Done);
-                let mut worker = make_worker(
-                    "w-heavy",
-                    WorkAccessMode::ReadWrite,
-                    false,
-                    false,
-                    false,
-                    120_000,
-                );
-                worker.title =
-                    "DeepContextWorkWithLongTitleForMorphAndHeightStability"
-                        .into();
-                group.child_workers = vec![worker];
-                panel.board_snapshot.sessions = vec![group];
-                panel.surface = StudioSurface::Board;
-                panel.board_state.board_width_px = 1180.0;
-                panel.board_state.enter_session("s-morph".into());
-                // Clear initial view transition so only agent switch runs below.
-                panel.board_state.view_transition_epoch = 0;
-                cx.notify();
+        let target_fill_work = panel.update(&mut vcx, |panel, cx| {
+            let mut i18n = I18n::embedded("Flowy");
+            i18n.set_locale(locale);
+            panel.sync_i18n(i18n, cx);
+            let mut group = make_session_group("s-morph", TestGroupState::Done);
+            let mut worker = make_worker(
+                "w-heavy",
+                WorkAccessMode::ReadWrite,
+                false,
+                false,
+                false,
+                120_000,
+            );
+            worker.title =
+                "DeepContextWorkWithLongTitleForMorphAndHeightStability".into();
+            group.child_workers = vec![worker];
+            panel.board_snapshot.sessions = vec![group];
+            panel.surface = StudioSurface::Board;
+            panel.board_state.board_width_px = 1180.0;
+            panel.board_state.enter_session("s-morph".into());
+            // Clear initial view transition so only agent switch runs below.
+            panel.board_state.view_transition_epoch = 0;
+            cx.notify();
 
-                let reports = panel.build_session_context_reports(
-                    &panel.board_snapshot.sessions[0],
-                );
-                let work_rep = &reports[1];
-                let fill = ((work_rep.used_tokens as f32)
-                    / (work_rep.context_window_tokens.max(1) as f32))
-                    .clamp(0.0, 1.0);
-                (fill, (), ())
-            });
-        let _ = (body_bounds_before, card_bounds_before);
+            let reports = panel.build_session_context_reports(
+                &panel.board_snapshot.sessions[0],
+            );
+            let work_rep = &reports[1];
+            ((work_rep.used_tokens as f32)
+                / (work_rep.context_window_tokens.max(1) as f32))
+                .clamp(0.0, 1.0)
+        });
         vcx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(
             settle_board_frames(&mut vcx, 60),
@@ -3591,7 +3596,9 @@ fn mini_bars_morph_heights_across_frames_settle_and_snap_on_reduced(
     });
 
     vcx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+    // The cursor starts over the first column, so the initial hover sync may
+    // request one frame; the chart must then settle to 0 callbacks.
+    assert!(settle_board_frames(vcx, 8), "initial MiniBars must settle");
     let start_ratios = vcx.update(|window, cx| {
         debug_bar_displayed_ratios("test-mini-bars-full", window, cx)
             .expect("initial bar ratios")
@@ -3599,7 +3606,8 @@ fn mini_bars_morph_heights_across_frames_settle_and_snap_on_reduced(
     assert!((start_ratios[0] - 0.10).abs() < 0.02);
     assert!((start_ratios[2] - 1.0).abs() < 0.02);
 
-    // Moving hover across bars must NOT fire cx.notify on the outer view.
+    // Hover enters and leaves through the view-notify path, so the highlight
+    // and tooltip repaint on the next frame without any `window.refresh()`.
     let before_hover_notifies = notify_count.get();
     vcx.simulate_mouse_move(
         gpui::point(gpui::px(80.), gpui::px(40.)),
@@ -3607,10 +3615,20 @@ fn mini_bars_morph_heights_across_frames_settle_and_snap_on_reduced(
         gpui::Modifiers::none(),
     );
     vcx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(
-        notify_count.get(),
-        before_hover_notifies,
-        "hovering MiniBars must not trigger outer view cx.notify() rebuilds"
+    assert!(
+        notify_count.get() > before_hover_notifies,
+        "hovering a MiniBars column must notify the view so the highlight repaints"
+    );
+    let entered_hover_notifies = notify_count.get();
+    vcx.simulate_mouse_move(
+        gpui::point(gpui::px(900.), gpui::px(700.)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        notify_count.get() > entered_hover_notifies,
+        "leaving the MiniBars column must notify the view so the highlight clears"
     );
 
     // Updating values morphs bar ratios across frames and settles cleanly.
@@ -3662,7 +3680,10 @@ fn mini_bars_morph_heights_across_frames_settle_and_snap_on_reduced(
         bars_id: "test-mini-bars-reduced",
     });
     red_vcx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(red_vcx.update(Window::simulate_next_frame), 0);
+    assert!(
+        settle_board_frames(red_vcx, 8),
+        "initial reduced MiniBars must settle"
+    );
 
     red_view.update(red_vcx, |v, cx| {
         v.values = vec![100.0, 20.0];
