@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import { useLearningAutogenModel } from '../components/LearningModelSelector';
 import { learningApi } from '../api';
@@ -6,13 +6,33 @@ import { isActivitySkipResponse } from '../model';
 import type {
   Activity,
   AttemptRecord,
-  AttemptResult,
   GenerateLessonRequest,
   Lesson,
   LessonStatus,
   SubmitAttemptRequest,
 } from '../types';
 import { errorMessage, isGenerationConflict, type Translate } from '../utils';
+
+const LESSON_POLL_INTERVAL_MS = 2000;
+
+/** 可中止休眠（ac1）：等待 ms 毫秒返回 true；期间收到 abort 立刻 clearTimeout 并返回 false。 */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 export interface UseCourseLearningOptions {
   load: () => Promise<void>;
@@ -33,6 +53,23 @@ export function useCourseLearning({
   const [attemptResults, setAttemptResults] = useState<Record<string, AttemptRecord>>({});
   // 学习页统一模型偏好：携带用户选择的 AI 模型批改反思题；未选择时后端回落默认模型
   const { choice: modelChoice } = useLearningAutogenModel();
+  // 组件卸载中止守卫（ac1 / Q7）：切页离开立刻中止前端轮询、状态写入、错误提示
+  // 与下一课自动预生成；后台已入队的生成任务脱离请求生命周期照常完成，返回课程页
+  // 后由工作区按注册表与 WS 终态帧自动承接。
+  const unmountedRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    unmountedRef.current = false;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    return () => {
+      unmountedRef.current = true;
+      controller.abort();
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
 
   const attemptRequest = useCallback(
     (response: unknown): SubmitAttemptRequest => ({
@@ -57,14 +94,19 @@ export function useCourseLearning({
   // 继续等；总时长封顶 35 分钟 = 后端最坏路径对齐（3 次重试 × 单次尝试
   // 660s 死人开关 LESSON_ATTEMPT_DEADLINE ≈ 33 分钟，留 2 分钟轮询余量）
   // ——20 分钟会在后端仍在重试时前端先报超时假阴性。
+  // ac1：组件卸载时经 signal 立刻唤醒并退出（返回 'aborted'），不留僵尸定时器，
+  // 也不取消后台任务。
   const pollLessonTask = useCallback(
-    async (taskKey: string) => {
+    async (taskKey: string, signal?: AbortSignal): Promise<'done' | 'aborted'> => {
+      const aborted = () => unmountedRef.current || signal?.aborted === true;
       const deadline = Date.now() + 35 * 60_000;
       while (Date.now() < deadline) {
+        if (aborted()) return 'aborted';
         const tasks = await learningApi.generationTasks();
+        if (aborted()) return 'aborted';
         const task = tasks.find((item) => item.key === taskKey);
         if (task) {
-          if (task.state === 'done') return;
+          if (task.state === 'done') return 'done';
           if (task.state === 'failed') {
             throw new Error(task.detail || t('learning.lessonGenTaskFailed'));
           }
@@ -72,8 +114,10 @@ export function useCourseLearning({
             throw new Error(t('learning.lessonGenTaskCancelled'));
           }
         }
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const slept = await sleepAbortable(LESSON_POLL_INTERVAL_MS, signal);
+        if (!slept || aborted()) return 'aborted';
       }
+      if (aborted()) return 'aborted';
       throw new Error(t('learning.lessonGenPollTimeout'));
     },
     [t]
@@ -81,15 +125,20 @@ export function useCourseLearning({
 
   // 预生成下一课时：尽力而为，失败不影响学习流程（用户仍可手动点击生成）；
   // 模型未就绪时直接跳过，绝不用后端默认模型发起隐式生成。e4：任务后台化
-  // ——提交即入队，轮询终态后再刷新（预生成脱离本页生命周期，断连不中断）。
+  // ——提交即入队，轮询终态后再刷新（预生成脱离本页生命周期，断连不中断）；
+  // ac1：组件卸载后中止前端轮询与刷新，避免对已卸载页面发请求。
   const prefetching = useRef(new Set<string>());
   const prefetchLesson = useCallback(
     async (id: string) => {
-      if (!modelChoice || prefetching.current.has(id)) return;
+      const signal = abortControllerRef.current?.signal;
+      const aborted = () => unmountedRef.current || signal?.aborted === true;
+      if (aborted() || !modelChoice || prefetching.current.has(id)) return;
       prefetching.current.add(id);
       try {
         const accepted = await learningApi.generateLesson(id, generateRequest());
-        await pollLessonTask(accepted.task_key);
+        if (aborted()) return;
+        const outcome = await pollLessonTask(accepted.task_key, signal);
+        if (outcome !== 'done' || aborted()) return;
         await load();
       } catch {
         // 预生成失败可忽略
@@ -102,9 +151,13 @@ export function useCourseLearning({
 
   // 按需生成单个课时：提交后台任务 → 轮询终态 → 刷新；随后尽力预生成紧随
   // 其后的未生成课时。模型未就绪时阻止无模型请求，不用后端默认模型代替用
-  // 户选择。
+  // 户选择。ac1：切页卸载后立刻中止前端轮询、跳过 load()/setBusyId/Message
+  // 与下一课预生成，后台当前课时任务照常完成。
   const generateLesson = useCallback(
     async (lesson: Lesson, allLessons?: Lesson[]) => {
+      const signal = abortControllerRef.current?.signal;
+      const aborted = () => unmountedRef.current || signal?.aborted === true;
+      if (aborted()) return;
       if (!modelChoice) {
         Message.warning(t('learning.form.modelPending'));
         return;
@@ -112,20 +165,24 @@ export function useCourseLearning({
       setBusyId(lesson.id);
       try {
         const accepted = await learningApi.generateLesson(lesson.id, generateRequest());
-        await pollLessonTask(accepted.task_key);
+        if (aborted()) return;
+        const outcome = await pollLessonTask(accepted.task_key, signal);
+        if (outcome !== 'done' || aborted()) return;
         await load();
+        if (aborted()) return;
         if (allLessons) {
           const index = allLessons.findIndex((item) => item.id === lesson.id);
           const next = allLessons.slice(index + 1).find((item) => !item.generated);
           if (next) void prefetchLesson(next.id);
         }
       } catch (actionError) {
+        if (aborted()) return;
         Message.error(errorMessage(t, actionError));
         // 任一 409 之后重算任务门（sf4 R-a）：挡回的真相是这一课时的生成任务
         // 已在跑（别的页签 / 断线窗口里开的，注册表读数没跟上）。
         if (isGenerationConflict(actionError)) onGenerationConflict?.();
       } finally {
-        setBusyId(null);
+        if (!aborted()) setBusyId(null);
       }
     },
     [generateRequest, load, modelChoice, onGenerationConflict, pollLessonTask, prefetchLesson, setBusyId, t]

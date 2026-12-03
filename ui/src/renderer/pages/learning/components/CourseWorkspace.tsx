@@ -7,11 +7,14 @@ import {
   Typography,
 } from '@arco-design/web-react';
 import { IconLeft, IconRight } from '@arco-design/web-react/icon';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import { ipcBridge } from '@/common';
 import { AppMessage as Message } from '@/renderer/components/notifications';
 import { learningApi } from '../api';
+import { inFlightIdsWithPrefix } from '../learningInFlight';
+import { PHASE, TERMINAL_PHASES } from '../phaseMeta';
 import type {
   Activity,
   AttemptRecord,
@@ -43,16 +46,23 @@ import { LessonBlock } from './LessonStudy';
 import { CourseSamplingLine } from './CourseSamplingLine';
 import { QuizEntryCard } from './QuizEntryCard';
 import { CourseArchivedBadge, CourseRenameButton } from './CourseCard';
-import { errorMessage, statusLabel } from '../utils';
+import { coalesceInFlight, errorMessage, statusLabel } from '../utils';
 import { overloadedBadgeCount } from '../capacityFeedback';
 
 const { Title, Text, Paragraph } = Typography;
+
+/** 终态帧后的注册表再核节拍与上限（与 LearningGraphWorkspace 同口径，ac1）：
+ * 后端先广播终态帧、后写注册表终态行，紧随帧的那次快照可能仍读到在途，隔拍
+ * 有限次再核直至确认出队。 */
+const REGISTRY_SETTLE_DELAY_MS = 500;
+const REGISTRY_SETTLE_RECHECKS = 3;
 
 export function CourseWorkspace({
   detail,
   busyId,
   attemptResults,
   quizProgressToken,
+  taskGateResyncToken = 0,
   onBack,
   onProgress,
   onAttempt,
@@ -65,6 +75,10 @@ export function CourseWorkspace({
   attemptResults: Record<string, AttemptRecord>;
   /** 测验进度刷新令牌（u2）：进页初值；会话结束回调后 index.tsx bump */
   quizProgressToken: number;
+  /** 任务门重同步令牌（ac1 / sf4）：课时生成吃到 409 后 index.tsx bump，工作区
+   * 据此重算注册表在途面（挂载期那一次与首值 0 合并，不重复请求）。缺省 0 =
+   * 无重同步信号。 */
+  taskGateResyncToken?: number;
   onBack: () => void;
   onProgress: (lesson: Lesson, status: LessonStatus) => void;
   onAttempt: (activity: Activity, response: unknown) => void;
@@ -83,6 +97,96 @@ export function CourseWorkspace({
     () => detail.modules.flatMap((module) => module.lessons),
     [detail.modules]
   );
+  const flatLessonIds = useMemo(
+    () => new Set(flatLessons.map((lesson) => lesson.id)),
+    [flatLessons]
+  );
+  // 最新课时集合与刷新回调（ac1）：WS 终态订阅只随课程 id 建一次，帧到来时经
+  // ref 过滤归属并触发最新 onRefresh，不因 detail 刷新重建订阅打断再核循环。
+  const flatLessonIdsRef = useRef(flatLessonIds);
+  flatLessonIdsRef.current = flatLessonIds;
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
+  // ── 课时在途恢复与终态重同步（ac1，与 LearningGraphWorkspace 对齐）──────
+  // 组件卸载后本地 busyId 即丢：挂载、409 令牌 bump、WS 终态帧与 ws.reconnected
+  // 统一经在途合并入口重读 generationTasks 注册表快照 ∪ 会话级 pending，切页往返
+  // 自动承接转圈；收到 completed 且确认任务出队后触发 onRefresh() 翻新详情。
+  const [registryBusyLessons, setRegistryBusyLessons] = useState<Set<string>>(() => new Set());
+  const commitRegistryBusyRef = useRef<() => Promise<Set<string>>>(async () => new Set());
+  const [refreshRegistryBusy] = useState(() =>
+    coalesceInFlight((): Promise<Set<string>> => commitRegistryBusyRef.current())
+  );
+  const commitRegistryBusy = useCallback(async (): Promise<Set<string>> => {
+    const courseId = course.id;
+    const sessionLessons = inFlightIdsWithPrefix(`lesson:${courseId}:`);
+    setRegistryBusyLessons(sessionLessons);
+    try {
+      const tasks = await learningApi.generationTasks();
+      const settled = new Set([
+        ...sessionLessons,
+        ...tasks
+          .filter(
+            (task) =>
+              task.course_id === courseId &&
+              task.kind === 'lesson' &&
+              task.node_id &&
+              (task.state === 'running' || task.state === 'queued')
+          )
+          .map((task) => task.node_id as string),
+      ]);
+      setRegistryBusyLessons(settled);
+      return settled;
+    } catch {
+      return sessionLessons;
+    }
+  }, [course.id]);
+  commitRegistryBusyRef.current = commitRegistryBusy;
+
+  useEffect(() => {
+    void refreshRegistryBusy();
+  }, [refreshRegistryBusy, taskGateResyncToken]);
+
+  useEffect(() => {
+    let disposed = false;
+    const settleTimers = new Set<ReturnType<typeof setTimeout>>();
+    const resyncLesson = async (lessonId: string, isCompleted: boolean): Promise<void> => {
+      for (let check = 0; check <= REGISTRY_SETTLE_RECHECKS; check += 1) {
+        if (check > 0) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              settleTimers.delete(timer);
+              resolve();
+            }, REGISTRY_SETTLE_DELAY_MS);
+            settleTimers.add(timer);
+          });
+          if (disposed) return;
+        }
+        const busyLessons = await refreshRegistryBusy();
+        if (disposed) return;
+        if (!busyLessons.has(lessonId)) {
+          if (isCompleted) onRefreshRef.current();
+          return;
+        }
+      }
+    };
+    const off = ipcBridge.learning.lessonGeneration.on((event) => {
+      if (!TERMINAL_PHASES.has(event.phase)) return;
+      const lessonId = event.lesson_id;
+      if (lessonId === undefined || !flatLessonIdsRef.current.has(lessonId)) return;
+      void resyncLesson(lessonId, event.phase === PHASE.completed);
+    });
+    const offReconnected = ipcBridge.conversation.reconnected.on(() => {
+      void refreshRegistryBusy();
+    });
+    return () => {
+      disposed = true;
+      off();
+      offReconnected();
+      for (const timer of settleTimers) clearTimeout(timer);
+      settleTimers.clear();
+    };
+  }, [course.id, refreshRegistryBusy]);
   // 左侧大纲与右侧课时标题共用的跨模块连续编号
   const lessonNumbers = useMemo(() => {
     const numbers = new Map<string, number>();
@@ -386,6 +490,7 @@ export function CourseWorkspace({
                     lesson={selectedLesson}
                     sourceKbId={course.source_kb_id}
                     busyId={busyId}
+                    externalBusy={registryBusyLessons.has(selectedLesson.id)}
                     attemptResults={attemptResults}
                     onProgress={onProgress}
                     onAttempt={onAttempt}
