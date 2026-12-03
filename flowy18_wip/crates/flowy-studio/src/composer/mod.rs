@@ -1877,9 +1877,9 @@ mod tests {
             .join(format!("flowy-slice4-drop-{}-{stamp}", std::process::id()));
         let ws = root.join("workspace");
         let outside = root.join("outside");
-        std::fs::create_dir_all(&ws).expect("create ws");
+        std::fs::create_dir_all(ws.join("docs")).expect("create ws docs");
         std::fs::create_dir_all(&outside).expect("create outside");
-        let ws_doc = ws.join("spec.md");
+        let ws_doc = ws.join("docs").join("spec.md");
         let ws_img = ws.join("photo.png");
         let ext_pdf = outside.join("brief.pdf");
         std::fs::write(&ws_doc, b"# Spec").expect("write doc");
@@ -1893,7 +1893,10 @@ mod tests {
         let prompt_holder: Rc<RefCell<Option<gpui::Entity<TextareaState>>>> =
             Rc::new(RefCell::new(None));
         let prompt_init = Rc::clone(&prompt_holder);
-        let ws_clone = ws.clone();
+        // Include a resolvable non-canonical segment so the test verifies
+        // `resolve_safe_local_dir` canonicalization (matching Windows 8.3 /
+        // macOS `/var` aliases against `resolve_safe_local_file`).
+        let ws_clone = ws.join("..").join("workspace");
 
         let (composer, vcx) = cx.add_window_view(move |window, cx| {
             let ui = theme::UiContext::new(
@@ -1952,10 +1955,10 @@ mod tests {
         vcx.update(|_, cx| {
             let tokens = prompt.read(cx).tokens();
             assert_eq!(tokens.len(), 1, "ws_doc must become @file pill");
-            assert!(
-                tokens[0].token().label().as_ref().contains("spec.md"),
-                "token label was {:?}",
-                tokens[0].token().label()
+            assert_eq!(
+                tokens[0].token().label().as_ref(),
+                "docs/spec.md",
+                "token label must preserve workspace-relative subpath"
             );
             let view = composer.read(cx);
             let tray_items = view.host().attachment_tray().items();

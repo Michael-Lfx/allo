@@ -45,9 +45,12 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let workspace_key = self
-            .state
-            .mention_workspace_root
+        let resolved_workspace_root =
+            self.state.mention_workspace_root.as_ref().map(|r| {
+                crate::ports::resolve_safe_local_dir(r)
+                    .unwrap_or_else(|| r.clone())
+            });
+        let workspace_key = resolved_workspace_root
             .as_ref()
             .map(|r| crate::ports::canonical_path_key(&r.to_string_lossy()))
             .filter(|k| !k.is_empty());
@@ -91,9 +94,7 @@ impl ComposerView {
                 });
 
             if !is_image && inside_workspace {
-                let rel_label = self
-                    .state
-                    .mention_workspace_root
+                let rel_label = resolved_workspace_root
                     .as_ref()
                     .and_then(|root| safe_path.strip_prefix(root).ok())
                     .map_or_else(
