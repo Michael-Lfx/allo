@@ -575,21 +575,7 @@ impl FlowyApp {
     }
 
     fn import_prompt(&self) -> String {
-        let nickname = self.t("more.label_nickname");
-        let occupation = self.t("more.label_occupation");
-        let about = self.t("more.label_about");
-        let instructions = self.t("more.label_instructions");
-        let none = self.t("more.none");
-        self.tf(
-            "more.import_prompt",
-            &[
-                ("nickname", &nickname),
-                ("occupation", &occupation),
-                ("about", &about),
-                ("instructions", &instructions),
-                ("none", &none),
-            ],
-        )
+        self.t("more.import_prompt")
     }
 
     fn count_text(&self, value: &str, max: usize) -> String {

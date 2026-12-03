@@ -245,6 +245,174 @@ function inspectUnwraps(path, source, prepared) {
   }, prepared);
 }
 
+/** Extract sorted unique `{var}` placeholders excluding built-in `{product}`. */
+function requiredPlaceholders(value) {
+  const names = new Set();
+  for (const match of value.matchAll(/\{([^{}\n]+)\}/g)) {
+    if (match[1] !== "product") names.add(match[1]);
+  }
+  return [...names].sort();
+}
+
+/** Detect unbalanced, empty, nested (`{{var}}`), or multiline placeholder braces. */
+function hasMalformedBraces(value) {
+  return /[{}]/.test(value.replace(/\{[^{}\n]+\}/g, ""));
+}
+
+/** Advance past whitespace and Rust line or nested block comments. */
+function skipTrivia(production, cursor, end) {
+  while (cursor < end) {
+    if (/\s/.test(production[cursor])) {
+      cursor++;
+    } else if (production.startsWith("//", cursor)) {
+      const nl = production.indexOf("\n", cursor);
+      cursor = nl < 0 || nl >= end ? end : nl + 1;
+    } else if (production.startsWith("/*", cursor)) {
+      let depth = 1;
+      cursor += 2;
+      while (cursor < end && depth) {
+        if (production.startsWith("/*", cursor)) {
+          depth++;
+          cursor += 2;
+        } else if (production.startsWith("*/", cursor)) {
+          depth--;
+          cursor += 2;
+        } else cursor++;
+      }
+    } else {
+      break;
+    }
+  }
+  return cursor;
+}
+
+/** Parse a Rust plain or raw string literal at `start`, returning `{ value, end }` or `null`. */
+function parseRustStringLiteral(production, start, end) {
+  const raw = production.slice(start, end).match(/^r(#*)"/);
+  if (raw) {
+    const contentStart = start + raw[0].length;
+    const endMark = `"${raw[1]}`;
+    const closeAt = production.indexOf(endMark, contentStart);
+    if (closeAt < 0 || closeAt + endMark.length > end) return null;
+    return { value: production.slice(contentStart, closeAt), end: closeAt + endMark.length };
+  }
+  if (production[start] !== '"') return null;
+  let i = start + 1;
+  let value = "";
+  while (i < end) {
+    if (production[i] === "\\") {
+      if (i + 1 >= end) return null;
+      value += production[i + 1];
+      i += 2;
+    } else if (production[i] === '"') {
+      return { value, end: i + 1 };
+    } else {
+      value += production[i++];
+    }
+  }
+  return null;
+}
+
+/** Verify `start..end` holds exactly one non-empty top-level argument (optional trailing comma). */
+function hasSingleTopLevelArg(production, code, start, end) {
+  const first = skipTrivia(production, start, end);
+  if (first >= end || code[first] === ",") return false;
+  let depth = 0;
+  for (let i = first; i < end; i++) {
+    const ch = code[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if ((ch === ")" || ch === "]" || ch === "}") && depth > 0) depth--;
+    else if (depth === 0 && ch === ",") {
+      return skipTrivia(production, i + 1, end) >= end;
+    }
+  }
+  return true;
+}
+
+/** Extract literal variable names from an inline `&[("k", v), ...]` slice. */
+function parseInlineTfVarNames(production, code, start, end) {
+  let cursor = skipTrivia(production, start, end);
+  if (code[cursor] !== "&") return null;
+  cursor = skipTrivia(production, cursor + 1, end);
+  if (code[cursor] !== "[") return null;
+  const bracketEnd = closing(code, cursor);
+  if (bracketEnd >= end) return null;
+  let tail = skipTrivia(production, bracketEnd + 1, end);
+  if (tail < end && code[tail] === ",") {
+    tail = skipTrivia(production, tail + 1, end);
+  }
+  if (tail < end) return null;
+  const names = new Set();
+  for (let i = cursor + 1; i < bracketEnd;) {
+    i = skipTrivia(production, i, bracketEnd);
+    while (i < bracketEnd && code[i] === ",") {
+      i = skipTrivia(production, i + 1, bracketEnd);
+    }
+    if (i >= bracketEnd) break;
+    if (code[i] !== "(") return null;
+    const tupleEnd = closing(code, i);
+    if (tupleEnd > bracketEnd) return null;
+    const nameStart = skipTrivia(production, i + 1, tupleEnd);
+    const parsedName = parseRustStringLiteral(production, nameStart, tupleEnd);
+    if (!parsedName) return null;
+    const commaAt = skipTrivia(production, parsedName.end, tupleEnd);
+    if (commaAt >= tupleEnd || code[commaAt] !== ",") return null;
+    names.add(parsedName.value);
+    i = tupleEnd + 1;
+  }
+  return names;
+}
+
+/** Guard literal `.t("key")` / `.tf("key", ...)` calls against missing keys and placeholder drift. */
+function inspectI18nCalls(path, source, localeMap, prepared) {
+  if (!localeMap) return [];
+  return scanProduction(path, source, (production, code, add) => {
+    for (const match of code.matchAll(/(?<!\.)\.\s*(t|tf)\s*\(/g)) {
+      const kind = match[1];
+      const open = match.index + match[0].length - 1;
+      const close = closing(code, open);
+      const keyStart = skipTrivia(production, open + 1, close);
+      const parsedKey = parseRustStringLiteral(production, keyStart, close);
+      if (!parsedKey) continue;
+      const key = parsedKey.value;
+      let cursor = skipTrivia(production, parsedKey.end, close);
+      if (kind === "t") {
+        if (cursor < close && code[cursor] === ",") {
+          cursor = skipTrivia(production, cursor + 1, close);
+        }
+        if (cursor < close) continue;
+      } else {
+        if (cursor >= close || code[cursor] !== ",") continue;
+        cursor++;
+        if (!hasSingleTopLevelArg(production, code, cursor, close)) continue;
+      }
+      if (!Object.hasOwn(localeMap, key)) {
+        add(match.index, `unknown i18n key "${key}" in .${kind}()`);
+        continue;
+      }
+      if (typeof localeMap[key] !== "string") continue;
+      const required = requiredPlaceholders(localeMap[key]);
+      if (kind === "t") {
+        if (required.length) {
+          add(match.index, `i18n key "${key}" requires .tf() for placeholders [${required.join(", ")}]`);
+        }
+        continue;
+      }
+      const supplied = parseInlineTfVarNames(production, code, cursor, close);
+      if (!supplied) continue;
+      const missing = required.filter(name => !supplied.has(name));
+      if (missing.length) {
+        add(match.index, `i18n .tf("${key}", ...) is missing placeholders [${missing.join(", ")}]`);
+      }
+      const requiredSet = new Set(required);
+      const extra = [...supplied].filter(name => !requiredSet.has(name)).sort();
+      if (extra.length) {
+        add(match.index, `i18n .tf("${key}", ...) supplies unused placeholders [${extra.join(", ")}]`);
+      }
+    }
+  }, prepared);
+}
+
 /** Flat locale contracts run without compiling the native workspace. */
 function compareLocale(path, messages, base) {
   const issues = [];
@@ -254,7 +422,21 @@ function compareLocale(path, messages, base) {
   const expected = new Set(Object.keys(base));
   for (const [key, value] of Object.entries(messages)) {
     if (!expected.has(key)) issues.push(`${path}: unexpected locale key ${key}`);
-    if (typeof value !== "string" || !value.trim()) issues.push(`${path}: locale key ${key} must contain a non-empty string`);
+    if (typeof value !== "string" || !value.trim()) {
+      issues.push(`${path}: locale key ${key} must contain a non-empty string`);
+    } else {
+      if (hasMalformedBraces(value)) {
+        issues.push(`${path}: locale key ${key} contains malformed placeholder braces`);
+      }
+      if (expected.has(key) && typeof base[key] === "string") {
+        const baseVars = requiredPlaceholders(base[key]);
+        const localeVars = requiredPlaceholders(value);
+        const sameVars = baseVars.length === localeVars.length && baseVars.every((name, idx) => name === localeVars[idx]);
+        if (!sameVars) {
+          issues.push(`${path}: locale key ${key} placeholders [${localeVars.join(", ")}] do not match base [${baseVars.join(", ")}]`);
+        }
+      }
+    }
   }
   for (const key of expected) {
     if (!Object.hasOwn(messages, key)) issues.push(`${path}: missing locale key ${key}`);
@@ -262,19 +444,27 @@ function compareLocale(path, messages, base) {
   return issues;
 }
 
-function localeIssues() {
+function loadBaseLocale() {
   const directory = join(root, "crates", "flowy-i18n", "locales");
-  const issues = [];
-  let base;
   try {
-    base = JSON.parse(readFileSync(join(directory, "zh-CN.json"), "utf8"));
+    const base = JSON.parse(readFileSync(join(directory, "zh-CN.json"), "utf8"));
+    if (base === null || Array.isArray(base) || typeof base !== "object") {
+      return { base: null, error: "flowy-i18n/locales/zh-CN.json: locale dictionary must be an object" };
+    }
+    return { base, error: null };
   } catch (error) {
-    return [`flowy-i18n/locales/zh-CN.json: invalid locale JSON: ${error.message}`];
+    return { base: null, error: `flowy-i18n/locales/zh-CN.json: invalid locale JSON: ${error.message}` };
   }
+}
+
+function localeIssues(baseState = loadBaseLocale()) {
+  const directory = join(root, "crates", "flowy-i18n", "locales");
+  if (baseState.error) return [baseState.error];
+  const issues = [];
   for (const name of readdirSync(directory).filter(name => name.endsWith(".json"))) {
     const path = `flowy-i18n/locales/${name}`;
     try {
-      issues.push(...compareLocale(path, JSON.parse(readFileSync(join(directory, name), "utf8")), base));
+      issues.push(...compareLocale(path, JSON.parse(readFileSync(join(directory, name), "utf8")), baseState.base));
     } catch (error) {
       issues.push(`${path}: invalid locale JSON: ${error.message}`);
     }
@@ -407,18 +597,54 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-ui/src/typeface.rs", "fn p() { let _ = gpui::font(\"Segoe UI\"); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/login.rs", "#[cfg(test)]\nfn t() { div().font_family(\"Menlo\"); let _ = Font::default(); }"), []));
 
+  // Locale placeholder parity and production .t() / .tf() call contracts
+  const sampleLocale = {
+    plain: "保存",
+    brand: "欢迎使用 {product}",
+    count: "需关注 ({count})",
+    pair: "{a} / {b}",
+  };
+  check(() => assert.deepEqual(compareLocale("en.json", { plain: "Save", brand: "Welcome", count: "Attention ({count})", pair: "{b} - {a}" }, sampleLocale), []));
+  check(() => assert.match(compareLocale("en.json", { plain: "Save", brand: "Welcome", count: "Attention", pair: "{a} / {b}" }, sampleLocale)[0], /placeholders \[\] do not match base \[count\]/));
+  check(() => assert.match(compareLocale("en.json", { plain: "Save", brand: "Welcome", count: "Attention ({{count}})", pair: "{a} / {b}" }, sampleLocale)[0], /malformed placeholder braces/));
+  check(() => assert.match(compareLocale("en.json", { plain: "Save", brand: "Welcome {{product}}", count: "Attention ({count})", pair: "{a} / {b}" }, sampleLocale)[0], /malformed placeholder braces/));
+  check(() => assert.match(compareLocale("en.json", { plain: "Save {unclosed", brand: "Welcome", count: "Attention ({count})", pair: "{a} / {b}" }, sampleLocale)[0], /malformed placeholder braces/));
+  check(() => assert.match(compareLocale("en.json", { plain: "Save }", brand: "Welcome", count: "Attention ({count})", pair: "{a} / {b}" }, sampleLocale)[0], /malformed placeholder braces/));
+  check(() => assert.match(compareLocale("en.json", { plain: "Save {}", brand: "Welcome", count: "Attention ({count})", pair: "{a} / {b}" }, sampleLocale)[0], /malformed placeholder braces/));
+  check(() => assert.match(compareLocale("en.json", { comma: "{a,b}" }, { comma: "{a} {b}" })[0], /placeholders \[a,b\] do not match base \[a, b\]/));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self, n: usize) { let _ = self.t("plain"); let _ = self.t("brand"); let _ = self.tf("count", &[("count", &n.to_string())]); }`, sampleLocale), []));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self) { let _ = self.t("missing.key"); }`, sampleLocale), [`flowy-studio/src/board/global_view.rs:1: unknown i18n key "missing.key" in .t()`]));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self) { let _ = self.t("count"); }`, sampleLocale), [`flowy-studio/src/board/global_view.rs:1: i18n key "count" requires .tf() for placeholders [count]`]));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self, x: &str) { let _ = self.tf("count", &[("wrong", x)]); }`, sampleLocale), [
+    `flowy-studio/src/board/global_view.rs:1: i18n .tf("count", ...) is missing placeholders [count]`,
+    `flowy-studio/src/board/global_view.rs:1: i18n .tf("count", ...) supplies unused placeholders [wrong]`,
+  ]));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self, x: &str) { let _ = self.tf("pair", &[("a", x)]); }`, sampleLocale), [`flowy-studio/src/board/global_view.rs:1: i18n .tf("pair", ...) is missing placeholders [b]`]));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self, k: &str, vars: &[(&str, &str)]) { let _ = self.t(k); let _ = self.tf("count", vars); let _ = other.t("plain", 2); let _ = other.tf("not_a_key",); let _ = other.tf("not_a_key", 1, 2); let _ = other.tf("pair", &[("a", "x")], 1); let _ = self.tf("pair", &[("a", "x"), ("b", "y")][..1]); let _ = ..t("not_a_key"); }`, sampleLocale), []));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self) { let _ = self.t(/* comment */"count"); let _ = self.t(r"count"); let _ = self.t(r#"missing"#); let _ = self.t("bad\\"key"); let _ = self.tf("count", &[(r#"wrong"#, "1")]); }`, sampleLocale), [
+    `flowy-studio/src/board/global_view.rs:1: i18n key "count" requires .tf() for placeholders [count]`,
+    `flowy-studio/src/board/global_view.rs:1: i18n key "count" requires .tf() for placeholders [count]`,
+    `flowy-studio/src/board/global_view.rs:1: unknown i18n key "missing" in .t()`,
+    `flowy-studio/src/board/global_view.rs:1: unknown i18n key "bad"key" in .t()`,
+    `flowy-studio/src/board/global_view.rs:1: i18n .tf("count", ...) is missing placeholders [count]`,
+    `flowy-studio/src/board/global_view.rs:1: i18n .tf("count", ...) supplies unused placeholders [wrong]`,
+  ]));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `fn f(&self) { let _ = self.t("plain"); }`, { plain: 123 }), []));
+  check(() => assert.deepEqual(inspectI18nCalls("flowy-studio/src/board/global_view.rs", `#[cfg(test)]\nfn test_f(&self) { let _ = self.t("count"); }`, sampleLocale), []));
+
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
 
 const uiCrates = new Set(["flowy-ui", "flowy-app", "flowy-studio"]);
 
-function crateSourceIssues(crateName) {
+function crateSourceIssues(crateName, baseLocale) {
   const cratesRoot = join(root, "crates");
   const checkUi = uiCrates.has(crateName);
   return collectCrateProductionSources(cratesRoot, crateName).flatMap(({ relPath, source }) => {
     const prepared = { production: stripTestCode(source) };
     return [
       ...(checkUi ? inspect(relPath, source, prepared) : []),
+      ...inspectI18nCalls(relPath, source, baseLocale, prepared),
       ...inspectWildcards(relPath, source, prepared),
       ...inspectUnwraps(relPath, source, prepared),
     ];
@@ -428,13 +654,14 @@ function crateSourceIssues(crateName) {
 if (process.argv.includes("--self-test")) {
   selfTest();
 } else {
+  const baseState = loadBaseLocale();
   const crates = readdirSync(join(root, "crates"), { withFileTypes: true })
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name)
     .sort();
   const issues = [
-    ...crates.flatMap(crateSourceIssues),
-    ...localeIssues(),
+    ...crates.flatMap(crateName => crateSourceIssues(crateName, baseState.base)),
+    ...localeIssues(baseState),
   ];
   if (issues.length) {
     console.error(issues.join("\n"));
