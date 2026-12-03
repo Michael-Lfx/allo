@@ -164,7 +164,6 @@ impl StudioPanel {
         Some(theme::shell_nav_controls(
             self.shell_nav,
             labels,
-            false,
             &self.theme,
             move |cmd, _window, cx| {
                 let _ = weak_panel.update(cx, |_, cx| {

@@ -90,24 +90,23 @@ impl FlowyApp {
         }
     }
 
-    fn render_shell_nav(
-        &self,
-        split: bool,
-        cx: &Context<'_, Self>,
-    ) -> gpui::Div {
+    fn render_shell_nav(&self, cx: &Context<'_, Self>) -> gpui::Div {
         theme::shell_nav_controls(
             self.shell_nav_state(cx),
             self.shell_nav_labels(),
-            split,
             &self.theme,
             Self::shell_nav_handler(cx),
         )
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::needless_pass_by_ref_mut)
+    )]
     pub(super) fn window_caption_bar(
         &self,
-        window: &Window,
-        _cx: &Context<'_, Self>,
+        window: &mut Window,
+        cx: &mut gpui::App,
     ) -> impl IntoElement {
         theme::WindowCaptionBar::new(
             "window-caption-bar",
@@ -123,7 +122,7 @@ impl FlowyApp {
         .on_close(|window, cx| {
             super::bootstrap::handle_main_window_close(window, cx);
         })
-        .render(window, &self.theme)
+        .render(window, cx, &self.theme)
         .debug_selector(|| "window-caption-bar".to_owned())
     }
 
@@ -184,7 +183,7 @@ impl FlowyApp {
             .center(center)
             .trailing(triggers);
         if !self.dock_visible {
-            bar = bar.leading(self.render_shell_nav(false, cx));
+            bar = bar.leading(self.render_shell_nav(cx));
         }
         #[cfg(target_os = "macos")]
         {

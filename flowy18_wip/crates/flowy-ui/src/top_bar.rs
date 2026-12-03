@@ -151,7 +151,18 @@ impl TopBar {
 
         if self.draggable {
             row = row.window_control_area(gpui::WindowControlArea::Drag);
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "macos")]
+            {
+                row = row.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    |event, window, _cx| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        }
+                    },
+                );
+            }
+            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
             {
                 row = row.on_mouse_down(
                     gpui::MouseButton::Left,
@@ -778,36 +789,18 @@ pub fn shell_nav_split_groups(
     (leading, trailing)
 }
 
-/// Renders the shell's four persistent navigation controls with stable IDs.
+/// Renders the compact collapsed-dock shell navigation strip.
 ///
-/// When `split` is `true`, renders symmetrical left (`[toggle][search]`) and
-/// right (`[back][forward]`) groups separated by a non-occluded flex spacer with
-/// no middle divider; when `false`, renders a compact strip with a trailing `1px`
-/// vertical hairline divider separating nav controls from the page title.
+/// Preserves stable IDs (`titlebar-toggle-dock`, `titlebar-search`,
+/// `titlebar-back`, `titlebar-forward`) and adds a trailing `1px` vertical
+/// hairline divider separating nav controls from the page title.
 #[must_use]
 pub fn shell_nav_controls(
     state: ShellNavState,
     labels: ShellNavLabels,
-    split: bool,
     theme: &ResolvedTheme,
     on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    if split {
-        let (leading, trailing) =
-            shell_nav_split_groups(state, labels, true, theme, on_command);
-        return div()
-            .w_full()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(leading)
-            .child(div().flex_1().min_w(px(2.)).h_full())
-            .child(trailing);
-    }
-
     let extent = top_bar_control_height(theme);
     div()
         .flex()
@@ -957,7 +950,6 @@ mod tests {
             scroll_handle: ScrollHandle,
             events: Rc<RefCell<Vec<String>>>,
             nav_commands: Rc<RefCell<Vec<ShellNavCommand>>>,
-            split: bool,
             nav_state: ShellNavState,
         }
 
@@ -1017,7 +1009,6 @@ mod tests {
                         back: "Back".into(),
                         forward: "Forward".into(),
                     },
-                    self.split,
                     &self.theme,
                     move |cmd, _, _| {
                         commands.borrow_mut().push(cmd);
@@ -1056,7 +1047,6 @@ mod tests {
             scroll_handle: ScrollHandle::new(),
             events: Rc::clone(&events),
             nav_commands: Rc::clone(&nav_commands),
-            split: true,
             nav_state: ShellNavState {
                 dock_visible: true,
                 can_back: true,
@@ -1165,7 +1155,6 @@ mod tests {
         // Activating the compact pinned tab expands it to show its full label.
         view.update(vcx, |this, cx| {
             this.active_tab = "tab-pin".into();
-            this.split = false;
             cx.notify();
         });
         vcx.update(|window, cx| window.draw(cx).clear(cx));

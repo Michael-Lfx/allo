@@ -1446,7 +1446,7 @@ impl Render for FlowyApp {
                             gpui::MouseButton::Left,
                             |event, window, _cx| {
                                 if event.click_count == 2 {
-                                    window.zoom_window();
+                                    window.titlebar_double_click();
                                 }
                             },
                         ),

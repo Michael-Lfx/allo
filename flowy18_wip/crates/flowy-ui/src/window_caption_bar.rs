@@ -82,19 +82,30 @@ impl WindowCaptionBar {
         self
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::needless_pass_by_ref_mut)
+    )]
     #[must_use]
     pub fn render(
         self,
-        window: &Window,
+        window: &mut Window,
+        cx: &mut App,
         theme: &ResolvedTheme,
     ) -> Stateful<Div> {
         let controls = window.window_controls();
         let maximized = window.is_maximized();
-        self.render_with_controls(controls, maximized, *theme)
+        self.render_with_controls(window, cx, controls, maximized, *theme)
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::needless_pass_by_ref_mut)
+    )]
     fn render_with_controls(
         self,
+        window: &mut Window,
+        cx: &mut App,
         controls: WindowControls,
         maximized: bool,
         theme: ResolvedTheme,
@@ -149,25 +160,73 @@ impl WindowCaptionBar {
         // On Windows, `WindowControlArea::Drag` maps to `HTCAPTION`, so letting
         // double-click fall through to `DefWindowProcW` toggles maximize/restore
         // cleanly (whereas `zoom_window()` on Windows only maximizes one-way).
-        #[cfg(not(target_os = "windows"))]
+        // On Linux CSD, defer `start_window_move()` to `on_mouse_move` while a
+        // click-1 press is armed so double-click can still fire `zoom_window()`.
+        #[cfg(target_os = "linux")]
+        let drag = {
+            let should_move = window.use_keyed_state(
+                (bar_id.clone(), "drag-armed"),
+                cx,
+                |_, _| false,
+            );
+            drag.on_mouse_down_out(window.listener_for(
+                &should_move,
+                |armed, _, _, _| {
+                    *armed = false;
+                },
+            ))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                window.listener_for(&should_move, |armed, event, window, _| {
+                    if event.click_count == 2 {
+                        *armed = false;
+                        window.zoom_window();
+                    } else {
+                        *armed = event.click_count == 1
+                            && !window.default_prevented();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                window.listener_for(&should_move, |armed, _, _, _| {
+                    *armed = false;
+                }),
+            )
+            .on_mouse_move(window.listener_for(
+                &should_move,
+                |armed, event: &gpui::MouseMoveEvent, window, cx| {
+                    if event.pressed_button != Some(gpui::MouseButton::Left) {
+                        *armed = false;
+                        return;
+                    }
+                    if *armed {
+                        *armed = false;
+                        cx.stop_active_drag(window);
+                        window.start_window_move();
+                    }
+                },
+            ))
+            .when(controls.window_menu, |el| {
+                el.on_mouse_down(
+                    gpui::MouseButton::Right,
+                    |event, window, _cx| {
+                        window.show_window_menu(event.position);
+                    },
+                )
+            })
+        };
+        #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
         let drag = drag.on_mouse_down(
             gpui::MouseButton::Left,
             |event, window, _cx| {
                 if event.click_count == 2 {
-                    window.zoom_window();
-                } else if cfg!(target_os = "linux") {
-                    window.start_window_move();
+                    window.titlebar_double_click();
                 }
             },
         );
-        #[cfg(target_os = "linux")]
-        let drag = drag.when(controls.window_menu, |el| {
-            el.on_mouse_down(gpui::MouseButton::Right, |event, window, _cx| {
-                window.show_window_menu(event.position);
-            })
-        });
         #[cfg(not(target_os = "linux"))]
-        let _ = controls.window_menu;
+        let _ = (controls.window_menu, window, cx);
 
         let hover_bg = theme.dock_hover();
         let hover_ink = theme.ink();
@@ -369,7 +428,7 @@ mod tests {
             fn render(
                 &mut self,
                 window: &mut Window,
-                _cx: &mut Context<'_, Self>,
+                cx: &mut Context<'_, Self>,
             ) -> impl IntoElement {
                 let closed = Rc::clone(&self.closed);
                 let bar =
@@ -379,11 +438,13 @@ mod tests {
                         });
                 let rendered = match self.controls {
                     Some(controls) => bar.render_with_controls(
+                        window,
+                        cx,
                         controls,
                         self.maximized,
                         self.theme,
                     ),
-                    None => bar.render(window, &self.theme),
+                    None => bar.render(window, cx, &self.theme),
                 }
                 .debug_selector(|| "test-caption-bar".to_owned());
                 div().w(px(600.)).h(px(120.)).child(rendered)
