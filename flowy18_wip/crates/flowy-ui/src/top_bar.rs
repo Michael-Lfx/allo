@@ -638,6 +638,10 @@ pub struct ShellNavState {
     pub dock_visible: bool,
     pub can_back: bool,
     pub can_forward: bool,
+    /// When `true`, the 4 shell navigation controls live in the top
+    /// [`crate::WindowCaptionBar`] (Windows & Linux CSD), so dock and collapsed
+    /// pane top bars do not duplicate them.
+    pub hosted_in_caption_bar: bool,
 }
 
 /// Commands emitted by [`shell_nav_controls`].
@@ -659,6 +663,7 @@ pub struct ShellNavLabels {
 }
 
 const SPLIT_NAV_COMPACT_WIDTH: f32 = 24.0;
+const CAPTION_NAV_BUTTON_EXTENT: f32 = 28.0;
 
 struct NavButtonSpec {
     id: &'static str,
@@ -697,20 +702,14 @@ fn shell_nav_button(
     })
 }
 
-/// Splits the four shell nav buttons into left and right groups.
-///
-/// When `compact_width` is `true`, button width compacts to `24px` so all four
-/// controls plus `MACOS_TRAFFIC_LIGHT_INSET` (`76px`) fit inside `DOCK_MIN_WIDTH`
-/// (`200px`) at every density and font size.
-#[must_use]
-pub fn shell_nav_split_groups(
+fn shell_nav_split_groups_with_extent(
     state: ShellNavState,
     labels: ShellNavLabels,
     compact_width: bool,
-    theme: &ResolvedTheme,
+    extent: Pixels,
+    theme: ResolvedTheme,
     on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + Clone + 'static,
 ) -> (Div, Div) {
-    let extent = top_bar_control_height(theme);
     let width = compact_width.then(|| px(SPLIT_NAV_COMPACT_WIDTH));
 
     let leading = div()
@@ -730,7 +729,7 @@ pub fn shell_nav_split_groups(
             },
             width,
             extent,
-            *theme,
+            theme,
             on_command.clone(),
         ))
         .child(shell_nav_button(
@@ -744,7 +743,7 @@ pub fn shell_nav_split_groups(
             },
             width,
             extent,
-            *theme,
+            theme,
             on_command.clone(),
         ));
 
@@ -765,7 +764,7 @@ pub fn shell_nav_split_groups(
             },
             width,
             extent,
-            *theme,
+            theme,
             on_command.clone(),
         ))
         .child(shell_nav_button(
@@ -779,11 +778,64 @@ pub fn shell_nav_split_groups(
             },
             width,
             extent,
-            *theme,
+            theme,
             on_command,
         ));
 
     (leading, trailing)
+}
+
+/// Splits the four shell nav buttons into left and right groups.
+///
+/// When `compact_width` is `true`, button width compacts to `24px` so all four
+/// controls plus `MACOS_TRAFFIC_LIGHT_INSET` (`76px`) fit inside `DOCK_MIN_WIDTH`
+/// (`200px`) at every density and font size.
+#[must_use]
+pub fn shell_nav_split_groups(
+    state: ShellNavState,
+    labels: ShellNavLabels,
+    compact_width: bool,
+    theme: &ResolvedTheme,
+    on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + Clone + 'static,
+) -> (Div, Div) {
+    shell_nav_split_groups_with_extent(
+        state,
+        labels,
+        compact_width,
+        top_bar_control_height(theme),
+        *theme,
+        on_command,
+    )
+}
+
+/// Renders the 4 shell navigation controls inside [`crate::WindowCaptionBar`]
+/// on Windows and Linux CSD.
+///
+/// Uses a fixed `28px` button extent so icons stay centered inside the `36px`
+/// caption bar at every density/font size, with no trailing vertical divider.
+#[must_use]
+pub fn shell_nav_caption_controls(
+    state: ShellNavState,
+    labels: ShellNavLabels,
+    theme: &ResolvedTheme,
+    on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let (leading, trailing) = shell_nav_split_groups_with_extent(
+        state,
+        labels,
+        false,
+        px(CAPTION_NAV_BUTTON_EXTENT),
+        *theme,
+        on_command,
+    );
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .occlude()
+        .child(leading)
+        .child(trailing)
 }
 
 /// Renders the compact collapsed-dock shell navigation strip.
@@ -995,6 +1047,7 @@ mod tests {
                 dock_visible: true,
                 can_back: true,
                 can_forward: false,
+                hosted_in_caption_bar: false,
             },
         });
         vcx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1306,6 +1359,7 @@ mod tests {
                         dock_visible: true,
                         can_back: true,
                         can_forward: true,
+                        hosted_in_caption_bar: false,
                     },
                     labels,
                     self.leading_inset > 0.0,
@@ -1402,6 +1456,120 @@ mod tests {
             assert!(wide_bar.right() - forward.right() <= px(16.0));
             assert!(back.left() - search.right() >= px(40.0));
         });
+    }
+
+    #[gpui::test]
+    fn shell_nav_caption_controls_lock_28px_extent_and_dispatch_commands(
+        cx: &mut TestAppContext,
+    ) {
+        struct CaptionNavHarness {
+            theme: ResolvedTheme,
+            state: ShellNavState,
+            commands: Rc<RefCell<Vec<ShellNavCommand>>>,
+        }
+
+        impl Render for CaptionNavHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
+                let commands = Rc::clone(&self.commands);
+                let controls = shell_nav_caption_controls(
+                    self.state,
+                    ShellNavLabels {
+                        toggle_dock: "Toggle dock".into(),
+                        search: "Search".into(),
+                        back: "Back".into(),
+                        forward: "Forward".into(),
+                    },
+                    &self.theme,
+                    move |cmd, _, _| {
+                        commands.borrow_mut().push(cmd);
+                    },
+                );
+                div()
+                    .w(px(320.))
+                    .h(px(crate::WINDOW_CAPTION_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .child(controls)
+            }
+        }
+
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let comfortable = ResolvedTheme::resolve(
+            ThemeOptions {
+                density: Density::Comfortable,
+                font_size: 16,
+                ..ThemeOptions::default()
+            },
+            false,
+        );
+        let (_view, vcx) = cx.add_window_view(|_, _| CaptionNavHarness {
+            theme: comfortable,
+            state: ShellNavState {
+                dock_visible: true,
+                can_back: true,
+                can_forward: false,
+                hosted_in_caption_bar: true,
+            },
+            commands: Rc::clone(&commands),
+        });
+        draw_once(vcx);
+
+        let (toggle, search, back, forward) = vcx.update(|window, _| {
+            let find = |label: &str| {
+                window
+                    .find_all_by_label(label)
+                    .into_iter()
+                    .find(|n| {
+                        n.visible() && n.role() == Some(accesskit::Role::Button)
+                    })
+                    .unwrap_or_else(|| panic!("missing button {label}"))
+                    .bounds()
+            };
+            (
+                find("Toggle dock"),
+                find("Search"),
+                find("Back"),
+                find("Forward"),
+            )
+        });
+
+        for (name, bounds) in [
+            ("toggle", toggle),
+            ("search", search),
+            ("back", back),
+            ("forward", forward),
+        ] {
+            assert_eq!(
+                bounds.size.width,
+                px(CAPTION_NAV_BUTTON_EXTENT),
+                "{name} width must lock to 28px at Comfortable/16px"
+            );
+            assert_eq!(
+                bounds.size.height,
+                px(CAPTION_NAV_BUTTON_EXTENT),
+                "{name} height must lock to 28px at Comfortable/16px"
+            );
+        }
+        assert!(toggle.right() <= search.left());
+        assert!(search.right() < back.left());
+        assert!(back.right() <= forward.left());
+
+        vcx.simulate_click(toggle.center(), Modifiers::none());
+        vcx.simulate_click(search.center(), Modifiers::none());
+        vcx.simulate_click(back.center(), Modifiers::none());
+        vcx.simulate_click(forward.center(), Modifiers::none());
+        assert_eq!(
+            *commands.borrow(),
+            vec![
+                ShellNavCommand::ToggleDock,
+                ShellNavCommand::OpenSearch,
+                ShellNavCommand::Back,
+            ]
+        );
     }
 
     fn draw_once(cx: &mut VisualTestContext) {

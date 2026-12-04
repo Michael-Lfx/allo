@@ -151,7 +151,7 @@ impl StudioPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> Option<gpui::Div> {
-        if self.shell_nav.dock_visible {
+        if self.shell_nav.dock_visible || self.shell_nav.hosted_in_caption_bar {
             return None;
         }
         let labels = theme::ShellNavLabels {
@@ -656,18 +656,45 @@ mod tests {
             assert!(!panel.host_owns_global_popovers);
             assert!(panel.shell_nav.dock_visible);
 
-            // Sync collapsed dock with back enabled -> studio top bar mounts shell nav controls.
+            // Sync collapsed dock with back enabled -> studio top bar mounts shell nav controls
+            // when not already hosted in the top WindowCaptionBar.
             panel.sync_shell_nav(
                 ShellNavState {
                     dock_visible: false,
                     can_back: true,
                     can_forward: false,
+                    hosted_in_caption_bar: false,
                 },
                 cx,
             );
             assert!(!panel.shell_nav.dock_visible);
             assert!(panel.shell_nav.can_back);
             assert!(!panel.shell_nav.can_forward);
+            assert!(panel.render_collapsed_shell_nav(cx).is_some());
+
+            // When hosted in WindowCaptionBar (Windows / Linux CSD), collapsed dock must NOT
+            // duplicate shell nav controls inside StudioPanel top bars.
+            panel.sync_shell_nav(
+                ShellNavState {
+                    dock_visible: false,
+                    can_back: true,
+                    can_forward: false,
+                    hosted_in_caption_bar: true,
+                },
+                cx,
+            );
+            assert!(panel.render_collapsed_shell_nav(cx).is_none());
+
+            // Restore non-caption-hosted state for remaining checks.
+            panel.sync_shell_nav(
+                ShellNavState {
+                    dock_visible: false,
+                    can_back: true,
+                    can_forward: false,
+                    hosted_in_caption_bar: false,
+                },
+                cx,
+            );
 
             // Default (host does not own popovers): global popover helper still resolves Credits/EnvStatus.
             panel.toggle_popover(ActivePopover::Credits);

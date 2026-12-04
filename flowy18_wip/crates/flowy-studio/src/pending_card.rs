@@ -285,14 +285,18 @@ impl StudioPanel {
             .any(|(sid, _)| sid == session_id)
     }
 
-    fn tool_approval_args_hash(&self, session_id: &str, card_id: &str) -> Option<String> {
+    fn tool_approval_args_hash(
+        &self,
+        session_id: &str,
+        card_id: &str,
+    ) -> Option<String> {
         self.agent
             .session_pending_cards(session_id)
             .into_iter()
             .find(|card| card.card_id() == card_id)
             .and_then(|card| match card {
                 PendingCard::ToolApproval { args_hash, .. } => {
-                    (!args_hash.is_empty()).then(|| args_hash)
+                    (!args_hash.is_empty()).then_some(args_hash)
                 }
                 PendingCard::Disambiguation { .. } => None,
             })
@@ -1756,7 +1760,7 @@ impl StudioPanel {
             "resolve_pending_card_start"
         );
         let agent = self.agent.clone();
-        let card_id_for_job = card_id.clone();
+        let card_id_for_job = card_id;
         let selection_kind = selection_kind.to_owned();
         cx.notify();
         cx.spawn(async move |panel, cx| {

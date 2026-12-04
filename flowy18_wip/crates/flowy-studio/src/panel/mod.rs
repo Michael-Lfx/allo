@@ -816,6 +816,7 @@ impl StudioPanel {
                 dock_visible: true,
                 can_back: false,
                 can_forward: false,
+                hosted_in_caption_bar: false,
             },
             host_owns_global_popovers: false,
             drafts: std::collections::HashMap::new(),

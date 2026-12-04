@@ -66,7 +66,9 @@ impl FlowyApp {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.dock_top_bar(cx))
+                    .when(!self.custom_caption_bar, |col| {
+                        col.child(self.dock_top_bar(cx))
+                    })
                     .child(self.dock_scroll(&name, window, cx))
                     .child(self.dock_footer(&name, &initial, cx)),
             )

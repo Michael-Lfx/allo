@@ -54,9 +54,9 @@ pub use theme::*;
 pub use tooltip::tooltip_trigger;
 pub use top_bar::{
     ShellNavCommand, ShellNavLabels, ShellNavState, TOP_BAR_HEIGHT, TopBar,
-    TopBarSurface, TopBarTab, TopBarTabStrip, shell_nav_controls,
-    shell_nav_split_groups, top_bar_badge, top_bar_control_height,
-    top_bar_title,
+    TopBarSurface, TopBarTab, TopBarTabStrip, shell_nav_caption_controls,
+    shell_nav_controls, shell_nav_split_groups, top_bar_badge,
+    top_bar_control_height, top_bar_title,
 };
 pub use typeface::{
     PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, SectionHeader, Text, TextRole,
