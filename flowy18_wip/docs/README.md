@@ -6,6 +6,7 @@
 
 | 分类 | 何时读 | 入口 |
 | --- | --- | --- |
+| 模块职责与命名规范 | **新建文件、拆模块或命名类型/变量前**：职责分层决策树、命名红线、领域词表与拆分准绳 | [conventions.md](conventions.md) |
 | GPUI 迁移 | **写任何 GPUI 代码前**：依赖锁定、输入控件、键上下文、布局陷阱、热补丁机制 | [gpui-pre-and-kit.md](gpui-pre-and-kit.md) |
 | Windows 开发与热补丁 | **Windows 开发者与 Agent 首读**：`dx serve --hot-patch` 启动与排坑、编译/测试环境、rebase 踩坑 | [plans/windows-build-rebase-pitfalls.md](plans/windows-build-rebase-pitfalls.md) |
 | 对话、后台任务、工具与交付 | 了解当前实现、修改入口和证据位置 | [架构与决策](architecture/README.md) |

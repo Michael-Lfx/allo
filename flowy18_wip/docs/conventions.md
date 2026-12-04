@@ -1,0 +1,43 @@
+# Flowy 1.8 模块职责与命名规范
+
+[← 文档总索引](README.md) · [开发规则与 Crate 总表](../AGENTS.md)
+
+面向所有开发者与编程 Agent 的长期不变量规范。只记稳定边界与命名红线，不抄易过时的文件明细树；各 crate 一句话职责以 [`AGENTS.md`](../AGENTS.md) 为唯一真源。
+
+## 1. 新代码放哪（职责定位决策树）
+
+1. **无业务状态的通用控件、令牌、图标、窗口原语** → `flowy-ui`（按 `tokens/`、`icons/`、`components/`、`window/` 四层落位，严禁反向依赖业务 crate）。
+2. **会话、看板、输入编排、工作台抽屉、资料库等工作区交互视图** → `flowy-studio`（依赖 `flowy-ui` / `flowy-i18n` 与领域 crate / `ports/`，不直接碰宿主外壳 `flowy-app` / `flowy-shell` 或鉴权/云同步状态）。
+3. **应用壳装配、鉴权、设置、技能页、云同步、OTA、通知与后台线程托管** → `flowy-app`（后台 OS 线程统一经 [`app/runtime/background_worker.rs`](../crates/flowy-app/src/app/runtime/background_worker.rs) 派生，禁止裸 `std::thread::spawn`）。
+4. **领域内核、协议、存储、沙箱与平台能力** → 对应下沉 crate（`flowy-agent-core` / `flowy-agent` / `flowy-skills` / `flowy-ota` / `flowy-auth` / `flowy-net` / `flowy-shell` / `flowy-automation` 等，完整清单见 [`AGENTS.md`](../AGENTS.md)）。
+
+## 2. 命名铁律（命名即职责）
+
+### 模块与文件名（snake_case）
+
+- **按领域对象或具体行为命名**：打开目录即可看出该文件管什么、不管什么。
+- **静态门禁硬禁泛名文件/目录**（由 [`scripts/lib/module-naming.mjs`](../scripts/lib/module-naming.mjs) 随 pre-push 与 CI 自动拦截）：禁止新建 `util(s)`、`helper(s)`、`misc`、`common`、`manager`、`data`、`extra`、`more`、`temp`、`tmp`、`stuff`，以及 `*_util(s)`、`*_helper(s)`、`*_misc`、`*_common`、`*_extra`、`part<N>` / `*_part<N>` 机械拆分名；仅 2 个历史文件留在只缩不增白名单。
+- **`types.rs` 边界**：仅允许极小共享协议/DTO 域使用且控制在 ~300 行内；一旦膨胀须按业务实体独立命名，禁止变成杂物抽屉。
+- **建议顶部 `//!` 职责说明**：新建模块顶部用一句 `//!` 写明「负责什么 / 不负责什么」。
+
+### 类型、函数与变量
+
+- **禁空泛类型后缀**：避免 `FooManager`、`BarHelper`、`BazUtil`、`XxxData`、`XxxInfo`；改用精准角色词（`Registry`、`Store`、`Coordinator`、`Policy`、`Snapshot`、`Projection`、`Guard`）。
+- **禁敷衍占位变量**：[`clippy.toml`](../clippy.toml) 已通过 `disallowed-names` 在编译器层硬拦 `foo`/`baz`/`quux`/`helper(s)`/`util(s)`/`manager`/`mgr`/`misc`/`stuff`/`dummy`/`thing(s)` 等占位名；跨多行作用域同样避免用 `val`/`res`/`obj`/`item`/`d`/`v` 替代业务语义名。
+- **合法短名边界**：几何/布局（`x`/`y`/`w`/`h`）、循环下标（`i`/`j`）、单行闭包映射（`|(k, v)|`）、已约定缩写（`cx`/`ui`/`id`/`url`/`cwd`/`ota`/`llm`）。
+- **Flowy 统一领域词表**（禁止同义混造）：`Session`（会话）、`Turn`（单轮交互）、`Work`（后台派发任务）、`Deliverable`（可交付产物）、`Composer`（输入编排区）、`Drawer`（右侧工作台抽屉）、`CaptionBar`（窗口标题栏）、`TopBar`（44px 导航顶栏）。
+
+| 避免（模糊 / 敷衍） | 推荐（领域职责清晰） |
+| --- | --- |
+| `controls.rs` / `chrome.rs` / `more.rs` | `form_controls.rs` / `segmented_tabs.rs` / 拆至 `auth/`、`notifications/` |
+| `io_helpers.rs` / `search/common.rs` | `file_open_guard.rs` / `search/query_normalization.rs` |
+| `board_part2.rs` / `view_extra.rs` | `board/global/filter_bar.rs` / `board/session/timeline.rs` |
+| `struct SessionManager` / `struct SkillData` | `struct SessionRegistry` / `struct SkillCatalogSnapshot` |
+| `fn handle_data(stuff)` / `let helper = ...` | `fn parse_manifest(raw_json)` / `let pending_deliverables = ...` |
+
+## 3. 拆分准绳（按职责拆，不按行数硬切）
+
+- **职责优先**：当单模块同时承担 ≥2 个正交职责（如数据状态机 + 复杂弹窗渲染 + 持久化）时拆分；禁止为凑行数机械切出 `*_part2.rs` / `*_extra.rs`。
+- **体量复核信号**：新建或重构的生产文件建议保持在 **300–600 行**；超过 **600 行**复核是否存在多职责混写；超过 **1,000 行**（不含 `#[cfg(test)]`）应在 PR 中说明为何保持内聚，或顺手按子职责拆分。
+- **测试外置**：单测超过 ~200 行默认经 `#[cfg(test)] mod tests;` 外置到 `tests.rs` 或 `*_tests.rs`；目录化子模块避免巨型内联 `mod sub { ... }`。
+- **提交前门禁**：在 `flowy18_wip/` 下运行 `bun scripts/check-fast.mjs`（[`scripts/check-fast.mjs`](../scripts/check-fast.mjs)）与 `cargo clippy -p <crate> --all-targets --locked -- -D warnings`（全仓验证用 `--workspace`）。
