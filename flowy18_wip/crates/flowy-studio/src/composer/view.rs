@@ -75,9 +75,6 @@ impl std::fmt::Debug for ComposerView {
     }
 }
 
-/// Compatibility alias preserving `StudioPanel`'s existing field naming.
-pub type ChatComposer = ComposerView;
-
 impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl ComposerView {

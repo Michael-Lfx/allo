@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::drawer::shell::{DrawerCollapsibleReveal, effective_motion_policy};
 use crate::drawer::{
-    DeliverableScope, DeliverablesViewScope, DrawerTabId, InspectedWork,
+    DeliverablesFilterMode, DeliverablesSource, DrawerTabId, InspectedWork,
     format_file_size, short_parent_path,
 };
 use crate::feed::{
@@ -125,7 +125,7 @@ impl StudioPanel {
         };
         let is_snapshot = matches!(
             self.deliverables,
-            Some(DeliverableScope::TurnSnapshot(_))
+            Some(DeliverablesSource::TurnSnapshot(_))
         );
 
         let query = self.drawer_search_query(cx);
@@ -663,12 +663,12 @@ impl StudioPanel {
                     .selected(
                         !is_snapshot
                             && self.deliverables_view_scope
-                                == DeliverablesViewScope::Latest,
+                                == DeliverablesFilterMode::Latest,
                     )
                     .on_click(cx.listener(
                         |panel, _, _, cx| {
                             panel.set_deliverables_view_scope(
-                                DeliverablesViewScope::Latest,
+                                DeliverablesFilterMode::Latest,
                                 cx,
                             );
                         },
@@ -685,12 +685,12 @@ impl StudioPanel {
                     .selected(
                         !is_snapshot
                             && self.deliverables_view_scope
-                                == DeliverablesViewScope::All,
+                                == DeliverablesFilterMode::All,
                     )
                     .on_click(cx.listener(
                         |panel, _, _, cx| {
                             panel.set_deliverables_view_scope(
-                                DeliverablesViewScope::All,
+                                DeliverablesFilterMode::All,
                                 cx,
                             );
                         },

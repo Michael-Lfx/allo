@@ -13,8 +13,8 @@ use crate::drawer::hub_view::{
 };
 use crate::drawer::shell::MIN_CHAT_W;
 use crate::drawer::{
-    DRAWER_EXPANDED_MAX_W, DocumentKind, DrawerTabDeck, DrawerTabId,
-    FileIndexStatus, InspectedWork, MAX_DRAWER_TEXT_BYTES, PreviewBody,
+    DRAWER_EXPANDED_MAX_W, DrawerTabDeck, DrawerTabId, FileIndexStatus,
+    InspectedWork, MAX_DRAWER_TEXT_BYTES, PaginatedDocumentKind, PreviewBody,
     StepKind, collect_step_turns, compute_drawer_width,
     compute_drawer_width_expanded, load_file_preview, probe_file_index_status,
 };
@@ -373,7 +373,7 @@ fn rich_formats_classify_markdown_csv_json_text_and_pdf() {
     assert!(matches!(
         load_file_preview(pdf_path.to_str().unwrap()),
         PreviewBody::DocumentCard {
-            kind: DocumentKind::Pdf,
+            kind: PaginatedDocumentKind::Pdf,
             ..
         }
     ));
@@ -2791,7 +2791,7 @@ fn office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely()
     assert!(matches!(
         body,
         PreviewBody::DocumentCard {
-            kind: DocumentKind::Pptx,
+            kind: PaginatedDocumentKind::Pptx,
             ..
         }
     ));

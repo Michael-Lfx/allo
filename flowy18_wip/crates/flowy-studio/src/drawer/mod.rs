@@ -17,7 +17,7 @@ mod tests;
 pub use execution_steps::{StepKind, collect_step_turns};
 #[cfg(test)]
 pub use file_preview::{
-    DocumentKind, MAX_DRAWER_TEXT_BYTES, load_file_preview,
+    MAX_DRAWER_TEXT_BYTES, PaginatedDocumentKind, load_file_preview,
 };
 pub use file_preview::{
     PreviewBody, PreviewMode, PreviewState, format_file_size,
@@ -27,9 +27,9 @@ pub use hub_view::{FileIndexStatus, probe_file_index_status};
 #[cfg(test)]
 pub use shell::compute_drawer_width;
 pub use shell::{
-    DRAWER_DEFAULT_W, DRAWER_MAX_W, DRAWER_MIN_W, DeliverableScope,
-    DeliverablesViewScope, clamp_drawer_preferred,
-    compute_drawer_width_expanded, short_parent_path,
+    DRAWER_DEFAULT_W, DRAWER_MAX_W, DRAWER_MIN_W, DeliverablesFilterMode,
+    DeliverablesSource, clamp_drawer_preferred, compute_drawer_width_expanded,
+    short_parent_path,
 };
 pub use tab_bar::{DRAWER_EXPANDED_MAX_W, DrawerTabDeck, DrawerTabId};
 pub use work_inspector::InspectedWork;

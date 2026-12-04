@@ -43,93 +43,36 @@ enum Popup {
     Item { id: String, anchor_id: SharedString },
 }
 
-/// `IconPark` file-type artwork copied from the parent UI assets so library
-/// documents use the same language as the chat deliverables cards.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LibraryFileIcon {
-    Code,
-    Document,
-    Java,
-    Image,
-    Audio,
-    Video,
-    Pdf,
-    Presentation,
-    Spreadsheet,
-    Archive,
-}
-
-impl LibraryFileIcon {
-    fn from_item(item: &LibraryItem) -> Option<Self> {
-        let titled = crate::file_kind::from_path(item.title.as_str());
-        let extension =
-            item.extension.trim_start_matches('.').to_ascii_lowercase();
-        let extended = if extension.is_empty() {
-            None
-        } else {
-            crate::file_kind::from_path(&format!("file.{extension}"))
-        };
-        if let Some(kind) = titled.or(extended) {
-            return Some(kind.into());
-        }
-        match item.category {
-            Category::Document => Some(Self::Document),
-            Category::Table => Some(Self::Spreadsheet),
-            Category::Image => Some(Self::Image),
-            Category::Slides => Some(Self::Presentation),
-            Category::Video => Some(Self::Video),
-            Category::Audio => Some(Self::Audio),
-            Category::Other => Some(Self::Archive),
-            Category::All
-            | Category::Website
-            | Category::Game
-            | Category::MobileApp => None,
-        }
+/// Resolves a library item to its canonical [`FileKind`] artwork (returning
+/// `None` for non-file categories such as websites and apps).
+fn file_kind_for_library_item(item: &LibraryItem) -> Option<FileKind> {
+    let titled = crate::file_kind::from_path(item.title.as_str());
+    let extension = item.extension.trim_start_matches('.').to_ascii_lowercase();
+    let extended = if extension.is_empty() {
+        None
+    } else {
+        crate::file_kind::from_path(&format!("file.{extension}"))
+    };
+    if let Some(kind) = titled.or(extended) {
+        return Some(kind);
     }
-
-    fn icon(self) -> gpui::Img {
-        FileKind::from(self).icon()
-    }
-}
-
-/// Keeps the view's historical names readable while the classification and
-/// the artwork live in [`FileKind`].
-impl From<FileKind> for LibraryFileIcon {
-    fn from(kind: FileKind) -> Self {
-        match kind {
-            FileKind::Code => Self::Code,
-            FileKind::Document => Self::Document,
-            FileKind::Java => Self::Java,
-            FileKind::Image => Self::Image,
-            FileKind::Audio => Self::Audio,
-            FileKind::Video => Self::Video,
-            FileKind::Pdf => Self::Pdf,
-            FileKind::Presentation => Self::Presentation,
-            FileKind::Spreadsheet => Self::Spreadsheet,
-            FileKind::Archive => Self::Archive,
-        }
-    }
-}
-
-impl From<LibraryFileIcon> for FileKind {
-    fn from(icon: LibraryFileIcon) -> Self {
-        match icon {
-            LibraryFileIcon::Code => Self::Code,
-            LibraryFileIcon::Document => Self::Document,
-            LibraryFileIcon::Java => Self::Java,
-            LibraryFileIcon::Image => Self::Image,
-            LibraryFileIcon::Audio => Self::Audio,
-            LibraryFileIcon::Video => Self::Video,
-            LibraryFileIcon::Pdf => Self::Pdf,
-            LibraryFileIcon::Presentation => Self::Presentation,
-            LibraryFileIcon::Spreadsheet => Self::Spreadsheet,
-            LibraryFileIcon::Archive => Self::Archive,
-        }
+    match item.category {
+        Category::Document => Some(FileKind::Document),
+        Category::Table => Some(FileKind::Spreadsheet),
+        Category::Image => Some(FileKind::Image),
+        Category::Slides => Some(FileKind::Presentation),
+        Category::Video => Some(FileKind::Video),
+        Category::Audio => Some(FileKind::Audio),
+        Category::Other => Some(FileKind::Archive),
+        Category::All
+        | Category::Website
+        | Category::Game
+        | Category::MobileApp => None,
     }
 }
 
 pub fn artifact_file_icon(item: &LibraryItem) -> Option<gpui::Img> {
-    LibraryFileIcon::from_item(item).map(LibraryFileIcon::icon)
+    file_kind_for_library_item(item).map(FileKind::icon)
 }
 
 const LIST_ROW_HEIGHT: f32 = 64.0;
@@ -1397,8 +1340,8 @@ impl LibraryPanel {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let t = self.theme(cx);
-        let mark = if let Some(icon) = LibraryFileIcon::from_item(item) {
-            icon.icon().size(px(size)).into_any_element()
+        let mark = if let Some(kind) = file_kind_for_library_item(item) {
+            kind.icon().size(px(size)).into_any_element()
         } else {
             let color = if item.category == Category::Website {
                 t.library_website()
@@ -2044,26 +1987,26 @@ mod tests {
         ))
         .expect("the isolated library fixture must parse");
         let expected = [
-            ("1104-byd-presentation", LibraryFileIcon::Presentation),
-            ("1104-dew-stone-hero", LibraryFileIcon::Image),
-            ("1020-07-level-guide", LibraryFileIcon::Pdf),
-            ("1020-06-balancing", LibraryFileIcon::Spreadsheet),
-            ("1020-08-preview-video", LibraryFileIcon::Video),
-            ("1020-09-game-audio", LibraryFileIcon::Audio),
-            ("1020-11-sprite-package", LibraryFileIcon::Archive),
+            ("1104-byd-presentation", FileKind::Presentation),
+            ("1104-dew-stone-hero", FileKind::Image),
+            ("1020-07-level-guide", FileKind::Pdf),
+            ("1020-06-balancing", FileKind::Spreadsheet),
+            ("1020-08-preview-video", FileKind::Video),
+            ("1020-09-game-audio", FileKind::Audio),
+            ("1020-11-sprite-package", FileKind::Archive),
         ];
         for (id, icon) in expected {
             let item = records
                 .iter()
                 .find(|item| item.id == id)
                 .expect("fixture item");
-            assert_eq!(LibraryFileIcon::from_item(item), Some(icon));
+            assert_eq!(file_kind_for_library_item(item), Some(icon));
         }
         let website = records
             .iter()
             .find(|item| item.category == Category::Website)
             .expect("website fixture item");
-        assert_eq!(LibraryFileIcon::from_item(website), None);
+        assert_eq!(file_kind_for_library_item(website), None);
     }
 
     #[gpui::test]

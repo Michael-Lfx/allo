@@ -6,20 +6,20 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Panel {
+pub(in crate::app) enum InviteTab {
     Share,
     Terms,
     History,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Book {
+pub(in crate::app) struct InviteRecord {
     pub code: String,
     pub emails: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct File {
+struct InviteFile {
     version: u32,
     code: String,
     emails: Vec<String>,
@@ -41,7 +41,7 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.activate_dialog(crate::app::state::ActiveDialog::Invite, cx);
-        self.invite.panel = Panel::Share;
+        self.invite.panel = InviteTab::Share;
         self.invite.status = status;
         self.invite.pending_open = false;
         cx.notify();
@@ -85,7 +85,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    fn show_panel(&mut self, panel: Panel, cx: &mut Context<'_, Self>) {
+    fn show_panel(&mut self, panel: InviteTab, cx: &mut Context<'_, Self>) {
         self.invite.panel = panel;
         cx.notify();
     }
@@ -104,9 +104,9 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let title = match self.invite.panel {
-            Panel::Share => self.t("invite.title"),
-            Panel::Terms => self.t("invite.terms"),
-            Panel::History => self.t("invite.history"),
+            InviteTab::Share => self.t("invite.title"),
+            InviteTab::Terms => self.t("invite.terms"),
+            InviteTab::History => self.t("invite.history"),
         };
         let status_notice = self.invite.status.map(|key| {
             let text = if key == "invite.deep_link_received" {
@@ -150,7 +150,7 @@ impl FlowyApp {
             .body_max_height(px(520.))
             .body(body);
 
-        if self.invite.panel == Panel::Share {
+        if self.invite.panel == InviteTab::Share {
             shell = shell.footer_leading(
                 div()
                     .flex()
@@ -159,13 +159,13 @@ impl FlowyApp {
                     .child(self.text_button(
                         "invite-terms",
                         "invite.terms",
-                        Panel::Terms,
+                        InviteTab::Terms,
                         cx,
                     ))
                     .child(self.text_button(
                         "invite-history",
                         "invite.history",
-                        Panel::History,
+                        InviteTab::History,
                         cx,
                     )),
             );
@@ -173,7 +173,7 @@ impl FlowyApp {
             shell = shell.footer(self.text_button(
                 "invite-back",
                 "invite.back",
-                Panel::Share,
+                InviteTab::Share,
                 cx,
             ));
         }
@@ -183,9 +183,9 @@ impl FlowyApp {
 
     fn invite_body(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         match self.invite.panel {
-            Panel::Share => self.share_body(cx),
-            Panel::Terms => self.terms_body(),
-            Panel::History => self.history_body(),
+            InviteTab::Share => self.share_body(cx),
+            InviteTab::Terms => self.terms_body(),
+            InviteTab::History => self.history_body(),
         }
     }
 
@@ -377,7 +377,7 @@ impl FlowyApp {
         &self,
         id: &'static str,
         key: &'static str,
-        panel: Panel,
+        panel: InviteTab,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         theme::Button::new(id, self.t(key))
@@ -443,17 +443,17 @@ fn envelope(theme: &flowy_ui::ResolvedTheme) -> impl IntoElement {
         )
 }
 
-pub(in crate::app) fn load(root: &Path) -> Book {
+pub(in crate::app) fn load(root: &Path) -> InviteRecord {
     if let Some(file) = read_file(root)
         && file.version == VERSION
         && !file.code.is_empty()
     {
-        return Book {
+        return InviteRecord {
             code: file.code,
             emails: file.emails,
         };
     }
-    let book = Book {
+    let book = InviteRecord {
         code: fresh_code(),
         emails: Vec::new(),
     };
@@ -462,7 +462,7 @@ pub(in crate::app) fn load(root: &Path) -> Book {
 }
 
 fn save(root: &Path, code: &str, emails: &[String]) {
-    let file = File {
+    let file = InviteFile {
         version: VERSION,
         code: code.to_string(),
         emails: emails.to_vec(),
@@ -473,7 +473,7 @@ fn save(root: &Path, code: &str, emails: &[String]) {
     let _ = crate::disk::commit(&root.join("invite.json"), &bytes);
 }
 
-fn read_file(root: &Path) -> Option<File> {
+fn read_file(root: &Path) -> Option<InviteFile> {
     let text = fs::read_to_string(root.join("invite.json")).ok()?;
     serde_json::from_str(&text).ok()
 }

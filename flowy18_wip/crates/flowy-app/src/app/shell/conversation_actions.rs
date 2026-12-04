@@ -72,13 +72,13 @@ impl ArchiveUndoController {
 /// Active anchor target for the unified session context menu (shared between
 /// sidebar `...` button, sidebar right-click, and Progress Board rows).
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct TaskMenuState {
+pub(in crate::app) struct SessionMenuState {
     pub(in crate::app) session_id: String,
     pub(in crate::app) anchor_id: String,
 }
 
 #[derive(Default)]
-pub(in crate::app) struct ConversationDeleteState {
+pub(in crate::app) struct SessionDeleteState {
     id: Option<String>,
     busy: bool,
     error: Option<&'static str>,
@@ -86,13 +86,13 @@ pub(in crate::app) struct ConversationDeleteState {
     pending: Option<DeleteRequest>,
 }
 
-pub(in crate::app) struct ConversationRenameState {
+pub(in crate::app) struct SessionRenameState {
     pub(in crate::app) id: Option<String>,
     pub(in crate::app) input: Entity<InputState>,
     pub(in crate::app) error: Option<&'static str>,
 }
 
-impl ConversationRenameState {
+impl SessionRenameState {
     pub(in crate::app) const fn new(input: Entity<InputState>) -> Self {
         Self {
             id: None,
@@ -108,7 +108,7 @@ struct DeleteRequest {
     generation: u64,
 }
 
-impl ConversationDeleteState {
+impl SessionDeleteState {
     fn open(&mut self, id: String) -> bool {
         if self.busy {
             return false;
@@ -160,19 +160,19 @@ impl FlowyApp {
         self.conversation_delete.busy
     }
 
-    pub(in crate::app) fn toggle_task_menu(
+    pub(in crate::app) fn toggle_session_menu(
         &mut self,
         session_id: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.toggle_task_menu_anchored(
+        self.toggle_session_menu_anchored(
             session_id,
             format!("task-menu-trigger-{session_id}"),
             cx,
         );
     }
 
-    pub(in crate::app) fn toggle_task_menu_anchored(
+    pub(in crate::app) fn toggle_session_menu_anchored(
         &mut self,
         session_id: &str,
         anchor_id: String,
@@ -190,10 +190,10 @@ impl FlowyApp {
         self.ui
             .overlays
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
-        let same = self.task_menu.as_ref().is_some_and(|menu| {
+        let same = self.session_menu.as_ref().is_some_and(|menu| {
             menu.session_id == id && menu.anchor_id == anchor_id
         });
-        self.task_menu = (!same).then_some(TaskMenuState {
+        self.session_menu = (!same).then_some(SessionMenuState {
             session_id: id,
             anchor_id,
         });
@@ -202,7 +202,7 @@ impl FlowyApp {
 
     /// Opens the unified session menu anchored at a window coordinate (used by
     /// right-click on sidebar rows and Progress Board rows).
-    pub(in crate::app) fn open_task_menu_at(
+    pub(in crate::app) fn open_session_menu_at(
         &mut self,
         session_id: &str,
         position: Point<Pixels>,
@@ -221,14 +221,14 @@ impl FlowyApp {
         self.ui.overlays.update(cx, |host, cx| {
             host.set_point_anchor(anchor_id.clone(), position, cx);
         });
-        self.task_menu = Some(TaskMenuState {
+        self.session_menu = Some(SessionMenuState {
             session_id: id,
             anchor_id,
         });
         cx.notify();
     }
 
-    pub(in crate::app) fn task_menu_content(
+    pub(in crate::app) fn session_menu_content(
         &self,
         session_id: &str,
         window: &Window,
@@ -315,7 +315,7 @@ impl FlowyApp {
             false,
             cx,
             move |app, cx| {
-                app.task_menu = None;
+                app.session_menu = None;
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                     copy_id.clone(),
                 ));
@@ -335,7 +335,7 @@ impl FlowyApp {
                 if !app.conversation_delete.open(delete_id.clone()) {
                     return;
                 }
-                app.task_menu = None;
+                app.session_menu = None;
                 app.activate_dialog(ActiveDialog::ConversationDelete, cx);
             },
         ))
@@ -392,7 +392,7 @@ impl FlowyApp {
         pinned: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        self.task_menu = None;
+        self.session_menu = None;
         let result = self
             .studio
             .read(cx)
@@ -413,7 +413,7 @@ impl FlowyApp {
         archived: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        self.task_menu = None;
+        self.session_menu = None;
         let in_studio = self.section == Section::Studio;
         let (was_active, was_viewing_active, title) = {
             let studio = self.studio.read(cx);
@@ -637,7 +637,7 @@ impl FlowyApp {
             &current_title,
             cx,
         );
-        self.task_menu = None;
+        self.session_menu = None;
         self.activate_dialog(ActiveDialog::ConversationRename, cx);
     }
 
@@ -947,7 +947,7 @@ impl FlowyApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConversationDeleteState, FlowyApp};
+    use super::{FlowyApp, SessionDeleteState};
     use crate::app::{
         Screen,
         state::ActiveDialog,
@@ -962,7 +962,7 @@ mod tests {
 
     #[test]
     fn pending_delete_owns_its_target_and_rejects_duplicate_or_stale_results() {
-        let mut state = ConversationDeleteState::default();
+        let mut state = SessionDeleteState::default();
         assert!(state.open("first".into()));
         let first = state.begin().unwrap();
         assert!(!state.open("second".into()));

@@ -291,7 +291,7 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
         "more button stays while its menu is open"
     );
     cx.read_entity(&app, |app, _| {
-        assert!(app.task_menu.is_some());
+        assert!(app.session_menu.is_some());
     });
 
     drop(app);
@@ -1019,8 +1019,12 @@ fn session_context_menu_supports_point_anchor_pin_rename_and_archive(
             assert!(app.dock_visible);
 
             // Point-anchored right-click menu sets sticky anchor + state.
-            app.open_task_menu_at("s-ctx", gpui::point(px(180.), px(240.)), cx);
-            let menu = app.task_menu.as_ref().expect("task menu open");
+            app.open_session_menu_at(
+                "s-ctx",
+                gpui::point(px(180.), px(240.)),
+                cx,
+            );
+            let menu = app.session_menu.as_ref().expect("task menu open");
             assert_eq!(menu.session_id, "s-ctx");
             assert!(
                 app.ui

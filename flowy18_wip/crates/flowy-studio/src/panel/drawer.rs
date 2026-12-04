@@ -173,7 +173,7 @@ impl StudioPanel {
                         .feed
                         .read(cx)
                         .latest_deliverables()
-                        .map(crate::drawer::DeliverableScope::Latest);
+                        .map(crate::drawer::DeliverablesSource::Latest);
                 }
                 self.refresh_drawer_metadata(cx);
             }
@@ -332,9 +332,9 @@ impl StudioPanel {
         self.reset_drawer();
         self.drawer_open = true;
         self.deliverables =
-            Some(crate::drawer::DeliverableScope::TurnSnapshot(filtered));
+            Some(crate::drawer::DeliverablesSource::TurnSnapshot(filtered));
         self.deliverables_view_scope =
-            crate::drawer::DeliverablesViewScope::Latest;
+            crate::drawer::DeliverablesFilterMode::Latest;
         self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
         self.close_all_popovers();
         self.refresh_drawer_metadata(cx);
@@ -391,15 +391,15 @@ impl StudioPanel {
         self.drawer_open = true;
         if let Some(files) = latest_files {
             self.deliverables =
-                Some(crate::drawer::DeliverableScope::Latest(files));
+                Some(crate::drawer::DeliverablesSource::Latest(files));
             self.deliverables_view_scope =
-                crate::drawer::DeliverablesViewScope::Latest;
+                crate::drawer::DeliverablesFilterMode::Latest;
         } else if has_all {
             self.deliverables_view_scope =
-                crate::drawer::DeliverablesViewScope::All;
+                crate::drawer::DeliverablesFilterMode::All;
         } else {
             self.deliverables_view_scope =
-                crate::drawer::DeliverablesViewScope::Latest;
+                crate::drawer::DeliverablesFilterMode::Latest;
         }
         self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
         self.refresh_drawer_metadata(cx);
@@ -770,19 +770,19 @@ impl StudioPanel {
 
     pub(crate) fn set_deliverables_view_scope(
         &mut self,
-        scope: crate::drawer::DeliverablesViewScope,
+        scope: crate::drawer::DeliverablesFilterMode,
         cx: &mut Context<'_, Self>,
     ) {
         self.deliverables_view_scope = scope;
         if matches!(
             self.deliverables,
-            Some(crate::drawer::DeliverableScope::TurnSnapshot(_))
+            Some(crate::drawer::DeliverablesSource::TurnSnapshot(_))
         ) {
             self.deliverables = self
                 .feed
                 .read(cx)
                 .latest_deliverables()
-                .map(crate::drawer::DeliverableScope::Latest);
+                .map(crate::drawer::DeliverablesSource::Latest);
         }
         self.refresh_drawer_metadata(cx);
         cx.notify();
@@ -916,7 +916,7 @@ impl StudioPanel {
                 .feed
                 .read(cx)
                 .latest_deliverables()
-                .map(crate::drawer::DeliverableScope::Latest);
+                .map(crate::drawer::DeliverablesSource::Latest);
         }
         if self.feed.read(cx).is_path_failed(path) {
             self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
@@ -937,7 +937,7 @@ impl StudioPanel {
             );
         if !in_latest {
             self.deliverables_view_scope =
-                crate::drawer::DeliverablesViewScope::All;
+                crate::drawer::DeliverablesFilterMode::All;
         }
         self.refresh_drawer_metadata(cx);
         self.set_preview_file(Some(path.to_owned()), cx);
@@ -1044,15 +1044,15 @@ impl StudioPanel {
     ) -> Vec<crate::feed::DeliverableItem> {
         let feed = self.feed.read(cx);
         match &self.deliverables {
-            Some(crate::drawer::DeliverableScope::TurnSnapshot(files)) => {
+            Some(crate::drawer::DeliverablesSource::TurnSnapshot(files)) => {
                 feed.filter_settled_deliverable_items(files.clone())
             }
             _ => match self.deliverables_view_scope {
-                crate::drawer::DeliverablesViewScope::Latest => feed
+                crate::drawer::DeliverablesFilterMode::Latest => feed
                     .latest_deliverable_items()
                     .or_else(|| feed.all_deliverable_items())
                     .unwrap_or_default(),
-                crate::drawer::DeliverablesViewScope::All => {
+                crate::drawer::DeliverablesFilterMode::All => {
                     feed.all_deliverable_items().unwrap_or_default()
                 }
             },
@@ -1101,20 +1101,20 @@ impl StudioPanel {
         }
         let mut changed = false;
         let next = match &self.deliverables {
-            Some(crate::drawer::DeliverableScope::TurnSnapshot(existing)) => {
+            Some(crate::drawer::DeliverablesSource::TurnSnapshot(existing)) => {
                 let filtered = self
                     .feed
                     .read(cx)
                     .filter_settled_deliverables(existing.clone());
                 (!filtered.is_empty()).then_some(
-                    crate::drawer::DeliverableScope::TurnSnapshot(filtered),
+                    crate::drawer::DeliverablesSource::TurnSnapshot(filtered),
                 )
             }
-            Some(crate::drawer::DeliverableScope::Latest(_)) | None => self
+            Some(crate::drawer::DeliverablesSource::Latest(_)) | None => self
                 .feed
                 .read(cx)
                 .latest_deliverables()
-                .map(crate::drawer::DeliverableScope::Latest),
+                .map(crate::drawer::DeliverablesSource::Latest),
         };
         if next != self.deliverables {
             self.deliverables = next;

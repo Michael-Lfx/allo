@@ -2,7 +2,7 @@ mod drawer;
 mod nav;
 mod submit;
 
-use crate::composer::{ChatComposer, ComposerEvent};
+use crate::composer::{ComposerEvent, ComposerView};
 use crate::drawer::PreviewState;
 use crate::feed::{
     ArtifactAction, ChatFeed, OpenAttention, OpenDeliverables, OpenTask,
@@ -194,7 +194,7 @@ pub struct StudioPanel {
     pub theme: ResolvedTheme,
     pub prompt: Entity<gpui_kit::base::input::TextareaState>,
     pub(crate) feed: Entity<ChatFeed>,
-    pub(crate) composer: Entity<ChatComposer>,
+    pub(crate) composer: Entity<ComposerView>,
     pub(crate) thumbnails: Entity<crate::media::ImageThumbnailCache>,
     /// Messages the host took responsibility for but has not run yet.
     ///
@@ -380,7 +380,7 @@ pub struct StudioPanel {
     /// because the user asked for it should land on Chat.
     pub(crate) session_opened_by_user: bool,
     /// Files the deliverables drawer lists; `None` keeps it empty or closed.
-    pub(crate) deliverables: Option<crate::drawer::DeliverableScope>,
+    pub(crate) deliverables: Option<crate::drawer::DeliverablesSource>,
     /// Single background work or queued receipt inspected in the right sheet.
     pub(crate) inspected_work: Option<crate::drawer::InspectedWork>,
     /// Open `WorkInspector` tab payloads keyed by tab id so switching between
@@ -390,7 +390,7 @@ pub struct StudioPanel {
     /// Asynchronous rich preview state for the right-hand deliverables drawer.
     pub(crate) preview_state: PreviewState,
     /// Scope filter for Workspace Files inside the Deliverables tab (`Latest` vs `All`).
-    pub(crate) deliverables_view_scope: crate::drawer::DeliverablesViewScope,
+    pub(crate) deliverables_view_scope: crate::drawer::DeliverablesFilterMode,
     pub(crate) drawer_width: f32,
     pub(crate) drawer_resize: Option<flowy_ui::PanelResizeDrag>,
     /// Background-probed local file health (`Available` / `MissingOrMoved`) keyed by canonical path.
@@ -722,7 +722,7 @@ impl StudioPanel {
             },
         );
         let composer = cx.new(|cx| {
-            let mut view = ChatComposer::new(
+            let mut view = ComposerView::new(
                 ui.clone(),
                 prompt.clone(),
                 i18n.clone(),
@@ -962,7 +962,7 @@ impl StudioPanel {
             inspected_work_cache: std::collections::HashMap::new(),
             preview_state: PreviewState::default(),
             deliverables_view_scope:
-                crate::drawer::DeliverablesViewScope::Latest,
+                crate::drawer::DeliverablesFilterMode::Latest,
             drawer_width,
             drawer_resize: None,
             deliverable_statuses: std::collections::HashMap::new(),
@@ -1722,7 +1722,7 @@ impl Render for StudioPanel {
         self.apply_drawer_search_pending(window, cx);
         self.apply_pending_picked_files(window, cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
-        self.workspace(window, cx)
+        self.studio_shell(window, cx)
     }
 }
 

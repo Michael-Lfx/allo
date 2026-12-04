@@ -47,7 +47,7 @@ impl crate::panel::StudioPanel {
         )
     }
 
-    pub(crate) fn workspace(
+    pub(crate) fn studio_shell(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -69,7 +69,7 @@ impl crate::panel::StudioPanel {
         // Board or Automation surfaces.
         let content = match self.surface {
             crate::panel::StudioSurface::Home => {
-                self.studio(window, cx).into_any_element()
+                self.home_stage(window, cx).into_any_element()
             }
             crate::panel::StudioSurface::Chat => {
                 self.chat_canvas(cx).into_any_element()
@@ -77,7 +77,7 @@ impl crate::panel::StudioPanel {
             crate::panel::StudioSurface::Board => self.board_canvas(window, cx),
             crate::panel::StudioSurface::Automation => {
                 if let Some(page) = &self.automation_page {
-                    self.automation_manager(page, cx).into_any_element()
+                    self.automation_page_view(page, cx).into_any_element()
                 } else {
                     self.automation_canvas(cx).into_any_element()
                 }

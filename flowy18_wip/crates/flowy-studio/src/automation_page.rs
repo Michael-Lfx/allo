@@ -126,7 +126,7 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    pub(crate) fn automation_manager(
+    pub(crate) fn automation_page_view(
         &self,
         page: &AutomationPage,
         cx: &Context<'_, Self>,

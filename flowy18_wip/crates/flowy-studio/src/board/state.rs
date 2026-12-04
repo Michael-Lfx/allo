@@ -76,7 +76,7 @@ pub enum LedgerFilter {
 
 /// Filter tabs inside Band 4 (`Multi-Task Status` list).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TaskFilter {
+pub enum SessionStatusFilter {
     #[default]
     All,
     Attention,
@@ -126,18 +126,18 @@ pub fn is_wide_board_layout(board_width_px: f32) -> bool {
 
 /// Pure session filter predicate shared by `global_view` and tests.
 #[must_use]
-pub const fn matches_task_filter(
+pub const fn matches_session_status_filter(
     group: &SessionBoardGroup,
-    filter: TaskFilter,
+    filter: SessionStatusFilter,
 ) -> bool {
     if group.archived {
         return false;
     }
     match filter {
-        TaskFilter::All => true,
-        TaskFilter::Attention => group.has_blocker || group.has_error,
-        TaskFilter::Running => group.is_running,
-        TaskFilter::Done => {
+        SessionStatusFilter::All => true,
+        SessionStatusFilter::Attention => group.has_blocker || group.has_error,
+        SessionStatusFilter::Running => group.is_running,
+        SessionStatusFilter::Done => {
             !group.has_blocker && !group.has_error && !group.is_running
         }
     }
@@ -151,7 +151,7 @@ pub struct BoardState {
     pub activity_metric: ActivityMetric,
     pub deliverable_sub_tab: DeliverableSubTab,
     pub ledger_filter: LedgerFilter,
-    pub task_filter: TaskFilter,
+    pub session_status_filter: SessionStatusFilter,
     /// Whether the full-width Multi-Task Status card is expanded past its
     /// default 5-row preview.
     pub tasks_expanded: bool,
@@ -204,7 +204,7 @@ impl Default for BoardState {
             activity_metric: ActivityMetric::Credits,
             deliverable_sub_tab: DeliverableSubTab::Formats,
             ledger_filter: LedgerFilter::All,
-            task_filter: TaskFilter::All,
+            session_status_filter: SessionStatusFilter::All,
             tasks_expanded: false,
             topology_view: TopologyViewMode::OrchestrationTree,
             selected_agent_id: ROUTER_AGENT_ID.to_owned(),
@@ -403,7 +403,7 @@ impl BoardState {
         self.expanded_turn_ids.clear();
         self.override_ack_key = None;
         self.ledger_filter = LedgerFilter::All;
-        self.task_filter = TaskFilter::All;
+        self.session_status_filter = SessionStatusFilter::All;
         self.tasks_expanded = false;
         self.view_transition_epoch = 0;
         self.view_transition_dir = 1.0;

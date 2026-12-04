@@ -35,7 +35,7 @@ impl crate::panel::StudioPanel {
         }
     }
 
-    pub(crate) fn studio(
+    pub(crate) fn home_stage(
         &self,
         window: &Window,
         cx: &Context<'_, Self>,

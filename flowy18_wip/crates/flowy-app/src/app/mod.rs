@@ -24,7 +24,7 @@ use gpui_kit::base::input::{
     Copy, InputBaseState, InputEvent, InputModeKind, InputState, TextareaState,
 };
 use state::{
-    AppearanceChrome, AuthState, InviteState, LoginPhase, LoginStep,
+    AppearanceState, AuthState, InviteState, LoginPhase, LoginStep,
     PersonaState, SettingsState, SkillsState,
 };
 use std::sync::{Arc, OnceLock};
@@ -90,10 +90,10 @@ pub struct FlowyApp {
     library_generation: u64,
     artifact_navigation_generation: u64,
     artifact_preview: shell::artifact_preview::ArtifactPreviewState,
-    task_menu: Option<shell::conversation_actions::TaskMenuState>,
+    session_menu: Option<shell::conversation_actions::SessionMenuState>,
     archive_undo: shell::conversation_actions::ArchiveUndoController,
-    conversation_delete: shell::conversation_actions::ConversationDeleteState,
-    conversation_rename: shell::conversation_actions::ConversationRenameState,
+    conversation_delete: shell::conversation_actions::SessionDeleteState,
+    conversation_rename: shell::conversation_actions::SessionRenameState,
     quick_search: shell::quick_search::QuickSearchState,
     skills: SkillsState,
     pub ota: runtime::ota::OtaController,
@@ -101,7 +101,7 @@ pub struct FlowyApp {
     pub(crate) invite: InviteState,
     pub(crate) tasks_open: bool,
     pub(crate) persona: PersonaState,
-    pub(crate) appearance: AppearanceChrome,
+    pub(crate) appearance: AppearanceState,
     pub user_menu: bool,
     pub(crate) notification_popover: bool,
     pub(crate) notification_tab: crate::notifications::NotificationTab,
@@ -167,7 +167,7 @@ impl FlowyApp {
         });
         self.library
             .update(cx, flowy_studio::library::LibraryPanel::close_popup);
-        self.task_menu = None;
+        self.session_menu = None;
         self.skills.create_menu = false;
         self.ui
             .overlays
@@ -180,7 +180,7 @@ impl FlowyApp {
     ) {
         self.settings.picker = settings::Picker::None;
         self.close_dock_popovers();
-        self.task_menu = None;
+        self.session_menu = None;
         self.skills.create_menu = false;
         self.library
             .update(cx, flowy_studio::library::LibraryPanel::close_popup);
@@ -215,7 +215,7 @@ impl FlowyApp {
                 self.close_notification_popover(cx);
             }
             "task-menu" => {
-                self.task_menu = None;
+                self.session_menu = None;
             }
             "skills-create-menu" => {
                 self.skills.create_menu = false;
@@ -419,7 +419,7 @@ impl FlowyApp {
                     || studio.active_board_modal_scope().is_some()
                 {
                     app.close_dock_popovers();
-                    app.task_menu = None;
+                    app.session_menu = None;
                     app.skills.create_menu = false;
                     app.library.update(
                         cx,
@@ -431,7 +431,7 @@ impl FlowyApp {
             cx.observe(&library, |app, _, cx| {
                 if app.library.read(cx).popup_scope().is_some() {
                     app.close_dock_popovers();
-                    app.task_menu = None;
+                    app.session_menu = None;
                     app.skills.create_menu = false;
                     if app.studio.read(cx).has_global_status_popover() {
                         app.studio.update(cx, |panel, cx| {
@@ -604,13 +604,13 @@ impl FlowyApp {
             artifact_navigation_generation: 0,
             artifact_preview:
                 shell::artifact_preview::ArtifactPreviewState::default(),
-            task_menu: None,
+            session_menu: None,
             archive_undo:
                 shell::conversation_actions::ArchiveUndoController::default(),
             conversation_delete:
-                shell::conversation_actions::ConversationDeleteState::default(),
+                shell::conversation_actions::SessionDeleteState::default(),
             conversation_rename:
-                shell::conversation_actions::ConversationRenameState::new(
+                shell::conversation_actions::SessionRenameState::new(
                     conversation_rename_input,
                 ),
             quick_search: shell::quick_search::QuickSearchState::new(
@@ -652,7 +652,7 @@ impl FlowyApp {
                 query: settings_query,
             },
             invite: InviteState {
-                panel: settings::invite::Panel::Share,
+                panel: settings::invite::InviteTab::Share,
                 status: None,
                 code: invite_book.code,
                 inbound_code: None,
@@ -674,7 +674,7 @@ impl FlowyApp {
                 knowledge_usage,
                 knowledge_body,
             },
-            appearance: AppearanceChrome {
+            appearance: AppearanceState {
                 known: false,
                 forced: None,
                 font_size_field,
@@ -1035,13 +1035,13 @@ impl FlowyApp {
                 session_id,
                 position,
             } => {
-                self.open_task_menu_at(session_id, *position, cx);
+                self.open_session_menu_at(session_id, *position, cx);
             }
             StudioEvent::ToggleSessionMenu {
                 session_id,
                 anchor_id,
             } => {
-                self.toggle_task_menu_anchored(
+                self.toggle_session_menu_anchored(
                     session_id,
                     anchor_id.clone(),
                     cx,
@@ -1337,7 +1337,7 @@ impl Render for FlowyApp {
             {
                 Some("notification-popover")
             }
-            settings::Picker::None if self.task_menu.is_some() => {
+            settings::Picker::None if self.session_menu.is_some() => {
                 Some("task-menu")
             }
             settings::Picker::None
@@ -1619,7 +1619,7 @@ impl Render for FlowyApp {
         let library_popup_open = self.section == Section::Library
             && self.library.read(cx).popup_scope().is_some();
         let app_popover_open =
-            menu.is_some() || self.task_menu.is_some() || library_popup_open;
+            menu.is_some() || self.session_menu.is_some() || library_popup_open;
         if let Some((id, anchor, content)) = menu {
             let popover = if id == "user-menu" {
                 flowy_ui::popover_above(
@@ -1655,11 +1655,11 @@ impl Render for FlowyApp {
             };
             root = root.child(popover);
         }
-        if let Some(menu) = &self.task_menu {
+        if let Some(menu) = &self.session_menu {
             root = root.child(flowy_ui::popover(
                 "task-menu",
                 menu.anchor_id.clone(),
-                self.task_menu_content(&menu.session_id, window, cx),
+                self.session_menu_content(&menu.session_id, window, cx),
                 &self.ui,
                 window,
                 cx,

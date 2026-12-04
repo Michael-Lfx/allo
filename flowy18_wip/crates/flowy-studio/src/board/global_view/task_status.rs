@@ -12,7 +12,7 @@ use crate::board::context_report::{
     context_pressure_color, peak_session_context_pct,
 };
 use crate::board::session_view::AgentVisualState;
-use crate::board::state::{TaskFilter, matches_task_filter};
+use crate::board::state::{SessionStatusFilter, matches_session_status_filter};
 use crate::credits::{BillingMode, grouped};
 use crate::panel::{StudioEvent, StudioPanel};
 use crate::ports::SessionBoardGroup;
@@ -34,22 +34,28 @@ impl StudioPanel {
     ) -> AnyElement {
         let attn_cnt = sessions
             .iter()
-            .filter(|s| matches_task_filter(s, TaskFilter::Attention))
+            .filter(|s| {
+                matches_session_status_filter(s, SessionStatusFilter::Attention)
+            })
             .count();
         let run_cnt = sessions
             .iter()
-            .filter(|s| matches_task_filter(s, TaskFilter::Running))
+            .filter(|s| {
+                matches_session_status_filter(s, SessionStatusFilter::Running)
+            })
             .count();
         let done_cnt = sessions
             .iter()
-            .filter(|s| matches_task_filter(s, TaskFilter::Done))
+            .filter(|s| {
+                matches_session_status_filter(s, SessionStatusFilter::Done)
+            })
             .count();
 
-        let active_filter = self.board_state.task_filter;
+        let active_filter = self.board_state.session_status_filter;
         let filtered: Vec<&SessionBoardGroup> = sessions
             .iter()
             .copied()
-            .filter(|s| matches_task_filter(s, active_filter))
+            .filter(|s| matches_session_status_filter(s, active_filter))
             .collect();
 
         let seg = self.render_segmented_control(
@@ -61,9 +67,9 @@ impl StudioPanel {
                         "board.task_filter_all",
                         &[("count", &sessions.len().to_string())],
                     ),
-                    active_filter == TaskFilter::All,
+                    active_filter == SessionStatusFilter::All,
                     false,
-                    TaskFilter::All,
+                    SessionStatusFilter::All,
                 ),
                 (
                     "task-f-attn",
@@ -71,9 +77,9 @@ impl StudioPanel {
                         "board.task_filter_attention",
                         &[("count", &attn_cnt.to_string())],
                     ),
-                    active_filter == TaskFilter::Attention,
+                    active_filter == SessionStatusFilter::Attention,
                     false,
-                    TaskFilter::Attention,
+                    SessionStatusFilter::Attention,
                 ),
                 (
                     "task-f-run",
@@ -81,9 +87,9 @@ impl StudioPanel {
                         "board.task_filter_running",
                         &[("count", &run_cnt.to_string())],
                     ),
-                    active_filter == TaskFilter::Running,
+                    active_filter == SessionStatusFilter::Running,
                     false,
-                    TaskFilter::Running,
+                    SessionStatusFilter::Running,
                 ),
                 (
                     "task-f-done",
@@ -91,13 +97,13 @@ impl StudioPanel {
                         "board.task_filter_done",
                         &[("count", &done_cnt.to_string())],
                     ),
-                    active_filter == TaskFilter::Done,
+                    active_filter == SessionStatusFilter::Done,
                     false,
-                    TaskFilter::Done,
+                    SessionStatusFilter::Done,
                 ),
             ],
             |panel, next, cx| {
-                panel.board_state.task_filter = next;
+                panel.board_state.session_status_filter = next;
                 panel.board_state.tasks_expanded = false;
                 cx.notify();
             },

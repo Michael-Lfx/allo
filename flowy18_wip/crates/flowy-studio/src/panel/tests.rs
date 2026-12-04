@@ -2547,7 +2547,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
             panel
                 .deliverables
                 .as_ref()
-                .map(crate::drawer::DeliverableScope::files),
+                .map(crate::drawer::DeliverablesSource::files),
             Some(&[entry_a.clone()][..])
         );
 
@@ -2588,7 +2588,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
         panel.sync_drawer_files(cx);
         assert_eq!(
             panel.deliverables,
-            Some(crate::drawer::DeliverableScope::TurnSnapshot(vec![
+            Some(crate::drawer::DeliverablesSource::TurnSnapshot(vec![
                 entry_a.clone(),
             ])),
             "live sync must not overwrite pinned historical turn snapshot"
@@ -2796,7 +2796,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
 
         // Switch to All scope -> surfaces alpha.md + beta.csv.
         panel.set_deliverables_view_scope(
-            crate::drawer::DeliverablesViewScope::All,
+            crate::drawer::DeliverablesFilterMode::All,
             cx,
         );
         assert_eq!(panel.visible_workspace_deliverables(cx).len(), 2);
