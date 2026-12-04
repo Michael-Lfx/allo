@@ -338,7 +338,7 @@ fn project_session_invocations(
 /// permanently to the graceful fallback title (prevents offline retry loops).
 const MAX_AUTO_TITLE_ATTEMPTS: u8 = 2;
 
-struct Live {
+struct LiveSessionState {
     projection: ChatProjection,
     title: String,
     titled: bool,
@@ -372,7 +372,7 @@ struct Live {
     active_dispatch_receipt_id: Option<String>,
 }
 
-impl Live {
+impl LiveSessionState {
     /// External local workspace root explicitly bound to this session.
     /// Managed `SessionOrigin::Home` sandboxes always return `None` so
     /// internal `sessions/workspaces/<id>` paths never leak into UI surfaces.
@@ -532,9 +532,9 @@ type AcceptedSubmitHook = Arc<dyn Fn(&str) + Send + Sync>;
 type WorkerFaultHook =
     Arc<dyn Fn(&str, &str) -> Result<(), &'static str> + Send + Sync>;
 
-struct UiState {
+struct HostState {
     root: PathBuf,
-    live: Mutex<HashMap<String, Live>>,
+    live: Mutex<HashMap<String, LiveSessionState>>,
     /// File-tool arguments held between `tool_start` and `tool_end`, keyed by
     /// session and call id, so the change card never re-reads the file.
     tool_args: Mutex<HashMap<String, serde_json::Value>>,
@@ -645,7 +645,7 @@ fn env_semantic_verify_enabled() -> bool {
     )
 }
 
-impl UiState {
+impl HostState {
     /// `web_search` bound to the network master switch and a router that is
     /// built on first use.
     pub(super) fn web_search_tool(
@@ -901,11 +901,11 @@ impl UiState {
 
 /// External-only owner of the Tokio [`tokio::runtime::Runtime`].
 ///
-/// Internal spawned tasks hold only `Weak<Harness>` (which owns a cheap
+/// Internal spawned tasks hold only `Weak<AgentRuntime>` (which owns a cheap
 /// [`tokio::runtime::Handle`]), guaranteeing `Runtime::drop` never executes on
 /// a Tokio worker thread when external [`AgentHandle`]s are dropped.
 struct RuntimeOwner {
-    state: Arc<UiState>,
+    state: Arc<HostState>,
     engine: Arc<Mutex<Option<Arc<Engine>>>>,
     _runtime: tokio::runtime::Runtime,
 }
@@ -931,9 +931,9 @@ impl Drop for RuntimeOwner {
 ///
 /// `providers` is strictly a leaf lock: callers must clone the `Vec` snapshot
 /// and release it immediately before invoking any provider callback.
-struct Harness {
+struct AgentRuntime {
     runtime: tokio::runtime::Handle,
-    state: Arc<UiState>,
+    state: Arc<HostState>,
     engine: Arc<Mutex<Option<Arc<Engine>>>>,
     config: Mutex<LlmConfig>,
     skills: Mutex<Vec<InstalledSkill>>,
@@ -950,7 +950,7 @@ struct SubmissionSelection<'a> {
 
 #[derive(Clone)]
 pub struct AgentHandle {
-    inner: Arc<Harness>,
+    inner: Arc<AgentRuntime>,
     _runtime: Arc<RuntimeOwner>,
 }
 
@@ -1021,7 +1021,7 @@ impl AgentHandle {
             .build()
             .expect("tokio runtime for agent harness");
         let rt_handle = runtime.handle().clone();
-        let state = Arc::new(UiState::new(store_root, None));
+        let state = Arc::new(HostState::new(store_root, None));
         let engine = Arc::new(Mutex::new(None));
         let owner = Arc::new(RuntimeOwner {
             state: Arc::clone(&state),
@@ -1041,7 +1041,7 @@ impl AgentHandle {
             format!("fallback-{}-{}", std::process::id(), next_stamp())
         };
         Self {
-            inner: Arc::new(Harness {
+            inner: Arc::new(AgentRuntime {
                 runtime: rt_handle,
                 state,
                 engine,
@@ -1814,7 +1814,7 @@ impl AgentHandle {
         if let Some(id) = active {
             return lock(&self.inner.state.live)
                 .get(&id)
-                .and_then(Live::bound_workspace_root);
+                .and_then(LiveSessionState::bound_workspace_root);
         }
         lock(&self.inner.state.workspace_for_new_sessions)
             .as_ref()
@@ -1827,7 +1827,7 @@ impl AgentHandle {
     pub fn session_bound_workspace(&self, session_id: &str) -> Option<PathBuf> {
         lock(&self.inner.state.live)
             .get(session_id)
-            .and_then(Live::bound_workspace_root)
+            .and_then(LiveSessionState::bound_workspace_root)
     }
 
     /// Return the persisted origin of `session_id` (`Home`, `Project`, or
@@ -3220,7 +3220,7 @@ impl AgentHandle {
     }
 }
 
-impl Harness {
+impl AgentRuntime {
     pub(super) fn register_tool_provider(
         &self,
         provider: Arc<dyn ToolProvider>,
@@ -3711,7 +3711,7 @@ impl Harness {
             .map_err(|_| "notice.session_storage_failed")?;
         lock(&self.state.live).insert(
             id.clone(),
-            Live {
+            LiveSessionState {
                 projection: ChatProjection::new(),
                 title: String::new(),
                 titled: false,
@@ -3749,7 +3749,7 @@ impl Harness {
     }
 
     /// Validate a session's bound workspace across both engine `SessionRecord`
-    /// and in-memory `Live` state (covering restored `Project` sessions,
+    /// and in-memory `LiveSessionState` state (covering restored `Project` sessions,
     /// `SessionOrigin::Unknown` sessions carrying an explicit `bound_root`, and
     /// `hydrate_engine`-rebuilt sessions).
     fn validate_session_workspace_by_record(

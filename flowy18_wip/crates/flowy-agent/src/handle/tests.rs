@@ -324,7 +324,7 @@ mod background_init_tests {
         *lock(&state.active) = Some("home".into());
         lock(&state.live).insert(
             "home".into(),
-            Live {
+            LiveSessionState {
                 projection: ChatProjection::from_lines(vec![
                     ChatLine::Status {
                         text: "chat.status_delivery_failed".into(),
@@ -407,7 +407,7 @@ mod background_init_tests {
             .join(format!("flowy-session-delete-recovery-{}", next_stamp()));
         let config = LlmConfig::default();
         let observer: Arc<dyn TurnObserver> = Arc::new(UiObserver {
-            state: Arc::new(UiState::new(root.clone(), None)),
+            state: Arc::new(HostState::new(root.clone(), None)),
         });
         let engine = Engine::open(
             root.clone(),
@@ -523,7 +523,7 @@ mod background_init_tests {
         let root = std::env::temp_dir()
             .join(format!("flowy-session-delete-legacy-{}", next_stamp()));
         let config = LlmConfig::default();
-        let state = Arc::new(UiState::new(root.clone(), None));
+        let state = Arc::new(HostState::new(root.clone(), None));
         let observer: Arc<dyn TurnObserver> = Arc::new(UiObserver {
             state: Arc::clone(&state),
         });
@@ -2095,7 +2095,7 @@ mod guard_tests {
             .accept_deferred("queued right before immediate handle drop")
             .expect("accept");
         // Drop immediately while autonomous drain worker task may still hold a
-        // strong `Arc<Harness>` upgrade inside Tokio worker threads.
+        // strong `Arc<AgentRuntime>` upgrade inside Tokio worker threads.
         drop(handle);
         std::thread::sleep(std::time::Duration::from_millis(50));
         let _ = std::fs::remove_dir_all(&root);

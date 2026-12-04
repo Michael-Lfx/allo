@@ -3,14 +3,14 @@
 use super::{
     AcceptanceQueue, AgentUpdate, AgentWorkspace, Arc, ArtifactStore, BTreeMap,
     BTreeSet, BranchHeartbeat, CancelToken, ChatLine, ChatProjection,
-    ContentBlock, DeliveryCommit, Engine, FileChangeKind, HashMap, IndexRecord,
-    InvocationTelemetryRecord, Live, LlmConfig, LoopOutcome,
-    MAX_SESSION_TELEMETRY_RECORDS, Message, MessageSource, Mutex, Path,
-    PendingCard, ReceiptState, Role, SessionDeletionState, SessionIndex,
+    ContentBlock, DeliveryCommit, Engine, FileChangeKind, HashMap, HostState,
+    IndexRecord, InvocationTelemetryRecord, LiveSessionState, LlmConfig,
+    LoopOutcome, MAX_SESSION_TELEMETRY_RECORDS, Message, MessageSource, Mutex,
+    Path, PendingCard, ReceiptState, Role, SessionDeletionState, SessionIndex,
     SessionOrigin, SessionRecord, SessionRole, StopHandoffManifest,
     SubmissionOutcome, TITLE_MAX_CHARS, TurnObserver, TurnState, TurnStatus,
-    UiState, VerificationIssue, complete_text, lock, log_storage_io_error,
-    model_route, now_ms, title, tool_target,
+    VerificationIssue, complete_text, lock, log_storage_io_error, model_route,
+    now_ms, title, tool_target,
 };
 
 /// Maximum Unicode scalar characters kept in a sidebar session preview.
@@ -65,10 +65,10 @@ pub(super) fn extract_session_preview(lines: &[ChatLine]) -> Option<String> {
 }
 
 pub(super) struct UiObserver {
-    pub(super) state: Arc<UiState>,
+    pub(super) state: Arc<HostState>,
 }
 
-pub(super) fn mark_live_delivery_failed(session: &mut Live) {
+pub(super) fn mark_live_delivery_failed(session: &mut LiveSessionState) {
     session.status = TurnStatus::DeliveryFailed;
     session.turn_started_at = None;
     if !session.projection.lines.iter().any(|line| {
@@ -84,7 +84,7 @@ pub(super) fn mark_live_delivery_failed(session: &mut Live) {
     }
 }
 
-pub(super) fn mark_delivery_failed(state: &UiState, session_id: &str) {
+pub(super) fn mark_delivery_failed(state: &HostState, session_id: &str) {
     if let Some(session) = lock(&state.live).get_mut(session_id) {
         mark_live_delivery_failed(session);
     }
@@ -92,7 +92,7 @@ pub(super) fn mark_delivery_failed(state: &UiState, session_id: &str) {
 }
 
 pub(super) fn apply_delivery_commit_to_live(
-    state: &UiState,
+    state: &HostState,
     commit: &DeliveryCommit,
     explicit_receipt: Option<&str>,
 ) {
@@ -719,7 +719,7 @@ fn append_live_telemetry(
     }
 }
 
-pub(super) fn clear_live_heartbeat(live: &mut Live) {
+pub(super) fn clear_live_heartbeat(live: &mut LiveSessionState) {
     if let Some(hb) = live.heartbeat.as_mut() {
         hb.current_action.clear();
         hb.next_check_hint = None;
@@ -808,7 +808,7 @@ impl UiObserver {
 
 pub(super) async fn generate_title(
     engine: Arc<Engine>,
-    state: Arc<UiState>,
+    state: Arc<HostState>,
     config: LlmConfig,
     signal: CancelToken,
     id: String,
@@ -900,7 +900,7 @@ pub(super) async fn generate_title(
 pub(super) fn recover_session_deletions(
     store: &ArtifactStore,
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
 ) -> BTreeSet<String> {
     let mut deleted = BTreeSet::new();
     let plans = match store.session_deletions() {
@@ -985,7 +985,7 @@ pub(super) fn recover_session_deletions(
 }
 
 pub(super) fn cancel_receipts_for_sessions<'a>(
-    state: &UiState,
+    state: &HostState,
     session_ids: impl IntoIterator<Item = &'a str>,
 ) -> Vec<String> {
     let targets: BTreeSet<&str> = session_ids.into_iter().collect();
@@ -1027,7 +1027,7 @@ pub(super) fn cancel_receipts_for_sessions<'a>(
 pub(super) fn migrate_legacy_source_deletions(
     store: &ArtifactStore,
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
 ) -> BTreeSet<String> {
     let mut deleted = BTreeSet::new();
     let sessions = match store.source_deleted_sessions() {
@@ -1072,7 +1072,7 @@ pub(super) fn migrate_legacy_source_deletions(
 }
 
 pub(super) fn backfill_conversation_artifacts(
-    state: &UiState,
+    state: &HostState,
     engine: &Engine,
 ) {
     let Some(store) = state.artifact_store.get().cloned() else {
@@ -1138,7 +1138,7 @@ pub(super) fn backfill_conversation_artifacts(
 
 pub(super) fn capture_turn_artifacts(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     session_id: &str,
     submission: Option<u128>,
 ) {
@@ -1200,7 +1200,7 @@ pub(super) fn capture_turn_artifacts(
 pub(super) fn persist_conversation_commits(
     engine: &Engine,
     store: &ArtifactStore,
-    state: &UiState,
+    state: &HostState,
     commits: Vec<DeliveryCommit>,
     contract_revision: Option<u32>,
 ) -> bool {
@@ -1267,7 +1267,11 @@ pub(super) fn confirm_commit_audit(
     }
 }
 
-pub(super) fn sync_artifact_title(state: &UiState, engine: &Engine, id: &str) {
+pub(super) fn sync_artifact_title(
+    state: &HostState,
+    engine: &Engine,
+    id: &str,
+) {
     if let Some(store) = state.artifact_store.get()
         && let Some(record) = engine.session(id)
     {
@@ -1295,12 +1299,12 @@ pub(super) fn sync_artifact_title(state: &UiState, engine: &Engine, id: &str) {
     }
 }
 
-pub(super) fn persist_index(state: &UiState) -> Result<(), &'static str> {
+pub(super) fn persist_index(state: &HostState) -> Result<(), &'static str> {
     persist_index_with_status(state, None)
 }
 
 fn persist_index_with_status(
-    state: &UiState,
+    state: &HostState,
     status_override: Option<(&str, &TurnStatus)>,
 ) -> Result<(), &'static str> {
     // Serialize snapshots and replacements without holding the read model
@@ -1367,7 +1371,7 @@ pub(super) fn ensure_engine_session(
 
 pub(super) fn import_engine_sessions(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     deleted_sessions: &BTreeSet<String>,
 ) {
     let records = engine.sessions();
@@ -1578,7 +1582,7 @@ pub(super) fn import_engine_sessions(
         };
         live.insert(
             record.id.clone(),
-            Live {
+            LiveSessionState {
                 projection: ChatProjection::from_lines(projected.lines),
                 title,
                 titled,
@@ -1676,7 +1680,7 @@ pub(super) fn is_internal_resume_message(message: &Message) -> bool {
 
 #[cfg(test)]
 pub(super) fn restore_existing_history(
-    existing: &mut Live,
+    existing: &mut LiveSessionState,
     record: SessionRecord,
     allowed: &BTreeSet<String>,
     overrides: Option<&crate::delivery::OverrideIndex>,
@@ -1692,7 +1696,7 @@ pub(super) fn restore_existing_history(
 }
 
 fn restore_existing_history_with_replies(
-    existing: &mut Live,
+    existing: &mut LiveSessionState,
     record: SessionRecord,
     allowed: &BTreeSet<String>,
     overrides: Option<&crate::delivery::OverrideIndex>,
@@ -2639,7 +2643,7 @@ pub(super) fn live_status(state: TurnState) -> TurnStatus {
     }
 }
 
-pub(super) fn sync_engine_titles(engine: &Engine, state: &UiState) {
+pub(super) fn sync_engine_titles(engine: &Engine, state: &HostState) {
     let live = lock(&state.live);
     for (id, session) in live.iter() {
         if session.title.is_empty() {
@@ -2664,7 +2668,7 @@ pub(super) fn sync_engine_titles(engine: &Engine, state: &UiState) {
 
 pub(super) fn hydrate_engine(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     config: &LlmConfig,
 ) {
     let known: std::collections::HashSet<String> = engine
@@ -2871,7 +2875,7 @@ pub(super) fn line_delta(old: &str, new: &str) -> Option<(u32, u32)> {
 }
 
 fn timeline_claim_context(
-    state: &UiState,
+    state: &HostState,
     session: &str,
 ) -> (String, String, String, String, String) {
     let claim = lock(&state.active_claims)

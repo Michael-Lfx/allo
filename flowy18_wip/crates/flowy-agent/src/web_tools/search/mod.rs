@@ -12,5 +12,5 @@ pub mod you;
 pub use exa::{EXA_ENDPOINT, ExaProvider};
 pub use host::RemoteToolHost;
 pub use parallel::{PARALLEL_ENDPOINT, ParallelProvider};
-pub use router::{Attempt, RoutedOutcome, SearchRouter};
+pub use router::{RoutedOutcome, SearchAttempt, SearchRouter};
 pub use you::{YOU_ENDPOINT, YouProvider};

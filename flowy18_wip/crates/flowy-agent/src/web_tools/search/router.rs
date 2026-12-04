@@ -26,7 +26,7 @@ pub const DEFAULT_TOTAL_BUDGET: Duration = Duration::from_secs(12);
 
 /// One provider that failed before the chain found an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Attempt {
+pub struct SearchAttempt {
     pub provider: &'static str,
     pub category: &'static str,
 }
@@ -37,7 +37,7 @@ pub struct RoutedOutcome {
     /// Provider that produced `outcome` (`none` when no provider ran).
     pub provider: &'static str,
     pub outcome: ProviderOutcome,
-    pub failed: Vec<Attempt>,
+    pub failed: Vec<SearchAttempt>,
 }
 
 pub struct SearchRouter {
@@ -104,7 +104,7 @@ impl SearchRouter {
                         category = error.category,
                         "search provider failed"
                     );
-                    failed.push(Attempt {
+                    failed.push(SearchAttempt {
                         provider: provider.id(),
                         category: error.category,
                     });
@@ -242,7 +242,7 @@ mod tests {
         assert!(matches!(routed.outcome, ProviderOutcome::Parsed(_)));
         assert_eq!(
             routed.failed,
-            vec![Attempt {
+            vec![SearchAttempt {
                 provider: "a",
                 category: "timeout"
             }]

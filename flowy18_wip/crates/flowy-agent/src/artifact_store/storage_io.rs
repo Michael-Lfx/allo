@@ -15,13 +15,13 @@ use super::{ArtifactManifest, MAX_ARTIFACT_BYTES, MAX_MANIFEST_BYTES};
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
-pub(super) struct Snapshot {
+pub(super) struct FileDigestSnapshot {
     pub(super) digest: String,
     pub(super) size: u64,
     pub(super) prefix: Vec<u8>,
 }
 
-pub(super) fn snapshot_file(file: &mut File) -> io::Result<Snapshot> {
+pub(super) fn snapshot_file(file: &mut File) -> io::Result<FileDigestSnapshot> {
     file.rewind()?;
     let mut hasher = Sha256::new();
     let mut size = 0_u64;
@@ -42,7 +42,7 @@ pub(super) fn snapshot_file(file: &mut File) -> io::Result<Snapshot> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(Snapshot {
+    Ok(FileDigestSnapshot {
         digest: hex(&hasher.finalize()),
         size,
         prefix,
@@ -52,7 +52,7 @@ pub(super) fn snapshot_file(file: &mut File) -> io::Result<Snapshot> {
 pub(super) fn copy_and_hash(
     source: &mut File,
     destination: &mut File,
-) -> io::Result<Snapshot> {
+) -> io::Result<FileDigestSnapshot> {
     source.rewind()?;
     let mut hasher = Sha256::new();
     let mut size = 0_u64;
@@ -74,7 +74,7 @@ pub(super) fn copy_and_hash(
         hasher.update(&buffer[..read]);
         destination.write_all(&buffer[..read])?;
     }
-    Ok(Snapshot {
+    Ok(FileDigestSnapshot {
         digest: hex(&hasher.finalize()),
         size,
         prefix,

@@ -33,7 +33,7 @@ struct LockEntry {
 }
 
 #[derive(Debug, Default)]
-struct Inner {
+struct WorkspaceLockState {
     entries: Mutex<HashMap<String, LockEntry>>,
     released_cv: Condvar,
 }
@@ -45,7 +45,7 @@ struct Inner {
 /// holding `entries`.
 #[derive(Clone, Debug, Default)]
 pub(super) struct WorkspaceLockTable {
-    inner: Arc<Inner>,
+    inner: Arc<WorkspaceLockState>,
 }
 
 /// RAII workspace lease that releases its directory lock automatically on drop

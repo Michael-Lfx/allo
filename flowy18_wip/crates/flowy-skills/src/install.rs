@@ -242,25 +242,25 @@ pub fn download_url(id: &SkillId) -> String {
 }
 
 #[derive(Deserialize)]
-struct SkillMetadata {
-    owner: MetadataOwner,
-    skill: MetadataSkill,
+struct MarketSkillPayload {
+    owner: MarketOwnerPayload,
+    skill: MarketSkillMeta,
     #[serde(rename = "latestVersion")]
-    latest_version: MetadataVersion,
+    latest_version: MarketVersionPayload,
 }
 
 #[derive(Deserialize)]
-struct MetadataOwner {
+struct MarketOwnerPayload {
     handle: String,
 }
 
 #[derive(Deserialize)]
-struct MetadataSkill {
+struct MarketSkillMeta {
     slug: String,
 }
 
 #[derive(Deserialize)]
-struct MetadataVersion {
+struct MarketVersionPayload {
     version: String,
 }
 
@@ -268,7 +268,7 @@ fn parse_latest_id(
     body: &str,
     requested: &SkillId,
 ) -> Result<SkillId, InstallError> {
-    let metadata: SkillMetadata = serde_json::from_str(body)
+    let metadata: MarketSkillPayload = serde_json::from_str(body)
         .map_err(|error| InstallError::InvalidMetadata(error.to_string()))?;
     let id = parse_skill_id(
         &metadata.owner.handle,

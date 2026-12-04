@@ -20,7 +20,8 @@ use flowy_agent_core::{
 
 use super::observer::persist_index;
 use super::{
-    ChatLine, Harness, Ordering, ResumedSubmission, UiState, lock, now_ms,
+    AgentRuntime, ChatLine, HostState, Ordering, ResumedSubmission, lock,
+    now_ms,
 };
 
 /// Maximum coalesced terminal Worker events buffered per Router inbox.
@@ -72,7 +73,7 @@ pub(super) struct WorkEvent {
 
 /// Per-Router bounded memory inbox for coalescing asynchronous Worker events.
 ///
-/// Lock ordering: always a leaf lock under `UiState::router_inboxes`. Never
+/// Lock ordering: always a leaf lock under `HostState::router_inboxes`. Never
 /// acquire `dispatch`, `engine`, `index_write`, or `live` while holding it.
 #[derive(Default)]
 pub(super) struct RouterInbox {
@@ -108,7 +109,7 @@ impl RouterInbox {
 /// coalescing strictly by `(worker_id, submission_id)` so distinct revisions on
 /// the same Worker never overwrite each other.
 pub(super) fn push_work_event(
-    state: &UiState,
+    state: &HostState,
     router_id: &str,
     event: WorkEvent,
 ) {
@@ -139,7 +140,7 @@ pub(super) fn push_work_event(
     drop(inboxes);
 }
 
-pub(super) fn clear_announcement_in_flight(state: &UiState, router_id: &str) {
+pub(super) fn clear_announcement_in_flight(state: &HostState, router_id: &str) {
     let mut inboxes = lock(&state.router_inboxes);
     if let Some(inbox) = inboxes.get_mut(router_id) {
         inbox.announcement_in_flight = false;
@@ -157,7 +158,7 @@ enum Settled {
 /// and retries after a backoff; once the retries are used up the host posts
 /// the Worker results itself.
 pub(super) fn settle_announcement(
-    harness: &Arc<Harness>,
+    harness: &Arc<AgentRuntime>,
     router_id: &str,
     failed: bool,
     reply_submission: Option<&str>,
@@ -238,7 +239,7 @@ pub(super) fn settle_announcement(
 }
 
 fn schedule_router_inbox_flush_after(
-    harness: &Arc<Harness>,
+    harness: &Arc<AgentRuntime>,
     router_id: &str,
     delay: Duration,
 ) {
@@ -253,7 +254,7 @@ fn schedule_router_inbox_flush_after(
 }
 
 fn post_announcement_fallback(
-    harness: &Arc<Harness>,
+    harness: &Arc<AgentRuntime>,
     router_id: &str,
     batch: Vec<WorkEvent>,
 ) {
@@ -283,7 +284,7 @@ pub(super) fn last_assistant_text(lines: &[ChatLine]) -> Option<String> {
     })
 }
 
-impl Harness {
+impl AgentRuntime {
     /// Commits settled Worker conclusions into durable Router question history
     /// (never blindly extending chat tail) and emits UI refresh for anchored
     /// projection without requiring a Router LLM turn.
@@ -1288,7 +1289,7 @@ pub(super) fn render_origin_group_text(
 
 pub(super) fn commit_worker_question_result(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     input: CommitResultInput<'_>,
 ) -> std::io::Result<Option<CommitResultOutcome>> {
     let (Some(worker_rec), Some(router_rec)) = (
@@ -1555,7 +1556,7 @@ pub(super) fn commit_worker_question_result(
 }
 
 fn engine_last_error_is_deterministic(
-    harness: &Harness,
+    harness: &AgentRuntime,
     router_id: &str,
 ) -> bool {
     let Some(engine) = lock(&harness.engine).clone() else {
@@ -1603,7 +1604,7 @@ pub(super) fn worker_failure_error_key(
 }
 
 fn reconcile_successful_announcement(
-    harness: &Harness,
+    harness: &AgentRuntime,
     engine: &Engine,
     router_id: &str,
     batch: &[WorkEvent],
@@ -2018,7 +2019,7 @@ pub(super) fn batch_needs_stage_synthesis(
 /// current state and `contract_revision`, ensuring delayed older-revision
 /// events can never overwrite or misrepresent a newer revision.
 fn format_work_event_batch(
-    harness: &Harness,
+    harness: &AgentRuntime,
     router_id: &str,
     events: &[WorkEvent],
 ) -> String {
@@ -2254,7 +2255,7 @@ pub(super) fn worker_goal_needs_wake(
     })
 }
 
-fn schedule_goal_continuation(harness: &Arc<Harness>, router_id: &str) {
+fn schedule_goal_continuation(harness: &Arc<AgentRuntime>, router_id: &str) {
     if lock(&harness.state.router_inboxes)
         .get(router_id)
         .is_some_and(|inbox| {
@@ -2413,7 +2414,7 @@ fn schedule_goal_continuation(harness: &Arc<Harness>, router_id: &str) {
 ///    `autonomous_drain` is enabled, no announcement is already in flight,
 ///    and no retry backoff is pending.
 pub(super) fn schedule_router_inbox_flush(
-    harness: &Arc<Harness>,
+    harness: &Arc<AgentRuntime>,
     router_id: &str,
 ) {
     if harness.state.shutdown_requested.load(Ordering::Acquire)
@@ -2666,7 +2667,7 @@ pub(super) fn schedule_router_inbox_flush(
 
 pub(super) fn try_park_readonly_disambiguation_for_worker(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     router_id: &str,
     worker_id: &str,
     submission_id: Option<&str>,
@@ -2812,7 +2813,7 @@ pub(super) fn try_park_readonly_disambiguation_for_worker(
 /// anchored to `origin_message_id` (0 premature writes, skips unnecessary
 /// `[WorkEventBatch]` LLM turn).
 fn park_readonly_file_disambiguations(
-    harness: &Arc<Harness>,
+    harness: &Arc<AgentRuntime>,
     router_id: &str,
     drained: &mut Vec<WorkEvent>,
 ) {

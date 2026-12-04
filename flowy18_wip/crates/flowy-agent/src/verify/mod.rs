@@ -365,14 +365,14 @@ async fn execute_deck(
 ) -> ToolExecutionResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Args {
+    struct VerifyDeckArgs {
         path: String,
         slides: usize,
         anchors: Vec<DeckAnchor>,
         #[serde(default)]
         provenance: Vec<ProvenanceClaim>,
     }
-    let Ok(args) = serde_json::from_value::<Args>(arguments) else {
+    let Ok(args) = serde_json::from_value::<VerifyDeckArgs>(arguments) else {
         return ToolExecutionResult::error(
             "INVALID_ARGS",
             "expected path, slides and anchors",
@@ -437,7 +437,7 @@ async fn execute_artifact(
 ) -> ToolExecutionResult {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Args {
+    struct VerifyArtifactArgs {
         path: String,
         #[serde(default)]
         slides: Option<usize>,
@@ -446,7 +446,8 @@ async fn execute_artifact(
         #[serde(default)]
         provenance: Vec<ProvenanceClaim>,
     }
-    let Ok(args) = serde_json::from_value::<Args>(arguments) else {
+    let Ok(args) = serde_json::from_value::<VerifyArtifactArgs>(arguments)
+    else {
         return ToolExecutionResult::error(
             "INVALID_ARGS",
             "expected path and optional slides/anchors",

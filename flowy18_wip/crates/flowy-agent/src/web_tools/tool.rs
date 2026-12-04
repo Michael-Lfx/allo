@@ -17,7 +17,7 @@ use flowy_agent_core::types::{
 };
 use serde_json::{Value, json};
 
-use super::search::router::{Attempt, SearchRouter};
+use super::search::router::{SearchAttempt, SearchRouter};
 use super::search::{ExaProvider, ParallelProvider, YouProvider};
 use super::types::{
     HARD_MAX_RESULTS, MAX_QUERY_CHARS, ProviderOutcome, SearchProvider,
@@ -271,7 +271,7 @@ pub fn default_search_router() -> SearchRouter {
 }
 
 /// Tell the model which providers failed first. Only static categories.
-fn attach_failed_attempts(value: &mut Value, failed: &[Attempt]) {
+fn attach_failed_attempts(value: &mut Value, failed: &[SearchAttempt]) {
     if failed.is_empty() {
         return;
     }

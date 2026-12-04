@@ -2,8 +2,8 @@
 
 use super::{
     AgentHandle, AgentUpdate, ArtifactRecord, ArtifactStore, BTreeSet,
-    ChatLine, DeliveryCommit, Path, PathBuf, SessionOrigin, SessionRole,
-    TurnStatus, UiState, apply_delivery_commit_to_live, confined_to,
+    ChatLine, DeliveryCommit, HostState, Path, PathBuf, SessionOrigin,
+    SessionRole, TurnStatus, apply_delivery_commit_to_live, confined_to,
     confirm_commit_audit, lock, log_storage_io_error, next_stamp, now_ms,
     persist_index, reconcile_partial_work_after_override,
 };
@@ -906,7 +906,7 @@ impl AgentHandle {
 }
 
 fn finish_override_live_update(
-    state: &UiState,
+    state: &HostState,
     session_id: &str,
     report_id: &str,
     full_path: &Path,

@@ -269,8 +269,10 @@ fn only_a_runs_worker_is_marked_as_a_run_worker() {
         dispatch_user_work(&handle, &router_id, WorkAccessMode::ReadWrite);
     let engine = lock(&handle.inner.engine).clone().unwrap();
 
-    assert!(Harness::is_run_worker(&engine, &router_id, &run_work));
-    assert!(!Harness::is_run_worker(&engine, &router_id, &user_work));
+    assert!(AgentRuntime::is_run_worker(&engine, &router_id, &run_work));
+    assert!(!AgentRuntime::is_run_worker(
+        &engine, &router_id, &user_work
+    ));
 }
 
 #[test]

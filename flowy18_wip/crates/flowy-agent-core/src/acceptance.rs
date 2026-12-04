@@ -75,7 +75,7 @@ pub struct DispatchOrigin {
     pub expected_deliverables: Vec<RequiredDeliverable>,
 }
 
-struct AcceptParams<'a> {
+struct AcceptReceiptRequest<'a> {
     session_hint: Option<&'a str>,
     text: &'a str,
     strict_target: bool,
@@ -679,7 +679,7 @@ impl AcceptanceQueue {
         text: &str,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(AcceptParams {
+        self.accept_inner(AcceptReceiptRequest {
             session_hint,
             text,
             strict_target: false,
@@ -702,7 +702,7 @@ impl AcceptanceQueue {
         dispatch_request_id: Option<&str>,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(AcceptParams {
+        self.accept_inner(AcceptReceiptRequest {
             session_hint,
             text,
             strict_target,
@@ -725,7 +725,7 @@ impl AcceptanceQueue {
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
         let text = receipt_text_for_submission(&submission);
-        self.accept_inner(AcceptParams {
+        self.accept_inner(AcceptReceiptRequest {
             session_hint,
             text: &text,
             strict_target,
@@ -749,7 +749,7 @@ impl AcceptanceQueue {
         dispatch_request_id: Option<&str>,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(AcceptParams {
+        self.accept_inner(AcceptReceiptRequest {
             session_hint: Some(worker_id),
             text,
             strict_target: true,
@@ -771,7 +771,7 @@ impl AcceptanceQueue {
         origin: DispatchOrigin,
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
-        self.accept_inner(AcceptParams {
+        self.accept_inner(AcceptReceiptRequest {
             session_hint: Some(worker_id),
             text,
             strict_target: true,
@@ -795,7 +795,7 @@ impl AcceptanceQueue {
         now_ms: u64,
     ) -> io::Result<AcceptedMessage> {
         let text = receipt_text_for_submission(&submission);
-        self.accept_inner(AcceptParams {
+        self.accept_inner(AcceptReceiptRequest {
             session_hint: Some(worker_id),
             text: &text,
             strict_target: true,
@@ -809,9 +809,9 @@ impl AcceptanceQueue {
 
     fn accept_inner(
         &self,
-        params: AcceptParams<'_>,
+        params: AcceptReceiptRequest<'_>,
     ) -> io::Result<AcceptedMessage> {
-        let AcceptParams {
+        let AcceptReceiptRequest {
             session_hint,
             text,
             strict_target,

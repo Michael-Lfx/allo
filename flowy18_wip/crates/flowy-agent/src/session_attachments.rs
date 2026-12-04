@@ -154,14 +154,14 @@ fn copy_staged(sroot: &Path, src: &Path, dest: &Path) -> io::Result<()> {
         Err(e) => Err(e),
     };
     drop((out, pin));
-    let res = ok.and_then(|()| publish_temp_no_overwrite(&tmp, dest));
+    let res = ok.and_then(|()| publish_staged_file_no_overwrite(&tmp, dest));
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     res
 }
 
-fn publish_temp_no_overwrite(tmp: &Path, dest: &Path) -> io::Result<()> {
+fn publish_staged_file_no_overwrite(tmp: &Path, dest: &Path) -> io::Result<()> {
     if let Err(e) = fs::hard_link(tmp, dest) {
         if e.kind() != ErrorKind::Unsupported {
             return Err(e);
@@ -398,7 +398,7 @@ mod tests {
         let src = s.put("composer_staged/dup.png", b"dup-bytes");
         let cur = s.put("session_attachments/sess-c/dup.png", b"keep");
         let tmp = s.put("session_attachments/sess-c/.tmp", b"new");
-        let e = publish_temp_no_overwrite(&tmp, &cur).unwrap_err();
+        let e = publish_staged_file_no_overwrite(&tmp, &cur).unwrap_err();
         assert!(
             e.kind() == ErrorKind::AlreadyExists
                 && fs::read(&cur).unwrap() == b"keep"
