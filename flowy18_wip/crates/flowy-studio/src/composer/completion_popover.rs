@@ -245,7 +245,7 @@ impl ComposerView {
                         .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.muted())
-                        .child(self.t(item.category.heading_i18n_key())),
+                        .child(crate::selectable::label(self.t(item.category.heading_i18n_key()))),
                 );
             }
             list_content = list_content.child(self.popup_candidate_row(
@@ -265,7 +265,7 @@ impl ComposerView {
                     .font(theme::ui_font())
                     .text_size(self.theme.helper_size())
                     .text_color(self.theme.muted())
-                    .child(self.t("composer.mention_empty")),
+                    .child(crate::selectable::label(self.t("composer.mention_empty"))),
             );
         }
 

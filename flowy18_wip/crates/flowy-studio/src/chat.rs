@@ -105,7 +105,9 @@ impl crate::panel::StudioPanel {
                         .font(theme::ui_font())
                         .text_size(self.theme.helper_size())
                         .text_color(self.theme.muted())
-                        .child(format!("\u{00b7} {detail}")),
+                        .child(crate::selectable::label(format!(
+                            "\u{00b7} {detail}"
+                        ))),
                 )
             })
             .child(

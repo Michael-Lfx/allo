@@ -525,7 +525,7 @@ impl StudioPanel {
                     .font(theme::ui_font())
                     .text_size(self.theme.section_title_size())
                     .font_weight(FontWeight::MEDIUM)
-                    .child(self.t(plan)),
+                    .child(crate::selectable::label(self.t(plan))),
             )
             .child(self.credit_row(
                 theme::icons::sparkles(),
@@ -572,14 +572,14 @@ impl StudioPanel {
                         div()
                             .font(theme::ui_font())
                             .text_size(self.theme.body_size())
-                            .child(label),
+                            .child(crate::selectable::label(label)),
                     ),
             )
             .child(
                 div()
                     .font(theme::ui_font())
                     .text_size(self.theme.body_size())
-                    .child(value),
+                    .child(crate::selectable::label(value)),
             )
     }
 
@@ -598,13 +598,13 @@ impl StudioPanel {
                     .font(theme::ui_font())
                     .text_size(self.theme.helper_size())
                     .text_color(self.theme.muted())
-                    .child(label),
+                    .child(crate::selectable::label(label)),
             )
             .children(value.map(|text| {
                 div()
                     .font(theme::ui_font())
                     .text_size(self.theme.helper_size())
-                    .child(text)
+                    .child(crate::selectable::label(text))
             }))
     }
 }

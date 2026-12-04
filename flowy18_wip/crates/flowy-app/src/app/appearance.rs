@@ -103,7 +103,9 @@ impl FlowyApp {
                             .line_height(self.theme.control_line_height())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
-                            .child(self.t("look.activity")),
+                            .child(theme::selectable::label(
+                                self.t("look.activity"),
+                            )),
                     )
                     .child(
                         div()
@@ -112,7 +114,9 @@ impl FlowyApp {
                             .line_height(helper_size * 1.5)
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(self.t("look.idle")),
+                            .child(theme::selectable::label(
+                                self.t("look.idle"),
+                            )),
                     ),
             )
     }
@@ -242,7 +246,7 @@ impl FlowyApp {
                         .text_size(self.theme.body_size())
                         .line_height(self.theme.control_line_height())
                         .text_color(self.theme.muted())
-                        .child(self.t("look.unit")),
+                        .child(theme::selectable::label(self.t("look.unit"))),
                 ),
         )
         .description(self.t("look.font_body"))

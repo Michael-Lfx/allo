@@ -201,7 +201,7 @@ pub fn legacy_handoff_banner(
                         .text_size(theme.helper_size())
                         .text_color(theme.muted())
                         .whitespace_normal()
-                        .child(hint),
+                        .child(crate::selectable::label(hint)),
                 ),
         )
         .child(
@@ -272,7 +272,7 @@ pub fn quote_banner(
                         .text_size(theme.helper_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.status_active())
-                        .child(format!("{}:", i18n.t("chat.quoted_label"))),
+                        .child(crate::selectable::label(format!("{}:", i18n.t("chat.quoted_label")))),
                 )
                 .child(
                     div()
@@ -284,7 +284,7 @@ pub fn quote_banner(
                         .font(theme::ui_font())
                         .text_size(theme.helper_size())
                         .text_color(theme.ink())
-                        .child(quote.excerpt.clone()),
+                        .child(crate::selectable::label(quote.excerpt.clone())),
                 ),
         )
         .child(
@@ -360,10 +360,10 @@ pub fn revision_banner(
                         .text_size(theme.helper_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.status_attention())
-                        .child(format!(
+                        .child(crate::selectable::label(format!(
                             "{}:",
                             i18n.t("chat.revising_target_label")
-                        )),
+                        ))),
                 )
                 .child(
                     div()
@@ -375,7 +375,7 @@ pub fn revision_banner(
                         .font(theme::ui_font())
                         .text_size(theme.helper_size())
                         .text_color(theme.ink())
-                        .child(target.label.clone()),
+                        .child(crate::selectable::label(target.label.clone())),
                 ),
         )
         .child(

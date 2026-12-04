@@ -147,7 +147,7 @@ impl StudioPanel {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(outcome_color)
-                            .child(summary),
+                            .child(crate::selectable::label(summary)),
                     )
                     .when_some(progress.contract_revision, |row, rev| {
                         row.child(
@@ -160,7 +160,9 @@ impl StudioPanel {
             .when(!checklist_rows.is_empty(), |col| {
                 let mut items =
                     div().w_full().flex().flex_col().gap(px(3.)).pt(px(2.));
-                for (label, verified, is_missing) in checklist_rows {
+                for (row_ix, (label, verified, is_missing)) in
+                    checklist_rows.into_iter().enumerate()
+                {
                     let (icon, color) = if is_missing {
                         (
                             theme::icons::circle_alert(),
@@ -195,7 +197,10 @@ impl StudioPanel {
                                     } else {
                                         self.theme.ink()
                                     })
-                                    .child(label),
+                                    .child(crate::selectable::text(
+                                        ("trace-check", row_ix),
+                                        label,
+                                    )),
                             ),
                     );
                 }
@@ -207,7 +212,7 @@ impl StudioPanel {
                         .text_xs()
                         .text_color(self.theme.status_attention())
                         .whitespace_normal()
-                        .child(text),
+                        .child(crate::selectable::label(text)),
                 )
             })
             .into_any_element()
@@ -288,7 +293,7 @@ impl StudioPanel {
                     .bg(self.theme.soft().opacity(0.45))
                     .text_xs()
                     .text_color(self.theme.muted())
-                    .child(self.t("trace.empty")),
+                    .child(crate::selectable::label(self.t("trace.empty"))),
             );
         } else {
             for (idx, entry) in filtered.iter().rev().take(60).enumerate() {
@@ -348,7 +353,7 @@ impl StudioPanel {
                     .child(
                         div()
                             .text_color(self.theme.muted())
-                            .child(format!("#{}", entry.seq)),
+                            .child(crate::selectable::label(format!("#{}", entry.seq))),
                     ),
             )
             .child(

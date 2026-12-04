@@ -6,14 +6,16 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 use flowy_i18n::I18n;
 use flowy_ui::{self as theme, ResolvedTheme};
 use gpui::{
-    AnyElement, Div, Font, Hsla, Rgba, StrikethroughStyle, StyledText, TextRun,
-    UnderlineStyle, div, prelude::*, px,
+    AnyElement, Div, Font, HighlightStyle, Hsla, Rgba, StrikethroughStyle,
+    StyledText, TextRun, UnderlineStyle, div, prelude::*, px,
 };
+use gpui_kit::base::SelectableText;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag,
 };
@@ -695,7 +697,13 @@ impl Renderer<'_> {
                                     )
                                 },
                             );
-                            div().flex_none().child(label).into_any_element()
+                            div()
+                                .flex_none()
+                                .child(SelectableText::new(
+                                    ("markdown-marker", self.control()),
+                                    label,
+                                ))
+                                .into_any_element()
                         };
                         Some(
                             div()
@@ -745,7 +753,10 @@ impl Renderer<'_> {
                                     div()
                                         .text_xs()
                                         .text_color(self.theme.muted())
-                                        .child(language.to_owned()),
+                                        .child(SelectableText::new(
+                                            ("markdown-lang", self.control()),
+                                            language.to_owned(),
+                                        )),
                                 )
                                 .when(self.interactive, |row| {
                                     row.child(self.copy(
@@ -756,17 +767,25 @@ impl Renderer<'_> {
                         )
                     })
                     .child({
+                        let code_id = self.control();
+                        let code_body = SelectableText::new(
+                            ("markdown-code-body", code_id),
+                            display.clone(),
+                        )
+                        .text_style(gpui::TextStyleRefinement {
+                            font_family: Some(theme::mono_font().family),
+                            ..Default::default()
+                        });
                         let code_el = div()
                             .w_full()
                             .min_w_0()
                             .max_w_full()
                             .overflow_hidden()
                             .whitespace_normal()
-                            .font_family(theme::mono_font().family)
-                            .child(display.clone());
+                            .child(code_body);
                         if self.interactive {
                             code_el
-                                .id(("markdown-code", self.control()))
+                                .id(("markdown-code", code_id))
                                 .role(gpui::Role::Code)
                                 .aria_label(display)
                                 .into_any_element()
@@ -894,6 +913,30 @@ impl Renderer<'_> {
     }
 }
 
+fn text_runs_to_highlights(
+    runs: Vec<TextRun>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut offset = 0usize;
+    let mut highlights = Vec::with_capacity(runs.len());
+    for run in runs {
+        let end = offset + run.len;
+        highlights.push((
+            offset..end,
+            HighlightStyle {
+                color: Some(run.color),
+                font_weight: Some(run.font.weight),
+                font_style: Some(run.font.style),
+                background_color: run.background_color,
+                underline: run.underline,
+                strikethrough: run.strikethrough,
+                fade_out: None,
+            },
+        ));
+        offset = end;
+    }
+    highlights
+}
+
 fn append_text(
     parent: Div,
     text: &mut String,
@@ -906,20 +949,21 @@ fn append_text(
     }
     let text = std::mem::take(text);
     let runs = std::mem::take(runs);
+    let highlights = text_runs_to_highlights(runs);
+    let selectable = SelectableText::new(("markdown-text", id), text.clone())
+        .highlights(highlights);
     if interactive {
-        let styled = StyledText::new(text.clone()).with_runs(runs);
         parent.child(
             div()
-                .id(("markdown-text", id))
+                .id(("markdown-text-wrap", id))
                 .role(gpui::Role::Label)
                 .aria_label(text)
                 .max_w_full()
                 .min_w_0()
-                .child(styled),
+                .child(selectable),
         )
     } else {
-        let styled = StyledText::new(text).with_runs(runs);
-        parent.child(div().max_w_full().min_w_0().child(styled))
+        parent.child(div().max_w_full().min_w_0().child(selectable))
     }
 }
 

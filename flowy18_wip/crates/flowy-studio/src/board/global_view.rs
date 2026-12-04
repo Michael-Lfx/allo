@@ -440,10 +440,10 @@ impl StudioPanel {
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(self.theme.muted())
-                        .child(self.tf(
+                        .child(crate::selectable::label(self.tf(
                             "board.task_filter_attention",
                             &[("count", &item_count.to_string())],
-                        )),
+                        ))),
                 )
                 .child(chips)
                 .into_any_element(),
@@ -530,10 +530,10 @@ impl StudioPanel {
                         } else {
                             self.theme.muted()
                         })
-                        .child(self.tf(
+                        .child(crate::selectable::label(self.tf(
                             "board.kpi_decision_n",
                             &[("count", &decision_tasks.to_string())],
-                        )),
+                        ))),
                 )
                 .child(div().text_color(self.theme.muted()).child("|"))
                 .child(
@@ -543,10 +543,10 @@ impl StudioPanel {
                         } else {
                             self.theme.muted()
                         })
-                        .child(self.tf(
+                        .child(crate::selectable::label(self.tf(
                             "board.kpi_error_n",
                             &[("count", &error_tasks.to_string())],
-                        )),
+                        ))),
                 )
                 .into_any_element(),
             Some(
@@ -599,10 +599,10 @@ impl StudioPanel {
                         } else {
                             self.theme.muted()
                         })
-                        .child(self.tf(
+                        .child(crate::selectable::label(self.tf(
                             "board.kpi_pending_n",
                             &[("count", &blocked_works.to_string())],
-                        )),
+                        ))),
                 )
                 .into_any_element(),
             Some(
@@ -635,15 +635,15 @@ impl StudioPanel {
                 .gap(px(5.))
                 .text_size(px(11.))
                 .text_color(self.theme.muted())
-                .child(self.tf(
+                .child(crate::selectable::label(self.tf(
                     "board.kpi_verified_n",
                     &[("count", &verified_deliverables.to_string())],
-                ))
+                )))
                 .child("|")
-                .child(self.tf(
+                .child(crate::selectable::label(self.tf(
                     "board.kpi_awaiting_n",
                     &[("count", &pending_deliverables.to_string())],
-                ))
+                )))
                 .into_any_element(),
             Some(
                 InteractiveSparkline::new(
@@ -739,7 +739,7 @@ impl StudioPanel {
                             .truncate()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
-                            .child(title),
+                            .child(crate::selectable::label(title)),
                     )
                     .child(
                         div()
@@ -763,7 +763,7 @@ impl StudioPanel {
                             .line_height(px(26.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(self.theme.ink())
-                            .child(value),
+                            .child(crate::selectable::label(value)),
                     )
                     .when(!sub_value.is_empty(), |row| {
                         row.child(
@@ -865,7 +865,7 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
-                        .child(meta_text)
+                        .child(crate::selectable::label(meta_text))
                         .into_any_element(),
                     Some(
                         InteractiveSparkline::new(
@@ -888,7 +888,7 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
-                        .child(self.t("board.kpi_flowy_key_desc"))
+                        .child(crate::selectable::label(self.t("board.kpi_flowy_key_desc")))
                         .into_any_element(),
                     None,
                 )
@@ -910,10 +910,10 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
-                        .child(self.tf(
+                        .child(crate::selectable::label(self.tf(
                             "board.kpi_byok_desc",
                             &[("count", &local_period_tasks.to_string())],
-                        ))
+                        )))
                         .into_any_element(),
                     None,
                 )
@@ -926,7 +926,7 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.))
                     .text_color(self.theme.muted())
-                    .child(self.t("board.kpi_signed_out_desc"))
+                    .child(crate::selectable::label(self.t("board.kpi_signed_out_desc")))
                     .into_any_element(),
                 None,
             ),
@@ -1383,7 +1383,7 @@ impl StudioPanel {
                 .gap(px(4.))
                 .text_size(px(10.5))
                 .text_color(self.theme.muted())
-                .child(self.t("board.heatmap_less"));
+                .child(crate::selectable::label(self.t("board.heatmap_less")));
             for lvl in 0..=4_u8 {
                 let sq_color = if is_green {
                     self.theme.heatmap_green(lvl)
@@ -1393,7 +1393,7 @@ impl StudioPanel {
                 legend = legend
                     .child(div().size(px(10.)).rounded(px(2.)).bg(sq_color));
             }
-            legend = legend.child(self.t("board.heatmap_more"));
+            legend = legend.child(crate::selectable::label(self.t("board.heatmap_more")));
 
             (
                 sub,
@@ -1458,10 +1458,10 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.))
                     .text_color(self.theme.muted())
-                    .child(self.tf(
+                    .child(crate::selectable::label(self.tf(
                         "board.period_total",
                         &[("value", &fmt_metric(total_sum))],
-                    ))
+                    )))
                     .into_any_element(),
             )
         };
@@ -1496,14 +1496,14 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(title),
+                                    .child(crate::selectable::label(title)),
                             )
                             .when(!subtitle.is_empty(), |row| {
                                 row.child(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(self.theme.muted())
-                                        .child(subtitle),
+                                        .child(crate::selectable::label(subtitle)),
                                 )
                             }),
                     )
@@ -1530,7 +1530,7 @@ impl StudioPanel {
                                     .min_w_0()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(self.t("board.heatmap_hover_hint")),
+                                    .child(crate::selectable::label(self.t("board.heatmap_hover_hint"))),
                             )
                             .child(footer_right),
                     ),
@@ -1558,7 +1558,7 @@ impl StudioPanel {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .child(label),
+                    .child(crate::selectable::label(label)),
             )
             .child(
                 div()
@@ -1568,7 +1568,7 @@ impl StudioPanel {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .child(val),
+                    .child(crate::selectable::label(val)),
             )
             .into_any_element()
     }
@@ -1795,7 +1795,7 @@ impl StudioPanel {
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.viz_green_ink())
-                                    .child(text),
+                                    .child(crate::selectable::label(text)),
                             ),
                     )
                     .when(!time_hint.is_empty(), |row| {
@@ -1830,7 +1830,7 @@ impl StudioPanel {
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.viz_warn_ink())
-                        .child(self.t("board.checkin_auto_failed")),
+                        .child(crate::selectable::label(self.t("board.checkin_auto_failed"))),
                 )
                 .child(
                     theme::Button::new(
@@ -1868,7 +1868,7 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(self.t("board.checkin_auto_syncing")),
+                        .child(crate::selectable::label(self.t("board.checkin_auto_syncing"))),
                 )
                 .into_any_element(),
         };
@@ -1890,7 +1890,7 @@ impl StudioPanel {
                     .text_center()
                     .text_size(px(10.5))
                     .text_color(self.theme.muted())
-                    .child(self.t(key)),
+                    .child(crate::selectable::label(self.t(key))),
             );
         }
 
@@ -2045,7 +2045,7 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("board.checkin_title")),
+                                    .child(crate::selectable::label(self.t("board.checkin_title"))),
                             )
                             .child(
                                 div()
@@ -2107,7 +2107,7 @@ impl StudioPanel {
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(format!("{cal_y}-{cal_m:02}")),
+                                    .child(crate::selectable::label(format!("{cal_y}-{cal_m:02}"))),
                             )
                             .child(
                                 theme::IconButton::new(
@@ -2165,7 +2165,7 @@ impl StudioPanel {
                     .bg(self.theme.canvas())
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(detail_text),
+                    .child(crate::selectable::label(detail_text)),
             )
             .into_any_element()
     }
@@ -2247,7 +2247,7 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(self.t("board.work_access_empty"))
+                        .child(crate::selectable::label(self.t("board.work_access_empty")))
                         .into_any_element()
                 };
             return div()
@@ -2272,13 +2272,13 @@ impl StudioPanel {
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(self.theme.ink())
-                                .child(self.t("board.work_access_title")),
+                                .child(crate::selectable::label(self.t("board.work_access_title"))),
                         )
                         .child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(self.theme.muted())
-                                .child(self.t("board.local_stats_tag")),
+                                .child(crate::selectable::label(self.t("board.local_stats_tag"))),
                         ),
                 )
                 .child(body)
@@ -2330,7 +2330,7 @@ impl StudioPanel {
             div()
                 .text_size(px(11.5))
                 .text_color(self.theme.muted())
-                .child(self.t("board.model_calls_empty_desc"))
+                .child(crate::selectable::label(self.t("board.model_calls_empty_desc")))
                 .into_any_element()
         } else {
             let denom_credits = total_credits.max(1);
@@ -2404,7 +2404,7 @@ impl StudioPanel {
                                         .whitespace_nowrap()
                                         .truncate()
                                         .text_color(self.theme.muted())
-                                        .child(name.clone()),
+                                        .child(crate::selectable::label(name.clone())),
                                 ),
                         )
                         .child(
@@ -2477,14 +2477,14 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(self.t("board.model_dist_title")),
+                            .child(crate::selectable::label(self.t("board.model_dist_title"))),
                     )
                     .child(
                         div()
                             .flex_none()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
-                            .child(subtitle),
+                            .child(crate::selectable::label(subtitle)),
                     ),
             )
             .child(body)
@@ -2551,7 +2551,7 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(self.t("board.deliverables_skills_empty"))
+                        .child(crate::selectable::label(self.t("board.deliverables_skills_empty")))
                         .into_any_element()
                 } else {
                     let total: usize = rows.iter().map(|r| r.1).sum();
@@ -2578,7 +2578,7 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(self.t("board.deliverables_skills_empty"))
+                        .child(crate::selectable::label(self.t("board.deliverables_skills_empty")))
                         .into_any_element()
                 } else {
                     let max_c =
@@ -2626,7 +2626,7 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(title),
+                            .child(crate::selectable::label(title)),
                     )
                     .child(seg),
             )
@@ -2761,7 +2761,7 @@ impl StudioPanel {
                                             .whitespace_nowrap()
                                             .truncate()
                                             .text_color(self.theme.muted())
-                                            .child(name),
+                                            .child(crate::selectable::label(name)),
                                     ),
                             )
                             .child(
@@ -2846,7 +2846,7 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(self.t("credits.loading"))
+                    .child(crate::selectable::label(self.t("credits.loading")))
                     .into_any_element(),
             ),
             RemoteLoadState::Error | RemoteLoadState::Unavailable => (
@@ -2854,7 +2854,7 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(self.t("board.billing_load_failed"))
+                    .child(crate::selectable::label(self.t("board.billing_load_failed")))
                     .into_any_element(),
             ),
         };
@@ -2884,7 +2884,7 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(self.t("board.credits_mix_title")),
+                            .child(crate::selectable::label(self.t("board.credits_mix_title"))),
                     )
                     .when(!sub_label.is_empty(), |row| {
                         row.child(
@@ -3039,13 +3039,13 @@ impl StudioPanel {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(self.t("board.empty_title")),
+                            .child(crate::selectable::label(self.t("board.empty_title"))),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
-                            .child(self.t("board.empty_detail")),
+                            .child(crate::selectable::label(self.t("board.empty_detail"))),
                     ),
             );
         } else {
@@ -3172,13 +3172,13 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("board.multi_task_title")),
+                                    .child(crate::selectable::label(self.t("board.multi_task_title"))),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(self.t("board.multi_task_hint")),
+                                    .child(crate::selectable::label(self.t("board.multi_task_hint"))),
                             ),
                     )
                     .child(seg),
@@ -3235,7 +3235,7 @@ impl StudioPanel {
                 .truncate()
                 .text_size(px(11.))
                 .text_color(self.theme.muted())
-                .child(self.t("board.direct_turn_tag"))
+                .child(crate::selectable::label(self.t("board.direct_turn_tag")))
                 .into_any_element()
         } else {
             let mut row =
@@ -3335,7 +3335,7 @@ impl StudioPanel {
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(badge_fg)
-                        .child(badge_text),
+                        .child(crate::selectable::label(badge_text)),
                 ),
         )
         .child(
@@ -3379,7 +3379,7 @@ impl StudioPanel {
                         .text_right()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
-                        .child(format!("{peak_pct}%")),
+                        .child(crate::selectable::label(format!("{peak_pct}%"))),
                 ),
         )
         .child(
@@ -3509,7 +3509,7 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(self.t("board.workspace_empty")),
+                    .child(crate::selectable::label(self.t("board.workspace_empty"))),
             );
         } else {
             for (ws, total, attn, run, done) in rows {
@@ -3543,10 +3543,10 @@ impl StudioPanel {
                                         .flex_none()
                                         .text_size(px(11.))
                                         .text_color(self.theme.muted())
-                                        .child(self.tf(
+                                        .child(crate::selectable::label(self.tf(
                                             "board.workspace_task_count",
                                             &[("count", &total.to_string())],
-                                        )),
+                                        ))),
                                 ),
                         )
                         .child(
@@ -3619,14 +3619,14 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(self.t("board.workspace_dist_title")),
+                            .child(crate::selectable::label(self.t("board.workspace_dist_title"))),
                     )
                     .child(
                         div()
                             .flex_none()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
-                            .child(self.t("board.workspace_dist_sub")),
+                            .child(crate::selectable::label(self.t("board.workspace_dist_sub"))),
                     ),
             )
             .child(list)
@@ -3706,7 +3706,7 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(self.t("board.rhythm_24h_title")),
+                            .child(crate::selectable::label(self.t("board.rhythm_24h_title"))),
                     )
                     .child(
                         div()
@@ -3828,7 +3828,7 @@ impl StudioPanel {
                     .justify_center()
                     .text_size(px(12.))
                     .text_color(self.theme.muted())
-                    .child(self.t("credits.loading"))
+                    .child(crate::selectable::label(self.t("credits.loading")))
                     .into_any_element()
             } else if visible.is_empty() {
                 div()
@@ -3839,7 +3839,7 @@ impl StudioPanel {
                     .justify_center()
                     .text_size(px(12.))
                     .text_color(self.theme.muted())
-                    .child(self.t("board.ledger_empty"))
+                    .child(crate::selectable::label(self.t("board.ledger_empty")))
                     .into_any_element()
             } else {
                 let mut rows = div().w_full().flex().flex_col();
@@ -3861,32 +3861,32 @@ impl StudioPanel {
                             div()
                                 .w(px(136.))
                                 .flex_none()
-                                .child(self.t("board.ledger_col_time")),
+                                .child(crate::selectable::label(self.t("board.ledger_col_time"))),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(self.t("board.ledger_col_detail")),
+                                .child(crate::selectable::label(self.t("board.ledger_col_detail"))),
                         )
                         .child(
                             div()
                                 .w(px(120.))
                                 .flex_none()
-                                .child(self.t("board.ledger_col_reason")),
+                                .child(crate::selectable::label(self.t("board.ledger_col_reason"))),
                         )
                         .child(
                             div()
                                 .w(px(116.))
                                 .flex_none()
-                                .child(self.t("board.ledger_col_expire")),
+                                .child(crate::selectable::label(self.t("board.ledger_col_expire"))),
                         )
                         .child(
                             div()
                                 .w(px(88.))
                                 .flex_none()
                                 .text_right()
-                                .child(self.t("board.ledger_col_delta")),
+                                .child(crate::selectable::label(self.t("board.ledger_col_delta"))),
                         ),
                 );
                 rows = rows.child(theme::h_divider(&self.theme));
@@ -3952,7 +3952,7 @@ impl StudioPanel {
                                     .whitespace_nowrap()
                                     .truncate()
                                     .text_color(self.theme.muted())
-                                    .child(reason_str),
+                                    .child(crate::selectable::label(reason_str)),
                             )
                             .child(
                                 div()
@@ -4029,13 +4029,13 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("board.ledger_title")),
+                                    .child(crate::selectable::label(self.t("board.ledger_title"))),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(self.t("board.ledger_subtitle")),
+                                    .child(crate::selectable::label(self.t("board.ledger_subtitle"))),
                             ),
                     )
                     .child(seg),
@@ -4049,13 +4049,13 @@ impl StudioPanel {
                     .justify_between()
                     .text_size(px(11.))
                     .text_color(self.theme.muted())
-                    .child(self.tf(
+                    .child(crate::selectable::label(self.tf(
                         "board.ledger_footer_count",
                         &[
                             ("shown", &visible.len().to_string()),
                             ("total", &all_entries.len().to_string()),
                         ],
-                    )),
+                    ))),
             )
             .into_any_element()
     }
@@ -4094,7 +4094,7 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(title),
+                            .child(crate::selectable::label(title)),
                     )
                     .child(
                         div()

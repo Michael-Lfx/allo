@@ -725,8 +725,8 @@ fn modal_center_slot(content: impl IntoElement) -> Div {
 
 /// Full-window modal presentation with scrim, `24px` inset, and centering.
 ///
-/// Handles outside-click dismissal while the dialog panel owns focus and stops
-/// pointer events from reaching this layer. Business state stays in the app.
+/// Handles outside-click dismissal. The panel `.occlude()`s so the scrim is
+/// not hovered for clicks inside the dialog; business state stays in the app.
 pub fn modal_layer(
     id: impl Into<ElementId>,
     theme: &ResolvedTheme,
@@ -762,13 +762,11 @@ pub fn dialog(
         .border_1()
         .border_color(theme.modal_border())
         .shadow(modal_shadow(*theme))
+        // Occlude so the backdrop's outside-click handler is not hovered.
+        // Do not `stop_propagation` on mouse down: that races window-scoped
+        // `TextSelectionLayer` in the bubble phase and makes dialog copy
+        // (settings labels, etc.) undraggable.
         .occlude()
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-            },
-        )
 }
 
 fn fade_in_element<E: gpui::Element + Sized>(
@@ -952,7 +950,11 @@ fn render_modal_header(
                 .text_color(theme.ink())
                 .whitespace_nowrap()
                 .truncate()
-                .child(title),
+                .cursor_text()
+                .child(crate::selectable::text(
+                    (panel_id.clone(), "title"),
+                    title,
+                )),
         );
     } else {
         header = header.child(div().flex_1().min_w_0());

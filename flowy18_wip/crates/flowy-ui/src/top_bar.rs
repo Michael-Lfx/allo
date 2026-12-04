@@ -273,10 +273,12 @@ pub fn top_bar_badge(
 
 /// Single-line section/workspace title formatted for a [`TopBar`] center slot.
 #[must_use]
+#[track_caller]
 pub fn top_bar_title(
     title: impl Into<SharedString>,
     theme: &ResolvedTheme,
 ) -> Div {
+    let id = ElementId::CodeLocation(*std::panic::Location::caller());
     div()
         .min_w_0()
         .flex_shrink(1.0)
@@ -288,7 +290,7 @@ pub fn top_bar_title(
         .overflow_hidden()
         .whitespace_nowrap()
         .truncate()
-        .child(title.into())
+        .child(gpui_kit::base::SelectableText::new(id, title))
 }
 
 /// Single tab entry rendered inside [`TopBarTabStrip`].

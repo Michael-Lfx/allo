@@ -530,10 +530,10 @@ impl StudioPanel {
                             .truncate()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
-                            .child(self.tf(
+                            .child(crate::selectable::label(self.tf(
                                 "board.ctx_isolated_window",
                                 &[("window", &window_k)],
-                            )),
+                            ))),
                     ),
             );
 
@@ -706,7 +706,7 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("board.ctx_report_title")),
+                                    .child(crate::selectable::label(self.t("board.ctx_report_title"))),
                             )
                             .child(
                                 div()
@@ -738,7 +738,7 @@ impl StudioPanel {
                                             .text_size(px(11.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
-                                            .child(badge_text),
+                                            .child(crate::selectable::label(badge_text)),
                                     ),
                             ),
                     )

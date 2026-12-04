@@ -71,14 +71,14 @@ impl StudioPanel {
                     .text_size(px(34.))
                     .line_height(px(43.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t("auto.hero")),
+                    .child(crate::selectable::label(self.t("auto.hero"))),
             )
             .child(
                 div()
                     .mt(self.theme.space(8.))
                     .text_base()
                     .text_color(self.theme.muted())
-                    .child(self.t("auto.lead")),
+                    .child(crate::selectable::label(self.t("auto.lead"))),
             )
             .child(
                 div()
@@ -144,13 +144,13 @@ impl StudioPanel {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.t(mode.title())),
+                            .child(crate::selectable::label(self.t(mode.title()))),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(self.theme.muted())
-                            .child(self.t(mode.description())),
+                            .child(crate::selectable::label(self.t(mode.description()))),
                     ),
             )
     }
@@ -252,6 +252,6 @@ impl StudioPanel {
                     .flex_shrink_0()
                     .text_color(self.theme.ink()),
             )
-            .child(div().min_w_0().text_sm().child(self.t(label)))
+            .child(div().min_w_0().text_sm().child(crate::selectable::label(self.t(label))))
     }
 }

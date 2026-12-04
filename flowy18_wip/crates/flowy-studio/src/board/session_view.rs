@@ -385,13 +385,13 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("board.topo_title")),
+                                    .child(crate::selectable::label(self.t("board.topo_title"))),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(self.t("board.topo_click_hint")),
+                                    .child(crate::selectable::label(self.t("board.topo_click_hint"))),
                             ),
                     )
                     .child(seg),
@@ -551,7 +551,7 @@ impl StudioPanel {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("board.lead_assistant_name")),
+                                    .child(crate::selectable::label(self.t("board.lead_assistant_name"))),
                             )
                             .child(
                                 div()
@@ -748,7 +748,7 @@ impl StudioPanel {
                         .truncate()
                         .text_size(px(9.5))
                         .text_color(self.theme.muted())
-                        .child(self.t(active_key)),
+                        .child(crate::selectable::label(self.t(active_key))),
                 )
                 .into_any_element();
         }
@@ -785,7 +785,7 @@ impl StudioPanel {
                         div()
                             .text_size(px(9.5))
                             .text_color(self.theme.muted())
-                            .child(self.t(label_key)),
+                            .child(crate::selectable::label(self.t(label_key))),
                     ),
             );
         }
@@ -879,9 +879,9 @@ impl StudioPanel {
                                                     FontWeight::SEMIBOLD,
                                                 )
                                                 .text_color(self.theme.ink())
-                                                .child(self.t(
+                                                .child(crate::selectable::label(self.t(
                                                     "board.lead_assistant_name",
-                                                )),
+                                                ))),
                                         )
                                         .child(
                                             div()
@@ -900,8 +900,10 @@ impl StudioPanel {
                                                     router_state
                                                         .pill_fg(self.theme),
                                                 )
-                                                .child(self.t(
-                                                    router_state.label_key(),
+                                                .child(crate::selectable::label(
+                                                    self.t(
+                                                        router_state.label_key(),
+                                                    ),
                                                 )),
                                         ),
                                 )
@@ -909,7 +911,7 @@ impl StudioPanel {
                                     div()
                                         .text_size(px(11.))
                                         .text_color(self.theme.muted())
-                                        .child(self.t("board.router_no_works")),
+                                        .child(crate::selectable::label(self.t("board.router_no_works"))),
                                 ),
                         ),
                 )
@@ -1085,14 +1087,14 @@ impl StudioPanel {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(self.theme.ink())
-                                .child(self.t("board.lead_assistant_name")),
+                                .child(crate::selectable::label(self.t("board.lead_assistant_name"))),
                         )
                         .child(
                             div()
                                 .text_size(px(10.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(router_state.pill_fg(self.theme))
-                                .child(self.t(router_state.label_key())),
+                                .child(crate::selectable::label(self.t(router_state.label_key()))),
                         ),
                 ),
         )
@@ -1121,10 +1123,10 @@ impl StudioPanel {
             div()
                 .text_size(px(10.))
                 .text_color(self.theme.muted())
-                .child(self.tf(
+                .child(crate::selectable::label(self.tf(
                     "board.topo_works_count",
                     &[("count", &works.len().to_string())],
-                )),
+                ))),
         )
         .on_click(cx.listener(|panel, _, _, cx| {
             panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
@@ -1324,7 +1326,7 @@ impl StudioPanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(st.pill_fg(self.theme))
-                            .child(self.t(st.label_key())),
+                            .child(crate::selectable::label(self.t(st.label_key()))),
                     ),
             )
             .child(
@@ -1380,13 +1382,13 @@ impl StudioPanel {
                                         .flex_none()
                                         .text_size(px(10.))
                                         .text_color(self.theme.muted())
-                                        .child(self.tf(
+                                        .child(crate::selectable::label(self.tf(
                                             "board.model_calls_total",
                                             &[(
                                                 "count",
                                                 &tool_calls.to_string(),
                                             )],
-                                        )),
+                                        ))),
                                 )
                             })
                             .when(deliv_n > 0, |meta| {
@@ -1395,10 +1397,10 @@ impl StudioPanel {
                                         .flex_none()
                                         .text_size(px(10.))
                                         .text_color(self.theme.muted())
-                                        .child(self.tf(
+                                        .child(crate::selectable::label(self.tf(
                                             "board.deliverable_count_unit",
                                             &[("count", &deliv_n.to_string())],
-                                        )),
+                                        ))),
                                 )
                             })
                             .when(!work_rel.is_empty(), |meta| {
@@ -1444,7 +1446,7 @@ impl StudioPanel {
                                     .text_right()
                                     .text_size(px(9.5))
                                     .text_color(self.theme.muted())
-                                    .child(format!("{pct}%")),
+                                    .child(crate::selectable::label(format!("{pct}%"))),
                             ),
                     ),
             )
@@ -1507,7 +1509,7 @@ impl StudioPanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.danger())
-                            .child(self.t("board.topo_interrupted")),
+                            .child(crate::selectable::label(self.t("board.topo_interrupted"))),
                     )
                     .child(
                         div()
@@ -1644,7 +1646,7 @@ impl StudioPanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(name.to_owned()),
+                            .child(crate::selectable::label(name.to_owned())),
                     )
                     .child(
                         div()
@@ -1779,7 +1781,7 @@ impl StudioPanel {
             .child(
                 div()
                     .text_color(self.theme.viz_teal_ink())
-                    .child(self.t("board.topo_legend_note")),
+                    .child(crate::selectable::label(self.t("board.topo_legend_note"))),
             );
 
         div()
@@ -1810,15 +1812,15 @@ impl StudioPanel {
                     .child(
                         div()
                             .text_color(self.theme.muted())
-                            .child(self.t("board.ctx_short_label")),
+                            .child(crate::selectable::label(self.t("board.ctx_short_label"))),
                     )
-                    .child(div().text_color(self.theme.ink()).child(self.tf(
+                    .child(div().text_color(self.theme.ink()).child(crate::selectable::label(self.tf(
                         "board.ctx_pct_and_free",
                         &[
                             ("used", &pct.to_string()),
                             ("free", &free_pct.to_string()),
                         ],
-                    ))),
+                    )))),
             )
             .child(
                 div()
@@ -1849,7 +1851,7 @@ impl StudioPanel {
                     .rounded(self.theme.radius_pill())
                     .bg(color),
             )
-            .child(label)
+            .child(crate::selectable::label(label))
             .into_any_element()
     }
 
@@ -1889,7 +1891,7 @@ impl StudioPanel {
                 div()
                     .w(px(140.))
                     .flex_none()
-                    .child(self.t("board.gantt_lane_header")),
+                    .child(crate::selectable::label(self.t("board.gantt_lane_header"))),
             )
             .child(
                 div()
@@ -1902,7 +1904,7 @@ impl StudioPanel {
                     .child("25%")
                     .child("50%")
                     .child("75%")
-                    .child(self.t("board.gantt_now")),
+                    .child(crate::selectable::label(self.t("board.gantt_now"))),
             );
 
         let mut rows = div()
@@ -2047,14 +2049,16 @@ impl StudioPanel {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(self.theme.ink())
-                                .child(label),
+                                .child(crate::selectable::label(label)),
                         )
                         .child(
                             div()
                                 .flex_none()
                                 .text_size(px(10.))
                                 .text_color(self.theme.muted())
-                                .child(format!("{ctx_pct}%")),
+                                .child(crate::selectable::label(format!(
+                                    "{ctx_pct}%"
+                                ))),
                         ),
                 )
                 .child(
@@ -2322,7 +2326,7 @@ impl StudioPanel {
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(text_color)
-                                .child(heading),
+                                .child(crate::selectable::label(heading)),
                         ),
                 )
                 .child(actions)
@@ -2688,14 +2692,14 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(self.t("board.ctx_compare_title")),
+                            .child(crate::selectable::label(self.t("board.ctx_compare_title"))),
                     )
                     .child(
                         div()
                             .flex_none()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
-                            .child(self.t("board.ctx_compare_hint")),
+                            .child(crate::selectable::label(self.t("board.ctx_compare_hint"))),
                     ),
             )
             .child(rows)
@@ -2769,7 +2773,7 @@ impl StudioPanel {
                         div()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
-                            .child(self.t("board.session_exec_mix")),
+                            .child(crate::selectable::label(self.t("board.session_exec_mix"))),
                     )
                     .child(
                         div()
@@ -2780,7 +2784,7 @@ impl StudioPanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(router_state.pill_fg(self.theme))
-                            .child(self.t(router_state.label_key())),
+                            .child(crate::selectable::label(self.t(router_state.label_key()))),
                     ),
             )
             .child(
@@ -2902,7 +2906,7 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(self.t("board.session_overview_title")),
+                            .child(crate::selectable::label(self.t("board.session_overview_title"))),
                     )
                     .when(!rel_time.is_empty(), |row| {
                         row.child(
@@ -3257,7 +3261,7 @@ impl StudioPanel {
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(self.theme.ink())
-                                        .child(format!("T#{}", t_i + 1)),
+                                        .child(crate::selectable::label(format!("T#{}", t_i + 1))),
                                 ),
                         )
                         .child(
@@ -3311,7 +3315,7 @@ impl StudioPanel {
                             .flex()
                             .flex_col()
                             .gap(px(3.));
-                        for call in &u.calls {
+                        for (call_ix, call) in u.calls.iter().enumerate() {
                             sub = sub.child(
                                 div()
                                     .w_full()
@@ -3328,19 +3332,25 @@ impl StudioPanel {
                                             .whitespace_nowrap()
                                             .truncate()
                                             .text_color(self.theme.muted())
-                                            .child(format!(
-                                                "{} ({})",
-                                                call.model_name,
-                                                call.call_status
+                                            .child(crate::selectable::text(
+                                                ("board-call-model", call_ix),
+                                                format!(
+                                                    "{} ({})",
+                                                    call.model_name,
+                                                    call.call_status
+                                                ),
                                             )),
                                     )
                                     .child(
                                         div()
                                             .flex_none()
                                             .text_color(self.theme.ink())
-                                            .child(grouped(
-                                                call.credit_consumed.max(0)
-                                                    as u64,
+                                            .child(crate::selectable::text(
+                                                ("board-call-credits", call_ix),
+                                                grouped(
+                                                    call.credit_consumed.max(0)
+                                                        as u64,
+                                                ),
                                             )),
                                     ),
                             );
@@ -3358,13 +3368,13 @@ impl StudioPanel {
                             .rounded_b(inner_radius)
                             .text_size(px(10.5))
                             .text_color(self.theme.muted())
-                            .child(self.tf(
+                            .child(crate::selectable::label(self.tf(
                                 "board.session_turns_legacy_sub",
                                 &[(
                                     "count",
                                     &idx.untracked_turn_count.to_string(),
                                 )],
-                            )),
+                            ))),
                     );
                 }
 
@@ -3427,16 +3437,16 @@ impl StudioPanel {
                     .child(
                         div()
                             .text_color(self.theme.muted())
-                            .child(self.t("board.session_credits_title")),
+                            .child(crate::selectable::label(self.t("board.session_credits_title"))),
                     )
-                    .child(div().text_color(self.theme.muted()).child(tag)),
+                    .child(div().text_color(self.theme.muted()).child(crate::selectable::label(tag))),
             )
             .child(
                 div()
                     .text_size(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.ink())
-                    .child(value),
+                    .child(crate::selectable::label(value)),
             )
             .child(
                 div()

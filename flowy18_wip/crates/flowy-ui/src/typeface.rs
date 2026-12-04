@@ -397,6 +397,7 @@ impl ResolvedTheme {
 }
 
 fn styled_text(
+    id: gpui::ElementId,
     metrics: TypeMetrics,
     color: Rgba,
     text: impl Into<gpui::SharedString>,
@@ -411,12 +412,13 @@ fn styled_text(
         .when(truncate, |text| {
             text.min_w_0().w_full().whitespace_nowrap().truncate()
         })
-        .child(text.into())
+        .child(gpui_kit::base::SelectableText::new(id, text))
 }
 
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Title {
+    id: gpui::ElementId,
     level: TitleLevel,
     text: gpui::SharedString,
     viewport_width: Pixels,
@@ -424,13 +426,22 @@ pub struct Title {
 }
 
 impl Title {
+    /// Create a title. The element id defaults to this call site; use [`Self::id`]
+    /// when one call builds several sibling titles (for example in a loop).
+    #[track_caller]
     pub fn new(level: TitleLevel, text: impl Into<gpui::SharedString>) -> Self {
         Self {
+            id: gpui::ElementId::CodeLocation(*std::panic::Location::caller()),
             level,
             text: text.into(),
             viewport_width: px(1280.),
             truncate: false,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.id = id.into();
+        self
     }
 
     pub const fn viewport(mut self, width: Pixels) -> Self {
@@ -445,25 +456,35 @@ impl Title {
 
     pub fn render(self, theme: &ResolvedTheme) -> gpui::Div {
         let metrics = theme.title_metrics(self.level, self.viewport_width);
-        styled_text(metrics, theme.ink(), self.text, self.truncate)
+        styled_text(self.id, metrics, theme.ink(), self.text, self.truncate)
     }
 }
 
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Text {
+    id: gpui::ElementId,
     role: TextRole,
     content: gpui::SharedString,
     truncate: bool,
 }
 
 impl Text {
+    /// Create body/meta/caption text. The element id defaults to this call site;
+    /// use [`Self::id`] when one call builds several sibling labels.
+    #[track_caller]
     pub fn new(role: TextRole, text: impl Into<gpui::SharedString>) -> Self {
         Self {
+            id: gpui::ElementId::CodeLocation(*std::panic::Location::caller()),
             role,
             content: text.into(),
             truncate: false,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.id = id.into();
+        self
     }
 
     pub const fn truncate(mut self) -> Self {
@@ -477,6 +498,7 @@ impl Text {
             TextRole::Meta | TextRole::Caption => theme.muted(),
         };
         styled_text(
+            self.id,
             theme.text_metrics(self.role),
             color,
             self.content,

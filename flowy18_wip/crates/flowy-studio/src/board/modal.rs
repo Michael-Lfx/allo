@@ -194,16 +194,16 @@ impl StudioPanel {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pressure_col)
-                                    .child(format!("{}%", rep.usage_pct)),
+                                    .child(crate::selectable::label(format!("{}%", rep.usage_pct))),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(self.theme.muted())
-                                    .child(self.tf(
+                                    .child(crate::selectable::label(self.tf(
                                         "board.ctx_isolated_window",
                                         &[("window", &window_k)],
-                                    )),
+                                    ))),
                             ),
                     )
                     .child(
@@ -310,7 +310,7 @@ impl StudioPanel {
                         div()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
-                            .child(self.t("board.ctx_category_empty")),
+                            .child(crate::selectable::label(self.t("board.ctx_category_empty"))),
                     );
                 } else {
                     for (item_label, item_tok) in &cat.items {
@@ -378,7 +378,7 @@ impl StudioPanel {
                     .bg(self.theme.canvas())
                     .text_size(px(12.))
                     .text_color(self.theme.muted())
-                    .child(self.t("board.ctx_category_empty")),
+                    .child(crate::selectable::label(self.t("board.ctx_category_empty"))),
             );
         }
 
@@ -488,7 +488,7 @@ impl StudioPanel {
                             .text_size(px(15.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(title_display),
+                            .child(crate::selectable::label(title_display)),
                     )
                     .child(
                         div()
@@ -585,7 +585,7 @@ impl StudioPanel {
                     .bg(self.theme.canvas())
                     .text_size(px(12.5))
                     .text_color(self.theme.muted())
-                    .child(self.t("trace.empty")),
+                    .child(crate::selectable::label(self.t("trace.empty"))),
             );
         } else {
             for (idx, entry) in filtered
@@ -603,13 +603,13 @@ impl StudioPanel {
                         .pt(px(4.))
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
-                        .child(self.tf(
+                        .child(crate::selectable::label(self.tf(
                             "board.trace_capped_hint",
                             &[
                                 ("shown", &TRACE_MODAL_MAX_ITEMS.to_string()),
                                 ("total", &filtered.len().to_string()),
                             ],
-                        )),
+                        ))),
                 );
             }
         }

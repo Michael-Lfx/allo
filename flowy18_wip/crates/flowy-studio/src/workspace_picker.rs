@@ -165,7 +165,7 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(title),
+                                    .child(crate::selectable::label(title)),
                             )
                             .child(
                                 div()
@@ -175,7 +175,7 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(subtitle),
+                                    .child(crate::selectable::label(subtitle)),
                             ),
                     ),
             )
@@ -216,7 +216,7 @@ impl StudioPanel {
                     .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
-                    .child(self.t("composer.recent_workspaces")),
+                    .child(crate::selectable::label(self.t("composer.recent_workspaces"))),
             );
 
         for (idx, item) in self.recent_workspaces.iter().enumerate() {
@@ -324,7 +324,7 @@ impl StudioPanel {
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
                                                 .truncate()
-                                                .child(name),
+                                                .child(crate::selectable::label(name)),
                                         )
                                         .child(
                                             div()
@@ -341,7 +341,7 @@ impl StudioPanel {
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
                                                 .truncate()
-                                                .child(subtitle),
+                                                .child(crate::selectable::label(subtitle)),
                                         ),
                                 ),
                         )

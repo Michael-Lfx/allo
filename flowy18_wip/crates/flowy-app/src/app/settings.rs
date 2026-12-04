@@ -197,7 +197,7 @@ impl FlowyApp {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(name.to_string()),
+                            .child(theme::selectable::label(name.to_string())),
                     )
                     .child(
                         div()
@@ -208,7 +208,7 @@ impl FlowyApp {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(self.t(plan_key)),
+                            .child(theme::selectable::label(self.t(plan_key))),
                     ),
             )
     }
@@ -273,7 +273,7 @@ impl FlowyApp {
                 .line_height(helper_size * 1.5)
                 .text_color(self.theme.muted())
                 .whitespace_normal()
-                .child(self.t("search.empty"));
+                .child(theme::selectable::label(self.t("search.empty")));
             #[cfg(test)]
             let empty =
                 empty.debug_selector(|| "settings-search-empty".to_owned());
@@ -690,7 +690,9 @@ impl FlowyApp {
                             .text_size(helper_size)
                             .line_height(helper_size * 1.5)
                             .text_color(self.theme.muted())
-                            .child(self.t("settings.full_name")),
+                            .child(theme::selectable::label(
+                                self.t("settings.full_name"),
+                            )),
                     )
                     .child(
                         div()
@@ -702,7 +704,7 @@ impl FlowyApp {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(name.to_string()),
+                            .child(theme::selectable::label(name.to_string())),
                     ),
             )
             .child(
@@ -770,7 +772,7 @@ impl FlowyApp {
                             .line_height(helper_size * 1.5)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
-                            .child(self.t(plan_key)),
+                            .child(theme::selectable::label(self.t(plan_key))),
                     )
                     .child(
                         theme::Button::new(
@@ -822,7 +824,7 @@ impl FlowyApp {
                     .text_size(self.theme.page_title_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
-                    .child(value),
+                    .child(theme::selectable::label(value)),
             )
             .child(
                 div()
@@ -830,7 +832,7 @@ impl FlowyApp {
                     .text_size(helper_size)
                     .line_height(helper_size * 1.5)
                     .text_color(self.theme.muted())
-                    .child(label),
+                    .child(theme::selectable::label(label)),
             )
             .when_some(note, |col, note| {
                 col.child(
@@ -839,7 +841,7 @@ impl FlowyApp {
                         .text_size(helper_size)
                         .line_height(helper_size * 1.5)
                         .text_color(self.theme.muted())
-                        .child(note),
+                        .child(theme::selectable::label(note)),
                 )
             })
     }
@@ -914,7 +916,7 @@ fn group_label(
         .text_size(helper_size)
         .line_height(helper_size * 1.5)
         .text_color(theme.muted())
-        .child(text.to_string())
+        .child(theme::selectable::label(text.to_string()))
 }
 
 fn initial_mark(
@@ -952,7 +954,9 @@ mod nav_click_tests {
     use flowy_ui::{
         ControlSize, MODAL_VIEWPORT_INSET, ModalSize, SPLIT_MODAL_RAIL_WIDTH,
     };
-    use gpui::{AppContext as _, Modifiers, TestAppContext, px};
+    use gpui::{
+        AppContext as _, Modifiers, MouseButton, TestAppContext, point, px,
+    };
     use gpui_kit::test::TestQueryExt as _;
 
     #[gpui::test]
@@ -1173,6 +1177,59 @@ mod nav_click_tests {
             assert_eq!(app.prefs.locale, Locale::De);
             assert_eq!(app.settings.picker, Picker::None);
         });
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn settings_row_title_is_drag_selectable(cx: &TestAppContext) {
+        let root = test_root("settings-select-text");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        let lang_label = app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.open_settings_page(Page::General, cx);
+            app.t("settings.language")
+        });
+        settle_frames(&mut vcx);
+
+        let trigger = vcx.update(|window, _| {
+            window
+                .find_all_by_label(&lang_label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .expect("language SelectField visible")
+                .bounds()
+        });
+        let pane = vcx
+            .debug_bounds("settings-pane-bounds")
+            .expect("settings pane bounds");
+        // Title is left-aligned in the pane body (24px padding). Drag across
+        // the first few ems so a short localized label is still covered.
+        let y = trigger.center().y;
+        let title_left = pane.origin.x + px(24.);
+        let start = point(title_left + px(2.), y);
+        let end = point(title_left + px(48.), y);
+        vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(
+            end,
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        settle_frames(&mut vcx);
+
+        let selected = vcx.update(|window, cx| {
+            gpui_kit::base::TextSelection::selected_text(window, cx)
+                .trim()
+                .to_string()
+        });
+        assert!(
+            !selected.is_empty()
+                && (selected == lang_label
+                    || lang_label.contains(&selected)
+                    || selected.contains(&lang_label)),
+            "expected a drag selection of {lang_label:?}, got {selected:?}"
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(root);
     }

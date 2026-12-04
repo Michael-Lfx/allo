@@ -1535,6 +1535,7 @@ impl LibraryPanel {
         )
         .child(
             theme::Title::new(theme::TitleLevel::Card, item.title.clone())
+                .id(format!("library-card-title-{}", item.id))
                 .truncate()
                 .render(&t),
         )
@@ -1543,12 +1544,14 @@ impl LibraryPanel {
                 theme::TextRole::Body,
                 self.item_description(item),
             )
+            .id(format!("library-card-body-{}", item.id))
             .render(&t)
             .whitespace_normal(),
         )
         .when_some(self.item_source_label(item), |card, source| {
             card.child(
                 theme::Text::new(theme::TextRole::Meta, source)
+                    .id(format!("library-card-source-{}", item.id))
                     .truncate()
                     .render(&t),
             )
@@ -1562,6 +1565,7 @@ impl LibraryPanel {
                     item.delivered_time.clone()
                 },
             )
+            .id(format!("library-card-time-{}", item.id))
             .render(&t),
         )
         .when_some(self.item_focus.get(&item.id), |card, focus| {

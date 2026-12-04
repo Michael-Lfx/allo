@@ -281,7 +281,7 @@ impl ChatFeed {
                     .truncate()
                     .text_xs()
                     .text_color(self.theme.muted().opacity(0.8))
-                    .child(format!("\u{00b7} {glimpse}")),
+                    .child(crate::selectable::label(format!("\u{00b7} {glimpse}"))),
             )
         })
         .child(div().flex_none().text_color(self.theme.muted()).child(
@@ -461,7 +461,7 @@ impl ChatFeed {
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pill_fg)
-                                .child(summary),
+                                .child(crate::selectable::label(summary)),
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(OpenAttention(nav_target.clone()));
@@ -550,12 +550,12 @@ impl ChatFeed {
                                                         ),
                                                 )
                                                 .child(div().flex_none().child(
-                                                    format!(
+                                                    crate::selectable::label(format!(
                                                         "{}:",
                                                         self.t(
                                                             "chat.quoted_label"
                                                         )
-                                                    ),
+                                                    )),
                                                 ))
                                                 .child(
                                                     div()
@@ -564,7 +564,7 @@ impl ChatFeed {
                                                         .overflow_hidden()
                                                         .whitespace_nowrap()
                                                         .truncate()
-                                                        .child(quote.excerpt),
+                                                        .child(crate::selectable::label(quote.excerpt)),
                                                 ),
                                         )
                                     })
@@ -574,7 +574,7 @@ impl ChatFeed {
                                             .text_sm()
                                             .text_color(self.theme.ink())
                                             .whitespace_normal()
-                                            .child(body),
+                                            .child(crate::selectable::label(body)),
                                     ),
                             ),
                     )
@@ -771,7 +771,7 @@ impl ChatFeed {
                     .gap(self.theme.space(8.))
                     .text_sm()
                     .text_color(self.theme.muted())
-                    .child(label)
+                    .child(crate::selectable::label(label))
                     .into_any_element()
             }
             ChatLine::Reminder { title, text } => div()
@@ -791,7 +791,7 @@ impl ChatFeed {
                     div()
                         .text_sm()
                         .text_color(self.theme.accent())
-                        .child(format!("⏰ {title}")),
+                        .child(crate::selectable::label(format!("⏰ {title}"))),
                 )
                 .child(
                     div()
@@ -799,7 +799,7 @@ impl ChatFeed {
                         .text_sm()
                         .text_color(self.theme.ink())
                         .whitespace_normal()
-                        .child(text.clone()),
+                        .child(crate::selectable::label(text.clone())),
                 )
                 .into_any_element(),
             ChatLine::TaskReceipt { task_id, goal } => {

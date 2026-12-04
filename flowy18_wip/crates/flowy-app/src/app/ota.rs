@@ -436,7 +436,7 @@ impl FlowyApp {
                     .line_height(helper_size * 1.5)
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(detail.clone()),
+                    .child(theme::selectable::label(detail.clone())),
             );
         }
         if let UpdateStatus::Available {
@@ -450,7 +450,7 @@ impl FlowyApp {
                     .line_height(self.theme.multiline_line_height())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(notes.clone()),
+                    .child(theme::selectable::label(notes.clone())),
             );
         }
         column

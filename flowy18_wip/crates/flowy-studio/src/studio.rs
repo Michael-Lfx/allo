@@ -43,7 +43,7 @@ impl crate::panel::StudioPanel {
                 .font(theme::ui_font())
                 .text_size(self.theme.body_size())
                 .text_color(self.theme.muted())
-                .child(message),
+                .child(crate::selectable::label(message)),
         )
     }
 
@@ -471,7 +471,7 @@ impl crate::panel::StudioPanel {
                             .text_size(self.theme.section_title_size())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .whitespace_normal()
-                            .child(self.t("model.title")),
+                            .child(crate::selectable::label(self.t("model.title"))),
                     ),
             )
             .child(
@@ -480,7 +480,7 @@ impl crate::panel::StudioPanel {
                     .text_size(self.theme.body_size())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(self.t("model.body")),
+                    .child(crate::selectable::label(self.t("model.body"))),
             )
             .child(
                 div()
@@ -606,7 +606,7 @@ impl crate::panel::StudioPanel {
                             .font(theme::ui_font())
                             .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
-                            .child(self.t("model.pro")),
+                            .child(crate::selectable::label(self.t("model.pro"))),
                     )
                 });
             let title_row = div()

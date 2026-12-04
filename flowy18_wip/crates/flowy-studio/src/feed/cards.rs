@@ -79,13 +79,13 @@ impl ChatFeed {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(name.to_owned()),
+                        .child(crate::selectable::label(name.to_owned())),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(self.theme.muted())
-                        .child(display_path(path)),
+                        .child(crate::selectable::label(display_path(path))),
                 ),
         )
         .child(
@@ -97,7 +97,7 @@ impl ChatFeed {
                 .bg(self.theme.soft())
                 .text_xs()
                 .text_color(self.theme.muted())
-                .child(kind_label),
+                .child(crate::selectable::label(kind_label)),
         )
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(RevealFile(target.clone()));
@@ -143,7 +143,7 @@ impl ChatFeed {
                 .min_w_0()
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
-                .child(label),
+                .child(crate::selectable::label(label)),
         )
         .child(
             div()
@@ -154,7 +154,7 @@ impl ChatFeed {
                 .bg(self.theme.soft())
                 .text_xs()
                 .text_color(self.theme.muted())
-                .child(self.t("chat.deliverables")),
+                .child(crate::selectable::label(self.t("chat.deliverables"))),
         )
         .child(
             theme::icons::chevron_right()
@@ -408,7 +408,7 @@ impl ChatFeed {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.status_verified())
-                            .child(self.t("verify.card.passed")),
+                            .child(crate::selectable::label(self.t("verify.card.passed"))),
                     )
                     .into_any_element()
             } else {
@@ -436,7 +436,7 @@ impl ChatFeed {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.status_attention())
-                            .child(badge),
+                            .child(crate::selectable::label(badge)),
                     )
                     .into_any_element()
             };
@@ -472,7 +472,7 @@ impl ChatFeed {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .child(name),
+                    .child(crate::selectable::label(name)),
             );
             if let Some(files) = deliverables_for_quick_open {
                 let open_btn = theme::Button::new(
@@ -554,7 +554,7 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.ink())
                         .whitespace_normal()
-                        .child(hint_label),
+                        .child(crate::selectable::label(hint_label)),
                 );
             }
 
@@ -580,7 +580,7 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.status_attention())
                         .whitespace_normal()
-                        .child(prov_label),
+                        .child(crate::selectable::label(prov_label)),
                 );
             }
 
@@ -607,7 +607,7 @@ impl ChatFeed {
                                     .text_color(self.theme.muted())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .child(display_path(artifact_path)),
+                                    .child(crate::selectable::label(display_path(artifact_path))),
                             )
                             .when(!short_hash.is_empty(), |row| {
                                 row.child(
@@ -619,10 +619,10 @@ impl ChatFeed {
                                         .bg(self.theme.soft())
                                         .text_xs()
                                         .text_color(self.theme.muted())
-                                        .child(self.tf(
+                                        .child(crate::selectable::label(self.tf(
                                             "verify.card.hash",
                                             &[("hash", &short_hash)],
-                                        )),
+                                        ))),
                                 )
                             }),
                     );
@@ -644,7 +644,7 @@ impl ChatFeed {
                                 .text_xs()
                                 .text_color(self.theme.ink())
                                 .whitespace_normal()
-                                .child(line_text),
+                                .child(crate::selectable::label(line_text)),
                         );
                     }
                     details = details.child(list);
@@ -654,7 +654,7 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.muted())
                         .whitespace_normal()
-                        .child(self.t("verify.visual_disclaimer")),
+                        .child(crate::selectable::label(self.t("verify.visual_disclaimer"))),
                 );
                 let details_wrap = div()
                     .w_full()
@@ -702,7 +702,7 @@ impl ChatFeed {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.danger())
-                    .child(status_label.clone()),
+                    .child(crate::selectable::label(status_label.clone())),
             )
             .child(
                 div()
@@ -713,7 +713,7 @@ impl ChatFeed {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .child(name),
+                    .child(crate::selectable::label(name)),
             );
 
         let mut card = div()
@@ -772,7 +772,7 @@ impl ChatFeed {
                                 .text_xs()
                                 .text_color(self.theme.ink())
                                 .whitespace_normal()
-                                .child(line_text),
+                                .child(crate::selectable::label(line_text)),
                         ),
                 );
             }
@@ -795,7 +795,7 @@ impl ChatFeed {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(hint_label),
+                    .child(crate::selectable::label(hint_label)),
             );
         }
 
@@ -854,7 +854,7 @@ impl ChatFeed {
             div()
                 .text_xs()
                 .text_color(self.theme.ink())
-                .child(confirm_label),
+                .child(crate::selectable::label(confirm_label)),
         )
         .on_click(cx.listener(move |feed, _, _, cx| {
             feed.toggle_override_check(toggle_key.clone(), cx);

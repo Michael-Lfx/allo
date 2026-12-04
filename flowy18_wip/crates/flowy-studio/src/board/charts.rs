@@ -1865,7 +1865,7 @@ pub fn proportional_hbar_row(
                         .text_size(theme.helper_size())
                         .line_height(px(16.))
                         .text_color(theme.ink())
-                        .child(label),
+                        .child(crate::selectable::label(label)),
                 )
                 .child(
                     div()
@@ -1873,7 +1873,7 @@ pub fn proportional_hbar_row(
                         .text_size(px(11.5))
                         .line_height(px(16.))
                         .text_color(theme.muted())
-                        .child(trailing),
+                        .child(crate::selectable::label(trailing)),
                 ),
         )
         .child(

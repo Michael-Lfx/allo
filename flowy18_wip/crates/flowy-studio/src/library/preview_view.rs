@@ -518,7 +518,7 @@ impl PreviewPanel {
                 row.child(previous)
                     .child(next)
                     .child(page)
-                    .child(format!("/ {count}"))
+                    .child(crate::selectable::label(format!("/ {count}")))
                     .child(go)
             })
             .into_any_element();
@@ -527,7 +527,7 @@ impl PreviewPanel {
             .items_center()
             .gap(px(6.))
             .child(out)
-            .child(format!("{:.0}%", self.effective_zoom * 100.))
+            .child(crate::selectable::label(format!("{:.0}%", self.effective_zoom * 100.)))
             .child(zoom_in)
             .child(fit)
             .child(actual)
@@ -819,7 +819,7 @@ impl Render for PreviewPanel {
                         .text_xs()
                         .text_color(t.ink())
                         .whitespace_normal()
-                        .child(text.to_owned()),
+                        .child(crate::selectable::label(text.to_owned())),
                 ),
             );
         } else {

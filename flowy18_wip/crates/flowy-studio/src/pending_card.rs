@@ -339,7 +339,7 @@ impl StudioPanel {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.ink())
-                    .child(title.clone()),
+                    .child(crate::selectable::label(title.clone())),
             );
         let header = div()
             .flex()
@@ -356,7 +356,7 @@ impl StudioPanel {
                         .bg(self.theme.soft())
                         .text_xs()
                         .text_color(self.theme.muted())
-                        .child(tag),
+                        .child(crate::selectable::label(tag)),
                 )
             });
         div()
@@ -553,7 +553,7 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(detail),
+                            .child(crate::selectable::label(detail)),
                     ),
             )
             .into_any_element()
@@ -721,7 +721,7 @@ impl StudioPanel {
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(fg)
-                                        .child(badge_text),
+                                        .child(crate::selectable::label(badge_text)),
                                 )
                                 .when(!title.is_empty(), |row| {
                                     row.child(
@@ -731,7 +731,7 @@ impl StudioPanel {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
                                             .whitespace_normal()
-                                            .child(title.clone()),
+                                            .child(crate::selectable::label(title.clone())),
                                     )
                                 }),
                         )
@@ -803,7 +803,7 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.ink())
                             .whitespace_normal()
-                            .child(reason_body),
+                            .child(crate::selectable::label(reason_body)),
                     );
                 }
                 if let Some(hint) = policy_hint {
@@ -812,7 +812,7 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(fg)
                             .whitespace_normal()
-                            .child(hint),
+                            .child(crate::selectable::label(hint)),
                     );
                 }
                 if !item.known_results.is_empty() {
@@ -827,10 +827,10 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(format!(
+                            .child(crate::selectable::label(format!(
                                 "{}: {known}",
                                 self.t("chat.attention_known_results")
-                            )),
+                            ))),
                     );
                 }
                 if !item.missing_items.is_empty() {
@@ -845,10 +845,10 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(format!(
+                            .child(crate::selectable::label(format!(
                                 "{}: {missing}",
                                 self.t("chat.attention_missing_items")
-                            )),
+                            ))),
                     );
                 }
                 // Alternative actions precede the single Primary action in reading order.
@@ -961,7 +961,7 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(self.t("chat.attention_none_action")),
+                            .child(crate::selectable::label(self.t("chat.attention_none_action"))),
                     );
                 }
                 detail = detail.child(actions_row);
@@ -1134,7 +1134,7 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(self.t("card.disambig_empty_hint")),
+                    .child(crate::selectable::label(self.t("card.disambig_empty_hint"))),
             );
         }
         for option in options {
@@ -1200,7 +1200,7 @@ impl StudioPanel {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(label),
+                                .child(crate::selectable::label(label)),
                         )
                         .when(!anchor.is_empty(), |col| {
                             col.child(
@@ -1210,7 +1210,7 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(anchor),
+                                    .child(crate::selectable::label(anchor)),
                             )
                         }),
                 )
@@ -1229,7 +1229,7 @@ impl StudioPanel {
                                     .bg(self.theme.soft())
                                     .text_xs()
                                     .text_color(self.theme.muted())
-                                    .child(ext_tag),
+                                    .child(crate::selectable::label(ext_tag)),
                             )
                         })
                         .when(is_selected, |row| {
@@ -1309,7 +1309,7 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(boundary),
+                    .child(crate::selectable::label(boundary)),
             )
         })
         .when(!prompt_line.is_empty(), |card| {
@@ -1318,7 +1318,7 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.ink().opacity(0.85))
                     .whitespace_normal()
-                    .child(prompt_line),
+                    .child(crate::selectable::label(prompt_line)),
             )
         })
         .child(option_list)
@@ -1453,7 +1453,7 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.ink())
                     .whitespace_normal()
-                    .child(reason),
+                    .child(crate::selectable::label(reason)),
             )
         })
         .when(!target.is_empty(), |card| {
@@ -1462,7 +1462,7 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(target),
+                    .child(crate::selectable::label(target)),
             )
         })
         .when(!preview.is_empty(), |card| {
@@ -1489,7 +1489,7 @@ impl StudioPanel {
                         .text_color(ink)
                         .whitespace_normal()
                 })
-                .child(preview),
+                .child(crate::selectable::label(preview)),
             )
         })
         .child(theme::h_divider(&self.theme))
@@ -1668,7 +1668,7 @@ impl StudioPanel {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
-                            .child(title),
+                            .child(crate::selectable::label(title)),
                     )
                     .when_some(modified_line, |col, text| {
                         col.child(
@@ -1676,7 +1676,7 @@ impl StudioPanel {
                                 .text_xs()
                                 .text_color(self.theme.muted())
                                 .whitespace_normal()
-                                .child(text),
+                                .child(crate::selectable::label(text)),
                         )
                     })
                     .when_some(verified_line, |col, text| {
@@ -1685,7 +1685,7 @@ impl StudioPanel {
                                 .text_xs()
                                 .text_color(self.theme.muted())
                                 .whitespace_normal()
-                                .child(text),
+                                .child(crate::selectable::label(text)),
                         )
                     })
                     .when_some(pending_line, |col, text| {
@@ -1694,7 +1694,7 @@ impl StudioPanel {
                                 .text_xs()
                                 .text_color(self.theme.muted())
                                 .whitespace_normal()
-                                .child(text),
+                                .child(crate::selectable::label(text)),
                         )
                     })
                     .when(!rollback.is_empty(), |col| {
@@ -1703,7 +1703,7 @@ impl StudioPanel {
                                 .text_xs()
                                 .text_color(self.theme.muted())
                                 .whitespace_normal()
-                                .child(rollback),
+                                .child(crate::selectable::label(rollback)),
                         )
                     }),
             )

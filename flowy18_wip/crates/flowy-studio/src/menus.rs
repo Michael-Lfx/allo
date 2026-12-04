@@ -62,7 +62,7 @@ impl StudioPanel {
                             .text_size(self.theme.helper_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
-                            .child(self.t("env.popover_title")),
+                            .child(crate::selectable::label(self.t("env.popover_title"))),
                     )
                     .child(status_pill(pill_bg, pill_fg, pill_text, None)),
             )
@@ -87,7 +87,7 @@ impl StudioPanel {
                     .child(
                         div()
                             .text_color(self.theme.muted())
-                            .child(self.t(check.label_key)),
+                            .child(crate::selectable::label(self.t(check.label_key))),
                     )
                     .child(
                         div()
@@ -109,7 +109,7 @@ impl StudioPanel {
                         .font(theme::ui_font())
                         .text_size(self.theme.helper_size())
                         .text_color(self.theme.ink())
-                        .child(self.t("env.toggle_l3_label")),
+                        .child(crate::selectable::label(self.t("env.toggle_l3_label"))),
                 )
                 .child(
                     theme::interactive(

@@ -570,7 +570,7 @@ impl StudioPanel {
                         .text_size(self.theme.section_title_size())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(self.theme.ink())
-                        .child(self.t("board.title")),
+                        .child(crate::selectable::label(self.t("board.title"))),
                 )
                 .child(scope_trigger),
             Some(group) => {
@@ -779,7 +779,7 @@ impl StudioPanel {
                         FontWeight::NORMAL
                     })
                     .text_color(self.theme.ink())
-                    .child(self.t("board.scope_global")),
+                    .child(crate::selectable::label(self.t("board.scope_global"))),
             )
             .when(is_global, |row| {
                 row.child(
@@ -871,7 +871,7 @@ impl StudioPanel {
                         .flex_none()
                         .text_size(px(10.5))
                         .text_color(self.theme.muted())
-                        .child(meta),
+                        .child(crate::selectable::label(meta)),
                 )
                 .on_click(cx.listener(
                     move |panel, _, _, cx| {

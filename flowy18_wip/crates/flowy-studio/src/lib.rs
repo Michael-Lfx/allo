@@ -22,6 +22,7 @@ mod panel;
 mod pending_card;
 pub mod ports;
 mod router_works;
+pub(crate) mod selectable;
 mod starter;
 mod studio;
 mod studio_top_bar;

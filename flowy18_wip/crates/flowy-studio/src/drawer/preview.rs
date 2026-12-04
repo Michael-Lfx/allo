@@ -509,7 +509,7 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(name),
+                                    .child(crate::selectable::label(name)),
                             )
                             .when(!parent.is_empty(), |col| {
                                 col.child(
@@ -519,7 +519,7 @@ impl StudioPanel {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .child(parent),
+                                        .child(crate::selectable::label(parent)),
                                 )
                             }),
                     )
@@ -563,7 +563,7 @@ impl StudioPanel {
                         .size(px(14.))
                         .text_color(self.theme.muted()),
                 )
-                .child(self.t("library.preview.loading"))
+                .child(crate::selectable::label(self.t("library.preview.loading")))
                 .into_any_element(),
             PreviewBody::Notice(key) => {
                 let reveal_path = path.to_owned();
@@ -589,7 +589,7 @@ impl StudioPanel {
                                     .text_xs()
                                     .text_color(self.theme.muted())
                                     .whitespace_normal()
-                                    .child(self.t(key)),
+                                    .child(crate::selectable::label(self.t(key))),
                             )
                             .child(
                                 div()
@@ -670,7 +670,7 @@ impl StudioPanel {
                                 div()
                                     .text_xs()
                                     .text_color(self.theme.muted())
-                                    .child(self.t("drawer.table_truncated")),
+                                    .child(crate::selectable::label(self.t("drawer.table_truncated"))),
                             )
                         })
                         .into_any_element()
@@ -725,11 +725,11 @@ impl StudioPanel {
                                 div()
                                     .text_xs()
                                     .text_color(self.theme.muted())
-                                    .child(format!(
+                                    .child(crate::selectable::label(format!(
                                         "{} · {}",
                                         ext.to_ascii_uppercase(),
                                         format_file_size(*bytes)
-                                    )),
+                                    ))),
                             )
                             .child(
                                 theme::Button::new(
@@ -801,7 +801,7 @@ impl StudioPanel {
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
                                                     .truncate()
-                                                    .child(name),
+                                                    .child(crate::selectable::label(name)),
                                             )
                                             .child(
                                                 div()
@@ -809,13 +809,22 @@ impl StudioPanel {
                                                     .text_color(
                                                         self.theme.muted(),
                                                     )
-                                                    .child(format!(
-                                                        "{} · {}",
-                                                        kind.badge_label(),
-                                                        format_file_size(
-                                                            *bytes
-                                                        )
-                                                    )),
+                                                    .child(
+                                                        crate::selectable::text(
+                                                            (
+                                                                "drawer-entry-meta",
+                                                                *bytes,
+                                                            ),
+                                                            format!(
+                                                                "{} · {}",
+                                                                kind.badge_label(
+                                                                ),
+                                                                format_file_size(
+                                                                    *bytes
+                                                                )
+                                                            ),
+                                                        ),
+                                                    ),
                                             ),
                                     ),
                             )
@@ -824,9 +833,9 @@ impl StudioPanel {
                                     .text_xs()
                                     .text_color(self.theme.muted())
                                     .whitespace_normal()
-                                    .child(self.t(
+                                    .child(crate::selectable::label(self.t(
                                         "drawer.document_preview_hint",
-                                    )),
+                                    ))),
                             )
                             .child(
                                 div()
@@ -930,7 +939,7 @@ impl StudioPanel {
                             div()
                                 .text_xs()
                                 .text_color(self.theme.muted())
-                                .child(meta_text),
+                                .child(crate::selectable::label(meta_text)),
                         )
                     })
                     .child(
@@ -967,7 +976,7 @@ impl StudioPanel {
             .bg(self.theme.soft())
             .text_xs()
             .text_color(self.theme.muted())
-            .child(self.t("drawer.preview_truncated"))
+            .child(crate::selectable::label(self.t("drawer.preview_truncated")))
             .into_any_element()
     }
 }

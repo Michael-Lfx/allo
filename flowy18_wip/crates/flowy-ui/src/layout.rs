@@ -1,5 +1,5 @@
 //! Structural dividers, flat setting rows, and object cards.
-use crate::{InteractiveDiv, ResolvedTheme, interactive, ui_font};
+use crate::{InteractiveDiv, ResolvedTheme, interactive, selectable, ui_font};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement,
     ParentElement, Rgba, SharedString, Styled, Window, div, prelude::*, px,
@@ -21,6 +21,8 @@ pub fn v_divider(theme: &ResolvedTheme) -> Div {
 /// centered control slot, with zero nested card chrome.
 #[must_use]
 pub struct SettingRow {
+    title_id: ElementId,
+    description_id: Option<ElementId>,
     title: SharedString,
     description: Option<SharedString>,
     control: AnyElement,
@@ -28,20 +30,32 @@ pub struct SettingRow {
 }
 
 impl SettingRow {
+    /// Creates a row. Title selection id defaults to this call site.
+    #[track_caller]
     pub fn new(
         title: impl Into<SharedString>,
         control: impl IntoElement,
     ) -> Self {
+        let title: SharedString = title.into();
+        let caller = ElementId::CodeLocation(*std::panic::Location::caller());
         Self {
-            title: title.into(),
+            title_id: (caller, title.clone()).into(),
+            description_id: None,
+            title,
             description: None,
             control: control.into_any_element(),
             top_divider: false,
         }
     }
 
+    /// Sets muted helper copy under the title. Selection id defaults to this
+    /// call site plus the description text, so helper rows from one builder
+    /// stay unique.
+    #[track_caller]
     pub fn description(mut self, value: impl Into<SharedString>) -> Self {
-        let value = value.into();
+        let value: SharedString = value.into();
+        let caller = ElementId::CodeLocation(*std::panic::Location::caller());
+        self.description_id = Some((caller, value.clone()).into());
         self.description = (!value.is_empty()).then_some(value);
         self
     }
@@ -55,6 +69,9 @@ impl SettingRow {
     #[must_use]
     pub fn render(self, theme: &ResolvedTheme) -> Div {
         let helper_size = theme.helper_size();
+        let description = self.description;
+        let description_id =
+            self.description_id.unwrap_or_else(|| self.title_id.clone());
         let row = div()
             .w_full()
             .flex()
@@ -75,9 +92,10 @@ impl SettingRow {
                             .text_size(theme.body_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
-                            .child(self.title),
+                            .cursor_text()
+                            .child(selectable::text(self.title_id, self.title)),
                     )
-                    .when_some(self.description, |col, desc| {
+                    .when_some(description, |col, desc| {
                         col.child(
                             div()
                                 .font(ui_font())
@@ -85,7 +103,8 @@ impl SettingRow {
                                 .line_height(helper_size * 1.5)
                                 .text_color(theme.muted())
                                 .whitespace_normal()
-                                .child(desc),
+                                .cursor_text()
+                                .child(selectable::text(description_id, desc)),
                         )
                     }),
             )
@@ -118,6 +137,8 @@ impl std::fmt::Debug for SettingRow {
 /// separated by 1px [`h_divider`] rules rather than nested cards.
 #[must_use]
 pub struct SettingSection {
+    title_id: ElementId,
+    description_id: Option<ElementId>,
     title: SharedString,
     description: Option<SharedString>,
     top_divider: bool,
@@ -126,9 +147,15 @@ pub struct SettingSection {
 }
 
 impl SettingSection {
+    /// Creates a section. Title selection id defaults to this call site.
+    #[track_caller]
     pub fn new(title: impl Into<SharedString>) -> Self {
+        let title: SharedString = title.into();
+        let caller = ElementId::CodeLocation(*std::panic::Location::caller());
         Self {
-            title: title.into(),
+            title_id: (caller, title.clone()).into(),
+            description_id: None,
+            title,
             description: None,
             top_divider: false,
             divided_rows: true,
@@ -136,8 +163,12 @@ impl SettingSection {
         }
     }
 
+    /// Sets muted helper copy under the section title.
+    #[track_caller]
     pub fn description(mut self, value: impl Into<SharedString>) -> Self {
-        let value = value.into();
+        let value: SharedString = value.into();
+        let caller = ElementId::CodeLocation(*std::panic::Location::caller());
+        self.description_id = Some((caller, value.clone()).into());
         self.description = (!value.is_empty()).then_some(value);
         self
     }
@@ -179,12 +210,17 @@ impl SettingSection {
             body = body.child(row);
         }
 
+        let title = self.title;
+        let title_id = self.title_id;
+        let description = self.description;
+        let description_id =
+            self.description_id.unwrap_or_else(|| title_id.clone());
         let section = div()
             .w_full()
             .flex()
             .flex_col()
             .py(px(16.))
-            .when(!self.title.is_empty() || self.description.is_some(), |s| {
+            .when(!title.is_empty() || description.is_some(), |s| {
                 s.child(
                     div()
                         .w_full()
@@ -192,17 +228,21 @@ impl SettingSection {
                         .flex_col()
                         .gap(px(2.))
                         .pb(px(8.))
-                        .when(!self.title.is_empty(), |hdr| {
+                        .when(!title.is_empty(), |hdr| {
                             hdr.child(
                                 div()
                                     .font(ui_font())
                                     .text_size(theme.section_title_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
-                                    .child(self.title),
+                                    .cursor_text()
+                                    .child(selectable::text(
+                                        title_id.clone(),
+                                        title,
+                                    )),
                             )
                         })
-                        .when_some(self.description, |hdr, desc| {
+                        .when_some(description, |hdr, desc| {
                             hdr.child(
                                 div()
                                     .font(ui_font())
@@ -210,7 +250,11 @@ impl SettingSection {
                                     .line_height(helper_size * 1.5)
                                     .text_color(theme.muted())
                                     .whitespace_normal()
-                                    .child(desc),
+                                    .cursor_text()
+                                    .child(selectable::text(
+                                        description_id,
+                                        desc,
+                                    )),
                             )
                         }),
                 )
@@ -249,6 +293,8 @@ impl std::fmt::Debug for SettingSection {
 /// optional trailing status/action slot.
 #[must_use]
 pub struct ObjectCard {
+    title_id: ElementId,
+    description_id: Option<ElementId>,
     title: SharedString,
     description: Option<SharedString>,
     icon: Option<AnyElement>,
@@ -258,9 +304,15 @@ pub struct ObjectCard {
 }
 
 impl ObjectCard {
+    /// Creates a card. Title selection id defaults to this call site.
+    #[track_caller]
     pub fn new(title: impl Into<SharedString>) -> Self {
+        let title: SharedString = title.into();
+        let caller = ElementId::CodeLocation(*std::panic::Location::caller());
         Self {
-            title: title.into(),
+            title_id: (caller, title.clone()).into(),
+            description_id: None,
+            title,
             description: None,
             icon: None,
             icon_bg: None,
@@ -269,8 +321,13 @@ impl ObjectCard {
         }
     }
 
+    /// Sets the two-line clamped description. Selection id defaults to this
+    /// call site plus the description text.
+    #[track_caller]
     pub fn description(mut self, value: impl Into<SharedString>) -> Self {
-        let value = value.into();
+        let value: SharedString = value.into();
+        let caller = ElementId::CodeLocation(*std::panic::Location::caller());
+        self.description_id = Some((caller, value.clone()).into());
         self.description = (!value.is_empty()).then_some(value);
         self
     }
@@ -299,6 +356,9 @@ impl ObjectCard {
         let helper_size = theme.helper_size();
         let desc_lh = helper_size * 1.5;
         let badge_bg = self.icon_bg.unwrap_or_else(|| theme.soft());
+        let description = self.description;
+        let description_id =
+            self.description_id.unwrap_or_else(|| self.title_id.clone());
 
         let main_row = div()
             .w_full()
@@ -334,9 +394,10 @@ impl ObjectCard {
                             .text_color(theme.ink())
                             .whitespace_nowrap()
                             .truncate()
-                            .child(self.title),
+                            .cursor_text()
+                            .child(selectable::text(self.title_id, self.title)),
                     )
-                    .when_some(self.description, |col, desc| {
+                    .when_some(description, |col, desc| {
                         col.child(
                             div()
                                 .font(ui_font())
@@ -346,7 +407,8 @@ impl ObjectCard {
                                 .overflow_hidden()
                                 .text_color(theme.muted())
                                 .whitespace_normal()
-                                .child(desc),
+                                .cursor_text()
+                                .child(selectable::text(description_id, desc)),
                         )
                     }),
             )

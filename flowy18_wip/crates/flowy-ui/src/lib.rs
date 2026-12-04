@@ -26,6 +26,7 @@ mod typeface;
 mod window_caption_bar;
 
 pub mod icons;
+pub mod selectable;
 
 pub use button::{
     Button, IconButton, button, install_initial_tab_focus, interactive,

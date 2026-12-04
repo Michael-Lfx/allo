@@ -12,7 +12,7 @@ use gpui::{
     KeyBindingContextPredicate, WindowAppearance, WindowBounds, WindowOptions,
     px, size,
 };
-use gpui_kit::base::input::Enter;
+use gpui_kit::base::input::{Copy, Enter};
 
 use super::{
     FlowyApp, FocusNext, FocusPrevious, InsertIndent, NavigateBack,
@@ -237,6 +237,9 @@ fn global_key_bindings(cx: &App) -> Vec<KeyBinding> {
         shell_key_binding("secondary-shift-f", OpenSearch, Some("Input"), cx),
         // Keep the platform's quit shortcut available without a tray icon.
         shell_key_binding("secondary-q", flowy_shell::QuitApp, None, cx),
+        // Window text selection copy. `Input` has its own Copy at a deeper
+        // context, so a focused field still copies its caret selection first.
+        shell_key_binding("secondary-c", Copy, None, cx),
     ]
 }
 

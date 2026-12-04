@@ -109,7 +109,7 @@ impl ChatFeed {
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.muted())
-                        .child(title.clone()),
+                        .child(crate::selectable::label(title.clone())),
                 );
             if animate_pulse {
                 row.with_animation(
@@ -129,7 +129,7 @@ impl ChatFeed {
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(self.theme.muted())
-                .child(title.clone())
+                .child(crate::selectable::label(title.clone()))
                 .into_any_element()
         };
         let mut block = div()
@@ -181,7 +181,7 @@ impl ChatFeed {
                             .whitespace_nowrap()
                             .text_xs()
                             .text_color(self.theme.muted().opacity(0.75))
-                            .child(snippet),
+                            .child(crate::selectable::label(snippet)),
                     )
                 })
                 .on_click(cx.listener(
@@ -202,7 +202,7 @@ impl ChatFeed {
                 .text_xs()
                 .text_color(self.theme.muted())
                 .whitespace_normal()
-                .child(text.to_owned());
+                .child(crate::selectable::label(text.to_owned()));
             block = block.child(self.reveal_collapsible(
                 ("reasoning-reveal", row_id),
                 row_id,
@@ -347,7 +347,7 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.muted())
                         .whitespace_normal()
-                        .child(format!("{heading}: {detail_target}")),
+                        .child(crate::selectable::label(format!("{heading}: {detail_target}"))),
                 );
             row = row.child(self.reveal_collapsible(
                 ("tool-reveal", row_id),
@@ -406,7 +406,7 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.danger())
                         .whitespace_normal()
-                        .child(safe_text),
+                        .child(crate::selectable::label(safe_text)),
                 )
                 .into_any_element();
         }
@@ -454,7 +454,7 @@ impl ChatFeed {
                         .text_color(self.theme.muted())
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(display_preview),
+                        .child(crate::selectable::label(display_preview)),
                 )
                 .when(expandable, |row| {
                     row.child(
@@ -491,7 +491,7 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.muted())
                         .whitespace_normal()
-                        .child(safe_text),
+                        .child(crate::selectable::label(safe_text)),
                 );
             block = block.child(self.reveal_collapsible(
                 ("tool-out-reveal", row_id),

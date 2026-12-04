@@ -358,7 +358,7 @@ impl StudioPanel {
                 .text_size(self.theme.helper_size())
                 .text_color(self.theme.muted())
                 .whitespace_normal()
-                .child(self.t("drawer.work_no_steps"))
+                .child(crate::selectable::label(self.t("drawer.work_no_steps")))
                 .into_any_element();
         }
 
@@ -471,11 +471,11 @@ impl StudioPanel {
                     .flex_none()
                     .text_xs()
                     .text_color(self.theme.muted())
-                    .child(format!(
+                    .child(crate::selectable::label(format!(
                         "{} {}",
                         turn.file_count,
                         self.t("chat.deliverables")
-                    )),
+                    ))),
             )
         })
         .child(
@@ -530,7 +530,7 @@ impl StudioPanel {
                         .font(theme::ui_font())
                         .text_size(self.theme.helper_size())
                         .text_color(self.theme.muted())
-                        .child(self.t("chat.status_running")),
+                        .child(crate::selectable::label(self.t("chat.status_running"))),
                 );
             } else {
                 for step in turn.steps {
@@ -771,7 +771,7 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(title),
+                            .child(crate::selectable::label(title)),
                     )
                     .into_any_element()
             }
@@ -858,7 +858,7 @@ impl StudioPanel {
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.ink())
-                                    .child(label),
+                                    .child(crate::selectable::label(label)),
                             ),
                     )
                     .child(chips)
@@ -944,7 +944,7 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(title),
+                                    .child(crate::selectable::label(title)),
                             ),
                     );
                 if !issues_text.is_empty() {
@@ -1069,7 +1069,7 @@ impl StudioPanel {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .child(title),
+                        .child(crate::selectable::label(title)),
                 )
                 .child(
                     theme::icons::arrow_up_right()
@@ -1135,7 +1135,7 @@ impl StudioPanel {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(title),
+                            .child(crate::selectable::label(title)),
                     )
                     .when(!subtitle.is_empty() && !expanded, |col| {
                         col.child(
@@ -1145,7 +1145,7 @@ impl StudioPanel {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(subtitle),
+                                .child(crate::selectable::label(subtitle)),
                         )
                     }),
             )
@@ -1188,7 +1188,7 @@ impl StudioPanel {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(title),
+                                .child(crate::selectable::label(title)),
                         )
                         .when(!subtitle.is_empty(), |col| {
                             col.child(
@@ -1196,7 +1196,7 @@ impl StudioPanel {
                                     .text_xs()
                                     .text_color(self.theme.muted())
                                     .whitespace_normal()
-                                    .child(subtitle),
+                                    .child(crate::selectable::label(subtitle)),
                             )
                         }),
                 )
@@ -1229,7 +1229,7 @@ impl StudioPanel {
                         .text_xs()
                         .text_color(self.theme.ink())
                         .whitespace_normal()
-                        .child(detail_text),
+                        .child(crate::selectable::label(detail_text)),
                 )
                 .child({
                     let mut bar = div()

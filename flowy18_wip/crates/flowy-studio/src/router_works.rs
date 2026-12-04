@@ -878,7 +878,7 @@ impl StudioPanel {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .truncate()
-                .child(display)
+                .child(crate::selectable::label(display))
                 .into_any_element(),
         )
     }
@@ -923,7 +923,7 @@ impl StudioPanel {
                                     .text_size(self.theme.helper_size())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("chat.bg_tasks_title")),
+                                    .child(crate::selectable::label(self.t("chat.bg_tasks_title"))),
                             )
                             .child(
                                 div()
@@ -1083,7 +1083,7 @@ impl StudioPanel {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(status_text),
+                            .child(crate::selectable::label(status_text)),
                     )
                     .child(theme::status_pill(
                         self.theme.status_active_bg(),
@@ -1101,7 +1101,7 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .text_center()
-                    .child(self.t("chat.bg_tasks_empty")),
+                    .child(crate::selectable::label(self.t("chat.bg_tasks_empty"))),
             );
         }
 
@@ -1128,7 +1128,7 @@ impl StudioPanel {
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.theme.muted())
-            .child(label.into())
+            .child(crate::selectable::label(label.into()))
     }
 
     fn render_receipt_row(
@@ -1217,7 +1217,7 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(heading),
+                                    .child(crate::selectable::label(heading)),
                             )
                             .when(!owner.trim().is_empty(), |col| {
                                 col.child(
@@ -1227,7 +1227,7 @@ impl StudioPanel {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .child(owner),
+                                        .child(crate::selectable::label(owner)),
                                 )
                             }),
                     )
@@ -1456,7 +1456,7 @@ impl StudioPanel {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(title),
+                                .child(crate::selectable::label(title)),
                         )
                         .when_some(subtitle, |col, text| {
                             col.child(
@@ -1466,7 +1466,7 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(text),
+                                    .child(crate::selectable::label(text)),
                             )
                         }),
                 )
@@ -1638,7 +1638,7 @@ impl StudioPanel {
                                     .text_size(self.theme.helper_size())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(self.t("chat.stop_tasks_title")),
+                                    .child(crate::selectable::label(self.t("chat.stop_tasks_title"))),
                             )
                             .child(
                                 theme::Button::new(
@@ -1715,13 +1715,15 @@ impl StudioPanel {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(label),
+                                    .child(crate::selectable::label(label)),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(self.theme.muted())
-                                    .child(state_label),
+                                    .child(crate::selectable::label(
+                                        state_label,
+                                    )),
                             ),
                     )
                     .child(

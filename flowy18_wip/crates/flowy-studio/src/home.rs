@@ -179,7 +179,7 @@ impl crate::panel::StudioPanel {
                     .text_color(self.theme.muted())
                     .text_center()
                     .whitespace_normal()
-                    .child(self.t("home.subtitle")),
+                    .child(crate::selectable::label(self.t("home.subtitle"))),
             )
             .when_some(bg_pill, |hero, summary| {
                 hero.child(self.home_desk_resume(summary, cx))

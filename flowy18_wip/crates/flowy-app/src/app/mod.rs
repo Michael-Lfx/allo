@@ -34,7 +34,7 @@ use gpui::{
     WindowAppearance, actions, div, prelude::*, px,
 };
 use gpui_kit::base::input::{
-    InputBaseState, InputEvent, InputModeKind, InputState, TextareaState,
+    Copy, InputBaseState, InputEvent, InputModeKind, InputState, TextareaState,
 };
 use state::{
     AppearanceChrome, AuthState, InviteState, LoginPhase, LoginStep,
@@ -1387,13 +1387,29 @@ impl Render for FlowyApp {
                 self.start_update_check(cx);
             }
         }
+        // Window-scoped text selection / copy for `SelectableText` (gpui-base).
+        // Mount as the root's first child, matching `gpui_kit::Root`. The
+        // desktop shell owns its own window instead of using `open_window`.
         let mut root = div()
             .id("flowy")
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(self.theme.canvas())
             .font(flowy_ui::ui_font_for_locale(self.i18n.locale().code()))
+            .child(gpui_kit::base::TextSelectionLayer)
+            .on_action(|_: &Copy, window, cx| {
+                let text =
+                    gpui_kit::base::TextSelection::selected_text(window, cx)
+                        .trim()
+                        .to_string();
+                if text.is_empty() {
+                    cx.propagate();
+                    return;
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            })
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|app, _: &InsertIndent, window, cx| {
@@ -1449,7 +1465,6 @@ impl Render for FlowyApp {
                 }
                 app.open_search(cx);
             }));
-        root = root.relative();
         if self.custom_caption_bar {
             root = root.child(self.window_caption_bar(window, cx));
         }

@@ -132,9 +132,9 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let unavailable =
-            || div().child(self.t("auto.unavailable")).into_any_element();
+            || div().child(crate::selectable::label(self.t("auto.unavailable"))).into_any_element();
         let content = if page.loading {
-            div().child(self.t("library.loading")).into_any_element()
+            div().child(crate::selectable::label(self.t("library.loading"))).into_any_element()
         } else {
             match page.view {
                 AutomationView::List => self.automation_list(page, cx),
@@ -184,11 +184,11 @@ impl StudioPanel {
                                 body.child(
                                     div()
                                         .text_color(self.theme.ink())
-                                        .child(self.t(key)),
+                                        .child(crate::selectable::label(self.t(key))),
                                 )
                             })
                             .when_some(page.feedback, |body, key| {
-                                body.child(self.t(key))
+                                body.child(crate::selectable::label(self.t(key)))
                             })
                             .child(content),
                     ),
@@ -219,7 +219,7 @@ impl StudioPanel {
             .gap(px(16.))
             .when(
                 page.automations.is_empty() && page.error.is_none(),
-                |body| body.child(self.t("auto.definitions_empty")),
+                |body| body.child(crate::selectable::label(self.t("auto.definitions_empty"))),
             )
             .children(groups.into_iter().map(|(conversation, items)| {
                 let title = sessions
@@ -245,7 +245,7 @@ impl StudioPanel {
                                     .min_w_0()
                                     .truncate()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(title),
+                                    .child(crate::selectable::label(title)),
                             )
                             .child(self.automation_button(
                                 gpui::SharedString::from(format!(
@@ -279,13 +279,13 @@ impl StudioPanel {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .child(item.title.clone())
+                                                .child(crate::selectable::label(item.title.clone()))
                                                 .child(
                                                     div()
                                                         .text_color(
                                                             self.theme.muted(),
                                                         )
-                                                        .child(format!(
+                                                        .child(crate::selectable::label(format!(
                                                             "{} · {}",
                                                             self.t(state_key(
                                                                 item
@@ -293,7 +293,7 @@ impl StudioPanel {
                                                             self.trigger_text(
                                                                 &item.trigger
                                                             )
-                                                        )),
+                                                        ))),
                                                 ),
                                         )
                                         .child(self.automation_button(
@@ -346,13 +346,13 @@ impl StudioPanel {
             .flex_col()
             .gap(px(12.))
             .child(self.automation_back(AutomationView::List, cx))
-            .child(div().text_size(px(20.)).child(item.title.clone()))
-            .child(div().text_color(self.theme.muted()).child(format!(
+            .child(div().text_size(px(20.)).child(crate::selectable::label(item.title.clone())))
+            .child(div().text_color(self.theme.muted()).child(crate::selectable::label(format!(
                 "{} · {} · {}",
                 self.t(state_key(item)),
                 self.trigger_text(&item.trigger),
                 self.t(access_key(item.access))
-            )))
+            ))))
             .when_some(item.next_run_at_ms, |body, time| {
                 body.child(
                     self.i18n.tf(
@@ -417,7 +417,7 @@ impl StudioPanel {
                 div()
                     .mt(px(12.))
                     .text_size(px(16.))
-                    .child(self.t("auto.history")),
+                    .child(crate::selectable::label(self.t("auto.history"))),
             )
             .child(self.automation_runs(&page.runs, false, page.busy, cx))
             .into_any_element()
@@ -433,7 +433,7 @@ impl StudioPanel {
             .flex()
             .flex_wrap()
             .gap(px(8.))
-            .child(div().w_full().child(self.t("auto.delete_confirm")))
+            .child(div().w_full().child(crate::selectable::label(self.t("auto.delete_confirm"))))
             .child(
                 ui::Button::new("auto-delete-cancel", self.t("auto.back"))
                     .render(
@@ -623,7 +623,7 @@ impl StudioPanel {
                 ),
             )
             .when_some(title, |body, title| {
-                body.child(div().text_size(px(20.)).child(title))
+                body.child(div().text_size(px(20.)).child(crate::selectable::label(title)))
             })
             .child(self.automation_runs(
                 std::slice::from_ref(run),
@@ -656,7 +656,7 @@ impl StudioPanel {
             .flex_col()
             .gap(px(8.))
             .when(runs.is_empty(), |body| {
-                body.child(self.t("auto.runs_empty"))
+                body.child(crate::selectable::label(self.t("auto.runs_empty")))
             })
             .children(runs.iter().enumerate().map(|(index, run)| {
                 let row = div()
@@ -671,11 +671,11 @@ impl StudioPanel {
                     .child(
                         div()
                             .text_color(self.theme.muted())
-                            .child(self.t(status_key(run.status))),
+                            .child(crate::selectable::label(self.t(status_key(run.status)))),
                     );
                 let inner = if detail {
                     row.when_some(run.error.clone(), |row, error| {
-                        row.child(error)
+                        row.child(crate::selectable::label(error))
                     })
                     .child(self.automation_run_actions(run, busy, cx))
                 } else {
@@ -823,7 +823,7 @@ impl StudioPanel {
                 panel.toggle_popover(crate::panel::ActivePopover::Automations);
                 cx.notify();
             }))
-            .child(format!("\u{23f0} {count}")),
+            .child(crate::selectable::label(format!("\u{23f0} {count}"))),
             "conversation-automations-trigger",
             &self.ui,
         ))
@@ -883,17 +883,17 @@ impl StudioPanel {
                                         } else {
                                             self.theme.muted()
                                         })
-                                        .child(text),
+                                        .child(crate::selectable::label(text)),
                                 )
                             }),
                     )
                     .child(
                         div().text_xs().text_color(self.theme.muted()).child(
-                            format!(
+                            crate::selectable::label(format!(
                                 "{} \u{00b7} {}",
                                 self.t(state_key(automation)),
                                 self.trigger_text(&automation.trigger)
-                            ),
+                            )),
                         ),
                     )
                     .when_some(automation.next_run_at_ms, |col, time| {
@@ -901,9 +901,11 @@ impl StudioPanel {
                             div()
                                 .text_xs()
                                 .text_color(self.theme.muted())
-                                .child(self.i18n.tf(
-                                    "auto.next_run",
-                                    &[("time", &automation_time(time))],
+                                .child(crate::selectable::label(
+                                    self.i18n.tf(
+                                        "auto.next_run",
+                                        &[("time", &automation_time(time))],
+                                    ),
                                 )),
                         )
                     })
@@ -912,7 +914,7 @@ impl StudioPanel {
                             div()
                                 .text_xs()
                                 .text_color(self.theme.ink())
-                                .child(self.t("auto.needs_confirm")),
+                                .child(crate::selectable::label(self.t("auto.needs_confirm"))),
                         )
                         .child(
                             div()
@@ -929,7 +931,7 @@ impl StudioPanel {
                             div()
                                 .text_xs()
                                 .text_color(self.theme.muted())
-                                .child(self.t(access_key(automation.access))),
+                                .child(crate::selectable::label(self.t(access_key(automation.access)))),
                         )
                     })
                     .child(
@@ -983,7 +985,7 @@ impl StudioPanel {
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .pb(px(4.))
-                    .child(self.t("auto.conv_title")),
+                    .child(crate::selectable::label(self.t("auto.conv_title"))),
             )
             .child(
                 ui::scroll_area("conversation-automations-scroll", &self.theme)

@@ -405,7 +405,7 @@ impl ComposerView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(meta_line),
+                            .child(crate::selectable::label(meta_line)),
                     )
                     .child(
                         theme::interactive(
