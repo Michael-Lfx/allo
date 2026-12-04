@@ -9055,7 +9055,11 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
     // cards, direct committed deliverable result + sources + missing_items, and
     // 0 unnecessary WorkEventBatch LLM calls on a single-worker result.
     handle
-        .submit_router_message(&router_id, 20502, "帮我写一份今日A股报告")
+        .submit_router_message(
+            &router_id,
+            20502,
+            "帮我写一份今日A股报告并保存为 Markdown 文件",
+        )
         .unwrap();
     gate.wait_for_key("ashare-delivered", Duration::from_secs(5));
     wait_until(
