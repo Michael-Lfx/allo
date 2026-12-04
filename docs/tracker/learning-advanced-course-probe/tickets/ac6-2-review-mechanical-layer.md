@@ -59,3 +59,12 @@ A3「边界层干扰」），全靠「恰一次带死因重试」吸收；基线
 
 - 不放宽整份作废纪律；不做部分采信 / 单条告警降级（`sf13` 评估过的放水风险）。
 - 不动 `ac6-1` 的语域与基础声明链路。
+
+## 施工收口（2026-12-04，并回 `07423b71e` + `4b64effe2`；A/B 待跑）
+
+- **回放夹具**：`fixtures/ac6-replay-{baseline,a2,a3}.json`（130 / 84 / 136 行，逐字取自 ac4 归档）；off 臂精确钉死，含来源标签。
+- **脏片机制**：`definition_audit.rs:23` `FUNCTION_CHARS` 把「与 / 由」当句中掩码、旧 `normalize_run` 剥首字「来」伤「来流」、「算出」不在掩码 → 产出「流动压算出」；`fragment_verdict.rs:391` 的整份作废语义原样。on 臂压缩：130 → 97（−25.4%）、84 → 64（−23.8%）、136 → 113（−16.9%）；钉死的脏片归零，61 个真术语全存活。
+- **续跑补的两刀**：`判` 前缀剪除加复合词守卫（「判据量」不再成「据量」，`definition_audit.rs:298–303`）；候选名词改 `RunSplitMode` + `STRICT_BOUNDARY_CHARS`（「切向应力」「壁面法向」「无量纲压强量」不再被剪碎）。
+- **挂号表死因取证**：A3 那行是 `definition_paraphrase`（定义写「干扰控制诉求」，模型行写「边界层干扰」）——`NOMI_LEARNING_REVIEW_CANDIDATE_NOUNS=on`（仅当 `REVIEW_CONTEXT_V2` on）在挂号表输入里渲染原子候选词让模型照抄。`provenance.rs:545` 的 `Err` 语义未动。
+- 两开关缺省 off：`NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT` / `NOMI_LEARNING_REVIEW_CANDIDATE_NOUNS`。另修 7 个读开关的测试的 env 竞争（`#[serial]`）。合并树 `nomifun-learning` 1350/0（含 ac12 / ac14(1)）。
+- 施工过程：首个代理 23:50 静默死亡（无通知），续跑代理审计 diff 接手；一次「1332 通过」是共享 target 的同名测试二进制被换——以 touch + 按名核验的跑为准。

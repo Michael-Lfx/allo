@@ -63,3 +63,9 @@ ac9 最终验收（after-r2 二进制）Run 5《雷诺数》暴露的第三种�
   《雷诺数》×3 + 两个数值类节点 ×1，判据 = 最长连击 ≤6、总轮数不升、非数值课时轮数
   不变。施工：工作树 `allo-ac12`，分支 `feat/learn1202-ac12`（与 ac14(1) 同工作树
   顺带施工）。
+
+## 施工收口（2026-12-04，并回 `7279b539e`）
+
+- `RoundTraceState.verify_only_streak`：在 `agent_round` 结算处与 ac3 停滞跟踪同一锁块内更新（第 N 轮 handler 之后、第 N+1 轮 handler 之前），所以提示恰好落在连击第 6、12…轮的 `verify_math` 工具结果上（Ok / Err 两种结果都追加）。计数口径 = 只调 `verify_math` 且无 patch 报告且 revision 未变（工具错误不重置——真实 38 连击里夹着一次格式错）。只在生成段计数。轮次行新增 `verify_streak`（开关 off 也记，纯观测）。
+- 开关 `NOMI_LEARNING_VERIFY_SPIN_HINT` 缺省 off，off 臂工具结果逐字节一致。红测试证据：`verify_spin_hint` 过滤集 0 过 / 4 败（提示计数 0 vs 1/2、`verify_streak` 缺席）。`nomifun-ai-agent` lib 1221 → 1225/0。
+- 待办：探针（《雷诺数》×3 + 数值节点），随下一轮二进制。

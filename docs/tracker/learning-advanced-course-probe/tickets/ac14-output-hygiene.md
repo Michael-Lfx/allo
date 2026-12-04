@@ -40,3 +40,10 @@ ac7 两批样本（SWBLI 五节、MVCC 五节）过闸发布的正文里出现�
 ### 标签源已查（2026-12-04）
 
 `lesson_draft.rs:414`：课时上下文把概念别名渲染成 `现用名（旧称：a/b）`，并附一句「别处可能见过的旧叫法正文不使用，必要时括注一次帮助辨认」——模型照抄了「旧称：」标签格式。处置：改措辞（别名渲染为「现用名 X，别处也叫 a / b」，指令改为「正文只用现用名，首次出现可括注『亦称』」），模型可见 → 挂开关缺省 off，随 Q34 适用域条款同批探针。
+
+## 施工收口（(1)，2026-12-04，并回 `ad60bc7da`）
+
+- `lesson_draft.rs`：`INTERNAL_MARKER_LITERALS`（「分项落点」「写作成色」「受众语域（R」）+ `INTERNAL_MARKER_RULE_TERMS`（`R`+1–2 位数字后 0–2 字内接 条款 / 规则 / 纪律 / 写作面 / 材料面 / 交付面 / 受众语域 / 分项）；正文与题面（prompt / options / explanation）两面扫；danger finding `internal_marker_leak`，摘录封顶 4 条。负对照钉死：`R2 = 0.99`、`R²`、`R2DBC`、「规则」单独不触发。
+- **未加入粘滞 allowlist**：该表的文档注释要求「有死磕证据的 kind 才进」，新门尚无真机复现 ≥5 次的证据，且 danger 阻止 finish 本就会驱动修复段——理由写在两处扫点与开关文档里。
+- 开关 `NOMI_LEARNING_INTERNAL_MARKER_GATE` 缺省 off。`nomifun-learning` 1332 → 1337/0。
+- (2) 旧称模板改措辞施工中（工作树 `allo-ac12`，分支 `feat/learn1202-ac7q34`，与 Q34 条款同批）。
