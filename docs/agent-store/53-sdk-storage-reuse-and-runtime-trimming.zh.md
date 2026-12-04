@@ -910,7 +910,16 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
 
   再往后补齐了源类型与导入面：`github`（`owner/repo` / URL / `/tree/<ref>` / `#ref` → codeload zip，校验后解包并自动下钻 `<repo>-<ref>/` 包装层）与 `git`（系统 git `clone --depth 1`，`resolved_revision` 取 **commit sha**，与 Rust 同口径）；`import/list` / `import/get` / `import/assets` / `import/asset` 与 `market/entry-import`（只导入不安装）。第五套 smoke `sources-smoke`（15 条断言，含本地 git 仓库真实克隆）通过。
 
-  仍未实现：多段上传（HTTP 分片写资产）。定位上这不是 S6 的一刀，而是**替代路线**：
+  方法面推进到 **45 / 56**：补了 `connector/register|get|status|test`（运行时注册 + 真实 `tools/list` 自检）、
+  `install/disable|enable`（保留字节、翻转开关，`skill/list`/`skill/get` 同步反映）、`skill/get`、
+  `models/list`（本宿主不跑 agent，空目录，`capabilities.models` 仍为 false），以及 **HTTP 资产路由**
+  （`/api/app-server/imports/:snapshot/assets/*` 与 `/api/app-server/store/:market/entries/:entry/assets/*`），
+  `store/list` 的 `avatar_url` 现在真的能取到字节。第六套 smoke `manage-smoke`（18 条断言）覆盖这些。
+
+  剩余 11 个是运行面（`agent/run`、`team/run`、`conversation/*`、`run/*`、`workspace/*`，Rust store-core 同样
+  返回 `unsupported_operation`），6 个凭据/OAuth（`connector/credential/*`、`connector/auth/*`），4 个市场策略与
+  升级（`market/settings|settings-set|auto-update`、`store/update-entry`），以及多段上传。定位上这不是 S6
+  的一刀，而是**替代路线**：
   若迁移完成，SDK 不再携带原生二进制，Rust 宿主只保留给桌面端与尚未迁移的方法。DB 不需对齐
   （SDK 用临时 dataDir、关闭即删），但**目录布局必须对齐**，因为调用方自己的 agent 直接读快照文件。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
   `notify` / `webhook` 七个曾经的"公共层拉回方"已全部不再把 `requirement` 拉回图，但
