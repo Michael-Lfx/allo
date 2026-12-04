@@ -1,6 +1,6 @@
 # Agent Store SDK 存储复用、资源清单与运行时瘦身 · 技术方案
 
-> **状态**：🔧 **S1–S5、S6（部分）已实施**（2026-11-19：资源清单与 `store/resources`、`store-core` 安装 profile、内置语料剥离、Gateway/Remote 移出、app-server `runtime` 面拆分、导出零拷贝物化、`nomifun-cron` 源侧裁剪、`companion`/`idmm`/`requirement`/`customer-service` 四个运行面域退出装配、`notify`/`webhook` 对 `requirement` 改可选（依赖图收敛，字节不变）（`.text` 159.8 → **119.30 MB**，file 221.4 → **159.0 MB**）；S6 剩余仅宿主引擎层（`ai-agent`/`conversation`/`learning`/`agent-execution`/`channel` 的「公共层 / 运行面」两层装配重构）未做，见 §6.4）
+> **状态**：🔧 **S1–S5、S6（部分）已实施**（2026-11-19：资源清单与 `store/resources`、`store-core` 安装 profile、内置语料剥离、Gateway/Remote 移出、app-server `runtime` 面拆分、导出零拷贝物化、`nomifun-cron` 源侧裁剪、`companion`/`idmm`/`requirement`/`customer-service` 四个运行面域退出装配、`notify`/`webhook` 对 `requirement` 改可选（依赖图收敛，字节不变）、`nomifun-voice-models` 可选化（`.text` 159.8 → **119.12 MB**，file 221.4 → **158.8 MB**）；S6 剩余仅宿主引擎层（`ai-agent`/`conversation`/`learning`/`agent-execution`/`channel` 的「公共层 / 运行面」两层装配重构）未做，见 §6.4）
 > **核心原则**：**一份字节、多次引用** —— 安装只登记不复制，清单只给路径不给副本，宿主按 profile 裁剪而不是全量链接；桌面端既有 Preset 链路零回归。
 > **回应工单**：业务方三问 —— ① 安装后能否复用 dataDir 下的目录、避免导出时的转换与复制；② dataDir 里的内置技能是否必须占用；③ SDK 携带的 200MB 级 runtime 能否瘦身。
 > **关联文档**：[`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md)、[`14-binary-size-trimming.zh.md`](file:///c:/workspace/allo/docs/agent-store/14-binary-size-trimming.zh.md)、[`32-expert-pack-export.zh.md`](file:///c:/workspace/allo/docs/agent-store/32-expert-pack-export.zh.md)、[`35-sdk-expert-export.zh.md`](file:///c:/workspace/allo/docs/agent-store/35-sdk-expert-export.zh.md)、[`24-external-agent-skill-and-mcp-access.zh.md`](file:///c:/workspace/allo/docs/agent-store/24-external-agent-skill-and-mcp-access.zh.md)、[`52-skill-connector-dependency.zh.md`](file:///c:/workspace/allo/docs/agent-store/52-skill-connector-dependency.zh.md)
@@ -390,6 +390,7 @@ store-core 关），语料与落盘逻辑同时消失。
 | ④ 源侧切掉 `nomifun-cron` | **190,777,344 B（181.9 MiB）** | **137.56 MB** | 38.36 MB | 相对 ③：file **−6.16 MB**，`.text` **−3.76 MB**（cron 执行面整块 + 其依赖边缘退出链接） |
 | ⑤ 再让 `companion` / `idmm` / `requirement` / `customer-service` 退出装配 | **166,773,248 B（159.0 MiB）** | **119.30 MB** | 34.52 MB | 相对 ④：file **−24.00 MB**，`.text` **−18.26 MB**，`.rdata` **−3.84 MB**（四个运行面域的装配点全部 `cfg(feature = "runtime")`；前三个 crate 直接退出 `nomifun-app` 的依赖图） |
 | ⑥ `notify` / `webhook` 对 `requirement` 改可选 | 166,773,248 B（159.0 MiB）（不变） | 119.30 MB（不变） | 34.52 MB（不变） | 相对 ⑤：**0 字节** —— 可执行路径已在 ⑤ 切断，本刀只做依赖图收敛：`nomifun-requirement` 退出 `store-core` 图（§6.4） |
+| ⑦ `nomifun-voice-models` 改可选 | **166,528,000 B（158.8 MiB）** | **119.12 MB** | 34.47 MB | 相对 ⑥：file **−0.23 MB**，`.text` **−0.18 MB**，`.rdata` **−0.05 MB**（该 crate 的使用点全在 `runtime` 面；store-core 图不再含它，manifest 的 `unused_dependencies` 警告消失） |
 
 即：语料剥离只动 `.rdata`（−5.9 MB）；Gateway/Remote 前端移出减少 `.text` 14.76 MB；app-server
 运行面关闭再减 3.72 MB；`nomifun-cron` 源侧裁剪再减 3.76 MB；四个运行面域退出装配再减 18.26 MB。
@@ -400,6 +401,10 @@ store-core 关），语料与落盘逻辑同时消失。
 ⑥ 之后 `notify` / `webhook` 的 `requirement` 传递边已可选化，`requirement` 不再留在 `store-core`
 图里；该刀 **0 字节**（可执行路径早在 ⑤ 切断），价值是依赖图收敛。至此剩余只有宿主引擎层
 `ai-agent` / `conversation` / `learning` / `agent-execution` / `channel`，即 §6.4 的两层装配重构。
+
+⑦ 把 `nomifun-voice-models` 改为 optional（它只在 `runtime` 面被引用，store-core 从不构造语音模型面），
+是六刀之后唯一还在 store-core 图里、却完全没被使用的直接依赖。相对旧 vendored 的累计读数因此更新为：
+file **−55.9 MB（−25.1%）**，`.text` **−36.1 MB（−23.2%）**。
 
 ### 3.7 内置技能处置
 
@@ -459,7 +464,7 @@ refcount == 0 ──GC──► 删除目录
 | **S3** | store-core 下 install 只登记（skill 硬链接零字节、agent/team 不建 Preset） | `runtime_ref` 扩展 | S2 · ✅ 已实施 |
 | **S4** | 技能读面保持可用：落盘布局不变，由硬链接满足（不新增扫描根） | 无 | S3 · ✅ 已实施（形态调整） |
 | **S5** | 导出改从快照行取 persona、`link-or-copy` + `linked/copied` | `materializeInstalled` 返回新字段（SDK 侧） | S1 · ✅ 已实施（服务端去 Preset 门禁 + SDK 清单物化） |
-| **S6** | `store-core` feature 组 + 体积基线 | 无 | 无 · 🔧 部分实施（profile + 语料剥离 + Gateway/Remote 移出 + app-server `runtime` 面 + cron 源侧 + 四个运行面域退出装配 + `notify`/`webhook` 的 `requirement` 边可选化（⑥，0 字节、仅收敛依赖图）：`.text` **−35.9 MB**，file **−55.7 MB**；剩余仅宿主引擎层 `ai-agent`/`conversation`/`learning`/`agent-execution` + `channel`（`notify`/`webhook` 传递边已在 ⑥ 拆掉），见 §6.4） |
+| **S6** | `store-core` feature 组 + 体积基线 | 无 | 无 · 🔧 部分实施（profile + 语料剥离 + Gateway/Remote 移出 + app-server `runtime` 面 + cron 源侧 + 四个运行面域退出装配 + `notify`/`webhook` 的 `requirement` 边可选化（⑥，0 字节、仅收敛依赖图）+ `nomifun-voice-models` 可选化（⑦，−0.23 MB）：`.text` **−36.1 MB**，file **−55.9 MB**；剩余仅宿主引擎层 `ai-agent`/`conversation`/`learning`/`agent-execution` + `channel`（`notify`/`webhook` 传递边已在 ⑥ 拆掉），见 §6.4） |
 | **S7** | SDK 类型化封装 + README/站点文档 | 随 S1/S2 | S1/S2 · ✅ 已实施 |
 
 S1/S2 是纯增量、零行为变更，可先行；S3 之后才开始真正省掉复制。
@@ -700,7 +705,8 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   `AppServices`/`ModuleStates`/路由组；之后按同一模式处理
   `companion`(19) / `idmm`(16) / `requirement`(12) / `customer-service`(2)。
 - 已完成的裁剪见 §3.6.4：`.text` 159.8 → **119.30 MB**（累计 −35.9 MB），file
-  221.4 → **159.0 MB**（累计 −55.7 MB）。
+  221.4 → **159.0 MB**（累计 −55.7 MB）。截至第七刀更新为 `.text` **119.12 MB**（累计
+  −36.1 MB）、file **158.8 MB**（累计 −55.9 MB）。
 
   **2026-11-19 源侧裁剪第二刀：`nomifun-app` 接入 cron（已实施）**。`nomifun-app` 的
   `nomifun-cron` 依赖改为 optional + `default-features = false`，新增 `cron = ["dep:nomifun-cron",
@@ -792,6 +798,22 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   （message 点名 store-core profile）；`store/resources {snapshot_id:'nope'}` → `not_found`；
   `agent/list` / `team/list` / `skill/list` / `connector/list` 正常返回空集；dataDir 内无
   `builtin-skills/`。
+
+  **2026-12-04 源侧裁剪第五刀（收尾）：`nomifun-voice-models` 可选化（已实施）**。六刀之后
+  `cargo check -p nomifun-app --no-default-features --features store-core` 仍报
+  `unused_dependencies: nomifun-voice-models`——它是六刀之后唯一还在 `store-core` 图里、却完全
+  没被使用的直接依赖。核查确认全部使用点（`router/routes.rs` 的 voice models 路由、
+  `voice_companion_manager`、`voice_task_runtime`、`voice_dialogue`、`tests.rs`）都在
+  `#[cfg(feature = "runtime")]` 内，因此改 `optional = true` 并挂进 `runtime`
+  （`"dep:nomifun-voice-models"`）。
+
+  验证读数：store-core check ✓（该警告消失）；`cargo tree -p nomifun-app --no-default-features
+  --features store-core -i nomifun-voice-models` → **"nothing to print"**；`cargo check -p
+  agent-store` ✓；`cargo check -p nomifun-notify|nomifun-webhook --no-default-features` ✓。
+  重建 release **34m16s**：**166,528,000 B（158.8 MiB）**，`.text` **119.12 MB**（−0.18 MB）、
+  `.rdata` **34.47 MB**（−0.05 MB）、`.pdata` 4.58 MB。真机 WS 探针在新二进制上复跑：`fp-22`
+  握手、同一组 `capabilities`、`run/get` → `unsupported_operation`、`store/resources` →
+  `not_found`、四个 `*/list` 返回空集、dataDir 无 `builtin-skills/`。
 
   至此 S6 只剩**宿主引擎层**：`ai-agent` / `conversation` / `learning` / `agent-execution` /
   `channel`。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
