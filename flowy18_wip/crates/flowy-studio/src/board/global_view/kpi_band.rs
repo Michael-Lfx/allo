@@ -10,6 +10,17 @@ use crate::credits::{BillingMode, CreditsViewState, RemoteLoadState, grouped};
 use crate::panel::StudioPanel;
 use crate::ports::SessionBoardGroup;
 
+struct KpiCard {
+    selector: &'static str,
+    title: String,
+    period_tag: String,
+    value: String,
+    is_status_value: bool,
+    sub_value: String,
+    meta: AnyElement,
+    sparkline: Option<AnyElement>,
+}
+
 impl StudioPanel {
     // -----------------------------------------------------------------------
     // Band 1: 4 Causal Icon-Free KPI Cards with Interactive X/Y Sparklines
@@ -66,12 +77,14 @@ impl StudioPanel {
         let (pts_tasks, pts_works, pts_deliv, local_period_tasks) =
             self.build_local_kpi_spark_series(gran);
 
-        let kpi_tasks = self.render_kpi_card(
-            self.t("board.kpi_tasks_title"),
-            period_tag.clone(),
-            sessions.len().to_string(),
-            self.t("board.kpi_tasks_sub"),
-            div()
+        let kpi_tasks = self.render_kpi_card(KpiCard {
+            selector: "board-kpi-tasks",
+            title: self.t("board.kpi_tasks_title"),
+            period_tag: period_tag.clone(),
+            value: sessions.len().to_string(),
+            is_status_value: false,
+            sub_value: self.t("board.kpi_tasks_sub"),
+            meta: div()
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -110,7 +123,7 @@ impl StudioPanel {
                         ))),
                 )
                 .into_any_element(),
-            Some(
+            sparkline: Some(
                 InteractiveSparkline::new(
                     "board-kpi-spark-tasks",
                     pts_tasks,
@@ -119,13 +132,15 @@ impl StudioPanel {
                 )
                 .into_any_element(),
             ),
-        );
+        });
 
-        let kpi_works = self.render_kpi_card(
-            self.t("board.kpi_works_title"),
-            period_tag.clone(),
-            total_works.to_string(),
-            if total_works > 0 {
+        let kpi_works = self.render_kpi_card(KpiCard {
+            selector: "board-kpi-works",
+            title: self.t("board.kpi_works_title"),
+            period_tag: period_tag.clone(),
+            value: total_works.to_string(),
+            is_status_value: false,
+            sub_value: if total_works > 0 {
                 self.tf(
                     "board.kpi_done_rate",
                     &[("pct", &work_done_rate.to_string())],
@@ -133,7 +148,7 @@ impl StudioPanel {
             } else {
                 self.t("board.kpi_no_delegations")
             },
-            div()
+            meta: div()
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -166,7 +181,7 @@ impl StudioPanel {
                         ))),
                 )
                 .into_any_element(),
-            Some(
+            sparkline: Some(
                 InteractiveSparkline::new(
                     "board-kpi-spark-works",
                     pts_works,
@@ -175,13 +190,15 @@ impl StudioPanel {
                 )
                 .into_any_element(),
             ),
-        );
+        });
 
-        let kpi_deliv = self.render_kpi_card(
-            self.t("board.kpi_deliverables_title"),
-            period_tag.clone(),
-            total_deliverables.to_string(),
-            if total_deliverables > 0 {
+        let kpi_deliv = self.render_kpi_card(KpiCard {
+            selector: "board-kpi-deliverables",
+            title: self.t("board.kpi_deliverables_title"),
+            period_tag: period_tag.clone(),
+            value: total_deliverables.to_string(),
+            is_status_value: false,
+            sub_value: if total_deliverables > 0 {
                 self.tf(
                     "board.kpi_pass_rate",
                     &[("pct", &pass_rate.to_string())],
@@ -189,7 +206,7 @@ impl StudioPanel {
             } else {
                 self.t("board.kpi_no_deliverables")
             },
-            div()
+            meta: div()
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -206,7 +223,7 @@ impl StudioPanel {
                     &[("count", &pending_deliverables.to_string())],
                 )))
                 .into_any_element(),
-            Some(
+            sparkline: Some(
                 InteractiveSparkline::new(
                     "board-kpi-spark-deliv",
                     pts_deliv,
@@ -215,7 +232,7 @@ impl StudioPanel {
                 )
                 .into_any_element(),
             ),
-        );
+        });
 
         let kpi_credits =
             self.render_credits_kpi_card(gran, period_tag, local_period_tasks);
@@ -262,16 +279,19 @@ impl StudioPanel {
         }
     }
 
-    fn render_kpi_card(
-        &self,
-        title: String,
-        period_tag: String,
-        value: String,
-        sub_value: String,
-        meta: AnyElement,
-        sparkline: Option<AnyElement>,
-    ) -> AnyElement {
+    fn render_kpi_card(&self, card: KpiCard) -> AnyElement {
+        let KpiCard {
+            selector,
+            title,
+            period_tag,
+            value,
+            is_status_value,
+            sub_value,
+            meta,
+            sparkline,
+        } = card;
         div()
+            .debug_selector(move || format!("{selector}-card"))
             .w_full()
             .h_full()
             .px(self.theme.space(14.))
@@ -313,22 +333,38 @@ impl StudioPanel {
             .child(
                 div()
                     .w_full()
+                    .min_w_0()
                     .flex()
-                    .flex_wrap()
+                    .flex_nowrap()
                     .items_baseline()
                     .gap(px(7.))
+                    .overflow_hidden()
                     .child(
                         div()
-                            .flex_none()
-                            .text_size(px(21.))
+                            .debug_selector(move || format!("{selector}-value"))
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(if is_status_value {
+                                px(14.)
+                            } else {
+                                px(21.)
+                            })
                             .line_height(px(26.))
-                            .font_weight(FontWeight::BOLD)
+                            .font_weight(if is_status_value {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::BOLD
+                            })
                             .text_color(self.theme.ink())
                             .child(crate::selectable::label(value)),
                     )
                     .when(!sub_value.is_empty(), |row| {
                         row.child(
                             div()
+                                .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -379,56 +415,63 @@ impl StudioPanel {
                 let series_state = self
                     .board_credits
                     .consumption_for(gran.to_consumption_dim());
-                let (value_text, meta_text, spark_points) = match series_state {
-                    RemoteLoadState::Ready(series) => {
-                        let pts: Vec<SparkPoint> = series
-                            .points
-                            .iter()
-                            .map(|pt| {
-                                let v = pt.consumed.max(0) as u64;
-                                SparkPoint {
-                                    x_label: pt.bucket.clone(),
-                                    y_label: self.tf(
-                                        "board.tip_credits_consumed",
-                                        &[("count", &grouped(v))],
-                                    ),
-                                    value: v as f32,
-                                }
-                            })
-                            .collect();
-                        (
-                            grouped(series.total.max(0) as u64),
+                let (value_text, is_status_value, meta_text, spark_points) =
+                    match series_state {
+                        RemoteLoadState::Ready(series) => {
+                            let pts: Vec<SparkPoint> = series
+                                .points
+                                .iter()
+                                .map(|pt| {
+                                    let v = pt.consumed.max(0) as u64;
+                                    SparkPoint {
+                                        x_label: pt.bucket.clone(),
+                                        y_label: self.tf(
+                                            "board.tip_credits_consumed",
+                                            &[("count", &grouped(v))],
+                                        ),
+                                        value: v as f32,
+                                    }
+                                })
+                                .collect();
+                            (
+                                grouped(series.total.max(0) as u64),
+                                false,
+                                self.t("board.kpi_hover_spark_hint"),
+                                pts,
+                            )
+                        }
+                        RemoteLoadState::Loading | RemoteLoadState::Idle => (
+                            self.t("credits.loading"),
+                            true,
                             self.t("board.kpi_hover_spark_hint"),
-                            pts,
-                        )
-                    }
-                    RemoteLoadState::Loading | RemoteLoadState::Idle => (
-                        self.t("credits.loading"),
-                        self.t("board.kpi_hover_spark_hint"),
-                        Vec::new(),
-                    ),
-                    RemoteLoadState::Error => (
-                        self.t("credits.error"),
-                        self.t("board.billing_load_failed"),
-                        Vec::new(),
-                    ),
-                    RemoteLoadState::Unavailable => (
-                        self.t("credits.unavailable"),
-                        self.t("board.billing_load_failed"),
-                        Vec::new(),
-                    ),
-                };
-                self.render_kpi_card(
+                            Vec::new(),
+                        ),
+                        RemoteLoadState::Error => (
+                            self.t("credits.error"),
+                            true,
+                            self.t("board.billing_load_failed"),
+                            Vec::new(),
+                        ),
+                        RemoteLoadState::Unavailable => (
+                            self.t("credits.unavailable"),
+                            true,
+                            self.t("board.billing_load_failed"),
+                            Vec::new(),
+                        ),
+                    };
+                self.render_kpi_card(KpiCard {
+                    selector: "board-kpi-credits",
                     title,
                     period_tag,
-                    value_text,
-                    balance_sub,
-                    div()
+                    value: value_text,
+                    is_status_value,
+                    sub_value: balance_sub,
+                    meta: div()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
                         .child(crate::selectable::label(meta_text))
                         .into_any_element(),
-                    Some(
+                    sparkline: Some(
                         InteractiveSparkline::new(
                             "board-kpi-spark-credits",
                             spark_points,
@@ -437,24 +480,30 @@ impl StudioPanel {
                         )
                         .into_any_element(),
                     ),
-                )
+                })
             }
             BillingMode::FlowyApiKey => {
                 let bal_text = self.board_credits.balance.label(&self.i18n);
-                self.render_kpi_card(
-                    self.t("board.kpi_balance_only_title"),
-                    self.t("board.billing_badge_balance_only"),
-                    bal_text,
-                    String::new(),
-                    div()
+                let is_status_value = !matches!(
+                    self.board_credits.balance,
+                    CreditsViewState::Ready { .. }
+                );
+                self.render_kpi_card(KpiCard {
+                    selector: "board-kpi-credits",
+                    title: self.t("board.kpi_balance_only_title"),
+                    period_tag: self.t("board.billing_badge_balance_only"),
+                    value: bal_text,
+                    is_status_value,
+                    sub_value: String::new(),
+                    meta: div()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
                         .child(crate::selectable::label(
                             self.t("board.kpi_flowy_key_desc"),
                         ))
                         .into_any_element(),
-                    None,
-                )
+                    sparkline: None,
+                })
             }
             BillingMode::CustomThirdPartyKey { provider } => {
                 let provider_label = if provider.trim().is_empty() {
@@ -462,15 +511,17 @@ impl StudioPanel {
                 } else {
                     provider.clone()
                 };
-                self.render_kpi_card(
-                    self.t("board.kpi_billing_mode_title"),
-                    self.t("board.billing_no_credits_source"),
-                    self.tf(
+                self.render_kpi_card(KpiCard {
+                    selector: "board-kpi-credits",
+                    title: self.t("board.kpi_billing_mode_title"),
+                    period_tag: self.t("board.billing_no_credits_source"),
+                    value: self.tf(
                         "board.billing_byok_short",
                         &[("provider", &provider_label)],
                     ),
-                    String::new(),
-                    div()
+                    is_status_value: true,
+                    sub_value: String::new(),
+                    meta: div()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
                         .child(crate::selectable::label(self.tf(
@@ -478,23 +529,25 @@ impl StudioPanel {
                             &[("count", &local_period_tasks.to_string())],
                         )))
                         .into_any_element(),
-                    None,
-                )
+                    sparkline: None,
+                })
             }
-            BillingMode::SignedOut => self.render_kpi_card(
-                self.t("board.kpi_cloud_credits_title"),
-                self.t("board.billing_signed_out"),
-                self.t("board.billing_signed_out_title"),
-                String::new(),
-                div()
+            BillingMode::SignedOut => self.render_kpi_card(KpiCard {
+                selector: "board-kpi-credits",
+                title: self.t("board.kpi_cloud_credits_title"),
+                period_tag: self.t("board.billing_signed_out"),
+                value: self.t("board.billing_signed_out_title"),
+                is_status_value: true,
+                sub_value: String::new(),
+                meta: div()
                     .text_size(px(11.))
                     .text_color(self.theme.muted())
                     .child(crate::selectable::label(
                         self.t("board.kpi_signed_out_desc"),
                     ))
                     .into_any_element(),
-                None,
-            ),
+                sparkline: None,
+            }),
         }
     }
 

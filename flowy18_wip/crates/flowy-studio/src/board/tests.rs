@@ -4518,3 +4518,116 @@ fn context_reports_upgrade_independently_to_provider_reported_and_calibrate_sum(
     );
     assert_eq!(cache_hit_pct(128_000, 96_000), 75);
 }
+
+#[gpui::test]
+fn credits_error_kpi_card_headline_stays_within_card_inner_padding_in_english(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) = open_sized_board_modal_host(
+        cx,
+        "kpi-credits-error-overflow",
+        gpui::px(1040.),
+        gpui::px(820.),
+    );
+
+    // Baseline: Ready numeric KPI establishes the single-line Row 1 height
+    // (cannot compare sibling heights under `items_stretch()` + `h_full()`).
+    panel.update(&mut vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1040.0;
+        panel
+            .board_credits
+            .reset_for_mode(BillingMode::FlowyCloudJwt);
+        panel.board_credits.balance = CreditsViewState::Ready {
+            total: 88_888,
+            free: None,
+            daily: None,
+        };
+        panel.board_credits.consumption_day =
+            RemoteLoadState::Ready(ConsumptionSeries {
+                dim: ConsumptionDim::Day,
+                start_time: None,
+                end_time: None,
+                total: 12_500,
+                points: vec![ConsumptionPoint {
+                    bucket: "2026-12-04".into(),
+                    consumed: 12_500,
+                }],
+            });
+        cx.notify();
+    });
+    advance_chat_modal_frames(&mut vcx);
+
+    let ready_tasks_card = vcx
+        .debug_bounds("board-kpi-tasks-card")
+        .expect("tasks KPI card rendered");
+    let ready_credits_card = vcx
+        .debug_bounds("board-kpi-credits-card")
+        .expect("ready credits KPI card rendered");
+    let ready_numeric_value = vcx
+        .debug_bounds("board-kpi-credits-value")
+        .expect("ready numeric credits KPI value rendered");
+    assert!(
+        (f32::from(ready_credits_card.origin.y)
+            - f32::from(ready_tasks_card.origin.y))
+        .abs()
+            < 1.0,
+        "expected 4-column wide KPI row: credits={ready_credits_card:?}, tasks={ready_tasks_card:?}"
+    );
+    let ready_card_height = f32::from(ready_credits_card.size.height);
+    let ready_numeric_width = f32::from(ready_numeric_value.size.width);
+
+    // Long secondary error label (`sub_value`) must truncate first without
+    // squeezing the primary numeric KPI (`12,500`).
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_credits.balance = CreditsViewState::Error;
+        cx.notify();
+    });
+    advance_chat_modal_frames(&mut vcx);
+    let numeric_with_err_sub = vcx
+        .debug_bounds("board-kpi-credits-value")
+        .expect("numeric KPI value with error sub_value rendered");
+    assert!(
+        (f32::from(numeric_with_err_sub.size.width) - ready_numeric_width)
+            .abs()
+            < 1.0,
+        "long sub_value squeezed primary numeric KPI: before={ready_numeric_width}, after={numeric_with_err_sub:?}"
+    );
+
+    // Error headline (`Could not load credits` + `Left 88,888`) must stay
+    // strictly inside card inner padding without inflating Row 1 height.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_credits.balance = CreditsViewState::Ready {
+            total: 88_888,
+            free: None,
+            daily: None,
+        };
+        panel.board_credits.consumption_day = RemoteLoadState::Error;
+        cx.notify();
+    });
+    advance_chat_modal_frames(&mut vcx);
+
+    let credits_card = vcx
+        .debug_bounds("board-kpi-credits-card")
+        .expect("credits KPI card rendered");
+    let credits_value = vcx
+        .debug_bounds("board-kpi-credits-value")
+        .expect("credits KPI value rendered");
+
+    let right_inset = f32::from(credits_card.right() - credits_value.right());
+    assert!(
+        right_inset >= 12.0,
+        "credits KPI headline overflowed inner right padding: card={credits_card:?}, value={credits_value:?}, right_inset={right_inset}"
+    );
+    assert!(
+        f32::from(credits_card.size.height) <= ready_card_height + 2.0,
+        "credits KPI error state inflated row height vs ready baseline ({ready_card_height}): credits={credits_card:?}"
+    );
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
