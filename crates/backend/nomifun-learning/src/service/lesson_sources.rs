@@ -65,8 +65,11 @@ pub const LESSON_SOURCE_WIKI_MAX_TERMS: usize = 3;
 pub const LESSON_SOURCE_QUERY_MAX_TERMS: usize = 3;
 
 /// 查询词里课程语境词的拼入上限（round 2：课程标题/目标/基础声明里的
-/// 拉丁词元，如 `MySQL` / `InnoDB`——把引擎与语言名机械带进查询）。
-pub const LESSON_SOURCE_CONTEXT_MAX_TERMS: usize = 2;
+/// 拉丁词元，如 `MySQL` / `InnoDB`——把引擎与语言名机械带进查询。
+/// **round 2 补丁：2 → 3**——MVCC 课程的标题/目标出 `MVCC`、基础声明出
+/// `MySQL`/`InnoDB`，cap 2 会把最具体的 `InnoDB` 挤掉，而正是它让厂商
+/// 文档浮出）。
+pub const LESSON_SOURCE_CONTEXT_MAX_TERMS: usize = 3;
 
 /// 文件缓存根（数据目录下；`{search,wiki,page}/<sha256 归一化键>.json`）。
 pub const LESSON_SOURCE_CACHE_DIR: &str = "learning-web-cache";
@@ -190,6 +193,9 @@ pub struct LessonSourceTerms {
     pub wiki_terms: Vec<String>,
     /// zh 回退直查词（中文正名短形——en 全部落空才逐词直查）。
     pub wiki_zh_terms: Vec<String>,
+    /// 全部 taught 正名的概念短形（round 2 补丁：CJK 分支查询的标题锚——
+    /// snippet 命中不足以证明同题）。
+    pub concept_short_names: Vec<String>,
 }
 
 /// 维基语言（round 2：en 直查为主、zh 回退；同一 API 形状、不同主机）。
@@ -375,6 +381,14 @@ pub fn derive_lesson_source_terms(
         .filter(|short| !short.is_empty())
         .collect();
     wiki_zh_terms.truncate(LESSON_SOURCE_WIKI_MAX_TERMS);
+    // 概念短形（round 2 补丁）：CJK 分支查询的标题锚——去重保序。
+    let mut concept_short_names: Vec<String> = Vec::new();
+    for name in &names {
+        let short = short_concept_part(name);
+        if !short.is_empty() && !concept_short_names.contains(&short) {
+            concept_short_names.push(short);
+        }
+    }
     LessonSourceTerms {
         search_query,
         query_terms,
@@ -382,6 +396,7 @@ pub fn derive_lesson_source_terms(
         gate_terms,
         wiki_terms,
         wiki_zh_terms,
+        concept_short_names,
     }
 }
 
@@ -432,6 +447,19 @@ fn matching_gate_term(hit: &SearchHit, gate_terms: &[String]) -> Option<String> 
         .find(|term| {
             !term.is_empty() && (title.contains(term.as_str()) || snippet.contains(term.as_str()))
         })
+}
+
+/// 标题锚判定（round 2 补丁，真机一致性快照案：SQL Server「数据库快照」
+/// 页的摘要带着「一致性快照」字样、页面本身与事务隔离无关）：命中标题
+/// （归一化）含任一 taught 概念短形（归一化包含）。只用于 CJK 分支查询
+/// （概念短形查询）的保留条件——摘要命中不足以证明同题；拉丁分支维持
+/// 标题或摘要双通道。
+fn hit_title_anchors_concept(hit: &SearchHit, concept_short_names: &[String]) -> bool {
+    let title = normalize_for_match(&hit.title);
+    concept_short_names.iter().any(|name| {
+        let name = normalize_for_match(name);
+        !name.is_empty() && title.contains(&name)
+    })
 }
 
 /// 维基检索词健全性门 v2（round 2——v1 一刀切拒单词元，把 `mutex` /
@@ -1370,18 +1398,26 @@ pub async fn retrieve_lesson_reference_sources(
     // 计数的正身条目就排在搜索命中里，`wiki_via_direct_lookup` 整刀把它们
     // 挡在了资料之外）——留作候选，末位经取页缝抓正文；直查已覆盖同一
     // 词条才跳过（`covered_by_direct_lookup`）。
+    // round 2 补丁：CJK 分支查询（概念短形，别名池全空）只认标题锚——
+    // 命中标题须含任一 taught 概念短形；摘要命中不足以证明同题（一致性
+    // 快照案的 SQL Server 页）。拉丁分支维持标题或摘要双通道。
+    let cjk_only_query = terms.query_terms.is_empty();
     let mut official_hits: Vec<&SearchHit> = Vec::new();
     let mut encyclopedia_hit_targets: Vec<(&SearchHit, String)> = Vec::new();
     let mut hits_log: Vec<serde_json::Value> = Vec::new();
     for hit in &hits {
         let tier = classify_hit_tier(&hit.url);
         let matched = matching_gate_term(hit, &terms.gate_terms);
-        let (kept, reason) = match (matched.is_some(), tier) {
-            (false, _) => (false, "irrelevant"),
+        let (kept, reason) = if matched.is_none() {
+            (false, "irrelevant")
+        } else if tier == SourceTier::General {
             // ③级一般网页不注入（实测博客会背书同款错误）。
-            (true, SourceTier::General) => (false, "tier_general"),
+            (false, "tier_general")
+        } else if cjk_only_query && !hit_title_anchors_concept(hit, &terms.concept_short_names) {
+            (false, "title_only_for_cjk")
+        } else {
             // 官方与百科命中保留（百科在末位经取页缝抓正文——见下）。
-            (true, _) => (true, "kept"),
+            (true, "kept")
         };
         hits_log.push(serde_json::json!({
             "rank": hit.rank,
@@ -1910,37 +1946,50 @@ mod tests {
         assert_eq!(half.search_query, "求值策略");
     }
 
-    /// 派生（round 2 语境词边界）：cap 2、大小写不敏感去重、不在别名池的
-    /// 才收、按出现顺序（标题 → 目标 → 基础声明）；课程零拉丁词元 = 不拼。
+    /// 派生（round 2 语境词边界）：cap 3（round 2 补丁：MVCC 课程标题出
+    /// `MVCC`、基础声明出 `MySQL`/`InnoDB`——cap 2 会把最具体的 InnoDB
+    /// 挤掉）、大小写不敏感去重、不在别名池的才收、按出现顺序（标题 →
+    /// 目标 → 基础声明）；课程零拉丁词元 = 不拼。
     #[test]
     fn derive_terms_context_tokens_cap_dedup_and_exclusion() {
-        let terms = derive_with(
-            "按事务标识号判定行版本是否可见",
-            "MySQL 事务与 InnoDB 锁（MySQL 进阶）",
-            "对 InnoDB 的加锁路径做推理",
-            "已经用 MySQL 写过业务",
-            &[("事务标识号", "进阶")],
-            &[("事务标识号", &["SI"][..])],
-        );
-        // 别名池只剩 SI（纯缩写被弃）→ 查询退化为概念短形（无冒号 = 全标题），
-        // 语境词不拼。
-        assert!(terms.query_terms.is_empty());
-        assert_eq!(terms.search_query, "按事务标识号判定行版本是否可见");
-        // 语境词独立可考：别名池非空的形状下，MySQL/InnoDB 收、SI 不重复。
-        let with_alias = derive_with(
+        // round 2 补丁的靶形：标题出 MVCC，基础声明出 MySQL/InnoDB——三个
+        // 全进（cap 3）。
+        let mvcc = derive_with(
             "写偏斜",
-            "MySQL 事务与 InnoDB 锁",
-            "对 InnoDB 的加锁路径做推理",
-            "已经用 MySQL 写过业务",
+            "数据库事务隔离级别与 MVCC：从快照隔离到可串行化",
+            "理解 MVCC 与隔离级别的机理",
+            "已经用 MySQL 和 InnoDB 写过业务",
+            &[("写偏斜", "进阶")],
+            &[("写偏斜", &["write skew", "SI"][..])],
+        );
+        assert_eq!(mvcc.context_terms, vec!["MVCC".to_owned(), "MySQL".to_owned(), "InnoDB".to_owned()]);
+        // cap 3 = 截断线：第 4 个词元不挤进来；重复（跨字段与字段内）去重；
+        // 别名池成员（SI/write skew）不重复收。
+        let capped = derive_with(
+            "写偏斜",
+            "MySQL 事务与 InnoDB 锁、Redis 锁",
+            "对 InnoDB 与 Redis 的加锁路径做推理",
+            "已经用 PostgreSQL 写过业务",
             &[("写偏斜", "进阶")],
             &[("写偏斜", &["write skew", "SI"][..])],
         );
         assert_eq!(
-            with_alias.context_terms,
-            vec!["MySQL".to_owned(), "InnoDB".to_owned()]
+            capped.context_terms,
+            vec!["MySQL".to_owned(), "InnoDB".to_owned(), "Redis".to_owned()]
         );
-        // 中文别名不进拉丁池，也不构成语境词排除面之外的词（语境词只收
-        // 拉丁词元——CJK 课程零语境词）。
+        // 别名池只剩 SI（纯缩写被弃）→ 查询退化为概念短形（无冒号 = 全标题），
+        // 语境词不拼。
+        let no_alias = derive_with(
+            "按事务标识号判定行版本是否可见",
+            "MySQL 事务与 InnoDB 锁",
+            "对 InnoDB 的加锁路径做推理",
+            "",
+            &[("事务标识号", "进阶")],
+            &[("事务标识号", &["SI"][..])],
+        );
+        assert!(no_alias.query_terms.is_empty());
+        assert_eq!(no_alias.search_query, "按事务标识号判定行版本是否可见");
+        // 中文别名不进拉丁池（语境词只收拉丁词元——纯中文课程零语境词）。
         let no_latin = derive_with(
             "变量绑定：把名字关联到存放数据的位置",
             "系统学习编程语言的核心机制族",
@@ -2393,6 +2442,67 @@ mod tests {
                 .iter()
                 .all(|page| page["via"] == "official"),
             "百科命中兜底未发生（预算不越序）：{pages:?}"
+        );
+        reset_pacing_for_tests();
+    }
+
+    /// round 2 补丁（CJK 分支标题锚，一致性快照案）：概念零拉丁别名 →
+    /// 查询 = 中文短形 → ①②级命中只在**标题**含概念短形时保留；摘要命中
+    /// （SQL Server 页形状）以 `title_only_for_cjk` 拒。拉丁分支维持
+    /// 标题或摘要双通道——由 e2e（snippet 命中的官方页照常保留）覆盖。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cjk_branch_requires_title_anchor_on_kept_candidates() {
+        reset_pacing_for_tests();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_path_buf();
+        let now = Instant::now();
+        static TIERS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        let tiers =
+            TIERS.get_or_init(|| vec![("一致性快照".to_owned(), "进阶".to_owned())]);
+        let input = LessonSourceInput {
+            lesson_id: "lesson-cjk-anchor",
+            course_id: "course-1",
+            course_title: "并发控制",
+            course_goal: "理解事务隔离",
+            learner_basis: "",
+            lesson_title: "为一次读取固定一致性快照",
+            teaches_tiers: tiers,
+            aliases: &[],
+        };
+        let pages = canned_pages_factory();
+        let deps = LessonSourceDeps {
+            search: Some(&CjkAnchorSearch),
+            wiki: Some(&CannedWiki),
+            page_fetcher: &pages,
+            data_dir: Some(&data_dir),
+            clock: clock_at(now, Duration::ZERO),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        let rows = journal_rows(&data_dir);
+        let hits = rows[0]["hits"].as_array().expect("hits array");
+        assert_eq!(hits.len(), 2);
+        // (a) 摘要命中、标题无关（SQL Server 页形状）→ title_only_for_cjk。
+        assert_eq!(hits[0]["kept"], serde_json::json!(false));
+        assert_eq!(hits[0]["reason"], "title_only_for_cjk");
+        // (b) 标题含概念短形 → 保留并抓取（罐头 transaction-iso 页）。
+        assert_eq!(hits[1]["kept"], serde_json::json!(true));
+        assert_eq!(hits[1]["reason"], "kept");
+        let pages = rows[0]["pages"].as_array().expect("pages array");
+        assert!(
+            pages
+                .iter()
+                .any(|page| page["via"] == "official"
+                    && page["status"] == "ok"
+                    && page["url"]
+                        .as_str()
+                        .expect("url")
+                        .contains("transaction-iso"))
+        );
+        assert!(
+            fragments
+                .iter()
+                .any(|fragment| fragment.source_tier == Some(SourceTier::Official))
         );
         reset_pacing_for_tests();
     }
@@ -3257,6 +3367,41 @@ mod tests {
                     published_at: None,
                     rank: 1,
                 }],
+            })
+        }
+    }
+
+    /// CJK 分支标题锚的罐头搜索（round 2 补丁，一致性快照案形状）：
+    /// 第 1 命中摘要带概念词、标题无关（SQL Server 页形状）；第 2 命中
+    /// 标题含概念短形。
+    struct CjkAnchorSearch;
+    #[async_trait::async_trait]
+    impl SearchProvider for CjkAnchorSearch {
+        fn name(&self) -> &str {
+            "cjk-anchor"
+        }
+        async fn search(&self, _: SearchQuery) -> Result<SearchResult, WebError> {
+            Ok(SearchResult {
+                provider: "cjk-anchor".into(),
+                hits: vec![
+                    SearchHit {
+                        title: "数据库快照（SQL Server）- Microsoft Learn".into(),
+                        url: "https://learn.microsoft.com/zh-cn/sql/relational-databases/database-snapshots-ins"
+                            .into(),
+                        snippet: "数据库快照是一种一致性快照视图，记录某个时点的数据。"
+                            .into(),
+                        published_at: None,
+                        rank: 1,
+                    },
+                    SearchHit {
+                        title: "一致性快照与事务隔离的取舍".into(),
+                        url: "https://www.postgresql.org/docs/current/transaction-iso.html"
+                            .into(),
+                        snippet: "隔离级别总览。".into(),
+                        published_at: None,
+                        rank: 2,
+                    },
+                ],
             })
         }
     }
