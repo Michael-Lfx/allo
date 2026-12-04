@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Motivo de parada",
   "diag.tel_status": "HTTP / Código",
   "diag.tel_request_id": "ID de solicitud",
-  "diag.ctx_cache_hit": "Acierto de caché {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Acierto de caché {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Vista previa rápida de texto; abre el archivo en una aplicación externa para ver el diseño completo.",
+  "drawer.preview_office_truncated": "Se ha recortado la vista previa del documento por rendimiento; ábrelo externamente para verlo completo.",
+  "drawer.preview_office_invalid": "No se puede generar la vista previa rápida de este archivo de Office. Prueba a abrirlo en una aplicación externa.",
+  "drawer.preview_pptx_slides_count": "{count} diapositivas",
+  "drawer.preview_xlsx_sheet_fallback": "Hoja {index}",
+  "drawer.preview_xlsx_truncated_hint": "Se muestra un subconjunto limitado de hojas, filas y columnas; abre el archivo externamente para ver el libro completo."
 }

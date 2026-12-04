@@ -580,6 +580,17 @@ impl StudioPanel {
                         panel.emit_notice(Some("verify.card.failed"), cx);
                         return;
                     }
+                    match &body {
+                        PreviewBody::Workbook { sheets, .. } => {
+                            panel.preview_state.active_sheet = panel
+                                .preview_state
+                                .active_sheet
+                                .min(sheets.len().saturating_sub(1));
+                        }
+                        _ => {
+                            panel.preview_state.active_sheet = 0;
+                        }
+                    }
                     panel.preview_state.body = Some(body);
                     panel.preview_state.fingerprint = fingerprint;
                     cx.notify();
@@ -650,6 +661,26 @@ impl StudioPanel {
     ) {
         if self.preview_state.mode != mode {
             self.preview_state.mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_preview_active_sheet(
+        &mut self,
+        sheet_idx: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let max_idx = match &self.preview_state.body {
+            Some(PreviewBody::Workbook { sheets, .. }) => {
+                sheets.len().saturating_sub(1)
+            }
+            _ => 0,
+        };
+        let clamped = sheet_idx.min(max_idx);
+        if self.preview_state.active_sheet != clamped {
+            self.preview_state.active_sheet = clamped;
+            self.preview_state.copied_generation = None;
+            self.preview_state.copy_task = None;
             cx.notify();
         }
     }

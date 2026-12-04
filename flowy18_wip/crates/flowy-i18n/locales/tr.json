@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Durma nedeni",
   "diag.tel_status": "HTTP / Hata kodu",
   "diag.tel_request_id": "İstek kimliği",
-  "diag.ctx_cache_hit": "Önbellek isabeti {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Önbellek isabeti {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Hızlı metin önizlemesi; tam düzen için harici bir uygulamada açın.",
+  "drawer.preview_office_truncated": "Hızlı görüntüleme için belge önizlemesi kısaltıldı; tamamını görmek için harici olarak açın.",
+  "drawer.preview_office_invalid": "Bu Office dosyası için hızlı önizleme oluşturulamadı. Harici bir uygulamada açmayı deneyin.",
+  "drawer.preview_pptx_slides_count": "{count} slayt",
+  "drawer.preview_xlsx_sheet_fallback": "Sayfa {index}",
+  "drawer.preview_xlsx_truncated_hint": "Sayfaların, satırların ve sütunların sınırlı bir bölümü gösteriliyor; tam çalışma kitabı için harici olarak açın."
 }

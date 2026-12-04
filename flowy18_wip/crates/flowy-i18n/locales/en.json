@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Stop reason",
   "diag.tel_status": "HTTP / Code",
   "diag.tel_request_id": "Request ID",
-  "diag.ctx_cache_hit": "Cache hit {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Cache hit {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Quick text preview; open in an external app for full layout.",
+  "drawer.preview_office_truncated": "Document preview truncated for speed; open externally to view everything.",
+  "drawer.preview_office_invalid": "Unable to render a quick preview for this Office file. Try opening it in an external app.",
+  "drawer.preview_pptx_slides_count": "{count} slides",
+  "drawer.preview_xlsx_sheet_fallback": "Sheet {index}",
+  "drawer.preview_xlsx_truncated_hint": "Showing a bounded subset of sheets, rows, and columns; open externally for the full workbook."
 }

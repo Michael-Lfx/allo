@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Powód zatrzymania",
   "diag.tel_status": "HTTP / Kod błędu",
   "diag.tel_request_id": "ID żądania",
-  "diag.ctx_cache_hit": "Trafienie pamięci podręcznej {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Trafienie pamięci podręcznej {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Szybki podgląd tekstowy; otwórz w zewnętrznej aplikacji, aby zobaczyć pełny układ.",
+  "drawer.preview_office_truncated": "Podgląd dokumentu został skrócony dla płynności; otwórz plik zewnętrznie, aby zobaczyć całość.",
+  "drawer.preview_office_invalid": "Nie można utworzyć szybkiego podglądu tego pliku Office. Spróbuj otworzyć go w zewnętrznej aplikacji.",
+  "drawer.preview_pptx_slides_count": "Slajdy: {count}",
+  "drawer.preview_xlsx_sheet_fallback": "Arkusz {index}",
+  "drawer.preview_xlsx_truncated_hint": "Wyświetlany jest ograniczony zakres arkuszy, wierszy i kolumn; otwórz plik zewnętrznie, aby zobaczyć cały skoroszyt."
 }

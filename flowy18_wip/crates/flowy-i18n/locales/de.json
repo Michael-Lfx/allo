@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Abbruchgrund",
   "diag.tel_status": "HTTP / Fehlercode",
   "diag.tel_request_id": "Anfrage-ID",
-  "diag.ctx_cache_hit": "Cache-Treffer {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Cache-Treffer {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Schnelle Textvorschau; für das vollständige Layout in einer externen App öffnen.",
+  "drawer.preview_office_truncated": "Dokumentvorschau aus Leistungsgründen gekürzt; für den gesamten Inhalt extern öffnen.",
+  "drawer.preview_office_invalid": "Für diese Office-Datei konnte keine Schnellvorschau erstellt werden. Bitte extern öffnen.",
+  "drawer.preview_pptx_slides_count": "{count} Folien",
+  "drawer.preview_xlsx_sheet_fallback": "Blatt {index}",
+  "drawer.preview_xlsx_truncated_hint": "Es wird nur ein begrenzter Teil der Blätter, Zeilen und Spalten angezeigt; für die ganze Arbeitsmappe extern öffnen."
 }

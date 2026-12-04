@@ -905,4 +905,52 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn office_drawer_preview_copy_is_localized_across_all_locales() {
+        let mut i18n = I18n::embedded("Flowy");
+        let keys = [
+            "drawer.preview_office_quick_hint",
+            "drawer.preview_office_truncated",
+            "drawer.preview_office_invalid",
+            "drawer.preview_pptx_slides_count",
+            "drawer.preview_xlsx_sheet_fallback",
+            "drawer.preview_xlsx_truncated_hint",
+        ];
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            for key in keys {
+                let raw = i18n.t(key);
+                assert!(!raw.trim().is_empty(), "{}: {key}", locale.code());
+                assert_ne!(raw, key, "{}: {key}", locale.code());
+                assert!(
+                    !raw.contains('\u{00b7}'),
+                    "{}: {key} must not contain U+00B7",
+                    locale.code()
+                );
+                if locale != Locale::En {
+                    assert_ne!(
+                        raw,
+                        i18n.messages[&Locale::En][key],
+                        "{}: {key} fell back to English",
+                        locale.code()
+                    );
+                }
+            }
+            let slides =
+                i18n.tf("drawer.preview_pptx_slides_count", &[("count", "12")]);
+            assert!(
+                slides.contains("12") && !slides.contains('{'),
+                "{}: drawer.preview_pptx_slides_count placeholder failure -> {slides}",
+                locale.code()
+            );
+            let sheet = i18n
+                .tf("drawer.preview_xlsx_sheet_fallback", &[("index", "3")]);
+            assert!(
+                sheet.contains('3') && !sheet.contains('{'),
+                "{}: drawer.preview_xlsx_sheet_fallback placeholder failure -> {sheet}",
+                locale.code()
+            );
+        }
+    }
 }

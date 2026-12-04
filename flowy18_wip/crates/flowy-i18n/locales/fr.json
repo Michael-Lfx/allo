@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Motif d'arrêt",
   "diag.tel_status": "HTTP / Code d'erreur",
   "diag.tel_request_id": "ID de requête",
-  "diag.ctx_cache_hit": "Cache utilisé {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Cache utilisé {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Aperçu texte rapide ; ouvrez le fichier dans une application externe pour la mise en page complète.",
+  "drawer.preview_office_truncated": "Aperçu du document tronqué pour rester fluide ; ouvrez-le en externe pour tout consulter.",
+  "drawer.preview_office_invalid": "Impossible de générer un aperçu rapide pour ce fichier Office. Essayez de l'ouvrir dans une application externe.",
+  "drawer.preview_pptx_slides_count": "{count} diapositives",
+  "drawer.preview_xlsx_sheet_fallback": "Feuille {index}",
+  "drawer.preview_xlsx_truncated_hint": "Affichage d'un extrait limité de feuilles, lignes et colonnes ; ouvrez le classeur en externe pour tout voir."
 }

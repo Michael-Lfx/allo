@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Motivo de detención",
   "diag.tel_status": "HTTP / Código",
   "diag.tel_request_id": "ID de petición",
-  "diag.ctx_cache_hit": "Aciertos en caché {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Aciertos en caché {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Vista previa rápida de texto; abre el archivo en una app externa para ver el formato completo.",
+  "drawer.preview_office_truncated": "Se recortó la vista previa del documento para mantener la fluidez; ábrelo externamente para ver todo.",
+  "drawer.preview_office_invalid": "No se pudo mostrar la vista previa rápida de este archivo de Office. Intenta abrirlo en una app externa.",
+  "drawer.preview_pptx_slides_count": "{count} diapositivas",
+  "drawer.preview_xlsx_sheet_fallback": "Hoja {index}",
+  "drawer.preview_xlsx_truncated_hint": "Se muestra una parte acotada de hojas, filas y columnas; abre el archivo externamente para ver el libro completo."
 }

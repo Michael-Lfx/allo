@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Motivo di arresto",
   "diag.tel_status": "HTTP / Codice",
   "diag.tel_request_id": "ID richiesta",
-  "diag.ctx_cache_hit": "Hit cache {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Hit cache {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Anteprima rapida del testo; apri in un'app esterna per il layout completo.",
+  "drawer.preview_office_truncated": "Anteprima del documento troncata per fluidità; aprilo esternamente per vedere tutto.",
+  "drawer.preview_office_invalid": "Impossibile creare un'anteprima rapida per questo file Office. Prova ad aprirlo in un'app esterna.",
+  "drawer.preview_pptx_slides_count": "{count} diapositive",
+  "drawer.preview_xlsx_sheet_fallback": "Foglio {index}",
+  "drawer.preview_xlsx_truncated_hint": "Visualizzazione limitata di fogli, righe e colonne; apri esternamente per la cartella di lavoro completa."
 }

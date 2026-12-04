@@ -2399,3 +2399,571 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+// --- PR-C: Layered Office Quick Preview Unit & GPUI Tests ---
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, body) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(body);
+        let len = u32::try_from(body.len()).expect("entry len fits u32");
+        let name_len =
+            u16::try_from(name_bytes.len()).expect("name len fits u16");
+        let local_offset = u32::try_from(out.len()).expect("offset fits u32");
+
+        out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(body);
+
+        central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u32.to_le_bytes());
+        central.extend_from_slice(&local_offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = u32::try_from(out.len()).expect("cd offset fits u32");
+    let cd_size = u32::try_from(central.len()).expect("cd size fits u32");
+    let count = u16::try_from(entries.len()).expect("entry count fits u16");
+    out.extend_from_slice(&central);
+
+    out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out
+}
+
+fn sample_docx_bytes() -> Vec<u8> {
+    build_stored_zip(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Project Summary</w:t></w:r></w:p>
+    <w:p><w:r><w:t>All milestones completed on schedule.</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#,
+        ),
+    ])
+}
+
+fn sample_multi_sheet_xlsx_bytes() -> Vec<u8> {
+    build_stored_zip(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Q1 Metrics" sheetId="1" r:id="rId1"/>
+    <sheet name="Team Roster" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Region</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Sales</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>North</t></is></c>
+      <c r="B2"><v>880</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Lead</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Role</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Lin</t></is></c>
+      <c r="B2" t="inlineStr"><is><t>Design</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+        ),
+    ])
+}
+
+fn sample_pptx_bytes() -> Vec<u8> {
+    build_stored_zip(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+</Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "ppt/presentation.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId1"/>
+    <p:sldId id="257" r:id="rId2"/>
+  </p:sldIdLst>
+</p:presentation>"#,
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "ppt/slides/slide1.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Launch Roadmap</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="3" name="Body 1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Beta ships in May.</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>"#,
+        ),
+        (
+            "ppt/slides/slide2.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="Body 2"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Customer rollout checklist.</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>"#,
+        ),
+    ])
+}
+
+fn try_create_symlink(
+    original: &std::path::Path,
+    link: &std::path::Path,
+) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(original, link).expect("symlink");
+        true
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_file(original, link) {
+            Ok(()) => true,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314) =>
+            {
+                false
+            }
+            Err(error) => panic!("failed to create test symlink: {error}"),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (original, link);
+        false
+    }
+}
+
+#[test]
+fn office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely()
+{
+    let dir = scratch("office-loader", "suite");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+
+    let docx = dir.join("summary.docx");
+    std::fs::write(&docx, sample_docx_bytes()).expect("write docx");
+    let (body, fp) = crate::drawer::load_file_preview_with_fingerprint(
+        docx.to_str().expect("utf8 path"),
+    );
+    assert!(fp.is_some());
+    match body {
+        PreviewBody::OfficeDocument {
+            markdown,
+            truncated,
+            bytes,
+        } => {
+            assert!(!truncated);
+            assert!(bytes > 0);
+            assert!(markdown.contains("Project Summary"), "{markdown}");
+            assert!(
+                markdown.contains("All milestones completed on schedule."),
+                "{markdown}"
+            );
+        }
+        other => panic!("expected OfficeDocument, got {other:?}"),
+    }
+
+    let xlsx = dir.join("metrics.xlsx");
+    std::fs::write(&xlsx, sample_multi_sheet_xlsx_bytes()).expect("write xlsx");
+    let (body, fp) = crate::drawer::load_file_preview_with_fingerprint(
+        xlsx.to_str().expect("utf8 path"),
+    );
+    assert!(fp.is_some());
+    match body {
+        PreviewBody::Workbook {
+            sheets,
+            truncated_sheets,
+            bytes,
+        } => {
+            assert!(!truncated_sheets);
+            assert!(bytes > 0);
+            assert_eq!(sheets.len(), 2);
+            assert_eq!(sheets[0].name, "Q1 Metrics");
+            assert_eq!(sheets[0].headers, vec!["Region", "Sales"]);
+            assert_eq!(sheets[0].rows, vec![vec!["North", "880"]]);
+            assert_eq!(sheets[1].name, "Team Roster");
+            assert_eq!(sheets[1].headers, vec!["Lead", "Role"]);
+            assert_eq!(sheets[1].rows, vec![vec!["Lin", "Design"]]);
+        }
+        other => panic!("expected Workbook, got {other:?}"),
+    }
+
+    let pptx = dir.join("roadmap.pptx");
+    std::fs::write(&pptx, sample_pptx_bytes()).expect("write pptx");
+    let (body, fp) = crate::drawer::load_file_preview_with_fingerprint(
+        pptx.to_str().expect("utf8 path"),
+    );
+    assert!(fp.is_some());
+    match body {
+        PreviewBody::PresentationOutline {
+            slide_count,
+            outline_markdown,
+            truncated,
+            bytes,
+        } => {
+            assert_eq!(slide_count, 2);
+            assert!(!truncated);
+            assert!(bytes > 0);
+            assert!(
+                outline_markdown.contains("## 1. Launch Roadmap"),
+                "{outline_markdown}"
+            );
+            assert!(
+                outline_markdown.contains("Beta ships in May."),
+                "{outline_markdown}"
+            );
+            assert!(
+                outline_markdown.contains("## 2. Slide 2"),
+                "{outline_markdown}"
+            );
+        }
+        other => panic!("expected PresentationOutline, got {other:?}"),
+    }
+
+    // Corrupt .docx fails closed with localized notice (never panics).
+    let bad_docx = dir.join("corrupt.docx");
+    std::fs::write(&bad_docx, b"not a valid ooxml zip")
+        .expect("write bad docx");
+    let (body, fp) = crate::drawer::load_file_preview_with_fingerprint(
+        bad_docx.to_str().expect("utf8 path"),
+    );
+    assert!(fp.is_some());
+    assert!(matches!(
+        body,
+        PreviewBody::Notice("drawer.preview_office_invalid")
+    ));
+
+    // Corrupt .pptx gracefully falls back to DocumentCard so fullscreen/external open stay usable.
+    let bad_pptx = dir.join("exotic.pptx");
+    std::fs::write(&bad_pptx, b"corrupt pptx payload").expect("write bad pptx");
+    let (body, fp) = crate::drawer::load_file_preview_with_fingerprint(
+        bad_pptx.to_str().expect("utf8 path"),
+    );
+    assert!(fp.is_some());
+    assert!(matches!(
+        body,
+        PreviewBody::DocumentCard {
+            kind: DocumentKind::Pptx,
+            ..
+        }
+    ));
+
+    // Symlink to a valid .docx is rejected fail-closed before reading bytes.
+    let link = dir.join("linked.docx");
+    if try_create_symlink(&docx, &link) {
+        let (body, fp) = crate::drawer::load_file_preview_with_fingerprint(
+            link.to_str().expect("utf8 path"),
+        );
+        assert!(fp.is_none());
+        assert!(matches!(body, PreviewBody::Notice("chat.preview_missing")));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_fullscreen(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "office-drawer-preview", true);
+    let work_dir = root.join("office-fixtures");
+    std::fs::create_dir_all(&work_dir).expect("fixture dir");
+    let docx_path = work_dir.join("brief.docx");
+    let xlsx_path = work_dir.join("budget.xlsx");
+    let pptx_path = work_dir.join("deck.pptx");
+    std::fs::write(&docx_path, sample_docx_bytes()).expect("write docx");
+    std::fs::write(&xlsx_path, sample_multi_sheet_xlsx_bytes())
+        .expect("write xlsx");
+    std::fs::write(&pptx_path, sample_pptx_bytes()).expect("write pptx");
+
+    let fullscreen_events: std::rc::Rc<std::cell::RefCell<Vec<String>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events_sink = fullscreen_events.clone();
+    let sub = cx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, event, _| {
+            if let crate::panel::StudioEvent::PreviewLocalFile(path) = event {
+                events_sink.borrow_mut().push(path.clone());
+            }
+        })
+    });
+
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.drawer_open = true;
+        panel.set_preview_file(
+            Some(docx_path.to_string_lossy().into_owned()),
+            cx,
+        );
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+
+    // 1. DOCX renders with honest quick-preview hint and supports Source mode.
+    panel.read_with(cx, |panel, _| {
+        assert!(matches!(
+            panel.preview_state.body,
+            Some(PreviewBody::OfficeDocument { .. })
+        ));
+    });
+    assert!(
+        cx.debug_bounds("drawer-office-docx-body").is_some(),
+        "DOCX preview body must mount"
+    );
+    assert!(
+        cx.debug_bounds("drawer-office-quick-hint").is_some(),
+        "DOCX honest quick-preview hint must mount"
+    );
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_state_mode(crate::drawer::PreviewMode::Source, cx);
+    });
+    draw_settled(cx);
+    assert!(
+        cx.debug_bounds("drawer-source-scroll").is_some(),
+        "DOCX Source mode must mount source viewer"
+    );
+
+    // 2. Multi-sheet XLSX renders sheet 1, then clicking sheet tab 2 switches `active_sheet`
+    //    and renders sheet 2 cells + updates copyable TSV to sheet 2.
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_file(
+            Some(xlsx_path.to_string_lossy().into_owned()),
+            cx,
+        );
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.preview_state.active_sheet, 0);
+        assert!(matches!(
+            panel.preview_state.body,
+            Some(PreviewBody::Workbook { ref sheets, .. }) if sheets.len() == 2
+        ));
+    });
+    assert!(
+        cx.debug_bounds("drawer-office-xlsx-body").is_some(),
+        "XLSX workbook body must mount"
+    );
+    assert!(
+        cx.debug_bounds("drawer-xlsx-active-sheet-0").is_some(),
+        "Sheet 1 must render initially"
+    );
+    let sheet_tab_2 = cx
+        .debug_bounds("drawer-xlsx-sheet-1")
+        .expect("Sheet 2 tab button must mount for multi-sheet workbook");
+    cx.simulate_click(sheet_tab_2.center(), gpui::Modifiers::none());
+    draw_settled(cx);
+
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.preview_state.active_sheet, 1,
+            "Clicking sheet tab 2 must switch active_sheet to 1"
+        );
+        if let Some(PreviewBody::Workbook { sheets, .. }) =
+            &panel.preview_state.body
+        {
+            assert_eq!(sheets[1].name, "Team Roster");
+            assert!(sheets[1].raw_tsv.contains("Lin\tDesign"));
+        } else {
+            panic!("expected Workbook body");
+        }
+    });
+    assert!(
+        cx.debug_bounds("drawer-xlsx-active-sheet-1").is_some(),
+        "Sheet 2 table container must render after clicking sheet tab 2"
+    );
+    assert!(
+        cx.debug_bounds("preview-table").is_some(),
+        "Native grid table preview must render for active sheet 2"
+    );
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_state_mode(crate::drawer::PreviewMode::Source, cx);
+    });
+    draw_settled(cx);
+    assert!(
+        cx.debug_bounds("drawer-source-scroll").is_some(),
+        "XLSX Source TSV mode must mount source viewer for active sheet 2"
+    );
+
+    // 3. PPTX resets `active_sheet`, renders outline + quick hint + fullscreen slide deck action.
+    let pptx_str = pptx_path.to_string_lossy().into_owned();
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_file(Some(pptx_str.clone()), cx);
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.preview_state.active_sheet, 0,
+            "Opening a new file must reset active_sheet to 0"
+        );
+        assert!(matches!(
+            panel.preview_state.body,
+            Some(PreviewBody::PresentationOutline { slide_count: 2, .. })
+        ));
+    });
+    assert!(
+        cx.debug_bounds("drawer-office-pptx-body").is_some(),
+        "PPTX outline body must mount"
+    );
+    let fullscreen_btn = cx
+        .debug_bounds("drawer-pptx-fullscreen")
+        .expect("PPTX fullscreen visual slide deck button must mount");
+    cx.simulate_click(fullscreen_btn.center(), gpui::Modifiers::none());
+    draw_settled(cx);
+    assert_eq!(
+        fullscreen_events.borrow().as_slice(),
+        &[pptx_str],
+        "Clicking PPTX fullscreen action must emit StudioEvent::PreviewLocalFile"
+    );
+
+    drop(sub);
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

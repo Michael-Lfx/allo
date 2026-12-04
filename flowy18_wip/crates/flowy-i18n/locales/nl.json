@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Stopreden",
   "diag.tel_status": "HTTP / Foutcode",
   "diag.tel_request_id": "Aanvraag-ID",
-  "diag.ctx_cache_hit": "Cachetreffer {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Cachetreffer {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Snelle tekstvoorvertoning; open in een externe app voor de volledige opmaak.",
+  "drawer.preview_office_truncated": "Documentvoorvertoning ingekort voor snelheid; open extern om alles te bekijken.",
+  "drawer.preview_office_invalid": "Kan geen snelle voorvertoning laden voor dit Office-bestand. Probeer het extern te openen.",
+  "drawer.preview_pptx_slides_count": "{count} dia's",
+  "drawer.preview_xlsx_sheet_fallback": "Blad {index}",
+  "drawer.preview_xlsx_truncated_hint": "Toont een beperkt deel van de werkbladen, rijen en kolommen; open extern voor de volledige werkmap."
 }

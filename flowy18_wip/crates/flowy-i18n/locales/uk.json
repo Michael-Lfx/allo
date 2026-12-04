@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Причина зупинки",
   "diag.tel_status": "HTTP / Код помилки",
   "diag.tel_request_id": "ID запиту",
-  "diag.ctx_cache_hit": "Влучання кешу {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Влучання кешу {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Швидкий текстовий перегляд; для повного макета відкрийте файл у зовнішній програмі.",
+  "drawer.preview_office_truncated": "Попередній перегляд документа скорочено для швидкодії; відкрийте його зовні, щоб переглянути все.",
+  "drawer.preview_office_invalid": "Не вдалося створити швидкий перегляд цього файлу Office. Спробуйте відкрити його у зовнішній програмі.",
+  "drawer.preview_pptx_slides_count": "Слайдів: {count}",
+  "drawer.preview_xlsx_sheet_fallback": "Аркуш {index}",
+  "drawer.preview_xlsx_truncated_hint": "Показано обмежену частину аркушів, рядків і стовпців; відкрийте файл зовні для перегляду всієї книги."
 }

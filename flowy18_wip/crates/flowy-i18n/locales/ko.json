@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "중단 사유",
   "diag.tel_status": "HTTP / 오류 코드",
   "diag.tel_request_id": "요청 ID",
-  "diag.ctx_cache_hit": "캐시 적중 {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "캐시 적중 {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "텍스트 중심의 빠른 미리보기입니다. 전체 서식은 외부 앱에서 열어 확인하세요.",
+  "drawer.preview_office_truncated": "원활한 표시를 위해 문서 미리보기를 일부 생략했습니다. 전체 내용은 외부 앱에서 확인하세요.",
+  "drawer.preview_office_invalid": "이 Office 파일의 빠른 미리보기를 불러올 수 없습니다. 외부 앱으로 열어 확인해 보세요.",
+  "drawer.preview_pptx_slides_count": "슬라이드 {count}장",
+  "drawer.preview_xlsx_sheet_fallback": "시트 {index}",
+  "drawer.preview_xlsx_truncated_hint": "원활한 표시를 위해 일부 시트, 행 및 열만 표시합니다. 전체 통합 문서는 외부 앱에서 열어 확인하세요."
 }

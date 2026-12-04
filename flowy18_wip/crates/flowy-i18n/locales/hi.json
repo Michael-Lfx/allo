@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "रुकने का कारण",
   "diag.tel_status": "HTTP / त्रुटि कोड",
   "diag.tel_request_id": "अनुरोध ID",
-  "diag.ctx_cache_hit": "कैश हिट {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "कैश हिट {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "त्वरित पाठ पूर्वावलोकन; पूर्ण लेआउट के लिए किसी बाहरी ऐप में खोलें।",
+  "drawer.preview_office_truncated": "तेज़ प्रदर्शन के लिए दस्तावेज़ पूर्वावलोकन छोटा किया गया है; पूरा देखने के लिए बाहर खोलें।",
+  "drawer.preview_office_invalid": "इस Office फ़ाइल का त्वरित पूर्वावलोकन तैयार नहीं किया जा सका। इसे किसी बाहरी ऐप में खोलकर देखें।",
+  "drawer.preview_pptx_slides_count": "{count} स्लाइड",
+  "drawer.preview_xlsx_sheet_fallback": "शीट {index}",
+  "drawer.preview_xlsx_truncated_hint": "शीट, पंक्तियों और कॉलम का सीमित भाग दिखाया जा रहा है; पूरी वर्कबुक के लिए बाहरी ऐप में खोलें।"
 }

@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "終了理由",
   "diag.tel_status": "HTTP / エラーコード",
   "diag.tel_request_id": "リクエスト ID",
-  "diag.ctx_cache_hit": "キャッシュ一致 {pct}%（{tokens}）"
+  "diag.ctx_cache_hit": "キャッシュ一致 {pct}%（{tokens}）",
+  "drawer.preview_office_quick_hint": "テキスト中心の簡易プレビューです。完全なレイアウトは外部アプリで開いてください。",
+  "drawer.preview_office_truncated": "表示速度を保つためプレビューを途中で省略しました。全体は外部アプリでご確認ください。",
+  "drawer.preview_office_invalid": "この Office ファイルの簡易プレビューを生成できませんでした。外部アプリで開いてお試しください。",
+  "drawer.preview_pptx_slides_count": "スライド {count} 枚",
+  "drawer.preview_xlsx_sheet_fallback": "シート {index}",
+  "drawer.preview_xlsx_truncated_hint": "表示速度を保つため一部のシート、行、列のみ表示しています。全体は外部アプリで開いてください。"
 }

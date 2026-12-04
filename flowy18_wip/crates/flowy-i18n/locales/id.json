@@ -1310,5 +1310,11 @@
   "diag.tel_stop_reason": "Alasan berhenti",
   "diag.tel_status": "HTTP / Kode",
   "diag.tel_request_id": "ID permintaan",
-  "diag.ctx_cache_hit": "Hit cache {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Hit cache {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Pratinjau teks cepat; buka di aplikasi eksternal untuk tata letak lengkap.",
+  "drawer.preview_office_truncated": "Pratinjau dokumen dipotong agar tetap lancar; buka di aplikasi eksternal untuk melihat semuanya.",
+  "drawer.preview_office_invalid": "Tidak dapat menampilkan pratinjau cepat untuk file Office ini. Coba buka di aplikasi eksternal.",
+  "drawer.preview_pptx_slides_count": "{count} slide",
+  "drawer.preview_xlsx_sheet_fallback": "Lembar {index}",
+  "drawer.preview_xlsx_truncated_hint": "Menampilkan sebagian lembar, baris, dan kolom; buka di aplikasi eksternal untuk buku kerja lengkap."
 }
