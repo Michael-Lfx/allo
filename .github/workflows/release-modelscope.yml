@@ -7,10 +7,12 @@ on:
       - "!v*.*.*-*"
       - "unibuddy-v*.*.*"
       - "!unibuddy-v*.*.*-*"
+      - "peladnclaw-v*.*.*"
+      - "!peladnclaw-v*.*.*-*"
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing vX.Y.Z or unibuddy-vX.Y.Z tag (builds Windows, macOS, and Linux)
+        description: Existing vX.Y.Z, unibuddy-vX.Y.Z, or peladnclaw-vX.Y.Z tag (builds Windows, macOS, and Linux)
         required: true
         type: string
 
@@ -64,10 +66,10 @@ jobs:
           else
             tag="$PUSH_TAG"
           fi
-          # Accept the Flowy and UniBuddy release families; reject prerelease and
+          # Accept the Flowy, UniBuddy, and PeladnClaw release families; reject prerelease and
           # legacy per-platform suffixes before checking out arbitrary refs.
-          if [[ ! "$tag" =~ ^(unibuddy-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid release tag: $tag (expected vX.Y.Z or unibuddy-vX.Y.Z)" >&2
+          if [[ ! "$tag" =~ ^(unibuddy-|peladnclaw-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag: $tag (expected vX.Y.Z, unibuddy-vX.Y.Z, or peladnclaw-vX.Y.Z)" >&2
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -102,6 +104,16 @@ jobs:
             windows_channel_config="apps/desktop/tauri.channel.unibuddy.windows.conf.json"
             macos_channel_config="apps/desktop/tauri.channel.unibuddy.macos.conf.json"
             linux_channel_config="apps/desktop/tauri.channel.unibuddy.linux.conf.json"
+            publish_github="false"
+          elif [[ "$RELEASE_TAG" =~ ^peladnclaw-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            version="${BASH_REMATCH[1]}"
+            profile="peladnclaw"
+            product_name="PeladnClaw"
+            product_config="apps/desktop/tauri.peladnclaw.conf.json"
+            channel_root="PeladnClaw_channels"
+            windows_channel_config="apps/desktop/tauri.channel.peladnclaw.windows.conf.json"
+            macos_channel_config="apps/desktop/tauri.channel.peladnclaw.macos.conf.json"
+            linux_channel_config="apps/desktop/tauri.channel.peladnclaw.linux.conf.json"
             publish_github="false"
           else
             echo "Invalid release tag: $RELEASE_TAG" >&2
@@ -156,6 +168,8 @@ jobs:
         run: |
           if [[ "$RELEASE_PROFILE" == "unibuddy" ]]; then
             bun run --filter=./ui build --mode unibuddy
+          elif [[ "$RELEASE_PROFILE" == "peladnclaw" ]]; then
+            bun run --filter=./ui build --mode peladnclaw
           else
             bun run build:ui
           fi

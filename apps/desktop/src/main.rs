@@ -2428,7 +2428,10 @@ fn show_fatal_dialog_on_main_thread(
     app
         .dialog()
         .message(message)
-        .title("Flowy backend unavailable")
+        .title(format!(
+            "{} backend unavailable",
+            ota_mirrors::display_name_for_identifier(&app.config().identifier, "Flowy")
+        ))
         .kind(MessageDialogKind::Error)
         .show(move |_| {
             if exit_coordinator.is_exit_allowed() {
@@ -2643,7 +2646,10 @@ fn complete_main_thread_setup(
         .unwrap_or_else(default_main_window_geometry);
     let win_builder =
         tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::App("index.html".into()))
-            .title(app.package_info().name.as_str())
+            .title(ota_mirrors::display_name_for_identifier(
+                &app.config().identifier,
+                app.package_info().name.as_str(),
+            ))
             .inner_size(
                 main_window_geometry.initial_width,
                 main_window_geometry.initial_height,
@@ -2944,7 +2950,10 @@ fn reconcile_companion_windows(
                 // Placeholder title for the brief pre-load frame; the companion page
                 // overwrites it with the companion's custom name once its profile loads
                 // (see setTitle in pages/companion/index.tsx). Never the lowercase engine id.
-                .title("Flowy")
+                .title(ota_mirrors::display_name_for_identifier(
+                    &app.config().identifier,
+                    "Flowy",
+                ))
                 // Matches DEFAULT_DESK (characters/index.ts): figure + minimal chrome,
                 // no reserved bubble headroom (the page grows the window on demand).
                 // Keeping these in sync avoids a visible startup resize for built-ins.
@@ -3039,10 +3048,12 @@ fn main() -> std::process::ExitCode {
     // see a packaged Chrome there. The backend crate has no Tauri dependency;
     // this env var is the seam (see nomifun_app::browser_resource).
     let tauri_context = generated_tauri_context();
-    if tauri_context.config().identifier == "com.unibuddy.desktop" {
+    if let Some(channel) =
+        ota_mirrors::product_channel_for_identifier(&tauri_context.config().identifier)
+    {
         // SAFETY: Tauri's runtime threads are only created by .run() below.
         unsafe {
-            std::env::set_var("NOMIFUN_PRODUCT_CHANNEL", "unibuddy");
+            std::env::set_var("NOMIFUN_PRODUCT_CHANNEL", channel);
         }
     }
     if let Ok(resource_dir) = tauri::utils::platform::resource_dir(

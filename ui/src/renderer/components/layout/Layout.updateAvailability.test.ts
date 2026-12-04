@@ -14,7 +14,7 @@ const layoutCss = readFileSync(new URL('../../styles/layout.css', import.meta.ur
 describe('global update availability entry', () => {
   test('shows the running app version beside the Flowy wordmark', () => {
     expect(layoutSource.includes("const healthGet = httpGet<{ version?: string }>('/health');")).toBe(true);
-    expect(layoutSource.includes("className='sider-brand-lockup collapsed-hidden'")).toBe(true);
+    expect(layoutSource.includes("classNames('sider-brand-lockup collapsed-hidden'")).toBe(true);
     expect(layoutSource.includes("className='sidebar-app-version'>v{appVersion}</span>")).toBe(true);
     expect(layoutCss.includes('.sider-brand-lockup {')).toBe(true);
     expect(layoutCss.includes('align-items: center')).toBe(true);

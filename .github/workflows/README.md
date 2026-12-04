@@ -210,3 +210,22 @@ bun run verify:modelscope -- --channel linux --api-host modelscope.ai --repo flo
 ```
 
 Pinned SDK: `scripts/requirements-modelscope.txt`.
+
+### PeladnClaw product profile
+
+`peladnclaw-vX.Y.Z` uses the same Windows/macOS/Linux jobs and existing signing
+and upload secrets. The tag version must match the root Cargo workspace version.
+The workflow selects UI mode `peladnclaw`, `tauri.peladnclaw.conf.json`, and the
+three `tauri.channel.peladnclaw.<os>.conf.json` overlays. The runtime channel is
+`Peladn`, and the artifact product name is `PeladnClaw`; the UI, window, and tray
+show `Peladn Claw`.
+
+The update pointers are `allo/PeladnClaw_channels/<os>/latest.json` on both
+ModelScope hosts. Artifacts remain under `allo/<os>/vX.Y.Z/` with a `PeladnClaw_`
+prefix (or `PeladnClaw.app.tar.gz` on macOS). This profile skips every GitHub
+Release upload and does not consume the shared GitHub latest pointer. Workflow
+permissions and signing identities are unchanged; no new workflow is introduced.
+
+For manual publication use `--product PeladnClaw --channel-root PeladnClaw_channels`
+with `make:latest`, and `--channel-root PeladnClaw_channels` on upload, verification,
+and rollback commands. Follow the two-phase upload sequence above.

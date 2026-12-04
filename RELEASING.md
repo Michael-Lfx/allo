@@ -373,3 +373,18 @@ See:
 2. Attach platform artifacts.
 3. Update website/download links.
 4. Watch issues for install, updater, and migration regressions.
+
+## PeladnClaw Desktop Channel
+
+PeladnClaw uses channel identifier `Peladn` and display name `Peladn Claw`.
+Use `bun run dev:peladnclaw` for the allo Tauri + React desktop development loop
+and `bun run build:peladnclaw` for a local native package. Release tags use
+`peladnclaw-vX.Y.Z`, with the version matching the root Cargo workspace. The
+existing three-platform ModelScope workflow selects the channel overlays,
+reuses the existing signing/upload setup, and skips GitHub Release publication.
+
+Publish update pointers only to `allo/PeladnClaw_channels/<platform>/latest.json`.
+Run `make:latest` with `--product PeladnClaw --channel-root PeladnClaw_channels`
+and pass the same channel root to upload, verify, and rollback commands.
+The channel's clients exclude the shared GitHub latest pointer. See the
+PeladnClaw section in `BUILD_RELEASE.zh-CN.md` for the full configuration map.

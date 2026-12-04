@@ -7,6 +7,7 @@ import UnoCSS from 'unocss/vite';
 import tailwindcss from '@tailwindcss/vite';
 import unoConfig from './uno.config.ts';
 import { createUiBuildManifest } from '../scripts/ui-build-manifest';
+import { renderBrandHtml } from './scripts/brand-html';
 
 const uiPackage = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as {
   version: string;
@@ -80,11 +81,11 @@ function uiBuildManifestPlugin(): Plugin {
   };
 }
 
-function brandHtmlPlugin(brandName: string): Plugin {
+function brandHtmlPlugin(env: Record<string, string>): Plugin {
   return {
     name: 'nomifun-brand-html',
     transformIndexHtml(html) {
-      return html.replaceAll('__BRAND_NAME__', brandName);
+      return renderBrandHtml(html, env);
     },
   };
 }
@@ -141,7 +142,6 @@ const codeMirrorRuntimeVersions = Object.fromEntries(
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, 'VITE_');
-  const brandName = env.VITE_BRAND_NAME?.trim() || 'Flowy';
   // WebUI dev mode (`vite --mode webdev`, driven by the UI `dev:web` script and
   // the root `dev:webui` one-click). The SPA is served by Vite (with HMR) but the
   // auth backend + API + WebSocket live in the separate `nomifun-web` host. The
@@ -228,7 +228,7 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       UnoCSS({ ...unoConfig }),
       uiBuildManifestPlugin(),
-      brandHtmlPlugin(brandName),
+      brandHtmlPlugin(env),
     ],
     define: {
       __NOMI_BUILD_ID__: JSON.stringify(buildId),

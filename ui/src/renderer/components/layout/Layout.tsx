@@ -65,6 +65,7 @@ import { useTranslation } from 'react-i18next';
 import '@renderer/styles/layout.css';
 
 const healthGet = httpGet<{ version?: string }>('/health');
+const hasCustomBrand = BRAND_NAME !== 'Flowy';
 
 const useDebug = () => {
   const [count, setCount] = useState(0);
@@ -732,13 +733,15 @@ const Layout: React.FC<{
                     >
                       <BrandLogo className='absolute inset-0 w-full h-full object-cover' />
                     </div>
-                    <div className='sider-brand-lockup collapsed-hidden'>
+                    <div className={classNames('sider-brand-lockup collapsed-hidden', {
+                      'sider-brand-lockup--custom': hasCustomBrand,
+                    })}>
                       <div className='sider-wordmark text-t-primary'>
                         <TechText
                           text={BRAND_NAME}
                           fontWeight={600}
-                          fontSize={22}
-                          letterSpacing={0.12}
+                          fontSize={hasCustomBrand ? 16 : 22}
+                          letterSpacing={hasCustomBrand ? 0 : 0.12}
                           align='left'
                           reveal='letter'
                           dashLength={4}

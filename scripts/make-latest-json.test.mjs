@@ -94,9 +94,12 @@ describe('make:latest --from-dir', () => {
     expect(readFileSync(channelYml, 'utf8')).toContain('manifest: unibuddy_channels/windows/latest.json');
   });
 
-  test('rejects a known product paired with the wrong channel root', () => {
+  test.each([
+    ['UniBuddy', 'unibuddy_channels'],
+    ['PeladnClaw', 'PeladnClaw_channels'],
+  ])('rejects %s paired with the wrong channel root', (product, channelRoot) => {
     const dir = mkdtempSync(join(tmpdir(), 'make-latest-unibuddy-mismatch-'));
-    const artifact = 'UniBuddy_1.2.3_x64-setup.exe';
+    const artifact = `${product}_1.2.3_x64-setup.exe`;
     writeFileSync(join(dir, artifact), 'x64-bin');
     writeFileSync(join(dir, `${artifact}.sig`), 'x64-sig');
 
@@ -109,7 +112,7 @@ describe('make:latest --from-dir', () => {
         '--channel',
         'windows',
         '--product',
-        'UniBuddy',
+        product,
         '--channel-root',
         'channels',
         '--version',
@@ -121,6 +124,25 @@ describe('make:latest --from-dir', () => {
     );
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('UniBuddy 必须使用 --channel-root unibuddy_channels');
+    expect(result.stderr).toContain(`${product} 必须使用 --channel-root ${channelRoot}`);
+  });
+
+  test('PeladnClaw defaults to its case-sensitive update channel', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'make-latest-peladnclaw-'));
+    const artifact = 'PeladnClaw_1.2.3_x64-setup.exe';
+    writeFileSync(join(dir, artifact), 'x64-bin');
+    writeFileSync(join(dir, `${artifact}.sig`), 'peladnclaw-sig');
+    const out = join(dir, 'latest.json');
+    const pointer = join(dir, 'channel.yml');
+    const result = spawnSync(process.execPath, [
+      script, '--host', 'modelscope', '--channel', 'windows', '--product', 'PeladnClaw',
+      '--version', '1.2.3', '--from-dir', dir, '--out', out, '--channel-yml', pointer,
+    ], { encoding: 'utf8' });
+    expect(result.status).toBe(0);
+    const manifest = JSON.parse(readFileSync(out, 'utf8'));
+    expect(manifest.notes).toBe('PeladnClaw v1.2.3');
+    expect(manifest.platforms['windows-x86_64'].signature).toBe('peladnclaw-sig');
+    expect(manifest.platforms['windows-x86_64'].url).toContain(`FilePath=allo/windows/v1.2.3/${artifact}`);
+    expect(readFileSync(pointer, 'utf8')).toContain('manifest: PeladnClaw_channels/windows/latest.json');
   });
 });

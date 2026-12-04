@@ -122,6 +122,23 @@ test('Windows ARM64 package passes without the x64-only vcruntime140_1.dll', asy
   }
 });
 
+test('PeladnClaw Windows resources are discovered in the app subdirectory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'peladnclaw-windows-'));
+  try {
+    const app = join(root, 'app');
+    const bin = join(app, 'bin');
+    await mkdir(join(bin, 'voice-licenses'), { recursive: true });
+    await writeFile(join(app, 'PeladnClaw.exe'), pe(0x8664));
+    await writeFile(join(bin, 'voice-companion.exe'), pe(0x8664));
+    await writeFile(join(bin, 'rg.exe'), pe(0x8664));
+    for (const dll of REQUIRED_VC_REDIST_DLLS) await writeFile(join(bin, dll), pe(0x8664));
+    for (const name of REQUIRED_LICENSES) await writeFile(join(bin, 'voice-licenses', name), 'valid license\n');
+    expect(verifyExtractedTree(root, { platform: 'windows', arch: 'x64' }).problems).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('missing daemon fails', async () => {
   const { root, arch } = await makeTree({ daemon: false });
   try {
