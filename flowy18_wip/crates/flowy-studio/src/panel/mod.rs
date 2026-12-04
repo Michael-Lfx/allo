@@ -418,14 +418,13 @@ pub struct StudioPanel {
     /// Composer drafts keyed by session, so switching tasks does not leak text.
     drafts: std::collections::HashMap<String, String>,
     /// Single active WeChat-style reply quote shown above the composer.
-    pub(crate) active_quote: Option<crate::composer::ActiveQuote>,
+    pub(crate) active_quote: Option<crate::quote::ActiveQuote>,
     /// Explicit task-card revision target pinning the next prompt cleanly.
     pub(crate) revision_target: Option<crate::composer::ActiveRevisionTarget>,
     /// Session id that `active_quote` currently belongs to (`None` for Home draft).
     quote_session: Option<String>,
     /// Per-session quoted reply drafts so switching tasks keeps quotes isolated.
-    draft_quotes:
-        std::collections::HashMap<String, crate::composer::ActiveQuote>,
+    draft_quotes: std::collections::HashMap<String, crate::quote::ActiveQuote>,
     _quote_sub: gpui::Subscription,
     /// Prompt text waiting for the next render, which is the first point after
     /// most callers where a `Window` is available to install it.
@@ -1551,26 +1550,30 @@ impl StudioPanel {
 
     fn handle_composer_token_action(
         &mut self,
-        action: &crate::composer::TokenVisualAction,
+        action: &crate::context_chips::ContextChipAction,
         cx: &mut Context<'_, Self>,
     ) {
         match action {
-            crate::composer::TokenVisualAction::RevealWorkspaceFile(path) => {
+            crate::context_chips::ContextChipAction::RevealWorkspaceFile(
+                path,
+            ) => {
                 self.reveal_file(&path.to_string_lossy(), cx);
             }
-            crate::composer::TokenVisualAction::PreviewArtifact(id) => {
+            crate::context_chips::ContextChipAction::PreviewArtifact(id) => {
                 cx.emit(StudioEvent::PreviewArtifact(id.clone()));
             }
-            crate::composer::TokenVisualAction::OpenConversation(sid) => {
+            crate::context_chips::ContextChipAction::OpenConversation(sid) => {
                 self.open_session(sid, cx);
             }
-            crate::composer::TokenVisualAction::OpenExternalUrl(url) => {
+            crate::context_chips::ContextChipAction::OpenExternalUrl(url) => {
                 if url.starts_with("https://") || url.starts_with("http://") {
                     let _ = open::that(url);
                 }
             }
-            crate::composer::TokenVisualAction::InspectSkill(_)
-            | crate::composer::TokenVisualAction::InspectPastedSnippet(_) => {}
+            crate::context_chips::ContextChipAction::InspectSkill(_)
+            | crate::context_chips::ContextChipAction::InspectPastedSnippet(
+                _,
+            ) => {}
         }
     }
 }
@@ -1631,7 +1634,7 @@ impl Render for StudioPanel {
                             self.t("composer.home_recovery_prefix")
                         )
                     };
-                    crate::composer::banners::DraftRecoveryBannerSpec {
+                    crate::composer::DraftRecoveryBannerSpec {
                         preview_excerpt,
                         restore_label: self.t("composer.restore_home_draft"),
                         dismiss_label: self.t("composer.dismiss_home_draft"),

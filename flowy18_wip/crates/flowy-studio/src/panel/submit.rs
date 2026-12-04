@@ -75,16 +75,15 @@ impl StudioPanel {
 
     pub(crate) fn set_active_quote(
         &mut self,
-        role: crate::composer::QuoteRole,
+        role: crate::quote::QuoteRole,
         raw_text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        let excerpt = crate::composer::make_quote_excerpt(raw_text);
+        let excerpt = crate::quote::make_quote_excerpt(raw_text);
         if excerpt.is_empty() {
             return;
         }
-        self.active_quote =
-            Some(crate::composer::ActiveQuote { role, excerpt });
+        self.active_quote = Some(crate::quote::ActiveQuote { role, excerpt });
         self.quote_session = self.agent.active_session_id();
         cx.notify();
     }

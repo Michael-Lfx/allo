@@ -37,7 +37,7 @@ impl ChatFeed {
         base: String,
         raw_text: &str,
     ) -> String {
-        let snippet = crate::composer::truncate_quote_excerpt(raw_text, 28);
+        let snippet = crate::quote::truncate_quote_excerpt(raw_text, 28);
         if snippet.is_empty() {
             base
         } else {
@@ -49,7 +49,7 @@ impl ChatFeed {
         &self,
         row_id: u64,
         hover_group: SharedString,
-        role: crate::composer::QuoteRole,
+        role: crate::quote::QuoteRole,
         action_text: String,
         align_end: bool,
         cx: &Context<'_, Self>,
@@ -82,10 +82,10 @@ impl ChatFeed {
             &'static str,
             &'static str,
         ) = match role {
-            crate::composer::QuoteRole::User => {
+            crate::quote::QuoteRole::User => {
                 ("chat-user-action-bar", "chat-user-copy", "chat-user-quote")
             }
-            crate::composer::QuoteRole::Assistant => (
+            crate::quote::QuoteRole::Assistant => (
                 "chat-final-action-bar",
                 "chat-copy-reply",
                 "chat-quote-reply",
@@ -396,7 +396,7 @@ impl ChatFeed {
                 let row_id = self.row_ids[index];
                 let hover_group =
                     SharedString::from(format!("msg-hover-{row_id}"));
-                let (quoted, body) = crate::composer::split_quoted_prompt(text);
+                let (quoted, body) = crate::quote::split_quoted_prompt(text);
                 let action_text = if body.is_empty() {
                     text.clone()
                 } else {
@@ -633,7 +633,7 @@ impl ChatFeed {
                     .child(self.bubble_action_bar(
                         row_id,
                         hover_group,
-                        crate::composer::QuoteRole::User,
+                        crate::quote::QuoteRole::User,
                         action_text,
                         true,
                         cx,
@@ -742,7 +742,7 @@ impl ChatFeed {
                         col.child(self.bubble_action_bar(
                             row_id,
                             hover_group,
-                            crate::composer::QuoteRole::Assistant,
+                            crate::quote::QuoteRole::Assistant,
                             display_text.to_owned(),
                             false,
                             cx,

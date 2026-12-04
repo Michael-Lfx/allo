@@ -1182,11 +1182,11 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
         events.lock().unwrap().as_slice(),
         &[
             QuoteMessage {
-                role: crate::composer::QuoteRole::Assistant,
+                role: crate::quote::QuoteRole::Assistant,
                 text: "已完成最新汇总结论。".into(),
             },
             QuoteMessage {
-                role: crate::composer::QuoteRole::User,
+                role: crate::quote::QuoteRole::User,
                 text: "请基于上文继续核对".into(),
             },
         ]

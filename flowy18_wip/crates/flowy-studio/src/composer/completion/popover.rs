@@ -10,12 +10,12 @@ use gpui::{
     point, prelude::*, px,
 };
 
-use crate::composer::host::{CompletionAcceptOutcome, ComposerEvent};
-use crate::composer::mention_search::{
+use crate::composer::completion::mention_search::{
     BuiltinSlashAction, MentionCandidate, MentionCategory,
 };
-use crate::composer::token_catalog::ComposerTokenKind;
+use crate::composer::state::{CompletionAcceptOutcome, ComposerEvent};
 use crate::composer::view::ComposerView;
+use crate::context_chips::ContextChipKind;
 use crate::file_kind::{self, FileKind};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, gpui::Action)]
@@ -78,14 +78,17 @@ const POPUP_WIDTH: f32 = 336.0;
 const POPUP_MAX_HEIGHT: f32 = 252.0;
 
 impl ComposerView {
-    pub(super) fn current_highlight_top(&self) -> f32 {
+    pub(in crate::composer) fn current_highlight_top(&self) -> f32 {
         let rows = self.popup_row_tops();
         rows.get(self.host.mention_search().selected_index())
             .copied()
             .unwrap_or(0.0)
     }
 
-    pub(super) fn update_highlight_target(&mut self, prev_top: f32) {
+    pub(in crate::composer) fn update_highlight_target(
+        &mut self,
+        prev_top: f32,
+    ) {
         let next_top = self.current_highlight_top();
         if (next_top - self.highlight_target_top).abs() > 0.5 {
             self.highlight_prev_top = prev_top;
@@ -111,7 +114,7 @@ impl ComposerView {
         tops
     }
 
-    pub(super) fn confirm_popup_selection(
+    pub(in crate::composer) fn confirm_popup_selection(
         &mut self,
         explicit_index: Option<usize>,
         window: &mut Window,
@@ -205,7 +208,7 @@ impl ComposerView {
         }
     }
 
-    pub(super) fn caret_completion_popover(
+    pub(in crate::composer) fn caret_completion_popover(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -472,10 +475,10 @@ impl ComposerView {
             Some(FileKind::Spreadsheet)
         );
         match item.token_kind {
-            ComposerTokenKind::Skill => {
+            ContextChipKind::Skill => {
                 (StrokeGlyph::Sparkles, self.theme.status_active().into())
             }
-            ComposerTokenKind::WorkspaceFile => {
+            ContextChipKind::WorkspaceFile => {
                 let is_dir = matches!(
                     item.reference,
                     Some(ContextReference::WorkspaceFile { is_dir: true, .. })
@@ -489,7 +492,7 @@ impl ComposerView {
                 };
                 (glyph, self.theme.status_active().into())
             }
-            ComposerTokenKind::DeliverableArtifact => (
+            ContextChipKind::DeliverableArtifact => (
                 if is_sheet {
                     StrokeGlyph::Table
                 } else {
@@ -497,16 +500,16 @@ impl ComposerView {
                 },
                 self.theme.status_verified().into(),
             ),
-            ComposerTokenKind::ConversationThread => {
+            ContextChipKind::ConversationThread => {
                 (StrokeGlyph::MessageSquare, self.theme.muted().into())
             }
-            ComposerTokenKind::ExternalUrl => {
+            ContextChipKind::ExternalUrl => {
                 (StrokeGlyph::Link2, self.theme.status_active().into())
             }
-            ComposerTokenKind::PastedSnippet => {
+            ContextChipKind::PastedSnippet => {
                 (StrokeGlyph::FileText, self.theme.status_attention().into())
             }
-            ComposerTokenKind::ConnectorResource => {
+            ContextChipKind::ConnectorResource => {
                 (StrokeGlyph::Plug, self.theme.muted().into())
             }
         }

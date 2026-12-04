@@ -8,6 +8,7 @@ pub use automation_page::{
 mod board;
 mod chat;
 mod composer;
+mod context_chips;
 mod credits;
 mod drawer;
 mod feed;
@@ -21,6 +22,7 @@ mod motion;
 mod panel;
 mod pending_card;
 pub mod ports;
+mod quote;
 mod router_works;
 pub(crate) mod selectable;
 mod starter;

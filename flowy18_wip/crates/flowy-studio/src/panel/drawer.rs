@@ -950,7 +950,7 @@ impl StudioPanel {
             &[("name", &name), ("path", &display)],
         );
         self.set_active_quote(
-            crate::composer::QuoteRole::Assistant,
+            crate::quote::QuoteRole::Assistant,
             &quote_text,
             cx,
         );
@@ -981,7 +981,7 @@ impl StudioPanel {
         } else {
             // Preserve the user's in-progress draft and attach fix context as a quote.
             self.set_active_quote(
-                crate::composer::QuoteRole::Assistant,
+                crate::quote::QuoteRole::Assistant,
                 &fix_text,
                 cx,
             );

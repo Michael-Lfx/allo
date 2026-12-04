@@ -2202,17 +2202,17 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
 
         // Second quote replaces first quote cleanly (single-quote WeChat semantics).
         panel.set_active_quote(
-            crate::composer::QuoteRole::Assistant,
+            crate::quote::QuoteRole::Assistant,
             "第一条长引用：先查环境诊断",
             cx,
         );
         panel.set_active_quote(
-            crate::composer::QuoteRole::User,
+            crate::quote::QuoteRole::User,
             &"第二条超长中文引用摘要：".repeat(16),
             cx,
         );
         let quote = panel.active_quote.as_ref().expect("latest quote kept");
-        assert_eq!(quote.role, crate::composer::QuoteRole::User);
+        assert_eq!(quote.role, crate::quote::QuoteRole::User);
         assert!(quote.excerpt.chars().count() <= 160);
         assert!(quote.excerpt.ends_with('\u{2026}'));
     });
@@ -2234,7 +2234,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
     // Switching sessions isolates quotes per conversation.
     panel.update(cx, |panel, cx| {
         panel.set_active_quote(
-            crate::composer::QuoteRole::Assistant,
+            crate::quote::QuoteRole::Assistant,
             "会话 A 的关键结论",
             cx,
         );
@@ -2365,7 +2365,7 @@ fn quote_session_sync_covers_home_project_and_artifact_transitions(
         *sid_b.borrow_mut() = b.clone();
         panel.open_session(&a, cx);
         panel.set_active_quote(
-            crate::composer::QuoteRole::Assistant,
+            crate::quote::QuoteRole::Assistant,
             "会话 A 的待保留引用",
             cx,
         );
@@ -7060,8 +7060,8 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
         // clears stale legacy draft_quotes (O-11), and is idempotent on double-click (R-13).
         panel.draft_quotes.insert(
             "legacy-std-1".to_owned(),
-            crate::composer::ActiveQuote {
-                role: crate::composer::QuoteRole::User,
+            crate::quote::ActiveQuote {
+                role: crate::quote::QuoteRole::User,
                 excerpt: "stale quote".to_owned(),
             },
         );

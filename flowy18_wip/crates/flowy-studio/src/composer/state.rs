@@ -1,42 +1,40 @@
-//! Composer input-domain host: surface mode, completion trigger + search
-//! lifecycle, token catalog, draft persistence, and submit transaction /
-//! rollback.
+//! Composer input-domain state machine: surface mode, completion trigger +
+//! search lifecycle, inline token catalog delegation, draft persistence, and
+//! submit transaction / rollback.
 
-use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
-use flowy_agent::{
-    MAX_SKILL_INVOCATIONS, Model, PromptSubmission, SkillInvocationRef,
-};
+use flowy_agent::{Model, PromptSubmission, SkillInvocationRef};
 use flowy_ui::{InputContent, RichTextarea};
 use gpui::{App, Entity, SharedString, Window};
 use gpui_kit::base::input::TextareaState;
 
 use crate::composer::attachment_tray::AttachmentTrayState;
-use crate::composer::banners::{
-    ActiveQuote, ActiveRevisionTarget, DraftRecoveryBannerSpec,
-};
-use crate::composer::draft_store::{
-    ComposerDraftSnapshot, ComposerDraftStore, DraftAttachmentRecord,
-    HOME_DRAFT_KEY,
-};
-use crate::composer::mention_search::{
+use crate::composer::banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
+use crate::composer::completion::mention_search::{
     BuiltinSlashAction, ConversationThreadMentionSource,
     DeliverableArtifactMentionSource, DeliverableMentionSeed, MentionCandidate,
-    MentionSearchMachine, MentionSource, ThreadMentionSeed,
+    MentionCategory, MentionSearchMachine, MentionSource, ThreadMentionSeed,
     search_slash_candidates,
 };
-use crate::composer::submission_compiler::compile_prompt_submission;
-use crate::composer::token_catalog::{
-    ComposerTokenCatalog, ComposerTokenKind, ComposerTokenMetadata,
-    TokenVisualAction, skill_token_metadata,
-};
-use crate::composer::trigger_machine::{
+use crate::composer::completion::trigger_machine::{
     TriggerKind, TriggerMatch, TriggerStateMachine,
 };
+use crate::composer::input::inline_tokens::{
+    ComposerTokenCatalog, ComposerTokenMetadata, SkillInsertOutcome,
+    remove_byte_range_preserving_tokens,
+};
+use crate::composer::persistence::draft_staging::gc_orphan_staged_files;
+use crate::composer::persistence::draft_store::{
+    ComposerDraftSnapshot, ComposerDraftStore, DraftAttachmentRecord,
+    DraftLoadStatus, HOME_DRAFT_KEY,
+};
+use crate::composer::persistence::submission_compiler::compile_prompt_submission;
+use crate::context_chips::{ContextChipAction, ContextChipKind};
 use crate::ports::SkillChip;
+use crate::quote::ActiveQuote;
 
 /// Explicit composer surface presentation mode shared across Home and Chat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,7 +68,7 @@ pub enum ComposerEvent {
     /// Built-in `/new` slash command triggered from the completion popover.
     NewTask,
     /// Inline token clicked inside `RichTextarea`.
-    TokenActivated(TokenVisualAction),
+    TokenActivated(ContextChipAction),
 }
 
 /// Pushed read-only snapshot from `StudioPanel` so `ComposerView` stays
@@ -101,6 +99,36 @@ pub struct ComposerViewState {
     pub add_menu_open: bool,
 }
 
+impl ComposerViewState {
+    #[must_use]
+    pub fn initial(model: Model) -> Self {
+        Self {
+            surface_mode: ComposerSurfaceMode::HomeDraft,
+            active_session_id: None,
+            model,
+            model_menu_open: false,
+            running: false,
+            stopping: false,
+            legacy_standard_session: false,
+            model_label: SharedString::default(),
+            cloud_ready: false,
+            show_workspace_picker: true,
+            workspace_menu_open: false,
+            workspace_label: SharedString::default(),
+            workspace_full_path: None,
+            workspace_bound: false,
+            mention_workspace_root: None,
+            installed_skills: Vec::new(),
+            deliverables: Vec::new(),
+            threads: Vec::new(),
+            active_quote: None,
+            revision_target: None,
+            draft_recovery: None,
+            add_menu_open: false,
+        }
+    }
+}
+
 /// Captured pre-submit input snapshot allowing atomic rollback if a submission
 /// fails before handoff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,16 +137,6 @@ pub struct PendingSubmitTransaction {
     pub active_quote: Option<ActiveQuote>,
     pub attachments: Vec<DraftAttachmentRecord>,
     pub draft_key: String,
-}
-
-/// Outcome of inserting or deduplicating an inline Skill pill.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SkillInsertOutcome {
-    Inserted,
-    FocusedExisting(String),
-    LimitReached,
-    DeferredByEditor,
-    Failed,
 }
 
 /// Outcome of accepting the currently highlighted `@` or `/` completion row.
@@ -154,21 +172,15 @@ impl ComposerHost {
     #[must_use]
     pub fn new(store_root: Option<&std::path::Path>) -> Self {
         let (draft_store, load_status) = store_root.map_or_else(
-            || {
-                (
-                    ComposerDraftStore::in_memory(),
-                    crate::composer::draft_store::DraftLoadStatus::NotFound,
-                )
-            },
+            || (ComposerDraftStore::in_memory(), DraftLoadStatus::NotFound),
             ComposerDraftStore::load,
         );
         if let Some(root) = store_root
-            && load_status
-                != crate::composer::draft_store::DraftLoadStatus::CorruptRecovered
+            && load_status != DraftLoadStatus::CorruptRecovered
         {
             let (ref_ids, ref_paths) =
                 draft_store.referenced_staging_ids_and_paths();
-            let _ = crate::composer::staged_storage::gc_orphan_staged_files(
+            let _ = gc_orphan_staged_files(
                 root,
                 &ref_ids,
                 &ref_paths,
@@ -236,9 +248,7 @@ impl ComposerHost {
             self.mention_search
                 .candidates()
                 .iter()
-                .filter(|item| {
-                    item.category != crate::composer::mention_search::MentionCategory::WorkspaceFiles
-                })
+                .filter(|item| item.category != MentionCategory::WorkspaceFiles)
                 .cloned(),
         );
         self.mention_search.apply_results(seq, combined)
@@ -398,7 +408,7 @@ impl ComposerHost {
             return Some(CompletionAcceptOutcome::BuiltinAction(action));
         }
 
-        if candidate.token_kind == ComposerTokenKind::Skill
+        if candidate.token_kind == ContextChipKind::Skill
             && let Some(skill) = &candidate.skill
         {
             return match self.insert_or_focus_skill(
@@ -463,23 +473,11 @@ impl ComposerHost {
     /// Returns unique mounted inline Skill IDs from `content` in document order.
     #[must_use]
     pub fn mounted_skill_ids(&self, content: &InputContent) -> Vec<String> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for span in content.tokens() {
-            if let Some(id) =
-                skill_id_for_token(span.token(), &self.token_catalog)
-                && seen.insert(id.clone())
-            {
-                out.push(id);
-            }
-        }
-        out
+        self.token_catalog.mounted_skill_ids(content)
     }
 
     /// Shared inline Skill insertion path for `/` completion, `+` menu,
-    /// Starters, and skill-launcher handoffs. Deduplicates by exact `skill_id`
-    /// (focusing any existing pill instead of duplicating) and caps at
-    /// `MAX_SKILL_INVOCATIONS` (`5`).
+    /// Starters, and skill-launcher handoffs.
     pub fn insert_or_focus_skill(
         &mut self,
         skill: &SkillInvocationRef,
@@ -488,84 +486,24 @@ impl ComposerHost {
         window: &mut Window,
         cx: &mut App,
     ) -> SkillInsertOutcome {
-        let content = RichTextarea::read_content(prompt, cx);
-        if let Some((token_id, existing_range)) = find_mounted_skill_span(
-            &content,
-            &self.token_catalog,
-            &skill.skill_id,
-        ) {
-            let caret_after = existing_range.end..existing_range.end;
-            if let Some(range) = replace_range {
-                remove_byte_range_preserving_tokens(
-                    prompt,
-                    range,
-                    Some(caret_after),
-                    window,
-                    cx,
-                );
-            } else {
-                prompt.update(cx, |editor, cx| {
-                    editor.set_selected_range(caret_after, cx);
-                });
-            }
-            return SkillInsertOutcome::FocusedExisting(token_id);
-        }
-
-        if self.mounted_skill_ids(&content).len() >= MAX_SKILL_INVOCATIONS {
-            if let Some(range) = replace_range {
-                remove_byte_range_preserving_tokens(
-                    prompt, range, None, window, cx,
-                );
-            }
-            return SkillInsertOutcome::LimitReached;
-        }
-
-        let (token_id, meta) =
-            skill_token_metadata(&skill.skill_id, &skill.display_label);
-        let token = ComposerTokenCatalog::build_inline_token(&token_id, &meta);
-        match RichTextarea::insert_token(
-            prompt,
+        self.token_catalog.insert_or_focus_skill(
+            skill,
             replace_range,
-            token,
+            prompt,
             window,
             cx,
-        ) {
-            Ok(true) => {
-                self.token_catalog.register(token_id, meta);
-                SkillInsertOutcome::Inserted
-            }
-            Ok(false) => SkillInsertOutcome::DeferredByEditor,
-            Err(err) => {
-                tracing::debug!(
-                    target: "flowy.composer",
-                    error = ?err,
-                    "inline skill token insertion skipped"
-                );
-                SkillInsertOutcome::Failed
-            }
-        }
+        )
     }
 
     /// Builds an [`InputContent`] pre-populated with a mounted Skill inline
-    /// token followed by optional `prompt_body` (used for windowless queued
-    /// handoffs like `new_task_with_installed_skill` and Home Starters).
+    /// token followed by optional `prompt_body`.
     pub fn prepare_skill_prefill_content(
         &mut self,
         skill: &SkillChip,
         prompt_body: &str,
     ) -> InputContent {
-        let (token_id, meta) = skill_token_metadata(&skill.id, &skill.title);
-        let token = ComposerTokenCatalog::build_inline_token(&token_id, &meta);
-        let canonical_len = meta.canonical_text.len();
-        let text = if prompt_body.trim().is_empty() {
-            format!("{} ", meta.canonical_text)
-        } else {
-            format!("{} {prompt_body}", meta.canonical_text)
-        };
-        self.token_catalog.register(token_id, meta);
-        InputContent::new(text)
-            .with_token(0..canonical_len, token)
-            .unwrap_or_else(|_| InputContent::new(prompt_body.to_owned()))
+        self.token_catalog
+            .prepare_skill_prefill_content(skill, prompt_body)
     }
 
     /// Registers newly auto-detected inline token metadata (e.g. L1 link pills).
@@ -754,88 +692,4 @@ impl ComposerHost {
     pub fn popup_candidates(&self) -> &[MentionCandidate] {
         self.mention_search.candidates()
     }
-}
-
-fn skill_id_for_token(
-    token: &flowy_ui::InlineToken,
-    catalog: &ComposerTokenCatalog,
-) -> Option<String> {
-    if let Some(meta) = catalog.get(token.id().as_ref()) {
-        if meta.kind == ComposerTokenKind::Skill {
-            return meta.skill.as_ref().map(|s| s.skill_id.clone()).or_else(
-                || token.id().strip_prefix("skill:").map(str::to_owned),
-            );
-        }
-        return None;
-    }
-    token.id().strip_prefix("skill:").map(str::to_owned)
-}
-
-fn find_mounted_skill_span(
-    content: &InputContent,
-    catalog: &ComposerTokenCatalog,
-    target_skill_id: &str,
-) -> Option<(String, Range<usize>)> {
-    let target = target_skill_id.trim();
-    content.tokens().iter().find_map(|span| {
-        let id = skill_id_for_token(span.token(), catalog)?;
-        (id == target).then(|| (span.token().id().to_string(), span.range()))
-    })
-}
-
-fn remove_byte_range_preserving_tokens(
-    prompt: &Entity<TextareaState>,
-    remove_range: Range<usize>,
-    focus_after: Option<Range<usize>>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    prompt.update(cx, |editor, cx| {
-        let current = editor.content();
-        let text = current.text();
-        let start = remove_range.start.min(text.len());
-        let end = remove_range.end.min(text.len());
-        if start > end
-            || !text.is_char_boundary(start)
-            || !text.is_char_boundary(end)
-        {
-            return;
-        }
-        let delta = end - start;
-        let mut next_text = String::with_capacity(text.len() - delta);
-        next_text.push_str(&text[..start]);
-        next_text.push_str(&text[end..]);
-
-        let mut next_content = InputContent::new(next_text);
-        for span in current.tokens() {
-            let sr = span.range();
-            if sr.end <= start {
-                if let Ok(updated) =
-                    next_content.clone().with_token(sr, span.token().clone())
-                {
-                    next_content = updated;
-                }
-            } else if sr.start >= end {
-                let shifted = (sr.start - delta)..(sr.end - delta);
-                if let Ok(updated) = next_content
-                    .clone()
-                    .with_token(shifted, span.token().clone())
-                {
-                    next_content = updated;
-                }
-            }
-        }
-        editor.set_value(next_content, window, cx);
-        let sel = match focus_after {
-            Some(target) => {
-                if target.start >= end {
-                    (target.start - delta)..(target.end - delta)
-                } else {
-                    target
-                }
-            }
-            None => start..start,
-        };
-        editor.set_selected_range(sel, cx);
-    });
 }

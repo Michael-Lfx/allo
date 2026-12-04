@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 
-use crate::composer::draft_store::DraftAttachmentRecord;
+use crate::composer::persistence::draft_store::DraftAttachmentRecord;
 use crate::composer::view::ComposerView;
 use crate::file_kind::{self, FileKind};
 

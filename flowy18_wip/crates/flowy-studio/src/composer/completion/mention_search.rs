@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use flowy_agent::{ContextReference, SkillInvocationRef};
 
-use crate::composer::token_catalog::{
-    ComposerTokenKind, ComposerTokenMetadata, skill_token_metadata,
+use crate::composer::input::inline_tokens::{
+    ComposerTokenMetadata, skill_token_metadata,
 };
+use crate::context_chips::ContextChipKind;
 use crate::ports::SkillChip;
 
 /// Debounce window (milliseconds) for asynchronous workspace mention queries.
@@ -70,7 +71,7 @@ pub struct MentionCandidate {
     pub category: MentionCategory,
     pub title: String,
     pub subtitle: Option<String>,
-    pub token_kind: ComposerTokenKind,
+    pub token_kind: ContextChipKind,
     pub display_label: String,
     pub canonical_text: String,
     pub reference: Option<ContextReference>,
@@ -186,7 +187,7 @@ impl MentionSource for WorkspaceFileMentionSource {
                         category: MentionCategory::WorkspaceFiles,
                         title: display_label.clone(),
                         subtitle,
-                        token_kind: ComposerTokenKind::WorkspaceFile,
+                        token_kind: ContextChipKind::WorkspaceFile,
                         display_label: display_label.clone(),
                         canonical_text,
                         reference: Some(ContextReference::WorkspaceFile {
@@ -254,7 +255,7 @@ impl MentionSource for DeliverableArtifactMentionSource {
                     category: MentionCategory::DeliverableArtifacts,
                     title: item.display_name.clone(),
                     subtitle: item.subtitle.clone(),
-                    token_kind: ComposerTokenKind::DeliverableArtifact,
+                    token_kind: ContextChipKind::DeliverableArtifact,
                     display_label: item.display_name.clone(),
                     canonical_text: format!("@{}", item.display_name),
                     reference: Some(ContextReference::DeliverableArtifact {
@@ -318,7 +319,7 @@ impl MentionSource for ConversationThreadMentionSource {
                     category: MentionCategory::ConversationThreads,
                     title: thread.title.clone(),
                     subtitle: thread.subtitle.clone(),
-                    token_kind: ComposerTokenKind::ConversationThread,
+                    token_kind: ContextChipKind::ConversationThread,
                     display_label: thread.title.clone(),
                     canonical_text: format!("@{}", thread.title),
                     reference: Some(ContextReference::ConversationThread {
@@ -388,7 +389,7 @@ pub fn search_slash_candidates(
                 category: MentionCategory::SlashCommand,
                 title: cmd.to_owned(),
                 subtitle: Some(desc.to_owned()),
-                token_kind: ComposerTokenKind::Skill,
+                token_kind: ContextChipKind::Skill,
                 display_label: cmd.to_owned(),
                 canonical_text: cmd.to_owned(),
                 reference: None,
@@ -658,7 +659,7 @@ mod tests {
             category: MentionCategory::DeliverableArtifacts,
             title: id.to_owned(),
             subtitle: None,
-            token_kind: ComposerTokenKind::DeliverableArtifact,
+            token_kind: ContextChipKind::DeliverableArtifact,
             display_label: id.to_owned(),
             canonical_text: format!("@{id}"),
             reference: None,
