@@ -164,6 +164,33 @@ part_of: map.md
 **测试**：查询词派生、相关性门、分级、截段、预算、缓存、节流与冷却（注入时钟）、挑战页识别、
 off 臂与零命中逐字节不变、修复面与生成面同块——全部离线（mock 提供方），不留网络依赖。
 
+## 施工收口（2026-12-04 晚，代码尖端 `f992ed3b5`，已并回 `feat/learn1202`）
+
+六个提交（子代理在专用工作树 `allo-ac16` 施工，快进并回）：
+
+| 提交 | 内容 |
+| --- | --- |
+| `818a3e5d8` | `flowy-web`：新 `WebError::Challenge`（非 200 或挑战页标记），真零结果仍为 `Ok`；**顺带修掉一个真 bug**——DuckDuckGo 结果链接是 `duckduckgo.com/l/?uddg=` 跳转地址，不拆包则来源分级把所有命中都判成 duckduckgo.com |
+| `50e84b23c` | `nomifun-learning`：开关缺省 off；`service/lesson_sources.rs` 检索步；`ExcerptRole::Reference` + `SourceTier`；片段走 `LessonGenerationContext.excerpts`（不新增上下文字段，16 处构造点不动；披露面过滤参考片段，图课披露仍是 `course_brief`） |
+| `9df3199ba` | `nomifun-ai-agent`：图课参考锚定块**追加**在无简报尾注之后（只追加不改既有段）；生成面与修复面同源；库片段块逐字节不变；系统提示词未动 |
+| `37053f9c6` | 百科相关性门（标题优先、摘要其次；`-` / `_` / 空格 / `.` 与大小写归一）+ 词条合法性门 |
+| `f2cdd02d4` / `f992ed3b5` | 双轴评审修复批（[评审记录](../assets/ac16-code-review-2026-12-04.md)）：节流锚点只在真正发送时写、判定与锚点同锁、每个网络操作按剩余预算设超时、引擎检查前移、小重构 |
+
+- **一次冒烟暴露并修掉的问题**：首版百科直查把 `first-updater-wins` 模糊匹配到「Windows 10」并注入
+  8 KB 无关摘录——相关性门缺席所致，`37053f9c6` 补上。
+- **测试**（全离线）：`flowy-web` 194 / 0；`nomifun-learning` 1383 / 0（1 ignored = 一次性 live
+  smoke，会再打一次 DuckDuckGo，勿重跑）；`nomifun-ai-agent` 1237 / 0。广谱闸在代码尖端全绿
+  （`cargo check --workspace` 与 `bun run check` 均 EXIT 0）。
+- **留痕契约**（`<data-dir>/observation/learning-live/<date>/lesson-sources.jsonl` 每课一行）：
+  `ts, kind, lesson_id, course_id, course_title, course_goal, lesson_title, query, gate_terms, wiki_terms,
+  status(ok|paced|cooldown|blocked|error|no-provider), blocked_reason?, error?, hits[{rank,title,url,tier,kept,reason}],
+  wiki[{term,found,title,bytes,kept,matched_via?,reason?}], pages[{url,status,bytes,ms,reason?}],
+  fragments[{role,tier,title,url,text}], totals{ms,fragment_bytes}, degraded[]`。
+- **缓存**：`<data-dir>/learning-web-cache/{search,wiki,page}/<sha256>.json`；节流与冷却状态只在进程内，
+  重启即清（DuckDuckGo 的封禁在服务端，约 5–8 分钟）。
+- **冒烟读数**（一次）：「首更新者获胜 first-updater-wins」9 条命中零官方文档——票面「根本没搜到」
+  分支的第一个数据点。
+
 ## 结案标准
 
 1. 实现并回 `feat/learn1202`：开关缺省 off、离线测试全绿、广谱闸绿。
